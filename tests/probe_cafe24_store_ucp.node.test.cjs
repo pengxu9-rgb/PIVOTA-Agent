@@ -213,6 +213,107 @@ test('tools/list refusals are classified, and the probe stops there', async () =
   }
 });
 
+test('a refused tools/list reports its shape: kind, length, keys, codes, fixed mentions; never its text', async () => {
+  const MARK = 'ERRTEXT-MARKER';
+  const cases = [
+    {
+      answer: () => json(400, { error: { code: 'version_unsupported', message: `${MARK} UCP version not supported https://x.example.net/a` } }),
+      check: (t) => {
+        // A 4xx whose body has an `error` object is classified mcp_error, so R1's plain http_4xx had none.
+        assert.equal(t.reason, 'mcp_error');
+        assert.equal(t.error_shape.body_kind, 'json');
+        assert.deepEqual(t.error_shape.keys, ['error']);
+        assert.deepEqual(t.error_shape.error_keys, ['code', 'message']);
+        assert.deepEqual(t.error_shape.codes, ['version_unsupported']);
+        assert.ok(t.error_shape.mentions.includes('version'));
+        assert.ok(t.error_shape.mentions.includes('unsupported'));
+        assert.ok(!t.error_shape.mentions.includes('session'));
+      },
+      ct: 'json',
+    },
+    {
+      answer: () => json(400, { ucp: { version: '2026-08-25' }, messages: [{ type: 'error', code: 'invalid_request', content: MARK }, { type: 'error', code: 'https://x.example.net/c' }] }),
+      check: (t) => {
+        assert.deepEqual(t.error_shape.keys, ['ucp', 'messages']);
+        assert.deepEqual(t.error_shape.codes, ['error', 'invalid_request', 'error']);
+      },
+      ct: 'json',
+    },
+    {
+      answer: () => new Response(`Bad Request: ${MARK} No valid session ID provided`, { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8', 'mcp-protocol-version': '2025-06-18' } }),
+      check: (t) => {
+        assert.equal(t.reason, 'mcp_session_required');
+        assert.equal(t.error_shape.body_kind, 'text');
+        assert.ok(t.error_shape.mentions.includes('session'));
+        assert.ok(t.error_shape.mentions.includes('bad request'));
+        assert.equal(t.error_shape.keys, undefined);
+      },
+      ct: 'text',
+      headers: ['mcp-protocol-version'],
+    },
+    {
+      answer: () => new Response(`<!DOCTYPE html><html>${MARK}</html>`, { status: 400, headers: { 'content-type': 'text/html' } }),
+      check: (t) => { assert.equal(t.error_shape.body_kind, 'html'); assert.deepEqual(t.error_shape.mentions, []); },
+      ct: 'html',
+    },
+    {
+      answer: () => new Response(null, { status: 400, headers: { 'www-authenticate': 'Bearer realm="x"' } }),
+      check: (t) => { assert.equal(t.error_shape.body_kind, 'empty'); assert.equal(t.error_shape.body_length, 0); },
+      ct: 'none',
+      headers: ['www-authenticate'],
+    },
+  ];
+  for (const { answer, check, ct, headers = [] } of cases) {
+    const store = fakeStore({ 'tools/list': answer });
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    assert.equal(r.stopped_at, 'tools_list');
+    assert.equal(store.calls.length, 2);
+    check(r.steps.tools_list);
+    assert.equal(r.trace[1].content_type, ct);
+    assert.deepEqual(r.trace[1].signal_headers, headers);
+    assert.ok(!out.text().includes(MARK), 'refusal text reached the output');
+    assert.ok(!out.text().includes('example.net'), 'a URL from the refusal reached the output');
+    assert.ok(!out.text().includes('realm'), 'a header value reached the output');
+  }
+});
+
+test('an ok tools/list carries no error shape; traced answers carry a content-type class', async () => {
+  const store = fakeStore();
+  const out = sink();
+  await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  const r = reportOf(out);
+  assert.equal(r.steps.tools_list.reason, 'ok');
+  assert.equal(r.steps.tools_list.error_shape, undefined);
+  assert.deepEqual(r.trace.map((t) => t.content_type), ['json', 'json']);
+  assert.deepEqual(r.trace.map((t) => t.signal_headers), [[], []]);
+});
+
+test('content-type classes and error shapes of odd bodies', () => {
+  assert.equal(probe.contentTypeClass('application/json; charset=utf-8'), 'json');
+  assert.equal(probe.contentTypeClass('application/problem+json'), 'json');
+  assert.equal(probe.contentTypeClass('text/event-stream'), 'event-stream');
+  assert.equal(probe.contentTypeClass('image/png'), 'other');
+  assert.equal(probe.contentTypeClass(undefined), 'none');
+  assert.deepEqual(probe.errorShape(null), { body_kind: 'empty', body_length: 0, mentions: [] });
+  const sse = probe.errorShape({ status: 400, response: { raw: 'event: message\ndata: {"error":"x"}' } });
+  assert.equal(sse.body_kind, 'event-stream');
+  const flat = probe.errorShape({ status: 400, response: { error: 'unsupported_version', code: 400, status: 'https://x.example.net/s' } });
+  assert.deepEqual(flat.codes, [400, 'unsupported_version']);
+  const many = probe.errorShape({ status: 400, response: Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`k${i}`, i])) });
+  assert.equal(many.keys.length, 20);
+  const coded = probe.errorShape({ status: 400, response: {
+    code: 'c1', type: 'c2', status: 'c3', error: { code: 'c4', type: 'c5', data: { code: 'c6', type: 'c7' } },
+    messages: Array.from({ length: 8 }, (_, i) => ({ type: `t${i}`, code: `m${i}` })),
+  } });
+  assert.equal(coded.codes.length, 10);
+  const urlKeys = probe.errorShape({ status: 400, response: { 'https://x.example.net/k': 1, error: { 'https://x.example.net/e': 1, code: 'c' } } });
+  assert.deepEqual(urlKeys.keys, ['other', 'error']);
+  assert.deepEqual(urlKeys.error_keys, ['other', 'code']);
+  assert.deepEqual(coded.codes.slice(0, 7), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
+});
+
 test('search tool error: no lookup is sent', async () => {
   const store = fakeStore({
     search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: SECRET_TITLE }] } }),
