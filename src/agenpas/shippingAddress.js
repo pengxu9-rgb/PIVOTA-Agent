@@ -10,7 +10,11 @@
  *                 country}: the backend door's own field names, which the page uses as-is
  *
  * VALIDATION here is the gateway's (the backend validates again). Every message is a CODE, never the value: nothing
- * a buyer typed is ever echoed back or logged. US only for the pilot (the rail is USD only).
+ * a buyer typed is ever echoed back or logged.
+ *
+ * THE COUNTRY is the one the backend names for this purchase (`next_action.country`: the purchase's own market);
+ * unknown or absent reads as the US, as before. A submitted country must be exactly it. A phone number without a
+ * `+` is read in that country: its calling code added, a leading trunk 0 dropped where the country dials one.
  *
  * NO ADDRESS FORMAT RULES OF OURS: a state and a ZIP are the buyer's as written (printable, within the length
  * cap). Which fields a store needs, and in what format, is the store platform's to say in its checkout, and Visa
@@ -45,7 +49,14 @@ const ACTION_KIND = 'shipping_address';
 const STATE = 'needs_shipping_address';
 const PRE_PLACING = new Set(['routing', 'needs_payment_method', 'locking', 'awaiting_buyer_authorization', STATE]);
 
-const COUNTRIES = Object.freeze(['US']);
+// The rail's markets: calling code, and whether a national number starts with a trunk 0 that the + form drops.
+const MARKET_PHONES = Object.freeze({
+  US: { calling: '1', trunk: false }, CA: { calling: '1', trunk: false }, AU: { calling: '61', trunk: true },
+  NZ: { calling: '64', trunk: true }, SG: { calling: '65', trunk: false }, JP: { calling: '81', trunk: true },
+  KR: { calling: '82', trunk: true }, TW: { calling: '886', trunk: true }, HK: { calling: '852', trunk: false },
+});
+const COUNTRIES = Object.freeze(Object.keys(MARKET_PHONES));
+const DEFAULT_COUNTRY = 'US';
 
 const MAX_FIELD_CHARS = 200;
 // The backend's own caps for these two (a2a_shipping_address.MAX_LENGTH), so the gateway refuses what the backend would.
@@ -93,18 +104,27 @@ function readAddressRequest(state, rawAction, { now } = {}) {
       if (field && typeof value === 'string' && value.length <= MAX_FIELD_CHARS && !CONTROL_RE.test(value)) prefill[field] = value;
     }
   }
-  return { fields_missing: missing, expires_at: expires.iso, prefill };
+  const named = asks && typeof rawAction.country === 'string' ? rawAction.country.toUpperCase() : '';
+  return { fields_missing: missing, expires_at: expires.iso, prefill, country: COUNTRIES.includes(named) ? named : DEFAULT_COUNTRY };
 }
 
-function normalisePhone(raw) {
+function normalisePhone(raw, country = DEFAULT_COUNTRY) {
   if (!PHONE_CHARS_RE.test(raw)) return null;
   let digits = raw.replace(/[\s\-().]/g, '');
   const plus = digits.startsWith('+');
   digits = digits.replace(/^\+/, '');
   if (!/^[0-9]{7,15}$/.test(digits) || digits.includes('+')) return null;
-  if (!plus && digits.length === 10) return `+1${digits}`; // a US number without its country code
-  if (!plus && digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
-  return plus ? `+${digits}` : null;
+  if (plus) return `+${digits}`;
+  const market = MARKET_PHONES[country] || MARKET_PHONES[DEFAULT_COUNTRY];
+  if (market.calling === '1') {
+    if (digits.length === 10) return `+1${digits}`; // a US / Canadian number without its country code
+    if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+    return null;
+  }
+  if (digits.startsWith(market.calling) && digits.length > market.calling.length + 6) return `+${digits}`; // code typed, no +
+  const national = market.trunk ? digits.replace(/^0/, '') : digits;
+  const full = `${market.calling}${national}`;
+  return /^[0-9]{8,15}$/.test(full) ? `+${full}` : null;
 }
 
 /**
@@ -113,7 +133,8 @@ function normalisePhone(raw) {
  * error: only `{field: code}`.
  * @returns {{ ok: true, value: object } | { ok: false, field_errors: object }}
  */
-function validateAddress(body, { required = [] } = {}) {
+function validateAddress(body, { required = [], country = DEFAULT_COUNTRY } = {}) {
+  const market = COUNTRIES.includes(country) ? country : DEFAULT_COUNTRY;
   const errors = {};
   if (!isPlainObject(body)) return { ok: false, field_errors: { _body: 'invalid' } };
   for (const key of Object.keys(body)) {
@@ -135,13 +156,13 @@ function validateAddress(body, { required = [] } = {}) {
         if (!EMAIL_RE.test(v)) errors[field] = 'invalid_email'; else value[field] = v;
         break;
       case 'phone': {
-        const p = normalisePhone(v);
+        const p = normalisePhone(v, market);
         if (!p) errors[field] = 'invalid_phone'; else value[field] = p;
         break;
       }
       case 'country': {
         const c = v.toUpperCase();
-        if (!COUNTRIES.includes(c)) errors[field] = 'unsupported_country'; else value[field] = c;
+        if (c !== market) errors[field] = 'unsupported_country'; else value[field] = c;
         break;
       }
       default:
