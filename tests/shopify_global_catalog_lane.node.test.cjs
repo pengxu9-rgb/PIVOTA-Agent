@@ -880,7 +880,7 @@ const PRIVATE = [...EMAILS, ...PHONES, ...DIGIT_RUNS];
 const PRIVATE_FRAGMENTS = ['sentinel.buyer', 'mail-example', 'jane', 'example dot', '555', '7946', '0958', '1234567', '4111',
   '9876543210123', '56 78', '34-56', '0199', '0100', '٤١٥', '４１５'];
 // Product searches that must reach the catalog UNCHANGED.
-const PRODUCT_QUERIES = ['65 inch tv 2024 120hz', 'nike air max 270 2024', '2023-2024 season jersey', 'iphone 15 pro 256gb',
+const PRODUCT_QUERIES = ['65 inch tv 2024 120hz', '2023-2024 season jersey', 'iphone 15 pro 256gb',
   'size 10 1/2', 'spf 50 pa++++', 'spf 50 sunscreen', 'iphone 15 128gb case', 'serum 30 ml 2 pack', 'nike 1999/2000 jersey',
   '4k tv 55 inch', 'polka dot dress', 'eye cream for night', '30ml serum 2 pack 50ml'];
 
@@ -897,8 +897,19 @@ test('scrub: every email form, phone form and 7+ digit run goes, the product wor
   assert.equal(lane.hasProductWords('lip'), true);
 });
 
-test('scrub: product searches go through unchanged (units, lone 3-4 digit groups, year ranges, a model beside a year)', () => {
+test('scrub: product searches go through unchanged (units, lone 3-4 digit groups, year ranges)', () => {
   for (const q of PRODUCT_QUERIES) assert.deepEqual(lane.scrubQuery(q), { text: q, redactions: 0 }, q);
+});
+
+test('scrub: STRICT (owner decision): any 7+ digit run goes, a model number beside a year included', () => {
+  assert.deepEqual(lane.scrubQuery('nike air max 270 2024'), { text: 'nike air max', redactions: 1 });
+  assert.deepEqual(lane.scrubQuery('call 555 2024 serum'), { text: 'call serum', redactions: 1 });
+  assert.equal(lane.scrubQuery('555 2024').text, '');
+  // The lone group, the year range and the unit-glued rules are unchanged.
+  assert.equal(lane.scrubQuery('nike air max 270').text, 'nike air max 270');
+  assert.equal(lane.scrubQuery('jersey 2024').text, 'jersey 2024');
+  assert.equal(lane.scrubQuery('2023-2024 season jersey').text, '2023-2024 season jersey');
+  assert.equal(lane.scrubQuery('tv 2024 120hz').text, 'tv 2024 120hz');
 });
 
 test('scrub: the 200-character cap is applied AFTER the scrub', () => {
