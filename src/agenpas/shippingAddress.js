@@ -85,7 +85,7 @@ function iso(value, nowMs) {
  * The address request the view carries, or null. `state` is the projected state; `rawAction` the view's action object.
  * @returns {{ fields_missing: string[], expires_at: string|null, prefill: object } | null}
  */
-function readAddressRequest(state, rawAction, { now } = {}) {
+function readAddressRequest(state, rawAction, { now, currency } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const asks = isPlainObject(rawAction) && rawAction.kind === ACTION_KIND;
   if (!PRE_PLACING.has(state) || (!asks && state !== STATE)) return null;
@@ -105,6 +105,12 @@ function readAddressRequest(state, rawAction, { now } = {}) {
     }
   }
   const named = asks && typeof rawAction.country === 'string' ? rawAction.country.toUpperCase() : '';
+  if (!COUNTRIES.includes(named) && currency && currency !== 'USD') {
+    // No country named for a purchase that is not in dollars (a `needs_shipping_address` state with no action, or a
+    // backend that sends none): the US form would be refused as `unsupported_country`. No form; the buyer is not
+    // shown a country the purchase cannot ship to.
+    return null;
+  }
   return { fields_missing: missing, expires_at: expires.iso, prefill, country: COUNTRIES.includes(named) ? named : DEFAULT_COUNTRY };
 }
 
@@ -114,8 +120,15 @@ function normalisePhone(raw, country = DEFAULT_COUNTRY) {
   const plus = digits.startsWith('+');
   digits = digits.replace(/^\+/, '');
   if (!/^[0-9]{7,15}$/.test(digits) || digits.includes('+')) return null;
-  if (plus) return `+${digits}`;
   const market = MARKET_PHONES[country] || MARKET_PHONES[DEFAULT_COUNTRY];
+  // "00" is the international dialling prefix in every one of these markets: "0082 10…" is "+82 10…".
+  const international = plus || (!plus && digits.startsWith('00'));
+  if (international) {
+    let e164 = plus ? digits : digits.slice(2);
+    // "+82 010…": the trunk 0 a buyer keeps after their own country's code is dropped.
+    if (market.trunk && e164.startsWith(`${market.calling}0`)) e164 = market.calling + e164.slice(market.calling.length + 1);
+    return /^[0-9]{8,15}$/.test(e164) ? `+${e164}` : null;
+  }
   if (market.calling === '1') {
     if (digits.length === 10) return `+1${digits}`; // a US / Canadian number without its country code
     if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
