@@ -63,7 +63,7 @@ async function sendWith(mode, request) {
   if (mode) process.env.SHOPIFY_GLOBAL_CATALOG_LANE = mode;
   else delete process.env.SHOPIFY_GLOBAL_CATALOG_LANE;
   // A fresh lane per request: Date is frozen here, so one lane's rate bucket would never refill.
-  shadowDoor.resetDefaultGlobalCatalogLane();
+  shadowDoor.resetDefaultGlobalCatalogLane({ startJitter: () => 0 });
   catalogCalls.length = 0;
   const out = await doors.send(request, { flag: false });
   await settle();

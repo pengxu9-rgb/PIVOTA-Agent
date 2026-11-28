@@ -132,6 +132,7 @@ function buildLane({ env = SHADOW, search, logger = captureLogger(), c = clock()
   const calls = [];
   const transport = search || (async (args, opts) => { calls.push({ args, opts }); return { sent: true, status: 200, body: catalogBody(catalogProducts()) }; });
   const l = createShopifyGlobalCatalogLane({
+    startJitter: () => 0,
     env, logger, now: c.now, random, schedule: (fn) => fn(),
     search: async (args, opts) => { if (search) calls.push({ args, opts }); return transport(args, opts); },
   });
@@ -429,8 +430,8 @@ test('log: one line per shadow call with counts and codes only; no query, domain
   assert.equal(lines.length, 2);
   assert.deepEqual(Object.keys(fields).sort(), [
     'available_variants', 'dialect', 'error_code', 'event', 'http_status', 'latency_ms', 'market', 'native_checkout_variants',
-    'normal_domain_count', 'reason', 'result_count', 'sample_one_in', 'sampled', 'seller_count', 'sellers_not_in_normal',
-    'sent', 'tool', 'variant_count',
+    'normal_domain_count', 'query_mode', 'query_redactions', 'reason', 'result_count', 'sample_one_in', 'sampled',
+    'seller_count', 'sellers_not_in_normal', 'sent', 'tool', 'variant_count',
   ]);
   assert.equal(fields.sampled, true);
   assert.equal(fields.sample_one_in, 1);
@@ -623,6 +624,7 @@ test('door: the answer is the inner answer itself, byte for byte, in every mode,
     const calls = [];
     const env = { SHOPIFY_GLOBAL_CATALOG_LANE: mode, SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: '1' };
     const l = createShopifyGlobalCatalogLane({
+    startJitter: () => 0,
       env, logger: captureLogger(), random: () => 0,
       search: async (args) => { calls.push(args); return { sent: true, status: 200, body: catalogBody(catalogProducts()) }; },
     });
@@ -650,6 +652,7 @@ test('door: off vs shadow answers are byte-identical for both dialects and both 
   const answers = { search_catalog: normalSearchAnswer(), get_offers: { signals: [], metadata: { offer_count: 0, reason: 'no_offer' } } };
   const run = async (mode, dialect, name, args) => {
     const l = createShopifyGlobalCatalogLane({
+    startJitter: () => 0,
       env: { SHOPIFY_GLOBAL_CATALOG_LANE: mode, SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: '1' }, random: () => 0, logger: captureLogger(),
       search: async () => ({ sent: true, status: 200, body: catalogBody(catalogProducts()) }),
     });
@@ -729,6 +732,7 @@ test('door + lane: a sampled partner search sends one catalog search and logs on
   const logger = captureLogger();
   const calls = [];
   const l = createShopifyGlobalCatalogLane({
+    startJitter: () => 0,
     env: SHADOW, logger, random: () => 0,
     search: async (args, opts) => { calls.push({ args, opts }); return { sent: true, status: 200, body: catalogBody(catalogProducts()) }; },
   });
@@ -748,4 +752,220 @@ test('door + lane: a sampled partner search sends one catalog search and logs on
 test('sandbox: the partner sandbox refuses the lane switch by name', () => {
   const sandbox = require('../src/config/sandbox');
   assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'SHOPIFY_GLOBAL_CATALOG_LANE'));
+});
+
+// --- review follow-ups ------------------------------------------------------------------------------------------
+
+test('wiring: the shadow view is OUTERMOST on both adapters, around the full composition each door serves', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  // /mcp: the adapter is handed the shadow view, which wraps partner door ( empty reason ( storefront cart ( surface ))).
+  assert.match(src, /return createRemoteMcpAdapter\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  // /ucp/mcp: the adapter is handed the shadow view, which wraps the UCP projection of the shared surface.
+  assert.match(src, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);\s+rememberMcpToolNames\(surface\);\s+return createRemoteMcpAdapter\(surface, \{\s+serverInfo: \{ name: 'pivota-commerce-ucp'/);
+  // Each adapter function builds exactly one adapter, and its shadow options name its own dialect.
+  for (const [name, dialect] of [['getCommerceRemoteMcpAdapter', 'mcp'], ['getCommerceUcpMcpAdapter', 'ucp']]) {
+    const start = src.indexOf(`async function ${name}(`);
+    const body = src.slice(start, src.indexOf('\nasync function ', start + 10));
+    assert.equal((body.match(/createRemoteMcpAdapter\(/g) || []).length, 1, name);
+    assert.ok(body.includes(`const shadowOptions = { dialect: '${dialect}', log: logger, isSynthetic: isSyntheticCall };`), name);
+  }
+  // No view is applied outside the shadow on either door.
+  assert.equal((src.match(/partnerDoorSurface\(/g) || []).length, 1);
+  assert.equal((src.match(/ucpDialectSurface\(/g) || []).length, 1);
+});
+
+test('rate cap: the bucket starts EMPTY; the first token comes at the start jitter x one refill period', async () => {
+  for (const [jitter, firstAtMs] of [[0, 0], [0.5, 4000], [0.999, 7992]]) {
+    const c = clock();
+    const l = createShopifyGlobalCatalogLane({
+      env: SHADOW, now: c.now, random: () => 0, startJitter: () => jitter, schedule: (fn) => fn(), logger: captureLogger(),
+      search: async () => ({ sent: true, status: 200, body: catalogBody([]) }),
+    });
+    if (firstAtMs > 0) {
+      assert.equal(l.observe(searchRequest()).reason, 'rate_cap', `jitter ${jitter}: empty at start`);
+      c.advance(firstAtMs - 1);
+      assert.equal(l.observe(searchRequest()).reason, 'rate_cap', `jitter ${jitter}: not before ${firstAtMs} ms`);
+      c.advance(1);
+    }
+    const first = l.observe(searchRequest());
+    assert.equal(first.reason, 'scheduled', `jitter ${jitter}: the first token at ${firstAtMs} ms`);
+    await first.done;
+    assert.equal(l.observe(searchRequest()).reason, 'rate_cap', `jitter ${jitter}: then one per period`);
+  }
+  // A jitter that is not a number in [0, 1) (or throws) is 0, never a long silence.
+  for (const startJitter of [() => 5, () => -1, () => NaN, () => { throw new Error('x'); }]) {
+    const l = createShopifyGlobalCatalogLane({ env: SHADOW, random: () => 0, startJitter, schedule: () => {}, logger: captureLogger(), search: async () => ({}) });
+    assert.equal(l.observe(searchRequest()).reason, 'scheduled');
+  }
+});
+
+test('rate cap: a cold fleet of max instances, all asking every 10 ms, sends no more than the limit in its first second', () => {
+  const c = clock();
+  const n = lane.GATEWAY_MAX_INSTANCES;
+  // Spread start jitters over [0, 1), as Math.random would; the worst case for the first second is the smallest ones.
+  const fleet = Array.from({ length: n }, (_, i) => createShopifyGlobalCatalogLane({
+    env: SHADOW, now: c.now, random: () => 0, startJitter: () => i / n, schedule: () => {}, logger: captureLogger(),
+    search: async () => ({}),
+  }));
+  let sent = 0;
+  for (let ms = 0; ms < 1000; ms += 10) {
+    for (const l of fleet) if (l.observe(searchRequest()).reason === 'scheduled') sent += 1;
+    c.advance(10);
+  }
+  // Spread over one 8 s refill period: ceil(20 x 1 s / 8 s) = 3 in the first second, within Shopify's 5/s.
+  assert.equal(sent, 3);
+  assert.ok(sent <= lane.CLIENT_WIDE_LIMIT_RPS, `first second: ${sent}`);
+  // A full bucket at start (the old behaviour) would have sent n in the first instant.
+  assert.ok(n > lane.CLIENT_WIDE_LIMIT_RPS);
+});
+
+test('rate cap: the instance count is SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES (default 20); the rate follows it', async () => {
+  // Pinned, not read from the backend repo in a test (CI has no sibling checkout): deploy_gateway.sh on the backend's
+  // origin/main sets `prod) ... MAX=20` (read 2026-11-28 for this change).
+  assert.equal(lane.gatewayMaxInstances({}), 20);
+  assert.equal(lane.gatewayMaxInstances({ SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES: '40' }), 40);
+  for (const bad of ['0', '-1', '2.5', 'many', '1001', '']) assert.equal(lane.gatewayMaxInstances({ SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES: bad }), 20, bad);
+  for (const n of [1, 4, 20, 40, 1000]) {
+    const env = { SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES: String(n) };
+    const rate = lane.perInstanceRateRps(env);
+    assert.ok(rate * n <= lane.CLIENT_WIDE_LIMIT_RPS * lane.LANE_SHARE_OF_CLIENT + 1e-12, String(n));
+  }
+  assert.equal(lane.perInstanceRateRps({}), lane.PER_INSTANCE_RATE_RPS);
+  // 40 instances: one call per 16 s here.
+  const c = clock();
+  const { l } = buildLane({ c, env: { ...SHADOW, SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES: '40' }, search: async () => ({ sent: true, status: 200, body: catalogBody([]) }) });
+  await l.observe(searchRequest()).done;
+  c.advance(15999);
+  assert.equal(l.observe(searchRequest()).reason, 'rate_cap');
+  c.advance(1);
+  assert.equal(l.observe(searchRequest()).reason, 'scheduled');
+});
+
+// Error answers that carry the sentinels back (an echoing server), each of which must still log nothing of them.
+const ECHO = `${QUERY} ${SELLER_DOMAIN} ${CHECKOUT_URL} ${PRICE_MINOR}`;
+const ERROR_ANSWERS = {
+  thrown: async () => { throw Object.assign(new Error(ECHO), { code: ECHO, url: CHECKOUT_URL }); },
+  http_5xx: async () => ({ sent: true, status: 503, body: { error: ECHO, products: catalogProducts() } }),
+  jsonrpc_error: async () => ({ sent: true, status: 200, body: { jsonrpc: '2.0', id: 1, error: { code: ECHO, message: ECHO, data: { url: CHECKOUT_URL, domain: SELLER_DOMAIN, price: PRICE_MINOR } } } }),
+  tool_error: async () => ({ sent: true, status: 200, body: { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({
+    messages: [{ type: 'error', code: ECHO, content: ECHO }], products: catalogProducts() }) }] } } }),
+  unauthorized: async () => ({ sent: true, status: 200, body: { result: { structuredContent: { products: catalogProducts(), messages: [{ type: 'error', code: 'unauthorized', content: ECHO }] } } } }),
+  schema_mismatch: async () => ({ sent: true, status: 200, body: { result: { structuredContent: { items: catalogProducts(), note: ECHO } } } }),
+};
+
+test('log: the error paths (thrown, 5xx, JSON-RPC error, tool error, ...) log no query, domain, URL, id or price either', async () => {
+  for (const [name, search] of Object.entries(ERROR_ANSWERS)) {
+    const logger = captureLogger();
+    const { l } = buildLane({ logger, search });
+    const fields = await l.observe(searchRequest()).done;
+    assert.notEqual(fields.reason, 'ok', name);
+    assert.equal(fields.result_count, 0, `${name}: an error answer's products are not read`);
+    const text = JSON.stringify({ lines: logger.lines, outcomes: l.laneOutcomes(), state: l.stateForTest() });
+    for (const s of SENTINELS) assert.equal(text.includes(s), false, `${name} carries ${s}`);
+    assert.equal(/https?:\/\//.test(text), false, `${name}: no URL`);
+    if (fields.error_code !== null) assert.ok(Number.isInteger(fields.error_code) || /^[a-z_]+$/.test(fields.error_code), name);
+  }
+});
+
+// --- the query sent (owner decision: scrub, then send) ----------------------------------------------------------
+
+const EMAIL = 'sentinel.buyer+zz@mail-example.com';
+const PHONES = ['+1 (415) 555-0134', '+44 20 7946 0958', '415.555.0134', '0049-30-1234567', '06 12 34 56 78', '(212) 555 0199'];
+const DIGIT_RUNS = ['4111 1111 1111 1111', '9876543210123', '12-34-56-78-90'];
+const PRIVATE = [EMAIL, ...PHONES, ...DIGIT_RUNS];
+const PRIVATE_FRAGMENTS = ['sentinel.buyer', 'mail-example', '555', '7946', '0958', '1234567', '4111', '9876543210123', '56 78', '34-56', '0199'];
+
+test('scrub: emails, phone numbers in common forms and 7+ digit runs go; product words stay; whitespace collapses', () => {
+  for (const p of PRIVATE) {
+    // (A number written right after a private run joins it and goes too: the scrub errs on removing.)
+    const out = lane.scrubQuery(`hydrating   serum ${p} mini 30 ml`);
+    assert.equal(out.text, 'hydrating serum mini 30 ml', p);
+    assert.equal(out.redactions, 1, p);
+  }
+  // Product numbers are kept: sizes, SPF, model numbers, short shade lists.
+  for (const q of ['spf 50 sunscreen', 'shades 21 23 25 27 lipstick', 'iphone 15 128gb case', 'serum 30 ml 2 pack']) {
+    assert.deepEqual(lane.scrubQuery(q), { text: q, redactions: 0 }, q);
+  }
+  assert.equal(lane.scrubQuery('ABC1234567 brush').text, 'ABC brush', 'a digit run glued to letters goes too');
+  assert.equal(lane.hasProductWords(lane.scrubQuery(`${EMAIL} ${PHONES[0]}`).text), false);
+  assert.equal(lane.hasProductWords('a'), false);
+  assert.equal(lane.hasProductWords('lip'), true);
+});
+
+test('scrub: the 200-character cap is applied AFTER the scrub', () => {
+  const head = 'hydrating gentle serum';
+  const tail = 'tailword';
+  const raw = `${head} ${PRIVATE.join(' ').repeat(3)} ${'x'.repeat(150)} ${tail}`;
+  assert.ok(raw.length > 400);
+  const out = lane.scrubQuery(raw).text;
+  assert.ok(out.length <= 200);
+  assert.ok(out.startsWith(head));
+  // Capping first would have cut everything after the private runs; capping after keeps the words that follow them.
+  assert.ok(out.includes('x'.repeat(150)));
+  const short = lane.scrubQuery(`${PRIVATE.join(' ')} ${'y'.repeat(190)} ${tail}`).text;
+  assert.ok(short.endsWith(tail), short);
+  assert.equal(short, `${'y'.repeat(190)} ${tail}`);
+  assert.equal(lane.scrubQuery('z'.repeat(500)).text.length, 200);
+});
+
+test('scrub: what reaches the transport (and its OUTBOUND body) is the scrubbed text; no sentinel in the body or the logs', async () => {
+  const { createCatalogAttribution, TOKEN_ENDPOINT } = await import('../mcp-server/src/shopifyCatalogAttribution.js');
+  const bodies = [];
+  const fakeFetch = async (url, init = {}) => {
+    if (String(url) === TOKEN_ENDPOINT) return new Response(JSON.stringify({ access_token: 'tkn-fixture' }), { status: 200 });
+    bodies.push(String(init.body));
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: { products: [] } } }), { status: 200 });
+  };
+  const client = createCatalogAttribution({
+    env: { SHOPIFY_CATALOG_CLIENT_ID: 'id-fixture', SHOPIFY_CATALOG_CLIENT_SECRET: 'secret-fixture', SHOPIFY_CATALOG_DRAFT_PROFILE_URL: 'https://agent.example/p' },
+    fetchImpl: fakeFetch,
+  });
+  const c = clock();
+  const logger = captureLogger();
+  const seen = [];
+  const l = createShopifyGlobalCatalogLane({
+    env: SHADOW, now: c.now, random: () => 0, startJitter: () => 0, logger,
+    search: (args, opts) => { seen.push(args.query); return client.searchCatalog(args, opts); },
+  });
+  const raw = `I need a gentle hydrating serum, email ${EMAIL} or call ${PHONES.join(' or ')}, card ${DIGIT_RUNS.join(' ')} thanks`;
+  const fields = await l.observe(searchRequest({ query: raw })).done;
+  assert.equal(fields.reason, 'ok');
+  assert.equal(fields.query_mode, 'scrub');
+  assert.ok(fields.query_redactions >= PHONES.length + 1, String(fields.query_redactions));
+  assert.equal(bodies.length, 1);
+  const sent = JSON.parse(bodies[0]).params.arguments.catalog.query;
+  assert.equal(sent, seen[0]);
+  assert.match(sent, /gentle hydrating serum/);
+  assert.match(sent, /thanks$/);
+  for (const s of [...PRIVATE, ...PRIVATE_FRAGMENTS]) {
+    assert.equal(bodies[0].includes(s), false, `outbound body carries ${s}`);
+    assert.equal(JSON.stringify(logger.lines).includes(s), false, `log carries ${s}`);
+  }
+});
+
+test('query setting: scrub by default (and for any unknown value); raw sends as is; none sends nothing', async () => {
+  assert.equal(lane.readQueryMode({}), 'scrub');
+  for (const v of ['scrub', 'SCRUB', 'on', 'off', 'redact', '']) assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: v }), 'scrub', v);
+  assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: ' Raw ' }), 'raw');
+  assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: 'none' }), 'none');
+  const raw = `serum ${PHONES[1]}`;
+  const run = async (mode) => {
+    const c = clock();
+    const { l, calls } = buildLane({ c, env: { ...SHADOW, ...(mode ? { SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: mode } : {}) }, search: async () => ({ sent: true, status: 200, body: catalogBody([]) }) });
+    const out = l.observe(searchRequest({ query: raw }));
+    if (out.done) await out.done;
+    return { out, calls, l };
+  };
+  assert.equal((await run(undefined)).calls[0].args.query, 'serum');
+  assert.equal((await run('raw')).calls[0].args.query, raw);
+  const none = await run('none');
+  assert.equal(none.out.reason, 'query_withheld');
+  assert.equal(none.calls.length, 0);
+  assert.equal(none.l.laneOutcomes()['refused:query_withheld'], 1);
+  // Scrubbing that leaves fewer than two letters or digits sends nothing.
+  const c = clock();
+  const { l, calls } = buildLane({ c, search: async () => ({ sent: true, status: 200, body: catalogBody([]) }) });
+  assert.equal(l.observe(searchRequest({ query: `${EMAIL} ${PHONES[0]} !` })).reason, 'query_scrubbed_empty');
+  assert.equal(calls.length, 0);
+  assert.equal(l.laneOutcomes()['refused:query_scrubbed_empty'], 1);
 });

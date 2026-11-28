@@ -6,7 +6,9 @@
 //     page size, and NO catalog_id (a shadow search mints no attributed click);
 //   - the budget bounds the whole call and is handed to the transport as `timeoutMs` (the relay caps there);
 //   - nothing is sent without the client credentials and an https profile URL, or without a budget;
-//   - the bearer token is the attribution lookups' own (one exchange serves both), and a 401/403 drops it;
+//   - a MINTED bearer token is shared with the attribution lookups (one exchange serves both), and a 401/403 drops it;
+//   - a FAILED exchange backs off only the consumer that asked for it: a search's token failure never makes a lookup
+//     answer failed:no_token or feed the lookups' breaker, and a lookup's never stops a search;
 //   - a search never moves the attribution lookups' breaker or outcome counts (no behaviour change for them).
 // Every fetch is a fake; nothing reaches Shopify.
 
@@ -134,4 +136,55 @@ test("searchCatalog: failed searches never open the lookups' breaker or touch th
   const out = await client.lookupTracked(["gid://shopify/ProductVariant/123"], { market: "US", sellerHost: "store.example.com", budgetMs: 800 });
   assert.equal(out.reason, null, "the lookup ran: no breaker opened by searches");
   assert.equal(attributionOutcomes()["skipped:breaker"], undefined);
+});
+
+function tokenFetch() {
+  const state = { tokenStatus: 200, calls: [] };
+  const tokenValue = fakeJwt(Math.floor(Date.now() / 1000) + 3600);
+  state.fn = async (url, init = {}) => {
+    state.calls.push(String(url));
+    if (String(url) === TOKEN_ENDPOINT) {
+      return state.tokenStatus === 200
+        ? new Response(JSON.stringify({ access_token: tokenValue }), { status: 200 })
+        : new Response("{}", { status: state.tokenStatus });
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { products: [] } } }), { status: 200 });
+  };
+  state.exchanges = () => state.calls.filter((u) => u === TOKEN_ENDPOINT).length;
+  return state;
+}
+
+test("token isolation: a search's failed exchange leaves the lookups untouched (no failed:no_token, no breaker)", async () => {
+  resetAttributionOutcomes();
+  const f = tokenFetch();
+  const client = createCatalogAttribution({ env: { ...CONFIG }, fetchImpl: f.fn });
+  f.tokenStatus = 500;
+  for (let i = 0; i < 4; i += 1) {
+    assert.deepEqual(await client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 }), { sent: false, reason: "no_token" });
+  }
+  assert.equal(f.exchanges(), 1, "the search backs itself off after its own failure");
+  f.tokenStatus = 200;
+  const out = await client.lookupTracked(["gid://shopify/ProductVariant/123"], { market: "US", sellerHost: "store.example.com", budgetMs: 800 });
+  assert.equal(out.reason, null, "the lookup exchanged its own token and ran");
+  assert.equal(f.exchanges(), 2);
+  assert.equal(attributionOutcomes()["failed:no_token"], undefined);
+  assert.equal(attributionOutcomes()["breaker:opened"], undefined);
+  // Inside its own backoff the search still uses a token the lookup minted: a minted token is shared.
+  assert.equal((await client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 })).sent, true, "a minted token is shared");
+});
+
+test("token isolation: a lookup's failed exchange never stops a search", async () => {
+  resetAttributionOutcomes();
+  const f = tokenFetch();
+  const client = createCatalogAttribution({ env: { ...CONFIG }, fetchImpl: f.fn });
+  f.tokenStatus = 500;
+  const failed = await client.lookupTracked(["gid://shopify/ProductVariant/123"], { market: "US", sellerHost: "store.example.com", budgetMs: 800 });
+  assert.equal(failed.reason, "failed:no_token");
+  const again = await client.lookupTracked(["gid://shopify/ProductVariant/123"], { market: "US", sellerHost: "store.example.com", budgetMs: 800 });
+  assert.equal(again.reason, "failed:no_token");
+  assert.equal(f.exchanges(), 1, "the lookups keep their 60 s backoff exactly as before");
+  f.tokenStatus = 200;
+  const out = await client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 });
+  assert.equal(out.sent, true);
+  assert.equal(f.exchanges(), 2);
 });

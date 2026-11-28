@@ -34716,8 +34716,8 @@ async function getCommerceRemoteMcpAdapter() {
       // returns every answer of the views inside it as they are, and after a search_catalog / get_offers answer may
       // schedule one catalog search that only logs counts (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
-      const partnerDoor = partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger });
-      return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoor, { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall }), {
+      const shadowOptions = { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall };
+      return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -35737,9 +35737,8 @@ async function getCommerceUcpMcpAdapter() {
       // The Shopify Global Catalog shadow, as on /mcp (SHOPIFY_GLOBAL_CATALOG_LANE, default off): the projection's
       // answers are returned as they are (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
-      const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), {
-        dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall,
-      });
+      const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
+      const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
       rememberMcpToolNames(surface);
       return createRemoteMcpAdapter(surface, {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },

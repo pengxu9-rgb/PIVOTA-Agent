@@ -25,22 +25,33 @@
  * The answer is reduced to counts inside the call and dropped. The log line carries counts and allowlisted codes
  * only: never the query, a seller domain, an id, a URL, a checkout_url or a price.
  *
- * TRANSPORT. The catalog client in mcp-server/src/shopifyCatalogAttribution.js (searchCatalog): its token cache,
- * its client credentials, its catalog endpoint and its fetch (which follows the merchant door relay switch). This
- * module never opens a connection itself; the door view injects that client's searchCatalog.
+ * TRANSPORT. The catalog client in mcp-server/src/shopifyCatalogAttribution.js (searchCatalog): its client
+ * credentials, draft profile, catalog endpoint and fetch (which follows the merchant door relay switch), and a minted
+ * token shared with the attribution lookups. A failed token exchange backs off this lane alone, and this lane's
+ * breaker is its own: a shadow failure never makes an attribution lookup fail or opens its breaker. This module never
+ * opens a connection itself; the door view injects that client's searchCatalog.
  *
  * BOUNDS (all per process).
  *   - Sampling: one in SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE eligible requests (an integer 1..1000000, default 20).
  *   - Rate cap: a token bucket. Shopify allows CLIENT_WIDE_LIMIT_RPS (5/s) per API client across ALL our gateway
  *     instances, and the attribution lookups use the same client. This lane takes at most LANE_SHARE_OF_CLIENT of
- *     it: PER_INSTANCE_RATE_RPS = 5 * 0.5 / GATEWAY_MAX_INSTANCES (20, the prod max-instances in the backend repo's
- *     infra/gcp/deploy_gateway.sh) = 0.125/s, one call per 8 s per instance, bucket capacity 1.
- *     PER_INSTANCE_RATE_RPS * GATEWAY_MAX_INSTANCES <= the client-wide limit is pinned by a test.
+ *     it: the per-instance rate is 5 * 0.5 / the gateway's max instances. That count is
+ *     SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES (an integer 1..1000, read per call), default
+ *     GATEWAY_MAX_INSTANCES = 20, the prod `MAX=20` of the backend repo's infra/gcp/deploy_gateway.sh (read
+ *     2026-11-28; set this when a deploy widens --max-instances). Default: 0.125/s, one call per 8 s per instance,
+ *     bucket capacity 1. rate x max instances <= the client-wide limit is pinned by a test.
+ *     The bucket starts EMPTY and its first token arrives at a random point within one refill period, so a fleet
+ *     that starts together spreads its first calls over that period instead of sending them all in one second.
  *   - At most MAX_IN_FLIGHT call at a time, no retry, a hard CALL_BUDGET_MS (token wait included; also handed to the
  *     transport, so the relay caps its own call there).
  *   - A breaker: BREAKER_FAILURES failed calls in a row (timeout, network, 401/403, 429, 5xx, no token,
  *     `unauthorized`) skip the lane for BREAKER_OPEN_MS; a 429 opens it at once (the limit it hit is shared with
  *     the attribution lookups). After the window ONE call probes; a failure reopens it at once.
+ *
+ * THE QUERY SENT. SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `scrub` (default, and what any unknown value
+ * means) | `raw` | `none`. Scrub removes email addresses, phone numbers and long digit runs (see scrubQuery),
+ * collapses whitespace, and THEN caps at 200 characters; if fewer than two letters or digits are left, nothing is
+ * sent (`query_scrubbed_empty`). Raw sends the trimmed query capped at 200. None sends no search (`query_withheld`).
  *
  * SWITCH: SHOPIFY_GLOBAL_CATALOG_LANE = off (default) | shadow, trimmed and case-insensitive, read per call.
  */
@@ -50,6 +61,9 @@ const { majorUnitsOf } = require('./merchantVariantSource');
 const SOURCE = 'shopify_global_catalog';
 const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
 const SAMPLE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE';
+const MAX_INSTANCES_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES';
+const QUERY_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_QUERY';
+const QUERY_MODES = Object.freeze({ SCRUB: 'scrub', RAW: 'raw', NONE: 'none' });
 const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
 const ON_REFUSAL = 'on is not available until the request judge and seller admission ship';
 
@@ -62,9 +76,10 @@ const DEFAULT_COUNTRY = 'US'; // the doors' own assumed market when a request na
 
 // THE RATE CAP. See BOUNDS above; tests pin the product against the client-wide limit.
 const CLIENT_WIDE_LIMIT_RPS = 5;
-const GATEWAY_MAX_INSTANCES = 20;
+const GATEWAY_MAX_INSTANCES = 20; // the default; SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES overrides it
+const MAX_MAX_INSTANCES = 1000;
 const LANE_SHARE_OF_CLIENT = 0.5;
-const PER_INSTANCE_RATE_RPS = (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / GATEWAY_MAX_INSTANCES;
+const PER_INSTANCE_RATE_RPS = (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / GATEWAY_MAX_INSTANCES; // the default rate
 const BUCKET_CAPACITY = 1;
 const MAX_IN_FLIGHT = 1;
 
@@ -147,6 +162,64 @@ function sampleOneIn(env = process.env) {
   if (!/^\d+$/.test(raw)) return DEFAULT_SAMPLE_ONE_IN;
   const n = Number(raw);
   return n >= 1 && n <= MAX_SAMPLE_ONE_IN ? n : DEFAULT_SAMPLE_ONE_IN;
+}
+
+/** The gateway's max instances the rate is shared across: an integer 1..1000; anything else is the default (20). */
+function gatewayMaxInstances(env = process.env) {
+  const raw = str(env && env[MAX_INSTANCES_FLAG]);
+  if (!/^\d+$/.test(raw)) return GATEWAY_MAX_INSTANCES;
+  const n = Number(raw);
+  return n >= 1 && n <= MAX_MAX_INSTANCES ? n : GATEWAY_MAX_INSTANCES;
+}
+
+/** This instance's share of the client-wide limit, in calls per second. */
+function perInstanceRateRps(env = process.env) {
+  return (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / gatewayMaxInstances(env);
+}
+
+/** What is sent as the query: `scrub` unless the setting says `raw` or `none` exactly. */
+function readQueryMode(env = process.env) {
+  const v = str(env && env[QUERY_FLAG]).toLowerCase();
+  return v === QUERY_MODES.RAW || v === QUERY_MODES.NONE ? v : QUERY_MODES.SCRUB;
+}
+
+// A whitespace-free run holding an `@` with something on either side: an email address (or anything shaped like one).
+const EMAIL_RE = /[^\s@]*[^\s@.]@[^\s@]*[^\s@]/g;
+// A run of digits joined by separators: an optional leading `+` and `(`, then digits, spaces, dots, dashes, slashes
+// and parentheses, starting and ending on a digit.
+const DIGIT_RUN_RE = /\+?\(?\d(?:[\s().\/-]*\d)*/g;
+
+function isPrivateDigitRun(run) {
+  const digits = run.replace(/\D/g, '');
+  if (digits.length < 7) return false;
+  // A phone number or an id: written with a `+`, a parenthesis, a dot, dash or slash; or a group of 3+ digits; or
+  // 10+ digits in all. What is left is space-separated pairs or singles of under 10 digits (shade or size lists such
+  // as "21 23 25 27"): kept as product words.
+  if (/[+().\/-]/.test(run)) return true;
+  if (run.split(/\s+/).some((g) => g.length >= 3)) return true;
+  return digits.length >= 10;
+}
+
+/**
+ * The query with email addresses, phone numbers and long digit runs (7+ digits, split by spaces or dashes too)
+ * removed and whitespace collapsed, THEN capped at MAX_QUERY_LENGTH. Returns { text, redactions }.
+ */
+function scrubQuery(raw) {
+  let redactions = 0;
+  let s = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+  s = s.replace(EMAIL_RE, () => { redactions += 1; return ' '; });
+  s = s.replace(DIGIT_RUN_RE, (run) => {
+    if (!isPrivateDigitRun(run)) return run;
+    redactions += 1;
+    return ' ';
+  });
+  s = s.replace(/\s+/g, ' ').trim();
+  return { text: s.slice(0, MAX_QUERY_LENGTH).trim(), redactions };
+}
+
+/** At least two letters or digits: anything less is not a product query. */
+function hasProductWords(text) {
+  return (String(text).match(/[\p{L}\p{N}]/gu) || []).length >= 2;
 }
 
 /** A server-supplied code for a log line: an integer as is, a known code as is, any other string 'other', else null. */
@@ -336,8 +409,15 @@ function createShopifyGlobalCatalogLane(options = {}) {
     ? options.schedule
     : (fn) => { const t = setImmediate(fn); if (t && typeof t.unref === 'function') t.unref(); };
 
-  let tokens = BUCKET_CAPACITY;
-  let refilledAtMs = now();
+  // The bucket starts EMPTY. Its first token arrives at a random point within one refill period (startJitter in
+  // [0, 1), injectable), so instances that start together do not all call in their first second.
+  const startJitter = typeof options.startJitter === 'function' ? options.startJitter : Math.random;
+  let jitter = 0;
+  try { jitter = Number(startJitter()); } catch { jitter = 0; }
+  if (!(jitter >= 0 && jitter < 1)) jitter = 0;
+  const firstTokenAtMs = now() + jitter * (1000 / perInstanceRateRps(envOf()));
+  let tokens = 0;
+  let refilledAtMs = null;
   let inFlight = 0;
   let consecutiveFailures = 0;
   let breakerOpenUntilMs = 0;
@@ -355,8 +435,13 @@ function createShopifyGlobalCatalogLane(options = {}) {
 
   function takeToken() {
     const t = now();
+    if (refilledAtMs === null) {
+      if (t < firstTokenAtMs) return false;
+      tokens = 1;
+      refilledAtMs = t;
+    }
     const elapsed = Math.max(0, t - refilledAtMs);
-    tokens = Math.min(BUCKET_CAPACITY, tokens + (elapsed / 1000) * PER_INSTANCE_RATE_RPS);
+    tokens = Math.min(BUCKET_CAPACITY, tokens + (elapsed / 1000) * perInstanceRateRps(envOf()));
     refilledAtMs = t;
     // The refill is summed in small floating-point steps: a whole token that is 1e-9 short is still a token.
     if (tokens < 1 - 1e-9) return false;
@@ -389,7 +474,7 @@ function createShopifyGlobalCatalogLane(options = {}) {
     }
   }
 
-  async function runOne({ query, country, tool, dialect, oneIn, normalDomains }) {
+  async function runOne({ query, country, tool, dialect, oneIn, normalDomains, queryMode, queryRedactions }) {
     const started = now();
     let classified;
     try {
@@ -413,6 +498,8 @@ function createShopifyGlobalCatalogLane(options = {}) {
       sampled: true,
       sample_one_in: oneIn,
       market: country,
+      query_mode: queryMode,
+      query_redactions: queryRedactions,
       reason: classified.reason,
       sent: classified.sent === true,
       latency_ms: Math.max(0, now() - started),
@@ -441,8 +528,15 @@ function createShopifyGlobalCatalogLane(options = {}) {
       if (request.synthetic === true) { count('skipped:synthetic'); return { reason: 'synthetic' }; }
       const oneIn = sampleOneIn(envOf());
       if (!(Math.floor(random() * oneIn) === 0)) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
-      const query = str(request.query).slice(0, MAX_QUERY_LENGTH);
-      if (!query) { count(`refused:no_query:${tool}`); return { reason: 'no_query' }; }
+      const rawQuery = typeof request.query === 'string' ? request.query : '';
+      if (!rawQuery.trim()) { count(`refused:no_query:${tool}`); return { reason: 'no_query' }; }
+      const queryMode = readQueryMode(envOf());
+      if (queryMode === QUERY_MODES.NONE) { count('refused:query_withheld'); return { reason: 'query_withheld' }; }
+      const prepared = queryMode === QUERY_MODES.RAW
+        ? { text: rawQuery.trim().slice(0, MAX_QUERY_LENGTH), redactions: 0 }
+        : scrubQuery(rawQuery);
+      const query = prepared.text;
+      if (!hasProductWords(query)) { count('refused:query_scrubbed_empty'); return { reason: 'query_scrubbed_empty' }; }
       if (request.firstPage === false) { count('skipped:not_first_page'); return { reason: 'not_first_page' }; }
       if (breakerRefuses()) { count('refused:breaker'); return { reason: 'breaker_open' }; }
       if (inFlight >= MAX_IN_FLIGHT) { count('refused:in_flight'); return { reason: 'in_flight_cap' }; }
@@ -454,7 +548,9 @@ function createShopifyGlobalCatalogLane(options = {}) {
       inFlight += 1;
       if (halfOpen) probing = true;
       const done = new Promise((resolve) => {
-        const go = () => runOne({ query, country, tool, dialect, oneIn, normalDomains }).then(resolve, () => resolve(null));
+        const go = () => runOne({
+          query, country, tool, dialect, oneIn, normalDomains, queryMode, queryRedactions: prepared.redactions,
+        }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }
       });
       return { reason: 'scheduled', done };
@@ -465,7 +561,7 @@ function createShopifyGlobalCatalogLane(options = {}) {
 
   function laneOutcomes() { return Object.fromEntries(outcomes); }
   function stateForTest() {
-    return { tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing };
+    return { tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing, firstTokenAtMs };
   }
 
   return { observe, laneOutcomes, stateForTest };
@@ -568,6 +664,11 @@ module.exports = {
   createShopifyGlobalCatalogLane,
   readMode,
   sampleOneIn,
+  gatewayMaxInstances,
+  perInstanceRateRps,
+  readQueryMode,
+  scrubQuery,
+  hasProductWords,
   safeCode,
   classifySearchAnswer,
   summarizeCatalogAnswer,
@@ -578,6 +679,10 @@ module.exports = {
   MODES,
   MODE_FLAG,
   SAMPLE_FLAG,
+  MAX_INSTANCES_FLAG,
+  QUERY_FLAG,
+  QUERY_MODES,
+  MAX_QUERY_LENGTH,
   REASON,
   SOURCE,
   ON_REFUSAL,
