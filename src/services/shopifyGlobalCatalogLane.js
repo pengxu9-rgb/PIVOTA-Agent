@@ -195,15 +195,15 @@ function readQueryMode(env = process.env) {
 //      Kept, as product words:
 //        - a number with a unit glued to it (120hz, 128gb, 30ml, 4k): it never joins a run (on its own it still goes
 //          when it has 7+ digits);
-//        - a year range (2023-2024, 1999/2000);
-//        - a space-joined run of under 10 digits holding a year (270 2024): a model number beside a year.
+//        - a year range (2023-2024, 1999/2000).
+//      Nothing else is excepted (owner decision: strict): "270 2024" is a 7-digit run and goes, like "555 2024".
 //      A lone group of 3-4 digits is never removed unless it is part of a 7+ digit run.
 //   OUT OF SCOPE: numbers spelled out in words ("four one five ..."), and personal data with no digits or `@` (a
 //   name, a street): nothing here can tell those from product words.
 const SCRUB_INPUT_MAX = 500; // the gateway's own search-query limit (findProductsMulti/queryLengthLimit DEFAULT_MAX_CHARS)
 const PRE_NORMALIZE_MAX = 2000;
 const RUN_MIN_DIGITS = 7;
-const RUN_SEPARATOR_RE = /^[\s().,_\/\-+\[\]‐-―−]{1,3}$/u;
+const RUN_SEPARATOR_RE = /^[\s().,_\/\-+\[\]\u2010-\u2015\u2212]{1,3}$/u;
 const YEAR_RE = /^(?:19|20)\d\d$/;
 const UNIT_AFTER_RE = /^(?:hz|khz|mhz|ghz|gb|tb|mb|kb|ml|cl|dl|l|oz|floz|fl|g|kg|mg|lb|lbs|mm|cm|m|km|in|inch|inches|ft|k|p|w|kw|v|mah|wh|mp|x|pcs|pc|pk|pack|ct|count|s|th|st|nd|rd|yr|yrs|gen|fps|%|")(?![\p{L}\p{N}])/iu;
 
@@ -254,11 +254,8 @@ function scrubDigitRuns(s, note) {
     const digits = r.groups.reduce((n, g) => n + g.digits, 0);
     if (digits < RUN_MIN_DIGITS) continue;
     const texts = r.groups.map((g) => g.text);
-    const yearRange = texts.length === 2 && texts.every((t) => YEAR_RE.test(t)) && /^\s*[-\/‐-―]\s*$/u.test(r.seps[0]);
-    const spacesOnly = r.seps.every((x) => /^\s+$/u.test(x));
-    const modelAndYear = spacesOnly && digits < 10 && r.groups.length === 2 && texts.some((t) => YEAR_RE.test(t))
-      && r.groups.every((g) => g.digits <= 4);
-    if (yearRange || modelAndYear) continue;
+    const yearRange = texts.length === 2 && texts.every((t) => YEAR_RE.test(t)) && /^\s*[-\/\u2010-\u2015]\s*$/u.test(r.seps[0]);
+    if (yearRange) continue;
     let start = r.groups[0].start;
     // A leading `+` or `(` belongs to the number.
     while (start > 0 && /[+(\[]/u.test(s[start - 1])) start -= 1;
