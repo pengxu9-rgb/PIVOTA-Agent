@@ -255,6 +255,47 @@ test('POST: validates, forwards the NORMALISED address for the token\'s owner, a
   assert.equal(submit.claims.purchaseId, PID);
 });
 
+test('the request names the purchase\'s one country; unknown or absent reads as the US', () => {
+  const at = (over) => readAddressRequest('routing', addressAction(over), { now: NOW });
+  assert.equal(at({ country: 'HK' }).country, 'HK');
+  assert.equal(at({ country: 'kr' }).country, 'KR');
+  assert.equal(at({ country: 'GB' }).country, 'US');
+  assert.equal(at({}).country, 'US');
+});
+
+test('validation: the phone is read in the purchase\'s country; the country must be exactly it', () => {
+  const at = (country, over) => validateAddress({ ...ADDRESS, country, ...over }, { required: ADDRESS_FIELDS, country });
+  assert.equal(at('HK', { phone: '2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('SG', { phone: '6123 4567' }).value.phone, '+6561234567');
+  assert.equal(at('KR', { phone: '010-1234-5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '0912 345 678' }).value.phone, '+886912345678');
+  assert.equal(at('JP', { phone: '090-1234-5678' }).value.phone, '+819012345678');
+  assert.equal(at('AU', { phone: '0412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('HK', { phone: '+852 2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('HK', { phone: '852 2123 4567' }).value.phone, '+85221234567'); // the code typed without +
+  assert.equal(at('CA', { phone: '(613) 555-0142' }).value.phone, '+16135550142');
+  assert.equal(at('HK', { phone: '12345' }).field_errors.phone, 'invalid_phone');
+  assert.deepEqual(at('HK', { country: 'US' }).field_errors, { country: 'unsupported_country' });
+  assert.deepEqual(validateAddress({ ...ADDRESS, country: 'HK' }, { required: ADDRESS_FIELDS }).field_errors,
+    { country: 'unsupported_country' }); // no country named: the US, as before
+  assert.equal(at('US', {}).value.phone, '+14155550142');
+});
+
+test('POST: the write takes the country the backend names for the purchase, and refuses another', async () => {
+  const hk = body('routing', { next_action: addressAction({ country: 'HK' }) });
+  const reader = fakeBackend({ view: hk });
+  const ok = await post(app({ reader }), { ...ADDRESS, country: 'HK', phone: '2123 4567' });
+  assert.equal(ok.status, 200);
+  const sent = reader.calls.find((c) => c.op === 'submit').address;
+  assert.equal(sent.country, 'HK');
+  assert.equal(sent.phone, '+85221234567');
+  const reader2 = fakeBackend({ view: hk });
+  const us = await post(app({ reader: reader2 }), ADDRESS);
+  assert.equal(us.status, 422);
+  assert.equal(us.body.field_errors.country, 'unsupported_country');
+  assert.equal(reader2.calls.filter((c) => c.op === 'submit').length, 0);
+});
+
 test('POST: only application/json (415), at most 4 KB (413), malformed JSON (400)', async () => {
   const reader = fakeBackend();
   const a = app({ reader });

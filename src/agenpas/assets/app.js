@@ -991,6 +991,35 @@
     postalCode: { label: 'ZIP code', autocomplete: 'shipping postal-code' },
     country: { label: 'Country', autocomplete: 'shipping country', options: [['US', 'United States']] },
   };
+  // The one country the purchase ships to comes from the backend (`address_request.country`: the purchase's own
+  // market); unknown or absent reads as the US, as before. Per country: its name, the region and postcode labels, and
+  // the fewest digits a phone number has (a quick check only; the gateway and the backend read it again).
+  var MARKETS = {
+    US: { name: 'United States', region: 'State', postal: 'ZIP code', phoneDigits: 10 },
+    CA: { name: 'Canada', region: 'Province', postal: 'Postal code', phoneDigits: 10 },
+    AU: { name: 'Australia', region: 'State / territory', postal: 'Postcode', phoneDigits: 9 },
+    NZ: { name: 'New Zealand', region: 'Region', postal: 'Postcode', phoneDigits: 8 },
+    SG: { name: 'Singapore', region: 'Region', postal: 'Postal code', phoneDigits: 8 },
+    JP: { name: 'Japan', region: 'Prefecture', postal: 'Postal code', phoneDigits: 10 },
+    KR: { name: 'South Korea', region: 'Province / city', postal: 'Postal code', phoneDigits: 9 },
+    TW: { name: 'Taiwan', region: 'County / city', postal: 'Postal code', phoneDigits: 9 },
+    HK: { name: 'Hong Kong', region: 'Area', postal: 'Postal code', phoneDigits: 8 },
+  };
+
+  function marketOf(view) {
+    var code = view && view.address_request && view.address_request.country;
+    return MARKETS[code] ? code : 'US';
+  }
+
+  /** A field's label and options for the purchase's country: the region and postcode labels, and the one country. */
+  function fieldMeta(field, country) {
+    var meta = ADDRESS_FIELDS[field];
+    var market = MARKETS[country] || MARKETS.US;
+    if (field === 'region') return Object.assign({}, meta, { label: market.region });
+    if (field === 'postalCode') return Object.assign({}, meta, { label: market.postal });
+    if (field === 'country') return Object.assign({}, meta, { options: [[country, market.name]] });
+    return meta;
+  }
   // The backend's caps for these two (a2a_shipping_address.MAX_LENGTH); every other field: 200.
   var FIELD_MAX_CHARS = { region: 100, postalCode: 32 };
   var ADDRESS_ORDER = ['email', 'firstName', 'lastName', 'phone', 'addressLine1', 'addressLine2', 'city', 'region', 'postalCode', 'country'];
@@ -998,7 +1027,7 @@
     required: 'This is required.',
     invalid_email: 'Enter a valid email address.',
     invalid_phone: 'Enter a valid phone number.',
-    unsupported_country: 'We can only ship to the United States for now.',
+    unsupported_country: 'This order can only ship to the country shown.',
     too_long: 'This is too long.',
     invalid_characters: 'Remove the special characters.',
   };
@@ -1030,8 +1059,9 @@
   }
 
   /** Client-side checks for a quick answer; the gateway and the backend check again. Returns {field: code}. */
-  function checkAddress(fields, values, added) {
+  function checkAddress(fields, values, added, country) {
     var errors = {};
+    var code = MARKETS[country] ? country : 'US';
     fields.forEach(function (f) {
       var v = String(values[f] || '').trim();
       if (!v) {
@@ -1040,14 +1070,14 @@
       }
       if (v.length > (FIELD_MAX_CHARS[f] || 200)) errors[f] = 'too_long';
       else if (f === 'email' && !/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(v)) errors[f] = 'invalid_email';
-      else if (f === 'phone' && (!/^[0-9+\s\-().]+$/.test(v) || v.replace(/[^0-9]/g, '').length < 10)) errors[f] = 'invalid_phone';
-      else if (f === 'country' && v.toUpperCase() !== 'US') errors[f] = 'unsupported_country';
+      else if (f === 'phone' && (!/^[0-9+\s\-().]+$/.test(v) || v.replace(/[^0-9]/g, '').length < MARKETS[code].phoneDigits)) errors[f] = 'invalid_phone';
+      else if (f === 'country' && v.toUpperCase() !== code) errors[f] = 'unsupported_country';
     });
     return errors;
   }
 
-  function addressInput(field, added) {
-    var meta = ADDRESS_FIELDS[field];
+  function addressInput(field, added, country) {
+    var meta = fieldMeta(field, country || 'US');
     var optional = fieldOptional(field, added || []);
     var addedLabel = added && added.indexOf(field) >= 0;
     var id = 'agenpas-' + field;
@@ -1129,7 +1159,8 @@
       el('p', 'muted', 'Your address goes to ' + merchantName(view) + ' so they can ship your order.'));
     var form = el('form', 'address-form');
     form.setAttribute('novalidate', 'novalidate');
-    fields.forEach(function (f) { form.appendChild(addressInput(f, added)); });
+    var country = marketOf(view);
+    fields.forEach(function (f) { form.appendChild(addressInput(f, added, country)); });
     // Sent back to the terms (409 consent_required): said here too until the next read shows them.
     if (ui.addressConsentNote) {
       var sentBack = el('p', 'fine', ui.addressConsentNote);
@@ -1155,7 +1186,7 @@
 
   function submitAddress(view, fields, added) {
     if (ui.addressBusy) return;
-    var errors = checkAddress(fields, ui.address, added);
+    var errors = checkAddress(fields, ui.address, added, marketOf(view));
     ui.addressErrors = errors;
     ui.addressMessage = Object.keys(errors).length ? 'Please check the highlighted fields.' : null;
     if (Object.keys(errors).length) {
