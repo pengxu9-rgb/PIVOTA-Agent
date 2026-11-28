@@ -167,6 +167,8 @@ test('view: a purchase not in dollars shows the form only when the backend names
   assert.equal(Object.hasOwn(unnamed, 'address_request'), false);
   const usd = view(body('needs_shipping_address', { next_action: undefined }), { collectShipping: true });
   assert.equal(usd.address_request.country, 'US'); // dollars, no country named: the US, as before
+  const unknown = view(body('needs_shipping_address', { next_action: undefined, totals: {} }), { collectShipping: true });
+  assert.equal(Object.hasOwn(unknown, 'address_request'), false); // no currency to go by: no form, never a guessed country
 });
 
 test('view: a hold beats the address step (no form, the checking screen)', () => {
@@ -279,6 +281,9 @@ test('the request names the purchase\'s one country; unknown or absent reads as 
   assert.equal(readAddressRequest('routing', addressAction({ country: 'KR' }), { now: NOW, currency: 'KRW' }).country, 'KR');
   assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: 'USD' }).country, 'US');
   assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW }).country, 'US');
+  // A currency the view could not read (null: absent or conflicting) is not known to be dollars: no form either.
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: null }), null);
+  assert.equal(readAddressRequest('routing', addressAction({ country: 'US' }), { now: NOW, currency: null }).country, 'US');
 });
 
 test('validation: the phone is read in the purchase\'s country; the country must be exactly it', () => {
@@ -298,6 +303,21 @@ test('validation: the phone is read in the purchase\'s country; the country must
   assert.equal(at('HK', { phone: '00852 2123 4567' }).value.phone, '+85221234567');
   assert.equal(at('KR', { phone: '+82 010-1234-5678' }).value.phone, '+821012345678');
   assert.equal(at('TW', { phone: '+886 0912 345 678' }).value.phone, '+886912345678');
+  // Each market's own international prefixes, followed by its own calling code; another code after one is refused.
+  assert.equal(at('KR', { phone: '001 82 10 1234 5678' }).value.phone, '+821012345678');
+  assert.equal(at('KR', { phone: '00700 82 10 1234 5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '002 886 912 345 678' }).value.phone, '+886912345678');
+  assert.equal(at('HK', { phone: '001 852 9123 4567' }).value.phone, '+85291234567');
+  assert.equal(at('AU', { phone: '0011 61 412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('SG', { phone: '000 65 9123 4567' }).value.phone, '+6591234567');
+  assert.equal(at('JP', { phone: '010 81 90 1234 5678' }).value.phone, '+819012345678');
+  assert.equal(at('US', { phone: '011 1 415 555 0142' }).value.phone, '+14155550142');
+  assert.equal(at('KR', { phone: '001 1 415 555 0142' }).field_errors.phone, 'invalid_phone'); // another code
+  assert.equal(at('HK', { phone: '001 82 10 1234 5678' }).field_errors.phone, 'invalid_phone');
+  assert.equal(at('HK', { phone: '+0 852 9123 4567' }).field_errors.phone, 'invalid_phone'); // no code starts with 0
+  assert.equal(at('KR', { phone: '010-1234-5678' }).value.phone, '+821012345678'); // a Korean mobile, not a prefix
+  assert.equal(at('HK', { phone: `852${'1'.repeat(13)}` }).field_errors.phone, 'invalid_phone'); // over 15 digits
+  assert.equal(at('KR', { phone: `00700 82 ${'1'.repeat(14)}` }).field_errors.phone, 'invalid_phone'); // 16 after the code
   assert.equal(at('CA', { phone: '(613) 555-0142' }).value.phone, '+16135550142');
   assert.equal(at('HK', { phone: '12345' }).field_errors.phone, 'invalid_phone');
   assert.deepEqual(at('HK', { country: 'US' }).field_errors, { country: 'unsupported_country' });
