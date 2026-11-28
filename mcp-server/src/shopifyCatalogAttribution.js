@@ -209,8 +209,11 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
   // A FAILED exchange backs off only the consumers that asked for it (started it or waited on it): the attribution
   // lookups and the Global Catalog shadow search keep separate backoffs, so a shadow-triggered failure never makes a
   // lookup answer failed:no_token (or feed the lookups' breaker), and the reverse.
-  const lookupTokenState = { failedUntilMs: 0 };
-  const searchTokenState = { failedUntilMs: 0 };
+  // `refusedValue`: a token the catalog refused THIS consumer (401/403). That consumer stops using it and exchanges a
+  // fresh one; the other keeps using the cached token until the catalog refuses it too, so a shadow 401 never makes a
+  // lookup wait for a re-exchange inside its 800 ms budget.
+  const lookupTokenState = { failedUntilMs: 0, refusedValue: null };
+  const searchTokenState = { failedUntilMs: 0, refusedValue: null };
   let inflightJoiners = null; // the token states waiting on the exchange in flight
   let consecutiveFailures = 0;
   let breakerOpenUntilMs = 0;
@@ -228,7 +231,7 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
   };
 
   async function bearer(budgetMs, state = lookupTokenState) {
-    if (token && now() < token.refreshAtMs) return token.value;
+    if (token && now() < token.refreshAtMs && token.value !== state.refusedValue) return token.value;
     if (now() < state.failedUntilMs) return null;
     if (!inflight) {
       const clientId = str(env.SHOPIFY_CATALOG_CLIENT_ID);
@@ -338,7 +341,9 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
   /**
    * ONE `search_catalog` call for the Global Catalog shadow lane (src/services/shopifyGlobalCatalogLane.js), over
    * this client's credentials, draft profile and fetch. What it SHARES with lookupTracked: a successfully minted
-   * token (one cache, one exchange at a time) and a 401/403 dropping that token (the catalog refused it for both).
+   * token (one cache, one exchange at a time).
+   * A 401/403 on a search drops the token for the search only (searchTokenState.refusedValue); the lookups keep
+   * theirs until the catalog refuses it to them.
    * What it does NOT share: the token-exchange failure backoff (its own, searchTokenState), the lookups' breaker,
    * their outcome counts and their budget. It sends no `catalog_id` (a shadow search nobody is shown mints no
    * attributed click). Shopify's per-client rate limit is shared by nature; the lane's rate share covers it.
@@ -373,8 +378,9 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
       }),
       timeoutMs: ms,
     }, ms);
-    // The catalog no longer accepts this token: drop it, so the next call (either lane) exchanges a fresh one.
-    if (answer && (answer.status === 401 || answer.status === 403) && token && token.value === value) token = null;
+    // The catalog no longer accepts this token from the search: the search stops using it and its next call exchanges
+    // a fresh one (which then replaces the shared cache). The lookups keep the cached token meanwhile.
+    if (answer && (answer.status === 401 || answer.status === 403)) searchTokenState.refusedValue = value;
     return { sent: true, ...answer };
   }
 

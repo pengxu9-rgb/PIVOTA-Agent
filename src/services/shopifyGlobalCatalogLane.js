@@ -48,10 +48,11 @@
  *     `unauthorized`) skip the lane for BREAKER_OPEN_MS; a 429 opens it at once (the limit it hit is shared with
  *     the attribution lookups). After the window ONE call probes; a failure reopens it at once.
  *
- * THE QUERY SENT. SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `scrub` (default, and what any unknown value
- * means) | `raw` | `none`. Scrub removes email addresses, phone numbers and long digit runs (see scrubQuery),
- * collapses whitespace, and THEN caps at 200 characters; if fewer than two letters or digits are left, nothing is
- * sent (`query_scrubbed_empty`). Raw sends the trimmed query capped at 200. None sends no search (`query_withheld`).
+ * THE QUERY SENT (owner decision: scrub, then send). SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `none`
+ * sends no search (`query_withheld`, the kill switch); anything else, unset included, is `scrub`. There is no mode
+ * that sends the buyer's text unscrubbed. Scrub (THE SCRUB, below) removes email addresses, phone numbers and 7+
+ * digit runs, collapses whitespace, and THEN caps at 200 characters; if fewer than two letters or digits are left,
+ * nothing is sent (`query_scrubbed_empty`).
  *
  * SWITCH: SHOPIFY_GLOBAL_CATALOG_LANE = off (default) | shadow, trimmed and case-insensitive, read per call.
  */
@@ -63,7 +64,7 @@ const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
 const SAMPLE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE';
 const MAX_INSTANCES_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES';
 const QUERY_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_QUERY';
-const QUERY_MODES = Object.freeze({ SCRUB: 'scrub', RAW: 'raw', NONE: 'none' });
+const QUERY_MODES = Object.freeze({ SCRUB: 'scrub', NONE: 'none' });
 const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
 const ON_REFUSAL = 'on is not available until the request judge and seller admission ship';
 
@@ -177,43 +178,112 @@ function perInstanceRateRps(env = process.env) {
   return (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / gatewayMaxInstances(env);
 }
 
-/** What is sent as the query: `scrub` unless the setting says `raw` or `none` exactly. */
+/** What is sent as the query: `none` sends nothing (the kill switch); anything else, unset included, is `scrub`.
+ *  There is deliberately no mode that sends the buyer's text unscrubbed. */
 function readQueryMode(env = process.env) {
   const v = str(env && env[QUERY_FLAG]).toLowerCase();
-  return v === QUERY_MODES.RAW || v === QUERY_MODES.NONE ? v : QUERY_MODES.SCRUB;
+  return v === QUERY_MODES.NONE ? QUERY_MODES.NONE : QUERY_MODES.SCRUB;
 }
 
-// A whitespace-free run holding an `@` with something on either side: an email address (or anything shaped like one).
-const EMAIL_RE = /[^\s@]*[^\s@.]@[^\s@]*[^\s@]/g;
-// A run of digits joined by separators: an optional leading `+` and `(`, then digits, spaces, dots, dashes, slashes
-// and parentheses, starting and ending on a digit.
-const DIGIT_RUN_RE = /\+?\(?\d(?:[\s().\/-]*\d)*/g;
+// THE SCRUB. What it does, in order, on a string of at most SCRUB_INPUT_MAX characters (so every step is bounded):
+//   1. NFKC: full-width forms (＠, ４１５) become their plain forms.
+//   2. Email addresses, written plainly or obfuscated: spaces around `@` ("jane @ example.com"), `(at)` / `[at]` /
+//      `{at}` / `<at>` and `(dot)` / `[dot]`, and the word form "jane at example dot com" / "jane at example.com".
+//      Any whitespace-free token that then holds `@` next to a letter or digit goes.
+//   3. Phone numbers and long digit runs: digit groups (any script: \p{Nd}) joined by short separators (spaces, dots,
+//      commas, underscores, dashes, slashes, parentheses, brackets, `+`) form a run; a run of 7 OR MORE digits goes.
+//      Kept, as product words:
+//        - a number with a unit glued to it (120hz, 128gb, 30ml, 4k): it never joins a run (on its own it still goes
+//          when it has 7+ digits);
+//        - a year range (2023-2024, 1999/2000);
+//        - a space-joined run of under 10 digits holding a year (270 2024): a model number beside a year.
+//      A lone group of 3-4 digits is never removed unless it is part of a 7+ digit run.
+//   OUT OF SCOPE: numbers spelled out in words ("four one five ..."), and personal data with no digits or `@` (a
+//   name, a street): nothing here can tell those from product words.
+const SCRUB_INPUT_MAX = 500; // the gateway's own search-query limit (findProductsMulti/queryLengthLimit DEFAULT_MAX_CHARS)
+const PRE_NORMALIZE_MAX = 2000;
+const RUN_MIN_DIGITS = 7;
+const RUN_SEPARATOR_RE = /^[\s().,_\/\-+\[\]‐-―−]{1,3}$/u;
+const YEAR_RE = /^(?:19|20)\d\d$/;
+const UNIT_AFTER_RE = /^(?:hz|khz|mhz|ghz|gb|tb|mb|kb|ml|cl|dl|l|oz|floz|fl|g|kg|mg|lb|lbs|mm|cm|m|km|in|inch|inches|ft|k|p|w|kw|v|mah|wh|mp|x|pcs|pc|pk|pack|ct|count|s|th|st|nd|rd|yr|yrs|gen|fps|%|")(?![\p{L}\p{N}])/iu;
 
-function isPrivateDigitRun(run) {
-  const digits = run.replace(/\D/g, '');
-  if (digits.length < 7) return false;
-  // A phone number or an id: written with a `+`, a parenthesis, a dot, dash or slash; or a group of 3+ digits; or
-  // 10+ digits in all. What is left is space-separated pairs or singles of under 10 digits (shade or size lists such
-  // as "21 23 25 27"): kept as product words.
-  if (/[+().\/-]/.test(run)) return true;
-  if (run.split(/\s+/).some((g) => g.length >= 3)) return true;
-  return digits.length >= 10;
+/** At most `max` characters, never ending inside a token: a token the cut would split is dropped whole. */
+function boundAtToken(s, max) {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  return /\s/u.test(s[max]) ? cut : cut.replace(/\S+$/u, '');
+}
+
+function scrubEmails(s, note) {
+  let out = s.replace(/\s*@\s*/gu, '@');
+  out = out.replace(/\s*[(\[{<]\s*at\s*[)\]}>]\s*/giu, '@');
+  out = out.replace(/\s*[(\[{<]\s*dot\s*[)\]}>]\s*/giu, '.');
+  // "jane at example dot com", "jane.doe at example.co.uk"
+  out = out.replace(
+    /[\p{L}\p{N}._%+-]+\s+at\s+[\p{L}\p{N}-]+(?:(?:\s*\.\s*|\s+dot\s+)[\p{L}\p{N}-]+)+/giu,
+    () => { note(); return ' '; },
+  );
+  return out.split(/(\s+)/u).map((tok) => {
+    if (/[\p{L}\p{N}]@|@[\p{L}\p{N}]/u.test(tok)) { note(); return ' '; }
+    return tok;
+  }).join('');
+}
+
+function scrubDigitRuns(s, note) {
+  const groups = [];
+  for (const m of s.matchAll(/\p{Nd}+/gu)) {
+    const end = m.index + m[0].length;
+    groups.push({ start: m.index, end, digits: m[0].length, text: m[0], unit: UNIT_AFTER_RE.test(s.slice(end, end + 8)) });
+  }
+  const runs = [];
+  let run = null;
+  for (const g of groups) {
+    const between = run ? s.slice(run.groups[run.groups.length - 1].end, g.start) : '';
+    const prev = run && run.groups[run.groups.length - 1];
+    if (run && !prev.unit && !g.unit && RUN_SEPARATOR_RE.test(between)) {
+      run.groups.push(g);
+      run.seps.push(between);
+    } else {
+      if (run) runs.push(run);
+      run = { groups: [g], seps: [] };
+    }
+  }
+  if (run) runs.push(run);
+  const cuts = [];
+  for (const r of runs) {
+    const digits = r.groups.reduce((n, g) => n + g.digits, 0);
+    if (digits < RUN_MIN_DIGITS) continue;
+    const texts = r.groups.map((g) => g.text);
+    const yearRange = texts.length === 2 && texts.every((t) => YEAR_RE.test(t)) && /^\s*[-\/‐-―]\s*$/u.test(r.seps[0]);
+    const spacesOnly = r.seps.every((x) => /^\s+$/u.test(x));
+    const modelAndYear = spacesOnly && digits < 10 && r.groups.length === 2 && texts.some((t) => YEAR_RE.test(t))
+      && r.groups.every((g) => g.digits <= 4);
+    if (yearRange || modelAndYear) continue;
+    let start = r.groups[0].start;
+    // A leading `+` or `(` belongs to the number.
+    while (start > 0 && /[+(\[]/u.test(s[start - 1])) start -= 1;
+    cuts.push([start, r.groups[r.groups.length - 1].end]);
+  }
+  if (!cuts.length) return s;
+  let out = '';
+  let at = 0;
+  for (const [a, b] of cuts) { out += `${s.slice(at, a)} `; at = b; note(); }
+  return out + s.slice(at);
 }
 
 /**
- * The query with email addresses, phone numbers and long digit runs (7+ digits, split by spaces or dashes too)
- * removed and whitespace collapsed, THEN capped at MAX_QUERY_LENGTH. Returns { text, redactions }.
+ * The query, scrubbed (see THE SCRUB above), whitespace collapsed, THEN capped at MAX_QUERY_LENGTH.
+ * Returns { text, redactions }.
  */
 function scrubQuery(raw) {
   let redactions = 0;
+  const note = () => { redactions += 1; };
   let s = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
-  s = s.replace(EMAIL_RE, () => { redactions += 1; return ' '; });
-  s = s.replace(DIGIT_RUN_RE, (run) => {
-    if (!isPrivateDigitRun(run)) return run;
-    redactions += 1;
-    return ' ';
-  });
-  s = s.replace(/\s+/g, ' ').trim();
+  s = boundAtToken(s, PRE_NORMALIZE_MAX).normalize('NFKC');
+  s = boundAtToken(s, SCRUB_INPUT_MAX);
+  s = scrubEmails(s, note);
+  s = scrubDigitRuns(s, note);
+  s = s.replace(/\s+/gu, ' ').trim();
   return { text: s.slice(0, MAX_QUERY_LENGTH).trim(), redactions };
 }
 
@@ -410,7 +480,9 @@ function createShopifyGlobalCatalogLane(options = {}) {
     : (fn) => { const t = setImmediate(fn); if (t && typeof t.unref === 'function') t.unref(); };
 
   // The bucket starts EMPTY. Its first token arrives at a random point within one refill period (startJitter in
-  // [0, 1), injectable), so instances that start together do not all call in their first second.
+  // [0, 1), injectable), so instances that start together do not all call in their first second. The spread is even
+  // only on average (independent random draws can bunch); that is enough for a shadow lane, whose 429s open its own
+  // breaker and nothing else.
   const startJitter = typeof options.startJitter === 'function' ? options.startJitter : Math.random;
   let jitter = 0;
   try { jitter = Number(startJitter()); } catch { jitter = 0; }
@@ -532,9 +604,7 @@ function createShopifyGlobalCatalogLane(options = {}) {
       if (!rawQuery.trim()) { count(`refused:no_query:${tool}`); return { reason: 'no_query' }; }
       const queryMode = readQueryMode(envOf());
       if (queryMode === QUERY_MODES.NONE) { count('refused:query_withheld'); return { reason: 'query_withheld' }; }
-      const prepared = queryMode === QUERY_MODES.RAW
-        ? { text: rawQuery.trim().slice(0, MAX_QUERY_LENGTH), redactions: 0 }
-        : scrubQuery(rawQuery);
+      const prepared = scrubQuery(rawQuery);
       const query = prepared.text;
       if (!hasProductWords(query)) { count('refused:query_scrubbed_empty'); return { reason: 'query_scrubbed_empty' }; }
       if (request.firstPage === false) { count('skipped:not_first_page'); return { reason: 'not_first_page' }; }
@@ -683,6 +753,7 @@ module.exports = {
   QUERY_FLAG,
   QUERY_MODES,
   MAX_QUERY_LENGTH,
+  SCRUB_INPUT_MAX,
   REASON,
   SOURCE,
   ON_REFUSAL,
