@@ -261,6 +261,12 @@ test('the request names the purchase\'s one country; unknown or absent reads as 
   assert.equal(at({ country: 'kr' }).country, 'KR');
   assert.equal(at({ country: 'GB' }).country, 'US');
   assert.equal(at({}).country, 'US');
+  // No country named for a purchase that is not in dollars: no form (a US one would be refused), never the wrong country.
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: 'HKD' }), null);
+  assert.equal(readAddressRequest('routing', addressAction(), { now: NOW, currency: 'KRW' }), null);
+  assert.equal(readAddressRequest('routing', addressAction({ country: 'KR' }), { now: NOW, currency: 'KRW' }).country, 'KR');
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: 'USD' }).country, 'US');
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW }).country, 'US');
 });
 
 test('validation: the phone is read in the purchase\'s country; the country must be exactly it', () => {
@@ -273,6 +279,13 @@ test('validation: the phone is read in the purchase\'s country; the country must
   assert.equal(at('AU', { phone: '0412 345 678' }).value.phone, '+61412345678');
   assert.equal(at('HK', { phone: '+852 2123 4567' }).value.phone, '+85221234567');
   assert.equal(at('HK', { phone: '852 2123 4567' }).value.phone, '+85221234567'); // the code typed without +
+  // "00" is the international prefix; a trunk 0 kept after the buyer's own code is dropped.
+  assert.equal(at('KR', { phone: '00821012345678' }).value.phone, '+821012345678');
+  assert.equal(at('JP', { phone: '0081 90 1234 5678' }).value.phone, '+819012345678');
+  assert.equal(at('AU', { phone: '0061 412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('HK', { phone: '00852 2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('KR', { phone: '+82 010-1234-5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '+886 0912 345 678' }).value.phone, '+886912345678');
   assert.equal(at('CA', { phone: '(613) 555-0142' }).value.phone, '+16135550142');
   assert.equal(at('HK', { phone: '12345' }).field_errors.phone, 'invalid_phone');
   assert.deepEqual(at('HK', { country: 'US' }).field_errors, { country: 'unsupported_country' });
