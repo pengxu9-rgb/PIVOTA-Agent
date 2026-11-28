@@ -1,0 +1,102 @@
+// THE SHOPIFY GLOBAL CATALOG SHADOW on the partner MCP doors (SHOPIFY_GLOBAL_CATALOG_LANE, default off).
+//
+// `globalCatalogShadowSurface(surface)` is a view of a door's tool surface, applied by src/server.js to exactly the
+// two AUTHENTICATED partner doors: the `/mcp` adapter (over its own views) and the `/ucp/mcp` adapter (over the UCP
+// projection). The public read door, the invoke route and every page, sitemap, export or feed built from them never
+// pass through it.
+//
+// What it does: after the inner surface has ANSWERED a `search_catalog` or `get_offers` call, it hands the call's
+// query, market and that answer (read only, for the seller hosts it names) to the shadow lane
+// (src/services/shopifyGlobalCatalogLane.js), which may schedule one catalog search for after this tick and logs
+// counts. It then returns the inner answer ITSELF: the same reference, never copied, never changed, never waited
+// on. An inner failure is rethrown untouched and observes nothing. Whatever the lane does or throws, the caller's
+// answer is the one it would get with the lane off.
+//
+// get_offers names no query text (only a product id), so its sampled calls are counted as `no_query` and send
+// nothing: looking up the product's title would be an extra read the shadow must not add.
+
+import laneModule from "../../src/services/shopifyGlobalCatalogLane.js";
+import { defaultCatalogAttribution } from "./shopifyCatalogAttribution.js";
+
+const { createShopifyGlobalCatalogLane, OBSERVED_TOOLS } = laneModule;
+
+const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+let defaultLaneInstance = null;
+/** The process's lane: its rate bucket and breaker are per process. Its transport is the catalog client's search. */
+export function defaultGlobalCatalogLane(logger) {
+  if (!defaultLaneInstance) {
+    defaultLaneInstance = createShopifyGlobalCatalogLane({
+      logger,
+      search: (args, opts) => defaultCatalogAttribution().searchCatalog(args, opts),
+    });
+  }
+  return defaultLaneInstance;
+}
+/** Tests only. */
+export function resetDefaultGlobalCatalogLane() { defaultLaneInstance = null; }
+
+/** What the lane needs from one call's arguments, per dialect. Read only. */
+export function shadowRequestOf(toolName, toolArgs, dialect) {
+  const args = isObj(toolArgs) ? toolArgs : {};
+  if (toolName === "search_catalog") {
+    if (dialect === "ucp") {
+      const catalog = isObj(args.catalog) ? args.catalog : {};
+      const context = isObj(catalog.context) ? catalog.context : {};
+      const pagination = isObj(catalog.pagination) ? catalog.pagination : {};
+      return {
+        query: typeof catalog.query === "string" ? catalog.query : "",
+        market: typeof context.address_country === "string" ? context.address_country : "",
+        firstPage: !(typeof pagination.cursor === "string" && pagination.cursor !== ""),
+      };
+    }
+    const page = Number(args.page || 1);
+    return {
+      query: typeof args.query === "string" ? args.query : "",
+      market: typeof args.market === "string" ? args.market : "",
+      firstPage: !(page > 1),
+    };
+  }
+  const holder = dialect === "ucp" && isObj(args.insights) ? args.insights : args;
+  return { query: "", market: typeof holder.market === "string" ? holder.market : "", firstPage: true };
+}
+
+/**
+ * @param {object} surface  a door's tool surface ({ tools, callTool, isCommerceTool? })
+ * @param {{ dialect?: "mcp"|"ucp", lane?: object, log?: object, isSynthetic?: () => boolean }} options
+ */
+export function globalCatalogShadowSurface(surface, { dialect = "mcp", lane, log, isSynthetic } = {}) {
+  if (!surface || typeof surface.callTool !== "function") {
+    throw new Error("globalCatalogShadowSurface requires a surface with callTool");
+  }
+  const door = dialect === "ucp" ? "ucp" : "mcp";
+  const laneOf = () => lane || defaultGlobalCatalogLane(log);
+  const view = {};
+  // Every member of the inner surface, getters kept as getters, so the view lists and describes exactly what it does.
+  const descriptors = Object.getOwnPropertyDescriptors(surface);
+  delete descriptors.callTool;
+  delete descriptors.tools;
+  Object.defineProperties(view, descriptors);
+  Object.defineProperty(view, "tools", { enumerable: true, get: () => surface.tools });
+  Object.defineProperty(view, "callTool", {
+    enumerable: true,
+    value: async function callTool(toolName, toolArgs, ...rest) {
+      const value = await surface.callTool(toolName, toolArgs, ...rest);
+      if (OBSERVED_TOOLS.has(toolName)) {
+        try {
+          let synthetic = false;
+          try { synthetic = typeof isSynthetic === "function" && isSynthetic() === true; } catch { synthetic = true; }
+          laneOf().observe({
+            tool: toolName,
+            dialect: door,
+            ...shadowRequestOf(toolName, toolArgs, door),
+            normalValue: value,
+            synthetic,
+          });
+        } catch { /* the shadow never reaches the answer */ }
+      }
+      return value;
+    },
+  });
+  return Object.freeze(view);
+}
