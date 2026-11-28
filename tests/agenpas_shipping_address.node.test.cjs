@@ -157,6 +157,18 @@ test('view: collection on -> the address screen with the request; off -> the "ad
   assert.equal(Object.hasOwn(off, 'address_request'), false);
 });
 
+test('view: a purchase not in dollars shows the form only when the backend names its country', () => {
+  const hkd = { currency: 'HKD', our_price_minor: 18000 };
+  const named = view(body('routing', { totals: hkd, next_action: addressAction({ country: 'HK' }) }), { collectShipping: true });
+  assert.equal(named.screen, 'shipping_address');
+  assert.equal(named.address_request.country, 'HK');
+  const unnamed = view(body('needs_shipping_address', { totals: hkd, next_action: undefined }), { collectShipping: true });
+  assert.notEqual(unnamed.screen, 'shipping_address'); // never a US form for an HKD purchase
+  assert.equal(Object.hasOwn(unnamed, 'address_request'), false);
+  const usd = view(body('needs_shipping_address', { next_action: undefined }), { collectShipping: true });
+  assert.equal(usd.address_request.country, 'US'); // dollars, no country named: the US, as before
+});
+
 test('view: a hold beats the address step (no form, the checking screen)', () => {
   const held = view(body('routing', { detail: { id: PID, last_error_code: 'money_result_seen' } }), { collectShipping: true });
   assert.equal(held.screen, 'outcome_unknown');
