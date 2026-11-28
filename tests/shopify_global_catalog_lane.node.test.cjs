@@ -870,42 +870,64 @@ test('log: the error paths (thrown, 5xx, JSON-RPC error, tool error, ...) log no
 // --- the query sent (owner decision: scrub, then send) ----------------------------------------------------------
 
 const EMAIL = 'sentinel.buyer+zz@mail-example.com';
-const PHONES = ['+1 (415) 555-0134', '+44 20 7946 0958', '415.555.0134', '0049-30-1234567', '06 12 34 56 78', '(212) 555 0199'];
-const DIGIT_RUNS = ['4111 1111 1111 1111', '9876543210123', '12-34-56-78-90'];
-const PRIVATE = [EMAIL, ...PHONES, ...DIGIT_RUNS];
-const PRIVATE_FRAGMENTS = ['sentinel.buyer', 'mail-example', '555', '7946', '0958', '1234567', '4111', '9876543210123', '56 78', '34-56', '0199'];
+// Every email form the second review found going out unchanged, plus the plain one.
+const EMAILS = [EMAIL, 'jane at example dot com', 'jane(at)x.com', 'jane [at] example [dot] com', 'jane @ example.com',
+  'jane@ example.com', 'jane＠example.com', 'jane.doe at example.co.uk'];
+const PHONES = ['+1 (415) 555-0134', '+44 20 7946 0958', '415.555.0134', '0049-30-1234567', '06 12 34 56 78', '(212) 555 0199',
+  '415-555-0100', '415,555,0100', '415_555_0100', '４１５５５５０１００', '٤١٥ 555 0100', '415 555 0100'];
+const DIGIT_RUNS = ['4111 1111 1111 1111', '9876543210123', '12-34-56-78-90', '12 34 56 78', '06 12 34 56', '1234567'];
+const PRIVATE = [...EMAILS, ...PHONES, ...DIGIT_RUNS];
+const PRIVATE_FRAGMENTS = ['sentinel.buyer', 'mail-example', 'jane', 'example dot', '555', '7946', '0958', '1234567', '4111',
+  '9876543210123', '56 78', '34-56', '0199', '0100', '٤١٥', '４１５'];
+// Product searches that must reach the catalog UNCHANGED.
+const PRODUCT_QUERIES = ['65 inch tv 2024 120hz', 'nike air max 270 2024', '2023-2024 season jersey', 'iphone 15 pro 256gb',
+  'size 10 1/2', 'spf 50 pa++++', 'spf 50 sunscreen', 'iphone 15 128gb case', 'serum 30 ml 2 pack', 'nike 1999/2000 jersey',
+  '4k tv 55 inch', 'polka dot dress', 'eye cream for night', '30ml serum 2 pack 50ml'];
 
-test('scrub: emails, phone numbers in common forms and 7+ digit runs go; product words stay; whitespace collapses', () => {
+test('scrub: every email form, phone form and 7+ digit run goes, the product words around it stay', () => {
   for (const p of PRIVATE) {
-    // (A number written right after a private run joins it and goes too: the scrub errs on removing.)
     const out = lane.scrubQuery(`hydrating   serum ${p} mini 30 ml`);
     assert.equal(out.text, 'hydrating serum mini 30 ml', p);
-    assert.equal(out.redactions, 1, p);
+    assert.ok(out.redactions >= 1, p);
   }
-  // Product numbers are kept: sizes, SPF, model numbers, short shade lists.
-  for (const q of ['spf 50 sunscreen', 'shades 21 23 25 27 lipstick', 'iphone 15 128gb case', 'serum 30 ml 2 pack']) {
-    assert.deepEqual(lane.scrubQuery(q), { text: q, redactions: 0 }, q);
-  }
-  assert.equal(lane.scrubQuery('ABC1234567 brush').text, 'ABC brush', 'a digit run glued to letters goes too');
+  assert.equal(lane.scrubQuery('ABC1234567 brush').text, 'ABC brush', 'a 7+ digit group glued to letters goes too');
+  assert.equal(lane.scrubQuery('serum 12345678gb').text, 'serum gb', 'a unit does not save a 7+ digit group');
   assert.equal(lane.hasProductWords(lane.scrubQuery(`${EMAIL} ${PHONES[0]}`).text), false);
   assert.equal(lane.hasProductWords('a'), false);
   assert.equal(lane.hasProductWords('lip'), true);
 });
 
+test('scrub: product searches go through unchanged (units, lone 3-4 digit groups, year ranges, a model beside a year)', () => {
+  for (const q of PRODUCT_QUERIES) assert.deepEqual(lane.scrubQuery(q), { text: q, redactions: 0 }, q);
+});
+
 test('scrub: the 200-character cap is applied AFTER the scrub', () => {
-  const head = 'hydrating gentle serum';
   const tail = 'tailword';
-  const raw = `${head} ${PRIVATE.join(' ').repeat(3)} ${'x'.repeat(150)} ${tail}`;
-  assert.ok(raw.length > 400);
+  const raw = `${PRIVATE.slice(0, 8).join(' ')} ${'y'.repeat(190)} ${tail}`;
+  assert.ok(raw.length > 200 && raw.length <= lane.SCRUB_INPUT_MAX, String(raw.length));
   const out = lane.scrubQuery(raw).text;
-  assert.ok(out.length <= 200);
-  assert.ok(out.startsWith(head));
-  // Capping first would have cut everything after the private runs; capping after keeps the words that follow them.
-  assert.ok(out.includes('x'.repeat(150)));
-  const short = lane.scrubQuery(`${PRIVATE.join(' ')} ${'y'.repeat(190)} ${tail}`).text;
-  assert.ok(short.endsWith(tail), short);
-  assert.equal(short, `${'y'.repeat(190)} ${tail}`);
-  assert.equal(lane.scrubQuery('z'.repeat(500)).text.length, 200);
+  // Capping first would have sent the private runs and cut the product words; capping after keeps the words.
+  assert.equal(out, `${'y'.repeat(190)} ${tail}`);
+  assert.equal(lane.scrubQuery(`serum ${'z'.repeat(300)}`).text.length, 200);
+});
+
+test('scrub: the input is bounded at 500 characters at a token boundary first; a number cut by the bound goes whole', () => {
+  const pad = `${'serum '.repeat(82)}xx`; // 494 characters
+  const out = lane.scrubQuery(`${pad} 415-555-0100 and more words`);
+  assert.equal(/\d/.test(out.text), false, 'no half of the number survives the bound');
+  assert.ok(out.text.length <= 200);
+  assert.equal(lane.SCRUB_INPUT_MAX, 500);
+});
+
+test('scrub: a 500-character worst case scrubs in well under 50 ms', () => {
+  const worst = ['a'.repeat(500), 'a.'.repeat(250), 'a at '.repeat(100), 'a at b dot '.repeat(45), '1 '.repeat(250), '1-'.repeat(250),
+    'x@'.repeat(250), `${'jane'.repeat(8000)}@example.com`, '９'.repeat(500), '1a'.repeat(250)];
+  for (const w of worst) {
+    const t0 = process.hrtime.bigint();
+    lane.scrubQuery(w);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 50, `${w.slice(0, 12)}...: ${ms} ms`);
+  }
 });
 
 test('scrub: what reaches the transport (and its OUTBOUND body) is the scrubbed text; no sentinel in the body or the logs', async () => {
@@ -920,34 +942,44 @@ test('scrub: what reaches the transport (and its OUTBOUND body) is the scrubbed 
     env: { SHOPIFY_CATALOG_CLIENT_ID: 'id-fixture', SHOPIFY_CATALOG_CLIENT_SECRET: 'secret-fixture', SHOPIFY_CATALOG_DRAFT_PROFILE_URL: 'https://agent.example/p' },
     fetchImpl: fakeFetch,
   });
-  const c = clock();
-  const logger = captureLogger();
-  const seen = [];
-  const l = createShopifyGlobalCatalogLane({
-    env: SHADOW, now: c.now, random: () => 0, startJitter: () => 0, logger,
-    search: (args, opts) => { seen.push(args.query); return client.searchCatalog(args, opts); },
-  });
-  const raw = `I need a gentle hydrating serum, email ${EMAIL} or call ${PHONES.join(' or ')}, card ${DIGIT_RUNS.join(' ')} thanks`;
-  const fields = await l.observe(searchRequest({ query: raw })).done;
-  assert.equal(fields.reason, 'ok');
-  assert.equal(fields.query_mode, 'scrub');
-  assert.ok(fields.query_redactions >= PHONES.length + 1, String(fields.query_redactions));
-  assert.equal(bodies.length, 1);
-  const sent = JSON.parse(bodies[0]).params.arguments.catalog.query;
-  assert.equal(sent, seen[0]);
-  assert.match(sent, /gentle hydrating serum/);
-  assert.match(sent, /thanks$/);
-  for (const s of [...PRIVATE, ...PRIVATE_FRAGMENTS]) {
-    assert.equal(bodies[0].includes(s), false, `outbound body carries ${s}`);
-    assert.equal(JSON.stringify(logger.lines).includes(s), false, `log carries ${s}`);
+  // Three requests (each under the 500-character input bound), together carrying every private form.
+  const chunks = [EMAILS, PHONES, DIGIT_RUNS];
+  for (const chunk of chunks) {
+    const c = clock();
+    const logger = captureLogger();
+    const seen = [];
+    const l = createShopifyGlobalCatalogLane({
+      env: SHADOW, now: c.now, random: () => 0, startJitter: () => 0, logger,
+      search: (args, opts) => { seen.push(args.query); return client.searchCatalog(args, opts); },
+    });
+    const raw = `a gentle hydrating serum, reach me ${chunk.join(' or ')} thanks`;
+    assert.ok(raw.length <= lane.SCRUB_INPUT_MAX, String(raw.length));
+    bodies.length = 0;
+    const fields = await l.observe(searchRequest({ query: raw })).done;
+    assert.equal(fields.reason, 'ok');
+    assert.equal(fields.query_mode, 'scrub');
+    assert.ok(fields.query_redactions >= 1);
+    assert.equal(bodies.length, 1);
+    const sent = JSON.parse(bodies[0]).params.arguments.catalog.query;
+    assert.equal(sent, seen[0]);
+    assert.match(sent, /^a gentle hydrating serum, reach me/);
+    assert.match(sent, /thanks$/);
+    for (const s of [...chunk, ...PRIVATE_FRAGMENTS]) {
+      assert.equal(bodies[0].includes(s), false, `outbound body carries ${s}`);
+      assert.equal(JSON.stringify(logger.lines).includes(s), false, `log carries ${s}`);
+    }
   }
 });
 
-test('query setting: scrub by default (and for any unknown value); raw sends as is; none sends nothing', async () => {
+test('query setting: scrub when unset or invalid (`raw` included: there is no raw mode); none sends nothing', async () => {
   assert.equal(lane.readQueryMode({}), 'scrub');
-  for (const v of ['scrub', 'SCRUB', 'on', 'off', 'redact', '']) assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: v }), 'scrub', v);
-  assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: ' Raw ' }), 'raw');
+  for (const v of ['scrub', 'SCRUB', 'raw', ' Raw ', 'RAW', 'on', 'off', 'redact', '']) {
+    assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: v }), 'scrub', v);
+  }
   assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: 'none' }), 'none');
+  assert.equal(lane.readQueryMode({ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: ' NONE ' }), 'none');
+  assert.equal('RAW' in lane.QUERY_MODES, false);
+  assert.deepEqual(Object.values(lane.QUERY_MODES).sort(), ['none', 'scrub']);
   const raw = `serum ${PHONES[1]}`;
   const run = async (mode) => {
     const c = clock();
@@ -957,7 +989,8 @@ test('query setting: scrub by default (and for any unknown value); raw sends as 
     return { out, calls, l };
   };
   assert.equal((await run(undefined)).calls[0].args.query, 'serum');
-  assert.equal((await run('raw')).calls[0].args.query, raw);
+  assert.equal((await run('raw')).calls[0].args.query, 'serum', 'raw now means scrub');
+  assert.equal((await run('garbage')).calls[0].args.query, 'serum');
   const none = await run('none');
   assert.equal(none.out.reason, 'query_withheld');
   assert.equal(none.calls.length, 0);
@@ -968,4 +1001,8 @@ test('query setting: scrub by default (and for any unknown value); raw sends as 
   assert.equal(l.observe(searchRequest({ query: `${EMAIL} ${PHONES[0]} !` })).reason, 'query_scrubbed_empty');
   assert.equal(calls.length, 0);
   assert.equal(l.laneOutcomes()['refused:query_scrubbed_empty'], 1);
+  // Nothing in the lane source can send the text unscrubbed.
+  const src = fs.readFileSync(path.join(ROOT, 'src/services/shopifyGlobalCatalogLane.js'), 'utf8');
+  assert.equal(/RAW\s*:/.test(src), false);
+  assert.match(src, /const prepared = scrubQuery\(rawQuery\);/);
 });

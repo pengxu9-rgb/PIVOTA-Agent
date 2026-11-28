@@ -6,7 +6,8 @@
 //     page size, and NO catalog_id (a shadow search mints no attributed click);
 //   - the budget bounds the whole call and is handed to the transport as `timeoutMs` (the relay caps there);
 //   - nothing is sent without the client credentials and an https profile URL, or without a budget;
-//   - a MINTED bearer token is shared with the attribution lookups (one exchange serves both), and a 401/403 drops it;
+//   - a MINTED bearer token is shared with the attribution lookups (one exchange serves both); a 401/403 on a search
+//     drops it for the search only, so a lookup never waits for a re-exchange a shadow call caused;
 //   - a FAILED exchange backs off only the consumer that asked for it: a search's token failure never makes a lookup
 //     answer failed:no_token or feed the lookups' breaker, and a lookup's never stops a search;
 //   - a search never moves the attribution lookups' breaker or outcome counts (no behaviour change for them).
@@ -111,7 +112,7 @@ test("searchCatalog: a catalog that does not answer within the budget is a timeo
   assert.ok(Date.now() - started < 1000);
 });
 
-test("searchCatalog: the token is the lookups' own (one exchange serves both), and a 401 drops it", async () => {
+test("searchCatalog: the token is the lookups' own (one exchange serves both), and a 401 makes the search exchange again", async () => {
   let status = 200;
   const f = fakeFetch({ catalog: () => ({ status, json: { jsonrpc: "2.0", id: 1, result: { structuredContent: { products: [] } } } }) });
   const client = createCatalogAttribution({ env: { ...CONFIG }, fetchImpl: f.fn });
@@ -187,4 +188,53 @@ test("token isolation: a lookup's failed exchange never stops a search", async (
   const out = await client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 });
   assert.equal(out.sent, true);
   assert.equal(f.exchanges(), 2);
+});
+
+test("token isolation: a shadow 401 keeps the lookups' token; a slow re-exchange never costs a lookup its budget", async () => {
+  resetAttributionOutcomes();
+  const tokens = [fakeJwt(Math.floor(Date.now() / 1000) + 3600) + "A", fakeJwt(Math.floor(Date.now() / 1000) + 3600) + "B"];
+  let exchange = 0;
+  let hangTokenEndpoint = false;
+  let release = null;
+  let searchStatus = 200;
+  const catalogAuth = [];
+  const fn = async (url, init = {}) => {
+    if (String(url) === TOKEN_ENDPOINT) {
+      if (hangTokenEndpoint) await new Promise((r) => { release = r; });
+      const value = tokens[Math.min(exchange, tokens.length - 1)];
+      exchange += 1;
+      return new Response(JSON.stringify({ access_token: value }), { status: 200 });
+    }
+    const body = JSON.parse(init.body);
+    catalogAuth.push([body.params.name, init.headers.authorization]);
+    const status = body.params.name === "search_catalog" ? searchStatus : 200;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { products: [] } } }), { status });
+  };
+  const client = createCatalogAttribution({ env: { ...CONFIG }, fetchImpl: fn });
+  const lookup = () => client.lookupTracked(["gid://shopify/ProductVariant/123"], { market: "US", sellerHost: "store.example.com", budgetMs: 800 });
+  assert.equal((await lookup()).reason, null);
+  assert.equal(exchange, 1);
+  searchStatus = 401;
+  assert.equal((await client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 })).status, 401);
+  // The token endpoint is now slower than any lookup budget: the lookup still runs on its own (cached) token.
+  hangTokenEndpoint = true;
+  const started = Date.now();
+  assert.equal((await lookup()).reason, null, "the lookup did not wait for an exchange");
+  assert.ok(Date.now() - started < 800);
+  assert.equal(exchange, 1);
+  assert.deepEqual(catalogAuth.at(-1), ["lookup_catalog", `Bearer ${tokens[0]}`]);
+  assert.equal(attributionOutcomes()["failed:no_token"], undefined);
+  // The search, meanwhile, will not reuse the token it was refused: it exchanges (here, slowly) for a fresh one.
+  searchStatus = 200;
+  const pending = client.searchCatalog({ query: "q", country: "US", limit: 10 }, { budgetMs: 1500 });
+  for (let i = 0; i < 20 && !release; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(typeof release, "function", "the search asked for a new token");
+  hangTokenEndpoint = false;
+  release();
+  assert.equal((await pending).status, 200);
+  assert.deepEqual(catalogAuth.at(-1), ["search_catalog", `Bearer ${tokens[1]}`]);
+  // The fresh token replaces the shared cache, and the lookups use it from then on.
+  await lookup();
+  assert.deepEqual(catalogAuth.at(-1), ["lookup_catalog", `Bearer ${tokens[1]}`]);
+  assert.equal(exchange, 2);
 });
