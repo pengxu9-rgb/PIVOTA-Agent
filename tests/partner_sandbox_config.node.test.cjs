@@ -327,6 +327,7 @@ const REAL_READERS = {
   GET_OFFERS_LIVE_CART: (env) => require('../src/services/offerLiveVerification').liveCartMode(env) !== 'off',
   SERVE_LIVE_MERCHANT_PRICE: (env) => require('../src/api/gateway/access/invokeAuthEmergencyFallback').parseBooleanEnv(env.SERVE_LIVE_MERCHANT_PRICE, false),
   CAFE24_CATALOG_SEARCH: (env) => require('../src/services/cafe24GlobalCatalog').readMode(env) !== 'off',
+  SHOPIFY_GLOBAL_CATALOG_LANE: (env) => require('../src/services/shopifyGlobalCatalogLane').readMode(env) !== 'off',
   CATALOG_IMAGE_CACHE_BOOTSTRAP_ENABLED: (env) => require('../src/services/externalSeedImageCacheBootstrap').buildBootstrapConfig(env).enabled,
   CATALOG_IMAGE_CACHE_JOB_RUNNER_ENABLED: (env) => require('../src/services/externalSeedImageCacheJobRunner').buildRunnerConfig(env).enabled,
 };

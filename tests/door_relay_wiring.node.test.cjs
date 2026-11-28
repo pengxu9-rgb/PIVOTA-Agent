@@ -212,6 +212,34 @@ describe('Shopify catalog attribution default fetch', () => {
       'no direct call to the catalog or its token endpoint');
   });
 
+  test('on + URL: the Global Catalog shadow search (searchCatalog) goes through the relay with the lane budget', async () => {
+    Object.assign(process.env, {
+      MERCHANT_DOOR_RELAY: 'on',
+      MERCHANT_DOOR_RELAY_URL: RELAY,
+      SHOPIFY_CATALOG_CLIENT_ID: 'client-id-fixture',
+      SHOPIFY_CATALOG_CLIENT_SECRET: 'client-secret-fixture',
+      SHOPIFY_CATALOG_DRAFT_PROFILE_URL: 'https://agent.example/.well-known/ucp-agent-catalog-draft',
+    });
+    const shopifyToken = jwt({ exp: Math.floor(Date.now() / 1000) + 3600, kind: 'shopify-token-fixture' });
+    stubFetch((payload) => {
+      if (payload.url === attribution.TOKEN_ENDPOINT) return { json: { access_token: shopifyToken } };
+      return { json: { jsonrpc: '2.0', id: 1, result: { structuredContent: { products: [] } } } };
+    });
+    attribution.resetDefaultCatalogAttribution();
+    let out;
+    try {
+      out = await attribution.defaultCatalogAttribution().searchCatalog({ query: 'example', country: 'US', limit: 10 }, { budgetMs: 1500 });
+    } finally {
+      attribution.resetDefaultCatalogAttribution();
+    }
+    assert.equal(out.status, 200);
+    const hops = relayHops().map((h) => JSON.parse(h.init.body));
+    assert.deepEqual(hops.map((p) => p.url), [attribution.TOKEN_ENDPOINT, attribution.CATALOG_ENDPOINT]);
+    assert.ok(hops[1].timeout_ms > 0 && hops[1].timeout_ms <= 1500, 'the relay caps the catalog call at what is left of the lane budget');
+    assert.equal(httpsCalls.length, 0);
+    assert.equal(fetchCalls.some((c) => c.url === attribution.CATALOG_ENDPOINT), false, 'no direct call to the catalog');
+  });
+
   test('attributionFetch and the buyer client share one relay fetch per origin (one token cache)', async () => {
     const env = { MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: RELAY };
     assert.equal(attribution.attributionFetch(env), merchantDoorFetchFromEnv({ env }));

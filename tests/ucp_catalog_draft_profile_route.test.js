@@ -4,7 +4,7 @@
 // a cart or a checkout. The store profile at /.well-known/ucp-agent is unaffected.
 const request = require('supertest');
 
-const KEYS = ['SHOPIFY_CATALOG_ATTRIBUTION', 'SHOPIFY_CATALOG_DRAFT_PROFILE_URL', 'UCP_BUYER_AGENT_PROFILE_ENABLED'];
+const KEYS = ['SHOPIFY_CATALOG_ATTRIBUTION', 'SHOPIFY_CATALOG_DRAFT_PROFILE_URL', 'UCP_BUYER_AGENT_PROFILE_ENABLED', 'SHOPIFY_GLOBAL_CATALOG_LANE'];
 
 describe('GET /.well-known/ucp-agent-catalog-draft', () => {
   let saved;
@@ -55,6 +55,24 @@ describe('GET /.well-known/ucp-agent-catalog-draft', () => {
     const resp = await request(app).get('/.well-known/ucp-agent-catalog-draft').set('Host', 'agent.example');
     expect(resp.status).toBe(200);
     expect(resp.body.ucp.profile_url).toBeUndefined();
+  });
+
+  // The Global Catalog shadow lane (src/services/shopifyGlobalCatalogLane.js) sends this profile on its searches.
+  test('lit while the Global Catalog shadow lane is on, with attribution off', async () => {
+    process.env.SHOPIFY_GLOBAL_CATALOG_LANE = ' Shadow ';
+    process.env.SHOPIFY_CATALOG_DRAFT_PROFILE_URL = 'https://agent.example/.well-known/ucp-agent-catalog-draft';
+    const app = require('../src/server');
+    const resp = await request(app).get('/.well-known/ucp-agent-catalog-draft');
+    expect(resp.status).toBe(200);
+    expect(resp.body.ucp.version).toBe('draft');
+    expect(resp.body.ucp.profile_url).toBe('https://agent.example/.well-known/ucp-agent-catalog-draft');
+  });
+
+  test.each(['on', 'enforce', 'off'])('dark while the lane switch is %s (not a mode that runs)', async (value) => {
+    process.env.SHOPIFY_GLOBAL_CATALOG_LANE = value;
+    const app = require('../src/server');
+    const resp = await request(app).get('/.well-known/ucp-agent-catalog-draft');
+    expect(resp.status).toBe(404);
   });
 
   test('the store profile is unchanged and still dark by default', async () => {

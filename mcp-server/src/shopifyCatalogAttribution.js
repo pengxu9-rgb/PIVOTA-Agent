@@ -326,7 +326,47 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
     return { tracked, reason: failure };
   }
 
-  return { lookupTracked };
+  /**
+   * ONE `search_catalog` call for the Global Catalog shadow lane (src/services/shopifyGlobalCatalogLane.js), over
+   * this client's token cache and fetch. It shares nothing else with lookupTracked: not its breaker, not its outcome
+   * counts, not its budget, and it sends no `catalog_id` (a shadow search nobody is shown mints no attributed click).
+   * The transport only: the lane decides whether to call, and classifies and counts the answer. Never throws.
+   *   searchCatalog({ query, country, limit }, { budgetMs }) ->
+   *     { sent: false, reason: "not_configured" | "no_budget" | "no_token" }
+   *     | { sent: true, timedOut: true } | { sent: true, error: true } | { sent: true, status, body }
+   * `budgetMs` bounds the whole call (token wait included) and is also handed to the transport as `timeoutMs`, so the
+   * door relay caps its own call there. The query goes to the catalog and nowhere else: never into a log or a URL.
+   */
+  async function searchCatalog({ query, country, limit } = {}, { budgetMs } = {}) {
+    const profile = str(env.SHOPIFY_CATALOG_DRAFT_PROFILE_URL);
+    if (!profile || !/^https:\/\//.test(profile) || !str(env.SHOPIFY_CATALOG_CLIENT_ID) || !str(env.SHOPIFY_CATALOG_CLIENT_SECRET)) {
+      return { sent: false, reason: "not_configured" };
+    }
+    if (!(budgetMs > 0)) return { sent: false, reason: "no_budget" };
+    const startedAt = now();
+    const left = () => budgetMs - (now() - startedAt);
+    const value = await bearer(left());
+    if (!value) return { sent: false, reason: "no_token" };
+    const ms = left();
+    if (!(ms > 0)) return { sent: true, timedOut: true };
+    const answer = await fetchWithin(fetchImpl, CATALOG_ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${value}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "search_catalog", arguments: {
+          meta: { "ucp-agent": { profile } },
+          catalog: { query: String(query), context: { address_country: country }, pagination: { limit } },
+        } },
+      }),
+      timeoutMs: ms,
+    }, ms);
+    // The catalog no longer accepts this token: drop it, so the next call (either lane) exchanges a fresh one.
+    if (answer && (answer.status === 401 || answer.status === 403) && token && token.value === value) token = null;
+    return { sent: true, ...answer };
+  }
+
+  return { lookupTracked, searchCatalog };
 }
 
 let defaultClient = null;

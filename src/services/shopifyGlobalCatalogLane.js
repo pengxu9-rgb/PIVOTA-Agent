@@ -1,0 +1,597 @@
+'use strict';
+
+/*
+ * SHOPIFY GLOBAL CATALOG LANE: SHADOW ONLY. Serves nothing.
+ *
+ * WHAT IT IS. Shopify's Global Catalog (its UCP catalog MCP server: search_catalog / lookup_catalog / get_product)
+ * covers every Shopify merchant, far more than we store. Tier 2 adds a request-time lane over it for partner agents.
+ * This module is that lane's SHADOW step: beside a sampled share of partner-door `search_catalog` / `get_offers`
+ * answers it runs ONE catalog search for the same query and market, after the answer has been handed back, and logs
+ * COUNTS. The partner's answer is never changed, delayed or added to.
+ *
+ * WHY NOT MORE. Serving ("on") needs an in-request match judge (is the catalog's product the one asked for?) and
+ * seller admission (ADR-033) at the seller's own door. Neither exists yet, so `on` is NOT a mode here: any value but
+ * `shadow` is off, and `on` itself is refused with one warning. No function in this module hands a catalog product,
+ * URL, id or price to any caller. catalogVariantToOffer (below) is the mapping the "on" step will use; it is pure,
+ * tested, and wired to nothing.
+ *
+ * WHERE. Only the two AUTHENTICATED partner MCP doors (/mcp and /ucp/mcp), through the door view in
+ * mcp-server/src/globalCatalogShadowDoor.js. Never the public read door, the invoke route, portal, SEO pages,
+ * sitemaps, exports, feeds or recommendations (tests/shopify_global_catalog_lane.node.test.cjs reads the wiring).
+ * A synthetic call (our own eval traffic) is never observed.
+ *
+ * NOTHING IS KEPT. ADR-031 Am1's open dependency 1 (may anything from the Global Catalog be stored?) is unanswered,
+ * and the catalog's terms are read as forbidding it. So: no DB write, no cache, no file, no memo across requests.
+ * The answer is reduced to counts inside the call and dropped. The log line carries counts and allowlisted codes
+ * only: never the query, a seller domain, an id, a URL, a checkout_url or a price.
+ *
+ * TRANSPORT. The catalog client in mcp-server/src/shopifyCatalogAttribution.js (searchCatalog): its token cache,
+ * its client credentials, its catalog endpoint and its fetch (which follows the merchant door relay switch). This
+ * module never opens a connection itself; the door view injects that client's searchCatalog.
+ *
+ * BOUNDS (all per process).
+ *   - Sampling: one in SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE eligible requests (an integer 1..1000000, default 20).
+ *   - Rate cap: a token bucket. Shopify allows CLIENT_WIDE_LIMIT_RPS (5/s) per API client across ALL our gateway
+ *     instances, and the attribution lookups use the same client. This lane takes at most LANE_SHARE_OF_CLIENT of
+ *     it: PER_INSTANCE_RATE_RPS = 5 * 0.5 / GATEWAY_MAX_INSTANCES (20, the prod max-instances in the backend repo's
+ *     infra/gcp/deploy_gateway.sh) = 0.125/s, one call per 8 s per instance, bucket capacity 1.
+ *     PER_INSTANCE_RATE_RPS * GATEWAY_MAX_INSTANCES <= the client-wide limit is pinned by a test.
+ *   - At most MAX_IN_FLIGHT call at a time, no retry, a hard CALL_BUDGET_MS (token wait included; also handed to the
+ *     transport, so the relay caps its own call there).
+ *   - A breaker: BREAKER_FAILURES failed calls in a row (timeout, network, 401/403, 429, 5xx, no token,
+ *     `unauthorized`) skip the lane for BREAKER_OPEN_MS; a 429 opens it at once (the limit it hit is shared with
+ *     the attribution lookups). After the window ONE call probes; a failure reopens it at once.
+ *
+ * SWITCH: SHOPIFY_GLOBAL_CATALOG_LANE = off (default) | shadow, trimmed and case-insensitive, read per call.
+ */
+
+const { majorUnitsOf } = require('./merchantVariantSource');
+
+const SOURCE = 'shopify_global_catalog';
+const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
+const SAMPLE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE';
+const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
+const ON_REFUSAL = 'on is not available until the request judge and seller admission ship';
+
+const DEFAULT_SAMPLE_ONE_IN = 20;
+const MAX_SAMPLE_ONE_IN = 1000000;
+const CALL_BUDGET_MS = 1500;
+const SEARCH_LIMIT = 10;
+const MAX_QUERY_LENGTH = 200;
+const DEFAULT_COUNTRY = 'US'; // the doors' own assumed market when a request names none (decision D-10)
+
+// THE RATE CAP. See BOUNDS above; tests pin the product against the client-wide limit.
+const CLIENT_WIDE_LIMIT_RPS = 5;
+const GATEWAY_MAX_INSTANCES = 20;
+const LANE_SHARE_OF_CLIENT = 0.5;
+const PER_INSTANCE_RATE_RPS = (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / GATEWAY_MAX_INSTANCES;
+const BUCKET_CAPACITY = 1;
+const MAX_IN_FLIGHT = 1;
+
+const BREAKER_FAILURES = 3;
+const BREAKER_OPEN_MS = 60 * 1000;
+
+const OBSERVED_TOOLS = Object.freeze(new Set(['search_catalog', 'get_offers']));
+
+// A server-supplied STRING code is logged only when it is one of these; any other string is 'other' (a one-word code
+// can still be the query echoed back). Integer JSON-RPC codes are logged as they are.
+const KNOWN_CODES = Object.freeze(new Set([
+  'invalid_request', 'invalid_params', 'invalid_argument', 'not_found', 'unauthorized', 'forbidden',
+  'rate_limited', 'too_many_requests', 'internal_error', 'unavailable', 'timeout',
+  'unsupported_country', 'unsupported_currency', 'unsupported_version', 'version_unsupported',
+  'capability_unsupported', 'profile_unreachable', 'profile_invalid', 'invalid_profile',
+]));
+
+const REASON = Object.freeze({
+  OK: 'ok',
+  NOT_CONFIGURED: 'not_configured',
+  NO_BUDGET: 'no_budget',
+  NO_TOKEN: 'no_token',
+  NO_TRANSPORT: 'no_transport',
+  TIMEOUT: 'timeout',
+  NETWORK: 'network',
+  RATE_LIMITED: 'rate_limited',
+  TOKEN_REFUSED: 'token_refused',
+  HTTP_5XX: 'http_5xx',
+  HTTP_4XX: 'http_4xx',
+  UNPARSEABLE: 'unparseable',
+  MCP_ERROR: 'mcp_error',
+  TOOL_ERROR: 'tool_error',
+  UNAUTHORIZED: 'unauthorized',
+  SCHEMA_MISMATCH: 'schema_mismatch',
+});
+
+// Outcomes that say the catalog (or our access to it) is failing: they feed the breaker.
+const BREAKER_REASONS = Object.freeze(new Set([
+  REASON.NO_TOKEN, REASON.TIMEOUT, REASON.NETWORK, REASON.RATE_LIMITED, REASON.TOKEN_REFUSED,
+  REASON.HTTP_5XX, REASON.UNAUTHORIZED,
+]));
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const str = (v) => (v == null ? '' : String(v).trim());
+
+// One warning per distinct unknown value, per process.
+const warnedValues = new Set();
+
+/** The value as it may appear in a log line: our own config, clipped, and only plain characters. */
+function printableModeValue(raw) {
+  return String(raw).slice(0, 32).replace(/[^A-Za-z0-9_.-]/g, '?');
+}
+
+/**
+ * The switch, read per call. `shadow` is the only on-word; unset, blank and `off` are off silently; any other value
+ * (`on` included) is off with ONE warning naming it.
+ */
+function readMode(env = process.env, { warn } = {}) {
+  const raw = str(env && env[MODE_FLAG]);
+  const v = raw.toLowerCase();
+  if (v === MODES.SHADOW) return MODES.SHADOW;
+  if (v && v !== MODES.OFF && !warnedValues.has(v)) {
+    warnedValues.add(v);
+    try {
+      if (typeof warn === 'function') {
+        warn({ event: 'shopify_global_catalog_lane_mode_refused', flag: MODE_FLAG, value: printableModeValue(raw) },
+          `${MODE_FLAG}=${printableModeValue(raw)} is not a mode and is read as off: ${ON_REFUSAL}`);
+      }
+    } catch { /* a log failure changes nothing */ }
+  }
+  return MODES.OFF;
+}
+
+/** Tests only: forget which unknown values were warned about. */
+function resetModeWarningsForTest() { warnedValues.clear(); }
+
+/** One in N: an integer 1..MAX_SAMPLE_ONE_IN; anything else is the default. */
+function sampleOneIn(env = process.env) {
+  const raw = str(env && env[SAMPLE_FLAG]);
+  if (!/^\d+$/.test(raw)) return DEFAULT_SAMPLE_ONE_IN;
+  const n = Number(raw);
+  return n >= 1 && n <= MAX_SAMPLE_ONE_IN ? n : DEFAULT_SAMPLE_ONE_IN;
+}
+
+/** A server-supplied code for a log line: an integer as is, a known code as is, any other string 'other', else null. */
+function safeCode(v) {
+  if (Number.isInteger(v)) return v;
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const c = v.trim().toLowerCase();
+  return KNOWN_CODES.has(c) ? c : 'other';
+}
+
+function normalHost(value) {
+  const s = str(value);
+  if (!s) return null;
+  let host = null;
+  if (s.includes('://')) {
+    try { host = new URL(s).hostname; } catch { return null; }
+  } else if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s)) {
+    host = s;
+  }
+  if (!host) return null;
+  return host.toLowerCase().replace(/\.+$/, '').replace(/^www\./, '') || null;
+}
+
+// Our own hosts (redirect and page links on an offer) are not a seller's.
+const OWN_HOST_RE = /(^|\.)pivota\.cc$/;
+// Fields of a normal answer that name where a seller sells. Images, media and tracking links do not.
+const DOMAIN_KEY_RE = /(?:^|_)(?:url|domain|link|host)$/i;
+const NOT_A_SELLER_KEY_RE = /image|media|img|thumb|logo|icon|affiliate|tracking|redirect|profile/i;
+
+/**
+ * The seller hosts the NORMAL path's answer names (search rows or get_offers signals), lower-cased, www. stripped.
+ * Read only: the answer is walked, never written. Bounded depth and breadth.
+ */
+function normalOfferDomains(value) {
+  const out = new Set();
+  const seen = new Set();
+  const walk = (x, depth) => {
+    if (depth > 8 || x === null || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const v of x.slice(0, 200)) walk(v, depth + 1); return; }
+    for (const [k, v] of Object.entries(x)) {
+      if (typeof v === 'string') {
+        if (DOMAIN_KEY_RE.test(k) && !NOT_A_SELLER_KEY_RE.test(k)) {
+          const h = normalHost(v);
+          if (h && !OWN_HOST_RE.test(h)) out.add(h);
+        }
+      } else if (v && typeof v === 'object') {
+        walk(v, depth + 1);
+      }
+    }
+  };
+  try { walk(value, 0); } catch { /* a partial set is still a set */ }
+  return out;
+}
+
+/** The tool payload of a JSON-RPC answer: structuredContent, else the first JSON text content. */
+function toolPayloadOf(result) {
+  if (!isPlainObject(result)) return null;
+  if (isPlainObject(result.structuredContent)) return result.structuredContent;
+  for (const c of Array.isArray(result.content) ? result.content : []) {
+    if (!isPlainObject(c) || typeof c.text !== 'string') continue;
+    try {
+      const parsed = JSON.parse(c.text);
+      if (isPlainObject(parsed)) return parsed;
+    } catch { /* not JSON */ }
+  }
+  return null;
+}
+
+function productsOf(payload) {
+  if (!isPlainObject(payload)) return null;
+  for (const holder of [payload, payload.catalog, payload.data, payload.result]) {
+    if (isPlainObject(holder) && Array.isArray(holder.products)) return holder.products;
+  }
+  return null;
+}
+
+function messagesOf(payload) {
+  if (!isPlainObject(payload)) return [];
+  const list = [payload, payload.ucp, payload.catalog].filter(isPlainObject).flatMap((h) => (Array.isArray(h.messages) ? h.messages : []));
+  return list.filter(isPlainObject);
+}
+
+/**
+ * Classify ONE transport answer. Returns { reason, sent, http_status?, error_code?, products? }. Only `ok` carries
+ * products, and they never leave this module.
+ */
+function classifySearchAnswer(answer) {
+  if (!answer || typeof answer !== 'object') return { reason: REASON.UNPARSEABLE, sent: false };
+  if (answer.sent === false) {
+    const known = [REASON.NOT_CONFIGURED, REASON.NO_BUDGET, REASON.NO_TOKEN];
+    return { reason: known.includes(answer.reason) ? answer.reason : REASON.NOT_CONFIGURED, sent: false };
+  }
+  if (answer.timedOut) return { reason: REASON.TIMEOUT, sent: true };
+  if (answer.error) return { reason: REASON.NETWORK, sent: true };
+  const status = Number(answer.status) || 0;
+  const base = { sent: true, http_status: status || undefined };
+  if (status === 429) return { ...base, reason: REASON.RATE_LIMITED };
+  if (status === 401 || status === 403) return { ...base, reason: REASON.TOKEN_REFUSED };
+  if (status >= 500) return { ...base, reason: REASON.HTTP_5XX };
+  if (status !== 200) return { ...base, reason: REASON.HTTP_4XX };
+  const body = answer.body;
+  if (!isPlainObject(body)) return { ...base, reason: REASON.UNPARSEABLE };
+  if (isPlainObject(body.error)) return { ...base, reason: REASON.MCP_ERROR, error_code: safeCode(body.error.code) };
+  const result = isPlainObject(body.result) ? body.result : null;
+  if (!result) return { ...base, reason: REASON.SCHEMA_MISMATCH };
+  const payload = toolPayloadOf(result);
+  const messages = messagesOf(payload);
+  const errorMessage = messages.find((m) => str(m.type).toLowerCase() === 'error' || str(m.code).toLowerCase() === 'unauthorized');
+  if (messages.some((m) => str(m.code).toLowerCase() === 'unauthorized')) {
+    return { ...base, reason: REASON.UNAUTHORIZED, error_code: 'unauthorized' };
+  }
+  if (result.isError === true) {
+    return { ...base, reason: REASON.TOOL_ERROR, error_code: errorMessage ? safeCode(errorMessage.code) : null };
+  }
+  const products = productsOf(payload);
+  if (!products) {
+    return { ...base, reason: REASON.SCHEMA_MISMATCH, error_code: errorMessage ? safeCode(errorMessage.code) : null };
+  }
+  return { ...base, reason: REASON.OK, products };
+}
+
+function sellerKeyOf(seller) {
+  if (!isPlainObject(seller)) return null;
+  const d = normalHost(seller.domain);
+  if (d) return `d:${d}`;
+  const gid = str(seller.gid || seller.id);
+  return gid ? `g:${gid}` : null;
+}
+
+/**
+ * Counts for the shadow log line, from the catalog's products and the normal answer's seller hosts. Counts only.
+ * A seller is "known" when ANY host it is named by (its domain, a variant's url or checkout_url, the product's url)
+ * is one the normal answer named: the catalog can name a shop by its myshopify domain while our rows name its
+ * storefront's own.
+ */
+function summarizeCatalogAnswer(products, normalDomains = new Set()) {
+  const sellers = new Map(); // key -> known
+  const out = {
+    result_count: 0,
+    variant_count: 0,
+    seller_count: 0,
+    sellers_not_in_normal: 0,
+    native_checkout_variants: 0,
+    available_variants: 0,
+    normal_domain_count: normalDomains.size,
+  };
+  for (const p of Array.isArray(products) ? products : []) {
+    if (!isPlainObject(p)) continue;
+    out.result_count += 1;
+    const variants = (Array.isArray(p.variants) ? p.variants : []).filter(isPlainObject);
+    out.variant_count += variants.length;
+    for (const v of variants) {
+      if (isPlainObject(v.eligible) && v.eligible.native_checkout === true) out.native_checkout_variants += 1;
+      if (isPlainObject(v.availability) && v.availability.available === true) out.available_variants += 1;
+    }
+    // A product with no variant still names its seller.
+    for (const v of variants.length ? variants : [{}]) {
+      const seller = isPlainObject(v.seller) ? v.seller : (isPlainObject(p.seller) ? p.seller : null);
+      const key = sellerKeyOf(seller);
+      if (!key) continue;
+      const hosts = [seller && seller.domain, v.url, v.checkout_url, p.url].map(normalHost).filter(Boolean);
+      const known = hosts.some((h) => normalDomains.has(h));
+      sellers.set(key, sellers.get(key) === true || known);
+    }
+  }
+  out.seller_count = sellers.size;
+  for (const known of sellers.values()) if (!known) out.sellers_not_in_normal += 1;
+  return out;
+}
+
+/**
+ * The lane. One per process by default (the door view's); tests build their own with a fake transport and clock.
+ *
+ * @param {{
+ *   search?: (args: {query: string, country: string, limit: number}, opts: {budgetMs: number}) => Promise<object>,
+ *   env?: object, now?: () => number, random?: () => number, logger?: object, schedule?: (fn: Function) => void,
+ * }} options
+ */
+function createShopifyGlobalCatalogLane(options = {}) {
+  const now = typeof options.now === 'function' ? options.now : Date.now;
+  const random = typeof options.random === 'function' ? options.random : Math.random;
+  const envOf = () => options.env || process.env;
+  const logger = options.logger || null;
+  const search = typeof options.search === 'function' ? options.search : null;
+  const schedule = typeof options.schedule === 'function'
+    ? options.schedule
+    : (fn) => { const t = setImmediate(fn); if (t && typeof t.unref === 'function') t.unref(); };
+
+  let tokens = BUCKET_CAPACITY;
+  let refilledAtMs = now();
+  let inFlight = 0;
+  let consecutiveFailures = 0;
+  let breakerOpenUntilMs = 0;
+  let halfOpen = false;
+  let probing = false;
+  const outcomes = new Map();
+  const count = (k) => outcomes.set(k, (outcomes.get(k) || 0) + 1);
+
+  const warn = (fields, msg) => {
+    if (logger && typeof logger.warn === 'function') logger.warn(fields, msg);
+  };
+  const info = (fields, msg) => {
+    try { if (logger && typeof logger.info === 'function') logger.info(fields, msg); } catch { /* never reaches a caller */ }
+  };
+
+  function takeToken() {
+    const t = now();
+    const elapsed = Math.max(0, t - refilledAtMs);
+    tokens = Math.min(BUCKET_CAPACITY, tokens + (elapsed / 1000) * PER_INSTANCE_RATE_RPS);
+    refilledAtMs = t;
+    // The refill is summed in small floating-point steps: a whole token that is 1e-9 short is still a token.
+    if (tokens < 1 - 1e-9) return false;
+    tokens -= 1;
+    return true;
+  }
+
+  function breakerRefuses() {
+    if (now() < breakerOpenUntilMs) return true;
+    return halfOpen && probing;
+  }
+
+  function noteOutcome(reason) {
+    probing = false;
+    if (!BREAKER_REASONS.has(reason)) {
+      if (reason === REASON.OK || reason === REASON.HTTP_4XX || reason === REASON.MCP_ERROR
+        || reason === REASON.TOOL_ERROR || reason === REASON.SCHEMA_MISMATCH || reason === REASON.UNPARSEABLE) {
+        // The catalog answered: the breaker closes.
+        consecutiveFailures = 0;
+        halfOpen = false;
+      }
+      return;
+    }
+    consecutiveFailures += 1;
+    if (reason === REASON.RATE_LIMITED || halfOpen || consecutiveFailures >= BREAKER_FAILURES) {
+      breakerOpenUntilMs = now() + BREAKER_OPEN_MS;
+      halfOpen = true;
+      consecutiveFailures = 0;
+      count('breaker:opened');
+    }
+  }
+
+  async function runOne({ query, country, tool, dialect, oneIn, normalDomains }) {
+    const started = now();
+    let classified;
+    try {
+      const answer = search
+        ? await search({ query, country, limit: SEARCH_LIMIT }, { budgetMs: CALL_BUDGET_MS })
+        : { sent: false, reason: REASON.NO_TRANSPORT };
+      classified = answer && answer.reason === REASON.NO_TRANSPORT
+        ? { reason: REASON.NO_TRANSPORT, sent: false }
+        : classifySearchAnswer(answer);
+    } catch {
+      classified = { reason: REASON.NETWORK, sent: true };
+    } finally {
+      inFlight -= 1;
+    }
+    noteOutcome(classified.reason);
+    count(`${classified.sent ? 'sent' : 'not_sent'}:${classified.reason}`);
+    const fields = {
+      event: 'shopify_global_catalog_shadow',
+      tool,
+      dialect,
+      sampled: true,
+      sample_one_in: oneIn,
+      market: country,
+      reason: classified.reason,
+      sent: classified.sent === true,
+      latency_ms: Math.max(0, now() - started),
+      http_status: classified.http_status,
+      error_code: classified.error_code === undefined ? null : classified.error_code,
+      ...summarizeCatalogAnswer(classified.reason === REASON.OK ? classified.products : [], normalDomains),
+    };
+    info(fields, 'shopify global catalog shadow search');
+    return fields;
+  }
+
+  /**
+   * SHADOW, beside one partner-door answer. Synchronous and cheap: it decides, and if it runs, it schedules the one
+   * catalog call for after the current tick. Never throws. Returns { reason, done? } where `done` (only when a call
+   * was scheduled) resolves to the log line's fields: counts and codes, nothing from the catalog. The door view
+   * discards it.
+   *
+   * @param {{ tool: string, dialect?: string, query?: string, market?: string, firstPage?: boolean,
+   *           normalValue?: any, synthetic?: boolean }} request
+   */
+  function observe(request = {}) {
+    try {
+      if (readMode(envOf(), { warn }) !== MODES.SHADOW) return { reason: 'off' };
+      const tool = OBSERVED_TOOLS.has(request.tool) ? request.tool : null;
+      if (!tool) return { reason: 'not_observed' };
+      if (request.synthetic === true) { count('skipped:synthetic'); return { reason: 'synthetic' }; }
+      const oneIn = sampleOneIn(envOf());
+      if (!(Math.floor(random() * oneIn) === 0)) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
+      const query = str(request.query).slice(0, MAX_QUERY_LENGTH);
+      if (!query) { count(`refused:no_query:${tool}`); return { reason: 'no_query' }; }
+      if (request.firstPage === false) { count('skipped:not_first_page'); return { reason: 'not_first_page' }; }
+      if (breakerRefuses()) { count('refused:breaker'); return { reason: 'breaker_open' }; }
+      if (inFlight >= MAX_IN_FLIGHT) { count('refused:in_flight'); return { reason: 'in_flight_cap' }; }
+      if (!takeToken()) { count('refused:rate_cap'); return { reason: 'rate_cap' }; }
+      const market = str(request.market).toUpperCase();
+      const country = /^[A-Z]{2}$/.test(market) ? market : DEFAULT_COUNTRY;
+      const normalDomains = normalOfferDomains(request.normalValue);
+      const dialect = request.dialect === 'ucp' ? 'ucp' : 'mcp';
+      inFlight += 1;
+      if (halfOpen) probing = true;
+      const done = new Promise((resolve) => {
+        const go = () => runOne({ query, country, tool, dialect, oneIn, normalDomains }).then(resolve, () => resolve(null));
+        try { schedule(go); } catch { go(); }
+      });
+      return { reason: 'scheduled', done };
+    } catch {
+      return { reason: 'error' };
+    }
+  }
+
+  function laneOutcomes() { return Object.fromEntries(outcomes); }
+  function stateForTest() {
+    return { tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing };
+  }
+
+  return { observe, laneOutcomes, stateForTest };
+}
+
+// --- THE "ON" STEP'S MAPPING (wired to nothing) ------------------------------------------------------------------
+
+const MAX_URL_LENGTH = 4096;
+// No whitespace or control character: a URL that would need cleaning is refused, never cleaned.
+const UNSAFE_URL_CHAR_RE = /[\s\u0000-\u001f\u007f]/;
+
+/** An https URL string exactly as given, or null. Never parsed into a new string, never trimmed, never re-encoded. */
+function passThroughUrl(v) {
+  if (typeof v !== 'string' || v.length > MAX_URL_LENGTH || UNSAFE_URL_CHAR_RE.test(v)) return null;
+  if (!/^https:\/\//i.test(v)) return null;
+  try { new URL(v); } catch { return null; } // readable, but the string returned is still `v` itself
+  return v;
+}
+
+/** An opaque id exactly as given (a variant id can itself carry `?shcgid=..&shclid=..`), or null. */
+function passThroughId(v) {
+  if (typeof v !== 'string' || !v || v.length > 1024) return null;
+  return v;
+}
+
+/**
+ * Shopify's attribution parameters (shcgid, shclid, utm_*) as they appear in a URL's query: the raw substrings,
+ * never decoded. A copy for the admission and judge steps to read; the URL itself is what travels.
+ */
+function rawAttributionParams(url) {
+  if (typeof url !== 'string') return null;
+  const q = url.indexOf('?');
+  if (q < 0) return null;
+  const hash = url.indexOf('#', q);
+  const query = url.slice(q + 1, hash < 0 ? undefined : hash);
+  const out = {};
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    const key = eq < 0 ? part : part.slice(0, eq);
+    if (key === 'shcgid' || key === 'shclid' || /^utm_[a-z_]+$/.test(key)) {
+      if (!(key in out)) out[key] = eq < 0 ? '' : part.slice(eq + 1);
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * One Global Catalog variant -> our offer shape, for the future "on" step. PURE and wired to nothing: no runtime
+ * file calls it (a test reads the tree). `url`, `checkout_url` and the variant id travel BYTE FOR BYTE (Shopify's
+ * shcgid / shclid / UTM parameters ride inside them and must reach the buyer untouched); a value that is not a
+ * clean https string is null, never repaired. The seller's domain is kept as given, for admission at its own door.
+ * The offer is never buyable here: the match is unjudged and the seller unadmitted.
+ */
+function catalogVariantToOffer(product, variant) {
+  if (!isPlainObject(product) || !isPlainObject(variant)) return null;
+  const variantId = passThroughId(variant.id);
+  if (!variantId) return null;
+  const seller = isPlainObject(variant.seller) ? variant.seller : (isPlainObject(product.seller) ? product.seller : null);
+  const money = majorUnitsOf(variant.price);
+  const url = passThroughUrl(variant.url !== undefined ? variant.url : product.url);
+  const checkoutUrl = passThroughUrl(variant.checkout_url);
+  const blockers = ['match_unjudged', 'seller_not_admitted'];
+  if (!seller || typeof seller.domain !== 'string' || !seller.domain) blockers.push('seller_unresolved');
+  if (!checkoutUrl) blockers.push('checkout_url_missing');
+  return {
+    source: SOURCE,
+    platform: 'shopify',
+    product_id: passThroughId(product.id),
+    variant_id: variantId,
+    title: typeof product.title === 'string' ? product.title : null,
+    variant_title: typeof variant.title === 'string' ? variant.title : null,
+    url,
+    checkout_url: checkoutUrl,
+    attribution: {
+      checkout_url: rawAttributionParams(checkoutUrl),
+      url: rawAttributionParams(url),
+      variant_id: rawAttributionParams(variantId),
+    },
+    price: money ? money.amount : null,
+    currency: money ? money.currency : null,
+    price_kind: 'catalog_list',
+    in_stock: isPlainObject(variant.availability) && typeof variant.availability.available === 'boolean'
+      ? variant.availability.available : null,
+    native_checkout: isPlainObject(variant.eligible) && typeof variant.eligible.native_checkout === 'boolean'
+      ? variant.eligible.native_checkout : null,
+    seller: seller
+      ? {
+        domain: typeof seller.domain === 'string' && seller.domain ? seller.domain : null,
+        gid: typeof seller.gid === 'string' && seller.gid ? seller.gid : null,
+      }
+      : null,
+    buyable: false,
+    served: false,
+    execution: { eligible: false, blockers },
+    provenance: { source: SOURCE, stored: false },
+  };
+}
+
+module.exports = {
+  createShopifyGlobalCatalogLane,
+  readMode,
+  sampleOneIn,
+  safeCode,
+  classifySearchAnswer,
+  summarizeCatalogAnswer,
+  normalOfferDomains,
+  catalogVariantToOffer,
+  rawAttributionParams,
+  resetModeWarningsForTest,
+  MODES,
+  MODE_FLAG,
+  SAMPLE_FLAG,
+  REASON,
+  SOURCE,
+  ON_REFUSAL,
+  OBSERVED_TOOLS,
+  DEFAULT_SAMPLE_ONE_IN,
+  MAX_SAMPLE_ONE_IN,
+  CALL_BUDGET_MS,
+  SEARCH_LIMIT,
+  CLIENT_WIDE_LIMIT_RPS,
+  GATEWAY_MAX_INSTANCES,
+  LANE_SHARE_OF_CLIENT,
+  PER_INSTANCE_RATE_RPS,
+  BUCKET_CAPACITY,
+  MAX_IN_FLIGHT,
+  BREAKER_FAILURES,
+  BREAKER_OPEN_MS,
+};
