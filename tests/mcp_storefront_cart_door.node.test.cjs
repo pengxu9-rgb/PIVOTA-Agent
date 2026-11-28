@@ -491,9 +491,10 @@ test('the view is wired at the /mcp adapter only; no other door, and nothing bel
   const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const server = read('src/server.js');
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
-  assert.match(server, /createRemoteMcpAdapter\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\)/);
-  // The UCP door projects the bare surface.
-  assert.match(server, /const surface = ucpDialectSurface\(await getCommerceToolSurface\(\)\);/);
+  // Under the outer Shopify Global Catalog shadow view (globalCatalogShadowDoor.js), which answers as what it wraps.
+  assert.match(server, /createRemoteMcpAdapter\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\)/);
+  // The UCP door projects the bare surface (under the same outer shadow view).
+  assert.match(server, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);/);
   assert.equal(server.includes('AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED') && !server.includes('process.env.AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED'), true, 'named in a comment, read nowhere in the server');
   for (const file of ['mcp-server/src/publicReadToolSurface.js', 'mcp-server/src/ucpResponseShaper.js', 'mcp-server/src/ucpArgumentAdapter.js',
     'mcp-server/src/ucpCheckoutEscalation.js', 'mcp-server/src/ucpMerchantDoorPricing.js', 'mcp-server/src/remoteMcpAdapter.js',

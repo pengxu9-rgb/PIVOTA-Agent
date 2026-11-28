@@ -41,10 +41,13 @@ test('THE FLAG ACTS ON /mcp ONLY: the gateway reaches this module through the /m
   // get_offers calls go through that view and a reason already on an empty answer is kept.
   // (Innermost is the door's storefront-cart view, which touches the checkout tools only and is the surface's own
   // answer while AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED is off.)
-  assert.match(server, /return createRemoteMcpAdapter\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  // Outermost of all, the Shopify Global Catalog shadow view (globalCatalogShadowDoor.js), which returns every
+  // answer of the composition it wraps as it is.
+  assert.match(server, /return createRemoteMcpAdapter\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
   assert.equal((server.match(/getOffersEmptyReasonSurface\(/g) || []).length, 1);
-  assert.match(server, /const surface = ucpDialectSurface\(await getCommerceToolSurface\(\)\);/);
+  // The UCP projection of the bare surface, under the same outer shadow view.
+  assert.match(server, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);/);
   // The kernel hop, the executor wiring and the error mapping do not know the flag.
   assert.equal(server.includes("services/partnerDoorOneProductId'"), false);
   assert.equal(server.includes('partnerDoorOneProductIdEnabled'), false);

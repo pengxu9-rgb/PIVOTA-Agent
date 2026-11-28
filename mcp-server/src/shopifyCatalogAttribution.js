@@ -204,9 +204,14 @@ export function resetAttributionOutcomes() { outcomes.clear(); }
  * `tracked` holds only ids that passed isTrackedIdFor. `reason` is null when the lookup answered, else why not.
  */
 export function createCatalogAttribution({ env = process.env, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
-  let token = null; // { value, refreshAtMs }
+  let token = null; // { value, refreshAtMs }: a MINTED token is shared by both consumers (one cache, one exchange)
   let inflight = null;
-  let failedUntilMs = 0;
+  // A FAILED exchange backs off only the consumers that asked for it (started it or waited on it): the attribution
+  // lookups and the Global Catalog shadow search keep separate backoffs, so a shadow-triggered failure never makes a
+  // lookup answer failed:no_token (or feed the lookups' breaker), and the reverse.
+  const lookupTokenState = { failedUntilMs: 0 };
+  const searchTokenState = { failedUntilMs: 0 };
+  let inflightJoiners = null; // the token states waiting on the exchange in flight
   let consecutiveFailures = 0;
   let breakerOpenUntilMs = 0;
   let halfOpen = false; // the breaker has opened at least once and no lookup has answered since
@@ -222,13 +227,16 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
     }
   };
 
-  async function bearer(budgetMs) {
+  async function bearer(budgetMs, state = lookupTokenState) {
     if (token && now() < token.refreshAtMs) return token.value;
-    if (now() < failedUntilMs) return null;
+    if (now() < state.failedUntilMs) return null;
     if (!inflight) {
       const clientId = str(env.SHOPIFY_CATALOG_CLIENT_ID);
       const clientSecret = str(env.SHOPIFY_CATALOG_CLIENT_SECRET);
       if (!clientId || !clientSecret) return null;
+      const joiners = new Set();
+      inflightJoiners = joiners;
+      const failed = (t) => { for (const j of joiners) j.failedUntilMs = t + TOKEN_FAILURE_BACKOFF_MS; return null; };
       inflight = (async () => {
         const res = await fetchWithin(fetchImpl, TOKEN_ENDPOINT, {
           method: "POST",
@@ -236,20 +244,21 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
           body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, grant_type: "client_credentials" }),
         }, TOKEN_EXCHANGE_TIMEOUT_MS);
         const value = res && res.status === 200 && isPlainObject(res.body) ? str(res.body.access_token) : null;
-        if (!value) { failedUntilMs = now() + TOKEN_FAILURE_BACKOFF_MS; return null; }
+        if (!value) return failed(now());
         const t = now();
         const exp = jwtExpiryMs(value);
         // An already expired token is not used. Its life is capped at an hour whatever it claims; with no readable
         // expiry it is trusted for 50 minutes.
-        if (exp !== null && exp <= t) { failedUntilMs = t + TOKEN_FAILURE_BACKOFF_MS; return null; }
+        if (exp !== null && exp <= t) return failed(t);
         const lifetimeEnd = Math.min(exp !== null ? exp : t + TOKEN_FALLBACK_TTL_MS, t + TOKEN_MAX_LIFETIME_MS);
         // Refreshed 5 minutes early. A token that expires sooner than that is reused for a short while (half its
         // remaining life, at most 30 s) instead of being exchanged again on every call.
         const early = lifetimeEnd - TOKEN_REFRESH_SKEW_MS;
         token = { value, refreshAtMs: early > t ? early : t + Math.min(TOKEN_MIN_REUSE_MS, Math.floor((lifetimeEnd - t) / 2)) };
         return value;
-      })().finally(() => { inflight = null; });
+      })().finally(() => { inflight = null; inflightJoiners = null; });
     }
+    if (inflightJoiners) inflightJoiners.add(state);
     // The exchange runs on its own timeout; this call waits only as long as its own budget allows.
     const raced = await Promise.race([inflight, new Promise((r) => { const t = setTimeout(() => r(undefined), Math.max(0, budgetMs)); t.unref?.(); })]);
     return typeof raced === "string" ? raced : null;
@@ -328,8 +337,11 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
 
   /**
    * ONE `search_catalog` call for the Global Catalog shadow lane (src/services/shopifyGlobalCatalogLane.js), over
-   * this client's token cache and fetch. It shares nothing else with lookupTracked: not its breaker, not its outcome
-   * counts, not its budget, and it sends no `catalog_id` (a shadow search nobody is shown mints no attributed click).
+   * this client's credentials, draft profile and fetch. What it SHARES with lookupTracked: a successfully minted
+   * token (one cache, one exchange at a time) and a 401/403 dropping that token (the catalog refused it for both).
+   * What it does NOT share: the token-exchange failure backoff (its own, searchTokenState), the lookups' breaker,
+   * their outcome counts and their budget. It sends no `catalog_id` (a shadow search nobody is shown mints no
+   * attributed click). Shopify's per-client rate limit is shared by nature; the lane's rate share covers it.
    * The transport only: the lane decides whether to call, and classifies and counts the answer. Never throws.
    *   searchCatalog({ query, country, limit }, { budgetMs }) ->
    *     { sent: false, reason: "not_configured" | "no_budget" | "no_token" }
@@ -345,7 +357,7 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
     if (!(budgetMs > 0)) return { sent: false, reason: "no_budget" };
     const startedAt = now();
     const left = () => budgetMs - (now() - startedAt);
-    const value = await bearer(left());
+    const value = await bearer(left(), searchTokenState);
     if (!value) return { sent: false, reason: "no_token" };
     const ms = left();
     if (!(ms > 0)) return { sent: true, timedOut: true };

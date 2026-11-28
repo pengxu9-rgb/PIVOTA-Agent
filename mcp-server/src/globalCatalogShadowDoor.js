@@ -23,18 +23,23 @@ const { createShopifyGlobalCatalogLane, OBSERVED_TOOLS } = laneModule;
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 let defaultLaneInstance = null;
+let defaultLaneTestOptions = {};
 /** The process's lane: its rate bucket and breaker are per process. Its transport is the catalog client's search. */
 export function defaultGlobalCatalogLane(logger) {
   if (!defaultLaneInstance) {
     defaultLaneInstance = createShopifyGlobalCatalogLane({
+      ...defaultLaneTestOptions,
       logger,
       search: (args, opts) => defaultCatalogAttribution().searchCatalog(args, opts),
     });
   }
   return defaultLaneInstance;
 }
-/** Tests only. */
-export function resetDefaultGlobalCatalogLane() { defaultLaneInstance = null; }
+/** Tests only: forget the process lane; the next one is built with `testOptions` (e.g. a fixed startJitter). */
+export function resetDefaultGlobalCatalogLane(testOptions = {}) {
+  defaultLaneInstance = null;
+  defaultLaneTestOptions = { ...testOptions };
+}
 
 /** What the lane needs from one call's arguments, per dialect. Read only. */
 export function shadowRequestOf(toolName, toolArgs, dialect) {
