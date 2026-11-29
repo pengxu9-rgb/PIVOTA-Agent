@@ -22,10 +22,12 @@
  * tables. Migrations are their own group (MIGRATION_BASELINE): a new migration that writes these
  * tables is a writer too, and must still pass once the ADR-033 rule is enforced.
  *
- * SQL comments (`/* ... *\/` and `-- ...`) are stripped inside SQL text first: inside JS/TS string and
- * template literals (a small lexer; code and JS comments are untouched), in .sql files, and in .sh/.py
- * files (there only a `--` standing alone, so command-line flags stay). A write commented out inside a
- * SQL string is therefore not a write. Then the text is whitespace-collapsed (with `\n`/`\t`/`\r`
+ * SQL comments (`/* ... *\/` and `-- ...`) are stripped inside SQL text only, first: inside JS/TS
+ * string and template literals (a small lexer; code and JS comments are untouched), inside Python string
+ * literals, in .sql files, and in the SQL text of .sh files (heredoc bodies and `-c` / `--command`
+ * arguments; a glob elsewhere in a script is not a comment). Not comments: a `--` that begins a flag
+ * (`--no-psqlrc`), a `--` or `/*` inside a '...' SQL literal, and an unterminated `/*`. A write
+ * commented out inside a SQL string is not a write. Then the text is whitespace-collapsed (with `\n`/`\t`/`\r`
  * escapes), so a statement split over lines, or a table name on the line after INSERT INTO / UPDATE,
  * is one string.
  *
@@ -223,15 +225,94 @@ const REQUIRE_RE = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(['"])(\.{
 
 // ── SQL comments ──
 
-const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
-const LINE_COMMENT = /--[^\n]*/g;
-// inside a JS string: up to a real newline or a `\n` escape, whichever comes first
-const LINE_COMMENT_IN_STRING = /--(?:(?!\\n)[^\n])*/g;
-// in a shell or Python file: only a `--` standing alone, so `psql --dbname ...` keeps its flags
-const LINE_COMMENT_STANDALONE = /(?<!\S)--(?=\s|$)[^\n]*/gm;
+/**
+ * `text` without its SQL comments: `/* ... *\/`, and `--` to the end of the line (in a string literal,
+ * also to a `\n` escape). Not comments: a `--` that begins a flag (`--no-psqlrc`, `--word`), anything
+ * inside a '...' SQL literal, and an unterminated `/*` (kept, so a stray one cannot hide the rest).
+ */
+function stripSql(text, inString = false) {
+  if (!text.includes('--') && !text.includes('/*')) return text;
+  const n = text.length;
+  let out = '';
+  let i = 0;
+  let inLiteral = false;
+  while (i < n) {
+    const c = text[i];
+    if (inLiteral) {
+      inLiteral = c !== "'";
+    } else if (c === "'") {
+      inLiteral = true;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const j = text.indexOf('*/', i + 2);
+      if (j >= 0) { out += ' '; i = j + 2; continue; }
+    } else if (c === '-' && text[i + 1] === '-' && !/\w/.test(text[i + 2] || '')) {
+      let j = i + 2;
+      while (j < n && text[j] !== '\n' && !(inString && text[j] === '\\' && text[j + 1] === 'n')) j += 1;
+      out += ' ';
+      i = j;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+const stripInString = (seg) => stripSql(seg, true);
 
-const stripSql = (text, line = LINE_COMMENT) => text.replace(BLOCK_COMMENT, ' ').replace(line, ' ');
-const stripInString = (seg) => stripSql(seg, LINE_COMMENT_IN_STRING);
+function stripSpans(text, spans) {
+  let out = '';
+  let pos = 0;
+  for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+    if (start < pos) continue;
+    out += text.slice(pos, start) + stripSql(text.slice(start, end));
+    pos = end;
+  }
+  return out + text.slice(pos);
+}
+
+// A heredoc body, and the quoted argument of `-c` / `--command`, are the SQL text of a shell script.
+const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n(?<body>[\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/dg;
+const DASH_C = /(?<![\w-])(?:-c|--command)(?:\s+|=)(?:"(?<dq>(?:[^"\\]|\\[\s\S])*)"|'(?<sq>[^']*)')/dg;
+
+/** Only the SQL text of a shell script loses its comments: a glob like `ls /tmp/*.log ... for d in *\/`
+ * elsewhere in the script is not a comment. */
+function stripSqlInShell(src) {
+  if (!src.includes('--') && !src.includes('/*')) return src;
+  const spans = [...src.matchAll(HEREDOC)].map((m) => m.indices.groups.body);
+  for (const m of src.matchAll(DASH_C)) spans.push(m.indices.groups.dq || m.indices.groups.sq);
+  return stripSpans(src, spans);
+}
+
+/** Python: SQL comments are removed inside each string literal only (# comments are skipped, a
+ * one-quote string ends at a newline), as the backend does. */
+function stripSqlInPythonStrings(src) {
+  if (!src.includes('--') && !src.includes('/*')) return src;
+  const n = src.length;
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const c = src[i];
+    if (c === '#') {
+      let j = src.indexOf('\n', i);
+      if (j < 0) j = n;
+      out += src.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const quote = src.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + quote.length;
+      while (j < n && !src.startsWith(quote, j) && (quote.length === 3 || src[j] !== '\n')) j += src[j] === '\\' ? 2 : 1;
+      out += quote + stripInString(src.slice(i + quote.length, Math.min(j, n)));
+      if (j < n && src.startsWith(quote, j)) { out += quote; j += quote.length; }
+      i = j;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
 
 const REGEX_PRECEDERS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
 const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'void', 'yield', 'await', 'delete', 'instanceof', 'new', 'throw']);
@@ -250,6 +331,7 @@ function stripSqlInJsStrings(src) {
   const stack = [];
   let last = '';
   let word = '';
+  const parens = []; // per open paren: does it hold an if/while/for/with condition?
   const readTemplate = (from) => {
     let j = from;
     while (j < n && src[j] !== '`' && !(src[j] === '$' && src[j + 1] === '{')) j += src[j] === '\\' ? 2 : 1;
@@ -317,7 +399,10 @@ function stripSqlInJsStrings(src) {
         continue;
       }
     }
-    if (c === '{') depth += 1;
+    let afterCondition = false;
+    if (c === '(') parens.push(/[\w$]/.test(last) && ['if', 'while', 'for', 'with'].includes(word));
+    else if (c === ')') afterCondition = parens.pop() === true;
+    else if (c === '{') depth += 1;
     else if (c === '}') {
       depth -= 1;
       if (stack.length && stack[stack.length - 1] === depth) {
@@ -329,7 +414,7 @@ function stripSqlInJsStrings(src) {
     }
     if (/[\w$]/.test(c)) word = (/[\w$]/.test(last) ? word : '') + c;
     else if (!/\s/.test(c)) word = '';
-    if (!/\s/.test(c)) last = c;
+    if (!/\s/.test(c)) last = afterCondition ? ';' : c; // a `/` after `if (...)` starts a regex
     out += c;
     i += 1;
   }
@@ -339,7 +424,8 @@ function stripSqlInJsStrings(src) {
 function prepare(rel, source) {
   if (rel.endsWith('.sql')) return stripSql(source);
   if (JS_EXT.test(rel)) return stripSqlInJsStrings(source);
-  return stripSql(source, LINE_COMMENT_STANDALONE);
+  if (rel.endsWith('.sh')) return stripSqlInShell(source);
+  return stripSqlInPythonStrings(source);
 }
 
 // Whitespace, and the \n / \t / \r escapes written inside string literals, become one space.
@@ -716,5 +802,53 @@ for (const source of [
     const { written, unresolved } = scanSource('src/x.js', source);
     assert.strictEqual(written.size, 0);
     assert.strictEqual(unresolved, false);
+  });
+}
+
+// ── the comment stripping cannot hide a writer (each case has exactly one shape that once did) ────────
+
+const STILL_CAUGHT = [
+  // a shell glob pair (/* ... */) outside the SQL text
+  ['ops/x.sh', 'ls /tmp/*.log\npsql -c "UPDATE catalog_offers SET a = 1"\nfor d in */; do :; done\n'],
+  // a Python glob pair around the write
+  ['scripts/x.py', 'paths = glob("data/*.json")\ndb.execute("UPDATE catalog_offers SET a = 1")\nmore = glob("*/x")\n'],
+  // a --flag before the SQL inside one string (JS, then Python)
+  ['src/x.js', `run("psql --no-psqlrc -c 'UPDATE catalog_offers SET a = 1'");`],
+  ['scripts/x.py', `run("psql --no-psqlrc -c 'UPDATE catalog_offers SET a = 1'")`],
+  // a '--' SQL literal before the write inside one string
+  ['src/x.js', `await q("INSERT INTO t (a) VALUES ('--'); UPDATE catalog_offers SET a = 1");`],
+  // a '/*' ... '*/' pair of SQL string values in a .sql file
+  ['src/db/migrations/900_x.sql', "SELECT '/*';\nUPDATE catalog_offers SET a = 1;\nSELECT '*/';\n"],
+  // an unterminated /* before the write
+  ['src/db/migrations/900_x.sql', 'SELECT 1; /* never closed\nUPDATE catalog_offers SET a = 1;\n'],
+  // a regex literal right after the ) of an if condition, with a quote in it
+  ['src/x.js', "if (ok) /'/.test(v); await q('UPDATE /* x */ catalog_offers SET a = 1');"],
+  // a comment inside a shell -c argument or heredoc is still stripped, so the write reads through it
+  ['ops/x.sh', 'psql -c "UPDATE /* x */ catalog_offers SET a = 1"\n'],
+  ['ops/x.sh', "psql <<'SQL'\nUPDATE catalog_offers -- why\nSET a = 1;\nSQL\n"],
+  // real TSX and JSX sources
+  ['src/x.tsx', 'export function Panel(props: { id: string }): JSX.Element {\n'
+    + "  const save = () => db.query<Row>('UPDATE catalog_offers /* why */ SET a = 1 WHERE id = $1', [props.id]);\n"
+    + '  return <button className="save" onClick={save}>Save</button>;\n}\n'],
+  ['src/x.jsx', 'export const Note = () => (\n  <p className="note">Don\'t stop</p>\n);\n'
+    + 'export async function save(db) {\n  await db.query(`UPDATE catalog_offers -- why\n  SET a = 1`);\n}\n'],
+];
+
+for (const [rel, source] of STILL_CAUGHT) {
+  test(`comment stripping cannot hide a writer (${rel}): ${source.slice(0, 50).replace(/\n/g, ' ')}`, () => {
+    assert.deepStrictEqual([...scanSource(rel, source).written], ['catalog_offers']);
+  });
+}
+
+for (const [text, stripped] of [
+  ['a -- b', 'a  '],
+  ['a --flag b', 'a --flag b'],
+  ["'--' b", "'--' b"],
+  ["'/*' b '*/'", "'/*' b '*/'"],
+  ['a /* never closed', 'a /* never closed'],
+  ['a /* x */ b', 'a   b'],
+]) {
+  test(`what counts as a SQL comment: ${text}`, () => {
+    assert.strictEqual(stripSql(text), stripped);
   });
 }
