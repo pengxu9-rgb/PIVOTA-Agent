@@ -11,9 +11,10 @@
 // which path carried its request.
 //
 // WHO USES IT. Only merchant-door callers: ucpBuyerAgentClient's default merchant fetch, its createMerchantDoorFetch
-// (the storefront page, products.json, Cafe24, shop.json and signer-key reads), and the Shopify catalog attribution
-// client. A payment partner never goes through the relay (tests/door_relay_wiring.node.test.cjs pins the files that
-// may name it, and an inventory of every merchant-transport primitive in gateway runtime code).
+// (the storefront page, products.json, Cafe24 and shop.json reads), and the Shopify catalog attribution client. The
+// UCP signature verifier's key fetch stays direct on purpose. A payment partner never goes through the relay
+// (tests/door_relay_wiring.node.test.cjs pins the files that may name it, and a tripwire over outbound call shapes in
+// gateway runtime code).
 //
 // THE TWO HEADER SETS. The relay hop carries `Authorization: Bearer <Google ID token>` (Cloud Run IAM checks it).
 // The merchant's own headers — RFC 9421 Signature / Signature-Input / Content-Digest, UCP-Agent, and a merchant
@@ -37,9 +38,18 @@ const HOP_MARGIN_MS = 2_000;
 // ucpBuyerAgentClient requires this module, and a require cycle would hand one side a half-built export object.
 const MAX_MERCHANT_RESPONSE_BYTES = 2 * 1024 * 1024;
 const METADATA_IDENTITY_URL = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity';
+// THE ID TOKEN'S LIFE. A token is served without a metadata round trip until its refresh point (5 min before expiry,
+// at most 55 min after it was minted). Between the refresh point and its usable end (1 min before expiry) it is
+// STILL SERVED at once, while one refresh runs in the background (single-flight, a failed refresh is retried after
+// 10 s): the 1.8 s and 2.5 s door budgets never absorb a metadata call for a token that is still good. Only a caller
+// with no token, or an expired one, waits for the metadata server. A token whose expiry cannot be read is refreshed
+// after 5 min and used for at most 10.
 const ID_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000;
+const ID_TOKEN_USABLE_MARGIN_MS = 60 * 1000;
 const ID_TOKEN_MAX_LIFETIME_MS = 55 * 60 * 1000;
+const ID_TOKEN_FALLBACK_REFRESH_MS = 5 * 60 * 1000;
 const ID_TOKEN_FALLBACK_TTL_MS = 10 * 60 * 1000;
+const ID_TOKEN_REFRESH_FAILURE_BACKOFF_MS = 10 * 1000;
 const METADATA_TIMEOUT_MS = 3_000;
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 // Codes that mean "the time cap fired". They reach the caller as AbortError, the name every merchant-door caller
@@ -119,17 +129,20 @@ function jwtExpiryMs(token) {
 }
 
 /**
- * Google ID tokens for an audience, from the Cloud Run metadata server, cached until shortly before expiry. The token
- * is never logged and never leaves this process except as the relay hop's Authorization header.
+ * Google ID tokens for an audience, from the Cloud Run metadata server, cached (see THE ID TOKEN'S LIFE above). The
+ * token is never logged and never leaves this process except as the relay hop's Authorization header.
  */
 function createMetadataIdTokenProvider({
   fetchImpl = (...a) => globalThis.fetch(...a),
   now = Date.now,
   refreshSkewMs = ID_TOKEN_REFRESH_SKEW_MS,
+  usableMarginMs = ID_TOKEN_USABLE_MARGIN_MS,
+  refreshFailureBackoffMs = ID_TOKEN_REFRESH_FAILURE_BACKOFF_MS,
   timeoutMs = METADATA_TIMEOUT_MS,
 } = {}) {
-  const cache = new Map(); // audience -> { token, refreshAtMs }
-  const inflight = new Map(); // audience -> Promise<string>
+  const cache = new Map(); // audience -> { token, refreshAtMs, usableUntilMs }
+  const inflight = new Map(); // audience -> Promise<string>, one mint at a time per audience
+  const refreshBackoffUntil = new Map(); // audience -> ms; a failed background refresh is not retried before this
   async function mint(audience) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -155,19 +168,38 @@ function createMetadataIdTokenProvider({
     const t = now();
     const exp = jwtExpiryMs(token);
     const refreshAtMs = exp === null
-      ? t + ID_TOKEN_FALLBACK_TTL_MS
+      ? t + ID_TOKEN_FALLBACK_REFRESH_MS
       : Math.min(exp - refreshSkewMs, t + ID_TOKEN_MAX_LIFETIME_MS);
-    if (refreshAtMs <= t) throw codedError('merchant door relay identity token unavailable', 'PIVOTA_RELAY_IDENTITY');
-    cache.set(audience, { token, refreshAtMs });
+    const usableUntilMs = exp === null ? t + ID_TOKEN_FALLBACK_TTL_MS : exp - usableMarginMs;
+    if (usableUntilMs <= t) throw codedError('merchant door relay identity token unavailable', 'PIVOTA_RELAY_IDENTITY');
+    cache.set(audience, { token, refreshAtMs: Math.min(refreshAtMs, usableUntilMs), usableUntilMs });
+    refreshBackoffUntil.delete(audience);
     return token;
   }
-  return async function idTokenFor(audience) {
-    const hit = cache.get(audience);
-    if (hit && now() < hit.refreshAtMs) return hit.token;
+  function singleFlight(audience) {
     if (!inflight.has(audience)) {
       inflight.set(audience, mint(audience).finally(() => inflight.delete(audience)));
     }
     return inflight.get(audience);
+  }
+  function refreshInBackground(audience) {
+    if (inflight.has(audience)) return;
+    if (now() < (refreshBackoffUntil.get(audience) || 0)) return;
+    // Handled here, so a refresh nobody waits for never becomes an unhandled rejection; the cached token stays.
+    singleFlight(audience).catch(() => {
+      refreshBackoffUntil.set(audience, now() + refreshFailureBackoffMs);
+    });
+  }
+  return async function idTokenFor(audience) {
+    const hit = cache.get(audience);
+    const t = now();
+    if (hit && t < hit.refreshAtMs) return hit.token;
+    if (hit && t < hit.usableUntilMs) {
+      refreshInBackground(audience);
+      return hit.token;
+    }
+    // No token, or an expired one: this caller waits (sharing the refresh already running, if any).
+    return singleFlight(audience);
   };
 }
 
