@@ -16,8 +16,9 @@
  * WHAT A SHOPIFY UCP DOOR EXPOSES, read from this repo's own docs, client code and captured answers only (nothing was
  * fetched to find out):
  *
- *   legal identity   NOTHING. The business profile at /.well-known/ucp (tests/fixtures/ucp_search_catalog_murad.json
- *                    carries one) has `ucp.version/services/capabilities/payment_handlers` and signing keys; the
+ *   legal identity   NOTHING. The business profile at /.well-known/ucp (a captured search_catalog answer among this
+ *                    repo's test fixtures carries one) has `ucp.version/services/capabilities/payment_handlers` and
+ *                    signing keys; the
  *                    catalog answers carry products. A payment handler's config may name a `merchant_name` (Google
  *                    Pay's merchant_info), which is a payment display name, not a published legal identity, so it is
  *                    not read as one. Always null: every agent admission is held after its full checks.

@@ -48,6 +48,9 @@ const DEFAULT_KNOWN_RETAILER_DOMAINS = Object.freeze([
 const MULTI_LEVEL_TLDS = Object.freeze([
   'co.uk', 'com.au', 'co.jp', 'co.kr', 'co.za', 'com.br', 'co.nz', 'co.in',
   'com.tr', 'com.mx', 'co.il', 'com.sg', 'com.hk', 'com.tw', 'co.th', 'com.my',
+  // Registry suffixes the backend's seller key already treats as one (services/seller_admission/domain.py
+  // SELLER_SUFFIXES): without them, evil.com.ar and tienda.com.ar shared the "registrable" com.ar.
+  'com.ar', 'com.vn', 'org.uk',
 ]);
 
 // Locale/util subdomain labels that are NOT part of brand identity.

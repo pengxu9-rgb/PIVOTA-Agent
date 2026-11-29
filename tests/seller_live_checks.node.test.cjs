@@ -393,6 +393,19 @@ for (const [seller, endpointHost, onSeller] of [
   ['tenant-a.myshopify.com', 'tenant-a.myshopify.com', true],
   ['tenant-a.myshopify.com', 'tenant-b.myshopify.com', false],
   ['tenant-a.myshopify.com', 'myshopify.com', false],
+  // The verified-wrong cases: a tenant of a shared host, and a registry suffix.
+  ['shop-a.vercel.app', 'other-tenant.vercel.app', false],
+  ['shop-a.vercel.app', 'shop-a.vercel.app', true],
+  ['shop-a.vercel.app', 'api.shop-a.vercel.app', true],
+  ['tienda.com.ar', 'evil.com.ar', false],
+  ['tienda.com.ar', 'api.tienda.com.ar', true],
+  ['www.tienda.com.ar', 'tienda.com.ar', true],
+  ['shop.tienda.com.vn', 'other.com.vn', false],
+  ['shop.tienda.org.uk', 'evil.org.uk', false],
+  ['store-a.github.io', 'store-b.github.io', false],
+  // A seller host that is itself a shared suffix has no registrable name of its own: only the exact host.
+  ['myshopify.com', 'tenant-b.myshopify.com', false],
+  ['vercel.app', 'shop-a.vercel.app', false],
 ]) {
   test(`an MCP endpoint on ${endpointHost} for seller ${seller}: ${onSeller ? 'read' : 'skipped'}`, async () => {
     const handlers = storeHandlers({ profile: envelope(200, profile(`https://${endpointHost}/api/ucp/mcp`)) });
@@ -420,14 +433,14 @@ test('a relay that is unavailable is a skip, not a store that did not answer', a
   }
 });
 
-test('a redirect on the profile is not followed: the store has no UCP door there', async () => {
-  const { out, calls } = await read(storeHandlers({
-    profile: envelope(301, '', [['location', 'https://elsewhere.example-other.invalid/.well-known/ucp']]),
-  }));
-  assert.equal(out.ok, true);
-  assert.equal(out.door_facts.store_answered, false);
-  assert.deepEqual(calls.map((c) => c.host), [SELLER]);
-});
+for (const status of [301, 302, 307, 308, 401, 403, 400, 405, 429, 500, 503]) {
+  test(`a profile answered ${status} says nothing about the store's door: a skip, and nothing more is read`, async () => {
+    const headers = status < 400 ? [['location', 'https://elsewhere.example-other.invalid/.well-known/ucp']] : undefined;
+    const { out, calls } = await read(storeHandlers({ profile: envelope(status, '', headers) }));
+    assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
+    assert.deepEqual(calls.map((c) => c.host), [SELLER], 'not followed, and nothing after it');
+  });
+}
 
 test('a redirect on a tool call is refused, never taken, and is a skip', async () => {
   const { out, calls } = await read(storeHandlers({
@@ -484,6 +497,7 @@ test('every live fact, from the seller\'s own door, through the relay', async ()
   assert.ok(calls.every((c) => c.hopUrl === `${RELAY}/v1/fetch`));
   assert.ok(calls.every((c) => c.timeout_ms > 0 && c.timeout_ms <= 2000), JSON.stringify(calls.map((c) => c.timeout_ms)));
   assert.equal(calls[1].args.catalog.query, BRAND);
+  assert.deepEqual(calls[1].args.catalog.pagination, { limit: doorFacts.SEARCH_PAGE_LIMIT });
   assert.deepEqual(calls[2].args.catalog, { ids: [VARIANT_ID], context: { address_country: 'US' } });
 });
 
@@ -533,14 +547,108 @@ test('out of stock is false; no availability field is null', async () => {
 });
 
 test('a door that has no UCP door, or names no MCP endpoint, is store_answered false and nothing more is read', async () => {
-  for (const profileAnswer of [envelope(404, 'no'), envelope(410, 'gone'), envelope(200, { ucp: { services: {} } }),
-    envelope(302, '', [['location', 'https://x.example-other.invalid/']])]) {
+  for (const profileAnswer of [envelope(404, 'no'), envelope(410, 'gone'), envelope(200, { ucp: { services: {} } })]) {
     const { out, calls } = await read(storeHandlers({ profile: profileAnswer }));
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.deepEqual({ ...out.door_facts, read_at: null },
       { store_answered: false, currency: null, brand_listed: null, brand_in_stock: null, read_at: null });
     assert.equal(calls.length, 1);
   }
+});
+
+// ── the search, paged ──────────────────────────────────────────────────────────────────────────────────────
+
+const OTHER = (n) => ({ id: `gid://shopify/Product/${n}`, handle: `other-${n}`, variants: [] });
+const fullPage = (start) => Array.from({ length: doorFacts.SEARCH_PAGE_LIMIT }, (_, i) => OTHER(start + i));
+
+function pagedSearch(pages) {
+  let n = 0;
+  const seen = [];
+  return {
+    seen,
+    handler: ({ body }) => {
+      seen.push(body.params.arguments.catalog.pagination);
+      const page = pages[Math.min(n, pages.length - 1)];
+      n += 1;
+      return envelope(200, toolAnswer(page));
+    },
+  };
+}
+
+test('the result\'s product on page 2 is listed: the next page is asked for with the cursor', async () => {
+  const s = pagedSearch([
+    { products: fullPage(1), pagination: { has_next_page: true, cursor: 'c2' } },
+    { products: [OTHER(99), { id: PRODUCT_ID, handle: HANDLE }], pagination: { has_next_page: false } },
+  ]);
+  const { out } = await read(storeHandlers({ search_catalog: s.handler }));
+  assert.equal(out.door_facts.brand_listed, true);
+  assert.deepEqual(s.seen, [{ limit: doorFacts.SEARCH_PAGE_LIMIT }, { limit: doorFacts.SEARCH_PAGE_LIMIT, cursor: 'c2' }]);
+});
+
+test('a search that completes without the product is false', async () => {
+  for (const pages of [
+    [{ products: [OTHER(1)] }],  // fewer than the limit, no pagination: complete
+    [{ products: fullPage(1), pagination: { has_next_page: false } }],
+    [{ products: fullPage(1), pagination: { has_next_page: true, next_cursor: 'c2' } },
+      { products: fullPage(60), pagination: { has_next_page: true, end_cursor: 'c3' } },
+      { products: [OTHER(200)], pagination: { has_next_page: false } }],
+  ]) {
+    const { out } = await read(storeHandlers({ search_catalog: pagedSearch(pages).handler }));
+    assert.equal(out.door_facts.brand_listed, false, JSON.stringify(pages.map((p) => p.pagination)));
+  }
+});
+
+test('a search left incomplete is a skip, never false', async () => {
+  for (const pages of [
+    // more pages after the third
+    [{ products: fullPage(1), pagination: { has_next_page: true, cursor: 'a' } },
+      { products: fullPage(60), pagination: { has_next_page: true, cursor: 'b' } },
+      { products: fullPage(120), pagination: { has_next_page: true, cursor: 'c' } }],
+    // a full page with no way to the next
+    [{ products: fullPage(1) }],
+    [{ products: [OTHER(1)], pagination: { has_next_page: true } }],
+  ]) {
+    const { out } = await read(storeHandlers({ search_catalog: pagedSearch(pages).handler }));
+    assert.deepEqual(out, { ok: false, skip: SKIP.SEARCH_INCOMPLETE });
+  }
+});
+
+test('the budget running out between pages is a skip', BUDGET_TEST, async () => {
+  let calls = 0;
+  const handler = () => {
+    calls += 1;
+    if (calls === 1) return envelope(200, toolAnswer({ products: fullPage(1), pagination: { has_next_page: true, cursor: 'c2' } }));
+    return new Promise(() => {});
+  };
+  const { out } = await read(storeHandlers({ search_catalog: handler }), { budgetMs: 400 });
+  assert.deepEqual(out, { ok: false, skip: SKIP.BUDGET_EXHAUSTED });
+});
+
+test('a non-200 on a later page is a skip', async () => {
+  let calls = 0;
+  const handler = () => {
+    calls += 1;
+    return calls === 1
+      ? envelope(200, toolAnswer({ products: fullPage(1), pagination: { has_next_page: true, cursor: 'c2' } }))
+      : envelope(503, 'down');
+  };
+  const { out } = await read(storeHandlers({ search_catalog: handler }));
+  assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
+});
+
+test('registrableBase reads com.ar, com.vn and org.uk as registry suffixes', () => {
+  const { registrableBase } = require('../src/services/offerSellerIdentity');
+  assert.equal(registrableBase('shop.tienda.com.ar'), 'tienda.com.ar');
+  assert.equal(registrableBase('www.cuahang.com.vn'), 'cuahang.com.vn');
+  assert.equal(registrableBase('shop.example-charity.org.uk'), 'example-charity.org.uk');
+  assert.equal(doorFacts.SELLER_SUFFIXES.has('com.ar'), true);
+});
+
+test('the paging shapes the reader accepts', () => {
+  assert.deepEqual(doorFacts.paginationOf({}), { hasNext: undefined, cursor: null });
+  assert.deepEqual(doorFacts.paginationOf({ pagination: { has_next_page: true, cursor: 'x' } }), { hasNext: true, cursor: 'x' });
+  assert.deepEqual(doorFacts.paginationOf({ catalog: { pagination: { next_cursor: 'y' } } }), { hasNext: undefined, cursor: 'y' });
+  assert.equal(doorFacts.MAX_HOPS, 2 + doorFacts.MAX_SEARCH_PAGES);
 });
 
 // ── the budget ─────────────────────────────────────────────────────────────────────────────────────────────
