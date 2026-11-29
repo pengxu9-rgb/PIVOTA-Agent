@@ -47,7 +47,7 @@
  */
 
 const catalogLane = require('../shopifyGlobalCatalogLane');
-const { hostOf } = require('./getOffersAnchor');
+const { hostOf, capText, capUrl, capId } = require('./getOffersAnchor');
 
 const { catalogVariantToOffer, normalOfferDomains, normalHost, CALL_BUDGET_MS, REASON } = catalogLane;
 
@@ -71,6 +71,8 @@ const DEFAULT_SAMPLE_ONE_IN = 20;
 const MAX_SAMPLE_ONE_IN = 1000;
 const REFUSAL_SUMMARY_EVERY_MS = 60 * 1000;
 const QUIET_SEARCH_REFUSALS = Object.freeze(new Set(['rate_cap', 'in_flight_cap']));
+const MEMO_SAMPLED = 'get_offers_live_lane:sampled';
+const MEMO_RAN = 'get_offers_live_lane:ran';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (v == null ? '' : String(v).trim());
@@ -169,21 +171,25 @@ function imageOf(product, variant) {
   return null;
 }
 
-/** One candidate Listing (the judge contract's shape) from a mapped catalog offer. */
+/**
+ * One candidate Listing (the judge contract's shape) from a mapped catalog offer. Every string is bounded as the
+ * anchor's are (getOffersAnchor: text clipped, an oversized URL or id null), so the body stays far under the judge's
+ * limits whatever the catalog answered.
+ */
 function candidateListing(offer, product, variant, host) {
   return {
     source: catalogLane.SOURCE,
-    host,
-    url: offer.url,
-    title: offer.title,
-    variant_title: offer.variant_title,
-    brand: firstString(product.brand, product.vendor),
+    host: capText(host),
+    url: capUrl(offer.url),
+    title: capText(offer.title),
+    variant_title: capText(offer.variant_title),
+    brand: capText(firstString(product.brand, product.vendor)),
     price: offer.price,
     currency: offer.currency,
-    image_url: firstString(imageOf(product, variant)),
-    gtin: firstString(variant.barcode, variant.gtin),
-    product_id: offer.product_id,
-    variant_id: offer.variant_id,
+    image_url: capUrl(firstString(imageOf(product, variant))),
+    gtin: capId(firstString(variant.barcode, variant.gtin)),
+    product_id: capId(offer.product_id),
+    variant_id: capId(offer.variant_id),
   };
 }
 
@@ -233,6 +239,26 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
   for (const served of sellers.values()) if (!served) counts.new_seller_count += 1;
   counts.stores_kept = kept.size;
   return { listings, counts };
+}
+
+/** The anchor as it is SENT: every field bounded as a candidate's are, whatever the caller handed in. */
+function boundedAnchor(anchor) {
+  const price = typeof anchor.price === 'number' && Number.isFinite(anchor.price) && anchor.price > 0 ? anchor.price : null;
+  const currency = typeof anchor.currency === 'string' && /^[A-Z]{3}$/.test(anchor.currency) ? anchor.currency : null;
+  return {
+    source: 'pivota_catalog',
+    host: capText(anchor.host),
+    url: capUrl(anchor.url),
+    title: capText(anchor.title),
+    variant_title: capText(anchor.variant_title),
+    brand: capText(anchor.brand),
+    price,
+    currency,
+    image_url: capUrl(anchor.image_url),
+    gtin: capId(anchor.gtin),
+    product_id: capId(anchor.product_id),
+    variant_id: capId(anchor.variant_id),
+  };
 }
 
 // --- the judge client ---------------------------------------------------------------------------------------------
@@ -566,7 +592,7 @@ function createGetOffersLiveLane(options = {}) {
           request_id: fields.request_id || randomId(),
           market: fields.market,
           deadline_ms: backendDeadlineMs,
-          anchor,
+          anchor: boundedAnchor(anchor),
           candidates: listings,
         }, { deadlineMs });
       } catch {
@@ -596,10 +622,26 @@ function createGetOffersLiveLane(options = {}) {
    */
   function observe(input = {}) {
     try {
-      const oneIn = sampleOneIn(envOf());
-      let draw = 1;
-      try { draw = Number(random()); } catch { draw = 1; }
-      if (!(Math.floor(draw * oneIn) === 0)) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
+      // ONE DOOR CALL, ONE DRAW, ONE RUN (partnerDoorScope's memo): a get_offers the door retries is not sampled
+      // again, and the lane runs for the first of its calls that has an anchor.
+      const memo = input.memo instanceof Map ? input.memo : null;
+      let sampled;
+      if (memo && memo.has(MEMO_SAMPLED)) {
+        sampled = memo.get(MEMO_SAMPLED) === true;
+      } else {
+        const oneIn = sampleOneIn(envOf());
+        let draw = 1;
+        try { draw = Number(random()); } catch { draw = 1; }
+        sampled = Math.floor(draw * oneIn) === 0;
+        if (memo) memo.set(MEMO_SAMPLED, sampled);
+      }
+      if (!sampled) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
+      if (memo) {
+        if (memo.get(MEMO_RAN) === true) { count('skipped:already_ran_this_door_call'); return { reason: 'already_ran' }; }
+        // A call with no anchor (an empty answer the door may retry) does not use up the door call's run.
+        if (!isObj(input.anchor)) { count('skipped:no_anchor'); return { reason: 'no_anchor' }; }
+        memo.set(MEMO_RAN, true);
+      }
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }

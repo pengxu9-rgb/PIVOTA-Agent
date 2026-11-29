@@ -662,7 +662,12 @@ function makeGetOffers(deps = {}) {
       if (liveLane.mode() !== 'shadow') return null;
       const call = liveLane.doorCall();
       if (!call || call.synthetic !== false) return null;
-      return { startedAtMs: liveLane.now() };
+      // The budget runs from the DOOR call's start (a retried get_offers inside it does not restart it); the
+      // door call's memo makes a retried get_offers sample once and run the lane at most once.
+      return {
+        startedAtMs: Number.isFinite(call.startedAtMs) ? call.startedAtMs : liveLane.now(),
+        memo: call.memo instanceof Map ? call.memo : null,
+      };
     } catch {
       return null;
     }
@@ -682,6 +687,7 @@ function makeGetOffers(deps = {}) {
         market,
         servedOffers: offers,
         startedAtMs: call.startedAtMs,
+        memo: call.memo,
       });
     } catch {
       // the lane never reaches the answer

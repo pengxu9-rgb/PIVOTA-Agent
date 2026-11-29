@@ -212,6 +212,41 @@ test('a synthetic call, or a call outside the partner doors: no lane call', asyn
   assert.equal(calls.length, 1);
 });
 
+test('/mcp retry: one door call samples once, runs once, and its budget runs from the DOOR start', async () => {
+  // The door's retry (PARTNER_DOOR_ONE_PRODUCT_ID): two get_offers calls inside ONE door call.
+  const seen = [];
+  const draws = [];
+  const lane = createGetOffersLiveLane({
+    env: { LIVE_LANE_SERVE: 'shadow' },
+    catalogLane: { searchForLiveLane: async (req) => { seen.push(req); return { reason: 'ok', sent: true, products: [] }; } },
+    doorCall: partnerDoorCall,
+    hasInvokeContext: () => true,
+    random: () => { draws.push(1); return 0; },
+    now: () => 50_000,
+    logger: { info() {}, warn() {} },
+  });
+  const runs = [];
+  const real = lane.run;
+  lane.run = (x) => { runs.push(x); return real(x); };
+  const getOffers = makeGetOffers(deps({ liveLane: { ...lane, observe: (x) => { runs.push(x); return lane.observe(x); } } }).d);
+  await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: 46_000 }, async () => {
+    await getOffers(ARGS);
+    await getOffers(ARGS); // the retry
+  });
+  await settle();
+  assert.equal(runs.length, 2, 'both calls reach the lane');
+  assert.equal(draws.length, 1, 'one sampling draw for the door call');
+  assert.equal(seen.length, 1, 'one catalog search for the door call');
+  assert.equal(runs[0].startedAtMs, 46_000, 'the budget runs from the door start');
+  assert.equal(runs[1].startedAtMs, 46_000);
+  assert.equal(seen[0].budgetMs, 1500 > 5000 - 4000 - 300 ? 700 : 1500, 'what is left of the door call\'s 5 s, less the margin');
+  // Two door calls: two draws, two runs.
+  await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: 50_000 }, () => getOffers(ARGS));
+  await settle();
+  assert.equal(draws.length, 2);
+  assert.equal(seen.length, 2);
+});
+
 test('the early answers (no source, bad market, unpriced market) never fire the lane', async () => {
   const { lane, seen } = spyLane();
   await onDoor(() => makeGetOffers({ liveLane: lane })(ARGS));
@@ -242,7 +277,10 @@ test('door view: get_offers runs inside the partner door scope (door, synthetic)
     const view = globalCatalogShadowSurface(inner, { dialect, lane, isSynthetic });
     assert.equal(await view.callTool('get_offers', { product_id: 'p' }, {}), answer);
     assert.equal(await view.callTool('search_catalog', { query: 'q' }, {}), answer);
-    assert.deepEqual({ ...seen[0].call }, want, dialect);
+    const { door, synthetic, startedAtMs, memo } = seen[0].call;
+    assert.deepEqual({ door, synthetic }, want, dialect);
+    assert.equal(typeof startedAtMs, 'number');
+    assert.ok(memo instanceof Map, 'a per-door-call memo');
     assert.equal(seen[1].call, null, 'search_catalog runs outside the scope');
   }
   assert.equal(partnerDoorCall(), null, 'outside every door');
@@ -343,7 +381,9 @@ test('flag manifest: LIVE_LANE_SERVE is recorded', () => {
   assert.match(doc, /^\| `LIVE_LANE_SERVE` \| absent \(off\) \|/m);
   const row = doc.split('\n').find((l) => l.startsWith('| `LIVE_LANE_SERVE` |'));
   assert.match(row, /`LIVE_LANE_SAMPLE` eligible calls \(integer 1\.\.1000, read per call, default 20/);
-  assert.match(row, /`LIVE_LANE_SERVE=off` \(or unset\) stops this lane alone; unsetting the `SHOPIFY_CATALOG_\*` client credentials stops ALL catalog traffic/);
+  assert.match(row, /`LIVE_LANE_SERVE=off` \(or unset\) stops this lane alone; `SHOPIFY_GLOBAL_CATALOG_LANE=off` stops every catalog SEARCH \(the search shadow and this lane\); unsetting the `SHOPIFY_CATALOG_\*` client credentials stops ALL catalog traffic/);
+  assert.match(row, /It NEEDS `SHOPIFY_GLOBAL_CATALOG_LANE=shadow`/);
+  assert.match(row, /0\.2 of the client-wide limit \(`LIVE_LANE_SHARE_OF_CLIENT`\)/);
   assert.match(row, /PINNED to `PIVOTA_API_BASE`/);
   assert.equal(/LIVE_LANE_JUDGE_BASE_URL/.test(doc), false);
 });
