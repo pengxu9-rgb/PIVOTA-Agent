@@ -260,6 +260,9 @@ describe('payment partners never use the relay', () => {
     'src/services/shopifyVariantResolver.js',
     'src/services/storefrontProductPage.js',
     'src/services/ucpSignatureVerifier.js',
+    // ADR-033 Amendment 1's live checks read a seller's own door ONLY through the relay (relay off: nothing is read).
+    'src/services/liveLane/sellerDoorFacts.js',
+    'tests/seller_live_checks.node.test.cjs',
     'tests/door_relay_server.node.test.cjs',
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',

@@ -58,6 +58,7 @@
  */
 
 const { majorUnitsOf } = require('./merchantVariantSource');
+const { markCatalogResult } = require('./liveLane/catalogResultMark');
 
 const SOURCE = 'shopify_global_catalog';
 const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
@@ -682,7 +683,14 @@ function rawAttributionParams(url) {
  * clean https string is null, never repaired. The seller's domain is kept as given, for admission at its own door.
  * The offer is never buyable here: the match is unjudged and the seller unadmitted.
  */
+// Each offer object is marked as a catalog result (./liveLane/catalogResultMark.js), so the live checks can tell a
+// result from a host typed anywhere else (ADR-033 Amendment 1 item 3: a catalog seller only through its own door).
 function catalogVariantToOffer(product, variant) {
+  const offer = catalogVariantToOfferUnmarked(product, variant);
+  return offer ? markCatalogResult(offer) : offer;
+}
+
+function catalogVariantToOfferUnmarked(product, variant) {
   if (!isPlainObject(product) || !isPlainObject(variant)) return null;
   const variantId = passThroughId(variant.id);
   if (!variantId) return null;
