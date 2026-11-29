@@ -5,8 +5,8 @@
  * Amendment 1 item 2), gathered right after the answer from what the seller's own UCP door exposed, for the backend's
  * POST /internal/sellers/v1/full-checks. Each check is { found: true | null, source, read_at }:
  *
- *   found true   the door's own answer carries it; `source` is the link (https, lower-case host, no query, fragment,
- *                user info or port), as the backend's evidence shape requires
+ *   found true   the door's own answer carries it; `source` is the link (https, lower-case host, no '%', query,
+ *                fragment, user info or port), as the backend's evidence shape requires
  *   found null   the door does not say. The backend HOLDS the seller for a person on any null
  *
  * NEVER `found: false`. A door that does not carry a policy link is not evidence that the store has no policy, and
@@ -47,7 +47,8 @@ const NOT_EXPOSED_SOURCE = 'ucp_door.not_exposed';
 const LINKS_SOURCE = 'ucp_door.checkout_links';
 
 const MAX_SOURCE_LENGTH = 512;
-const PATH_RE = /^(\/[A-Za-z0-9._~%/-]*)?$/;
+// No '%': percent-encoded text could carry an email address or a query (the backend refuses it too).
+const PATH_RE = /^(\/[A-Za-z0-9._~/-]*)?$/;
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

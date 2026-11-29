@@ -4,12 +4,16 @@
 // own UCP door through the merchant door relay; sellerFullChecks.js gathers what the door exposes for the full checks;
 // sellerAdmissionClient.js calls the backend's two endpoints. What is pinned:
 //   - with MERCHANT_DOOR_RELAY off NOTHING is collected: no client built, no relay, no fetch, no DNS, no socket;
-//   - only a Global Catalog RESULT OBJECT gets a read (a copy or a host string does not);
-//   - every hop is fenced (scheme, IP literal, never-a-merchant names) BEFORE the relay sees it, and no redirect is
-//     followed; the relay's own refusal and the budget are skips, never facts;
+//   - only a result the catalog lane marked WHERE IT PARSED A CATALOG ANSWER gets a read, from the frozen snapshot taken
+//     then (a copy, a look-alike, the pure mapper's output, or a result changed afterwards does not redirect it);
+//   - every hop is fenced (scheme, IP literal, never-a-merchant names) BEFORE the relay sees it, no redirect is
+//     followed, and the MCP endpoint must be on the seller's host or under its registrable domain;
+//   - a TRANSIENT FAULT IS A SKIP, never a null (a 429 or 5xx on any hop, a thrown relay/upstream/TLS error): null is
+//     only for a 200 that parsed but did not say;
 //   - the facts, each one at a time, over the REAL relay client and the REAL UCP client against a fake relay hop;
 //   - the full checks never say `found: false`, and legal identity and contact always come back unreadable;
-//   - the client reads the HTTP status: 404 is off, any other non-200 is no decision, and show needs mode `on`.
+//   - the client sends only what a door read collected, and full checks only for an admission it returned (with the
+//     backend's decision token); it reads the HTTP status: 404 is off, any other non-200 is no decision.
 // All hosts are invented `.invalid` names. Nothing leaves the process.
 
 const { test, after } = require('node:test');
@@ -23,13 +27,16 @@ const path = require('node:path');
 const keepLoopAlive = setInterval(() => {}, 1 << 30);
 after(() => clearInterval(keepLoopAlive));
 
+// A test that waits on the budget gets a timeout of its own, so a removed deadline fails the test instead of hanging.
+const BUDGET_TEST = { timeout: 5000 };
+
 const ROOT = path.join(__dirname, '..');
+const lane = require('../src/services/shopifyGlobalCatalogLane');
 const doorFacts = require('../src/services/liveLane/sellerDoorFacts');
 const { gatherSellerFullChecks, evidenceLink } = require('../src/services/liveLane/sellerFullChecks');
 const { createSellerAdmissionClient, KIND, LIVE_PATH, FULL_PATH } = require('../src/services/liveLane/sellerAdmissionClient');
-const { isGlobalCatalogResult, markCatalogResult } = require('../src/services/liveLane/catalogResultMark');
+const mark = require('../src/services/liveLane/catalogResultMark');
 const { createRelayFetch } = require('../src/services/doorRelay/relayFetch');
-const lane = require('../src/services/shopifyGlobalCatalogLane');
 
 const { readSellerDoorFacts, SKIP } = doorFacts;
 
@@ -42,17 +49,30 @@ const HANDLE = 'example-hydrating-serum';
 const BRAND = 'Brand Alpha';
 const RELAY_ON = Object.freeze({ MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: RELAY });
 
+/** A catalog transport answer, as the lane's search transport hands it over. */
+function catalogAnswer(products) {
+  return {
+    sent: true,
+    status: 200,
+    body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify({ products }) }] } },
+  };
+}
+
+/** A result as the live lane will get one: through the catalog lane's own parse of an answer, marked there. */
 function catalogResult({ domain = SELLER, variantId = VARIANT_ID } = {}) {
-  return lane.catalogVariantToOffer(
-    { id: PRODUCT_ID, title: 'Example Hydrating Serum', url: `https://${domain}/products/${HANDLE}` },
-    {
+  const [result] = lane.catalogResultsFromAnswer(catalogAnswer([{
+    id: PRODUCT_ID,
+    title: 'Example Hydrating Serum',
+    url: `https://${domain || 'nowhere.invalid'}/products/${HANDLE}`,
+    variants: [{
       id: variantId,
       price: { amount: 2500, currency: 'USD' },
       availability: { available: true },
-      checkout_url: `https://${domain}/cart/9988776655001:1`,
+      checkout_url: `https://${domain || 'nowhere.invalid'}/cart/9988776655001:1`,
       seller: { gid: 'gid://shopify/Shop/1234567', domain },
-    },
-  );
+    }],
+  }]));
+  return result;
 }
 
 function profile(endpoint = MCP) {
@@ -76,6 +96,8 @@ function envelope(status, body, headers = [['content-type', 'application/json']]
   return { status: 200, body: JSON.stringify({ status, headers, body_b64: Buffer.from(text).toString('base64') }) };
 }
 
+const relayError = (code, status = 502) => ({ status, body: JSON.stringify({ error_code: code, message: 'x' }) });
+
 /**
  * A fake RELAY HOP: the relay service's answer to each /v1/fetch, built from a per-target handler. The real relay client
  * (createRelayFetch) and the real UCP client run over it.
@@ -92,11 +114,11 @@ function fakeRelay(handlers = {}) {
     const handler = handlers[key];
     const answer = typeof handler === 'function' ? await handler({ payload, body, init }) : handler;
     if (answer === undefined) return envelope(404, { error: 'not found' });
-    return { status: answer.status ?? 200, text: async () => answer.body };
+    return answer;
   };
   const relay = createRelayFetch({ relayUrl: RELAY, idTokenProvider: async () => 'id.token.value', hopFetch: async (u, i) => {
     const a = await hopFetch(u, i);
-    return { status: a.status, text: typeof a.text === 'function' ? a.text : async () => a.body };
+    return { status: a.status, text: async () => a.body };
   } });
   return { relay, calls, relayFetchFromEnv: ({ env }) => (env && env.MERCHANT_DOOR_RELAY === 'on' ? relay : null) };
 }
@@ -149,7 +171,7 @@ for (const env of [{}, { MERCHANT_DOOR_RELAY: 'off', MERCHANT_DOOR_RELAY_URL: RE
     try {
       const out = await readSellerDoorFacts(
         { result: catalogResult(), brand: BRAND, market: 'US', budgetMs: 2000 },
-        { env, createClient: (...a) => { built += 1; throw new Error('a client was built'); } },
+        { env, createClient: () => { built += 1; throw new Error('a client was built'); } },
       );
       assert.deepEqual(out, { ok: false, skip: SKIP.RELAY_OFF });
     } finally {
@@ -205,12 +227,11 @@ test('the client is built door-only: its one transport is the fenced relay fetch
       return {
         async discoverEndpoint() {
           // A client that tries to make more calls than a read needs is stopped at MAX_HOPS.
-          const results = [];
           for (let i = 0; i < doorFacts.MAX_HOPS + 2; i += 1) {
-            results.push(await o.merchantFetchImpl(`https://${SELLER}/.well-known/ucp`, { method: 'GET', redirect: 'manual' })
-              .then(() => 'sent', (e) => e.code));
+            await o.merchantFetchImpl(`https://${SELLER}/.well-known/ucp`, { method: 'GET', redirect: 'manual' })
+              .then(() => 'sent', (e) => e.code);
           }
-          return { status: 200, mcpEndpoint: undefined, results };
+          return { status: 404, mcpEndpoint: undefined };
         },
       };
     },
@@ -223,21 +244,55 @@ test('the client is built door-only: its one transport is the fenced relay fetch
   assert.equal(r.calls.length, doorFacts.MAX_HOPS);
 });
 
-// ── only a catalog result ──────────────────────────────────────────────────────────────────────────────────
+// ── only a catalog result, read from its snapshot ──────────────────────────────────────────────────────────
 
-test('only an object the catalog lane mapped is a result: a copy, a look-alike or a string is not', async () => {
+test('only a result the lane parsed out of a catalog answer is a result: a copy, a look-alike or a string is not', async () => {
   const real = catalogResult();
-  assert.equal(isGlobalCatalogResult(real), true);
+  assert.equal(mark.isGlobalCatalogResult(real), true);
   const r = fakeRelay(storeHandlers());
-  for (const fake of [{ ...real }, JSON.parse(JSON.stringify(real)), SELLER, `https://${SELLER}/`, null, { seller: { domain: SELLER } }]) {
-    assert.equal(isGlobalCatalogResult(fake), false);
+  const pure = lane.catalogVariantToOffer({ id: PRODUCT_ID, url: `https://${SELLER}/products/${HANDLE}` },
+    { id: VARIANT_ID, seller: { domain: SELLER } });
+  for (const fake of [{ ...real }, JSON.parse(JSON.stringify(real)), pure, SELLER, `https://${SELLER}/`, null, { seller: { domain: SELLER } }]) {
+    assert.equal(mark.isGlobalCatalogResult(fake), false);
     const out = await readSellerDoorFacts({ result: fake, brand: BRAND, market: 'US', budgetMs: 2000 },
       { env: RELAY_ON, relayFetchFromEnv: r.relayFetchFromEnv });
     assert.deepEqual(out, { ok: false, skip: SKIP.NOT_A_CATALOG_RESULT });
   }
   assert.deepEqual(r.calls, []);
-  assert.equal(markCatalogResult('x'), 'x');
-  assert.equal(isGlobalCatalogResult('x'), false);
+});
+
+test('the pure mapper marks nothing; an answer that is not a catalog answer yields no result', () => {
+  const pure = lane.catalogVariantToOffer({ id: PRODUCT_ID }, { id: VARIANT_ID, seller: { domain: SELLER } });
+  assert.equal(mark.isGlobalCatalogResult(pure), false);
+  for (const answer of [null, { sent: false }, { sent: true, status: 500 }, { sent: true, status: 200, body: { error: { code: 1 } } }]) {
+    assert.deepEqual(lane.catalogResultsFromAnswer(answer), []);
+  }
+});
+
+test('the marker is the catalog lane\'s alone: a claim from another file throws', () => {
+  assert.throws(() => mark.claimCatalogResultMarker(module), /catalog lane's alone/);
+  assert.throws(() => mark.claimCatalogResultMarker(), /needs the claiming module/);
+  // The lane itself, reloaded, claims again and still marks.
+  const lanePath = require.resolve('../src/services/shopifyGlobalCatalogLane');
+  delete require.cache[lanePath];
+  const reloaded = require('../src/services/shopifyGlobalCatalogLane');
+  assert.equal(mark.isGlobalCatalogResult(reloaded.catalogResultsFromAnswer(catalogAnswer([{
+    id: PRODUCT_ID, variants: [{ id: VARIANT_ID, seller: { domain: SELLER } }] }]))[0]), true);
+});
+
+test('changing a result after it was marked does not redirect the read: the snapshot is read', async () => {
+  const result = catalogResult();
+  assert.ok(Object.isFrozen(result.seller));
+  assert.throws(() => { result.seller.domain = 'evil.example-other.invalid'; }, TypeError);
+  result.seller = { domain: 'evil.example-other.invalid' };
+  result.variant_id = 'gid://shopify/ProductVariant/1';
+  result.url = 'https://evil.example-other.invalid/products/x';
+  const { out, calls } = await read(storeHandlers(), { result });
+  assert.equal(out.ok, true);
+  assert.equal(out.seller_host, SELLER);
+  assert.ok(calls.every((c) => c.host === SELLER), JSON.stringify(calls.map((c) => c.host)));
+  assert.deepEqual(calls[2].args.catalog.ids, [VARIANT_ID]);
+  assert.equal(out.door_facts.brand_listed, true);
 });
 
 test('a result that names no readable seller host or variant is skipped', async () => {
@@ -322,27 +377,50 @@ for (const endpoint of ['https://svc-abc.a.run.app/mcp', 'http://shop.example-se
   'https://127.0.0.1/mcp', 'https://user:pw@shop.example-seller.invalid/mcp', 'https://metadata.google.internal/mcp']) {
   test(`an MCP endpoint the profile names (${endpoint}) is fenced on its own hop`, async () => {
     const { out, calls } = await read(storeHandlers({ profile: envelope(200, profile(endpoint)) }));
-    assert.equal(out.ok, false, JSON.stringify(out));
-    assert.equal(out.skip, SKIP.HOST_REFUSED);
+    assert.deepEqual(out, { ok: false, skip: SKIP.HOST_REFUSED });
     assert.deepEqual(calls.map((c) => c.host), [SELLER], 'only the profile hop reached the relay');
   });
 }
 
+for (const [seller, endpointHost, onSeller] of [
+  [SELLER, SELLER, true],
+  [SELLER, 'api.example-seller.invalid', true],
+  [SELLER, 'example-seller.invalid', true],
+  [SELLER, 'mcp.shop.example-seller.invalid', true],
+  [SELLER, 'example-other.invalid', false],
+  [SELLER, 'example-seller.invalid.example-other.invalid', false],
+  [SELLER, 'notexample-seller.invalid', false],
+  ['tenant-a.myshopify.com', 'tenant-a.myshopify.com', true],
+  ['tenant-a.myshopify.com', 'tenant-b.myshopify.com', false],
+  ['tenant-a.myshopify.com', 'myshopify.com', false],
+]) {
+  test(`an MCP endpoint on ${endpointHost} for seller ${seller}: ${onSeller ? 'read' : 'skipped'}`, async () => {
+    const handlers = storeHandlers({ profile: envelope(200, profile(`https://${endpointHost}/api/ucp/mcp`)) });
+    const { out, calls } = await read(handlers, { result: catalogResult({ domain: seller }) });
+    if (onSeller) {
+      assert.equal(out.ok, true, JSON.stringify(out));
+      assert.equal(calls.length, 3);
+    } else {
+      assert.deepEqual(out, { ok: false, skip: SKIP.ENDPOINT_OFF_SELLER });
+      assert.equal(calls.length, 1);
+    }
+  });
+}
+
 test('the relay\'s own public-only refusal is a skip, not a fact', async () => {
-  const refused = { status: 403, body: JSON.stringify({ error_code: 'PIVOTA_SSRF_REFUSED', message: 'refused' }) };
-  const { out } = await read(storeHandlers({ profile: refused }));
+  const { out } = await read(storeHandlers({ profile: relayError('PIVOTA_SSRF_REFUSED', 403) }));
   assert.deepEqual(out, { ok: false, skip: SKIP.HOST_REFUSED });
 });
 
 test('a relay that is unavailable is a skip, not a store that did not answer', async () => {
   for (const answer of [{ status: 503, body: 'Service Unavailable' }, { status: 401, body: '' },
-    { status: 400, body: JSON.stringify({ error_code: 'PIVOTA_RELAY_BAD_REQUEST', message: 'x' }) }]) {
+    relayError('PIVOTA_RELAY_BAD_REQUEST', 400)]) {
     const { out } = await read(storeHandlers({ profile: answer }));
     assert.deepEqual(out, { ok: false, skip: SKIP.RELAY_UNAVAILABLE });
   }
 });
 
-test('a redirect on the profile is not followed: the store did not answer', async () => {
+test('a redirect on the profile is not followed: the store has no UCP door there', async () => {
   const { out, calls } = await read(storeHandlers({
     profile: envelope(301, '', [['location', 'https://elsewhere.example-other.invalid/.well-known/ucp']]),
   }));
@@ -351,13 +429,44 @@ test('a redirect on the profile is not followed: the store did not answer', asyn
   assert.deepEqual(calls.map((c) => c.host), [SELLER]);
 });
 
-test('a redirect on a tool call is refused, never taken', async () => {
+test('a redirect on a tool call is refused, never taken, and is a skip', async () => {
   const { out, calls } = await read(storeHandlers({
     search_catalog: envelope(307, '', [['location', 'https://elsewhere.example-other.invalid/mcp']]),
   }));
-  assert.equal(out.ok, true);
-  assert.equal(out.door_facts.brand_listed, null);
+  assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
   assert.ok(calls.every((c) => c.host === SELLER));
+});
+
+// ── a transient fault is a skip, never a null (the reviewer's probes first) ────────────────────────────────
+
+test('probe: a 429 on search_catalog is a skip, nothing to send', async () => {
+  const { out } = await read(storeHandlers({ search_catalog: envelope(429, 'slow down') }));
+  assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
+});
+
+test('probe: a 503 on lookup_catalog is a skip, nothing to send', async () => {
+  const { out } = await read(storeHandlers({ lookup_catalog: envelope(503, 'down') }));
+  assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
+});
+
+test('probe: a relay PIVOTA_RELAY_UPSTREAM fault on any hop is a skip', async () => {
+  for (const key of ['profile', 'search_catalog', 'lookup_catalog']) {
+    const { out } = await read(storeHandlers({ [key]: relayError('PIVOTA_RELAY_UPSTREAM') }));
+    assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR }, key);
+  }
+});
+
+test('every other transient fault, on every hop, is a skip', async () => {
+  const faults = [envelope(500, 'oops'), envelope(502, 'bad gateway'), envelope(429, 'x'), relayError('ECONNRESET'),
+    relayError('ENOTFOUND'), relayError('ERR_TLS_CERT_ALTNAME_INVALID'), relayError('PIVOTA_SIZE_CAP'),
+    relayError('PIVOTA_RELAY_TIMEOUT', 504)];
+  for (const key of ['profile', 'search_catalog', 'lookup_catalog']) {
+    for (const fault of faults) {
+      const { out } = await read(storeHandlers({ [key]: fault }));
+      assert.equal(out.ok, false, `${key} ${fault.body}`);
+      assert.ok([SKIP.DOOR_ERROR, SKIP.BUDGET_EXHAUSTED].includes(out.skip), `${key}: ${out.skip}`);
+    }
+  }
 });
 
 // ── the facts ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -398,10 +507,10 @@ test('the brand is listed by the product handle when the door names the product 
   assert.equal(out.door_facts.brand_listed, true);
 });
 
-test('an unreadable search answer is null, not false', async () => {
+test('a 200 answer that parsed but did not say is null, not false', async () => {
   for (const answer of [envelope(200, { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'Tool not found' }] } }),
     envelope(200, { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'x' } }), envelope(200, 'not json'),
-    envelope(500, 'oops'), envelope(200, toolAnswer({ nothing: true }))]) {
+    envelope(200, toolAnswer({ nothing: true }))]) {
     const { out } = await read(storeHandlers({ search_catalog: answer }));
     assert.equal(out.ok, true);
     assert.equal(out.door_facts.brand_listed, null, JSON.stringify(answer));
@@ -423,10 +532,9 @@ test('out of stock is false; no availability field is null', async () => {
   assert.equal(unknown.out.door_facts.currency, 'USD');
 });
 
-test('a door that does not answer, or names no MCP endpoint, is store_answered false and nothing more is read', async () => {
-  for (const profileAnswer of [envelope(404, 'no'), envelope(200, { ucp: { services: {} } }), envelope(503, 'down'),
-    { status: 502, body: JSON.stringify({ error_code: 'PIVOTA_RELAY_UPSTREAM', message: 'x' }) },
-    { status: 502, body: JSON.stringify({ error_code: 'ENOTFOUND', message: 'x' }) }]) {
+test('a door that has no UCP door, or names no MCP endpoint, is store_answered false and nothing more is read', async () => {
+  for (const profileAnswer of [envelope(404, 'no'), envelope(410, 'gone'), envelope(200, { ucp: { services: {} } }),
+    envelope(302, '', [['location', 'https://x.example-other.invalid/']])]) {
     const { out, calls } = await read(storeHandlers({ profile: profileAnswer }));
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.deepEqual({ ...out.door_facts, read_at: null },
@@ -437,7 +545,7 @@ test('a door that does not answer, or names no MCP endpoint, is store_answered f
 
 // ── the budget ─────────────────────────────────────────────────────────────────────────────────────────────
 
-test('a door that never answers is cut at the caller\'s budget, and that is a skip', async () => {
+test('a door that never answers is cut at the caller\'s budget, and that is a skip', BUDGET_TEST, async () => {
   const started = Date.now();
   const { out } = await read(storeHandlers({ search_catalog: () => new Promise(() => {}) }), { budgetMs: 300 });
   const took = Date.now() - started;
@@ -445,13 +553,13 @@ test('a door that never answers is cut at the caller\'s budget, and that is a sk
   assert.ok(took < 1500, `took ${took} ms`);
 });
 
-test('each hop is given only what is left of the budget, and the whole read is capped', async () => {
+test('each hop is given only what is left of the budget, and the whole read is capped', BUDGET_TEST, async () => {
   const { calls } = await read(storeHandlers(), { budgetMs: 60_000 });
   assert.ok(calls.every((c) => c.timeout_ms <= doorFacts.MAX_BUDGET_MS));
   assert.ok(calls[2].timeout_ms <= calls[0].timeout_ms);
 });
 
-test('the deadline stops a hop that starts after it', async () => {
+test('the deadline stops a hop that starts after it', BUDGET_TEST, async () => {
   let t = 1_000_000;
   const r = fakeRelay(storeHandlers({ profile: () => { t += 10_000; return envelope(200, profile()); } }));
   const out = await readSellerDoorFacts({ result: catalogResult(), brand: BRAND, market: 'US', budgetMs: 1000 },
@@ -462,9 +570,9 @@ test('the deadline stops a hop that starts after it', async () => {
 
 // ── the full checks ────────────────────────────────────────────────────────────────────────────────────────
 
-// The backend's evidence `source` shape (services/seller_admission/agent_admission.py source_ok).
+// The backend's evidence `source` shape (services/seller_admission/agent_admission.py source_ok): no '%'.
 const SOURCE_TOKEN_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
-const SOURCE_LINK_RE = /^https?:\/\/[a-z0-9.-]+(\/[A-Za-z0-9._~%/-]*)?$/;
+const SOURCE_LINK_RE = /^https?:\/\/[a-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/;
 const sourceOk = (s) => SOURCE_TOKEN_RE.test(s) || (s.length <= 512 && SOURCE_LINK_RE.test(s));
 
 test('with no checkout answer, every full check is unreadable (held), never not found', () => {
@@ -500,7 +608,8 @@ test('a checkout\'s policy links are read; legal identity and contact are never 
 
 test('a link the backend could not take as evidence is not used, and nothing is ever false', () => {
   for (const url of ['http://shop.example-seller.invalid/policies/refund', 'https://user:pw@shop.example-seller.invalid/p',
-    'https://shop.example-seller.invalid:8443/p', 'not a url', `https://${SELLER}/${'a'.repeat(600)}`, 'javascript:alert(1)']) {
+    'https://shop.example-seller.invalid:8443/p', 'not a url', `https://${SELLER}/${'a'.repeat(600)}`, 'javascript:alert(1)',
+    `https://${SELLER}/pages/jane%40example.test`, `https://${SELLER}/p%3Femail%3Dx`]) {
     const out = gatherSellerFullChecks({ checkoutAnswer: { links: [{ type: 'refund_policy', url }] } });
     assert.equal(out.returns_policy.found, null, url);
   }
@@ -514,112 +623,152 @@ test('a link the backend could not take as evidence is not used, and nothing is 
 
 const BACKEND = 'https://backend.example-backend.invalid';
 const KEY_HEADERS = { 'X-API-Key': 'ak_live_gateway_test_key' };
+const DECISION_TOKEN = 'D'.repeat(43);
 
 function backend(answer) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init, body: JSON.parse(init.body) });
-    if (typeof answer === 'function') return answer(url, init);
-    return { status: answer.status, text: async () => (typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body)) };
+    const a = typeof answer === 'function' ? await answer(url, init, calls.length) : answer;
+    return { status: a.status, text: async () => (typeof a.body === 'string' ? a.body : JSON.stringify(a.body)) };
   };
   return { fetchImpl, calls };
 }
 
-function liveFields(over = {}) {
-  return {
-    requestId: 'req_0001', market: 'US', sellerHost: SELLER, brand: BRAND,
-    doorFacts: { store_answered: true, currency: 'USD', brand_listed: true, brand_in_stock: true, read_at: '2026-11-29T08:30:15.000Z' },
-    ...over,
-  };
+async function doorRead(handlers = storeHandlers()) {
+  const { out } = await read(handlers);
+  assert.equal(out.ok, true);
+  return out;
 }
 
 const DECISION = { show: true, tier: 'verified_retailer', reason: 'live_checks_passed', checks_stage: 'live', mode: 'on', written: true };
 
-test('the live admission call: the gateway\'s own key, the exact body, the decision', async () => {
-  const b = backend({ status: 200, body: DECISION });
+function client(b, extra = {}) {
+  return createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl, ...extra });
+}
+
+test('the live admission call: the gateway\'s own key, and exactly what the door read collected', async () => {
+  const b = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });
   const logs = [];
-  const client = createSellerAdmissionClient({ baseUrl: `${BACKEND}/`, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl,
+  const c = createSellerAdmissionClient({ baseUrl: `${BACKEND}/`, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl,
     logger: { info: (f) => logs.push(f), warn: (f) => logs.push(f) } });
-  const out = await client.liveAdmission(liveFields());
+  const dr = await doorRead();
+  const out = await c.liveAdmission({ requestId: 'req_0001', doorRead: dr });
   assert.deepEqual(out, { kind: KIND.DECISION, ...DECISION });
+  assert.equal('decision_token' in out, false, 'the token stays inside the client');
   const [call] = b.calls;
   assert.equal(call.url, `${BACKEND}${LIVE_PATH}`);
   assert.equal(call.init.headers['X-API-Key'], KEY_HEADERS['X-API-Key']);
   assert.equal(call.init.redirect, 'error');
   assert.deepEqual(call.body, {
     request_id: 'req_0001', market: 'US', seller_host: SELLER, brand: BRAND,
-    door_facts: { store_answered: true, currency: 'USD', brand_listed: true, brand_in_stock: true, read_at: '2026-11-29T08:30:15.000Z' },
+    door_facts: { ...dr.door_facts },
   });
   const logged = JSON.stringify(logs);
-  for (const value of [SELLER, BRAND, 'ak_live', 'USD']) assert.equal(logged.includes(value), false, value);
+  for (const value of [SELLER, BRAND, 'ak_live', 'USD', DECISION_TOKEN]) assert.equal(logged.includes(value), false, value);
 });
 
-test('the full checks call', async () => {
-  const b = backend({ status: 200, body: { ...DECISION, show: false, reason: 'full_check_unreadable', checks_stage: null } });
-  const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
+test('the client sends only a door read\'s own answer: a copy, a skip or a changed answer is not a door read', async () => {
+  const b = backend({ status: 200, body: DECISION });
+  const c = client(b);
+  const dr = await doorRead();
+  for (const fake of [{ ...dr }, JSON.parse(JSON.stringify(dr)), { ok: false, skip: 'relay_off' }, null, SELLER]) {
+    assert.deepEqual(await c.liveAdmission({ requestId: 'req_0001', doorRead: fake }), { kind: KIND.NO_DECISION, code: 'bad_input' });
+  }
+  dr.seller_host = 'evil.example-other.invalid';
+  dr.door_facts.brand_listed = true;
+  dr.door_facts.currency = 'EUR';
+  await c.liveAdmission({ requestId: 'req_0001', doorRead: dr });
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.calls[0].body.seller_host, SELLER, 'the host comes from the read, not from the object\'s fields');
+  assert.equal(b.calls[0].body.door_facts.currency, 'USD');
+});
+
+test('the full checks go only for an admission this client returned, with its decision token', async () => {
+  const b = backend((url) => (url.endsWith(LIVE_PATH)
+    ? { status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } }
+    : { status: 200, body: { ...DECISION, show: false, reason: 'full_check_unreadable', checks_stage: null } }));
+  const c = client(b);
+  const admission = await c.liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() });
   const checks = gatherSellerFullChecks({});
-  const out = await client.fullChecks({ requestId: 'req_0001', market: 'US', sellerHost: SELLER, brand: BRAND, fullChecks: checks });
+  const out = await c.fullChecks({ requestId: 'req_0001', admission, fullChecks: checks });
   assert.equal(out.kind, KIND.DECISION);
-  assert.equal(out.show, false);
-  assert.equal(b.calls[0].url, `${BACKEND}${FULL_PATH}`);
-  assert.deepEqual(Object.keys(b.calls[0].body.full_checks), ['legal_identity', 'contact', 'shipping_policy', 'returns_policy']);
+  const sent = b.calls[1];
+  assert.equal(sent.url, `${BACKEND}${FULL_PATH}`);
+  assert.deepEqual({ ...sent.body, full_checks: Object.keys(sent.body.full_checks) }, {
+    request_id: 'req_0001', market: 'US', seller_host: SELLER, brand: BRAND,
+    full_checks: ['legal_identity', 'contact', 'shipping_policy', 'returns_policy'], decision_token: DECISION_TOKEN,
+  });
+  for (const fake of [{ ...admission }, JSON.parse(JSON.stringify(admission)), DECISION]) {
+    assert.deepEqual(await c.fullChecks({ requestId: 'req_0001', admission: fake, fullChecks: checks }),
+      { kind: KIND.NO_DECISION, code: 'no_admission_token' });
+  }
+  assert.equal(b.calls.length, 2);
+});
+
+test('a decision with no token (served, held, report) carries no admission', async () => {
+  for (const body of [DECISION, { ...DECISION, mode: 'report', show: false, decision_token: DECISION_TOKEN }]) {
+    const b = backend((url) => ({ status: 200, body }));
+    const c = client(b);
+    const decision = await c.liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() });
+    assert.deepEqual(await c.fullChecks({ requestId: 'req_0001', admission: decision, fullChecks: gatherSellerFullChecks({}) }),
+      { kind: KIND.NO_DECISION, code: 'no_admission_token' });
+    assert.equal(b.calls.length, 1);
+  }
 });
 
 test('404 is the backend switch off', async () => {
   const b = backend({ status: 404, body: { status: 404, error: { code: 'NOT_FOUND' }, detail: 'Not Found' } });
-  const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-  assert.deepEqual(await client.liveAdmission(liveFields()), { kind: KIND.OFF });
+  assert.deepEqual(await client(b).liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() }), { kind: KIND.OFF });
 });
 
-for (const status of [400, 401, 403, 413, 429, 500, 502, 503]) {
+for (const status of [400, 401, 403, 409, 413, 429, 500, 502, 503]) {
   test(`HTTP ${status} is no decision, read from the status and not the wrapped body`, async () => {
     // A wrapped error body that LOOKS like a decision must not be read as one.
     const b = backend({ status, body: { status, error: { code: 'X' }, detail: { error: 'no_decision' }, ...DECISION } });
-    const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-    const out = await client.liveAdmission(liveFields());
+    const out = await client(b).liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() });
     assert.deepEqual(out, { kind: KIND.NO_DECISION, code: 'http_status', http_status: status });
   });
 }
 
 test('a malformed 200 is no decision', async () => {
   for (const body of ['not json', {}, { ...DECISION, show: 'true' }, { ...DECISION, tier: 'trusted' }, { ...DECISION, mode: 'off' },
-    { ...DECISION, checks_stage: 'partial' }, { ...DECISION, reason: 'Has Spaces' }]) {
+    { ...DECISION, checks_stage: 'partial' }, { ...DECISION, reason: 'Has Spaces' }, { ...DECISION, decision_token: 'short' }]) {
     const b = backend({ status: 200, body });
-    const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-    assert.equal((await client.liveAdmission(liveFields())).kind, KIND.NO_DECISION, JSON.stringify(body));
+    assert.equal((await client(b).liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() })).kind, KIND.NO_DECISION, JSON.stringify(body));
   }
 });
 
 test('show is true only in the backend\'s `on` mode', async () => {
   const b = backend({ status: 200, body: { ...DECISION, mode: 'report' } });
-  const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-  const out = await client.liveAdmission(liveFields());
+  const out = await client(b).liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() });
   assert.equal(out.kind, KIND.DECISION);
   assert.equal(out.show, false);
 });
 
-test('a timeout and a transport fault are no decision', async () => {
+test('a timeout and a transport fault are no decision', BUDGET_TEST, async () => {
   const hang = backend((url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => {
     const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
   })));
-  const slow = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: hang.fetchImpl, timeoutMs: 60 });
-  assert.deepEqual(await slow.liveAdmission(liveFields()), { kind: KIND.NO_DECISION, code: 'timeout' });
+  const slow = client(hang, { timeoutMs: 60 });
+  assert.deepEqual(await slow.liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() }), { kind: KIND.NO_DECISION, code: 'timeout' });
   const broken = backend(() => { throw new Error('ECONNRESET'); });
-  const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: broken.fetchImpl });
-  assert.deepEqual(await client.liveAdmission(liveFields()), { kind: KIND.NO_DECISION, code: 'transport' });
+  assert.deepEqual(await client(broken).liveAdmission({ requestId: 'req_0001', doorRead: await doorRead() }),
+    { kind: KIND.NO_DECISION, code: 'transport' });
 });
 
 test('no service key, no base URL or bad input: nothing is sent', async () => {
   const b = backend({ status: 200, body: DECISION });
+  const dr = await doorRead();
   const noKey = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => null, fetchImpl: b.fetchImpl });
-  assert.deepEqual(await noKey.liveAdmission(liveFields()), { kind: KIND.NO_DECISION, code: 'no_service_key' });
+  assert.deepEqual(await noKey.liveAdmission({ requestId: 'req_0001', doorRead: dr }), { kind: KIND.NO_DECISION, code: 'no_service_key' });
   const noBase = createSellerAdmissionClient({ baseUrl: '', authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-  assert.equal((await noBase.liveAdmission(liveFields())).code, 'unconfigured');
-  const client = createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl });
-  for (const over of [{ market: 'us' }, { requestId: 'has space' }, { brand: '' }, { doorFacts: null }, { sellerHost: '' }]) {
-    assert.deepEqual(await client.liveAdmission(liveFields(over)), { kind: KIND.NO_DECISION, code: 'bad_input' });
+  assert.equal((await noBase.liveAdmission({ requestId: 'req_0001', doorRead: dr })).code, 'unconfigured');
+  const c = client(b);
+  for (const requestId of ['has space', '', null]) {
+    assert.deepEqual(await c.liveAdmission({ requestId, doorRead: dr }), { kind: KIND.NO_DECISION, code: 'bad_input' });
   }
-  assert.equal((await client.fullChecks({ ...liveFields(), fullChecks: { contact: {} } })).code, 'bad_input');
+  assert.equal((await c.fullChecks({ requestId: 'req_0001', admission: {}, fullChecks: { contact: {} } })).kind, KIND.NO_DECISION);
   assert.deepEqual(b.calls, []);
 });
 
@@ -635,7 +784,7 @@ function* runtimeFiles(dir) {
   }
 }
 
-test('not wired: no runtime file uses the live checks yet (P6 wires them), and the mark is the catalog mapping\'s only', () => {
+test('not wired: no runtime file uses the live checks yet (P6 wires them), and the marker is claimed by the catalog lane only', () => {
   const importers = {};
   for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
     for (const file of runtimeFiles(path.join(ROOT, root))) {
@@ -644,12 +793,16 @@ test('not wired: no runtime file uses the live checks yet (P6 wires them), and t
       for (const m of src.matchAll(/require\(\s*['"]([^'"]*liveLane\/[^'"]+)['"]/g)) {
         (importers[m[1].replace(/^.*liveLane\//, '').replace(/\.js$/, '')] ||= []).push(rel);
       }
+      if (/claimCatalogResultMarker\s*\(/.test(src) && !rel.endsWith('liveLane/catalogResultMark.js')) {
+        (importers.claimers ||= []).push(rel);
+      }
     }
   }
   for (const list of Object.values(importers)) list.sort();
-  assert.deepEqual(importers, { catalogResultMark: ['src/services/shopifyGlobalCatalogLane.js'] });
-  const doorSrc = fs.readFileSync(path.join(ROOT, 'src/services/liveLane/sellerDoorFacts.js'), 'utf8');
-  assert.match(doorSrc, /require\('\.\/catalogResultMark'\)/);
+  assert.deepEqual(importers, {
+    catalogResultMark: ['src/services/shopifyGlobalCatalogLane.js'],
+    claimers: ['src/services/shopifyGlobalCatalogLane.js'],
+  });
 });
 
 test('the live lane modules open no transport of their own: no fetch, http(s), net, dns or axios', () => {
