@@ -14,11 +14,19 @@
 //
 // get_offers names no query text (only a product id), so its sampled calls are counted as `no_query` and send
 // nothing: looking up the product's title would be an extra read the shadow must not add.
+//
+// THE PARTNER DOOR SCOPE. A get_offers call runs INSIDE the partner door scope
+// (src/services/liveLane/partnerDoorScope.js), which names this door and whether the call is synthetic. Only the get_offers
+// live lane reads it (LIVE_LANE_SERVE=shadow, src/services/liveLane/getOffersLiveLane.js): that lane runs only for a
+// call made through one of these two doors, never a synthetic one. The scope changes nothing about the call: the
+// inner answer (or failure) is returned as it is.
 
 import laneModule from "../../src/services/shopifyGlobalCatalogLane.js";
+import doorScope from "../../src/services/liveLane/partnerDoorScope.js";
 import { defaultCatalogAttribution } from "./shopifyCatalogAttribution.js";
 
 const { createShopifyGlobalCatalogLane, OBSERVED_TOOLS } = laneModule;
+const { runOnPartnerDoor } = doorScope;
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -86,11 +94,15 @@ export function globalCatalogShadowSurface(surface, { dialect = "mcp", lane, log
   Object.defineProperty(view, "callTool", {
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
-      const value = await surface.callTool(toolName, toolArgs, ...rest);
+      const syntheticNow = () => {
+        try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; }
+      };
+      const value = toolName === "get_offers"
+        ? await runOnPartnerDoor({ door, synthetic: syntheticNow() }, () => surface.callTool(toolName, toolArgs, ...rest))
+        : await surface.callTool(toolName, toolArgs, ...rest);
       if (OBSERVED_TOOLS.has(toolName)) {
         try {
-          let synthetic = false;
-          try { synthetic = typeof isSynthetic === "function" && isSynthetic() === true; } catch { synthetic = true; }
+          const synthetic = syntheticNow();
           laneOf().observe({
             tool: toolName,
             dialect: door,

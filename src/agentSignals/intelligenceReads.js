@@ -520,6 +520,10 @@ function makeGetOffers(deps = {}) {
   // `emptyReasonDoor` (optional, () => boolean; GET_OFFERS_EMPTY_REASON): true only for a call of the door that
   // names every empty answer (agentSignals/getOffersEmptyReason). Absent or false: today's answer.
   const emptyReasonDoor = typeof deps.emptyReasonDoor === 'function' ? deps.emptyReasonDoor : () => false;
+  // `liveLane` (optional; services/liveLane/getOffersLiveLane, LIVE_LANE_SERVE=off|shadow, read per call): AFTER the
+  // answer is built, a partner-door call with a declared market fires one detached catalog search + judge that only
+  // logs counts. Absent, or the switch off, nothing below reads it and the answer is the one it always was.
+  const liveLane = deps.liveLane && typeof deps.liveLane.observe === 'function' ? deps.liveLane : null;
   const logSink = typeof deps.log === 'function' ? deps.log : () => {};
   // A log line never costs the answer.
   const log = (event, fields) => {
@@ -647,7 +651,44 @@ function makeGetOffers(deps = {}) {
     });
   }
 
+  /**
+   * THE LIVE LANE'S START (LIVE_LANE_SERVE). Null unless the dep is wired, the switch is `shadow` and this call came
+   * through a partner MCP door and is not synthetic (services/liveLane/partnerDoorScope). Never throws.
+   */
+  function liveLaneCallOf() {
+    if (!liveLane) return null;
+    try {
+      if (liveLane.mode() !== 'shadow') return null;
+      const call = liveLane.doorCall();
+      if (!call || call.synthetic !== false) return null;
+      return { startedAtMs: liveLane.now() };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fire the live lane for an answered call, DETACHED: the lane schedules its work for after this tick, so the
+   * answer is returned first and never waits. Only for a DECLARED market (an assumed one is not a declaration).
+   * Every error is swallowed: the answer is the same with the lane on, off or broken.
+   */
+  function fireLiveLane(call, { market, assumed, offers, bestOffer, signals, productId }) {
+    if (!call || !market || assumed) return;
+    try {
+      const { anchorFromServedOffers } = require('../services/liveLane/getOffersAnchor');
+      liveLane.observe({
+        anchor: anchorFromServedOffers(offers, { bestOffer, signals }, { productId }),
+        market,
+        servedOffers: offers,
+        startedAtMs: call.startedAtMs,
+      });
+    } catch {
+      // the lane never reaches the answer
+    }
+  }
+
   return async function getOffers(params = {}) {
+    const liveLaneCall = liveLaneCallOf();
     const p = (params && params.payload) || params || {};
     // THE PRODUCT ASKED ABOUT. offers.resolve takes a product id only (the fetch below never forwards
     // `product_group_id`), so a call that named the product by `product_group_id` alone was answered with no
@@ -831,7 +872,7 @@ function makeGetOffers(deps = {}) {
       emptyReason = decided.reason;
       emptyRetriable = decided.retriable;
     }
-    return {
+    const answer = {
       subject,
       best_offer,
       signals,
@@ -860,6 +901,11 @@ function makeGetOffers(deps = {}) {
         ...(best_price ? { best_price } : {}),
       },
     };
+    // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it.
+    fireLiveLane(liveLaneCall, {
+      market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals, productId,
+    });
+    return answer;
   };
 }
 

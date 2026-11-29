@@ -471,7 +471,7 @@ test('nothing stored: after calls, the lane holds numbers only; its outcomes are
   }
   assert.deepEqual(
     [...fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogShadowDoor.js'), 'utf8').matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]).sort(),
-    ['../../src/services/shopifyGlobalCatalogLane.js', './shopifyCatalogAttribution.js'],
+    ['../../src/services/liveLane/partnerDoorScope.js', '../../src/services/shopifyGlobalCatalogLane.js', './shopifyCatalogAttribution.js'],
   );
 });
 
@@ -559,12 +559,14 @@ function runtimeSources() {
   return out;
 }
 
-test('no serving: the mapping is wired to nothing, and only the door view imports the lane', () => {
+test('no serving: the mapping feeds only the get_offers live-lane shadow, and only it and the door view import the lane', () => {
   const sources = runtimeSources();
   const callers = sources.filter(([rel, src]) => rel !== 'src/services/shopifyGlobalCatalogLane.js' && /catalogVariantToOffer/.test(src)).map(([rel]) => rel);
-  assert.deepEqual(callers, [], 'catalogVariantToOffer is for the future "on" step: no runtime file may use it');
+  // The live lane's shadow (LIVE_LANE_SERVE=shadow) maps candidates for the backend judge and counts them; it serves
+  // nothing (tests/get_offers_live_lane.node.test.cjs). No other runtime file may use the mapping.
+  assert.deepEqual(callers, ['src/services/liveLane/getOffersLiveLane.js'], 'catalogVariantToOffer: only the live-lane shadow');
   const importers = sources.filter(([, src]) => /(?:require\(\s*|from\s+|import\(\s*)['"][^'"]*shopifyGlobalCatalogLane(?:\.js)?['"]/.test(src)).map(([rel]) => rel);
-  assert.deepEqual(importers, ['mcp-server/src/globalCatalogShadowDoor.js']);
+  assert.deepEqual(importers.sort(), ['mcp-server/src/globalCatalogShadowDoor.js', 'src/services/liveLane/getOffersLiveLane.js']);
   const viewImporters = sources.filter(([, src]) => /(?:require\(\s*|from\s+|import\(\s*)['"][^'"]*globalCatalogShadowDoor(?:\.js)?['"]/.test(src)).map(([rel]) => rel);
   assert.deepEqual(viewImporters, ['src/server.js']);
 });
@@ -591,8 +593,10 @@ test('partner doors only: the view wraps exactly the /mcp and /ucp/mcp adapters,
   // The public read surface, the portal, pages, sitemaps and exports name neither module.
   for (const [rel, text] of runtimeSources()) {
     // The wiring, the sandbox refusal, the two modules, and the catalog client whose search they use.
+    // And the get_offers live-lane shadow, which searches through the lane, and the door scope the view opens for it.
     if (['src/server.js', 'src/config/sandbox.js', 'mcp-server/src/globalCatalogShadowDoor.js', 'src/services/shopifyGlobalCatalogLane.js',
-      'mcp-server/src/shopifyCatalogAttribution.js'].includes(rel)) continue;
+      'mcp-server/src/shopifyCatalogAttribution.js', 'src/services/liveLane/getOffersLiveLane.js',
+      'src/services/liveLane/partnerDoorScope.js'].includes(rel)) continue;
     assert.equal(/globalCatalogShadow|shopifyGlobalCatalogLane|SHOPIFY_GLOBAL_CATALOG_LANE/.test(text), false, rel);
   }
 });
