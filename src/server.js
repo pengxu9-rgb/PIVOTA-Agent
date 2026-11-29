@@ -34453,11 +34453,19 @@ async function getCommerceRemoteMcpAdapter() {
           emptyReasonDoor: getOffersEmptyReason.emptyReasonDoorActive,
           // LIVE_LANE_SERVE=shadow: one detached catalog search + judge after a partner-door answer; counts only.
           liveLane: getOffersLiveLane,
-          fetchOffers: async ({ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, signal }) =>
+          // GET_OFFERS_PARTNER_INPUT=off (default) | on, read per call: a call with no product id may name the
+          // product by gtin / product_url / product (agentSignals/getOffersPartnerInput; pivota-backend
+          // OFFERS_RESOLVE_PARTNER_INPUT resolves them, exact matches only). Off: never read, never forwarded.
+          partnerInputEnabled: () => require('./agentSignals/getOffersPartnerInput').getOffersPartnerInputEnabled(process.env),
+          fetchOffers: async ({ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, gtin, product_url, partner_product, signal }) =>
             mapOffersResolveResponse(
               await invokeCommerceKernelRawUpstream('offers.resolve', {
                 // `sku_id` names one variant: offers.resolve then answers that variant (and its cart) only.
-                product: { product_id, merchant_id, ...(variant_id ? { sku_id: variant_id } : {}) },
+                // P5: a partner's brand / title / variant_title ride in `product` (makeGetOffers sends them only
+                // under GET_OFFERS_PARTNER_INPUT=on with no product id; absent, the payload is byte-identical).
+                product: { product_id, merchant_id, ...(variant_id ? { sku_id: variant_id } : {}), ...(partner_product || {}) },
+                ...(gtin ? { gtin } : {}),
+                ...(product_url ? { product_url } : {}),
                 limit: Math.min(Math.max(Number(limit) || 10, 1), 30),
                 commerceSurface: 'agent_api',
                 // The buyer market the caller STATED (makeGetOffers.getOffersBuyerMarket: ISO-2, priceable,
