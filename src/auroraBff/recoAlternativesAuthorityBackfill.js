@@ -72,6 +72,13 @@ const ASYNC_BACKFILL_COOLDOWN_MS = Math.max(
   10 * 1000,
   Math.min(24 * 60 * 60 * 1000, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_COOLDOWN_MS || 30 * 60 * 1000) || 30 * 60 * 1000),
 );
+// Background backfill jobs one gateway instance runs at once. Each job can make up to 18 guessed GETs
+// per brand plus a catalog extract, so without a cap concurrent coverage misses stack outbound traffic
+// without bound. Default = the per-request brand limit's default, so one request's brands can all run.
+const ASYNC_BACKFILL_MAX_IN_FLIGHT = Math.max(
+  1,
+  Math.min(16, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_MAX_IN_FLIGHT || 4) || 4),
+);
 const HISTORY_LIMIT = Math.max(10, Math.min(200, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_HISTORY_LIMIT || 60) || 60));
 const OUT_DIR = String(
   process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_OUT_DIR ||
@@ -1170,35 +1177,43 @@ async function enqueueRecoAlternativesAuthorityBackfill({
   const brandResults = [];
   let enqueuedBrandCount = 0;
   let enqueuedCandidateCount = 0;
+  /*
+   * NOTHING BELOW WAITS ON THE NETWORK OR THE DATABASE INSIDE THE REQUEST.
+   *
+   * The source plan (two authority-table queries, then — when they hold no official domain — up to 18
+   * guessed `<brand>.com|.us` GETs per brand, one after another, each up to the discovery timeout) used to
+   * be awaited HERE, before the cooldown check, for every brand in the group (up to
+   * ASYNC_BACKFILL_BRAND_LIMIT). So a coverage miss on /v1/dupe/suggest or the chat reco lane held the
+   * shopper's response through all of it, and the 30-minute cooldown throttled nothing: it was read only
+   * after the fetches, and a brand whose plan failed was never cooled down at all, so every request for it
+   * repeated them.
+   *
+   * Now: the cooldown and in-flight check come FIRST and the cooldown is marked at once, whatever the plan
+   * later finds. The plan is resolved inside the background job. A cap on jobs in flight bounds the
+   * outbound traffic one gateway instance can generate; a brand over the cap is not cooled down, so a later
+   * request can still queue it. The ledger therefore reports `enqueued` / `deduped` / `deferred_capacity`
+   * at answer time; the plan's domains and a `skipped_<reason>` outcome land in the job history.
+   */
   for (const group of coverage.groups) {
     const brand = pickFirstTrimmed(group?.brand);
+    const groupMarket = group?.market || market;
     const preferredTitles = uniqueStrings(group?.preferredTitles, ASYNC_BACKFILL_TITLE_LIMIT);
-    const jobKey = buildBackfillJobKey({ brand, market: group?.market || market });
-    // eslint-disable-next-line no-await-in-loop
-    const sourcePlan = await resolveSourcePlan({
-      brand,
-      market: group?.market || market,
-      preferredTitles,
-      ctx,
-      rows: Array.isArray(group?.rows) ? group.rows : [],
-      logger,
-    });
-    if (!sourcePlan?.ok) {
-      brandResults.push({
-        brand,
-        status: `skipped_${pickFirstTrimmed(sourcePlan?.reason, 'unknown')}`,
-        preferred_titles: preferredTitles,
-        evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-      });
-      continue;
-    }
+    const jobKey = buildBackfillJobKey({ brand, market: groupMarket });
     if (!canEnqueueJob(jobKey, nowMs)) {
       brandResults.push({
         brand,
         status: 'deduped',
         preferred_titles: preferredTitles,
         evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-        source_domain: sourcePlan.primaryDomain || null,
+      });
+      continue;
+    }
+    if (state.inFlight.size >= ASYNC_BACKFILL_MAX_IN_FLIGHT) {
+      brandResults.push({
+        brand,
+        status: 'deferred_capacity',
+        preferred_titles: preferredTitles,
+        evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
       });
       continue;
     }
@@ -1211,8 +1226,6 @@ async function enqueueRecoAlternativesAuthorityBackfill({
       status: 'enqueued',
       preferred_titles: preferredTitles,
       evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-      source_domain: sourcePlan.primaryDomain || null,
-      fallback_domains: uniqueStrings(sourcePlan.fallbackDomains, 8),
     });
 
     let settle;
@@ -1223,9 +1236,25 @@ async function enqueueRecoAlternativesAuthorityBackfill({
     setImmediate(async () => {
       let result = null;
       try {
+        const sourcePlan = await resolveSourcePlan({
+          brand,
+          market: groupMarket,
+          preferredTitles,
+          ctx,
+          rows: Array.isArray(group?.rows) ? group.rows : [],
+          logger,
+        });
+        if (!sourcePlan?.ok) {
+          recordHistory({
+            job_key: jobKey,
+            brand,
+            status: `skipped_${pickFirstTrimmed(sourcePlan?.reason, 'unknown')}`,
+          });
+          return;
+        }
         result = await runJob({
           brand,
-          market: group?.market || market,
+          market: groupMarket,
           preferredTitles,
           sourcePlan,
           evidenceSearchQueries: uniqueStrings(group?.evidenceSearchQueries, 24),
@@ -1239,6 +1268,8 @@ async function enqueueRecoAlternativesAuthorityBackfill({
           mode: pickFirstTrimmed(result?.mode),
           report_path: pickFirstTrimmed(result?.report_path),
           applied_seed_ids: Array.isArray(result?.applied_seed_ids) ? result.applied_seed_ids : [],
+          source_domain: sourcePlan.primaryDomain || null,
+          fallback_domains: uniqueStrings(sourcePlan.fallbackDomains, 8),
         });
       } catch (err) {
         recordHistory({
@@ -1266,8 +1297,8 @@ async function enqueueRecoAlternativesAuthorityBackfill({
     ? 'enqueued'
     : brandResults.some((item) => item.status === 'deduped')
       ? 'deduped'
-      : brandResults.some((item) => String(item.status || '').startsWith('skipped_'))
-        ? 'blocked'
+      : brandResults.some((item) => item.status === 'deferred_capacity')
+        ? 'deferred'
         : 'not_needed';
   return {
     ...baseLedger,

@@ -9271,6 +9271,10 @@ test('fetchRecoAlternativesForProduct: open_world_only enqueues async external-s
           reason: 'no_candidates',
           candidates: [],
         }));
+        // The backfill module outlives `delete require.cache[moduleId]` (only routes.js is evicted), and
+        // earlier open_world tests also miss on Belif. Since a brand is cooled down before its source
+        // lookup — failed lookups included — their cooldown would dedupe this enqueue. Start clean.
+        __internal.__resetRecoAlternativesAuthorityBackfillForTest();
         __internal.__setRecoAlternativesAuthorityBackfillSourcePlanResolverForTest(async () => ({
           ok: true,
           primaryDomain: 'https://belifusa.com',
