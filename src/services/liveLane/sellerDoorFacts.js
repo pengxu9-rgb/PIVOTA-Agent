@@ -6,14 +6,21 @@
  * WHAT IT ANSWERS. For a seller that a Shopify Global Catalog result names, plus the brand and the buyer's market, it
  * reads that seller's OWN door and returns `door_facts` for the backend's POST /internal/sellers/v1/live-admission:
  *
- *   store_answered   the door's /.well-known/ucp answered 200 and names an MCP endpoint. false: it answered with no
- *                    UCP door (a 3xx, a 4xx other than 429, or a 200 naming no MCP endpoint)
+ *   store_answered   the door's /.well-known/ucp answered 200 and names an MCP endpoint. false: it answered that it
+ *                    has no UCP door (404 or 410, or a 200 naming no MCP endpoint). Any other status (a 3xx, a 401
+ *                    or 403, a 429, a 5xx) says nothing about the store's door: a skip
  *   currency         the currency the door prices the result's own variant in, for the market
  *                    (lookup_catalog with context.address_country). A store that does not sell to that country
  *                    answers its own currency without saying so (src/services/ucpLiveOfferRead.js), which is why
  *                    the backend compares it with the market's, never this module.
  *   brand_listed     the door's own search_catalog for the brand returns the catalog result's product (same product
- *                    id, or the same product handle). The store lists it under the brand in its own listings.
+ *                    id, or the same product handle). The store lists it under the brand in its own listings. false
+ *                    ONLY when the search COMPLETED without it: up to MAX_SEARCH_PAGES pages of SEARCH_PAGE_LIMIT,
+ *                    within the budget. More pages left after the last one read, a full page with no cursor, or the
+ *                    budget running out is a skip, never a false. The page shape read (an assumption: this repo
+ *                    holds no captured paged answer): the request's catalog.pagination {limit, cursor}; the answer's
+ *                    pagination {has_next_page, cursor | next_cursor | end_cursor}; an answer with no pagination is
+ *                    complete when it returns fewer than the limit.
  *   brand_in_stock   the door's own lookup_catalog says that variant is available (false when the door does not
  *                    return the variant at all)
  *   read_at          when the facts were read (ISO 8601, UTC)
@@ -35,8 +42,11 @@
  *     forbiddenHostName (our own estate and wildcard-IP names), https only, no redirect followed. The relay applies the
  *     same fence again with its public-only resolver.
  *   - The MCP endpoint the seller's profile names must be on the seller's host, or under the seller host's registrable
- *     domain (src/services/offerSellerIdentity.js registrableBase, used as a fence only; on a shared platform such as
- *     myshopify.com only the seller's own host). Anything else is a skip.
+ *     domain. That domain is read as the backend's seller key reads it, as a fence only: under one of
+ *     SELLER_SUFFIXES (the backend's services/seller_admission/domain.py SELLER_SUFFIXES, i.e.
+ *     brand_claim_service._PUBLIC_SUFFIXES and deal_code_capture_writer.EXTRA_SHARED_HOSTS: platforms like
+ *     myshopify.com and vercel.app, registries like com.ar) a tenant is its own registrable name; otherwise
+ *     src/services/offerSellerIdentity.js registrableBase. Anything else is a skip.
  *   - Within the caller's budget: one deadline for the whole read, each hop given what is left as its time cap, no
  *     retry, at most MAX_HOPS hops.
  *   - It computes no brand key and no selling-domain key: the backend does (services/seller_admission).
@@ -70,19 +80,31 @@ const SKIP = Object.freeze({
   BUDGET_EXHAUSTED: 'budget_exhausted',
   RELAY_UNAVAILABLE: 'relay_unavailable',
   DOOR_ERROR: 'door_error',
+  SEARCH_INCOMPLETE: 'search_incomplete',
 });
 
 /** Below this the three reads cannot finish; the read is skipped rather than started. */
 const MIN_BUDGET_MS = 200;
 /** The hard ceiling on a caller's budget: this runs inside the request. */
 const MAX_BUDGET_MS = 5000;
-/** discovery, search_catalog, lookup_catalog. */
-const MAX_HOPS = 3;
+/** search_catalog pages read before the search counts as incomplete (a skip). */
+const MAX_SEARCH_PAGES = 3;
+const SEARCH_PAGE_LIMIT = 50;
+/** discovery, up to MAX_SEARCH_PAGES search_catalog pages, lookup_catalog. */
+const MAX_HOPS = 2 + MAX_SEARCH_PAGES;
 const MAX_BRAND_LENGTH = 200;
 
-/** Shared storefront platforms: a tenant's registrable "base" is the platform's, so only the exact host counts. */
-const SHARED_PLATFORM_BASES = Object.freeze(new Set([
-  'myshopify.com', 'shopify.com', 'wixsite.com', 'bigcartel.com', 'squarespace.com',
+/**
+ * THE ONE SHARED-HOST LIST: a copy of the backend's services/seller_admission/domain.py SELLER_SUFFIXES (P1), which is
+ * brand_claim_service._PUBLIC_SUFFIXES plus deal_code_capture_writer.EXTRA_SHARED_HOSTS. Under one of these a tenant
+ * is its own registrable name. Keep the two equal (no cross-repo pin exists yet).
+ */
+const SELLER_SUFFIXES = Object.freeze(new Set([
+  'ac.jp', 'ac.uk', 'bigcartel.com', 'co.id', 'co.il', 'co.in', 'co.jp', 'co.kr', 'co.nz', 'co.th', 'co.uk', 'co.za',
+  'com.ar', 'com.au', 'com.br', 'com.cn', 'com.hk', 'com.mx', 'com.my', 'com.ph', 'com.sg', 'com.tr', 'com.tw',
+  'com.vn', 'company.site', 'github.io', 'go.jp', 'go.kr', 'gov.uk', 'herokuapp.com', 'me.uk', 'mybigcommerce.com',
+  'myshopify.com', 'ne.jp', 'ne.kr', 'net.au', 'netlify.app', 'or.jp', 'or.kr', 'org.au', 'org.uk', 'shop.app',
+  'shopify.com', 'shopifypreview.com', 'square.site', 'squarespace.com', 'vercel.app', 'wixsite.com',
 ]));
 
 const HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -121,14 +143,24 @@ function fenceOk(url) {
   return parsed.protocol === 'https:' && !forbiddenHostName(parsed.hostname);
 }
 
-/** Is `endpointHost` the seller's host, or under the seller host's registrable domain (never across a platform)? */
+/** The seller host's registrable domain, as the fence reads it: a tenant under SELLER_SUFFIXES is its own. */
+function sellerRegistrable(sellerHost) {
+  const labels = String(sellerHost || '').split('.').filter(Boolean);
+  if (labels.length < 2) return null;
+  const lastTwo = labels.slice(-2).join('.');
+  if (SELLER_SUFFIXES.has(lastTwo)) return labels.length >= 3 ? labels.slice(-3).join('.') : null;
+  const base = registrableBase(sellerHost);
+  return base && base.includes('.') ? base : null;
+}
+
+/** Is `endpointHost` the seller's host, or under the seller host's registrable domain (never across a tenant)? */
 function endpointOnSeller(endpointHost, sellerHost) {
   const host = String(endpointHost || '').toLowerCase().replace(/\.+$/, '');
   if (!host) return false;
   if (host === sellerHost) return true;
-  const base = registrableBase(sellerHost);
-  if (!base || SHARED_PLATFORM_BASES.has(base) || !base.includes('.')) return false;
-  return host === base || host.endsWith(`.${base}`);
+  const reg = sellerRegistrable(sellerHost);
+  if (!reg) return false;
+  return host === reg || host.endsWith(`.${reg}`);
 }
 
 /** What a thrown error means here: always a skip (never a fact). */
@@ -146,32 +178,69 @@ class Skip extends Error {
   constructor(reason) { super(reason); this.skip = reason; }
 }
 
-/** The products of a 200 tool answer, or null when it parsed but did not say. A non-200 answer is a skip. */
-function productsOfToolResult(toolResult) {
+/** A 200 tool answer's payload, or null when it parsed but did not say. A non-200 answer is a skip. */
+function payloadOfToolResult(toolResult) {
   if (!isPlainObject(toolResult) || toolResult.ok !== true) throw new Skip(SKIP.DOOR_ERROR);
   if (toolResult.error) return null;
   const response = isPlainObject(toolResult.response) ? toolResult.response : null;
   if (!response || !isPlainObject(response.result) || response.result.isError === true) return null;
   const payload = unwrapToolPayload(response.result);
-  if (!isPlainObject(payload)) return null;
+  return isPlainObject(payload) ? payload : null;
+}
+
+function productsOfPayload(payload) {
+  if (!payload) return null;
   for (const holder of [payload, payload.catalog, payload.data, payload.result]) {
     if (isPlainObject(holder) && Array.isArray(holder.products)) return holder.products.filter(isPlainObject);
   }
   return null;
 }
 
-/** Does the door's own search answer carry the catalog result's product? null: the answer did not say. */
-function brandListedFrom(toolResult, snap) {
-  const products = productsOfToolResult(toolResult);
-  if (!products) return null;
+function productsOfToolResult(toolResult) {
+  return productsOfPayload(payloadOfToolResult(toolResult));
+}
+
+/** The answer's paging: { hasNext: true|false|undefined, cursor: string|null }. */
+function paginationOf(payload) {
+  const holder = [payload.pagination, isPlainObject(payload.catalog) ? payload.catalog.pagination : undefined]
+    .find(isPlainObject);
+  if (!holder) return { hasNext: undefined, cursor: null };
+  const cursor = [holder.cursor, holder.next_cursor, holder.end_cursor].find((c) => typeof c === 'string' && c.trim());
+  return { hasNext: typeof holder.has_next_page === 'boolean' ? holder.has_next_page : undefined, cursor: cursor || null };
+}
+
+function matchesResult(snap) {
   const ids = productIdsOf(snap.product_id);
   const handle = productHandleFromUrl(snap.url);
-  return products.some((p) => {
+  return (p) => {
     const pid = typeof p.id === 'string' ? p.id.trim() : (Number.isInteger(p.id) ? String(p.id) : '');
     if (pid && ids.has(pid)) return true;
     const own = typeof p.handle === 'string' ? normalizeProductHandle(p.handle) : productHandleFromUrl(p.url);
     return Boolean(handle && own && own === handle);
-  });
+  };
+}
+
+/**
+ * Does the door's own search for the brand list the catalog result's product? true: a page has it. false: the search
+ * COMPLETED without it. null: a 200 page that did not say. A search left incomplete (pages remain after the last one
+ * read, or a full page with no cursor) is a skip; the budget running out is a skip through `step`.
+ */
+async function brandListedFromSearch(client, mcpEndpoint, query, snap, step) {
+  const match = matchesResult(snap);
+  let cursor = null;
+  for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
+    const pagination = cursor ? { limit: SEARCH_PAGE_LIMIT, cursor } : { limit: SEARCH_PAGE_LIMIT };
+    const payload = payloadOfToolResult(await step(() => client.searchCatalog(mcpEndpoint, { query, pagination })));
+    const products = productsOfPayload(payload);
+    if (!products) return null;
+    if (products.some(match)) return true;
+    const { hasNext, cursor: next } = paginationOf(payload);
+    const more = hasNext === true || (hasNext === undefined && products.length >= SEARCH_PAGE_LIMIT);
+    if (!more) return false;
+    if (!next) throw new Skip(SKIP.SEARCH_INCOMPLETE);
+    cursor = next;
+  }
+  throw new Skip(SKIP.SEARCH_INCOMPLETE);
 }
 
 /** The variant's currency and availability from the door's own lookup. */
@@ -286,16 +355,17 @@ async function readSellerDoorFacts(input = {}, deps = {}) {
   try {
     const found = await step(() => client.discoverEndpoint(`https://${host}`));
     const status = Number(found && found.status);
-    if (status === 429 || status >= 500 || !Number.isFinite(status)) return skipped(SKIP.DOOR_ERROR);
-    const mcpEndpoint = status === 200 && typeof found.mcpEndpoint === 'string' ? found.mcpEndpoint : null;
+    // 404 / 410: the store has no UCP door. Any other status but 200 says nothing about the door: a skip.
+    if (status === 404 || status === 410) return facts({ store_answered: false });
+    if (status !== 200) return skipped(SKIP.DOOR_ERROR);
+    const mcpEndpoint = typeof found.mcpEndpoint === 'string' ? found.mcpEndpoint : null;
     if (!mcpEndpoint) return facts({ store_answered: false });
     // The endpoint the profile names is the next hops' host: fenced here, by name and against the seller, before
     // any call is built for it (the fenced fetch checks the name again on each hop).
     if (!fenceOk(mcpEndpoint)) return skipped(SKIP.HOST_REFUSED);
     if (!endpointOnSeller(new URL(mcpEndpoint).hostname, host)) return skipped(SKIP.ENDPOINT_OFF_SELLER);
 
-    const brandListed = brandListedFrom(
-      await step(() => client.searchCatalog(mcpEndpoint, { query: base.brand })), snap);
+    const brandListed = await brandListedFromSearch(client, mcpEndpoint, base.brand, snap, step);
     const variant = variantFactsFrom(
       await step(() => client.lookupCatalog(mcpEndpoint, { ids: [gid], context: { address_country: market } })), gid);
     return facts({ currency: variant.currency, brand_listed: brandListed, brand_in_stock: variant.inStock });
@@ -308,7 +378,8 @@ async function readSellerDoorFacts(input = {}, deps = {}) {
 module.exports = {
   readSellerDoorFacts,
   doorReadSnapshot,
-  brandListedFrom,
+  paginationOf,
+  sellerRegistrable,
   variantFactsFrom,
   classifyThrown,
   endpointOnSeller,
@@ -317,5 +388,7 @@ module.exports = {
   MIN_BUDGET_MS,
   MAX_BUDGET_MS,
   MAX_HOPS,
-  SHARED_PLATFORM_BASES,
+  MAX_SEARCH_PAGES,
+  SEARCH_PAGE_LIMIT,
+  SELLER_SUFFIXES,
 };
