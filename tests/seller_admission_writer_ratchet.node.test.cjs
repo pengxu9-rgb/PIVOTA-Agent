@@ -22,14 +22,23 @@
  * tables. Migrations are their own group (MIGRATION_BASELINE): a new migration that writes these
  * tables is a writer too, and must still pass once the ADR-033 rule is enforced.
  *
- * SQL comments (`/* ... *\/` and `-- ...`) are stripped inside SQL text only, first: inside JS/TS
- * string and template literals (a small lexer; code and JS comments are untouched), inside Python string
- * literals, in .sql files, and in the SQL text of .sh files (heredoc bodies and `-c` / `--command`
- * arguments; a glob elsewhere in a script is not a comment). Not comments: a `--` that begins a flag
- * (`--no-psqlrc`), a `--` or `/*` inside a '...' SQL literal, and an unterminated `/*`. A write
- * commented out inside a SQL string is not a write. Then the text is whitespace-collapsed (with `\n`/`\t`/`\r`
- * escapes), so a statement split over lines, or a table name on the line after INSERT INTO / UPDATE,
- * is one string.
+ * Each file is read three ways, and a write found in ANY of them counts (so a listed file stops
+ * counting only when none of them finds it):
+ *
+ *   1. the raw text;
+ *   2. the text with SQL comments (`/* ... *\/` and `-- ...`) stripped inside SQL text only: inside JS/TS
+ *      string and template literals (a small lexer; code and JS comments are untouched), inside Python
+ *      string literals, in .sql files, and in the SQL text of .sh files (heredoc bodies and `-c` /
+ *      `--command` arguments; a glob elsewhere in a script is not a comment). Not stripped: a `--` that
+ *      begins a flag (`--no-psqlrc`), a `--` or `/*` inside a '...' SQL literal as far as a toggle on '
+ *      can tell, an unterminated `/*`;
+ *   3. the text of 2 with `--word` also stripped (so `UPDATE t --note` + newline + `SET` is seen).
+ *
+ * Stripping can therefore only ADD a match: a misread literal (E'\'', $q$...$q$, a piece that starts
+ * inside a literal such as '${a}') cannot hide a write. The accepted cost: a write commented out inside a
+ * SQL string counts as a write again (the raw text holds it), so the list may overstate. That fails
+ * closed. Each text is whitespace-collapsed (with `\n`/`\t`/`\r` escapes), so a statement split over
+ * lines, or a table name on the line after INSERT INTO / UPDATE, is one string.
  *
  * Write styles caught:
  *
@@ -227,10 +236,12 @@ const REQUIRE_RE = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(['"])(\.{
 
 /**
  * `text` without its SQL comments: `/* ... *\/`, and `--` to the end of the line (in a string literal,
- * also to a `\n` escape). Not comments: a `--` that begins a flag (`--no-psqlrc`, `--word`), anything
- * inside a '...' SQL literal, and an unterminated `/*` (kept, so a stray one cannot hide the rest).
+ * also to a `\n` escape). Not comments: a `--` that begins a flag (`--no-psqlrc`, `--word`) unless
+ * `flags` is set, anything inside a '...' SQL literal (as far as a toggle on ' can tell), and an
+ * unterminated `/*`. This reading can be wrong (E'\'', $q$...$q$, a piece that starts inside a
+ * literal); that is why scanSource also matches the raw text: stripping can only add a match.
  */
-function stripSql(text, inString = false) {
+function stripSql(text, inString = false, flags = false) {
   if (!text.includes('--') && !text.includes('/*')) return text;
   const n = text.length;
   let out = '';
@@ -245,7 +256,7 @@ function stripSql(text, inString = false) {
     } else if (c === '/' && text[i + 1] === '*') {
       const j = text.indexOf('*/', i + 2);
       if (j >= 0) { out += ' '; i = j + 2; continue; }
-    } else if (c === '-' && text[i + 1] === '-' && !/\w/.test(text[i + 2] || '')) {
+    } else if (c === '-' && text[i + 1] === '-' && (flags || !/\w/.test(text[i + 2] || ''))) {
       let j = i + 2;
       while (j < n && text[j] !== '\n' && !(inString && text[j] === '\\' && text[j + 1] === 'n')) j += 1;
       out += ' ';
@@ -257,35 +268,40 @@ function stripSql(text, inString = false) {
   }
   return out;
 }
-const stripInString = (seg) => stripSql(seg, true);
+const stripInString = (seg, flags = false) => stripSql(seg, true, flags);
 
-function stripSpans(text, spans) {
+function stripSpans(text, spans, flags = false) {
   let out = '';
   let pos = 0;
   for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
     if (start < pos) continue;
-    out += text.slice(pos, start) + stripSql(text.slice(start, end));
+    out += text.slice(pos, start) + stripSql(text.slice(start, end), false, flags);
     pos = end;
   }
   return out + text.slice(pos);
 }
 
 // A heredoc body, and the quoted argument of `-c` / `--command`, are the SQL text of a shell script.
-const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n(?<body>[\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/dg;
+const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n(?:(?<body>[\s\S]*?)\n)??[ \t]*\2[ \t]*(?=\n|$)/dg;
 const DASH_C = /(?<![\w-])(?:-c|--command)(?:\s+|=)(?:"(?<dq>(?:[^"\\]|\\[\s\S])*)"|'(?<sq>[^']*)')/dg;
 
 /** Only the SQL text of a shell script loses its comments: a glob like `ls /tmp/*.log ... for d in *\/`
  * elsewhere in the script is not a comment. */
-function stripSqlInShell(src) {
-  if (!src.includes('--') && !src.includes('/*')) return src;
-  const spans = [...src.matchAll(HEREDOC)].map((m) => m.indices.groups.body);
+function shellSqlSpans(src) {
+  // An empty heredoc has no body (and so no span).
+  const spans = [...src.matchAll(HEREDOC)].map((m) => m.indices.groups.body).filter(Boolean);
   for (const m of src.matchAll(DASH_C)) spans.push(m.indices.groups.dq || m.indices.groups.sq);
-  return stripSpans(src, spans);
+  return spans;
+}
+
+function stripSqlInShell(src, flags = false) {
+  if (!src.includes('--') && !src.includes('/*')) return src;
+  return stripSpans(src, shellSqlSpans(src), flags);
 }
 
 /** Python: SQL comments are removed inside each string literal only (# comments are skipped, a
  * one-quote string ends at a newline), as the backend does. */
-function stripSqlInPythonStrings(src) {
+function stripSqlInPythonStrings(src, flags = false) {
   if (!src.includes('--') && !src.includes('/*')) return src;
   const n = src.length;
   let out = '';
@@ -303,7 +319,7 @@ function stripSqlInPythonStrings(src) {
       const quote = src.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
       let j = i + quote.length;
       while (j < n && !src.startsWith(quote, j) && (quote.length === 3 || src[j] !== '\n')) j += src[j] === '\\' ? 2 : 1;
-      out += quote + stripInString(src.slice(i + quote.length, Math.min(j, n)));
+      out += quote + stripInString(src.slice(i + quote.length, Math.min(j, n)), flags);
       if (j < n && src.startsWith(quote, j)) { out += quote; j += quote.length; }
       i = j;
       continue;
@@ -322,7 +338,7 @@ const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 
  * comments are copied as they are. Quoted strings end at a newline, so a misread regex literal can
  * only affect its own line.
  */
-function stripSqlInJsStrings(src) {
+function stripSqlInJsStrings(src, flags = false) {
   if (!src.includes('--') && !src.includes('/*')) return src;
   const n = src.length;
   let out = '';
@@ -335,7 +351,7 @@ function stripSqlInJsStrings(src) {
   const readTemplate = (from) => {
     let j = from;
     while (j < n && src[j] !== '`' && !(src[j] === '$' && src[j + 1] === '{')) j += src[j] === '\\' ? 2 : 1;
-    out += stripInString(src.slice(from, Math.min(j, n)));
+    out += stripInString(src.slice(from, Math.min(j, n)), flags);
     if (j >= n) return n;
     last = src[j];
     word = '';
@@ -366,7 +382,7 @@ function stripSqlInJsStrings(src) {
     if (c === "'" || c === '"') {
       let j = i + 1;
       while (j < n && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
-      out += c + stripInString(src.slice(i + 1, Math.min(j, n)));
+      out += c + stripInString(src.slice(i + 1, Math.min(j, n)), flags);
       if (j < n && src[j] === c) { out += c; j += 1; }
       i = j;
       last = c;
@@ -421,11 +437,11 @@ function stripSqlInJsStrings(src) {
   return out;
 }
 
-function prepare(rel, source) {
-  if (rel.endsWith('.sql')) return stripSql(source);
-  if (JS_EXT.test(rel)) return stripSqlInJsStrings(source);
-  if (rel.endsWith('.sh')) return stripSqlInShell(source);
-  return stripSqlInPythonStrings(source);
+function prepare(rel, source, flags = false) {
+  if (rel.endsWith('.sql')) return stripSql(source, false, flags);
+  if (JS_EXT.test(rel)) return stripSqlInJsStrings(source, flags);
+  if (rel.endsWith('.sh')) return stripSqlInShell(source, flags);
+  return stripSqlInPythonStrings(source, flags);
 }
 
 // Whitespace, and the \n / \t / \r escapes written inside string literals, become one space.
@@ -486,6 +502,22 @@ function resolveConstant(name, rel, source, sources, depth = 0) {
   return [...values][0];
 }
 
+/**
+ * The texts a write is looked for in: the raw source, the source with SQL comments stripped, and the
+ * same with `--word` also read as a comment. A write found in ANY of them counts, so stripping can only
+ * add a match, never remove one.
+ */
+function variants(rel, source) {
+  const texts = [collapse(source)];
+  if (source.includes('--') || source.includes('/*')) {
+    for (const flags of [false, true]) {
+      const text = collapse(prepare(rel, source, flags));
+      if (!texts.includes(text)) texts.push(text);
+    }
+  }
+  return texts;
+}
+
 /** { written: Set<table>, unresolved: boolean } for one file. */
 function scanSource(rel, source, sources = {}) {
   const none = { written: new Set(), unresolved: false };
@@ -494,19 +526,17 @@ function scanSource(rel, source, sources = {}) {
   // INSERT INTO / UPDATE can hold a dynamic write. The rest are not lexed (speed).
   const mentioned = TABLES.filter((t) => source.includes(t));
   if (!mentioned.length && !DYNAMIC_HINT.test(source)) return none;
-  const prepared = prepare(rel, source);
-  const text = collapse(prepared);
+  const texts = variants(rel, source);
   const written = new Set();
   for (const table of mentioned) {
-    if (TABLE_PATTERNS[table].some((re) => re.test(text))) written.add(table);
+    if (texts.some((text) => TABLE_PATTERNS[table].some((re) => re.test(text)))) written.add(table);
   }
   let unresolved = false;
   const resolvable = JS_EXT.test(rel);
   for (const re of DYNAMIC_PATTERNS) {
-    re.lastIndex = 0;
-    for (const m of text.matchAll(re)) {
+    for (const m of texts.flatMap((text) => [...text.matchAll(re)])) {
       const simple = SIMPLE_PLACEHOLDER.exec(m.groups.table);
-      const resolved = simple && resolvable ? resolveConstant(simple[1], rel, prepared, sources) : null;
+      const resolved = simple && resolvable ? resolveConstant(simple[1], rel, source, sources) : null;
       if (resolved == null) unresolved = true;
       else if (TABLES.includes(bareTable(resolved))) written.add(bareTable(resolved));
     }
@@ -771,18 +801,30 @@ for (const source of [
   });
 }
 
-test('.sql files are read without their comments', () => {
+test('.sql files are also read without their comments', () => {
   const sql = (s) => [...scanSource('src/db/migrations/900_x.sql', s).written];
   assert.deepStrictEqual(sql('UPDATE catalog_products SET a = 1;'), ['catalog_products']);
-  assert.deepStrictEqual(sql('-- UPDATE catalog_products SET a = 1\nSELECT 1;'), []);
-  assert.deepStrictEqual(sql('/* UPDATE catalog_products\n SET a = 1 */ SELECT 1;'), []);
   assert.deepStrictEqual(sql('UPDATE catalog_offers\n-- why\nSET a = 1;'), ['catalog_offers']);
+  assert.deepStrictEqual(sql('UPDATE /* why */ catalog_offers SET a = 1;'), ['catalog_offers']);
 });
 
-test('a shell flag is not a comment, but a standalone -- is', () => {
+test('a shell flag is not a comment', () => {
   assert.deepStrictEqual([...scanSource('ops/x.sh', 'psql --no-psqlrc -c "UPDATE catalog_products SET a = 1"').written], ['catalog_products']);
-  assert.deepStrictEqual([...scanSource('ops/x.sh', 'psql <<SQL\n-- UPDATE catalog_offers SET a = 1;\nSQL\n').written], []);
 });
+
+// The raw text is always read too, so a write commented out inside SQL text still counts: the list may
+// overstate, which fails closed. Stripping only ever adds matches.
+for (const [rel, source] of [
+  ['src/x.js', 'await q(`SELECT 1;\n-- UPDATE catalog_offers SET price = 1\n`);'],
+  ['src/x.js', "await q('SELECT 1 /* UPDATE catalog_products SET title = 1 */');"],
+  ['src/x.js', "await q('SELECT 1 -- UPDATE external_product_seeds SET a = 1');"],
+  ['src/db/migrations/900_x.sql', '-- UPDATE catalog_products SET a = 1\nSELECT 1;'],
+  ['ops/x.sh', 'psql <<SQL\n-- UPDATE catalog_offers SET a = 1;\nSQL\n'],
+]) {
+  test(`a commented-out write counts as a write, the accepted cost: ${source.slice(0, 50).replace(/\n/g, ' ')}`, () => {
+    assert.ok(scanSource(rel, source).written.size > 0);
+  });
+}
 
 for (const source of [
   '// The sync does INSERT into catalog_products through the door.', // mixed-case prose
@@ -793,12 +835,8 @@ for (const source of [
   "await q('UPDATE catalog_products_claim_state SET a = 1');", // another table
   "await q('INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = EXCLUDED.a');",
   'console.log(`About to UPDATE ${count} catalog_products rows`);',
-  // a write commented out inside the SQL string
-  'await q(`SELECT 1;\n-- UPDATE catalog_offers SET price = 1\n`);',
-  "await q('SELECT 1 /* UPDATE catalog_products SET title = 1 */');",
-  "await q('SELECT 1 -- UPDATE external_product_seeds SET a = 1');",
 ]) {
-  test(`reads, prose and commented-out writes are not writes: ${source.slice(0, 60).replace(/\n/g, ' ')}`, () => {
+  test(`reads and prose are not writes: ${source.slice(0, 60).replace(/\n/g, ' ')}`, () => {
     const { written, unresolved } = scanSource('src/x.js', source);
     assert.strictEqual(written.size, 0);
     assert.strictEqual(unresolved, false);
@@ -852,3 +890,40 @@ for (const [text, stripped] of [
     assert.strictEqual(stripSql(text), stripped);
   });
 }
+
+// ── a misread literal or flag cannot hide a writer: the raw text and the --word reading are read too ──
+
+const MISREAD_CASES = [
+  // C1: an E'\'' escape flips a toggle on ', so the real '--' value after it reads as a comment
+  ['src/db/migrations/900_x.sql', "INSERT INTO t (a, b) VALUES (E'\\'', '--'); UPDATE catalog_offers SET a = 1;\n"],
+  ['src/x.js', "await q(\"INSERT INTO t (a, b) VALUES (E'\\\\'', '--'); UPDATE catalog_offers SET a = 1\");"],
+  // D2: a dollar-quoted body holding a ' flips it the same way
+  ['src/db/migrations/900_x.sql', "INSERT INTO t (a, b) VALUES ($q$it's$q$, '--'); UPDATE catalog_offers SET a = 1;\n"],
+  // T1: a template piece that starts inside a literal ('${a}')
+  ['src/x.js', "await q(`INSERT INTO t (a, b) VALUES ('${a}', '--'); UPDATE catalog_offers SET a = 1`);"],
+  // T3: a +-joined piece that starts inside a literal
+  ['src/x.js', "await q(\"INSERT INTO t (a, b) VALUES ('\" + a + \"', '--'); UPDATE catalog_offers SET a = 1\");"],
+  // --word read as a flag hides SET on the next line: in a .sql file and in a string
+  ['src/db/migrations/900_x.sql', 'UPDATE catalog_offers --note\nSET a = 1;\n'],
+  ['src/x.js', "await q('UPDATE catalog_offers --note\\n SET a = 1');"],
+];
+// an empty heredoc before the heredoc that holds the write
+const EMPTY_HEREDOC = ['ops/x.sh', 'cat <<EOF\nEOF\npsql <<EOF\nUPDATE catalog_offers -- why\nSET a = 1;\nEOF\n'];
+
+for (const [rel, source] of [...MISREAD_CASES, EMPTY_HEREDOC]) {
+  test(`a misread literal or flag cannot hide a writer (${rel}): ${source.slice(0, 50).replace(/\n/g, ' ')}`, () => {
+    assert.deepStrictEqual([...scanSource(rel, source).written], ['catalog_offers']);
+  });
+}
+
+test('the misread cases really are misread by the strip alone', () => {
+  for (const [rel, source] of MISREAD_CASES) {
+    const stripped = collapse(prepare(rel, source));
+    assert.ok(!TABLE_PATTERNS.catalog_offers.some((re) => re.test(stripped)), source);
+  }
+});
+
+test('an empty heredoc has no span, and the next one is exact', () => {
+  const [, source] = EMPTY_HEREDOC;
+  assert.deepStrictEqual(shellSqlSpans(source).map(([a, b]) => source.slice(a, b)), ['UPDATE catalog_offers -- why\nSET a = 1;']);
+});
