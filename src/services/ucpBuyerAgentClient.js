@@ -413,7 +413,7 @@ function createPublicNetworkFetch(lookup) {
 
 /**
  * THE MERCHANT-DOOR TRANSPORT FOR CALLERS OUTSIDE THIS CLIENT (storefront page reads, products.json, the Cafe24
- * lane, shop.json, signer key fetches). Chosen PER CALL: with MERCHANT_DOOR_RELAY off it is exactly
+ * lane, shop.json; NOT the signature verifier's key fetch, which stays direct). Chosen PER CALL: with MERCHANT_DOOR_RELAY off it is exactly
  * createPublicNetworkFetch(lookup); with it on, the same request goes through the merchant door relay
  * (doorRelay/relayFetch.js) after the same local pre-flight this transport runs (https, no userinfo, no forbidden
  * literal or name), so a caller sees the same refusals either way. On without a valid MERCHANT_DOOR_RELAY_URL it

@@ -43,7 +43,7 @@
 
 const nodeCrypto = require('crypto');
 const nodeDns = require('node:dns');
-const { createMerchantDoorFetch } = require('./ucpBuyerAgentClient');
+const { createPublicNetworkFetch } = require('./ucpBuyerAgentClient');
 const {
   importPublicJwk,
   requestView,
@@ -392,8 +392,9 @@ function createUcpSignatureVerifier({
   const bindMeta = checkMetaBinding === undefined ? kind === PROFILE_KIND.PLATFORM : Boolean(checkMetaBinding);
   const keyFetch = typeof fetchImpl === 'function'
     ? fetchImpl
-    // createPublicNetworkFetch with MERCHANT_DOOR_RELAY off, the door relay with it on (chosen per call).
-    : createMerchantDoorFetch(typeof dnsLookup === 'function' ? dnsLookup : nodeDns.lookup);
+    // DELIBERATELY DIRECT, never the merchant door relay: these are merchant webhook keys and agent-platform
+    // profiles, not door calls, and a relay outage would turn every webhook into profile_unreachable.
+    : createPublicNetworkFetch(typeof dnsLookup === 'function' ? dnsLookup : nodeDns.lookup);
   const keyCache = createProfileKeyCache({ fetchImpl: keyFetch, nowMs });
 
   function requiredComponents(view, hasBody) {
