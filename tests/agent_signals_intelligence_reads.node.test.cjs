@@ -1107,12 +1107,13 @@ test('STRUCTURAL: the wired fetchOffers forwards the stated market into the offe
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const start = src.indexOf('get_offers: makeGetOffers({');
   assert.ok(start > 0, 'the get_offers wiring moved');
-  const block = src.slice(start, start + 3200);
-  assert.match(block, /fetchOffers: async \(\{ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, signal \}\)/);
+  const block = src.slice(start, start + 4000);
+  assert.match(block, /fetchOffers: async \(\{ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, gtin, product_url, partner_product, signal \}\)/);
   // variant_id is honoured only with GET_OFFERS_VARIANT_ID on (it needs pivota-backend #2622 live).
   assert.match(block, /variantIdEnabled: \/\^\(1\|true\|yes\|on\|enabled\)\$\/i\.test\(String\(process\.env\.GET_OFFERS_VARIANT_ID \|\| ''\)\.trim\(\)\),/);
-  // A named variant rides as the product's sku_id, and only when named.
-  assert.match(block, /product: \{ product_id, merchant_id, \.\.\.\(variant_id \? \{ sku_id: variant_id \} : \{\}\) \}/);
+  // A named variant rides as the product's sku_id, and only when named. (P5: a partner's brand / title /
+  // variant_title ride in `product` too, only when makeGetOffers sends them; tests/get_offers_partner_input.)
+  assert.match(block, /product: \{ product_id, merchant_id, \.\.\.\(variant_id \? \{ sku_id: variant_id \} : \{\}\), \.\.\.\(partner_product \|\| \{\}\) \}/);
   assert.match(block, /invokeCommerceKernelRawUpstream\('offers\.resolve', \{[\s\S]*?\.\.\.\(market \? \{ market \} : \{\}\),/);
   // Decision D-10: an ASSUMED market is marked so (pivota-backend `marketAssumed`), and only beside a market.
   assert.match(block, /\.\.\.\(market && market_assumed === true \? \{ marketAssumed: true \} : \{\}\),/);

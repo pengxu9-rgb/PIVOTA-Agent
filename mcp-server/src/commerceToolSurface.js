@@ -93,6 +93,8 @@ import priceVerificationFacts from "../../src/observability/priceVerificationFac
 import requestMarket from "../../src/services/requestMarket.js";
 import listPriceTiers from "../../src/services/listPriceTiers.js";
 import recommendIngredientExclusionFlag from "../../src/agentSignals/recommendIngredientExclusionFlag.js";
+// P5: get_offers names a product by gtin / product_url / product while GET_OFFERS_PARTNER_INPUT=on (read per call).
+import getOffersPartnerInput from "../../src/agentSignals/getOffersPartnerInput.js";
 
 // THE LIST PRICE TIERS AT THIS DOOR (src/services/listPriceTiers.js; LIST_ROW_PRICE_AS_OF / PRICE_STALENESS_DEMOTE,
 // both default off: a value with no tier token and no label passes through as the same object).
@@ -525,7 +527,15 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     also declares `market`. The UCP projection never forwards the option, so no other door can set it.
     const storefrontCartDoor = dialect === TOOL_DIALECTS.mcp && options.storefrontCartDoor === true && op.capability === "checkout";
     if (dialect === TOOL_DIALECTS.mcp) {
-      assertDeclaredArguments(op, toolArgs, storefrontCartDoor ? storefrontCartInputSchema(op.id, INPUT_SCHEMAS[op.id]) : undefined);
+      assertDeclaredArguments(
+        op,
+        toolArgs,
+        storefrontCartDoor
+          ? storefrontCartInputSchema(op.id, INPUT_SCHEMAS[op.id])
+          : op.id === "get_offers" && getOffersPartnerInputOn()
+            ? GET_OFFERS_PARTNER_INPUT_SCHEMA
+            : undefined,
+      );
       if (storefrontCartDoor && op.id === "create_checkout_session") {
         const problem = storefrontMarketProblem(toolArgs.market);
         if (problem) throw new ToolValidationError(`${op.mcp}: ${problem}`);
@@ -1093,7 +1103,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     agenpasReapConsentGateOn,
     // Read per `tools/list`, so `start_purchase` is listed exactly while its dial is on.
     get tools() {
-      const listed = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
+      const ingredient = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
+      const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
       const declared = withAgenpasDescriptions(
         orchestratedPurchaseToolEnabled(process.env) ? [...listed, { ...START_PURCHASE_TOOL_DEFINITION }] : listed,
       );
@@ -1283,7 +1294,12 @@ function toParams(op, toolArgs, { assumeMarket = false } = {}) {
       return { payload: pick({ ...a, market }, ["merchant_id", "product_id", "product_ref", "relation", "include_dupes", "market", "max_price_ratio", "limit"]) };
     case "get_offers":
       return {
-        payload: { ...pick({ ...a, market }, ["merchant_id", "product_id", "product_group_id", ...(GET_OFFERS_VARIANT_ID ? ["variant_id"] : []), "currency", "market", "limit"]), ...assumedMember },
+        payload: {
+          ...pick({ ...a, market }, ["merchant_id", "product_id", "product_group_id", ...(GET_OFFERS_VARIANT_ID ? ["variant_id"] : []), "currency", "market", "limit"]),
+          ...assumedMember,
+          // P5, read per call: picked only while GET_OFFERS_PARTNER_INPUT=on; makeGetOffers checks and forwards them.
+          ...(getOffersPartnerInputOn() ? getOffersPartnerArgs(a) : {}),
+        },
       };
     case "get_intel":
       return { payload: pick(a, ["merchant_id", "product_id", "product_ref", "pivota_signature_id"]) };
@@ -1783,6 +1799,41 @@ function withRecommendIngredientExclusion(tool) {
       },
     },
   });
+}
+
+// --- get_offers: a product named by gtin / product_url / product (P5) ----------------------------------------
+//
+// GET_OFFERS_PARTNER_INPUT=off (default) | on (src/agentSignals/getOffersPartnerInput.js), read per call. Off, the
+// declaration, the schema the door enforces and the params are exactly what they were: the three arguments are
+// undeclared (so refused as unknown, as before) and never picked. On, get_offers declares them, says what each
+// means and that only an exact match is answered, and picks them for makeGetOffers, which checks them (the
+// backend's rules) and forwards them only when no product_id / product_group_id is given.
+function getOffersPartnerInputOn() {
+  return getOffersPartnerInput.getOffersPartnerInputEnabled(process.env);
+}
+
+const GET_OFFERS_PARTNER_INPUT_SCHEMA = Object.freeze({
+  ...INPUT_SCHEMAS.get_offers,
+  properties: { ...INPUT_SCHEMAS.get_offers.properties, ...getOffersPartnerInput.INPUT_SCHEMA_PROPERTIES },
+});
+
+function withGetOffersPartnerInput(tool) {
+  if (tool.name !== "get_offers") return tool;
+  return Object.freeze({
+    ...tool,
+    description: tool.description + getOffersPartnerInput.DESCRIPTION_SENTENCE,
+    inputSchema: GET_OFFERS_PARTNER_INPUT_SCHEMA,
+  });
+}
+
+// The partner arguments, by own property. `product` is copied as its three named members when it is an object,
+// and passed as sent otherwise so makeGetOffers refuses it by name (`product_invalid`) rather than dropping it.
+function getOffersPartnerArgs(a) {
+  const out = pick(a, ["gtin", "product_url"]);
+  if (Object.prototype.hasOwnProperty.call(a, "product")) {
+    out.product = isPlainObject(a.product) ? pick(a.product, ["brand", "title", "variant_title"]) : a.product;
+  }
+  return out;
 }
 
 /**

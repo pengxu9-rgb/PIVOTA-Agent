@@ -19,6 +19,8 @@ const { decideEmptyReason, emptyReasonFromOffersResolve } = require('./getOffers
 const { marketIsUnnamed } = require('../services/requestMarket');
 // The partner door's own signature shape (trimmed, case-insensitive), so both doors read one id the same way.
 const { isCatalogSignatureShape } = require('../services/partnerDoorOneProductId');
+// P5: a partner names the product by gtin / product_url / product (GET_OFFERS_PARTNER_INPUT, default off).
+const partnerInput = require('./getOffersPartnerInput');
 
 // When a get_alternatives row's stored price was last READ, as the graph edge carries it: the candidate snapshot's
 // price_checked_at (the graph build copies it from the source row's price read under
@@ -520,6 +522,10 @@ function makeGetOffers(deps = {}) {
   // `emptyReasonDoor` (optional, () => boolean; GET_OFFERS_EMPTY_REASON): true only for a call of the door that
   // names every empty answer (agentSignals/getOffersEmptyReason). Absent or false: today's answer.
   const emptyReasonDoor = typeof deps.emptyReasonDoor === 'function' ? deps.emptyReasonDoor : () => false;
+  // `partnerInputEnabled` (optional, () => boolean; GET_OFFERS_PARTNER_INPUT, read per call): a call that names
+  // no product_id / product_group_id may name the product by `gtin`, `product_url` or `product`
+  // (agentSignals/getOffersPartnerInput). Absent or false: the three are ignored, never read or forwarded.
+  const partnerInputEnabled = typeof deps.partnerInputEnabled === 'function' ? deps.partnerInputEnabled : () => false;
   const logSink = typeof deps.log === 'function' ? deps.log : () => {};
   // A log line never costs the answer.
   const log = (event, fields) => {
@@ -657,6 +663,10 @@ function makeGetOffers(deps = {}) {
     // A non-string value (a number, a list, an object) is a group id this door cannot read: refused too.
     const hasProductId = nonEmpty(p.product_id);
     const groupArgSignature = hasProductId ? null : signatureInGroupArg(p.product_group_id);
+    // P5, read once per call. The partner inputs are read only when the call names no product id at all
+    // (`product_id`, or anything in `product_group_id`): an id always wins, and they are then not even checked.
+    const partnerOn = partnerInputEnabled() === true;
+    const partnerAsked = partnerOn && !hasProductId && !groupArgPresent(p.product_group_id);
     // Otherwise exactly what the caller sent (absent, or blank, stays so: the fetch is byte-identical to before).
     const productId = groupArgSignature || p.product_id;
     const groupArg = groupArgSignature || p.product_group_id;
@@ -715,6 +725,24 @@ function makeGetOffers(deps = {}) {
       };
     }
     const market = getOffersBuyerMarket(p);
+    // A MALFORMED gtin / product_url / product is refused by name, before any backend call and after the market
+    // checks above (the backend's order: a bad market is refused first).
+    const partner = partnerAsked ? partnerInput.readPartnerInput(p) : null;
+    if (partner && partner.refused) {
+      return {
+        subject,
+        best_offer: null,
+        signals: [],
+        metadata: {
+          offer_count: 0,
+          product_group_id: null,
+          ...(market ? { market, market_currency: marketCurrency, withheld_other_currency_count: 0 } : {}),
+          reason: partner.refused,
+          // GET_OFFERS_EMPTY_REASON, the reason door only: the same value is refused the same way.
+          ...(emptyReasonDoor() ? { reason_retriable: false } : {}),
+        },
+      };
+    }
     // A group id that is not a signature: no offer can be looked up for it. Named, not fetched (after the
     // market checks above, so an unpriced market keeps its own reason).
     if (unresolvableGroupArg) {
@@ -751,8 +779,19 @@ function makeGetOffers(deps = {}) {
       ...(market && p.market_assumed === true ? { market_assumed: true } : {}),
       // Only when a live read will run and enforce (a declared market and the reader in enforce).
       ...(market && liveVerificationOptIn() ? { include_live_verification: true } : {}),
+      // P5: only on, only with no product id, and only the members the caller sent (trimmed, checked above).
+      ...(partner ? partner.forward : {}),
     };
     const res = await fetchOffers(fetchArgs);
+    // The backend's account of how the product was named (P5). A product id answered by a signature passed as
+    // `product_group_id` is named as such: the backend only ever saw it as the product_id.
+    let subjectResolution = partnerOn ? partnerInput.subjectResolutionOf(res) : null;
+    if (subjectResolution && groupArgSignature && subjectResolution.by === 'product_id') {
+      subjectResolution = { ...subjectResolution, by: 'product_group_id' };
+    }
+    // A gtin / product_url the backend resolved names its product: the answer's subject is that product.
+    const resolvedPartnerId = partner ? partnerInput.resolvedProductIdOf(res) : null;
+    if (resolvedPartnerId) subject.id = resolvedPartnerId;
     const fetchedAll = res && Array.isArray(res.offers) ? res.offers : [];
     // A NAMED VARIANT gets only offers that ARE that variant. offers.resolve does not guarantee it: a seed
     // with no matching variant falls back to a variant-less offer at the row price, and the internal lane
@@ -798,7 +837,7 @@ function makeGetOffers(deps = {}) {
       fetchArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
     });
     const { best_offer, signals, best_price } = offersToSignals(offers, {
-      productId,
+      productId: resolvedPartnerId || productId,
       limit,
       now,
       // FRESH BEST PRICE (pivota-backend #2635): the backend's pick, passed only when it sent one (null
@@ -831,7 +870,7 @@ function makeGetOffers(deps = {}) {
       emptyReason = decided.reason;
       emptyRetriable = decided.retriable;
     }
-    return {
+    const answer = {
       subject,
       best_offer,
       signals,
@@ -858,8 +897,12 @@ function makeGetOffers(deps = {}) {
         // Under the fresh-price contract only: which offer is the best price, and who said so (offerToSignal
         // bestFreshComparable). `offer_id: null` + `reason` when no served offer is a fresh comparable price.
         ...(best_price ? { best_price } : {}),
+        ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
       },
     };
+    // The caller's own inputs as the backend echoed them, for the live lane (a later PR): on an internal,
+    // non-enumerable field only, so no answer an agent sees carries them.
+    return partner ? partnerInput.withPartnerAnchor(answer, partnerInput.partnerAnchorOf(res)) : answer;
   };
 }
 
@@ -1056,11 +1099,19 @@ function mapOffersResolveResponse(res, fallbackGroupId = null, options = {}) {
     res && Object.prototype.hasOwnProperty.call(res, 'best_price_offer_id')
       ? { best_price_offer_id: res.best_price_offer_id == null ? null : String(res.best_price_offer_id) }
       : {};
+  // P5 (GET_OFFERS_PARTNER_INPUT): how the backend says the product was named, the caller's own inputs it echoed,
+  // and the product id it answered for. Relayed only when the backend sent `subject_resolution` (it does only
+  // under its own OFFERS_RESOLVE_PARTNER_INPUT=on); makeGetOffers reads them only under the gateway's switch.
+  const subjectResolution = res && res.subject_resolution !== undefined ? partnerInput.subjectResolutionOf(res) : null;
+  const partnerAnchor = subjectResolution ? partnerInput.partnerAnchorOf(res) : null;
   return {
     offers,
     product_group_id: groupId,
     ...bestPrice,
     ...(assertions ? { live_verification_assertions: assertions } : {}),
+    ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
+    ...(partnerAnchor && subjectResolution.status !== 'resolved' ? { partner_anchor: partnerAnchor } : {}),
+    ...(subjectResolution && res.input && typeof res.input.product_id === 'string' ? { input: { product_id: res.input.product_id } } : {}),
     ...(options && options.emptyReason === true && offers.length === 0
       ? { empty_reason: emptyReasonFromOffersResolve(res) }
       : {}),
