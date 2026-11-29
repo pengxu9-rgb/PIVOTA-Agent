@@ -12,8 +12,10 @@
  * WHY NOT MORE. Serving ("on") needs an in-request match judge (is the catalog's product the one asked for?) and
  * seller admission (ADR-033) at the seller's own door. Neither exists yet, so `on` is NOT a mode here: any value but
  * `shadow` is off, and `on` itself is refused with one warning. No function in this module hands a catalog product,
- * URL, id or price to any caller. catalogVariantToOffer (below) is the mapping the "on" step will use; it is pure,
- * tested, and wired to nothing.
+ * URL, id or price to a caller that serves it. ONE caller receives products: the get_offers live lane's shadow
+ * (src/services/liveLane/getOffersLiveLane.js, LIVE_LANE_SERVE=shadow), through `searchForLiveLane` below, which
+ * judges them through the backend and logs counts; it serves nothing either. catalogVariantToOffer (below) is the
+ * mapping both that shadow and the future "on" step use; it is pure and tested.
  *
  * WHERE. Only the two AUTHENTICATED partner MCP doors (/mcp and /ucp/mcp), through the door view in
  * mcp-server/src/globalCatalogShadowDoor.js. Never the public read door, the invoke route, portal, SEO pages,
@@ -31,7 +33,9 @@
  * breaker is its own: a shadow failure never makes an attribution lookup fail or opens its breaker. This module never
  * opens a connection itself; the door view injects that client's searchCatalog.
  *
- * BOUNDS (all per process).
+ * BOUNDS (all per process, and SHARED: the get_offers live lane's searches go through the same bucket, in-flight
+ * cap, budget and breaker as this shadow's, by `searchForLiveLane` on the same lane instance; there is no second
+ * bucket, because Shopify's per-client limit is one limit).
  *   - Sampling: one in SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE eligible requests (an integer 1..1000000, default 20).
  *   - Rate cap: a token bucket. Shopify allows CLIENT_WIDE_LIMIT_RPS (5/s) per API client across ALL our gateway
  *     instances, and the attribution lookups use the same client. This lane takes at most LANE_SHARE_OF_CLIENT of
@@ -543,12 +547,26 @@ function createShopifyGlobalCatalogLane(options = {}) {
     }
   }
 
-  async function runOne({ query, country, tool, dialect, oneIn, normalDomains, queryMode, queryRedactions }) {
+  /**
+   * The bounds every catalog call passes, in order: the breaker, the in-flight cap, the bucket. Null when the call
+   * may go (it is then counted in flight, and a half-open breaker marks it the probe); else the refusal reason.
+   */
+  function admit(prefix) {
+    if (breakerRefuses()) { count(`${prefix}refused:breaker`); return 'breaker_open'; }
+    if (inFlight >= MAX_IN_FLIGHT) { count(`${prefix}refused:in_flight`); return 'in_flight_cap'; }
+    if (!takeToken()) { count(`${prefix}refused:rate_cap`); return 'rate_cap'; }
+    inFlight += 1;
+    if (halfOpen) probing = true;
+    return null;
+  }
+
+  /** ONE admitted catalog call: no retry, the budget handed to the transport. Frees its in-flight slot. */
+  async function callCatalog({ query, country, budgetMs, prefix }) {
     const started = now();
     let classified;
     try {
       const answer = search
-        ? await search({ query, country, limit: SEARCH_LIMIT }, { budgetMs: CALL_BUDGET_MS })
+        ? await search({ query, country, limit: SEARCH_LIMIT }, { budgetMs })
         : { sent: false, reason: REASON.NO_TRANSPORT };
       classified = answer && answer.reason === REASON.NO_TRANSPORT
         ? { reason: REASON.NO_TRANSPORT, sent: false }
@@ -559,7 +577,12 @@ function createShopifyGlobalCatalogLane(options = {}) {
       inFlight -= 1;
     }
     noteOutcome(classified.reason);
-    count(`${classified.sent ? 'sent' : 'not_sent'}:${classified.reason}`);
+    count(`${prefix}${classified.sent ? 'sent' : 'not_sent'}:${classified.reason}`);
+    return { classified, latencyMs: Math.max(0, now() - started) };
+  }
+
+  async function runOne({ query, country, tool, dialect, oneIn, normalDomains, queryMode, queryRedactions }) {
+    const { classified, latencyMs } = await callCatalog({ query, country, budgetMs: CALL_BUDGET_MS, prefix: '' });
     const fields = {
       event: 'shopify_global_catalog_shadow',
       tool,
@@ -571,7 +594,7 @@ function createShopifyGlobalCatalogLane(options = {}) {
       query_redactions: queryRedactions,
       reason: classified.reason,
       sent: classified.sent === true,
-      latency_ms: Math.max(0, now() - started),
+      latency_ms: latencyMs,
       http_status: classified.http_status,
       error_code: classified.error_code === undefined ? null : classified.error_code,
       ...summarizeCatalogAnswer(classified.reason === REASON.OK ? classified.products : [], normalDomains),
@@ -605,15 +628,12 @@ function createShopifyGlobalCatalogLane(options = {}) {
       const query = prepared.text;
       if (!hasProductWords(query)) { count('refused:query_scrubbed_empty'); return { reason: 'query_scrubbed_empty' }; }
       if (request.firstPage === false) { count('skipped:not_first_page'); return { reason: 'not_first_page' }; }
-      if (breakerRefuses()) { count('refused:breaker'); return { reason: 'breaker_open' }; }
-      if (inFlight >= MAX_IN_FLIGHT) { count('refused:in_flight'); return { reason: 'in_flight_cap' }; }
-      if (!takeToken()) { count('refused:rate_cap'); return { reason: 'rate_cap' }; }
+      const refused = admit('');
+      if (refused) return { reason: refused };
       const market = str(request.market).toUpperCase();
       const country = /^[A-Z]{2}$/.test(market) ? market : DEFAULT_COUNTRY;
       const normalDomains = normalOfferDomains(request.normalValue);
       const dialect = request.dialect === 'ucp' ? 'ucp' : 'mcp';
-      inFlight += 1;
-      if (halfOpen) probing = true;
       const done = new Promise((resolve) => {
         const go = () => runOne({
           query, country, tool, dialect, oneIn, normalDomains, queryMode, queryRedactions: prepared.redactions,
@@ -626,12 +646,54 @@ function createShopifyGlobalCatalogLane(options = {}) {
     }
   }
 
+  /**
+   * THE GET_OFFERS LIVE LANE'S SEARCH (src/services/liveLane/getOffersLiveLane.js; LIVE_LANE_SERVE=shadow). The same
+   * call as the shadow's, through the SAME bounds: this instance's bucket, in-flight cap and breaker, a budget of at
+   * most CALL_BUDGET_MS, no retry. The caller passes the raw query it built; it is scrubbed HERE (THE SCRUB), and
+   * SHOPIFY_GLOBAL_CATALOG_LANE_QUERY=none withholds it, so nothing unscrubbed can leave through this door either.
+   * The market must be an ISO-2 code (the caller's declared market; never defaulted here). Never throws.
+   *
+   * Returns { reason, sent, latency_ms, query_redactions, http_status?, error_code?, products? }. `products` (only on
+   * `ok`) is the catalog's answer for the caller to judge and count within the request; nothing here keeps it.
+   *
+   * @param {{ query: string, country: string, budgetMs?: number }} request
+   */
+  async function searchForLiveLane(request = {}) {
+    const prefix = 'live:';
+    try {
+      const country = str(request.country).toUpperCase();
+      if (!/^[A-Z]{2}$/.test(country)) { count(`${prefix}refused:no_market`); return { reason: 'no_market', sent: false }; }
+      if (readQueryMode(envOf()) === QUERY_MODES.NONE) { count(`${prefix}refused:query_withheld`); return { reason: 'query_withheld', sent: false }; }
+      const prepared = scrubQuery(typeof request.query === 'string' ? request.query : '');
+      if (!hasProductWords(prepared.text)) {
+        count(`${prefix}refused:query_scrubbed_empty`);
+        return { reason: 'query_scrubbed_empty', sent: false, query_redactions: prepared.redactions };
+      }
+      const asked = Number(request.budgetMs);
+      const budgetMs = Number.isFinite(asked) && asked > 0 ? Math.min(CALL_BUDGET_MS, Math.floor(asked)) : CALL_BUDGET_MS;
+      const refused = admit(prefix);
+      if (refused) return { reason: refused, sent: false, query_redactions: prepared.redactions };
+      const { classified, latencyMs } = await callCatalog({ query: prepared.text, country, budgetMs, prefix });
+      return {
+        reason: classified.reason,
+        sent: classified.sent === true,
+        latency_ms: latencyMs,
+        query_redactions: prepared.redactions,
+        http_status: classified.http_status,
+        error_code: classified.error_code === undefined ? null : classified.error_code,
+        ...(classified.reason === REASON.OK ? { products: classified.products } : {}),
+      };
+    } catch {
+      return { reason: 'error', sent: false };
+    }
+  }
+
   function laneOutcomes() { return Object.fromEntries(outcomes); }
   function stateForTest() {
     return { tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing, firstTokenAtMs };
   }
 
-  return { observe, laneOutcomes, stateForTest };
+  return { observe, searchForLiveLane, laneOutcomes, stateForTest };
 }
 
 // --- THE "ON" STEP'S MAPPING (wired to nothing) ------------------------------------------------------------------
@@ -676,8 +738,9 @@ function rawAttributionParams(url) {
 }
 
 /**
- * One Global Catalog variant -> our offer shape, for the future "on" step. PURE and wired to nothing: no runtime
- * file calls it (a test reads the tree). `url`, `checkout_url` and the variant id travel BYTE FOR BYTE (Shopify's
+ * One Global Catalog variant -> our offer shape. PURE. Its one runtime caller is the get_offers live lane's shadow
+ * (src/services/liveLane/getOffersLiveLane.js), which reads it to build judge candidates and counts, and serves
+ * nothing (a test reads the tree); the future "on" step serves from it. `url`, `checkout_url` and the variant id travel BYTE FOR BYTE (Shopify's
  * shcgid / shclid / UTM parameters ride inside them and must reach the buyer untouched); a value that is not a
  * clean https string is null, never repaired. The seller's domain is kept as given, for admission at its own door.
  * The offer is never buyable here: the match is unjudged and the seller unadmitted.
@@ -740,6 +803,7 @@ module.exports = {
   classifySearchAnswer,
   summarizeCatalogAnswer,
   normalOfferDomains,
+  normalHost,
   catalogVariantToOffer,
   rawAttributionParams,
   resetModeWarningsForTest,
