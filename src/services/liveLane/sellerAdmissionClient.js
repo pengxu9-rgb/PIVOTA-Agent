@@ -5,13 +5,20 @@
  * routes/internal_seller_admission.py, ADR-033 Amendment 1 and 2):
  *
  *   POST {PIVOTA_API_BASE}/internal/sellers/v1/live-admission   {request_id, market, seller_host, brand, door_facts}
- *   POST {PIVOTA_API_BASE}/internal/sellers/v1/full-checks      {request_id, market, seller_host, brand, full_checks}
+ *   POST {PIVOTA_API_BASE}/internal/sellers/v1/full-checks      {request_id, market, seller_host, brand, full_checks,
+ *                                                                decision_token}
  *
  * Both are service-caller only: the backend takes the gateway's OWN key (get_agent_context, then
  * routes.agent_auth._is_service_caller). This module is handed that key's headers (`authHeaders`), the same way the
  * storefront hand-off record client is (src/server.js getStorefrontHandoffClient: PIVOTA_API_KEY through
  * buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false }),
  * over privateBackendHop.wrapFetch). Wiring it into get_offers is a later PR (P6); nothing calls this yet.
+ *
+ * ONLY WHAT THE DOOR READ COLLECTED IS SENT. liveAdmission takes the answer object ./sellerDoorFacts.js returned (and
+ * marked), never a host string, and sends that read's frozen host, brand, market and facts. A copy, a look-alike or a
+ * skip is not sent. fullChecks takes the decision object liveAdmission returned for an ADMISSION (marked the same way,
+ * carrying the backend's decision token) and sends its host, brand, market and token: the backend refuses full checks
+ * without the token its admission answered.
  *
  * WHAT AN ANSWER MEANS, read from the HTTP STATUS (the backend wraps an error body as {status, error, detail}, so a
  * body is read only on a 200):
@@ -22,10 +29,11 @@
  * A caller shows a seller only on { kind: 'decision', show: true }, and `show` is true only when the backend's mode is
  * `on` (in `report` the backend answers show=false; this client also refuses a `show: true` from any other mode).
  *
- * The gateway computes no brand key and no registrable domain: it sends the seller host and the brand as the catalog
- * result and the request named them. Never throws. Logs carry an op, an outcome, a code and a status only: never a
- * host, a brand, a body or a header.
+ * The gateway computes no brand key and no selling-domain key. Never throws. Logs carry an op, an outcome, a code and
+ * a status only: never a host, a brand, a token, a body or a header.
  */
+
+const { doorReadSnapshot } = require('./sellerDoorFacts');
 
 const LIVE_PATH = '/internal/sellers/v1/live-admission';
 const FULL_PATH = '/internal/sellers/v1/full-checks';
@@ -35,6 +43,7 @@ const MIN_TIMEOUT_MS = 50;
 
 const KIND = Object.freeze({ DECISION: 'decision', OFF: 'off', NO_DECISION: 'no_decision' });
 const TOKEN_RE = /^[a-z][a-z0-9_:,]{0,95}$/;
+const DECISION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const TIERS = new Set(['brand_own', 'authorised', 'verified_retailer', 'established', 'unverified', 'excluded']);
 const STAGES = new Set(['live', 'full']);
 const MODES = new Set(['on', 'report']);
@@ -42,13 +51,16 @@ const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+// Decisions this client returned for an admission: the frozen {host, brand, market, token} the full checks send.
+const admissions = new WeakMap();
+
 function clampTimeout(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_TIMEOUT_MS;
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(n)));
 }
 
-/** A 200's body as a decision, or null when it is not one. */
+/** A 200's body as a decision, or null when it is not one. The decision token is never on the returned object. */
 function decisionOf(body) {
   if (!isPlainObject(body)) return null;
   const { show, tier, reason, mode } = body;
@@ -56,6 +68,9 @@ function decisionOf(body) {
   if (typeof show !== 'boolean' || typeof tier !== 'string' || !TIERS.has(tier)) return null;
   if (typeof reason !== 'string' || !TOKEN_RE.test(reason) || typeof mode !== 'string' || !MODES.has(mode)) return null;
   if (stage !== null && !STAGES.has(stage)) return null;
+  if (body.decision_token !== undefined && (typeof body.decision_token !== 'string' || !DECISION_TOKEN_RE.test(body.decision_token))) {
+    return null;
+  }
   return {
     kind: KIND.DECISION,
     show: show === true && mode === 'on',
@@ -65,6 +80,11 @@ function decisionOf(body) {
     mode,
     written: body.written === true,
   };
+}
+
+/** The admission a decision object stands for ({host, brand, market, token}), or null. */
+function admissionSnapshot(value) {
+  return isPlainObject(value) ? (admissions.get(value) || null) : null;
 }
 
 /**
@@ -92,13 +112,13 @@ function createSellerAdmissionClient(deps = {}) {
   async function post(op, path, body) {
     if (!baseUrl || !fetchImpl || !/^https?:\/\//.test(baseUrl)) {
       log('warn', { op, outcome: KIND.NO_DECISION, code: 'unconfigured' });
-      return { kind: KIND.NO_DECISION, code: 'unconfigured' };
+      return { result: { kind: KIND.NO_DECISION, code: 'unconfigured' } };
     }
     let headers;
     try { headers = authHeaders(); } catch { headers = null; }
     if (!isPlainObject(headers)) {
       log('warn', { op, outcome: KIND.NO_DECISION, code: 'no_service_key' });
-      return { kind: KIND.NO_DECISION, code: 'no_service_key' };
+      return { result: { kind: KIND.NO_DECISION, code: 'no_service_key' } };
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
@@ -120,45 +140,41 @@ function createSellerAdmissionClient(deps = {}) {
     } catch (err) {
       const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
       log('warn', { op, outcome: KIND.NO_DECISION, code });
-      return { kind: KIND.NO_DECISION, code };
+      return { result: { kind: KIND.NO_DECISION, code } };
     } finally {
       clearTimeout(timer);
     }
     if (status === 404) {
       log('info', { op, outcome: KIND.OFF, http_status: status });
-      return { kind: KIND.OFF };
+      return { result: { kind: KIND.OFF } };
     }
     if (status !== 200) {
       log('warn', { op, outcome: KIND.NO_DECISION, code: `http_${Number.isFinite(status) ? status : 'unknown'}`, http_status: status });
-      return { kind: KIND.NO_DECISION, code: 'http_status', http_status: Number.isFinite(status) ? status : null };
+      return { result: { kind: KIND.NO_DECISION, code: 'http_status', http_status: Number.isFinite(status) ? status : null } };
     }
     let parsed = null;
     try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
     const decision = decisionOf(parsed);
     if (!decision) {
       log('warn', { op, outcome: KIND.NO_DECISION, code: 'malformed', http_status: status });
-      return { kind: KIND.NO_DECISION, code: 'malformed', http_status: status };
+      return { result: { kind: KIND.NO_DECISION, code: 'malformed', http_status: status } };
     }
     log('info', { op, outcome: KIND.DECISION, reason: decision.reason, show: decision.show, http_status: status });
-    return decision;
+    return { result: decision, token: typeof parsed.decision_token === 'string' ? parsed.decision_token : null };
   }
 
-  function common(fields) {
-    const { requestId, market, sellerHost, brand } = isPlainObject(fields) ? fields : {};
-    if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) return null;
-    if (typeof market !== 'string' || !/^[A-Z]{2}$/.test(market)) return null;
-    if (typeof sellerHost !== 'string' || !sellerHost || sellerHost.length > 253) return null;
-    if (typeof brand !== 'string' || !brand.trim() || brand.length > 200) return null;
-    return { request_id: requestId, market, seller_host: sellerHost, brand };
-  }
-
-  /** The live checks of one request. `doorFacts` is sellerDoorFacts' `door_facts`. */
-  async function liveAdmission(fields = {}) {
-    const base = common(fields);
-    if (!base || !isPlainObject(fields.doorFacts)) return { kind: KIND.NO_DECISION, code: 'bad_input' };
-    const f = fields.doorFacts;
-    return post('live_admission', LIVE_PATH, {
-      ...base,
+  /** The live checks of one request: `doorRead` is the object readSellerDoorFacts returned (ok: true). */
+  async function liveAdmission({ requestId, doorRead } = {}) {
+    const read = doorReadSnapshot(doorRead);
+    if (!read || typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
+      return { kind: KIND.NO_DECISION, code: 'bad_input' };
+    }
+    const f = read.door_facts;
+    const { result, token } = await post('live_admission', LIVE_PATH, {
+      request_id: requestId,
+      market: read.market,
+      seller_host: read.host,
+      brand: read.brand,
       door_facts: {
         store_answered: f.store_answered,
         currency: f.currency,
@@ -167,22 +183,33 @@ function createSellerAdmissionClient(deps = {}) {
         read_at: f.read_at,
       },
     });
+    if (result.kind === KIND.DECISION && token && result.mode === 'on') {
+      admissions.set(result, Object.freeze({ host: read.host, brand: read.brand, market: read.market, token }));
+    }
+    return result;
   }
 
-  /** The full checks after the answer. `fullChecks` is sellerFullChecks' output. */
-  async function fullChecks(fields = {}) {
-    const base = common(fields);
-    if (!base || !isPlainObject(fields.fullChecks)) return { kind: KIND.NO_DECISION, code: 'bad_input' };
-    const checks = {};
-    for (const name of ['legal_identity', 'contact', 'shipping_policy', 'returns_policy']) {
-      const c = fields.fullChecks[name];
-      if (!isPlainObject(c)) return { kind: KIND.NO_DECISION, code: 'bad_input' };
-      checks[name] = { found: c.found, source: c.source, read_at: c.read_at };
+  /** The full checks after the answer: `admission` is the decision liveAdmission returned for an admission. */
+  async function fullChecks({ requestId, admission, fullChecks: checks } = {}) {
+    const adm = admissionSnapshot(admission);
+    if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId) || !isPlainObject(checks) || !isPlainObject(admission)) {
+      return { kind: KIND.NO_DECISION, code: 'bad_input' };
     }
-    return post('full_checks', FULL_PATH, { ...base, full_checks: checks });
+    if (!adm) return { kind: KIND.NO_DECISION, code: 'no_admission_token' };
+    const sent = {};
+    for (const name of ['legal_identity', 'contact', 'shipping_policy', 'returns_policy']) {
+      const c = checks[name];
+      if (!isPlainObject(c)) return { kind: KIND.NO_DECISION, code: 'bad_input' };
+      sent[name] = { found: c.found, source: c.source, read_at: c.read_at };
+    }
+    const { result } = await post('full_checks', FULL_PATH, {
+      request_id: requestId, market: adm.market, seller_host: adm.host, brand: adm.brand,
+      full_checks: sent, decision_token: adm.token,
+    });
+    return result;
   }
 
   return { liveAdmission, fullChecks };
 }
 
-module.exports = { createSellerAdmissionClient, decisionOf, KIND, LIVE_PATH, FULL_PATH, MAX_TIMEOUT_MS };
+module.exports = { createSellerAdmissionClient, decisionOf, admissionSnapshot, KIND, LIVE_PATH, FULL_PATH, MAX_TIMEOUT_MS };

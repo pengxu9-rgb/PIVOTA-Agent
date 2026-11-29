@@ -58,7 +58,8 @@
  */
 
 const { majorUnitsOf } = require('./merchantVariantSource');
-const { markCatalogResult } = require('./liveLane/catalogResultMark');
+// The catalog-result marker is handed out once; this lane claims it here, at load (./liveLane/catalogResultMark.js).
+const markCatalogResult = require('./liveLane/catalogResultMark').claimCatalogResultMarker(module);
 
 const SOURCE = 'shopify_global_catalog';
 const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
@@ -683,14 +684,7 @@ function rawAttributionParams(url) {
  * clean https string is null, never repaired. The seller's domain is kept as given, for admission at its own door.
  * The offer is never buyable here: the match is unjudged and the seller unadmitted.
  */
-// Each offer object is marked as a catalog result (./liveLane/catalogResultMark.js), so the live checks can tell a
-// result from a host typed anywhere else (ADR-033 Amendment 1 item 3: a catalog seller only through its own door).
 function catalogVariantToOffer(product, variant) {
-  const offer = catalogVariantToOfferUnmarked(product, variant);
-  return offer ? markCatalogResult(offer) : offer;
-}
-
-function catalogVariantToOfferUnmarked(product, variant) {
   if (!isPlainObject(product) || !isPlainObject(variant)) return null;
   const variantId = passThroughId(variant.id);
   if (!variantId) return null;
@@ -735,8 +729,30 @@ function catalogVariantToOfferUnmarked(product, variant) {
   };
 }
 
+/**
+ * THE RESULTS OF ONE CATALOG ANSWER, MARKED. Parses one transport answer the way the lane reads it (classifySearchAnswer)
+ * and maps each variant of each product with the pure catalogVariantToOffer, then marks each offer object as a catalog
+ * result with a frozen snapshot of what it names (./liveLane/catalogResultMark.js). Only objects that came out of
+ * here are results: ADR-033 Amendment 1 item 3 reads a seller's own door only for a seller a catalog answer named.
+ * Nothing is kept; wired to nothing yet (the live lane's later step uses it).
+ */
+function catalogResultsFromAnswer(answer) {
+  const classified = classifySearchAnswer(answer);
+  if (classified.reason !== REASON.OK) return [];
+  const out = [];
+  for (const product of classified.products) {
+    if (!isPlainObject(product)) continue;
+    for (const variant of (Array.isArray(product.variants) ? product.variants : []).filter(isPlainObject)) {
+      const offer = catalogVariantToOffer(product, variant);
+      if (offer) out.push(markCatalogResult(offer));
+    }
+  }
+  return out;
+}
+
 module.exports = {
   createShopifyGlobalCatalogLane,
+  catalogResultsFromAnswer,
   readMode,
   sampleOneIn,
   gatewayMaxInstances,
