@@ -51,6 +51,8 @@ const CAT_PRICE_MINOR = 9876;
 const SENTINELS = ['zq93', 'Sentinelword', 'Zqbrand', 'Hydra', '43.21', '98.76', '9876', 'https://', 'Catalogword'];
 
 const flush = () => new Promise((r) => setImmediate(r));
+// The live sub-bucket's refill period at the defaults: 5/s x 0.2 / 20 instances = 0.05/s.
+const LIVE_PERIOD_MS = 20_000;
 
 function clock(start = 2_000_000) {
   let t = start;
@@ -277,10 +279,10 @@ test('budget: the live search is handed at most the catalog lane\'s 1500 ms; les
   const { lane } = buildLive({ c, catalogLane: l });
   await lane.run(input(c));
   assert.equal(calls[0].opts.budgetMs, 1500);
-  c.advance(8000);
+  c.advance(LIVE_PERIOD_MS);
   await lane.run(input(c, { startedAtMs: c.now() - 4000 })); // 1000 left, 300 kept for the judge margin
   assert.equal(calls[1].opts.budgetMs, 700);
-  c.advance(8000);
+  c.advance(LIVE_PERIOD_MS);
   const f = await lane.run(input(c, { startedAtMs: c.now() - 4600 })); // 400 left -> 100 for the search: skipped
   assert.equal(f.skip_reason, 'budget_spent');
   assert.equal(calls.length, 2);
@@ -711,7 +713,7 @@ test('searchForLiveLane: a market that is not ISO-2 sends nothing; the budget is
   }
   assert.equal(calls.length, 0);
   for (const [asked, given] of [[9000, 1500], [1500, 1500], [700, 700], [0, 1500], [-5, 1500], ['x', 1500], [undefined, 1500], [Infinity, 1500]]) {
-    c.advance(8000);
+    c.advance(LIVE_PERIOD_MS);
     const out = await l.searchForLiveLane({ query: 'hydra serum', country: 'us', budgetMs: asked });
     assert.equal(out.reason, 'ok', String(asked));
     assert.equal(calls[calls.length - 1].opts.budgetMs, given, String(asked));
@@ -828,45 +830,282 @@ function prng(seed) {
   };
 }
 
-/** One simulated hour: a partner search AND a partner get_offers every second, through ONE catalog lane. */
-async function simulateHour({ liveOn, liveSample }) {
+/**
+ * One simulated hour through ONE catalog lane: a partner search every second (the search shadow, sampled 1 in 20 by
+ * its own default) and `getOffersPerSecond` partner get_offers calls a second (the live lane), evenly spaced.
+ */
+async function simulateHour({ getOffersPerSecond = 0, liveSample, shadowSample } = {}) {
   const c = clock();
-  const catalogEnv = { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' }; // SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE unset: default 20
   const calls = [];
   const l = catalog.createShopifyGlobalCatalogLane({
-    startJitter: () => 0, env: catalogEnv, logger: captureLogger(), now: c.now, random: prng(1), schedule: (fn) => fn(),
+    startJitter: () => 0, env: { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow', ...(shadowSample ? { SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: shadowSample } : {}) }, logger: captureLogger(), now: c.now, random: prng(1), schedule: (fn) => fn(),
     search: async (args) => { calls.push(args); return { sent: true, status: 200, body: catalogBody([]) }; },
   });
   const lane = createGetOffersLiveLane({
     catalogLane: l, judge: fakeJudge(), now: c.now, logger: captureLogger(), schedule: (fn) => fn(), random: prng(2),
-    env: { LIVE_LANE_SERVE: liveOn ? 'shadow' : 'off', ...(liveSample ? { LIVE_LANE_SAMPLE: liveSample } : {}) },
+    env: { LIVE_LANE_SERVE: 'shadow', ...(liveSample ? { LIVE_LANE_SAMPLE: liveSample } : {}) },
   });
-  for (let s = 0; s < 3600; s += 1) {
-    const shadow = l.observe({ tool: 'search_catalog', dialect: 'mcp', query: 'hydra serum', market: 'US', firstPage: true, normalValue: {} });
-    if (shadow.done) await shadow.done;
-    c.advance(500);
-    if (liveOn) {
-      const r = lane.observe(input(c));
-      if (r.done) await r.done;
+  // The search lands at a random tick of each second (a fixed tick would line up with the 8 s refill and always win
+  // it); the get_offers calls take the odd ticks.
+  const ticks = Math.max(1, getOffersPerSecond) * 2;
+  const where = prng(3);
+  for (let sec = 0; sec < 3600; sec += 1) {
+    const searchTick = Math.floor(where() * ticks);
+    for (let k = 0; k < ticks; k += 1) {
+      if (k === searchTick) {
+        const shadow = l.observe({ tool: 'search_catalog', dialect: 'mcp', query: 'hydra serum', market: 'US', firstPage: true, normalValue: {} });
+        if (shadow.done) await shadow.done;
+      }
+      if (getOffersPerSecond && k % 2 === 1) {
+        const r = lane.observe(input(c));
+        if (r.done) await r.done;
+      }
+      c.advance(1000 / ticks);
     }
-    c.advance(500);
   }
   const o = l.laneOutcomes();
   return { shadowSent: o['sent:ok'] || 0, liveSent: o['live:sent:ok'] || 0, total: calls.length };
 }
 
-test('one bucket, default rates: with the live lane sampled 1 in 20 the search shadow keeps most of its tokens', async (t) => {
-  const alone = await simulateHour({ liveOn: false });
-  const shared = await simulateHour({ liveOn: true });
-  const unsampled = await simulateHour({ liveOn: true, liveSample: '1' });
-  t.diagnostic(JSON.stringify({ alone, shared, unsampled }));
-  // The bucket's own ceiling holds for both consumers together: capacity 1 + 0.125/s x 3600 s.
-  for (const r of [alone, shared, unsampled]) assert.ok(r.total <= 1 + 0.125 * 3600, JSON.stringify(r));
+test('shares: the live lane\'s 0.2 sub-share sits inside the lane\'s 0.5; the search shadow\'s floor is the other 0.3', () => {
+  assert.equal(catalog.LIVE_LANE_SHARE_OF_CLIENT, 0.2);
+  assert.ok(Math.abs(catalog.SEARCH_SHADOW_FLOOR_SHARE - 0.3) < 1e-12);
+  assert.ok(catalog.LIVE_LANE_SHARE_OF_CLIENT < catalog.LANE_SHARE_OF_CLIENT);
+  for (const n of ['1', '20', '100']) {
+    const env = { SHOPIFY_GLOBAL_CATALOG_LANE_MAX_INSTANCES: n };
+    assert.ok(catalog.liveLaneRateRps(env) * Number(n) <= catalog.CLIENT_WIDE_LIMIT_RPS * catalog.LIVE_LANE_SHARE_OF_CLIENT + 1e-12);
+    assert.ok(catalog.liveLaneRateRps(env) < catalog.perInstanceRateRps(env));
+  }
+});
+
+test('shares: under heavy get_offers volume (3/s and 10/s, sampled or not) the search shadow keeps its floor', async (t) => {
+  const HOUR = 3600;
+  const sharedCeiling = 1 + 0.125 * HOUR; // the lane's whole bucket: 5/s x 0.5 / 20
+  const liveCeiling = 1 + 0.05 * HOUR; // the live sub-bucket: 5/s x 0.2 / 20
+  const alone = await simulateHour();
+  const runs = {
+    alone,
+    gps3: await simulateHour({ getOffersPerSecond: 3 }),
+    gps10: await simulateHour({ getOffersPerSecond: 10 }),
+    gps10_unsampled: await simulateHour({ getOffersPerSecond: 10, liveSample: '1' }),
+  };
+  t.diagnostic(JSON.stringify(runs));
   assert.ok(alone.shadowSent > 100, JSON.stringify(alone));
-  assert.ok(shared.liveSent > 50, `the live lane gets its share: ${JSON.stringify(shared)}`);
-  assert.ok(shared.shadowSent >= 0.6 * alone.shadowSent, `the shadow keeps its tokens: ${JSON.stringify({ alone, shared })}`);
-  // Unsampled, the live lane would take nearly every token: what the sampling prevents.
-  assert.ok(unsampled.shadowSent < 0.25 * alone.shadowSent, `unsampled starves the shadow: ${JSON.stringify({ alone, unsampled })}`);
+  for (const [name, r] of Object.entries(runs)) {
+    assert.ok(r.total <= sharedCeiling, `${name}: the lane's bucket holds for both consumers: ${JSON.stringify(r)}`);
+    assert.ok(r.liveSent <= liveCeiling, `${name}: the live lane never exceeds its sub-share: ${JSON.stringify(r)}`);
+    // The floor: the search shadow keeps at least 60% of what it sends alone (its demand, 1 in 20 searches, is below
+    // its 0.3 floor, so it should lose only the calls that collide with a live call in the same refill period).
+    assert.ok(r.shadowSent >= 0.6 * alone.shadowSent, `${name}: the search shadow keeps its floor: ${JSON.stringify({ alone, r })}`);
+  }
+  assert.ok(runs.gps10_unsampled.liveSent > 0.8 * (liveCeiling - 1), 'unsampled, the live lane fills its sub-share and no more');
+  // THE FLOOR ITSELF: with BOTH consumers unsampled (each asking every second), the search shadow still gets at least
+  // its 0.3 share of the hour (5/s x 0.3 / 20 x 3600 = 270 calls), less one refill period of slack.
+  const saturated = await simulateHour({ getOffersPerSecond: 10, liveSample: '1', shadowSample: '1' });
+  t.diagnostic(JSON.stringify({ saturated }));
+  assert.ok(saturated.total <= sharedCeiling, JSON.stringify(saturated));
+  assert.ok(saturated.shadowSent >= 0.3 / 0.5 * (sharedCeiling - 1) - 2, `the shadow's 0.3 floor: ${JSON.stringify(saturated)}`);
+  assert.ok(saturated.liveSent <= liveCeiling, JSON.stringify(saturated));
+  assert.ok(saturated.liveSent > 0.5 * (liveCeiling - 1), `and the live lane still gets its share: ${JSON.stringify(saturated)}`);
+});
+
+// --- review round 2 ---------------------------------------------------------------------------------------------
+
+const TIMEOUT = () => ({ timedOut: true });
+const shadowSearch = (l) => l.observe({ tool: 'search_catalog', dialect: 'mcp', query: 'hydra serum', market: 'US', firstPage: true, normalValue: {} });
+
+test('breaker: a live timeout on a SHORTENED budget never counts toward the shared breaker; on the full budget it does', async () => {
+  const c = clock();
+  const { l, calls } = buildCatalog({ c, answer: TIMEOUT });
+  for (let i = 0; i < 5; i += 1) {
+    const out = await l.searchForLiveLane({ query: 'hydra serum', country: 'US', budgetMs: 200 });
+    assert.equal(out.reason, 'timeout');
+    c.advance(LIVE_PERIOD_MS);
+  }
+  assert.equal(calls.length, 5);
+  assert.equal(l.stateForTest().consecutiveFailures, 0);
+  assert.equal(l.stateForTest().halfOpen, false);
+  assert.equal(l.laneOutcomes()['breaker:opened'], undefined);
+  assert.equal(l.laneOutcomes()['live:timeout_not_counted'], 5);
+  assert.equal(shadowSearch(l).reason, 'scheduled', 'the search shadow still runs');
+  // The same timeouts on the FULL budget are failures like the shadow's own: three open the breaker.
+  const c2 = clock();
+  const b = buildCatalog({ c: c2, answer: TIMEOUT });
+  for (let i = 0; i < 3; i += 1) {
+    await b.l.searchForLiveLane({ query: 'hydra serum', country: 'US', budgetMs: 1500 });
+    c2.advance(LIVE_PERIOD_MS);
+  }
+  assert.equal(b.l.laneOutcomes()['breaker:opened'], 1);
+  assert.equal(shadowSearch(b.l).reason, 'breaker_open');
+  // Through the lane: a late call's short budget is what reaches the transport, and the breaker stays closed.
+  const c3 = clock();
+  const d = buildCatalog({ c: c3, answer: TIMEOUT });
+  const { lane } = buildLive({ c: c3, catalogLane: d.l });
+  for (let i = 0; i < 4; i += 1) {
+    const f = await lane.run(input(c3, { startedAtMs: c3.now() - 4000 }));
+    assert.equal(f.search_reason, 'timeout');
+    c3.advance(LIVE_PERIOD_MS);
+  }
+  assert.equal(d.calls[0].opts.budgetMs, 700);
+  assert.equal(d.l.laneOutcomes()['breaker:opened'], undefined);
+});
+
+test('breaker: a live call is never the half-open probe; it is refused while half-open, and the shadow probes', async () => {
+  const c = clock();
+  let fail = true;
+  const { l, calls } = buildCatalog({ c, answer: () => (fail ? { sent: true, status: 429, body: {} } : { sent: true, status: 200, body: catalogBody([]) }) });
+  await shadowSearch(l).done; // a 429 opens the breaker at once
+  assert.equal(l.laneOutcomes()['breaker:opened'], 1);
+  c.advance(60_000 + 1); // past the window: half-open, no probe yet
+  assert.equal(l.stateForTest().halfOpen, true);
+  fail = false;
+  const live = await l.searchForLiveLane({ query: 'hydra serum', country: 'US', budgetMs: 1500 });
+  assert.equal(live.reason, 'breaker_half_open');
+  assert.equal(calls.length, 1, 'the live call sent nothing');
+  assert.equal(l.stateForTest().probing, false, 'and did not become the probe');
+  assert.equal(l.stateForTest().liveTokens <= 1, true);
+  const probe = shadowSearch(l);
+  assert.equal(probe.reason, 'scheduled', 'the shadow takes the probe');
+  await probe.done;
+  assert.equal(l.stateForTest().halfOpen, false, 'the shadow probe closed it');
+  c.advance(LIVE_PERIOD_MS);
+  assert.equal((await l.searchForLiveLane({ query: 'hydra serum', country: 'US' })).reason, 'ok', 'then live calls go again');
+});
+
+test('breaker: a live answer that lands while half-open neither closes the breaker nor ends the shadow probe', async () => {
+  const c = clock();
+  let releaseLive;
+  let releaseProbe;
+  let phase = 'live';
+  const { l } = buildCatalog({ c, answer: () => {
+    if (phase === 'live') return new Promise((r) => { releaseLive = () => r({ sent: true, status: 200, body: catalogBody([]) }); });
+    if (phase === 'probe') return new Promise((r) => { releaseProbe = () => r({ sent: true, status: 429, body: {} }); });
+    return { sent: true, status: 429, body: {} };
+  } });
+  const pending = l.searchForLiveLane({ query: 'hydra serum', country: 'US' }); // in flight on its own slot
+  await flush();
+  phase = 'shadow';
+  c.advance(8000);
+  const opened = shadowSearch(l);
+  assert.equal(opened.reason, 'scheduled', 'the live call in flight does not hold the shadow\'s slot');
+  await opened.done; // 429: open
+  c.advance(60_000 + 1); // half-open
+  phase = 'probe';
+  const probe = shadowSearch(l);
+  assert.equal(probe.reason, 'scheduled');
+  await flush();
+  assert.equal(l.stateForTest().probing, true, 'the shadow is the probe');
+  releaseLive(); // the live answer lands while the probe is out
+  await pending;
+  assert.equal(l.stateForTest().probing, true, 'the live answer did not end the probe');
+  assert.equal(l.stateForTest().halfOpen, true, 'nor close the breaker');
+  releaseProbe(); // the probe fails
+  await probe.done;
+  assert.equal(l.stateForTest().halfOpen, true);
+  assert.equal(l.stateForTest().probing, false);
+  assert.ok(l.stateForTest().breakerOpenUntilMs > c.now(), 'the failed probe reopened it');
+});
+
+test('kill switch: SHOPIFY_GLOBAL_CATALOG_LANE off refuses every live search, nothing sent', async () => {
+  for (const mode of ['', 'off', 'on', 'enforce']) {
+    const c = clock();
+    const { l, calls } = buildCatalog({ c, env: { SHOPIFY_GLOBAL_CATALOG_LANE: mode } });
+    const out = await l.searchForLiveLane({ query: 'hydra serum', country: 'US' });
+    assert.equal(out.reason, 'catalog_lane_off', mode);
+    const f = await buildLive({ c, catalogLane: l }).lane.run(input(c));
+    assert.equal(f.search_reason, 'catalog_lane_off', mode);
+    assert.equal(calls.length, 0, mode);
+  }
+});
+
+test('caps: an oversized catalog answer yields bounded candidate fields and a small judge body', async () => {
+  const huge = 'Hugeword '.repeat(20_000); // 180 kB
+  const hugeUrl = `https://store-a-zq93.invalid/${'p'.repeat(50_000)}`;
+  // Over our 1900 but under catalogVariantToOffer's own 4096: only the Listing cap stops it.
+  const longUrl = `https://store-a-zq93.invalid/${'p'.repeat(3000)}`;
+  const p = product('store-a-zq93.invalid', 8);
+  p.title = huge;
+  p.vendor = huge;
+  p.images = [{ url: hugeUrl }];
+  for (const v of p.variants) { v.title = huge; v.barcode = '9'.repeat(50_000); v.url = longUrl; v.id = `${v.id}`; }
+  const c = clock();
+  const { l } = buildCatalog({ c, products: [p] });
+  const { lane, judge } = buildLive({ c, catalogLane: l });
+  const f = await lane.run(input(c, { anchor: anchor({ title: `Zqbrand ${huge}`, image_url: hugeUrl, url: hugeUrl }) }));
+  assert.equal(f.candidates_sent, 8);
+  const body = judge.calls[0].body;
+  const strings = [];
+  const walk = (x) => { if (typeof x === 'string') strings.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(walk); };
+  for (const cand of body.candidates) walk(cand);
+  walk(body.anchor);
+  for (const str of strings) assert.ok(str.length <= 1900, `a ${str.length}-character string`);
+  for (const cand of body.candidates) {
+    assert.ok(cand.title.length <= 300 && cand.variant_title.length <= 300 && cand.brand.length <= 300);
+    assert.equal(cand.url, null, 'an oversized URL is null, never clipped');
+    assert.equal(cand.image_url, null);
+    assert.equal(cand.gtin, null);
+  }
+  assert.ok(body.anchor.title.length <= 300);
+  assert.equal(body.anchor.url, null);
+  assert.equal(body.anchor.image_url, null);
+  assert.ok(JSON.stringify(body).length < 64 * 1024, `${JSON.stringify(body).length} bytes`);
+  // The anchor side of the body is bounded the same way.
+  const a = anchorFromServedOffers([{ price: 1, currency: 'USD', url: hugeUrl, source: { title: huge, brand: huge, image_url: hugeUrl, variant_id: '1'.repeat(1000) } }], {});
+  assert.ok(a.title.length <= 300 && a.brand.length <= 300);
+  assert.equal(a.url, null);
+  assert.equal(a.image_url, null);
+  assert.equal(a.variant_id, null);
+});
+
+test('one door call: a retried get_offers is sampled once and runs the lane at most once; an empty first call keeps the run', async () => {
+  const c = clock();
+  const { l, calls } = buildCatalog({ c });
+  let draws = 0;
+  const lane = createGetOffersLiveLane({ catalogLane: l, judge: fakeJudge(), env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now,
+    logger: captureLogger(), schedule: (fn) => fn(), random: () => { draws += 1; return 0; } });
+  // One door call: the first get_offers answered nothing (no anchor), the retry under the signature has one.
+  const memo = new Map();
+  assert.equal(lane.observe(input(c, { anchor: null, memo })).reason, 'no_anchor');
+  const second = lane.observe(input(c, { memo }));
+  assert.equal(second.reason, 'scheduled');
+  await second.done;
+  assert.equal(lane.observe(input(c, { memo })).reason, 'already_ran');
+  assert.equal(draws, 1, 'one draw for the door call');
+  assert.equal(calls.length, 1, 'one search for the door call');
+  // A door call the draw did not sample stays unsampled on its retry (no second draw).
+  const lane2 = createGetOffersLiveLane({ catalogLane: l, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, logger: captureLogger(),
+    schedule: (fn) => fn(), random: () => { draws += 1; return 0.99; } });
+  const memo2 = new Map();
+  draws = 0;
+  assert.equal(lane2.observe(input(c, { memo: memo2 })).reason, 'not_sampled');
+  assert.equal(lane2.observe(input(c, { memo: memo2 })).reason, 'not_sampled');
+  assert.equal(draws, 1);
+});
+
+test('outcome error: an exception inside the run is ONE `outcome: error` line, and done resolves to it', async () => {
+  const c = clock();
+  const { l, calls } = buildCatalog({ c });
+  const logger = captureLogger();
+  const { lane } = buildLive({ c, catalogLane: l, logger });
+  const hostile = { get title() { throw new Error(`boom ${TITLE}`); }, brand: BRAND };
+  const r = lane.observe(input(c, { anchor: hostile }));
+  const f = await r.done;
+  assert.ok(f && typeof f === 'object', 'run caught it: done resolves to the line, not null');
+  assert.equal(f.outcome, 'error');
+  assert.equal(f.skip_reason, 'error');
+  const lines = logger.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].fields.outcome, 'error');
+  assert.equal(calls.length, 0);
+  const text = JSON.stringify(logger.lines);
+  for (const s of SENTINELS) assert.equal(text.includes(s), false, s);
+  // A broken catalog lane getter is the same: an error line.
+  const log2 = captureLogger();
+  const broken = createGetOffersLiveLane({ catalogLane: () => { throw new Error('x'); }, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now,
+    schedule: (fn) => fn(), random: () => 0, logger: log2 });
+  const g = await broken.observe(input(c)).done;
+  assert.equal(g.outcome, 'error');
+  assert.equal(log2.lines.filter((x) => x.fields.outcome === 'error').length, 1);
 });
 
 test('nothing stored: the live-lane modules import nothing that writes', () => {

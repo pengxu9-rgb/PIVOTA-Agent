@@ -8,7 +8,12 @@
 // already holds, so the answer is untouched. PURE: no import, no I/O.
 
 const OWN_HOST_RE = /(^|\.)pivota\.cc$/;
+// Every string a Listing carries is bounded, for the anchor AND the catalog candidates (getOffersLiveLane), well under
+// the judge's own limits (strings <= 2000, body <= 1 MiB): an oversized catalog answer can never make the judge
+// refuse our request. Text is clipped; a URL or an id that is too long is null (a clipped URL is another URL).
 const MAX_TEXT = 300;
+const MAX_URL = 1900;
+const MAX_ID = 256;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, max = MAX_TEXT) => {
@@ -16,7 +21,11 @@ const text = (v, max = MAX_TEXT) => {
   const t = v.replace(/\s+/g, ' ').trim();
   return t ? t.slice(0, max) : null;
 };
-const id = (v) => (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) ? text(String(v), 512) : null);
+const id = (v) => {
+  if (!(typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))) return null;
+  const t = String(v).trim();
+  return t && t.length <= MAX_ID ? t : null;
+};
 
 function hostOf(value) {
   const s = text(value, 4096);
@@ -33,7 +42,8 @@ function hostOf(value) {
 }
 
 function httpsUrl(value) {
-  const s = text(value, 4096);
+  if (typeof value !== 'string' || value.length > MAX_URL) return null;
+  const s = text(value, MAX_URL);
   if (!s || !/^https:\/\//i.test(s)) return null;
   try { new URL(s); } catch { return null; }
   return hostOf(s) ? s : null;
@@ -91,4 +101,8 @@ function anchorFromServedOffers(offers, answer = {}, { productId = null } = {}) 
   };
 }
 
-module.exports = { anchorFromServedOffers, anchorOfferOf, hostOf };
+module.exports = {
+  anchorFromServedOffers, anchorOfferOf, hostOf,
+  // The Listing bounds, for the catalog candidates too.
+  capText: (v) => text(v), capUrl: httpsUrl, capId: id, MAX_TEXT, MAX_URL, MAX_ID,
+};

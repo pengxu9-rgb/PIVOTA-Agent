@@ -33,9 +33,9 @@
  * breaker is its own: a shadow failure never makes an attribution lookup fail or opens its breaker. This module never
  * opens a connection itself; the door view injects that client's searchCatalog.
  *
- * BOUNDS (all per process, and SHARED: the get_offers live lane's searches go through the same bucket, in-flight
- * cap, budget and breaker as this shadow's, by `searchForLiveLane` on the same lane instance; there is no second
- * bucket, because Shopify's per-client limit is one limit).
+ * BOUNDS (all per process, and SHARED: the get_offers live lane's searches go through the same bucket, budget and
+ * breaker as this shadow's, by `searchForLiveLane` on the same lane instance, because Shopify's per-client limit is
+ * one limit; see THE LIVE LANE'S SHARE below for what it may take of them).
  *   - Sampling: one in SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE eligible requests (an integer 1..1000000, default 20).
  *   - Rate cap: a token bucket. Shopify allows CLIENT_WIDE_LIMIT_RPS (5/s) per API client across ALL our gateway
  *     instances, and the attribution lookups use the same client. This lane takes at most LANE_SHARE_OF_CLIENT of
@@ -51,6 +51,19 @@
  *   - A breaker: BREAKER_FAILURES failed calls in a row (timeout, network, 401/403, 429, 5xx, no token,
  *     `unauthorized`) skip the lane for BREAKER_OPEN_MS; a 429 opens it at once (the limit it hit is shared with
  *     the attribution lookups). After the window ONE call probes; a failure reopens it at once.
+ *
+ * THE LIVE LANE'S SHARE (searchForLiveLane; the get_offers live lane, LIVE_LANE_SERVE=shadow). Inside the same
+ * LANE_SHARE_OF_CLIENT:
+ *   - a live call takes a token from the SAME bucket AND from a live sub-bucket at LIVE_LANE_SHARE_OF_CLIENT (0.2) of
+ *     the client-wide limit over the same max instances; so the search shadow always keeps
+ *     SEARCH_SHADOW_FLOOR_SHARE (0.3) of the limit, however many get_offers calls arrive, and uses all 0.5 when the
+ *     live lane is idle;
+ *   - a live call has its own in-flight slot (MAX_IN_FLIGHT_LIVE), so it never holds the shadow's;
+ *   - a live call that timed out on a budget SHORTER than CALL_BUDGET_MS (the rest of the get_offers call's 5 s)
+ *     does not count toward the breaker (a slow judge or a late call is not Shopify failing), as the attribution
+ *     lookups do for their own shortened budget; and a live call is NEVER the half-open probe: while the breaker is
+ *     half-open, live calls are refused and the shadow probes;
+ *   - SHOPIFY_GLOBAL_CATALOG_LANE off refuses live calls too: turning this lane off stops every catalog search.
  *
  * THE QUERY SENT (owner decision: scrub, then send). SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `none`
  * sends no search (`query_withheld`, the kill switch); anything else, unset included, is `scrub`. There is no mode
@@ -87,6 +100,10 @@ const LANE_SHARE_OF_CLIENT = 0.5;
 const PER_INSTANCE_RATE_RPS = (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / GATEWAY_MAX_INSTANCES; // the default rate
 const BUCKET_CAPACITY = 1;
 const MAX_IN_FLIGHT = 1;
+// THE LIVE LANE'S SHARE (see above): its sub-share of the client-wide limit, inside LANE_SHARE_OF_CLIENT.
+const LIVE_LANE_SHARE_OF_CLIENT = 0.2;
+const SEARCH_SHADOW_FLOOR_SHARE = LANE_SHARE_OF_CLIENT - LIVE_LANE_SHARE_OF_CLIENT;
+const MAX_IN_FLIGHT_LIVE = 1;
 
 const BREAKER_FAILURES = 3;
 const BREAKER_OPEN_MS = 60 * 1000;
@@ -180,6 +197,11 @@ function gatewayMaxInstances(env = process.env) {
 /** This instance's share of the client-wide limit, in calls per second. */
 function perInstanceRateRps(env = process.env) {
   return (CLIENT_WIDE_LIMIT_RPS * LANE_SHARE_OF_CLIENT) / gatewayMaxInstances(env);
+}
+
+/** The live lane's sub-share of the client-wide limit, per instance, in calls per second. */
+function liveLaneRateRps(env = process.env) {
+  return (CLIENT_WIDE_LIMIT_RPS * LIVE_LANE_SHARE_OF_CLIENT) / gatewayMaxInstances(env);
 }
 
 /** What is sent as the query: `none` sends nothing (the kill switch); anything else, unset included, is `scrub`.
@@ -492,6 +514,11 @@ function createShopifyGlobalCatalogLane(options = {}) {
   let tokens = 0;
   let refilledAtMs = null;
   let inFlight = 0;
+  // The live lane's sub-bucket: the same shape (empty at start, its first token at the same jitter x its own period).
+  const liveFirstTokenAtMs = now() + jitter * (1000 / liveLaneRateRps(envOf()));
+  let liveTokens = 0;
+  let liveRefilledAtMs = null;
+  let liveInFlight = 0;
   let consecutiveFailures = 0;
   let breakerOpenUntilMs = 0;
   let halfOpen = false;
@@ -522,22 +549,39 @@ function createShopifyGlobalCatalogLane(options = {}) {
     return true;
   }
 
+  /** Whether the live sub-bucket holds a whole token (refilled to now). Takes nothing. */
+  function liveTokenReady() {
+    const t = now();
+    if (liveRefilledAtMs === null) {
+      if (t < liveFirstTokenAtMs) return false;
+      liveTokens = 1;
+      liveRefilledAtMs = t;
+    }
+    const elapsed = Math.max(0, t - liveRefilledAtMs);
+    liveTokens = Math.min(BUCKET_CAPACITY, liveTokens + (elapsed / 1000) * liveLaneRateRps(envOf()));
+    liveRefilledAtMs = t;
+    return liveTokens >= 1 - 1e-9;
+  }
+
   function breakerRefuses() {
     if (now() < breakerOpenUntilMs) return true;
     return halfOpen && probing;
   }
 
-  function noteOutcome(reason) {
-    probing = false;
+  function noteOutcome(reason, { live = false, budgetMs = CALL_BUDGET_MS } = {}) {
+    // A live call is never the probe, so its outcome never ends one.
+    if (!live) probing = false;
     if (!BREAKER_REASONS.has(reason)) {
       if (reason === REASON.OK || reason === REASON.HTTP_4XX || reason === REASON.MCP_ERROR
         || reason === REASON.TOOL_ERROR || reason === REASON.SCHEMA_MISMATCH || reason === REASON.UNPARSEABLE) {
-        // The catalog answered: the breaker closes.
+        // The catalog answered. The breaker closes, unless a probe is pending (a live answer does not close it).
         consecutiveFailures = 0;
-        halfOpen = false;
+        if (!live) halfOpen = false;
       }
       return;
     }
+    // A live call's timeout on a SHORTENED budget says the get_offers call ran late, not that Shopify is failing.
+    if (live && reason === REASON.TIMEOUT && budgetMs < CALL_BUDGET_MS) { count('live:timeout_not_counted'); return; }
     consecutiveFailures += 1;
     if (reason === REASON.RATE_LIMITED || halfOpen || consecutiveFailures >= BREAKER_FAILURES) {
       breakerOpenUntilMs = now() + BREAKER_OPEN_MS;
@@ -560,8 +604,23 @@ function createShopifyGlobalCatalogLane(options = {}) {
     return null;
   }
 
+  /**
+   * The live lane's admission: the breaker (and NEVER the half-open probe), its own in-flight slot, then a token from
+   * its sub-bucket AND the shared bucket, both or neither.
+   */
+  function admitLive(prefix) {
+    if (breakerRefuses()) { count(`${prefix}refused:breaker`); return 'breaker_open'; }
+    if (halfOpen) { count(`${prefix}refused:breaker_half_open`); return 'breaker_half_open'; }
+    if (liveInFlight >= MAX_IN_FLIGHT_LIVE) { count(`${prefix}refused:in_flight`); return 'in_flight_cap'; }
+    if (!liveTokenReady()) { count(`${prefix}refused:live_share`); return 'rate_cap'; }
+    if (!takeToken()) { count(`${prefix}refused:rate_cap`); return 'rate_cap'; }
+    liveTokens -= 1;
+    liveInFlight += 1;
+    return null;
+  }
+
   /** ONE admitted catalog call: no retry, the budget handed to the transport. Frees its in-flight slot. */
-  async function callCatalog({ query, country, budgetMs, prefix }) {
+  async function callCatalog({ query, country, budgetMs, prefix, live = false }) {
     const started = now();
     let classified;
     try {
@@ -574,9 +633,10 @@ function createShopifyGlobalCatalogLane(options = {}) {
     } catch {
       classified = { reason: REASON.NETWORK, sent: true };
     } finally {
-      inFlight -= 1;
+      if (live) liveInFlight -= 1;
+      else inFlight -= 1;
     }
-    noteOutcome(classified.reason);
+    noteOutcome(classified.reason, { live, budgetMs });
     count(`${prefix}${classified.sent ? 'sent' : 'not_sent'}:${classified.reason}`);
     return { classified, latencyMs: Math.max(0, now() - started) };
   }
@@ -661,6 +721,8 @@ function createShopifyGlobalCatalogLane(options = {}) {
   async function searchForLiveLane(request = {}) {
     const prefix = 'live:';
     try {
+      // The catalog lane's own switch is the kill switch for EVERY catalog search, this one included.
+      if (readMode(envOf(), { warn }) !== MODES.SHADOW) { count(`${prefix}refused:catalog_lane_off`); return { reason: 'catalog_lane_off', sent: false }; }
       const country = str(request.country).toUpperCase();
       if (!/^[A-Z]{2}$/.test(country)) { count(`${prefix}refused:no_market`); return { reason: 'no_market', sent: false }; }
       if (readQueryMode(envOf()) === QUERY_MODES.NONE) { count(`${prefix}refused:query_withheld`); return { reason: 'query_withheld', sent: false }; }
@@ -671,9 +733,9 @@ function createShopifyGlobalCatalogLane(options = {}) {
       }
       const asked = Number(request.budgetMs);
       const budgetMs = Number.isFinite(asked) && asked > 0 ? Math.min(CALL_BUDGET_MS, Math.floor(asked)) : CALL_BUDGET_MS;
-      const refused = admit(prefix);
+      const refused = admitLive(prefix);
       if (refused) return { reason: refused, sent: false, query_redactions: prepared.redactions };
-      const { classified, latencyMs } = await callCatalog({ query: prepared.text, country, budgetMs, prefix });
+      const { classified, latencyMs } = await callCatalog({ query: prepared.text, country, budgetMs, prefix, live: true });
       return {
         reason: classified.reason,
         sent: classified.sent === true,
@@ -690,7 +752,10 @@ function createShopifyGlobalCatalogLane(options = {}) {
 
   function laneOutcomes() { return Object.fromEntries(outcomes); }
   function stateForTest() {
-    return { tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing, firstTokenAtMs };
+    return {
+      tokens, inFlight, consecutiveFailures, breakerOpenUntilMs, halfOpen, probing, firstTokenAtMs,
+      liveTokens, liveInFlight, liveFirstTokenAtMs,
+    };
   }
 
   return { observe, searchForLiveLane, laneOutcomes, stateForTest };
@@ -796,6 +861,7 @@ module.exports = {
   sampleOneIn,
   gatewayMaxInstances,
   perInstanceRateRps,
+  liveLaneRateRps,
   readQueryMode,
   scrubQuery,
   hasProductWords,
@@ -829,6 +895,9 @@ module.exports = {
   PER_INSTANCE_RATE_RPS,
   BUCKET_CAPACITY,
   MAX_IN_FLIGHT,
+  MAX_IN_FLIGHT_LIVE,
+  LIVE_LANE_SHARE_OF_CLIENT,
+  SEARCH_SHADOW_FLOOR_SHARE,
   BREAKER_FAILURES,
   BREAKER_OPEN_MS,
 };
