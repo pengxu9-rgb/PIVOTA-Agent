@@ -312,7 +312,9 @@ describe('payment partners never use the relay', () => {
 
 // THE OUTBOUND TRIPWIRE. This is a TRIPWIRE, not a proof: it reads source, so it sees only the shapes it knows, and a
 // call made through a variable it cannot name (an axios instance's `client.get`, a fetch passed in under another
-// name) walks past it. What it does do: every merchant-transport primitive and every outbound-call shape below, in
+// name) walks past it. KNOWN GAPS: a bare fetch(merchantUrl) in a file that names no merchant path; fetch aliasing
+// (`const f = fetch; f(url)`, a fetch handed in as a parameter or option); calls on an http module alias (only the
+// binding is pinned, not its calls). What it does do: every merchant-transport primitive and every outbound-call shape below, in
 // gateway runtime code (src, mcp-server/src, connectors, safety-kernel/src), is counted per file against a pinned
 // list with a reason per file. A NEW site of any shape fails here, and so does one that moves or goes: either way the
 // list and its reasons are updated on purpose, and a new merchant-facing call is routed through createMerchantDoorFetch
@@ -334,7 +336,13 @@ describe('merchant-facing outbound tripwire', () => {
     // ... destructured: const { request } = require('https'), const { get: g } = require('node:http')
     raw_http_destructured: new RegExp(String.raw`\{[^}]*\b(?:request|get|connect)\b[^}]*\}\s*=\s*require\(\s*${HTTP_MODULE}\s*\)`, 'g'),
     raw_http_import: new RegExp(String.raw`import\s*\{[^}]*\b(?:request|get|connect)\b[^}]*\}\s*from\s*${HTTP_MODULE}`, 'g'),
-    undici: /require\(\s*['"]undici['"]\s*\)|from\s*['"]undici['"]|\bundici\.(?:request|fetch|stream|pipeline|connect)\s*\(/g,
+    undici: /require\(\s*['"]undici['"]\s*\)|from\s*['"]undici['"]|import\(\s*['"]undici['"]\s*\)|\bundici\.(?:request|fetch|stream|pipeline|connect)\s*\(/g,
+    // The http modules bound to ANY name (`const h = require('https'); h.get(...)`): the alias's calls cannot be
+    // followed, so the binding itself is pinned.
+    http_module_binding: new RegExp(String.raw`(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*require\(\s*${HTTP_MODULE}\s*\)|import\s+(?:\*\s+as\s+)?[A-Za-z_$][\w$]*\s+from\s*${HTTP_MODULE}`, 'g'),
+    // Raw sockets: tls.connect / net.connect / net.createConnection, called or passed on (`connect = net.connect`).
+    socket_connect: /\b(?:tls|net|nodeTls|nodeNet)\.(?:connect|createConnection)\b/g,
+    got: /require\(\s*['"]got['"]\s*\)|from\s*['"]got['"]|import\(\s*['"]got['"]\s*\)/g,
     // Every axios call shape, in every file (merchant path or not).
     axios: /\baxios\s*\.\s*(?:get|post|put|patch|delete|head|options|request)\s*\(|\baxios\s*\(|\baxios\.create\s*\(/g,
     axios_public_lane: /\bcreatePublicUrlFetch\s*\(/g,
@@ -349,26 +357,35 @@ describe('merchant-facing outbound tripwire', () => {
   // not speak today (axios: redirects, gzip and decoded-size caps differ). Listed for the PR body; not moved here.
   const EXPECTED = {
     // The transport itself (definition, createMerchantDoorFetch's off branch, the client's off default), its
-    // pinned lookup (definition + use) and its one node:https request.
-    'src/services/ucpBuyerAgentClient.js': { direct_transport: 3, door_fetch: 1, pinned_lookup: 2, raw_http: 1 },
-    // The relay service's own outbound call: it runs on the relay's egress, not the gateway's.
-    'src/services/doorRelay/server.js': { direct_transport: 1 },
+    // pinned lookup (definition + use), its node:https binding and its one node:https request.
+    'src/services/ucpBuyerAgentClient.js': { direct_transport: 3, door_fetch: 1, pinned_lookup: 2, raw_http: 1, http_module_binding: 1 },
+    // The relay service's own outbound call (it runs on the relay's egress, not the gateway's), and node:http for its
+    // inbound server.
+    'src/services/doorRelay/server.js': { direct_transport: 1, http_module_binding: 1 },
+    // The store-audit browser's CONNECT egress proxy (public DNS only, :443 only): it runs with the store-audit
+    // browser job, not in the gateway service.
+    'src/services/publicOnlyConnectProxy.js': { http_module_binding: 1, socket_connect: 1 },
+    // http/https keep-alive agents for axios.
+    'src/http/axiosKeepAlive.js': { http_module_binding: 2 },
+    'src/http/axiosKeepAlive.ts': { http_module_binding: 2 },
     // DELIBERATELY DIRECT: merchant webhook keys and agent-platform profiles are not door calls, and a relay outage
     // would turn every webhook into profile_unreachable.
     'src/services/ucpSignatureVerifier.js': { direct_transport: 1 },
     // direct_transport: LATER PHASE, the AgenPaz product image fetcher (src/agenpas/productImage.js) wired here.
     // door_fetch: the shop.json currency read. axios: backend, model and vendor APIs (sampled, not audited per call).
-    // merchant_fetch: the Gemini OpenAI-compatible client's fetch(url) (not a merchant).
-    'src/server.js': { direct_transport: 1, door_fetch: 1, axios: 16, merchant_fetch: 1 },
+    // merchant_fetch: the Gemini OpenAI-compatible client's fetch(url) (not a merchant). http_module_binding: the
+    // http/https keep-alive agents.
+    'src/server.js': { direct_transport: 1, door_fetch: 1, axios: 16, merchant_fetch: 1, http_module_binding: 2 },
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },
     'src/services/storefrontProductPage.js': { door_fetch: 1 },
     // LATER PHASE: the aurora BFF product-URL lane (axios, decoded-size cap, gzip): its fence and its one use.
-    'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1 },
+    'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1, http_module_binding: 2 },
     // axios_public_lane: LATER PHASE (above). raw_http: the Gemini REST API. axios: backend, model, vendor (a
-    // scraping API) and upload calls (sampled, not audited per call).
-    'src/auroraBff/routes.js': { axios_public_lane: 1, raw_http: 1, axios: 16 },
+    // scraping API) and upload calls (sampled, not audited per call). http_module_binding: the https module behind
+    // the Gemini REST request.
+    'src/auroraBff/routes.js': { axios_public_lane: 1, raw_http: 1, axios: 16, http_module_binding: 1 },
     // LATER PHASE: image URLs (may be a store CDN) fetched for the model; the rest are model API calls.
     'src/llm/provider.js': { axios: 4 },
     'src/llm/provider.ts': { axios: 3 }, // TypeScript twin of the above
@@ -482,6 +499,14 @@ describe('merchant-facing outbound tripwire', () => {
       ['undici', "import { request } from 'undici';"],
       ['undici', 'await undici.request(u);'],
       ['axios', 'await axios.get(u);'],
+      ['http_module_binding', "const h = require('https'); h.get(u);"],
+      ['http_module_binding', "let client = require('node:http');"],
+      ['http_module_binding', "import * as h from 'node:https';"],
+      ['socket_connect', 'tls.connect({ host, port: 443 });'],
+      ['socket_connect', 'net.connect(443, host);'],
+      ['socket_connect', 'net.createConnection({ host });'],
+      ['got', "const got = require('got');"],
+      ['got', "import got from 'got';"],
       ['axios', 'await axios({ url: u });'],
     ];
     for (const [name, line] of cases) assert.equal(countsOf(line)[name], 1, `${name}: ${line}`);
