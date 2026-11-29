@@ -162,12 +162,15 @@ describe('the unblock vendor is never handed a non-public URL', () => {
   test('a HOSTNAME whose DNS answer is private is never proxied through the vendor', async () => {
     /*
      * The case the early literal gate CANNOT see, and the reason this needed a second guard rather than
-     * a tightened first one: `localhost` parses as a perfectly ordinary hostname. On main it survives the
-     * gate, fails the three direct attempts at the resolver, and is then handed to the vendor.
+     * a tightened first one: a hostname whose DNS answer is private (here `private.unblock.test` -> 10.0.0.7)
+     * parses as a perfectly ordinary hostname. Before the precheck it survived the gate, failed the three
+     * direct attempts at the resolver, and was then handed to the vendor. (`localhost` itself is now refused
+     * BY NAME at the input gate — see the never-a-public-page names test — so it no longer reaches the
+     * resolver and cannot stand in for this case.)
      */
     const { fetchProductHtmlWithUnblockChain } = armLane();
     const out = await fetchProductHtmlWithUnblockChain({
-      productUrl: 'http://localhost:8080/admin',
+      productUrl: 'http://private.unblock.test:8080/admin',
       timeoutMs: 3000,
     });
 
@@ -236,7 +239,7 @@ describe('the unblock vendor is never handed a non-public URL', () => {
     });
 
     const out = await fetchProductHtmlWithUnblockChain({
-      productUrl: 'http://localhost:8080/admin',
+      productUrl: 'http://private.unblock.test:8080/admin',
       timeoutMs: 3000,
     });
 
@@ -541,7 +544,7 @@ describe('the unblock vendor is never handed a non-public URL', () => {
     });
 
     const out = await fetchProductHtmlWithUnblockChain({
-      productUrl: 'http://localhost:8080/admin',
+      productUrl: 'http://private.unblock.test:8080/admin',
       timeoutMs: 3000,
     });
 
@@ -598,10 +601,27 @@ describe('createPublicHostCheck is the vendor-side address rule (isolates guard 
   });
 
   test('refuses a hostname whose DNS answer is private', async () => {
-    const check = createPublicHostCheck();
-    await expect(check('http://localhost:8080/x')).resolves.toEqual({
+    const privateAnswer = (hostname, options, cb) => cb(null, [{ address: '10.0.0.7', family: 4 }]);
+    const check = createPublicHostCheck(privateAnswer);
+    await expect(check('http://private.example:8080/x')).resolves.toEqual({
       ok: false, code: 'PIVOTA_SSRF_REFUSED', reason: 'address_refused', url: null,
     });
+  });
+
+  test.each([
+    ['a Cloud Run URL', 'https://pivota-svc-abc123-uc.a.run.app/admin'],
+    ['a Cloud Functions URL', 'https://us-central1-proj.cloudfunctions.net/fn'],
+    ['an App Engine URL', 'https://proj.appspot.com/x'],
+    ['the metadata server name', 'http://metadata.google.internal/computeMetadata/v1/'],
+    ['localhost', 'http://localhost:8080/x'],
+    ['a wildcard-IP DNS name', 'http://10.0.0.7.nip.io/x'],
+  ])('refuses %s by NAME, before any lookup', async (_label, url) => {
+    // A lookup that would call the host PUBLIC: the refusal can only come from the name rule.
+    const lookup = jest.fn((hostname, options, cb) => cb(null, [{ address: '8.8.8.8', family: 4 }]));
+    await expect(createPublicHostCheck(lookup)(url)).resolves.toEqual({
+      ok: false, code: 'PIVOTA_SSRF_NAME', reason: 'address_refused', url: null,
+    });
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   test('refuses a MIXED public+private answer, not just an all-private one', async () => {

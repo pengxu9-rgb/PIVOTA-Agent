@@ -56,6 +56,7 @@ const nodeHttp = require('node:http');
 const nodeHttps = require('node:https');
 const {
   forbiddenLiteralHost,
+  forbiddenHostName,
   createPublicOnlyLookup,
 } = require('./ucpBuyerAgentClient');
 
@@ -106,6 +107,17 @@ function parsePublicHttpUrl(rawUrl, { field = 'productUrl' } = {}) {
   // entirely, so this is the ONLY guard that sees it — the resolver fence below never runs for one.
   if (forbiddenLiteralHost(parsed.hostname)) {
     throw codedError(`${field} must not resolve to a non-public address`, 'PIVOTA_SSRF_LITERAL');
+  }
+  // NAMES THAT ARE NEVER A STORE OR A PUBLIC PAGE, refused before any lookup: the same
+  // `forbiddenHostName` rule createPublicNetworkFetch applies (one regex, not a second copy). The one
+  // gap it closes that the resolver fence cannot: Cloud Run / Cloud Functions / App Engine URLs
+  // (*.run.app, *.cloudfunctions.net, *.appspot.com) resolve PUBLICLY yet are our own estate and the
+  // platform's, so a merchant 302 to one would otherwise be followed. The rest (localhost, *.internal,
+  // *.local, *.nip.io / *.sslip.io wildcard-IP DNS, the reverse-DNS zones) normally answer private and are
+  // refused at the resolver too; refusing them by name is earlier, needs no DNS query, and keeps this lane
+  // on the same list as the UCP transport. Applied to every redirect hop, since this is the per-hop rule.
+  if (forbiddenHostName(parsed.hostname)) {
+    throw codedError(`${field} host is never a public page`, 'PIVOTA_SSRF_NAME');
   }
   return parsed;
 }

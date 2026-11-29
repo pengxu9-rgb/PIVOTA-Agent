@@ -132,6 +132,37 @@ describe('parsePublicHttpUrl is the one address rule', () => {
     );
   });
 
+  /*
+   * NEVER-A-PUBLIC-PAGE NAMES, refused by the same `forbiddenHostName` rule as the UCP transport. The
+   * Cloud Run / Functions / App Engine names are the sharp end: they resolve PUBLICLY, so the resolver
+   * fence would wave them through to our own estate. Case and trailing dots are folded by the rule.
+   */
+  test.each([
+    ['a Cloud Run URL', 'https://pivota-svc-abc123-uc.a.run.app/admin'],
+    ['a Cloud Run URL, upper case with a trailing dot', 'https://SVC-ABC.A.RUN.APP./x'],
+    ['a Cloud Functions URL', 'https://us-central1-proj.cloudfunctions.net/fn'],
+    ['an App Engine URL', 'https://proj.appspot.com/x'],
+    ['the metadata server name', 'http://metadata.google.internal/computeMetadata/v1/'],
+    ['a cluster-local name', 'http://svc.ns.svc.cluster.local/x'],
+    ['localhost', 'http://localhost:8080/x'],
+    ['a localhost subdomain', 'http://app.localhost/x'],
+    ['nip.io wildcard DNS', 'http://10.0.0.7.nip.io/x'],
+    ['sslip.io wildcard DNS', 'http://169-254-169-254.sslip.io/x'],
+  ])('refuses %s by name', (_label, url) => {
+    expect(() => parsePublicHttpUrl(url)).toThrow(
+      expect.objectContaining({ code: 'PIVOTA_SSRF_NAME' }),
+    );
+  });
+
+  test.each([
+    // Look-alikes that merely CONTAIN a forbidden label are real public sites and must still parse.
+    ['https://run.app.example.com/x'],
+    ['https://www.localhost-cosmetics.com/p'],
+    ['https://internalbeauty.com/p'],
+  ])('does not refuse the look-alike %s', (url) => {
+    expect(parsePublicHttpUrl(url).toString()).toBe(url);
+  });
+
   test('refuses userinfo', () => {
     expect(() => parsePublicHttpUrl('https://user:pass@cosrx.com/products/x')).toThrow(
       expect.objectContaining({ code: 'PIVOTA_SSRF_USERINFO' }),
@@ -212,11 +243,13 @@ describe('the live lane never reaches a private address (real sockets)', () => {
   });
 
   /*
-   * `localhost` is the payload the literal check CANNOT see — it is a hostname, so it parses cleanly and
-   * only the resolver fence stands between it and loopback. Worth its own case precisely because it is
-   * the most obvious thing an attacker types and the one guard the URL rule does not cover.
+   * `localhost` is the payload the literal check CANNOT see — it is a hostname, so it parses cleanly. It
+   * used to be stopped only by the resolver fence; it is now refused BY NAME at the input gate (the
+   * never-a-public-page rule shared with the UCP transport), before a request exists. The resolver fence
+   * for a hostname answering loopback is still pinned below, with a stub resolver (`internal.example`),
+   * since the real resolver only maps `localhost`.
    */
-  test('a hostname that resolves to loopback (localhost) is refused at the DNS layer', async () => {
+  test('localhost is refused by name before any request is built', async () => {
     const listener = await listenCounting();
     try {
       const out = await fetchProductHtmlWithUnblockChain({
@@ -225,10 +258,8 @@ describe('the live lane never reaches a private address (real sockets)', () => {
       });
       expect(out.ok).toBe(false);
       expect(listener.count).toBe(0);
-      // Unlike the literal cases, a request IS built here — the refusal happens when the socket asks for
-      // an address — so `getSpy` is expected to have been called. The coded refusal is what proves the
-      // resolver fence fired rather than, say, the port simply being closed.
-      expect(out.attempts.map((a) => a.error_code)).toContain('pivota_ssrf_refused');
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(out.attempts.map((a) => a.error_code)).toContain('pivota_ssrf_name');
       // And it must be DISTINGUISHABLE from a merchant being down. Without a `pivota_ssrf` branch in
       // buildUrlFetchFailureCode this reported the same `url_fetch_failed` as any timeout, which made
       // abuse of this lane invisible in the field most likely to be dashboarded.
@@ -236,6 +267,17 @@ describe('the live lane never reaches a private address (real sockets)', () => {
     } finally {
       await listener.close();
     }
+  });
+
+  test.each([
+    ['a Cloud Run URL', 'https://pivota-svc-abc123-uc.a.run.app/admin'],
+    ['the metadata server name', 'http://metadata.google.internal/computeMetadata/v1/'],
+  ])('%s product URL is refused by name before any request is built', async (_label, productUrl) => {
+    const out = await fetchProductHtmlWithUnblockChain({ productUrl, timeoutMs: 3000 });
+    expect(out.ok).toBe(false);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(out.attempts.map((a) => a.error_code)).toContain('pivota_ssrf_name');
+    expect(out.failure_code).toBe('url_forbidden_address');
   });
 
   /*
@@ -334,6 +376,12 @@ describe('every redirect hop re-enters the fence', () => {
     ['an IPv6 literal Location', 'http://[::1]:9/x'],
     ['a metadata Location', 'http://169.254.169.254/latest/'],
     ['a protocol-relative Location to loopback', '//127.0.0.1:9/x'],
+    // NAMES, not addresses: a Cloud Run hop resolves PUBLICLY, so only the per-hop name rule can stop it.
+    ['a Cloud Run Location', 'https://pivota-svc-abc123-uc.a.run.app/admin'],
+    ['an App Engine Location', 'https://proj.appspot.com/x'],
+    ['a metadata-server-name Location', 'http://metadata.google.internal/computeMetadata/v1/'],
+    ['a wildcard-DNS Location', 'http://10.0.0.7.nip.io/x'],
+    ['a localhost Location', 'http://localhost:9/x'],
   ])('%s is never turned into a request', async (_label, location) => {
     const { instance, requested } = scriptedAxios({
       'https://merchant.example/p': { status: 302, headers: { location }, data: '' },
