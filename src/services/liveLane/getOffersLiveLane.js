@@ -15,9 +15,11 @@
  * `on` included, is off with ONE warning naming it: serving waits for the door read (P3) and seller admission.
  *
  * WHERE. makeGetOffers (src/agentSignals/intelligenceReads.js) fires it only when the switch is shadow, the call
- * DECLARED a market (never an assumed one), and the call came through one of the two authenticated partner MCP
- * doors and is not synthetic (the door scope, partnerDoorScope.js). Every lane call comes from that one buyer
- * request; no catalog is swept.
+ * DECLARED a market (never an assumed one), the call came through one of the two authenticated partner MCP doors
+ * (the door scope, partnerDoorScope.js), it runs inside an invoke auth context (`hasInvokeContext`; without one the
+ * call is treated as synthetic), and it is not synthetic. Of those eligible calls, ONE IN LIVE_LANE_SAMPLE runs
+ * (integer 1..1000, default 20), so the lane does not take the shared bucket's tokens from the search shadow. Every
+ * lane call comes from that one buyer request; no catalog is swept.
  *
  * THE STEPS, each bounded:
  *   1. The query: the anchor's brand + title core + variant words (buildAnchorQuery). No title -> skipped
@@ -28,12 +30,17 @@
  *   3. The candidates: each variant mapped by catalogVariantToOffer; a variant whose seller (by any host it is named
  *      by) the answer already served is dropped; at most LIVE_LANE_MAX_STORES distinct seller hosts (default 3) and
  *      at most MAX_CANDIDATES (8) candidates.
- *   4. The judge: POST {LIVE_LANE_JUDGE_BASE_URL}/internal/identity/v1/judge with the gateway's own service-caller
- *      authentication, when configured. Its deadline is what remains of the 5 s get_offers budget measured from the
- *      call's start, less a 300 ms margin; under 200 ms, the judge is skipped. Any error, timeout or 404 judge_off
- *      is a reason on the log line, never an exception.
+ *   4. The judge: POST {PIVOTA_API_BASE}/internal/identity/v1/judge with the gateway's own service-caller
+ *      authentication. The URL is PINNED to the backend every other service call goes to: an origin other than
+ *      PIVOTA_API_BASE's (or the private backend hop's target while the hop is on) sends nothing and no key. The
+ *      client's deadline is what remains of the 5 s get_offers budget measured from the call's start, less a 300 ms
+ *      margin; the backend is told 150 ms less than that (so it stops before the client gives up); under 200 ms
+ *      for the backend, the judge is skipped. Any error, timeout or non-200 is a reason on the log line, never an
+ *      exception.
  *   5. One `get_offers_live_lane_shadow` line: the request id, the market, counts, verdict counts and reason codes,
- *      per-stage elapsed ms, and skip/failure reasons. NEVER the query, a title, a URL, a host or a price.
+ *      per-stage elapsed ms, and skip/failure reasons. NEVER the query, a title, a URL, a host or a price. A search
+ *      the shared bucket or in-flight cap refused gets no line of its own: it is counted, and at most once a minute
+ *      per process one `get_offers_live_lane_shadow_refusals` line carries those counts.
  *
  * NOTHING IS KEPT (ADR-031 Am1 item 3, open dependency 1): no DB, cache, file or memo; the catalog's answer is
  * reduced to counts inside the call and dropped. The candidates reach the backend judge only, inside the request.
@@ -46,7 +53,7 @@ const { catalogVariantToOffer, normalOfferDomains, normalHost, CALL_BUDGET_MS, R
 
 const MODE_FLAG = 'LIVE_LANE_SERVE';
 const MAX_STORES_FLAG = 'LIVE_LANE_MAX_STORES';
-const JUDGE_BASE_FLAG = 'LIVE_LANE_JUDGE_BASE_URL';
+const SAMPLE_FLAG = 'LIVE_LANE_SAMPLE';
 const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
 const ON_REFUSAL = 'serving waits for the seller door read and seller admission';
 
@@ -59,6 +66,11 @@ const MAX_CANDIDATES = 8;
 const JUDGE_PATH = '/internal/identity/v1/judge';
 const VERDICTS = Object.freeze(['confirmed', 'likely', 'not_shown']);
 const MAX_REASON_KINDS = 20;
+const BACKEND_DEADLINE_SLACK_MS = 150; // the backend stops this much before the client's timer
+const DEFAULT_SAMPLE_ONE_IN = 20;
+const MAX_SAMPLE_ONE_IN = 1000;
+const REFUSAL_SUMMARY_EVERY_MS = 60 * 1000;
+const QUIET_SEARCH_REFUSALS = Object.freeze(new Set(['rate_cap', 'in_flight_cap']));
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (v == null ? '' : String(v).trim());
@@ -94,6 +106,14 @@ function maxStores(env = process.env) {
   if (!/^\d+$/.test(raw)) return DEFAULT_MAX_STORES;
   const n = Number(raw);
   return n >= 1 && n <= MAX_MAX_STORES ? n : DEFAULT_MAX_STORES;
+}
+
+/** LIVE_LANE_SAMPLE: one in N eligible calls runs, an integer 1..1000, read per call; anything else is 20. */
+function sampleOneIn(env = process.env) {
+  const raw = str(env && env[SAMPLE_FLAG]);
+  if (!/^\d+$/.test(raw)) return DEFAULT_SAMPLE_ONE_IN;
+  const n = Number(raw);
+  return n >= 1 && n <= MAX_SAMPLE_ONE_IN ? n : DEFAULT_SAMPLE_ONE_IN;
 }
 
 // --- the query --------------------------------------------------------------------------------------------------
@@ -241,38 +261,58 @@ function safeReasonToken(v) {
   return REASON_TOKEN_RES.some((re) => re.test(t)) ? t : 'other';
 }
 
-/** A version label from the backend: plain characters, clipped; else null. */
+/**
+ * A version or mode label from the backend, as it may appear in a log line: lower-case word parts joined by `-`,
+ * then at most three NUMERIC dot parts (`v1`, `judge-v2`, `p2.1.3`); else null. A dot before letters is refused, so a
+ * host (`shop.example.com`), a URL or a title never passes.
+ */
 function safeLabel(v) {
   if (typeof v !== 'string') return null;
   const t = v.trim();
-  return /^[A-Za-z0-9._:-]{1,64}$/.test(t) ? t : null;
+  return t.length <= 64 && /^[a-z0-9_]+(?:-[a-z0-9_]+){0,3}(?:\.[0-9]+){0,3}$/.test(t) ? t : null;
 }
 
-/** The judge's base URL: https, no credentials, query or fragment; trailing slashes dropped. Else null. */
+/** The judge URL under a backend base: http(s), no credentials, query or fragment; trailing slashes dropped. */
 function judgeEndpoint(raw) {
   const s = str(raw);
   if (!s) return null;
   let u;
   try { u = new URL(s); } catch { return null; }
-  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
-  return `${u.origin}${u.pathname.replace(/\/+$/, '')}${JUDGE_PATH}`;
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null;
+  return { url: `${u.origin}${u.pathname.replace(/\/+$/, '')}${JUDGE_PATH}`, origin: u.origin };
 }
 
 /**
  * The backend judge, over the gateway's own service-caller authentication (`authHeaders`: the gateway's own key;
  * `fetchImpl`: the private backend hop's fetch). Never throws: every outcome is `{ reason, ... }`.
  *
- * @param {{ fetchImpl?: Function, authHeaders?: () => object|null, env?: object }} options
+ * THE KEY GOES ONLY TO OUR BACKEND. `baseUrl` is PIVOTA_API_BASE (the wiring pins it, as the storefront hand-off
+ * client is pinned); `allowedOrigins` names the origins the key may go to (PIVOTA_API_BASE's, and the private hop's
+ * target while the hop is on). A URL on any other origin is refused BEFORE the key is read: nothing is sent.
+ *
+ * @param {{ baseUrl?: string|(() => string), allowedOrigins?: () => string[], fetchImpl?: Function,
+ *           authHeaders?: () => object|null }} options
  */
-function createLiveLaneJudgeClient({ fetchImpl, authHeaders, env } = {}) {
-  const envOf = () => env || process.env;
-  const endpoint = () => judgeEndpoint(envOf()[JUDGE_BASE_FLAG]);
+function createLiveLaneJudgeClient({ baseUrl, allowedOrigins, fetchImpl, authHeaders } = {}) {
+  const endpoint = () => {
+    let raw;
+    try { raw = typeof baseUrl === 'function' ? baseUrl() : baseUrl; } catch { raw = null; }
+    return judgeEndpoint(raw);
+  };
+  const originAllowed = (origin) => {
+    let list;
+    try { list = typeof allowedOrigins === 'function' ? allowedOrigins() : []; } catch { list = []; }
+    return Array.isArray(list) && list.some((o) => typeof o === 'string' && o === origin);
+  };
   function configured() {
-    return Boolean(endpoint()) && typeof fetchImpl === 'function' && typeof authHeaders === 'function';
+    const e = endpoint();
+    return Boolean(e) && originAllowed(e.origin) && typeof fetchImpl === 'function' && typeof authHeaders === 'function';
   }
   async function judge(body, { deadlineMs } = {}) {
-    const url = endpoint();
-    if (!url || typeof fetchImpl !== 'function' || typeof authHeaders !== 'function') return { reason: 'judge_not_configured' };
+    const e = endpoint();
+    if (!e || typeof fetchImpl !== 'function' || typeof authHeaders !== 'function') return { reason: 'judge_not_configured' };
+    if (!originAllowed(e.origin)) return { reason: 'judge_origin_refused' };
+    const url = e.url;
     let headers;
     try { headers = authHeaders(); } catch { headers = null; }
     if (!isObj(headers)) return { reason: 'judge_auth_unavailable' };
@@ -305,17 +345,21 @@ function createLiveLaneJudgeClient({ fetchImpl, authHeaders, env } = {}) {
       if (timedOut) return { reason: 'judge_timeout' };
       if (status !== 200) {
         // EVERY non-200 is no verdicts. The HTTP status decides (the backend's error middleware wraps every 4xx/5xx
-        // body as {status, error: {...}, detail: {error}}); the backend's own code, `detail.error`, is read only as a
-        // fallback label for a status the contract does not name.
-        const detail = isObj(payload) && isObj(payload.detail) ? payload.detail : null;
+        // body as {status, error: {...}, detail: {error}}). The backend's own code, `detail.error`, is read only on
+        // a 4xx, as a fallback label; a 5xx is always judge_http_5xx (503: judge_misconfigured); a 1xx/2xx/3xx or no
+        // status is judge_http_other.
+        const is4xx = status >= 400 && status < 500;
+        const detail = is4xx && isObj(payload) && isObj(payload.detail) ? payload.detail : null;
         const fallback = detail && typeof detail.error === 'string' ? safeCode(detail.error) : null;
         const out = (reason) => ({ reason, http_status: status || null, error_code: fallback });
-        if (status === 404) return out('judge_off');
         if (status === 503) return out('judge_misconfigured');
+        if (status >= 500 && status < 600) return out('judge_http_5xx');
+        if (!is4xx) return out('judge_http_other');
+        if (status === 404) return out('judge_off');
         if (status === 400 || status === 413) return out('judge_bad_request'); // our request was refused: our bug
         if (status === 401 || status === 403) return out('judge_auth_refused');
         if (fallback === 'judge_off') return out('judge_off');
-        return out(status >= 500 ? 'judge_http_5xx' : 'judge_http_4xx');
+        return out('judge_http_4xx');
       }
       if (!isObj(payload) || !Array.isArray(payload.results)) return { reason: 'judge_unparseable', http_status: 200 };
       return { reason: 'ok', http_status: 200, payload };
@@ -355,7 +399,7 @@ function summarizeVerdicts(payload, n) {
     ...out,
     verdict_reasons: reasons,
     judge_version: safeLabel(payload && payload.judge_version),
-    judge_mode: payload && typeof payload.mode === 'string' ? safeCode(payload.mode) : null,
+    judge_mode: safeLabel(payload && payload.mode),
     judge_deadline_hit: payload && payload.deadline_hit === true,
   };
 }
@@ -367,8 +411,10 @@ function summarizeVerdicts(payload, n) {
  *   catalogLane: object | (() => object),   // the catalog lane INSTANCE the door view uses (its searchForLiveLane)
  *   judge?: { configured: () => boolean, judge: Function } | null,
  *   doorCall?: () => ({ door: string, synthetic: boolean } | null),
+ *   hasInvokeContext?: () => boolean,       // false or absent: the call is treated as synthetic (no lane)
  *   requestId?: () => string|null,
  *   env?: object, now?: () => number, logger?: object, schedule?: (fn: Function) => void, randomId?: () => string,
+ *   random?: () => number,                  // the LIVE_LANE_SAMPLE draw
  * }} options
  */
 function createGetOffersLiveLane(options = {}) {
@@ -379,6 +425,12 @@ function createGetOffersLiveLane(options = {}) {
   const judge = options.judge || null;
   const doorCallOf = typeof options.doorCall === 'function' ? options.doorCall : () => null;
   const requestIdOf = typeof options.requestId === 'function' ? options.requestId : () => null;
+  const hasInvokeContextOf = typeof options.hasInvokeContext === 'function' ? options.hasInvokeContext : () => false;
+  const random = typeof options.random === 'function' ? options.random : Math.random;
+  // Quiet refusals (the shared bucket's rate cap, the in-flight cap): counted, summarised at most once a minute.
+  const quiet = { counts: {}, lastSummaryAtMs: null };
+  const outcomes = new Map();
+  const count = (k) => outcomes.set(k, (outcomes.get(k) || 0) + 1);
   const randomId = typeof options.randomId === 'function' ? options.randomId : () => require('node:crypto').randomUUID();
   const schedule = typeof options.schedule === 'function'
     ? options.schedule
@@ -392,8 +444,33 @@ function createGetOffersLiveLane(options = {}) {
   };
 
   function mode() { return readMode(envOf(), { warn }); }
+  /**
+   * The partner door this call came through, or null. A call outside every invoke auth context is never one we can
+   * vouch for (the synthetic verdict lives in that context), so it is SYNTHETIC here: no lane.
+   */
   function doorCall() {
-    try { return doorCallOf() || null; } catch { return null; }
+    try {
+      const call = doorCallOf();
+      if (!call) return null;
+      let inContext = false;
+      try { inContext = hasInvokeContextOf() === true; } catch { inContext = false; }
+      return inContext ? call : { ...call, synthetic: true };
+    } catch {
+      return null;
+    }
+  }
+
+  /** A refused search the line is not written for: counted, and summarised at most once a minute. */
+  function noteQuietRefusal(reason) {
+    count(`search_refused:${reason}`);
+    quiet.counts[reason] = (quiet.counts[reason] || 0) + 1;
+    const t = now();
+    if (quiet.lastSummaryAtMs !== null && t - quiet.lastSummaryAtMs < REFUSAL_SUMMARY_EVERY_MS) return;
+    info({ event: 'get_offers_live_lane_shadow_refusals', since_ms: quiet.lastSummaryAtMs === null ? null : t - quiet.lastSummaryAtMs,
+      ...Object.fromEntries(Object.entries(quiet.counts).map(([k, n]) => [`refused_${k}`, n])) },
+    'get_offers live lane shadow: searches refused by the shared catalog bounds');
+    quiet.counts = {};
+    quiet.lastSummaryAtMs = t;
   }
   function requestId() {
     let rid = null;
@@ -421,6 +498,7 @@ function createGetOffersLiveLane(options = {}) {
       judge_http_status: null,
       judge_error_code: null,
       judge_deadline_ms: null,
+      backend_deadline_ms: null,
       anchor_has_brand: false,
       anchor_has_variant: false,
       served_host_count: 0,
@@ -433,7 +511,12 @@ function createGetOffersLiveLane(options = {}) {
     const finish = (outcome) => {
       fields.outcome = outcome;
       fields.total_ms = Math.max(0, now() - t0);
-      info(fields, 'get_offers live lane shadow');
+      count(`outcome:${outcome}`);
+      if (outcome === 'search_not_sent' && QUIET_SEARCH_REFUSALS.has(fields.search_reason)) {
+        noteQuietRefusal(fields.search_reason);
+      } else {
+        info(fields, 'get_offers live lane shadow');
+      }
       return fields;
     };
     try {
@@ -470,8 +553,10 @@ function createGetOffersLiveLane(options = {}) {
         return finish('not_judged');
       }
       const deadlineMs = Math.floor(remaining() - JUDGE_MARGIN_MS);
+      const backendDeadlineMs = deadlineMs - BACKEND_DEADLINE_SLACK_MS;
       fields.judge_deadline_ms = deadlineMs;
-      if (deadlineMs < MIN_STAGE_MS) { fields.judge_reason = 'judge_skipped_deadline'; return finish('not_judged'); }
+      fields.backend_deadline_ms = backendDeadlineMs;
+      if (backendDeadlineMs < MIN_STAGE_MS) { fields.judge_reason = 'judge_skipped_deadline'; return finish('not_judged'); }
 
       fields.candidates_sent = listings.length;
       const j0 = now();
@@ -480,7 +565,7 @@ function createGetOffersLiveLane(options = {}) {
         verdict = await judge.judge({
           request_id: fields.request_id || randomId(),
           market: fields.market,
-          deadline_ms: deadlineMs,
+          deadline_ms: backendDeadlineMs,
           anchor,
           candidates: listings,
         }, { deadlineMs });
@@ -511,6 +596,10 @@ function createGetOffersLiveLane(options = {}) {
    */
   function observe(input = {}) {
     try {
+      const oneIn = sampleOneIn(envOf());
+      let draw = 1;
+      try { draw = Number(random()); } catch { draw = 1; }
+      if (!(Math.floor(draw * oneIn) === 0)) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }
@@ -521,7 +610,9 @@ function createGetOffersLiveLane(options = {}) {
     }
   }
 
-  return { mode, doorCall, now: () => now(), observe, run };
+  function laneOutcomes() { return Object.fromEntries(outcomes); }
+
+  return { mode, doorCall, now: () => now(), observe, run, laneOutcomes };
 }
 
 module.exports = {
@@ -534,11 +625,16 @@ module.exports = {
   judgeEndpoint,
   readMode,
   maxStores,
+  sampleOneIn,
+  safeLabel,
   resetModeWarningsForTest,
   MODES,
   MODE_FLAG,
   MAX_STORES_FLAG,
-  JUDGE_BASE_FLAG,
+  SAMPLE_FLAG,
+  DEFAULT_SAMPLE_ONE_IN,
+  BACKEND_DEADLINE_SLACK_MS,
+  REFUSAL_SUMMARY_EVERY_MS,
   JUDGE_PATH,
   CALL_BUDGET_TOTAL_MS,
   JUDGE_MARGIN_MS,

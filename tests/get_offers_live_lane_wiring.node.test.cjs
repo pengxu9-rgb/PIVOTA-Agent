@@ -22,6 +22,12 @@ const { createGetOffersLiveLane } = require('../src/services/liveLane/getOffersL
 const { anchorFromServedOffers } = require('../src/services/liveLane/getOffersAnchor');
 
 const ROOT = path.join(__dirname, '..');
+
+// KEEP THE EVENT LOOP UP FOR THIS FILE: the lane runs on an unref'd setImmediate, on purpose (see
+// tests/shopify_global_catalog_lane.node.test.cjs); under Node 20's test runner a test waiting only on it would end
+// the file. One ref'd interval stands in for the open socket a real call would hold.
+const keepLoopAlive = setInterval(() => {}, 1 << 30);
+test.after(() => clearInterval(keepLoopAlive));
 const flush = () => new Promise((r) => setImmediate(r));
 const settle = async () => { for (let i = 0; i < 10; i += 1) await flush(); };
 
@@ -89,6 +95,8 @@ test('shadow on a partner door with a declared market: the same answer; the lane
     env: { LIVE_LANE_SERVE: 'shadow' },
     catalogLane: { searchForLiveLane: async (req) => { searches.push(req); return { reason: 'ok', sent: true, products: [] }; } },
     doorCall: partnerDoorCall,
+    hasInvokeContext: () => true,
+    random: () => 0,
     logger: { info() {}, warn() {} },
   });
   const { d } = deps({ liveLane: lane });
@@ -147,6 +155,8 @@ test('an exception anywhere in the lane never reaches the caller', async () => {
     catalogLane: { searchForLiveLane: async () => { throw new Error('catalog'); } },
     judge: { configured: () => true, judge: async () => { throw new Error('judge'); } },
     doorCall: partnerDoorCall,
+    hasInvokeContext: () => true,
+    random: () => 0,
     logger: { info() { throw new Error('log'); }, warn() { throw new Error('log'); } },
   });
   const got = await onDoor(() => makeGetOffers(deps({ liveLane: real }).d)(ARGS));
@@ -166,10 +176,12 @@ test('no declared market, or an assumed one: no lane call', async () => {
 });
 
 test('a synthetic call, or a call outside the partner doors: no lane call', async () => {
-  const real = (calls) => createGetOffersLiveLane({
+  const real = (calls, hasInvokeContext = () => true) => createGetOffersLiveLane({
     env: { LIVE_LANE_SERVE: 'shadow' },
     catalogLane: { searchForLiveLane: async () => { calls.push(1); return { reason: 'ok', products: [] }; } },
     doorCall: partnerDoorCall,
+    hasInvokeContext,
+    random: () => 0,
     logger: { info() {}, warn() {} },
   });
   const want = await baseline();
@@ -185,7 +197,15 @@ test('a synthetic call, or a call outside the partner doors: no lane call', asyn
     await settle();
     assert.equal(calls.length, 0);
   }
-  // The UCP door, not synthetic: it runs.
+  // A partner door call outside any invoke auth context is synthetic here: no lane.
+  for (const h of [() => false, null]) { // null: no hasInvokeContext dep at all
+    const calls = [];
+    const got = await runOnPartnerDoor({ door: 'mcp', synthetic: false }, () => makeGetOffers(deps({ liveLane: real(calls, h) }).d)(ARGS));
+    assert.deepEqual(got, want);
+    await settle();
+    assert.equal(calls.length, 0, 'no invoke context');
+  }
+  // The UCP door, not synthetic, in an invoke context: it runs.
   const calls = [];
   await runOnPartnerDoor({ door: 'ucp', synthetic: false }, () => makeGetOffers(deps({ liveLane: real(calls) }).d)(ARGS));
   await settle();
@@ -251,8 +271,66 @@ test('server: get_offers gets the lane, built over the door view\'s OWN catalog 
   const start = src.indexOf('function buildGetOffersLiveLane(');
   const body = src.slice(start, src.indexOf('\nfunction ', start + 10));
   assert.match(body, /doorCall: partnerDoorCall/);
-  assert.match(body, /privateBackendHop\)\.wrapFetch\(/);
+  assert.match(body, /hasInvokeContext: \(\) => Boolean\(getInvokeAuthContext\(\)\)/);
+  assert.match(body, /const hop = deps\.privateBackendHop \|\| privateBackendHop;/);
+  assert.match(body, /fetchImpl: hop\.wrapFetch\(/);
   assert.match(body, /forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false/);
+  // THE JUDGE URL IS PINNED to the backend every service call goes to, and only its origin (or the hop's target
+  // while the hop is on) may receive the key.
+  assert.match(body, /const base = deps\.baseUrl \|\| PIVOTA_API_BASE;/);
+  assert.match(body, /baseUrl: base,/);
+  assert.match(body, /try \{ out\.push\(new URL\(base\)\.origin\); \}/);
+  assert.match(body, /if \(hop\.enabled && hop\.targetOrigin\) out\.push\(hop\.targetOrigin\);/);
+  for (const [rel, text] of runtimeSources()) assert.equal(/LIVE_LANE_JUDGE_BASE_URL/.test(text), false, rel);
+});
+
+test('server: the wired judge client refuses a foreign origin with nothing sent and no key read', async () => {
+  // The same construction as buildGetOffersLiveLane, over a fake hop and fetch.
+  const { createLiveLaneJudgeClient } = require('../src/services/liveLane/getOffersLiveLane');
+  const build = (base, hop) => createLiveLaneJudgeClient({
+    baseUrl: base,
+    allowedOrigins: () => {
+      const out = [];
+      try { out.push(new URL(base).origin); } catch { /* none */ }
+      if (hop.enabled && hop.targetOrigin) out.push(hop.targetOrigin);
+      return out;
+    },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ results: [] }) }),
+    authHeaders: () => ({ 'X-API-Key': 'k' }),
+  });
+  assert.equal(build('https://backend.invalid', { enabled: false }).configured(), true);
+  assert.equal(build('https://backend-abc-uw.a.run.invalid', { enabled: true, targetOrigin: 'https://backend-abc-uw.a.run.invalid' }).configured(), true);
+  assert.equal(build('not a url', { enabled: false }).configured(), false);
+});
+
+// --- who may call the new pieces ------------------------------------------------------------------------------------
+
+function* runtimeFiles(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* runtimeFiles(full);
+    else if (entry.isFile() && /\.(c|m)?[jt]s$/.test(entry.name)) yield full;
+  }
+}
+function runtimeSources() {
+  const out = [];
+  for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
+    for (const file of runtimeFiles(path.join(ROOT, root))) out.push([path.relative(ROOT, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8')]);
+  }
+  return out;
+}
+
+test('tree scan: who names searchForLiveLane, runOnPartnerDoor and partnerDoorCall', () => {
+  const sources = runtimeSources();
+  const namers = (re) => sources.filter(([, text]) => re.test(text)).map(([rel]) => rel).sort();
+  assert.deepEqual(namers(/\bsearchForLiveLane\b/),
+    ['src/services/liveLane/getOffersLiveLane.js', 'src/services/shopifyGlobalCatalogLane.js']);
+  assert.deepEqual(namers(/\brunOnPartnerDoor\b/),
+    ['mcp-server/src/globalCatalogShadowDoor.js', 'src/services/liveLane/partnerDoorScope.js']);
+  assert.deepEqual(namers(/\bpartnerDoorCall\b/),
+    ['src/server.js', 'src/services/liveLane/partnerDoorScope.js']);
 });
 
 test('sandbox: the partner sandbox refuses the switch by name', () => {
@@ -263,4 +341,9 @@ test('sandbox: the partner sandbox refuses the switch by name', () => {
 test('flag manifest: LIVE_LANE_SERVE is recorded', () => {
   const doc = fs.readFileSync(path.join(ROOT, 'docs/agent-checkout/FLAG_MANIFEST.md'), 'utf8');
   assert.match(doc, /^\| `LIVE_LANE_SERVE` \| absent \(off\) \|/m);
+  const row = doc.split('\n').find((l) => l.startsWith('| `LIVE_LANE_SERVE` |'));
+  assert.match(row, /`LIVE_LANE_SAMPLE` eligible calls \(integer 1\.\.1000, read per call, default 20/);
+  assert.match(row, /`LIVE_LANE_SERVE=off` \(or unset\) stops this lane alone; unsetting the `SHOPIFY_CATALOG_\*` client credentials stops ALL catalog traffic/);
+  assert.match(row, /PINNED to `PIVOTA_API_BASE`/);
+  assert.equal(/LIVE_LANE_JUDGE_BASE_URL/.test(doc), false);
 });
