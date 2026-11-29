@@ -13,8 +13,16 @@
 //   - a search never moves the attribution lookups' breaker or outcome counts (no behaviour change for them).
 // Every fetch is a fake; nothing reaches Shopify.
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
+
+// KEEP THE EVENT LOOP UP FOR THIS FILE. The code under test unrefs its timers on purpose (the search budget race,
+// the lane's scheduled call), so they never hold a process open. A test whose only pending work is such a timer has
+// nothing keeping the loop alive, and Node 20's test runner, which CI uses, then ends the file ("Promise resolution is
+// still pending but the event loop has already resolved") and cancels every test after it. Node 22+ keeps the loop up
+// itself, so a local run passed. One ref'd interval stands in for the open socket a real call would hold.
+const keepLoopAlive = setInterval(() => {}, 1 << 30);
+after(() => clearInterval(keepLoopAlive));
 
 import {
   CATALOG_ENDPOINT,
