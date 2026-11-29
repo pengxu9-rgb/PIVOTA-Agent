@@ -14,7 +14,7 @@ const liveVerification = require('../services/offerLiveVerification');
 const { numericVariantId } = require('../services/ucpLiveOfferRead');
 // Recommendation price tiers (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off: nothing changes).
 const listPriceTiers = require('../services/listPriceTiers');
-const { decideEmptyReason, emptyReasonFromOffersResolve } = require('./getOffersEmptyReason');
+const { decideEmptyReason, emptyReasonFromOffersResolve, EMPTY_REASONS } = require('./getOffersEmptyReason');
 // "Names no market" is one rule for every door (decision D-10): absent, null or a blank string.
 const { marketIsUnnamed } = require('../services/requestMarket');
 // The partner door's own signature shape (trimmed, case-insensitive), so both doors read one id the same way.
@@ -712,9 +712,11 @@ function makeGetOffers(deps = {}) {
     const hasProductId = nonEmpty(p.product_id);
     const groupArgSignature = hasProductId ? null : signatureInGroupArg(p.product_group_id);
     // P5, read once per call. The partner inputs are read only when the call names no product id at all
-    // (`product_id`, or anything in `product_group_id`): an id always wins, and they are then not even checked.
+    // (`product_id`, anything in `product_group_id`, or a `variant_id` this door forwards -- the backend's
+    // sku_id, which names the product there): an id always wins, and they are then not even checked.
     const partnerOn = partnerInputEnabled() === true;
-    const partnerAsked = partnerOn && !hasProductId && !groupArgPresent(p.product_group_id);
+    const namesAnId = hasProductId || groupArgPresent(p.product_group_id) || (variantIdEnabled && nonEmpty(p.variant_id));
+    const partnerAsked = partnerOn && !namesAnId;
     // Otherwise exactly what the caller sent (absent, or blank, stays so: the fetch is byte-identical to before).
     const productId = groupArgSignature || p.product_id;
     const groupArg = groupArgSignature || p.product_group_id;
@@ -831,15 +833,30 @@ function makeGetOffers(deps = {}) {
       ...(partner ? partner.forward : {}),
     };
     const res = await fetchOffers(fetchArgs);
-    // The backend's account of how the product was named (P5). A product id answered by a signature passed as
-    // `product_group_id` is named as such: the backend only ever saw it as the product_id.
-    let subjectResolution = partnerOn ? partnerInput.subjectResolutionOf(res) : null;
-    if (subjectResolution && groupArgSignature && subjectResolution.by === 'product_id') {
-      subjectResolution = { ...subjectResolution, by: 'product_group_id' };
+    // How the product was named (P5), only for a call that carried a partner field (any other call's answer
+    // is byte-identical): the backend's account when the partner inputs were forwarded; the id's own when an
+    // id won (they were then not forwarded, and the backend saw a plain product-id call).
+    let subjectResolution = null;
+    if (partner) {
+      subjectResolution = partnerInput.subjectResolutionOf(res);
+    } else if (partnerOn && namesAnId && partnerInput.carriesPartnerInput(p)) {
+      subjectResolution = { by: groupArgSignature ? 'product_group_id' : 'product_id', status: 'resolved' };
     }
-    // A gtin / product_url the backend resolved names its product: the answer's subject is that product.
-    const resolvedPartnerId = partner ? partnerInput.resolvedProductIdOf(res) : null;
+    // A gtin / product_url the backend resolved names its product (and, for a GTIN on one SKU, its variant):
+    // the answer's subject is that product, and the live-cart second pass asks for it by id, never again by the
+    // partner's inputs.
+    const resolvedPartner = partner ? partnerInput.resolvedSubjectOf(res) : null;
+    const resolvedPartnerId = resolvedPartner ? resolvedPartner.productId : null;
     if (resolvedPartnerId) subject.id = resolvedPartnerId;
+    let liveCartArgs = fetchArgs;
+    if (resolvedPartner) {
+      const { gtin: _gtin, product_url: _url, partner_product: _described, ...byId } = fetchArgs;
+      liveCartArgs = {
+        ...byId,
+        product_id: resolvedPartner.productId,
+        ...(resolvedPartner.variantId ? { variant_id: resolvedPartner.variantId } : {}),
+      };
+    }
     const fetchedAll = res && Array.isArray(res.offers) ? res.offers : [];
     // A NAMED VARIANT gets only offers that ARE that variant. offers.resolve does not guarantee it: a seed
     // with no matching variant falls back to a variant-less offer at the row price, and the internal lane
@@ -882,7 +899,7 @@ function makeGetOffers(deps = {}) {
     // THE CART FOR A STALE OFFER THE LIVE READ JUST VERIFIED (GET_OFFERS_LIVE_CART). Fail-open: any failure
     // serves the answer above. (No declared market: no live read ran, so nothing can be asserted.)
     offers = await mintLiveCarts(offers, {
-      fetchArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
+      fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
     });
     const { best_offer, signals, best_price } = offersToSignals(offers, {
       productId: resolvedPartnerId || productId,
@@ -909,7 +926,10 @@ function makeGetOffers(deps = {}) {
     if (offers.length === 0 && emptyReasonDoor()) {
       const decided = decideEmptyReason({
         current: emptyReason,
-        backend: res && res.empty_reason,
+        // A partner input whose lookup failed (`unavailable`): nothing is known, and asking again may answer.
+        backend: subjectResolution && subjectResolution.status === 'unavailable'
+          ? EMPTY_REASONS.LOOKUP_UNAVAILABLE
+          : res && res.empty_reason,
         // The answer is empty, so every offer that reached the filter above was withheld by it.
         unverified: servedOrFlagged,
         // Our reader failed: no store was heard, so the withheld offers may be served on a second call.
@@ -1163,7 +1183,14 @@ function mapOffersResolveResponse(res, fallbackGroupId = null, options = {}) {
     ...(assertions ? { live_verification_assertions: assertions } : {}),
     ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
     ...(partnerAnchor && subjectResolution.status !== 'resolved' ? { partner_anchor: partnerAnchor } : {}),
-    ...(subjectResolution && res.input && typeof res.input.product_id === 'string' ? { input: { product_id: res.input.product_id } } : {}),
+    ...(subjectResolution && res.input && typeof res.input.product_id === 'string'
+      ? {
+          input: {
+            product_id: res.input.product_id,
+            ...(typeof res.input.sku_id === 'string' && res.input.sku_id ? { sku_id: res.input.sku_id } : {}),
+          },
+        }
+      : {}),
     ...(options && options.emptyReason === true && offers.length === 0
       ? { empty_reason: emptyReasonFromOffersResolve(res) }
       : {}),

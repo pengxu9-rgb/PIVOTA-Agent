@@ -351,6 +351,130 @@ test('mapOffersResolveResponse: without subject_resolution the mapped shape is w
   );
 });
 
+// ── review fixes ────────────────────────────────────────────────────────────────────────────────
+
+test('on: a call that carries no partner field gains nothing, even when the backend answers subject_resolution', async () => {
+  const res = { offers: [sampleOffer()], subject_resolution: { by: 'product_id', status: 'resolved' } };
+  for (const payload of [{ product_id: 'p1' }, { product_group_id: SIG_A }, { product_id: 'p1', gtin: '  ', product_url: '' }]) {
+    const a = recorder(res);
+    const b = recorder(res);
+    const onAnswer = await makeGetOffers({ ...on, fetchOffers: a.fetchOffers })({ payload });
+    const offAnswer = await makeGetOffers({ fetchOffers: b.fetchOffers })({ payload });
+    assert.deepEqual(onAnswer, offAnswer, JSON.stringify(payload));
+    assert.deepEqual(a.calls, b.calls);
+    assert.equal('subject_resolution' in onAnswer.metadata, false);
+  }
+});
+
+test('on: an id beside a partner field is answered for the id and says so (product_id / product_group_id)', async () => {
+  const r = recorder({ offers: [sampleOffer()] });
+  const byId = await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { product_id: 'p1', product_url: URL } });
+  assert.deepEqual(byId.metadata.subject_resolution, { by: 'product_id', status: 'resolved' });
+  const byGroup = await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { product_group_id: SIG_A, product: { title: 'Serum' } } });
+  assert.deepEqual(byGroup.metadata.subject_resolution, { by: 'product_group_id', status: 'resolved' });
+  for (const call of r.calls) for (const key of ['gtin', 'product_url', 'partner_product']) assert.equal(key in call, false);
+});
+
+test('on: a variant_id this door forwards is an id (the backend sku_id): the partner fields are not read', async () => {
+  const r = recorder({ offers: [] });
+  const answer = await makeGetOffers({ ...on, variantIdEnabled: true, fetchOffers: r.fetchOffers })({ payload: { variant_id: 'v1', gtin: 'bad' } });
+  assert.equal(r.calls.length, 1);
+  assert.equal(r.calls[0].variant_id, 'v1');
+  assert.equal('gtin' in r.calls[0], false);
+  assert.deepEqual(answer.metadata.subject_resolution, { by: 'product_id', status: 'resolved' });
+  // With GET_OFFERS_VARIANT_ID off the argument is ignored entirely, so it names nothing.
+  const r2 = recorder({ offers: [] });
+  await makeGetOffers({ ...on, fetchOffers: r2.fetchOffers })({ payload: { variant_id: 'v1', gtin: EAN13 } });
+  assert.equal(r2.calls[0].gtin, EAN13);
+  assert.equal('variant_id' in r2.calls[0], false);
+});
+
+test('on: productUrl is the same field; product_url and productUrl that differ are refused before any call', async () => {
+  const r = recorder({ offers: [] });
+  const refused = await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { product_url: URL, productUrl: `${URL}-mini` } });
+  assert.equal(refused.metadata.reason, 'product_url_invalid');
+  assert.equal(r.calls.length, 0);
+  await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { productUrl: URL } });
+  await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { product_url: URL, productUrl: URL } });
+  assert.equal(r.calls.length, 2);
+  for (const call of r.calls) assert.equal(call.product_url, URL);
+});
+
+test('a huge string is refused by its UTF-16 length, before it is spread into code points', () => {
+  const big = `https://shop.invalid/${'a'.repeat(4 * 2048)}`;
+  const saved = Symbol.iterator in String.prototype ? String.prototype[Symbol.iterator] : null;
+  let spread = 0;
+  // eslint-disable-next-line no-extend-native
+  String.prototype[Symbol.iterator] = function* iter() { spread += 1; yield* saved.call(this); };
+  try {
+    assert.equal(pi.productUrlAcceptable(big), false);
+    assert.deepEqual(pi.readPartnerInput({ product: { title: 'b'.repeat(4 * 300 + 1) } }), { refused: 'product_invalid' });
+  } finally {
+    String.prototype[Symbol.iterator] = saved;
+  }
+  assert.equal(spread, 0);
+  // A two-unit code point counts as one, as the backend counts it (2048 code points, 4075 UTF-16 units).
+  const prefix = 'https://shop.invalid/';
+  assert.equal(pi.productUrlAcceptable(prefix + '\u{1F600}'.repeat(2048 - prefix.length)), true);
+  assert.equal(pi.productUrlAcceptable(prefix + '\u{1F600}'.repeat(2049 - prefix.length)), false);
+  assert.deepEqual(pi.readPartnerInput({ product: { title: '\u{1F600}'.repeat(300) } }).forward.partner_product, { title: '\u{1F600}'.repeat(300) });
+  assert.deepEqual(pi.readPartnerInput({ product: { title: '\u{1F600}'.repeat(301) } }), { refused: 'product_invalid' });
+});
+
+test('on: an unavailable lookup is retriable: in subject_resolution, and on the empty-reason door', async () => {
+  const res = mapOffersResolveResponse({
+    status: 'success', input: { product_id: null }, offers: [],
+    metadata: { sources: [{ source: 'partner_input', status: 'error' }] },
+    subject_resolution: { by: 'gtin', status: 'unavailable', retriable: true }, partner_anchor: { gtin: EAN13 },
+  }, null, { emptyReason: true });
+  const door = await makeGetOffers({ ...on, emptyReasonDoor: () => true, fetchOffers: recorder(res).fetchOffers })({ payload: { gtin: EAN13 } });
+  assert.deepEqual(door.metadata.subject_resolution, { by: 'gtin', status: 'unavailable', retriable: true });
+  assert.equal(door.metadata.reason, 'offer_lookup_unavailable');
+  assert.equal(door.metadata.reason_retriable, true);
+  // Even when the backend's own sources do not say so.
+  const bare = { offers: [], subject_resolution: { by: 'product_url', status: 'unavailable' }, empty_reason: 'no_offer_for_product' };
+  const door2 = await makeGetOffers({ ...on, emptyReasonDoor: () => true, fetchOffers: recorder(bare).fetchOffers })({ payload: { product_url: URL } });
+  assert.equal(door2.metadata.reason, 'offer_lookup_unavailable');
+  assert.equal(door2.metadata.reason_retriable, true);
+});
+
+test('on: the live-cart second pass asks for the RESOLVED product (and variant) by id, never by the partner inputs', async () => {
+  const SECRET = 'test-secret-offer-live-verification-0123456789';
+  const flagged = {
+    ...sampleOffer({ offer_id: 'of_seed', price: 25 }),
+    requires_live_verification: { reasons: ['stale_snapshot'], price_stale: true, lookup_variant_id: '43734829564039' },
+    source: { type: 'external_seed', seed_id: 'eps_1', canonical_url: 'https://shop.invalid/products/serum' },
+  };
+  const calls = [];
+  const fetchOffers = async (args) => {
+    calls.push(args);
+    return mapOffersResolveResponse({
+      status: 'success', input: { product_id: SIG_A, sku_id: 'v_30ml' }, offers: [flagged],
+      subject_resolution: { by: 'gtin', status: 'resolved' },
+    });
+  };
+  const readOffersLive = async (offers) => ({
+    offers: offers.map((o) => ({ ...o, live_read: { status: 'verified', handle: 'serum', variant_id: '43734829564039', currency: 'USD', amount: 25, available: true, host: 'shop.invalid' } })),
+    stats: {},
+  });
+  await makeGetOffers({
+    ...on, fetchOffers, readOffersLive, liveCartMode: () => 'on', liveVerificationSecret: () => SECRET,
+  })({ payload: { gtin: EAN13, product_url: URL, product: { title: 'Serum' }, market: 'US' } });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].gtin, EAN13);
+  const second = calls[1];
+  assert.equal(second.product_id, SIG_A);
+  assert.equal(second.variant_id, 'v_30ml');
+  for (const key of ['gtin', 'product_url', 'partner_product']) assert.equal(key in second, false, key);
+  assert.ok(Array.isArray(second.live_verifications) && second.live_verifications.length === 1);
+});
+
+test('FLAG_MANIFEST: the backend switch goes on only after migration 306', () => {
+  const manifest = fs.readFileSync(path.join(__dirname, '..', 'docs', 'agent-checkout', 'FLAG_MANIFEST.md'), 'utf8');
+  const row = manifest.split('\n').find((l) => l.startsWith('| `OFFERS_RESOLVE_PARTNER_INPUT` |'));
+  assert.match(row, /only after migration 306/);
+});
+
 // ── the tool surface ────────────────────────────────────────────────────────────────────────────
 
 async function surfaceWithRecorder() {

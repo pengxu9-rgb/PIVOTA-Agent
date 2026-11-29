@@ -12,9 +12,12 @@
 //     Pivota's own stored data (one stored product -> its offers; several -> `ambiguous`, none -> `unresolved`,
 //     no offers either way). A URL is never fetched, here or there. A `product` description is never resolved
 //     by text: it is always `unresolved`, kept for a later live search;
-//   - the answer's metadata carries the backend's `subject_resolution` ({by, status}, fixed vocabularies). The
-//     backend's `partner_anchor` (the caller's own inputs, echoed back) is kept on the result under the
-//     non-enumerable PARTNER_ANCHOR symbol for the live lane (a later PR): no agent sees it.
+//   - the answer's metadata carries the backend's `subject_resolution` ({by, status}, fixed vocabularies; status
+//     `unavailable` -- the lookup failed or timed out -- is retriable). A call that names an id AND carries a
+//     partner field is answered for the id, and says so ({by: product_id | product_group_id, status: resolved});
+//     a call that carries no partner field gains nothing. The backend's `partner_anchor` (the caller's own
+//     inputs, echoed back) is kept on the result under the non-enumerable PARTNER_ANCHOR symbol for the live
+//     lane (a later PR): no agent sees it.
 
 const GET_OFFERS_PARTNER_INPUT_ENV = 'GET_OFFERS_PARTNER_INPUT';
 
@@ -23,7 +26,7 @@ const PRODUCT_URL_MAX_CHARS = 2048;
 const PRODUCT_FIELD_MAX_CHARS = 300;
 const PRODUCT_FIELDS = Object.freeze(['brand', 'title', 'variant_title']);
 const SUBJECT_BY = Object.freeze(['product_id', 'product_group_id', 'gtin', 'product_url', 'product', 'none']);
-const SUBJECT_STATUS = Object.freeze(['resolved', 'ambiguous', 'unresolved']);
+const SUBJECT_STATUS = Object.freeze(['resolved', 'ambiguous', 'unresolved', 'unavailable']);
 const REFUSAL_REASONS = Object.freeze(['gtin_invalid', 'product_url_invalid', 'product_invalid']);
 // The internal field of a getOffers result that holds the backend's partner_anchor (never serialized).
 const PARTNER_ANCHOR = Symbol('getOffersPartnerAnchor');
@@ -48,6 +51,31 @@ function getOffersPartnerInputEnabled(env = process.env) {
 /** Absent, null or a blank string names nothing (the market rule, marketIsUnnamed). */
 function unnamed(v) {
   return v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+}
+
+/** At most `max` code points. A code point is one or two UTF-16 units, so a string longer than 4 * max units is
+ * certainly over (and refused without being spread into code points), and one of at most max units is under. */
+function codePointsAtMost(text, max) {
+  if (text.length > 4 * max) return false;
+  if (text.length <= max) return true;
+  return [...text].length <= max;
+}
+
+/** The URL a call sent: `product_url`, else `productUrl`; `{ conflict: true }` when both are sent and differ. */
+function productUrlOf(p) {
+  const a = p.product_url;
+  const b = p.productUrl;
+  if (a !== undefined && b !== undefined && a !== b) return { conflict: true };
+  return { value: a !== undefined ? a : b };
+}
+
+/** The call carries a partner field that names something (blank and null name nothing). */
+function carriesPartnerInput(p = {}) {
+  const url = productUrlOf(p);
+  if (url.conflict || !unnamed(p.gtin) || !unnamed(url.value)) return true;
+  if (p.product === undefined || p.product === null) return false;
+  if (!isPlainObject(p.product)) return true;
+  return PRODUCT_FIELDS.some((key) => !unnamed(p.product[key]));
 }
 
 /** GS1 mod-10: weights 3,1,3,... from the digit left of the check digit, leftwards. */
@@ -80,7 +108,7 @@ function gtin14OrNull(raw) {
 function productUrlAcceptable(raw) {
   if (typeof raw !== 'string') return false;
   const text = raw.trim();
-  if (!text || [...text].length > PRODUCT_URL_MAX_CHARS || SPACE_OR_CONTROL_RE.test(text)) return false;
+  if (!text || !codePointsAtMost(text, PRODUCT_URL_MAX_CHARS) || SPACE_OR_CONTROL_RE.test(text)) return false;
   const m = URL_RE.exec(text);
   if (!m) return false;
   const scheme = m[1].toLowerCase();
@@ -108,9 +136,11 @@ function readPartnerInput(p = {}) {
     if (!gtin14OrNull(p.gtin)) return { refused: 'gtin_invalid' };
     forward.gtin = p.gtin.trim();
   }
-  if (!unnamed(p.product_url)) {
-    if (!productUrlAcceptable(p.product_url)) return { refused: 'product_url_invalid' };
-    forward.product_url = p.product_url.trim();
+  const url = productUrlOf(p);
+  if (url.conflict) return { refused: 'product_url_invalid' };
+  if (!unnamed(url.value)) {
+    if (!productUrlAcceptable(url.value)) return { refused: 'product_url_invalid' };
+    forward.product_url = url.value.trim();
   }
   if (p.product !== undefined && p.product !== null) {
     if (!isPlainObject(p.product)) return { refused: 'product_invalid' };
@@ -119,7 +149,7 @@ function readPartnerInput(p = {}) {
       if (!Object.prototype.hasOwnProperty.call(p.product, key)) continue;
       const value = p.product[key];
       if (unnamed(value)) continue;
-      if (typeof value !== 'string' || [...value.trim()].length > PRODUCT_FIELD_MAX_CHARS) return { refused: 'product_invalid' };
+      if (typeof value !== 'string' || !codePointsAtMost(value.trim(), PRODUCT_FIELD_MAX_CHARS)) return { refused: 'product_invalid' };
       described[key] = value.trim();
     }
     if (Object.keys(described).length) forward.partner_product = described;
@@ -131,11 +161,12 @@ function readPartnerInput(p = {}) {
 function subjectResolutionOf(res) {
   const sr = isPlainObject(res) ? res.subject_resolution : null;
   if (!isPlainObject(sr) || !SUBJECT_BY.includes(sr.by) || !SUBJECT_STATUS.includes(sr.status)) return null;
-  return { by: sr.by, status: sr.status };
+  // `unavailable` is always retriable: the lookup could not be finished, so asking again may answer.
+  return sr.status === 'unavailable' ? { by: sr.by, status: sr.status, retriable: true } : { by: sr.by, status: sr.status };
 }
 
 function cappedString(v, max) {
-  return typeof v === 'string' && v.trim() && [...v].length <= max ? v : null;
+  return typeof v === 'string' && v.trim() && codePointsAtMost(v, max) ? v : null;
 }
 
 /** The backend's partner_anchor, rebuilt from its known members only (each a capped string), or null. */
@@ -158,12 +189,18 @@ function partnerAnchorOf(res) {
   return out;
 }
 
-/** The product id the backend answered a RESOLVED partner input for (its `input.product_id`), or null. */
-function resolvedProductIdOf(res) {
+/**
+ * The product the backend answered a RESOLVED partner input for: `{ productId, variantId }` (its
+ * `input.product_id`, and `input.sku_id` when a GTIN named one variant), or null.
+ */
+function resolvedSubjectOf(res) {
   const sr = subjectResolutionOf(res);
   if (!sr || sr.status !== 'resolved' || (sr.by !== 'gtin' && sr.by !== 'product_url')) return null;
-  const id = isPlainObject(res.input) ? res.input.product_id : null;
-  return typeof id === 'string' && id.trim() ? id.trim() : null;
+  const input = isPlainObject(res.input) ? res.input : {};
+  const id = typeof input.product_id === 'string' && input.product_id.trim() ? input.product_id.trim() : null;
+  if (!id) return null;
+  const sku = typeof input.sku_id === 'string' && input.sku_id.trim() ? input.sku_id.trim() : null;
+  return { productId: id, variantId: sku };
 }
 
 /** `result` with the anchor on its internal, non-enumerable field (JSON and spreads never carry it). */
@@ -178,12 +215,12 @@ const INPUT_SCHEMA_PROPERTIES = Object.freeze({
   gtin: {
     type: 'string',
     description:
-      "The product's GS1 barcode (GTIN-8, UPC-A/GTIN-12, EAN-13 or GTIN-14): digits only, with a valid check digit. Used only when no product_id is given, and matched EXACTLY against the barcodes Pivota has stored: one stored product -> its offers; several -> metadata.subject_resolution.status `ambiguous` and no offers; none -> `unresolved` and no offers. A malformed value is refused (`gtin_invalid`).",
+      "The product's GS1 barcode (GTIN-8, UPC-A/GTIN-12, EAN-13 or GTIN-14): digits only, with a valid check digit. Used only when no product_id is given, and matched EXACTLY against the barcodes Pivota has stored: one stored product -> its offers (for the one variant the barcode names, when it names one); several -> metadata.subject_resolution.status `ambiguous` and no offers; none -> `unresolved` and no offers; `unavailable` means the lookup failed: ask again. A malformed value is refused (`gtin_invalid`).",
   },
   product_url: {
     type: 'string',
     description:
-      "The product page's http(s) URL (at most 2048 characters). Used only when no product_id or gtin is given, and matched EXACTLY against the product URLs Pivota has stored, after normalising both (lower-case scheme and host, no `www.`, no fragment, no trailing slash, no query parameters except `variant`). It is never fetched. One stored product -> its offers; several -> `ambiguous`; none -> `unresolved` (no offers). A malformed value is refused (`product_url_invalid`).",
+      "The product page's http(s) URL (at most 2048 characters). Used only when no product_id or gtin is given, and matched EXACTLY against the product page URLs Pivota has stored, after normalising both (lower-case scheme and host, no `www.`, no fragment, no trailing slash, no tracking parameters such as utm_*; every other query parameter counts). It is never fetched. A store's home page names no product (`unresolved`). One stored product -> its offers; several -> `ambiguous`; none -> `unresolved` (no offers). A malformed value is refused (`product_url_invalid`).",
   },
   product: {
     type: 'object',
@@ -214,8 +251,9 @@ module.exports = {
   gtin14OrNull,
   productUrlAcceptable,
   readPartnerInput,
+  carriesPartnerInput,
   subjectResolutionOf,
   partnerAnchorOf,
-  resolvedProductIdOf,
+  resolvedSubjectOf,
   withPartnerAnchor,
 };
