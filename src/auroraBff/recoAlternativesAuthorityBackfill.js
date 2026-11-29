@@ -4,6 +4,7 @@ const path = require('node:path');
 const axios = require('axios');
 
 const { getPool, query } = require('../db');
+const { createPublicUrlFetch } = require('../services/publicUrlFetch');
 const {
   fetchBrandCatalog,
   buildManifestFromExtract,
@@ -49,6 +50,10 @@ const ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS = Math.max(
   1000,
   Math.min(15000, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS || 5000) || 5000),
 );
+// The guess probe only reads the URL it LANDED on; the body is discarded. The cap bounds memory on a
+// lane that dials hosts derived from model-named brands. Decoded bytes (axios maxContentLength), sized
+// well above the largest brand home pages measured for the product-url lane (~1.25 MB decoded).
+const ASYNC_BACKFILL_SOURCE_DISCOVERY_MAX_BYTES = 5 * 1024 * 1024;
 const ASYNC_BACKFILL_POST_ENRICHMENT_ENABLED =
   String(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_POST_ENRICHMENT_ENABLED || 'true').trim().toLowerCase() !== 'false';
 const ASYNC_BACKFILL_PIVOTA_INSIGHTS_ENABLED =
@@ -79,7 +84,35 @@ const state = {
   history: [],
   runnerOverride: null,
   sourcePlanResolverOverride: null,
+  sourceDiscoveryTransportOverride: null,
+  sourceDiscoveryFetch: null,
 };
+
+/*
+ * THE GUESS PROBE'S ONLY EGRESS, fenced to the public internet.
+ *
+ * discoverBrandSourcePlanByGuess dials `https://<brand>.com|.us/...`, where <brand> is a model-named
+ * alternative from POST /v1/dupe/suggest or the chat reco enrichment, and used to call a bare
+ * `axios.get(url, { maxRedirects: 5 })`: no address check, and axios's follower re-dialled any
+ * Location — so a brand domain that 302s (or simply resolves) to 10/8, 169.254.169.254, a ULA or a
+ * v4-mapped literal pivoted this gateway's egress into private space. Reproduced on loopback: four
+ * guessed candidates each followed `302 -> http://127.0.0.1:P/computeMetadata/v1/`.
+ *
+ * Routed through createPublicUrlFetch (src/services/publicUrlFetch.js), the same fence the product-url
+ * lane uses: the public-only DNS lookup (createPublicOnlyLookup, mixed answers refused), literal checks,
+ * `maxRedirects: 0` with every hop re-parsed and re-checked by the same rule, `proxy: false`, and a
+ * whole-chain deadline. Built on first use so it inherits server.js's keep-alive agent options.
+ */
+function getSourceDiscoveryFetch() {
+  if (!state.sourceDiscoveryFetch) {
+    const override = state.sourceDiscoveryTransportOverride || {};
+    state.sourceDiscoveryFetch = createPublicUrlFetch({
+      axiosInstance: override.axiosInstance || axios,
+      lookup: override.lookup,
+    });
+  }
+  return state.sourceDiscoveryFetch;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -191,9 +224,10 @@ async function discoverBrandSourcePlanByGuess({ brand, market = ASYNC_BACKFILL_M
   for (const candidateUrl of candidates) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const resp = await axios.get(candidateUrl, {
+      const resp = await getSourceDiscoveryFetch()(candidateUrl, {
+        // A deadline for the WHOLE redirect chain (the fence enforces it as a wall clock, DNS included).
         timeout: ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS,
-        maxRedirects: 5,
+        maxContentLength: ASYNC_BACKFILL_SOURCE_DISCOVERY_MAX_BYTES,
         responseType: 'text',
         validateStatus: (status) => Number.isFinite(Number(status)) && Number(status) >= 200 && Number(status) < 400,
         headers: {
@@ -223,6 +257,8 @@ async function discoverBrandSourcePlanByGuess({ brand, market = ASYNC_BACKFILL_M
       logger?.debug?.(
         {
           err: err?.message || String(err),
+          // PIVOTA_SSRF_* when the fence refused an address, so abuse is not lost among dead domains.
+          err_code: err?.code || null,
           brand,
           candidate_url: candidateUrl,
         },
@@ -1255,6 +1291,8 @@ function resetRecoAlternativesAuthorityBackfillStateForTest() {
   state.history.length = 0;
   state.runnerOverride = null;
   state.sourcePlanResolverOverride = null;
+  state.sourceDiscoveryTransportOverride = null;
+  state.sourceDiscoveryFetch = null;
 }
 
 module.exports = {
@@ -1277,6 +1315,12 @@ module.exports = {
     },
     setSourcePlanResolverForTest(fn) {
       state.sourcePlanResolverOverride = typeof fn === 'function' ? fn : null;
+    },
+    // Swaps what is UNDER the fence (the axios instance and/or the DNS lookup), never the fence itself:
+    // the guess probe always goes through createPublicUrlFetch.
+    setSourceDiscoveryTransportForTest({ axiosInstance, lookup } = {}) {
+      state.sourceDiscoveryTransportOverride = { axiosInstance, lookup };
+      state.sourceDiscoveryFetch = null;
     },
     buildBrandDomainGuessCandidates,
     discoverBrandSourcePlanByGuess,
