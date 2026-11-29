@@ -8,8 +8,12 @@
 //   - ONE bucket: the live lane searches through the catalog lane instance the search shadow uses, so a call by
 //     either takes the other's token, and a 429 on either opens the other's breaker;
 //   - the store cap (LIVE_LANE_MAX_STORES, default 3), the candidate cap (8) and the served-host dedupe;
-//   - the judge deadline: 5000 ms from the call's start, less 300 ms; skipped under 200 ms;
-//   - the judge client: path, auth, body; 404 judge_off, timeout, network error, 5xx, unparseable are reasons;
+//   - the judge deadline: 5000 ms from the call's start, less 300 ms; the backend is told 150 ms less; skipped
+//     under 200 ms for the backend;
+//   - the judge client: pinned to its backend origin (a foreign origin sends nothing and no key); path, auth, body;
+//     the HTTP status decides each failure;
+//   - LIVE_LANE_SAMPLE and quiet refusals: with both consumers at their default rates the search shadow keeps its
+//     tokens; a refused search gets no line of its own, only a once-a-minute summary;
 //   - the log line: one record, counts and codes; no query, title, URL, host or price.
 
 const test = require('node:test');
@@ -17,6 +21,15 @@ const assert = require('node:assert/strict');
 
 const catalog = require('../src/services/shopifyGlobalCatalogLane');
 const liveLane = require('../src/services/liveLane/getOffersLiveLane');
+const { anchorFromServedOffers } = require('../src/services/liveLane/getOffersAnchor');
+
+// KEEP THE EVENT LOOP UP FOR THIS FILE (as tests/shopify_global_catalog_lane.node.test.cjs does). The lane schedules
+// its run on an unref'd setImmediate and the judge client's deadline is an unref'd timer, on purpose, so they never
+// hold a process open. A test whose only pending work is one of them has nothing keeping the loop alive, and Node
+// 20's test runner, which CI uses, then ends the file and cancels every test after it. One ref'd interval stands in
+// for the open socket a real call would hold.
+const keepLoopAlive = setInterval(() => {}, 1 << 30);
+test.after(() => clearInterval(keepLoopAlive));
 
 const {
   createGetOffersLiveLane,
@@ -138,6 +151,7 @@ function fakeJudge(respond) {
 function buildLive({ c, catalogLane, judge = fakeJudge(), env = {}, logger = captureLogger() } = {}) {
   const lane = createGetOffersLiveLane({
     catalogLane, judge, env: { LIVE_LANE_SERVE: 'shadow', ...env }, now: c.now, logger, schedule: (fn) => fn(), randomId: () => 'rid-random',
+    random: () => 0, hasInvokeContext: () => true,
   });
   return { lane, logger, judge };
 }
@@ -340,7 +354,7 @@ test('candidates: the judge contract\'s Listing shape, catalog source, nothing b
 
 // --- the judge deadline -------------------------------------------------------------------------------------------
 
-test('judge deadline: 5000 ms from the call start, less the search time and a 300 ms margin; skipped under 200 ms', async () => {
+test('judge deadline: 5000 ms from the call start, less the search time and a 300 ms margin; the backend 150 ms less; skipped under 200 ms', async () => {
   const searchMs = 500;
   const run = async (sinceStartMs) => {
     const c = clock();
@@ -351,15 +365,18 @@ test('judge deadline: 5000 ms from the call start, less the search time and a 30
   };
   const a = await run(1000);
   assert.equal(a.f.judge_deadline_ms, 5000 - 1000 - searchMs - 300);
-  assert.equal(a.judge.calls[0].body.deadline_ms, 3200);
-  assert.equal(a.judge.calls[0].opts.deadlineMs, 3200);
-  const edge = await run(5000 - searchMs - 300 - 200); // exactly 200 left
+  assert.equal(a.judge.calls[0].opts.deadlineMs, 3200, 'the client timer');
+  assert.equal(a.judge.calls[0].body.deadline_ms, 3050, 'the backend stops 150 ms before the client gives up');
+  assert.equal(a.f.backend_deadline_ms, 3050);
+  const edge = await run(5000 - searchMs - 300 - 150 - 200); // exactly 200 left for the backend
   assert.equal(edge.judge.calls.length, 1);
   assert.equal(edge.judge.calls[0].body.deadline_ms, 200);
-  const under = await run(5000 - searchMs - 300 - 199); // 199 left
+  assert.equal(edge.judge.calls[0].opts.deadlineMs, 350);
+  const under = await run(5000 - searchMs - 300 - 150 - 199); // 199 left for the backend
   assert.equal(under.judge.calls.length, 0);
   assert.equal(under.f.judge_reason, 'judge_skipped_deadline');
-  assert.equal(under.f.judge_deadline_ms, 199);
+  assert.equal(under.f.judge_deadline_ms, 349);
+  assert.equal(under.f.backend_deadline_ms, 199);
   assert.equal(under.f.outcome, 'not_judged');
 });
 
@@ -390,7 +407,7 @@ test('judge: unconfigured, refused or failing judges are reasons on the line; a 
   ]) {
     const c = clock();
     const { l } = buildCatalog({ c });
-    const lane = createGetOffersLiveLane({ catalogLane: l, judge, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, logger: captureLogger(), schedule: (fn) => fn() });
+    const lane = createGetOffersLiveLane({ catalogLane: l, judge, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, logger: captureLogger(), schedule: (fn) => fn(), random: () => 0 });
     const f = await lane.run(input(c));
     assert.equal(f.judge_reason, reason);
     assert.equal(f.verdict_confirmed, undefined);
@@ -406,12 +423,14 @@ function fakeFetch(respond) {
   return fn;
 }
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
-const ENV = { LIVE_LANE_JUDGE_BASE_URL: 'https://backend-zq93.invalid/' };
+const BASE = 'https://backend-zq93.invalid/';
+const ORIGINS = () => ['https://backend-zq93.invalid'];
 const AUTH = () => ({ 'X-API-Key': 'k-fixture', Authorization: 'Bearer k-fixture' });
+const clientOf = (extra = {}) => createLiveLaneJudgeClient({ baseUrl: BASE, allowedOrigins: ORIGINS, authHeaders: AUTH, ...extra });
 
 test('judge client: POST to {base}/internal/identity/v1/judge with the service-caller headers and the body', async () => {
   const fetchImpl = fakeFetch(() => json(200, { judge_version: 'v1', results: [] }));
-  const client = createLiveLaneJudgeClient({ fetchImpl, authHeaders: AUTH, env: ENV });
+  const client = clientOf({ fetchImpl });
   assert.equal(client.configured(), true);
   const out = await client.judge({ request_id: 'r', candidates: [] }, { deadlineMs: 1000 });
   assert.equal(out.reason, 'ok');
@@ -423,19 +442,44 @@ test('judge client: POST to {base}/internal/identity/v1/judge with the service-c
   assert.deepEqual(JSON.parse(fetchImpl.calls[0].init.body), { request_id: 'r', candidates: [] });
 });
 
-test('judge client: no base URL, an http or credentialed URL, or no service key: nothing is sent', async () => {
-  for (const env of [{}, { LIVE_LANE_JUDGE_BASE_URL: 'http://backend-zq93.invalid' }, { LIVE_LANE_JUDGE_BASE_URL: 'https://u:p@backend-zq93.invalid' },
-    { LIVE_LANE_JUDGE_BASE_URL: 'https://backend-zq93.invalid/?x=1' }, { LIVE_LANE_JUDGE_BASE_URL: 'not a url' }]) {
+test('judge client: no base URL, a credentialed, query-bearing or unreadable one, or no service key: nothing is sent', async () => {
+  for (const baseUrl of [undefined, '', 'https://u:p@backend-zq93.invalid', 'https://backend-zq93.invalid/?x=1', 'not a url',
+    'ftp://backend-zq93.invalid', () => { throw new Error('x'); }]) {
     const fetchImpl = fakeFetch(() => json(200, { results: [] }));
-    const client = createLiveLaneJudgeClient({ fetchImpl, authHeaders: AUTH, env });
+    const client = clientOf({ fetchImpl, baseUrl });
     assert.equal(client.configured(), false);
     assert.equal((await client.judge({}, { deadlineMs: 100 })).reason, 'judge_not_configured');
     assert.equal(fetchImpl.calls.length, 0);
   }
   const fetchImpl = fakeFetch(() => json(200, { results: [] }));
-  const noKey = createLiveLaneJudgeClient({ fetchImpl, authHeaders: () => null, env: ENV });
+  const noKey = clientOf({ fetchImpl, authHeaders: () => null });
   assert.equal((await noKey.judge({}, { deadlineMs: 100 })).reason, 'judge_auth_unavailable');
   assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('judge client: the key goes to the pinned backend origin only; a foreign origin sends nothing and reads no key', async () => {
+  for (const [baseUrl, allowedOrigins] of [
+    ['https://elsewhere-zq93.invalid/', ORIGINS],
+    ['https://backend-zq93.invalid.elsewhere.invalid/', ORIGINS],
+    ['http://backend-zq93.invalid/', ORIGINS], // same host, another origin (scheme)
+    ['https://backend-zq93.invalid:8443/', ORIGINS], // same host, another origin (port)
+    [BASE, () => []],
+    [BASE, undefined],
+    [BASE, () => { throw new Error('x'); }],
+  ]) {
+    const fetchImpl = fakeFetch(() => json(200, { results: [] }));
+    let keyReads = 0;
+    const client = createLiveLaneJudgeClient({ baseUrl, allowedOrigins, fetchImpl, authHeaders: () => { keyReads += 1; return AUTH(); } });
+    assert.equal(client.configured(), false, String(baseUrl));
+    assert.equal((await client.judge({ request_id: 'r' }, { deadlineMs: 100 })).reason, 'judge_origin_refused', String(baseUrl));
+    assert.equal(fetchImpl.calls.length, 0, 'nothing sent');
+    assert.equal(keyReads, 0, 'the key is never read');
+  }
+  // The hop's target (or a plain-http local backend) is accepted when it is the allowed origin.
+  const fetchImpl = fakeFetch(() => json(200, { results: [] }));
+  const local = createLiveLaneJudgeClient({ baseUrl: 'http://127.0.0.1:8080', allowedOrigins: () => ['http://127.0.0.1:8080'], fetchImpl, authHeaders: AUTH });
+  assert.equal((await local.judge({}, { deadlineMs: 100 })).reason, 'ok');
+  assert.equal(fetchImpl.calls[0].url, `http://127.0.0.1:8080${JUDGE_PATH}`);
 });
 
 // What the backend's error middleware hands back for every 4xx/5xx.
@@ -445,17 +489,21 @@ test('judge client: the HTTP status decides (404 off, 503 misconfigured, 400/413
   const cases = [
     [() => json(404, wrapped('judge_off')), 'judge_off', 'judge_off'],
     [() => json(404, {}), 'judge_off', null],
-    [() => json(503, wrapped('judge_misconfigured')), 'judge_misconfigured', 'judge_misconfigured'],
+    [() => json(503, wrapped('judge_off')), 'judge_misconfigured', null],
     [() => json(400, wrapped('invalid_request')), 'judge_bad_request', 'invalid_request'],
     [() => json(413, wrapped('too_large')), 'judge_bad_request', 'too_large'],
     [() => json(401, {}), 'judge_auth_refused', null],
-    [() => json(500, wrapped('internal_error')), 'judge_http_5xx', 'internal_error'],
+    [() => json(500, wrapped('judge_off')), 'judge_http_5xx', null], // a 5xx is never read for a code
+    [() => json(502, wrapped('internal_error')), 'judge_http_5xx', null],
     [() => json(422, wrapped('judge_off')), 'judge_off', 'judge_off'],
     [() => json(422, wrapped(`${TITLE}`)), 'judge_http_4xx', 'other'],
-    [() => json(201, { results: [] }), 'judge_http_4xx', null],
+    [() => json(201, { results: [] }), 'judge_http_other', null],
+    [() => json(204, wrapped('judge_off')), 'judge_http_other', null],
+    [() => json(302, wrapped('judge_off')), 'judge_http_other', null],
+    [() => ({ json: async () => wrapped('judge_off') }), 'judge_http_other', null], // no status at all
   ];
   for (const [respond, reason, code] of cases) {
-    const client = createLiveLaneJudgeClient({ fetchImpl: fakeFetch(respond), authHeaders: AUTH, env: ENV });
+    const client = clientOf({ fetchImpl: fakeFetch(respond) });
     const out = await client.judge({}, { deadlineMs: 1000 });
     assert.equal(out.reason, reason, reason);
     assert.equal(out.error_code, code, `${reason} code`);
@@ -495,7 +543,7 @@ test('judge client: unparseable, network and hop refusals are reasons; never thr
     [() => { const e = new Error('backend_iam_destination_refused'); e.code = 'backend_iam_destination_refused'; throw e; }, 'judge_auth_refused'],
   ];
   for (const [respond, reason] of cases) {
-    const client = createLiveLaneJudgeClient({ fetchImpl: fakeFetch(respond), authHeaders: AUTH, env: ENV });
+    const client = clientOf({ fetchImpl: fakeFetch(respond) });
     assert.equal((await client.judge({}, { deadlineMs: 1000 })).reason, reason, reason);
   }
 });
@@ -505,7 +553,7 @@ test('judge client: the deadline aborts the call and answers judge_timeout', asy
   const fetchImpl = (url, init) => new Promise((resolve, reject) => {
     init.signal.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); });
   });
-  const client = createLiveLaneJudgeClient({ fetchImpl, authHeaders: AUTH, env: ENV });
+  const client = clientOf({ fetchImpl });
   const t0 = Date.now();
   const out = await client.judge({}, { deadlineMs: 30 });
   assert.equal(out.reason, 'judge_timeout');
@@ -581,7 +629,7 @@ test('log: a request id that is not a plain id is not logged', async () => {
 test('observe: synchronous, schedules the run after the current tick, never throws; returns nothing from the catalog', async () => {
   const c = clock();
   const { l, calls } = buildCatalog({ c });
-  const lane = createGetOffersLiveLane({ catalogLane: l, judge: fakeJudge(), env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, logger: captureLogger() });
+  const lane = createGetOffersLiveLane({ catalogLane: l, judge: fakeJudge(), env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, logger: captureLogger(), random: () => 0 });
   const r = lane.observe(input(c));
   assert.deepEqual(Object.keys(r).sort(), ['done', 'reason']);
   assert.equal(calls.length, 0, 'nothing has started when observe returns');
@@ -591,7 +639,7 @@ test('observe: synchronous, schedules the run after the current tick, never thro
   // A broken catalog lane, a throwing getter, a throwing logger: observe still returns, run still resolves.
   for (const catalogLane of [() => { throw new Error('x'); }, { searchForLiveLane: () => { throw new Error('x'); } }, null]) {
     const broken = createGetOffersLiveLane({
-      catalogLane, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, schedule: (fn) => fn(),
+      catalogLane, env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now, schedule: (fn) => fn(), random: () => 0,
       logger: { info: () => { throw new Error('log'); }, warn: () => { throw new Error('log'); } },
     });
     const out = broken.observe(input(c));
@@ -599,6 +647,226 @@ test('observe: synchronous, schedules the run after the current tick, never thro
     const f = await out.done;
     assert.ok(f === null || typeof f === 'object');
   }
+});
+
+// --- review round 1 ---------------------------------------------------------------------------------------------
+
+test('labels: a judge version or mode is logged only as a plain version label; a host, a URL or a title is null', async () => {
+  for (const ok of ['v1', 'judge-v2', 'p2.1.3', 'hydrogen', 'live', 'shadow_mode']) assert.equal(liveLane.safeLabel(ok), ok, ok);
+  for (const bad of ['shop.example.com', 'shop-zq93.invalid', 'https://x.invalid/p', TITLE, 'V1', 'v1 beta', 'a..b', 'v1.x', '', 'x'.repeat(65), 7, null]) {
+    assert.equal(liveLane.safeLabel(bad), null, String(bad));
+  }
+  const hostile = [
+    { judge_version: 'shop-zq93.example.com', mode: `https://${SERVED_HOST}/products/hydra-serum` },
+    { judge_version: `https://${SERVED_HOST}/p`, mode: TITLE },
+    { judge_version: TITLE, mode: 'store-a-zq93.invalid' },
+  ];
+  for (const h of hostile) {
+    const c = clock();
+    const { l } = buildCatalog({ c });
+    const logger = captureLogger();
+    const judge = fakeJudge((body) => ({ reason: 'ok', http_status: 200,
+      payload: { ...h, results: body.candidates.map((_, index) => ({ index, verdict: 'likely', reasons: ['deadline'] })) } }));
+    const f = await buildLive({ c, catalogLane: l, judge, logger }).lane.run(input(c));
+    assert.equal(f.outcome, 'judged');
+    assert.equal(f.judge_version, null);
+    assert.equal(f.judge_mode, null);
+    const text = JSON.stringify(logger.lines);
+    for (const s of SENTINELS) assert.equal(text.includes(s), false, `the log carries ${s}`);
+  }
+});
+
+test('verdicts: a duplicate, out-of-range or malformed result index never inflates the counts', async () => {
+  const c = clock();
+  const { l } = buildCatalog({ c, products: [product('one-zq93.invalid', 2)] });
+  const judge = fakeJudge(() => ({ reason: 'ok', http_status: 200, payload: { results: [
+    { index: 0, verdict: 'confirmed', reasons: ['deadline'] },
+    { index: 0, verdict: 'confirmed', reasons: ['deadline'] }, // duplicate
+    { index: 0, verdict: 'likely' }, // duplicate, another verdict
+    { index: 2, verdict: 'confirmed' }, // out of range (2 candidates)
+    { index: 99, verdict: 'confirmed' },
+    { index: -1, verdict: 'confirmed' },
+    { index: '1', verdict: 'confirmed' },
+    { index: 1.5, verdict: 'confirmed' },
+    null,
+  ] } }));
+  const f = await buildLive({ c, catalogLane: l, judge }).lane.run(input(c));
+  assert.equal(f.candidates_sent, 2);
+  assert.equal(f.verdict_confirmed, 1);
+  assert.equal(f.verdict_likely, 0);
+  assert.equal(f.verdict_not_shown, 0);
+  assert.equal(f.verdict_invalid, 8);
+  assert.equal(f.verdict_missing, 1, 'candidate 1 got no valid verdict');
+  assert.deepEqual(f.verdict_reasons, { deadline: 1 }, 'a duplicate\'s reasons are not counted');
+  assert.ok(f.verdict_confirmed + f.verdict_likely + f.verdict_not_shown <= f.candidates_sent);
+});
+
+test('searchForLiveLane: a market that is not ISO-2 sends nothing; the budget is never above the lane\'s 1500 ms', async () => {
+  const c = clock();
+  const { l, calls } = buildCatalog({ c });
+  for (const country of ['USA', 'U', '', null, 'en-US', 42]) {
+    const out = await l.searchForLiveLane({ query: 'hydra serum', country, budgetMs: 1000 });
+    assert.equal(out.reason, 'no_market', String(country));
+    assert.equal(out.sent, false);
+  }
+  assert.equal(calls.length, 0);
+  for (const [asked, given] of [[9000, 1500], [1500, 1500], [700, 700], [0, 1500], [-5, 1500], ['x', 1500], [undefined, 1500], [Infinity, 1500]]) {
+    c.advance(8000);
+    const out = await l.searchForLiveLane({ query: 'hydra serum', country: 'us', budgetMs: asked });
+    assert.equal(out.reason, 'ok', String(asked));
+    assert.equal(calls[calls.length - 1].opts.budgetMs, given, String(asked));
+    assert.equal(calls[calls.length - 1].args.country, 'US');
+  }
+});
+
+test('anchor: an image that is not an https URL (http, javascript:, data:) is null', () => {
+  for (const image of ['http://img-zq93.invalid/a.jpg', 'javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:image/png;base64,AAAA', '//img.invalid/a.jpg', 'https://']) {
+    const a = anchorFromServedOffers([{ price: 1, currency: 'USD', url: 'https://shop.invalid/p', source: { title: 't', image_url: image }, image_url: image }], {});
+    assert.equal(a.image_url, null, image);
+  }
+  const ok = anchorFromServedOffers([{ price: 1, currency: 'USD', source: { title: 't', image_url: 'https://img.invalid/a.jpg' } }], {});
+  assert.equal(ok.image_url, 'https://img.invalid/a.jpg');
+});
+
+test('invoke context: a door call outside an invoke auth context is synthetic (no lane); inside it, the door decides', () => {
+  const door = { door: 'mcp', synthetic: false };
+  const make = (hasInvokeContext) => createGetOffersLiveLane({ doorCall: () => door, hasInvokeContext, env: {} });
+  assert.deepEqual(make(() => true).doorCall(), door);
+  for (const h of [() => false, undefined, () => { throw new Error('x'); }, () => 'yes']) {
+    assert.equal(make(h).doorCall().synthetic, true);
+  }
+  assert.equal(createGetOffersLiveLane({ doorCall: () => null, hasInvokeContext: () => true }).doorCall(), null);
+  assert.equal(createGetOffersLiveLane({ doorCall: () => ({ door: 'mcp', synthetic: true }), hasInvokeContext: () => true }).doorCall().synthetic, true);
+});
+
+test('sampling: LIVE_LANE_SAMPLE is an integer 1..1000, default 20; one in N observed calls runs', async () => {
+  assert.equal(liveLane.sampleOneIn({}), 20);
+  assert.equal(liveLane.sampleOneIn({ LIVE_LANE_SAMPLE: '1' }), 1);
+  assert.equal(liveLane.sampleOneIn({ LIVE_LANE_SAMPLE: '1000' }), 1000);
+  for (const bad of ['0', '1001', '-1', '2.5', 'ten', '']) assert.equal(liveLane.sampleOneIn({ LIVE_LANE_SAMPLE: bad }), 20, bad);
+  const c = clock();
+  const { l, calls } = buildCatalog({ c });
+  const draws = [0.049, 0.05, 0.5, 0.999, 0];
+  const lane = createGetOffersLiveLane({ catalogLane: l, judge: fakeJudge(), env: { LIVE_LANE_SERVE: 'shadow' }, now: c.now,
+    logger: captureLogger(), schedule: (fn) => fn(), random: () => draws.shift() });
+  const reasons = [];
+  for (let i = 0; i < 5; i += 1) {
+    const r = lane.observe(input(c));
+    reasons.push(r.reason);
+    if (r.done) await r.done;
+    c.advance(8000);
+  }
+  assert.deepEqual(reasons, ['scheduled', 'not_sampled', 'not_sampled', 'not_sampled', 'scheduled']);
+  assert.equal(calls.length, 2);
+  assert.equal(lane.laneOutcomes()['skipped:not_sampled'], 3);
+});
+
+test('quiet refusals: a rate-capped or in-flight-capped search writes no line; one summary at most once a minute', async () => {
+  const c = clock();
+  const { l } = buildCatalog({ c });
+  const logger = captureLogger();
+  const { lane } = buildLive({ c, catalogLane: l, logger });
+  await lane.run(input(c)); // takes the token: one full line
+  const full = () => logger.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow');
+  const summaries = () => logger.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow_refusals');
+  assert.equal(full().length, 1);
+  c.advance(1000);
+  await lane.run(input(c)); // within the refill period: rate_cap
+  assert.equal(full().length, 1, 'no line for the refusal');
+  assert.equal(summaries().length, 1, 'the first refusal opens a summary');
+  assert.equal(summaries()[0].fields.refused_rate_cap, 1);
+  assert.equal(lane.laneOutcomes()['search_refused:rate_cap'], 1);
+  // The timing, over a catalog lane that refuses every call: counted within the minute, one summary per minute.
+  const c3 = clock();
+  const log3 = captureLogger();
+  const refusing = { searchForLiveLane: async () => ({ reason: 'rate_cap', sent: false }) };
+  const live3 = buildLive({ c: c3, catalogLane: refusing, logger: log3 }).lane;
+  const sums = () => log3.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow_refusals');
+  await live3.run(input(c3));
+  assert.equal(sums().length, 1);
+  for (let i = 0; i < 59; i += 1) { c3.advance(1000); await live3.run(input(c3)); }
+  assert.equal(sums().length, 1, 'nothing more within the minute');
+  c3.advance(1000);
+  await live3.run(input(c3));
+  assert.equal(sums().length, 2, 'one summary a minute later');
+  assert.equal(sums()[1].fields.refused_rate_cap, 60, 'everything counted since the last summary');
+  assert.equal(sums()[1].fields.since_ms, 60_000);
+  assert.equal(log3.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow').length, 0);
+  assert.equal(live3.laneOutcomes()['search_refused:rate_cap'], 61);
+  // A refusal that is not a bucket refusal (the breaker) still writes its line.
+  const live4log = captureLogger();
+  const live4 = buildLive({ c: c3, catalogLane: { searchForLiveLane: async () => ({ reason: 'breaker_open', sent: false }) }, logger: live4log }).lane;
+  await live4.run(input(c3));
+  assert.equal(live4log.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow').length, 1);
+  // The in-flight cap is quiet too.
+  const c2 = clock();
+  let release;
+  const b = buildCatalog({ c: c2, answer: () => new Promise((r) => { release = () => r({ sent: true, status: 200, body: catalogBody([]) }); }) });
+  const log2 = captureLogger();
+  const live2 = buildLive({ c: c2, catalogLane: b.l, logger: log2 }).lane;
+  const first = live2.run(input(c2));
+  await flush();
+  const second = await live2.run(input(c2));
+  assert.equal(second.search_reason, 'in_flight_cap');
+  release();
+  await first;
+  assert.equal(log2.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow').length, 1, 'only the call that ran');
+  assert.equal(log2.lines.filter((x) => x.fields.event === 'get_offers_live_lane_shadow_refusals')[0].fields.refused_in_flight_cap, 1);
+  const text = JSON.stringify([logger.lines, log2.lines]);
+  for (const s of SENTINELS) assert.equal(text.includes(s), false, s);
+});
+
+/** A deterministic draw stream (mulberry32). */
+function prng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** One simulated hour: a partner search AND a partner get_offers every second, through ONE catalog lane. */
+async function simulateHour({ liveOn, liveSample }) {
+  const c = clock();
+  const catalogEnv = { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' }; // SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE unset: default 20
+  const calls = [];
+  const l = catalog.createShopifyGlobalCatalogLane({
+    startJitter: () => 0, env: catalogEnv, logger: captureLogger(), now: c.now, random: prng(1), schedule: (fn) => fn(),
+    search: async (args) => { calls.push(args); return { sent: true, status: 200, body: catalogBody([]) }; },
+  });
+  const lane = createGetOffersLiveLane({
+    catalogLane: l, judge: fakeJudge(), now: c.now, logger: captureLogger(), schedule: (fn) => fn(), random: prng(2),
+    env: { LIVE_LANE_SERVE: liveOn ? 'shadow' : 'off', ...(liveSample ? { LIVE_LANE_SAMPLE: liveSample } : {}) },
+  });
+  for (let s = 0; s < 3600; s += 1) {
+    const shadow = l.observe({ tool: 'search_catalog', dialect: 'mcp', query: 'hydra serum', market: 'US', firstPage: true, normalValue: {} });
+    if (shadow.done) await shadow.done;
+    c.advance(500);
+    if (liveOn) {
+      const r = lane.observe(input(c));
+      if (r.done) await r.done;
+    }
+    c.advance(500);
+  }
+  const o = l.laneOutcomes();
+  return { shadowSent: o['sent:ok'] || 0, liveSent: o['live:sent:ok'] || 0, total: calls.length };
+}
+
+test('one bucket, default rates: with the live lane sampled 1 in 20 the search shadow keeps most of its tokens', async (t) => {
+  const alone = await simulateHour({ liveOn: false });
+  const shared = await simulateHour({ liveOn: true });
+  const unsampled = await simulateHour({ liveOn: true, liveSample: '1' });
+  t.diagnostic(JSON.stringify({ alone, shared, unsampled }));
+  // The bucket's own ceiling holds for both consumers together: capacity 1 + 0.125/s x 3600 s.
+  for (const r of [alone, shared, unsampled]) assert.ok(r.total <= 1 + 0.125 * 3600, JSON.stringify(r));
+  assert.ok(alone.shadowSent > 100, JSON.stringify(alone));
+  assert.ok(shared.liveSent > 50, `the live lane gets its share: ${JSON.stringify(shared)}`);
+  assert.ok(shared.shadowSent >= 0.6 * alone.shadowSent, `the shadow keeps its tokens: ${JSON.stringify({ alone, shared })}`);
+  // Unsampled, the live lane would take nearly every token: what the sampling prevents.
+  assert.ok(unsampled.shadowSent < 0.25 * alone.shadowSent, `unsampled starves the shadow: ${JSON.stringify({ alone, unsampled })}`);
 });
 
 test('nothing stored: the live-lane modules import nothing that writes', () => {

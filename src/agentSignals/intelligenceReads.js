@@ -652,8 +652,9 @@ function makeGetOffers(deps = {}) {
   }
 
   /**
-   * THE LIVE LANE'S START (LIVE_LANE_SERVE). Null unless the dep is wired, the switch is `shadow` and this call came
-   * through a partner MCP door and is not synthetic (services/liveLane/partnerDoorScope). Never throws.
+   * THE LIVE LANE'S START (LIVE_LANE_SERVE). Null unless the dep is wired, the switch is `shadow`, and this call came
+   * through a partner MCP door and is not synthetic (services/liveLane/partnerDoorScope; the lane's doorCall also
+   * reads a call outside an invoke auth context as synthetic). Never throws.
    */
   function liveLaneCallOf() {
     if (!liveLane) return null;

@@ -10,7 +10,9 @@
 // internal reads) never opens it, and the lane never runs for them.
 //
 // The scope holds two facts and nothing of the request: which door (`mcp` | `ucp`) and whether the call is
-// synthetic (our own eval traffic; the door decides, and an undecidable answer is synthetic).
+// synthetic (our own eval traffic), as the door's `isSynthetic` (isSyntheticCall) said; a verdict that throws is
+// synthetic. That verdict is FALSE outside an invoke auth context, so it alone cannot vouch for a call: the live
+// lane also requires that context (its `hasInvokeContext`) and treats a call without one as synthetic.
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 

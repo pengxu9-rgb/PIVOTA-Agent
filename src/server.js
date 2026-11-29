@@ -32398,23 +32398,35 @@ function buildReadStorefrontHandoff(client) {
 }
 
 // THE GET_OFFERS LIVE LANE (LIVE_LANE_SERVE=off|shadow, read per call; src/services/liveLane/getOffersLiveLane.js).
-// SHADOW ONLY: after a partner-door get_offers answer, one Shopify Global Catalog search through the SAME catalog lane
-// instance the door view uses (`catalogLane`: its bucket, in-flight cap, budget and breaker; Shopify's per-client
-// limit is one limit), then the backend judge at LIVE_LANE_JUDGE_BASE_URL with this gateway's OWN key through the
-// private backend hop (the service-caller rule of the storefront hand-off record), and one line of counts. The door
-// scope (partnerDoorScope) is opened by the door view on the two authenticated partner MCP doors only.
+// SHADOW ONLY: after a partner-door get_offers answer (one in LIVE_LANE_SAMPLE), one Shopify Global Catalog search
+// through the SAME catalog lane instance the door view uses (`catalogLane`: its bucket, in-flight cap, budget and
+// breaker; Shopify's per-client limit is one limit), then the backend judge at PIVOTA_API_BASE (PINNED, as the
+// storefront hand-off client is; the key may go to that origin only, or the private hop's target while the hop is on)
+// with this gateway's OWN key through the private backend hop, and one line of counts. The door scope
+// (partnerDoorScope) is opened by the door view on the two authenticated partner MCP doors only; a call outside an
+// invoke auth context is treated as synthetic (no lane).
 function buildGetOffersLiveLane(log, deps = {}) {
   const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
   const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
+  const hop = deps.privateBackendHop || privateBackendHop;
+  const base = deps.baseUrl || PIVOTA_API_BASE;
   return createGetOffersLiveLane({
     catalogLane: deps.catalogLane,
     judge: createLiveLaneJudgeClient({
-      fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
+      baseUrl: base,
+      allowedOrigins: () => {
+        const out = [];
+        try { out.push(new URL(base).origin); } catch { /* no backend origin: nothing is allowed */ }
+        if (hop.enabled && hop.targetOrigin) out.push(hop.targetOrigin);
+        return out;
+      },
+      fetchImpl: hop.wrapFetch(deps.fetchImpl),
       authHeaders: () => (PIVOTA_API_KEY
         ? buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false })
         : null),
     }),
     doorCall: partnerDoorCall,
+    hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,
     logger: log,
   });
