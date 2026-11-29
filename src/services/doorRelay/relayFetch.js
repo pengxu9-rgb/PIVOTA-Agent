@@ -41,8 +41,9 @@ const METADATA_IDENTITY_URL = 'http://metadata.google.internal/computeMetadata/v
 // THE ID TOKEN'S LIFE. A token is served without a metadata round trip until its refresh point (5 min before expiry,
 // at most 55 min after it was minted). Between the refresh point and its usable end (1 min before expiry) it is
 // STILL SERVED at once, while one refresh runs in the background (single-flight, a failed refresh is retried after
-// 10 s): the 1.8 s and 2.5 s door budgets never absorb a metadata call for a token that is still good. Only a caller
-// with no token, or an expired one, waits for the metadata server. A token whose expiry cannot be read is refreshed
+// 10 s, and a successful one is not repeated for 30 s even if the server handed back the same near-expiry token): the
+// 1.8 s and 2.5 s door budgets never absorb a metadata call for a token that is still good. Only a caller with no
+// token, or an expired one, waits for the metadata server. A token whose expiry cannot be read is refreshed
 // after 5 min and used for at most 10.
 const ID_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000;
 const ID_TOKEN_USABLE_MARGIN_MS = 60 * 1000;
@@ -50,6 +51,7 @@ const ID_TOKEN_MAX_LIFETIME_MS = 55 * 60 * 1000;
 const ID_TOKEN_FALLBACK_REFRESH_MS = 5 * 60 * 1000;
 const ID_TOKEN_FALLBACK_TTL_MS = 10 * 60 * 1000;
 const ID_TOKEN_REFRESH_FAILURE_BACKOFF_MS = 10 * 1000;
+const ID_TOKEN_MIN_REFRESH_INTERVAL_MS = 30 * 1000;
 const METADATA_TIMEOUT_MS = 3_000;
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 // Codes that mean "the time cap fired". They reach the caller as AbortError, the name every merchant-door caller
@@ -138,11 +140,14 @@ function createMetadataIdTokenProvider({
   refreshSkewMs = ID_TOKEN_REFRESH_SKEW_MS,
   usableMarginMs = ID_TOKEN_USABLE_MARGIN_MS,
   refreshFailureBackoffMs = ID_TOKEN_REFRESH_FAILURE_BACKOFF_MS,
+  minRefreshIntervalMs = ID_TOKEN_MIN_REFRESH_INTERVAL_MS,
   timeoutMs = METADATA_TIMEOUT_MS,
 } = {}) {
   const cache = new Map(); // audience -> { token, refreshAtMs, usableUntilMs }
   const inflight = new Map(); // audience -> Promise<string>, one mint at a time per audience
-  const refreshBackoffUntil = new Map(); // audience -> ms; a failed background refresh is not retried before this
+  // audience -> ms; no background refresh starts before this (after a failure, and after a success too: a server that
+  // answers with the same near-expiry token must not make every call in the window mint again).
+  const refreshBackoffUntil = new Map();
   async function mint(audience) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -173,7 +178,7 @@ function createMetadataIdTokenProvider({
     const usableUntilMs = exp === null ? t + ID_TOKEN_FALLBACK_TTL_MS : exp - usableMarginMs;
     if (usableUntilMs <= t) throw codedError('merchant door relay identity token unavailable', 'PIVOTA_RELAY_IDENTITY');
     cache.set(audience, { token, refreshAtMs: Math.min(refreshAtMs, usableUntilMs), usableUntilMs });
-    refreshBackoffUntil.delete(audience);
+    refreshBackoffUntil.set(audience, t + minRefreshIntervalMs);
     return token;
   }
   function singleFlight(audience) {

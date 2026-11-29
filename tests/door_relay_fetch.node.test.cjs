@@ -332,6 +332,30 @@ describe('metadata ID token provider: background refresh', () => {
     assert.match(await p, /\./);
   });
 
+  test('a refresh that returns the same near-expiry token is not repeated within 30 s; callers keep the valid token', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const sameToken = jwt(Math.floor(clock.t / 1000) + 3600);
+    let n = 0;
+    const provider = createMetadataIdTokenProvider({
+      fetchImpl: async () => { n += 1; return new Response(sameToken, { status: 200 }); },
+      now: () => clock.t,
+    });
+    assert.equal(await provider(RELAY), sameToken);
+    clock.t += 56 * 60 * 1000; // past the refresh point; the server will answer the SAME token
+    assert.equal(await provider(RELAY), sameToken);
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(n, 2, 'one refresh');
+    for (let i = 0; i < 20; i += 1) {
+      clock.t += 1000; // 20 calls over 20 s
+      assert.equal(await provider(RELAY), sameToken, 'still served');
+      for (let j = 0; j < 3; j += 1) await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(n, 2, 'no refresh repeated within the interval');
+    clock.t += 10_001; // 30 s since the refresh landed
+    await provider(RELAY);
+    assert.equal(n, 3, 'the next refresh after the interval');
+  });
+
   test('a failed background refresh keeps serving the valid token, and is retried only after the backoff', async () => {
     const clock = { t: 1_700_000_000_000 };
     const md = slowMetadata(clock);
