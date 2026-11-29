@@ -405,6 +405,7 @@ for (const [seller, endpointHost, onSeller] of [
   ['store-a.github.io', 'store-b.github.io', false],
   // A seller host that is itself a shared suffix has no registrable name of its own: only the exact host.
   ['myshopify.com', 'tenant-b.myshopify.com', false],
+  ['myshopify.com', 'myshopify.com', true],  // no registrable name of its own: only its exact host
   ['vercel.app', 'shop-a.vercel.app', false],
 ]) {
   test(`an MCP endpoint on ${endpointHost} for seller ${seller}: ${onSeller ? 'read' : 'skipped'}`, async () => {
@@ -636,12 +637,55 @@ test('a non-200 on a later page is a skip', async () => {
   assert.deepEqual(out, { ok: false, skip: SKIP.DOOR_ERROR });
 });
 
-test('registrableBase reads com.ar, com.vn and org.uk as registry suffixes', () => {
-  const { registrableBase } = require('../src/services/offerSellerIdentity');
-  assert.equal(registrableBase('shop.tienda.com.ar'), 'tienda.com.ar');
-  assert.equal(registrableBase('www.cuahang.com.vn'), 'cuahang.com.vn');
-  assert.equal(registrableBase('shop.example-charity.org.uk'), 'example-charity.org.uk');
-  assert.equal(doorFacts.SELLER_SUFFIXES.has('com.ar'), true);
+const { sellerRegistrableHost, SELLER_SUFFIXES } = require('../src/services/liveLane/sellerRegistrableHost');
+
+for (const [host, reg] of [
+  ['shop.example-seller.invalid', 'example-seller.invalid'],
+  ['www.Shop.Example-Seller.invalid.', 'example-seller.invalid'],
+  ['shop-a.vercel.app', 'shop-a.vercel.app'],
+  ['api.shop-a.vercel.app', 'shop-a.vercel.app'],
+  ['tienda.com.ar', 'tienda.com.ar'],
+  ['www.tienda.com.ar', 'tienda.com.ar'],
+  ['shop.tienda.com.ar', 'tienda.com.ar'],
+  ['www.cuahang.com.vn', 'cuahang.com.vn'],
+  ['shop.example-charity.org.uk', 'example-charity.org.uk'],
+  ['store-a.github.io', 'store-a.github.io'],
+  ['tenant-a.myshopify.com', 'tenant-a.myshopify.com'],
+  ['myshopify.com', null], ['vercel.app', null], ['com.ar', null], ['co.uk', null],
+  ['www.vercel.app', null], ['www.com.ar', null],
+  ['shop.com.pe', null], ['192.0.2.10', null], ['localhost', null], ['', null], ['a..b', null],
+]) {
+  test(`sellerRegistrableHost(${JSON.stringify(host)}) is ${JSON.stringify(reg)}`, () => {
+    assert.equal(sellerRegistrableHost(host), reg);
+  });
+}
+
+test('SELLER_SUFFIXES holds the platforms and registries the backend\'s seller key knows', () => {
+  for (const s of ['myshopify.com', 'vercel.app', 'github.io', 'com.ar', 'com.vn', 'org.uk', 'co.uk', 'com.au']) {
+    assert.equal(SELLER_SUFFIXES.has(s), true, s);
+  }
+});
+
+// The shared registrableBase (seller identity, attribution, dedupe and cache keys read it) is left exactly as it was
+// at this branch's base (9d5a5b68b). A deliberate change to that shared file belongs in its own PR, not in the live lane.
+const OFFER_SELLER_IDENTITY_SHA256_AT_BASE = '39a01aad8ae724ad2311807b738ec4ff03c8935ab534e18875fed4cf4fe5a567';
+
+test('only the live lane calls sellerRegistrableHost, and the shared registrableBase file is unchanged', () => {
+  const crypto = require('node:crypto');
+  const bytes = fs.readFileSync(path.join(ROOT, 'src/services/offerSellerIdentity.js'));
+  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), OFFER_SELLER_IDENTITY_SHA256_AT_BASE);
+  const callers = [];
+  for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
+    for (const file of runtimeFiles(path.join(ROOT, root))) {
+      const rel = path.relative(ROOT, file).split(path.sep).join('/');
+      if (/sellerRegistrableHost/.test(fs.readFileSync(file, 'utf8'))) callers.push(rel);
+    }
+  }
+  assert.deepEqual(callers.sort(), ['src/services/liveLane/sellerDoorFacts.js', 'src/services/liveLane/sellerRegistrableHost.js']);
+  assert.ok(callers.every((rel) => rel.startsWith('src/services/liveLane/')));
+  const door = fs.readFileSync(path.join(ROOT, 'src/services/liveLane/sellerDoorFacts.js'), 'utf8');
+  assert.equal(/registrableBase|offerSellerIdentity/.test(door.replace(/\/\*[\s\S]*?\*\//g, '')), false,
+    'the door read uses the live lane\'s own function, not the shared one');
 });
 
 test('the paging shapes the reader accepts', () => {

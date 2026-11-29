@@ -42,11 +42,9 @@
  *     forbiddenHostName (our own estate and wildcard-IP names), https only, no redirect followed. The relay applies the
  *     same fence again with its public-only resolver.
  *   - The MCP endpoint the seller's profile names must be on the seller's host, or under the seller host's registrable
- *     domain. That domain is read as the backend's seller key reads it, as a fence only: under one of
- *     SELLER_SUFFIXES (the backend's services/seller_admission/domain.py SELLER_SUFFIXES, i.e.
- *     brand_claim_service._PUBLIC_SUFFIXES and deal_code_capture_writer.EXTRA_SHARED_HOSTS: platforms like
- *     myshopify.com and vercel.app, registries like com.ar) a tenant is its own registrable name; otherwise
- *     src/services/offerSellerIdentity.js registrableBase. Anything else is a skip.
+ *     domain, read by ./sellerRegistrableHost.js (the live lane's own, as the backend's seller key reads it, as a
+ *     fence only: a tenant of a shared host or a name under a registry suffix is its own registrable name). The shared
+ *     src/services/offerSellerIdentity.js registrableBase is not used. Anything else is a skip.
  *   - Within the caller's budget: one deadline for the whole read, each hop given what is left as its time cap, no
  *     retry, at most MAX_HOPS hops.
  *   - It computes no brand key and no selling-domain key: the backend does (services/seller_admission).
@@ -67,7 +65,7 @@ const { merchantDoorFetchFromEnv, merchantDoorRelayMode } = require('../doorRela
 const { parsePublicHttpUrl } = require('../publicUrlFetch');
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { normalizeProductHandle, productHandleFromUrl } = require('../ucpLiveOfferRead');
-const { registrableBase } = require('../offerSellerIdentity');
+const { sellerRegistrableHost } = require('./sellerRegistrableHost');
 
 const SKIP = Object.freeze({
   RELAY_OFF: 'relay_off',
@@ -93,19 +91,6 @@ const SEARCH_PAGE_LIMIT = 50;
 /** discovery, up to MAX_SEARCH_PAGES search_catalog pages, lookup_catalog. */
 const MAX_HOPS = 2 + MAX_SEARCH_PAGES;
 const MAX_BRAND_LENGTH = 200;
-
-/**
- * THE ONE SHARED-HOST LIST: a copy of the backend's services/seller_admission/domain.py SELLER_SUFFIXES (P1), which is
- * brand_claim_service._PUBLIC_SUFFIXES plus deal_code_capture_writer.EXTRA_SHARED_HOSTS. Under one of these a tenant
- * is its own registrable name. Keep the two equal (no cross-repo pin exists yet).
- */
-const SELLER_SUFFIXES = Object.freeze(new Set([
-  'ac.jp', 'ac.uk', 'bigcartel.com', 'co.id', 'co.il', 'co.in', 'co.jp', 'co.kr', 'co.nz', 'co.th', 'co.uk', 'co.za',
-  'com.ar', 'com.au', 'com.br', 'com.cn', 'com.hk', 'com.mx', 'com.my', 'com.ph', 'com.sg', 'com.tr', 'com.tw',
-  'com.vn', 'company.site', 'github.io', 'go.jp', 'go.kr', 'gov.uk', 'herokuapp.com', 'me.uk', 'mybigcommerce.com',
-  'myshopify.com', 'ne.jp', 'ne.kr', 'net.au', 'netlify.app', 'or.jp', 'or.kr', 'org.au', 'org.uk', 'shop.app',
-  'shopify.com', 'shopifypreview.com', 'square.site', 'squarespace.com', 'vercel.app', 'wixsite.com',
-]));
 
 const HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const MARKET_RE = /^[A-Z]{2}$/;
@@ -143,22 +128,12 @@ function fenceOk(url) {
   return parsed.protocol === 'https:' && !forbiddenHostName(parsed.hostname);
 }
 
-/** The seller host's registrable domain, as the fence reads it: a tenant under SELLER_SUFFIXES is its own. */
-function sellerRegistrable(sellerHost) {
-  const labels = String(sellerHost || '').split('.').filter(Boolean);
-  if (labels.length < 2) return null;
-  const lastTwo = labels.slice(-2).join('.');
-  if (SELLER_SUFFIXES.has(lastTwo)) return labels.length >= 3 ? labels.slice(-3).join('.') : null;
-  const base = registrableBase(sellerHost);
-  return base && base.includes('.') ? base : null;
-}
-
 /** Is `endpointHost` the seller's host, or under the seller host's registrable domain (never across a tenant)? */
 function endpointOnSeller(endpointHost, sellerHost) {
   const host = String(endpointHost || '').toLowerCase().replace(/\.+$/, '');
   if (!host) return false;
   if (host === sellerHost) return true;
-  const reg = sellerRegistrable(sellerHost);
+  const reg = sellerRegistrableHost(sellerHost);
   if (!reg) return false;
   return host === reg || host.endsWith(`.${reg}`);
 }
@@ -379,7 +354,6 @@ module.exports = {
   readSellerDoorFacts,
   doorReadSnapshot,
   paginationOf,
-  sellerRegistrable,
   variantFactsFrom,
   classifyThrown,
   endpointOnSeller,
@@ -390,5 +364,4 @@ module.exports = {
   MAX_HOPS,
   MAX_SEARCH_PAGES,
   SEARCH_PAGE_LIMIT,
-  SELLER_SUFFIXES,
 };
