@@ -1278,14 +1278,21 @@ async function enqueueRecoAlternativesAuthorityBackfill({
           status: 'failed',
           error: err?.message || String(err),
         });
-        logger?.warn?.(
-          {
-            err: err?.message || String(err),
-            brand,
-            market: group?.market || market,
-          },
-          'aurora bff: alternatives authority backfill failed',
-        );
+        // Nothing awaits this job: setImmediate drops its promise, so a throw that escapes here is an
+        // unhandled rejection (a process crash under Node's default). The logger is the caller's, so a
+        // throwing one is contained too.
+        try {
+          logger?.warn?.(
+            {
+              err: err?.message || String(err),
+              brand,
+              market: groupMarket,
+            },
+            'aurora bff: alternatives authority backfill failed',
+          );
+        } catch (_) {
+          // the history entry above already records the failure
+        }
       } finally {
         state.inFlight.delete(jobKey);
         settle(result);

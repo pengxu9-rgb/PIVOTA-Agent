@@ -153,6 +153,76 @@ describe('authority backfill: no source lookup inside the request', () => {
     expect(calls).toBe(1);
   });
 
+  test('a throw inside the job is contained: recorded, slot released, never an unhandled rejection', async () => {
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      backfill._internals.setSourcePlanResolverForTest(async ({ brand }) => {
+        if (brand === 'Alpha') throw new Error('resolver blew up');
+        return { ok: true, primaryDomain: 'https://example.com', fallbackDomains: [] };
+      });
+      backfill._internals.setRunnerForTest(async () => { throw new Error('runner blew up'); });
+      // The caller's logger throws as well: the job must still not reject.
+      const logger = { warn() { throw new Error('logger blew up'); }, debug() {}, info() {} };
+
+      await backfill.enqueueRecoAlternativesAuthorityBackfill({
+        alternatives: [openWorldRow('Alpha', 'Alpha Serum'), openWorldRow('Bravo', 'Bravo Serum')],
+        market: 'US',
+        logger,
+      });
+      await backfill._internals.flushRecoAlternativesAuthorityBackfillJobsForTest();
+      // Give a dropped rejection a turn of the loop to surface.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(unhandled).toEqual([]);
+      expect(backfill._internals.getHistoryForTest()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ brand: 'Alpha', status: 'failed', error: 'resolver blew up' }),
+        expect.objectContaining({ brand: 'Bravo', status: 'failed', error: 'runner blew up' }),
+      ]));
+      // In-flight slots were released: once the cooldown has passed, both brands can queue again.
+      const later = Date.now() + 25 * 60 * 60 * 1000;
+      for (const brand of ['Alpha', 'Bravo']) {
+        expect(backfill._internals.canEnqueueJob(backfill._internals.buildBackfillJobKey({ brand, market: 'US' }), later)).toBe(true);
+      }
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  });
+
+  test('a failed plan releases its in-flight slot', async () => {
+    backfill._internals.setSourcePlanResolverForTest(async () => ({ ok: false, reason: 'no_domain_guess_match' }));
+    await backfill.enqueueRecoAlternativesAuthorityBackfill({
+      alternatives: [openWorldRow('ZZ Brand X', 'Glow Serum')],
+      market: 'US',
+    });
+    await backfill._internals.flushRecoAlternativesAuthorityBackfillJobsForTest();
+    const key = backfill._internals.buildBackfillJobKey({ brand: 'ZZ Brand X', market: 'US' });
+    expect(backfill._internals.canEnqueueJob(key, Date.now())).toBe(false); // cooled down
+    expect(backfill._internals.canEnqueueJob(key, Date.now() + 25 * 60 * 60 * 1000)).toBe(true); // not stuck in flight
+  });
+
+  test('concurrent requests cannot overshoot the cap: the job registers before the next request runs', async () => {
+    const g = gate();
+    backfill._internals.setSourcePlanResolverForTest(async () => {
+      await g.opened;
+      return { ok: true, primaryDomain: 'https://example.com', fallbackDomains: [] };
+    });
+    backfill._internals.setRunnerForTest(async () => ({ status: 'completed' }));
+
+    // Six requests started together, one brand each, while every job is held shut.
+    const ledgers = await Promise.all(['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'].map((b) => (
+      backfill.enqueueRecoAlternativesAuthorityBackfill({ alternatives: [openWorldRow(b, `${b} Serum`)], market: 'US' })
+    )));
+
+    const statuses = ledgers.map((l) => l.brands[0].status);
+    expect(statuses.filter((s) => s === 'enqueued')).toHaveLength(4);
+    expect(statuses.filter((s) => s === 'deferred_capacity')).toHaveLength(2);
+    g.open();
+    await backfill._internals.flushRecoAlternativesAuthorityBackfillJobsForTest();
+  });
+
   test('jobs in flight are capped; a brand over the cap is deferred, not cooled down', async () => {
     const g = gate();
     const resolved = [];
