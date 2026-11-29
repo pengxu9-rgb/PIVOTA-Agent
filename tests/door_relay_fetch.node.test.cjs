@@ -10,8 +10,16 @@
 //   - the default ID token provider asks the metadata server with Metadata-Flavor and caches until near expiry.
 // The hop and the metadata server are injected fakes; nothing leaves the process.
 
-const { test, describe } = require('node:test');
+const { test, describe, after } = require('node:test');
 const assert = require('node:assert/strict');
+
+// KEEP THE EVENT LOOP UP FOR THIS FILE. relayFetch unrefs its timers on purpose, so they never hold a process open.
+// A test whose only pending work is such a timer (the hop timeout with a hop that never answers) has nothing keeping
+// the loop alive. Node 20's test runner, which CI uses, then ends the file with "Promise resolution is still pending
+// but the event loop has already resolved" and cancels every test after it. Node 22+ keeps the loop up itself, so a
+// local run passed. One ref'd interval stands in for the open socket a real hop would hold.
+const keepLoopAlive = setInterval(() => {}, 1 << 30);
+after(() => clearInterval(keepLoopAlive));
 
 const {
   createRelayFetch,
