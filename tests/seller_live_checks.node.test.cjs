@@ -390,23 +390,28 @@ for (const [seller, endpointHost, onSeller] of [
   [SELLER, 'example-other.invalid', false],
   [SELLER, 'example-seller.invalid.example-other.invalid', false],
   [SELLER, 'notexample-seller.invalid', false],
-  ['tenant-a.myshopify.com', 'tenant-a.myshopify.com', true],
-  ['tenant-a.myshopify.com', 'tenant-b.myshopify.com', false],
-  ['tenant-a.myshopify.com', 'myshopify.com', false],
+  ['example.myshopify.com', 'example.myshopify.com', true],
+  ['example.myshopify.com', 'other-example.myshopify.com', false],
+  // Unlisted registry suffixes with a generic second-level label: only the seller's exact host.
+  ['example.com.co', 'other-example.com.co', false],
+  ['example.com.pl', 'other-example.com.pl', false],
+  ['example.co.ke', 'other-example.co.ke', false],
+  ['example.com.co', 'example.com.co', true],
+  ['example.myshopify.com', 'myshopify.com', false],
   // The verified-wrong cases: a tenant of a shared host, and a registry suffix.
-  ['shop-a.vercel.app', 'other-tenant.vercel.app', false],
-  ['shop-a.vercel.app', 'shop-a.vercel.app', true],
-  ['shop-a.vercel.app', 'api.shop-a.vercel.app', true],
-  ['tienda.com.ar', 'evil.com.ar', false],
-  ['tienda.com.ar', 'api.tienda.com.ar', true],
-  ['www.tienda.com.ar', 'tienda.com.ar', true],
-  ['shop.tienda.com.vn', 'other.com.vn', false],
-  ['shop.tienda.org.uk', 'evil.org.uk', false],
-  ['store-a.github.io', 'store-b.github.io', false],
+  ['example.vercel.app', 'other-example.vercel.app', false],
+  ['example.vercel.app', 'example.vercel.app', true],
+  ['example.vercel.app', 'api.example.vercel.app', true],
+  ['example.com.ar', 'other-example.com.ar', false],
+  ['example.com.ar', 'api.example.com.ar', true],
+  ['www.example.com.ar', 'example.com.ar', true],
+  ['shop.example.com.vn', 'other-example.com.vn', false],
+  ['shop.example.org.uk', 'other-example.org.uk', false],
+  ['example.github.io', 'other-example.github.io', false],
   // A seller host that is itself a shared suffix has no registrable name of its own: only the exact host.
-  ['myshopify.com', 'tenant-b.myshopify.com', false],
+  ['myshopify.com', 'other-example.myshopify.com', false],
   ['myshopify.com', 'myshopify.com', true],  // no registrable name of its own: only its exact host
-  ['vercel.app', 'shop-a.vercel.app', false],
+  ['vercel.app', 'example.vercel.app', false],
 ]) {
   test(`an MCP endpoint on ${endpointHost} for seller ${seller}: ${onSeller ? 'read' : 'skipped'}`, async () => {
     const handlers = storeHandlers({ profile: envelope(200, profile(`https://${endpointHost}/api/ucp/mcp`)) });
@@ -508,11 +513,12 @@ test('the market is asked for, and the currency is the door\'s own answer (the b
   assert.equal(out.door_facts.currency, 'USD');
 });
 
-test('the brand is not listed when the door\'s own search does not return the catalog\'s product', async () => {
-  const other = searchPayload([{ id: 'gid://shopify/Product/1', handle: 'something-else', variants: [] }]);
+test('the brand is not listed when the door\'s own completed search does not return the catalog\'s product', async () => {
+  const last = { has_next_page: false };
+  const other = { ...searchPayload([{ id: 'gid://shopify/Product/1', handle: 'something-else', variants: [] }]), pagination: last };
   const { out } = await read(storeHandlers({ search_catalog: envelope(200, toolAnswer(other)) }));
   assert.equal(out.door_facts.brand_listed, false);
-  const empty = await read(storeHandlers({ search_catalog: envelope(200, toolAnswer(searchPayload([]))) }));
+  const empty = await read(storeHandlers({ search_catalog: envelope(200, toolAnswer({ ...searchPayload([]), pagination: last })) }));
   assert.equal(empty.out.door_facts.brand_listed, false);
 });
 
@@ -586,9 +592,9 @@ test('the result\'s product on page 2 is listed: the next page is asked for with
   assert.deepEqual(s.seen, [{ limit: doorFacts.SEARCH_PAGE_LIMIT }, { limit: doorFacts.SEARCH_PAGE_LIMIT, cursor: 'c2' }]);
 });
 
-test('a search that completes without the product is false', async () => {
+test('a search that completes without the product is false (only an explicit has_next_page false completes it)', async () => {
   for (const pages of [
-    [{ products: [OTHER(1)] }],  // fewer than the limit, no pagination: complete
+    [{ products: [OTHER(1)], pagination: { has_next_page: false } }],
     [{ products: fullPage(1), pagination: { has_next_page: false } }],
     [{ products: fullPage(1), pagination: { has_next_page: true, next_cursor: 'c2' } },
       { products: fullPage(60), pagination: { has_next_page: true, end_cursor: 'c3' } },
@@ -608,6 +614,10 @@ test('a search left incomplete is a skip, never false', async () => {
     // a full page with no way to the next
     [{ products: fullPage(1) }],
     [{ products: [OTHER(1)], pagination: { has_next_page: true } }],
+    // no paging information at all, even a short page: a door may cap its own page size
+    [{ products: [OTHER(1)] }],
+    [{ products: [] }],
+    [{ products: [OTHER(1)], pagination: {} }],
   ]) {
     const { out } = await read(storeHandlers({ search_catalog: pagedSearch(pages).handler }));
     assert.deepEqual(out, { ok: false, skip: SKIP.SEARCH_INCOMPLETE });
@@ -642,18 +652,20 @@ const { sellerRegistrableHost, SELLER_SUFFIXES } = require('../src/services/live
 for (const [host, reg] of [
   ['shop.example-seller.invalid', 'example-seller.invalid'],
   ['www.Shop.Example-Seller.invalid.', 'example-seller.invalid'],
-  ['shop-a.vercel.app', 'shop-a.vercel.app'],
-  ['api.shop-a.vercel.app', 'shop-a.vercel.app'],
-  ['tienda.com.ar', 'tienda.com.ar'],
-  ['www.tienda.com.ar', 'tienda.com.ar'],
-  ['shop.tienda.com.ar', 'tienda.com.ar'],
-  ['www.cuahang.com.vn', 'cuahang.com.vn'],
-  ['shop.example-charity.org.uk', 'example-charity.org.uk'],
-  ['store-a.github.io', 'store-a.github.io'],
-  ['tenant-a.myshopify.com', 'tenant-a.myshopify.com'],
+  ['example.vercel.app', 'example.vercel.app'],
+  ['api.example.vercel.app', 'example.vercel.app'],
+  ['example.com.ar', 'example.com.ar'],
+  ['www.example.com.ar', 'example.com.ar'],
+  ['shop.example.com.ar', 'example.com.ar'],
+  ['www.example.com.vn', 'example.com.vn'],
+  ['shop.example.org.uk', 'example.org.uk'],
+  ['example.github.io', 'example.github.io'],
+  ['example.myshopify.com', 'example.myshopify.com'],
   ['myshopify.com', null], ['vercel.app', null], ['com.ar', null], ['co.uk', null],
   ['www.vercel.app', null], ['www.com.ar', null],
-  ['shop.com.pe', null], ['192.0.2.10', null], ['localhost', null], ['', null], ['a..b', null],
+  ['example.com.pe', null], ['192.0.2.10', null], ['localhost', null], ['', null], ['a..b', null],
+  // Generic second-level labels under a suffix SELLER_SUFFIXES does not list: no registrable name (as the backend).
+  ['example.com.co', null], ['shop.example.com.co', null], ['example.com.pl', null], ['example.co.ke', null],
 ]) {
   test(`sellerRegistrableHost(${JSON.stringify(host)}) is ${JSON.stringify(reg)}`, () => {
     assert.equal(sellerRegistrableHost(host), reg);
@@ -667,7 +679,8 @@ test('SELLER_SUFFIXES holds the platforms and registries the backend\'s seller k
 });
 
 // The shared registrableBase (seller identity, attribution, dedupe and cache keys read it) is left exactly as it was
-// at this branch's base (9d5a5b68b). A deliberate change to that shared file belongs in its own PR, not in the live lane.
+// at this branch's base (9d5a5b68b). A deliberate change to that shared file belongs in its own PR, not in the live lane:
+// a future PR that changes offerSellerIdentity.js updates this pin deliberately, in that PR.
 const OFFER_SELLER_IDENTITY_SHA256_AT_BASE = '39a01aad8ae724ad2311807b738ec4ff03c8935ab534e18875fed4cf4fe5a567';
 
 test('only the live lane calls sellerRegistrableHost, and the shared registrableBase file is unchanged', () => {

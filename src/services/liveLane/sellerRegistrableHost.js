@@ -11,9 +11,9 @@
  * seller_identity.etld1 with its plausibility check) as far as a fence needs:
  *   - one leading `www.` off, lower case, no trailing dot;
  *   - three or more labels whose last two are in SELLER_SUFFIXES: the last three (a tenant of a shared host, or a name
- *     under a registry suffix, is its own registrable name: shop-a.vercel.app, tienda.com.ar); else the last two;
+ *     under a registry suffix, is its own registrable name: example.vercel.app, example.com.ar); else the last two;
  *   - no answer (null) when the result's first label is a generic second-level label (com, co, net, ...: an uncurated
- *     registry suffix such as shop.com.pe), when the result is itself in SELLER_SUFFIXES (a suffix given alone), or
+ *     registry suffix such as example.com.pe), when the result is itself in SELLER_SUFFIXES (a suffix given alone), or
  *     when the last label is all digits (an IPv4 address).
  *
  * SELLER_SUFFIXES is a copy of the backend's services/seller_admission/domain.py SELLER_SUFFIXES (P1):

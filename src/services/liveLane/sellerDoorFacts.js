@@ -17,10 +17,11 @@
  *                    id, or the same product handle). The store lists it under the brand in its own listings. false
  *                    ONLY when the search COMPLETED without it: up to MAX_SEARCH_PAGES pages of SEARCH_PAGE_LIMIT,
  *                    within the budget. More pages left after the last one read, a full page with no cursor, or the
- *                    budget running out is a skip, never a false. The page shape read (an assumption: this repo
+ *                    budget running out is a skip, never a false. A page counts as the LAST one only when it says
+ *                    has_next_page === false: an answer with no paging information is a skip even with fewer than
+ *                    the limit, since a door may cap its own page size. The page shape read (an assumption: this repo
  *                    holds no captured paged answer): the request's catalog.pagination {limit, cursor}; the answer's
- *                    pagination {has_next_page, cursor | next_cursor | end_cursor}; an answer with no pagination is
- *                    complete when it returns fewer than the limit.
+ *                    pagination {has_next_page, cursor | next_cursor | end_cursor}.
  *   brand_in_stock   the door's own lookup_catalog says that variant is available (false when the door does not
  *                    return the variant at all)
  *   read_at          when the facts were read (ISO 8601, UTC)
@@ -197,8 +198,9 @@ function matchesResult(snap) {
 
 /**
  * Does the door's own search for the brand list the catalog result's product? true: a page has it. false: the search
- * COMPLETED without it. null: a 200 page that did not say. A search left incomplete (pages remain after the last one
- * read, or a full page with no cursor) is a skip; the budget running out is a skip through `step`.
+ * COMPLETED without it (a page said has_next_page === false). null: a 200 page that did not say. A search left
+ * incomplete (pages remain after the last one read, a page with no paging information, or more pages and no cursor)
+ * is a skip; the budget running out is a skip through `step`.
  */
 async function brandListedFromSearch(client, mcpEndpoint, query, snap, step) {
   const match = matchesResult(snap);
@@ -210,8 +212,8 @@ async function brandListedFromSearch(client, mcpEndpoint, query, snap, step) {
     if (!products) return null;
     if (products.some(match)) return true;
     const { hasNext, cursor: next } = paginationOf(payload);
-    const more = hasNext === true || (hasNext === undefined && products.length >= SEARCH_PAGE_LIMIT);
-    if (!more) return false;
+    // Complete only on an explicit last page: a door may cap its own page size, so a short page proves nothing.
+    if (hasNext === false) return false;
     if (!next) throw new Skip(SKIP.SEARCH_INCOMPLETE);
     cursor = next;
   }
