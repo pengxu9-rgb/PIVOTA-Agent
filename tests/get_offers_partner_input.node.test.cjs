@@ -504,6 +504,43 @@ for (const [name, dep, payload, input, resolution, expected] of [
   }
 }
 
+// A partner line's own words (gtin, link, brand, title, variant) are never handed to the live lane, so they reach no search
+// and no judge: its anchor is read from the served offers alone, and with none served there is no anchor.
+for (const [name, payload, resolution, offers] of [
+  ['a resolved gtin', { gtin: EAN13 }, { by: 'gtin', status: 'resolved' }, 1],
+  ['a resolved product_url', { product_url: 'https://store.example.test/p/partnerword-link' }, { by: 'product_url', status: 'resolved' }, 1],
+  ['a line that resolved to nothing', { product: { brand: 'Partnerword Brand', title: 'Partnerword Title', variant_title: 'Partnerword 3' } },
+    { by: 'product', status: 'unresolved' }, 0],
+  ['a line whose answer has offers all the same', { product: { brand: 'Partnerword Brand', title: 'Partnerword Title', variant_title: 'Partnerword 3' } },
+    { by: 'product', status: 'unresolved' }, 1],
+]) {
+  test(`the live lane is handed none of the partner's own words: ${name}`, async () => {
+    const seen = [];
+    const liveLane = {
+      mode: () => 'shadow',
+      doorCall: () => ({ synthetic: false, startedAtMs: 1, memo: new Map() }),
+      now: () => 1,
+      observe: (args) => { seen.push(args); },
+    };
+    const r = recorder(mapOffersResolveResponse({
+      status: 'success',
+      input: { product_id: SIG_A, sku_id: null },
+      offers: offers ? [sampleOffer()] : [],
+      subject_resolution: resolution,
+      partner_anchor: {
+        gtin: EAN13, product_url: 'https://store.example.test/p/partnerword-link',
+        product: { brand: 'Partnerword Brand', title: 'Partnerword Title', variant_title: 'Partnerword 3' },
+      },
+    }));
+    await makeGetOffers({ partnerInputEnabled: () => true, fetchOffers: r.fetchOffers, liveLane })({ payload: { ...payload, market: 'US' } });
+    assert.equal(r.calls.length, 1);
+    assert.equal(seen.length, 1);
+    const handed = require('node:util').inspect(seen[0], { depth: null, showHidden: true });
+    assert.equal(/partnerword/i.test(handed) || handed.includes(EAN13), false, handed);
+    assert.equal(seen[0].anchor === null, offers === 0);
+  });
+}
+
 test('FLAG_MANIFEST: the backend switch goes on only after migration 306', () => {
   const manifest = fs.readFileSync(path.join(__dirname, '..', 'docs', 'agent-checkout', 'FLAG_MANIFEST.md'), 'utf8');
   const row = manifest.split('\n').find((l) => l.startsWith('| `OFFERS_RESOLVE_PARTNER_INPUT` |'));
