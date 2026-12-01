@@ -247,6 +247,40 @@ test('/mcp retry: one door call samples once, runs once, and its budget runs fro
   assert.equal(seen.length, 2);
 });
 
+// --- the partner input's resolution (P5) ----------------------------------------------------------------------------
+
+/** One partner-input call whose backend answered `status`, with the offers it answered beside it. */
+async function partnerCall(status, answeredOffers) {
+  const { lane, seen } = spyLane();
+  const args = { gtin: '4006381333931', market: 'US' };
+  const answer = { offers: answeredOffers, product_group_id: null, subject_resolution: { by: 'gtin', status }, input: {} };
+  const withLane = deps({ liveLane: lane, partnerInputEnabled: () => true, fetchOffers: async () => answer }).d;
+  const without = deps({ partnerInputEnabled: () => true, fetchOffers: async () => answer }).d;
+  const got = await onDoor(() => makeGetOffers(withLane)(args));
+  const want = await makeGetOffers(without)(args);
+  assert.equal(JSON.stringify(got), JSON.stringify(want), 'the answer is the one without the lane');
+  await settle();
+  return seen.observe.length;
+}
+
+test('H7: a partner input whose lookup failed (unavailable) never reaches the lane, offers or none', async () => {
+  assert.equal(await partnerCall('unavailable', []), 0);
+  assert.equal(await partnerCall('unavailable', offers()), 0);
+});
+
+test('H7: a partner input that names several stored products (ambiguous) never reaches the lane, offers or none', async () => {
+  assert.equal(await partnerCall('ambiguous', []), 0);
+  assert.equal(await partnerCall('ambiguous', offers()), 0);
+});
+
+test('H7, the other direction: unresolved and resolved still reach the lane once, and so does a plain product-id call', async () => {
+  assert.equal(await partnerCall('unresolved', []), 1);
+  assert.equal(await partnerCall('resolved', offers()), 1);
+  const { lane, seen } = spyLane();
+  await onDoor(() => makeGetOffers(deps({ liveLane: lane, partnerInputEnabled: () => true }).d)(ARGS));
+  assert.equal(seen.observe.length, 1);
+});
+
 test('the early answers (no source, bad market, unpriced market) never fire the lane', async () => {
   const { lane, seen } = spyLane();
   await onDoor(() => makeGetOffers({ liveLane: lane })(ARGS));

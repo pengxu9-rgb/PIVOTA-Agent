@@ -968,11 +968,16 @@ function makeGetOffers(deps = {}) {
         ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
       },
     };
-    // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it.
-    fireLiveLane(liveLaneCall, {
-      market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
-      productId: resolvedPartnerId || productId,
-    });
+    // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it. Never for a partner input whose
+    // lookup failed (`unavailable`) or that names several stored products (`ambiguous`): neither says the product is
+    // outside our base, so there is nothing to look for live. Only `unresolved` does.
+    const subjectStatus = subjectResolution ? subjectResolution.status : null;
+    if (subjectStatus !== 'unavailable' && subjectStatus !== 'ambiguous') {
+      fireLiveLane(liveLaneCall, {
+        market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
+        productId: resolvedPartnerId || productId,
+      });
+    }
     // The caller's own inputs as the backend echoed them, for the live lane (a later PR): on an internal,
     // non-enumerable field only, so no answer an agent sees carries them.
     return partner ? partnerInput.withPartnerAnchor(answer, partnerInput.partnerAnchorOf(res)) : answer;
