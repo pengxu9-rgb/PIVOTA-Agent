@@ -34712,7 +34712,12 @@ async function getCommerceRemoteMcpAdapter() {
       const { getOffersEmptyReasonSurface } = await import('../mcp-server/src/getOffersEmptyReasonDoor.js');
       const { partnerDoorSurface } = await import('../mcp-server/src/partnerDoorOneProductId.js');
       const { mcpStorefrontCartSurface } = await import('../mcp-server/src/mcpStorefrontCart.js');
-      return createRemoteMcpAdapter(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), {
+      // OUTERMOST: the Shopify Global Catalog shadow (SHOPIFY_GLOBAL_CATALOG_LANE, default off; read per call). It
+      // returns every answer of the views inside it as they are, and after a search_catalog / get_offers answer may
+      // schedule one catalog search that only logs counts (mcp-server/src/globalCatalogShadowDoor.js).
+      const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+      const shadowOptions = { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall };
+      return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -35729,7 +35734,11 @@ async function getCommerceUcpMcpAdapter() {
       // surface already owns the shared commerce read cache"; the cache is per instance, so that premise was
       // false and the UCP door simply had no cache. Harmless while the dialect had no cacheable tool; not once
       // search_catalog is on it (tests/commerce_ucp_search_shared_cache.node.test.cjs pins the sharing).
-      const surface = ucpDialectSurface(await getCommerceToolSurface());
+      // The Shopify Global Catalog shadow, as on /mcp (SHOPIFY_GLOBAL_CATALOG_LANE, default off): the projection's
+      // answers are returned as they are (mcp-server/src/globalCatalogShadowDoor.js).
+      const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+      const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
+      const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
       rememberMcpToolNames(surface);
       return createRemoteMcpAdapter(surface, {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
@@ -36448,12 +36457,15 @@ function registerUcpBuyerAgentProfileRoute() {
 
   // GET /.well-known/ucp-agent-catalog-draft — the DRAFT-version profile used only for Shopify Global Catalog
   // lookups that carry Promoted Placements attribution (mcp-server/src/shopifyCatalogAttribution.js). Catalog
-  // capabilities only: no cart, no checkout. Lit only while SHOPIFY_CATALOG_ATTRIBUTION is shadow or enforce, so it
-  // is dark by default. Its self-reference comes ONLY from SHOPIFY_CATALOG_DRAFT_PROFILE_URL (never the Host header).
+  // capabilities only: no cart, no checkout. Lit only while SHOPIFY_CATALOG_ATTRIBUTION is shadow or enforce, or the
+  // Global Catalog shadow lane (SHOPIFY_GLOBAL_CATALOG_LANE=shadow, src/services/shopifyGlobalCatalogLane.js, which
+  // sends this profile on its search_catalog calls) is on, so it is dark by default. Its self-reference comes ONLY
+  // from SHOPIFY_CATALOG_DRAFT_PROFILE_URL (never the Host header).
   app.get('/.well-known/ucp-agent-catalog-draft', async (req, res, next) => {
     const mode = String(process.env.SHOPIFY_CATALOG_ATTRIBUTION || '').trim().toLowerCase();
+    const laneShadow = String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE || '').trim().toLowerCase() === 'shadow';
     // Off: not this route at all. Express's own 404 answers, byte for byte what the path answered before it existed.
-    if (mode !== 'shadow' && mode !== 'enforce') return next();
+    if (mode !== 'shadow' && mode !== 'enforce' && !laneShadow) return next();
     try {
       // eslint-disable-next-line global-require
       const { buildUcpCatalogDraftProfile } = require('./services/ucpBuyerAgentProfile');

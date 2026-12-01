@@ -442,6 +442,8 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'SERVE_LIVE_MERCHANT_PRICE' },
   // Cafe24 Global Catalog search lane (src/services/cafe24GlobalCatalog.js readMode).
   { name: 'CAFE24_CATALOG_SEARCH' },
+  // Shopify Global Catalog shadow lane on the partner doors (src/services/shopifyGlobalCatalogLane.js readMode).
+  { name: 'SHOPIFY_GLOBAL_CATALOG_LANE' },
   // Checkout-intake variant lookup at the merchant's own endpoint (src/server.js isMerchantVariantSourcingEnabled).
   { name: 'MERCHANT_VARIANT_SOURCING_ENABLED' },
   // PDP identity graph's live promotion (src/services/pdpIdentityGraph.js).
