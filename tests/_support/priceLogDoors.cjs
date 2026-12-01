@@ -23,6 +23,7 @@
 // Env is read when the server module and its surfaces are built, so call createPriceLogDoors ONCE per test file,
 // before anything requires src/server.
 
+const { holdLoopbackPort, requestTo, serverFor } = require('./loopbackServer.cjs');
 const nock = require('nock');
 
 const NOW = Date.parse('2026-10-22T12:00:00.000Z');
@@ -118,9 +119,13 @@ const maskIds = (text) => String(text)
 
 /**
  * Build the doors. `env` overrides the defaults below (e.g. COMMERCE_READ_CACHE_ENABLED: '1').
+ * `held`: a port already held with holdLoopbackPort(), for a file that must register its interceptors first.
  * @returns the app, the recorded lines and loopback headers, the cases, and start/stop for test.before/after.
  */
-function createPriceLogDoors({ port, env = {} } = {}) {
+function createPriceLogDoors({ env = {}, held = holdLoopbackPort() } = {}) {
+  // PORT's server, held before src/server loads (tests/_support/loopbackServer.cjs). A test's own requests go to
+  // another one, `server`: an interceptor on LOOPBACK answers the gateway's loopback calls and nothing else.
+  const { server: loopbackServer, port } = held;
   const PORT = String(port);
   const LOOPBACK = `http://127.0.0.1:${PORT}`;
   const BACKEND = 'http://backend.price-log.test';
@@ -244,25 +249,27 @@ function createPriceLogDoors({ port, env = {} } = {}) {
     .get(/^\/agent\/v1\/products\/search/)
     .reply(backendReply('v1_search', { status: 'success', products: [{ product_id: 'p_rest', merchant_id: 'm1', title: 'Serum A', price: 12, currency: 'USD' }], total: 1 }));
 
-  const supertest = require('supertest');
   // EVERY DOOR ANSWER the fixture pins, by name. Each is one request; the same request is sent flag off and on.
   const CASES = {
-    mcp_search: () => supertest(app).post('/mcp').set('Authorization', `Bearer ${SECRET}`)
+    mcp_search: () => requestTo(server).post('/mcp').set('Authorization', `Bearer ${SECRET}`)
       .send(rpc('search_catalog', { query: QUERY, market: 'US' })),
-    ucp_search: () => supertest(app).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query: 'tint' } })),
-    public_search: () => supertest(app).post('/public/mcp').send(rpc('search_catalog', { query: 'tint' })),
-    mcp_get_offers: () => supertest(app).post('/mcp').send(rpc('get_offers', { product_id: 'sig_live', market: 'US' })),
-    mcp_recommend: () => supertest(app).post('/mcp').send(rpc('recommend_products', { need: 'gentle exfoliant for oily skin', limit: 2 })),
-    rest_search: () => supertest(app).get('/agent/v1/products/search?query=serum'),
-    mcp_real_loopback_search: () => supertest(app).post('/mcp').send(rpc('search_catalog', { query: REAL_LOOPBACK_QUERY, market: 'US' })),
-    public_tools_list: () => supertest(app).post('/public/mcp').send({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
-    invoke_overlaid_elsewhere: () => supertest(app).post('/agent/shop/v1/invoke')
+    ucp_search: () => requestTo(server).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query: 'tint' } })),
+    public_search: () => requestTo(server).post('/public/mcp').send(rpc('search_catalog', { query: 'tint' })),
+    mcp_get_offers: () => requestTo(server).post('/mcp').send(rpc('get_offers', { product_id: 'sig_live', market: 'US' })),
+    mcp_recommend: () => requestTo(server).post('/mcp').send(rpc('recommend_products', { need: 'gentle exfoliant for oily skin', limit: 2 })),
+    rest_search: () => requestTo(server).get('/agent/v1/products/search?query=serum'),
+    mcp_real_loopback_search: () => requestTo(server).post('/mcp').send(rpc('search_catalog', { query: REAL_LOOPBACK_QUERY, market: 'US' })),
+    public_tools_list: () => requestTo(server).post('/public/mcp').send({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+    invoke_overlaid_elsewhere: () => requestTo(server).post('/agent/shop/v1/invoke')
       .send({ operation: 'find_products_multi', payload: { search: { query: OVERLAID_ELSEWHERE_QUERY, market: 'US' } } }),
   };
 
-  let server;
+  loopbackServer.on('request', app);
+  const server = serverFor(app);
   return {
     app,
+    /** The listening server: `requestTo(doors.server)`, never `supertest(doors.app)`. */
+    server,
     logger,
     lines,
     loopbackHeaders,
@@ -270,13 +277,13 @@ function createPriceLogDoors({ port, env = {} } = {}) {
     merchantCalls,
     CASES,
     LOOPBACK,
-    /** test.before: freeze Date, listen on the loopback port. `mockTimers` is node:test's `test.mock.timers`. */
+    /** test.before: freeze Date, and let the loopback server keep the process alive. `mockTimers` is node:test's `test.mock.timers`. */
     async start(mockTimers) {
       mockTimers.enable({ apis: ['Date'], now: NOW });
-      server = await new Promise((resolve) => { const s = app.listen(Number(PORT), '127.0.0.1', () => resolve(s)); });
+      loopbackServer.ref();
     },
     async stop(mockTimers) {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => loopbackServer.close(resolve));
       mockTimers.reset();
       nock.cleanAll();
       logger.level = originalLevel;

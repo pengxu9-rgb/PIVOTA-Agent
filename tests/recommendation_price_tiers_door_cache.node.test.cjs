@@ -13,8 +13,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const nock = require('nock');
 
-const PORT = 3997;
-const LOOPBACK = `http://127.0.0.1:${PORT}`;
+const { holdLoopbackPort, requestTo, serverFor } = require('./_support/loopbackServer.cjs');
+
+const held = holdLoopbackPort();
+const LOOPBACK = `http://127.0.0.1:${held.port}`;
 const NOW = Date.parse('2026-10-22T12:00:00.000Z');
 const MIN = 60 * 1000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -74,7 +76,7 @@ nock(LOOPBACK, { allowUnmocked: true }).persist()
     realHopCalls.n += 1;
     const headers = { ...this.req.headers };
     for (const k of ['host', 'content-length', 'connection']) delete headers[k];
-    let r = require('supertest')(forwardApp).post('/agent/shop/v1/invoke');
+    let r = requestTo(serverFor(forwardApp)).post('/agent/shop/v1/invoke');
     for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
     r.send(body).then((resp) => {
       const out = {};
@@ -86,9 +88,8 @@ nock(LOOPBACK, { allowUnmocked: true }).persist()
 
 const { createPriceLogDoors, rpc, AGENT_META } = require('./_support/priceLogDoors.cjs');
 
-const doors = createPriceLogDoors({ port: PORT, env: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1' } });
+const doors = createPriceLogDoors({ held, env: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1' } });
 forwardApp = doors.app;
-const supertest = require('supertest');
 
 test.before(() => doors.start(test.mock.timers));
 test.after(() => doors.stop(test.mock.timers));
@@ -104,9 +105,9 @@ async function withFlags(env, fn) {
   }
 }
 
-const mcpSearch = (query) => supertest(doors.app).post('/mcp').send(rpc('search_catalog', { query, market: 'US' }));
-const ucpSearch = (query) => supertest(doors.app).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query } }));
-const publicSearch = (query) => supertest(doors.app).post('/public/mcp').send(rpc('search_catalog', { query }));
+const mcpSearch = (query) => requestTo(doors.server).post('/mcp').send(rpc('search_catalog', { query, market: 'US' }));
+const ucpSearch = (query) => requestTo(doors.server).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query } }));
+const publicSearch = (query) => requestTo(doors.server).post('/public/mcp').send(rpc('search_catalog', { query }));
 function nativeOf(resp) {
   const r = JSON.parse(resp.text).result;
   return r.structuredContent || JSON.parse(r.content[0].text);
@@ -216,7 +217,7 @@ test('D-P2-1 THE REAL HOP: with only the cap on (as-of off), a merchant answer t
   await withFlags({ DOOR_CACHE_PRICE_FRESHNESS_CAP: 'on' }, async () => {
     // A distinct page size: its own cache key, so the OFF entry above does not answer.
     const base = realHopCalls.n;
-    const q = () => supertest(doors.app).post('/mcp').send(rpc('search_catalog', { query: REAL_HOP_QUERY, market: 'US', page_size: 7 }));
+    const q = () => requestTo(doors.server).post('/mcp').send(rpc('search_catalog', { query: REAL_HOP_QUERY, market: 'US', page_size: 7 }));
     const first = nativeOf(await q());
     assert.equal(first.products.some((p) => 'price_source' in p), false, 'as-of off: nothing new is served');
     test.mock.timers.tick(2 * MIN);

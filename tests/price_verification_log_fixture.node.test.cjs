@@ -19,7 +19,7 @@
 //
 // RECAPTURE (only when an answer is MEANT to change, in the same PR as that change):
 //   git worktree add --detach <dir> <commit before the price log, or the change's parent>
-//   copy tests/_support/priceLogDoors.cjs and this file into it, link node_modules, then in <dir>:
+//   copy tests/_support/priceLogDoors.cjs, tests/_support/loopbackServer.cjs and this file into it, link node_modules, then in <dir>:
 //   PRICE_LOG_FIXTURE_WRITE=<this repo>/tests/fixtures/price_verification_log/door_answers.json \
 //     PRICE_LOG_FIXTURE_COMMIT=$(git rev-parse HEAD) node --test tests/price_verification_log_fixture.node.test.cjs
 // The harness requires nothing from the price log, so it runs unchanged on such a tree.
@@ -33,7 +33,7 @@ const { revertNoMarketDescriptionEdits } = require('./_support/noMarketDescripti
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'price_verification_log', 'door_answers.json');
 const WRITE = process.env.PRICE_LOG_FIXTURE_WRITE || '';
-const doors = createPriceLogDoors({ port: 3995 });
+const doors = createPriceLogDoors();
 
 test.before(() => doors.start(test.mock.timers));
 test.after(() => doors.stop(test.mock.timers));

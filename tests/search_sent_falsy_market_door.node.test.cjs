@@ -9,19 +9,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const supertest = require('supertest');
+const { requestTo } = require('./_support/loopbackServer.cjs');
 const { createPriceLogDoors, AGENT_META, OVERLAID_ELSEWHERE_QUERY, rpc } = require('./_support/priceLogDoors.cjs');
 
-const doors = createPriceLogDoors({ port: 3996 });
+const doors = createPriceLogDoors();
 test.before(() => doors.start(test.mock.timers));
 test.after(() => doors.stop(test.mock.timers));
 
 // The invoke search door with a backend page of one USD product (the harness's upstream-proxy lane).
-const invokeSearch = (market) => () => supertest(doors.app).post('/agent/shop/v1/invoke').send({
+const invokeSearch = (market) => () => requestTo(doors.server).post('/agent/shop/v1/invoke').send({
   operation: 'find_products_multi',
   payload: { search: { query: OVERLAID_ELSEWHERE_QUERY, ...(market === undefined ? {} : { market }) } },
 });
-const ucpSearch = (context) => () => supertest(doors.app).post('/ucp/mcp')
+const ucpSearch = (context) => () => requestTo(doors.server).post('/ucp/mcp')
   .send(rpc('search_catalog', { meta: AGENT_META, catalog: { query: 'tint', ...(context ? { context } : {}) } }));
 
 test('invoke search: market false, 0 or [] serves nothing, as an unpriced market does; never the US/USD page', async () => {
@@ -70,7 +70,7 @@ test('/mcp search_catalog refuses a sent non-string market by name before any re
 
 test('/mcp search_catalog at the door: a sent non-string market is an error naming market, never a page', async () => {
   for (const market of [false, 0, [], {}, true]) {
-    const answer = await doors.send(() => supertest(doors.app).post('/mcp')
+    const answer = await doors.send(() => requestTo(doors.server).post('/mcp')
       .send(rpc('search_catalog', { query: 'tint', market })), { flag: false });
     const parsed = JSON.parse(answer.text);
     const text = JSON.stringify(parsed);

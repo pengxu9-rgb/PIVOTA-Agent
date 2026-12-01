@@ -12,10 +12,10 @@ process.env.UCP_LIVE_PRODUCT_READ = 'shadow';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const supertest = require('supertest');
+const { requestTo } = require('./_support/loopbackServer.cjs');
 const { createPriceLogDoors, rpc } = require('./_support/priceLogDoors.cjs');
 
-const doors = createPriceLogDoors({ port: 3992, env: { UCP_LIVE_PRODUCT_READ: 'shadow' } });
+const doors = createPriceLogDoors({ env: { UCP_LIVE_PRODUCT_READ: 'shadow' } });
 test.before(() => doors.start(test.mock.timers));
 test.after(() => doors.stop(test.mock.timers));
 
@@ -73,7 +73,7 @@ for (const [tool, args] of Object.entries(TOOLS)) {
 
   test(`/mcp ${tool} at the door: the answer is that error, naming market and not the value`, async () => {
     for (const market of SENT_NON_STRINGS) {
-      const answer = await doors.send(() => supertest(doors.app).post('/mcp').send(rpc(tool, { ...args, market })), { flag: false });
+      const answer = await doors.send(() => requestTo(doors.server).post('/mcp').send(rpc(tool, { ...args, market })), { flag: false });
       const text = answer.text;
       const label = `${tool} ${JSON.stringify(market)}`;
       assert.match(text, /INVALID_ARGUMENTS/, label);

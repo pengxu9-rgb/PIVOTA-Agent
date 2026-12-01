@@ -47,12 +47,12 @@ const COMBOS = {
   prod_like_cap_on: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1', UCP_LIVE_SEARCH_READ: 'shadow', DOOR_CACHE_PRICE_FRESHNESS_CAP: 'on' },
 };
 
-function runCombo(env, port) {
+function runCombo(env) {
   const childEnv = { ...process.env };
   for (const k of ALL_FLAGS) delete childEnv[k];
   Object.assign(childEnv, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CHILD, String(port)], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CHILD], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -77,7 +77,7 @@ test.before(async () => {
   const entries = Object.entries(COMBOS);
   for (let i = 0; i < entries.length; i += 2) {
     const batch = entries.slice(i, i + 2);
-    const results = await Promise.all(batch.map(([, env], j) => runCombo(env, 4301 + i + j)));
+    const results = await Promise.all(batch.map(([, env]) => runCombo(env)));
     batch.forEach(([name], j) => { R[name] = results[j]; });
   }
   // THE TWO TOOL LISTS. The shared checkout bounds changed what tools/list publishes, and only this: one `maximum`

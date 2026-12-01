@@ -43,12 +43,12 @@ const COMBOS = {
   enforcefwd: { UCP_LIVE_PRODUCT_READ: 'enforce', UCP_GET_PRODUCT_FORWARD_MARKET: 'on' },
 };
 
-function runCombo(env, port) {
+function runCombo(env) {
   const childEnv = { ...process.env };
   for (const k of ['UCP_LIVE_PRODUCT_READ', 'UCP_GET_PRODUCT_FORWARD_MARKET', 'PRICE_VERIFICATION_LOG']) delete childEnv[k];
   Object.assign(childEnv, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CHILD, String(port)], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CHILD], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     // Decode the stream, not each chunk: a multi-byte character split across two chunks was read as two
@@ -71,7 +71,7 @@ function runCombo(env, port) {
 const R = {};
 test.before(async () => {
   const entries = Object.entries(COMBOS);
-  const results = await Promise.all(entries.map(([, env], i) => runCombo(env, 4101 + i)));
+  const results = await Promise.all(entries.map(([, env]) => runCombo(env)));
   entries.forEach(([name], i) => { R[name] = results[i]; });
   // The stock the UCP and public doors now read off the detail lane's availability OBJECT (main published none)
   // is taken back out here, so every comparison below stays against main's bytes; the test after that pins it.
