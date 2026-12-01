@@ -78,9 +78,9 @@ function recordingReader(answer = { kind: 'accepted', purchase: body() }) {
 }
 
 // The same shape as src/server.js: the AgenPas router, then the app's own not-found.
-function app({ env = ENV_ON, reader = recordingReader(), mount = true, now = () => NOW, fixtureReader, logger, limits } = {}) {
+function app({ env = ENV_ON, reader = recordingReader(), mount = true, now = () => NOW, fixtureReader, logger, limits, dropLater } = {}) {
   const a = express();
-  if (mount) a.use(createAgenpasRouter({ reader, env, now, fixtureReader, logger, limits }));
+  if (mount) a.use(createAgenpasRouter({ reader, env, now, fixtureReader, logger, limits, dropLater }));
   a.use((req, res) => res.status(404).json({ error: 'NOT_FOUND', path: req.path }));
   return a;
 }
@@ -352,6 +352,29 @@ test('api: one client IP over its bucket gets 429 before any token is checked', 
   // Another client is unaffected.
   const other = await request(a).get(`/agenpas/api/p/${PID}`).set('X-Forwarded-For', '203.0.113.99, 198.51.100.1').set('X-Agenpas-Link', token());
   assert.equal(other.status, 200);
+});
+
+test('api: a read is dropped from memory when its 2 s are up, not only called stale (a body can hold an address)', async () => {
+  const drops = [];
+  const calls = [];
+  const reader = { async read(claims) { calls.push(claims); return { kind: 'accepted', purchase: body() }; } };
+  const a = app({ reader, now: () => NOW, dropLater: (fn, ms) => drops.push([fn, ms]) });
+  const get = () => request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  await get();
+  await get();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(drops.map((d) => d[1]), [2000], 'one timer per read');
+  drops[0][0]();
+  await get(); // the clock did not move: only the drop makes this a new read
+  assert.equal(calls.length, 2);
+  drops[0][0](); // an old read's timer never drops a newer one
+  await get();
+  assert.equal(calls.length, 2);
+  // A read that failed is dropped the same way.
+  const failed = [];
+  const b = app({ reader: { async read() { throw new Error('x'); } }, now: () => NOW, dropLater: (fn, ms) => failed.push(ms) });
+  await request(b).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.deepEqual(failed, [2000]);
 });
 
 test('api: concurrent and repeated reads of one purchase share ONE backend read for ~2 s', async () => {

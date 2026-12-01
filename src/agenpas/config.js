@@ -29,6 +29,10 @@
  *                                 confirms it on Approve (POST /agenpas/api/p/:id/card-choice). Counts only while
  *                                 AGENPAS_CONSENT_ENABLED is on too (the approval terms come first). Off: that route does
  *                                 not exist and the page is as before.
+ *   AGENPAS_SHIP_TO_ENABLED       default OFF (inside AGENPAS_ENABLED). On: an A2A purchase's name and shipping address
+ *                                 (the backend's `ship_to`, behind its flag of the same name) are shown wherever the
+ *                                 buyer accepts the approval's terms or approves, and WITHOUT them that step offers
+ *                                 nothing: no terms, no button. Turn the backend's flag on first, this one off first.
  *   AGENPAS_DEV_FIXTURES          local development only: canned purchases instead of the backend. Refused (treated as
  *                                 off) on any managed platform or production environment (src/config/platform.js).
  *
@@ -116,6 +120,11 @@ function cardPicker(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_CARD_PICKER_ENABLED') && consentEnabled(env);
 }
 
+/** The address before the approval (docs/agenpas.md, "Ship to"). */
+function shipTo(env = process.env) {
+  return isEnabled(env) && on(env, 'AGENPAS_SHIP_TO_ENABLED');
+}
+
 function embedHostedPages(env = process.env) {
   return on(env, 'AGENPAS_EMBED_HOSTED_PAGES');
 }
@@ -188,6 +197,7 @@ function rails(env = process.env, warn = warnRailsOnce) {
 module.exports = {
   MAX_TTL_SECONDS,
   cardPicker,
+  shipTo,
   collectShipping,
   MIN_SECRET_CHARS,
   consentEnabled,

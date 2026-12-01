@@ -789,6 +789,49 @@ function cardChoiceFor(raw, nowMs) {
   return raw.new_card === true && !confirmed ? { confirmed, new_card: true, cards } : { confirmed, cards };
 }
 
+// ---- the address, before the approval (AGENPAS_SHIP_TO_ENABLED) ----------------------------------------------------
+//
+// The backend's top-level `ship_to` (pivota-backend services/payment_orchestration/a2a_ship_to, behind its flag of the same
+// name): the name and address an A2A purchase's checkout would be sent. Read only from the top level (never `detail`), only
+// these fields, each its own value: nothing is joined, so one field cannot run into the next. Control, format (bidi,
+// zero-width) and the like are each shown as U+FFFD, never dropped: the buyer sees that something was there. A missing
+// required field, a value with no letter or digit, one over the checkout's own limit (pivota-backend a2a_rail
+// `_CHECKOUT_SHIPPING_MAX`; never cut: the buyer would approve an address that is not the one shown) or a country off the
+// list is no address at all, and then the approval offers nothing (an optional line of "-" or "#" alone included). The list is
+// the A2A rail's own markets (pivota-backend a2a_markets.MARKETS). And only for a page that says it draws it
+// (`pageShowsShipTo`, the header of the page's own requests): a page loaded before this one would get the button and draw no
+// address.
+const SHIP_TO_MAX_CHARS = 256;
+const SHIP_TO_FIELDS = Object.freeze(['first_name', 'last_name', 'line1', 'line2', 'city', 'region', 'postal_code']);
+const SHIP_TO_REQUIRED = Object.freeze(['first_name', 'last_name', 'line1', 'city']);
+// Also what a reader cannot see though it is a letter, a mark or a symbol (the Hangul fillers, the variation selectors, the
+// braille blank, the null notehead): replaced BEFORE the letter test, or a name of nothing but them would pass. The backend
+// holds the same set (pivota-backend services/payment_orchestration/a2a_ship_to; tests/fixtures/agenpas_ship_to_text.json is
+// in both repos).
+const SHIP_TO_REPLACED_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{1D159}]/gu;
+const SHIP_TO_COUNTRIES = new Map([['US', 'United States'], ['CA', 'Canada'], ['AU', 'Australia'], ['NZ', 'New Zealand'],
+  ['SG', 'Singapore'], ['JP', 'Japan'], ['KR', 'South Korea'], ['TW', 'Taiwan'], ['HK', 'Hong Kong']]);
+
+function shipToFor(raw) {
+  if (!isPlainObject(raw)) return null;
+  const out = {};
+  for (const field of SHIP_TO_FIELDS) {
+    const value = Object.prototype.hasOwnProperty.call(raw, field) ? raw[field] : undefined;
+    if (value === undefined || value === null) {
+      if (SHIP_TO_REQUIRED.includes(field)) return null;
+      continue;
+    }
+    if (typeof value !== 'string' || [...value].length > SHIP_TO_MAX_CHARS) return null;
+    const text = value.replace(/[\t\n\v\f\r]+/g, ' ').replace(SHIP_TO_REPLACED_RE, '\uFFFD').replace(/\s+/gu, ' ').trim();
+    if (!/[\p{L}\p{N}]/u.test(text)) return null;
+    out[field] = text;
+  }
+  const country = typeof raw.country === 'string' ? SHIP_TO_COUNTRIES.get(raw.country) : undefined;
+  if (!country) return null;
+  out.country = country;
+  return out;
+}
+
 // ---- the agent's name ---------------------------------------------------------------------------------------------
 //
 // The backend's top-level `agent_display_name` (pivota-backend docs/agent_purchases_routes.md): a name set by hand,
@@ -850,6 +893,12 @@ function railOf(src, detail, purchaseId) {
   return null;
 }
 
+/** Any of its fields says A2A (whatever the others say). */
+function saysA2a(src, detail, purchaseId) {
+  const ids = [src.rail_purchase_id, detail.id, purchaseId].filter((v) => typeof v === 'string');
+  return src.rail === 'a2a' || detail.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'));
+}
+
 /**
  * What `quoted_total_minor` IS, for the page's words. A closed set that never falls back to the quote's wording:
  *   allowance  `totals.ceiling_source` is exactly "allowance_v1": Pivota's own maximum (items + a shipping and a tax
@@ -859,10 +908,8 @@ function railOf(src, detail, purchaseId) {
  */
 function ceilingOf(src, detail, totals, purchaseId) {
   const source = totals.ceiling_source;
-  const ids = [src.rail_purchase_id, detail.id, purchaseId].filter((v) => typeof v === 'string');
-  const saysA2a = src.rail === 'a2a' || detail.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'));
   if (source === 'allowance_v1') return 'allowance';
-  if ((source === undefined || source === null) && !saysA2a && railOf(src, detail, purchaseId) === 'reap') return 'quote';
+  if ((source === undefined || source === null) && !saysA2a(src, detail, purchaseId) && railOf(src, detail, purchaseId) === 'reap') return 'quote';
   return 'unknown';
 }
 
@@ -923,7 +970,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
  */
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
-  consentEnabled = false, legalHosts = [], cardPicker = false,
+  consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1053,13 +1100,29 @@ function buildView(body, {
     }
   }
   if (cardChoice) screen = 'choose_card';
+  // THE ADDRESS, BEFORE THE APPROVAL: with the flag on, an A2A buyer accepts the approval's terms and approves only beside the
+  // address the checkout would be sent. No address: no terms, no card choice, no hosted page. (A choice already confirmed, or
+  // a new card already asked for, asks nothing more here.) A rail no field names counts as A2A, and so does one the fields
+  // disagree on: only a body that is the Reap rail's in every field is not asked.
+  const needsAddress = shipTo && (rail !== 'reap' || saysA2a(src, detail, purchaseId));
+  const address = needsAddress && pageShowsShipTo ? shipToFor(src.ship_to) : null;
+  // What the page sends back with a write once it has DRAWN this address (router.js): of the values as they were sent here.
+  const seal = address && typeof sealShipTo === 'function' ? sealShipTo(src.ship_to) : null;
+  const approves = screen === 'approve' || (screen === 'choose_card' && !cardChoice.confirmed && !cardChoice.new_card);
+  // Whatever the screen: no approval page in the answer either.
+  if (needsAddress && !address && action && action.kind === 'approval') action = null;
+  if (needsAddress && approves && !address) {
+    cardChoice = null;
+    screen = 'address_unavailable';
+  }
   const shippingConsentScreen = shippingOfferable && screen === 'shipping_address';
   const consentScreen = screen === 'add_card' || screen === 'approve' || screen === 'confirming_total'
     || screen === 'choose_card' || shippingConsentScreen;
   const offeredStep = shippingConsentScreen ? SHIPPING_STEP : consentStep;
   let consent = null;
   let record = null;
-  if ((shippingConsentScreen || offerable) && consentScreen) {
+  const termsNeedAddress = needsAddress && consentStep === 'approval' && !shippingConsentScreen && !address;
+  if ((shippingConsentScreen || offerable) && consentScreen && !termsNeedAddress) {
     // The versions shown are the very values recorded (`record`, below): the buyer sees what the record names.
     consent = {
       step: offeredStep, terms_url: block.terms_url, privacy_url: block.privacy_url,
@@ -1106,6 +1169,16 @@ function buildView(body, {
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).
   if (cardChoice) view.card_choice = cardChoice;
+  // Only where the buyer is asked to approve (or has just chosen the card): otherwise no member at all.
+  if (address && (screen === 'approve' || screen === 'choose_card' || (screen === 'confirming_total' && consent))) {
+    view.ship_to = address;
+    if (seal) view.ship_to_seal = seal;
+    if (record && seal && record.step === 'approval') record = { ...record, ship_to_seal: seal };
+  }
+  // A purchase that stopped for good: whether a payment token may be left over. Only an exact yes, only with the flag on,
+  // never beside "checking" (nothing is settled there).
+  if (needsAddress && outcome && !outcome.outcome_unknown && src.token_requested === true
+    && (state === 'failed' || state === 'refused' || state === 'expired')) view.token_note = true;
   // Only when the backend names the card and the screen may show it: otherwise no member at all.
   const paymentCard = paymentCardFor(src.payment_card, screen);
   if (paymentCard) view.payment_card = paymentCard;
@@ -1123,7 +1196,7 @@ function buildView(body, {
  * @param {object} body  the backend's unified purchase body
  * @param {{ purchaseId: string, hostedHosts: string[], embed?: boolean, now?: number, linkExpiresAt?: number,
  *           linkTtlMinutes?: number, collectShipping?: boolean, consentEnabled?: boolean, legalHosts?: string[],
- *           cardPicker?: boolean }} opts
+ *           cardPicker?: boolean, shipTo?: boolean, pageShowsShipTo?: boolean, sealShipTo?: (raw) => string }} opts
  *        linkExpiresAt is the link token's `exp` (unix seconds); linkTtlMinutes its lifetime, for the page's copy;
  *        consentEnabled is AGENPAS_CONSENT_ENABLED, legalHosts AGENPAS_LEGAL_HOSTS
  */
@@ -1134,7 +1207,7 @@ function projectPurchaseView(body, opts = {}) {
 /**
  * What accepting the terms on this body would record, or null when the page would not offer them (nothing to accept,
  * a held / paused purchase, the wrong state, the flag off): `{ step, terms_version, privacy_version }`, the versions
- * taken from THIS read, never from the browser.
+ * taken from THIS read, never from the browser. With the address shown beside the approval's terms, its seal too.
  */
 function consentToRecord(body, opts = {}) {
   return buildView(body, { ...opts, consentEnabled: opts.consentEnabled === true }).record;
@@ -1149,6 +1222,7 @@ function shippingConsentPending(body, opts = {}) {
 }
 
 module.exports = {
+  SHIP_TO_FIELDS,
   ACTION_KIND_FOR_STATE,
   CONSENT_STEP_FOR_STATE,
   KNOWN_STATES,
