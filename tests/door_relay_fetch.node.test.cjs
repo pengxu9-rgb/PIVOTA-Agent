@@ -247,9 +247,9 @@ describe('metadata ID token provider', () => {
     t += 30 * 60 * 1000;
     assert.equal(await provider(RELAY), first);
     assert.equal(calls.length, 1, 'cached');
-    t += 26 * 60 * 1000; // past exp - 5 min
-    await provider(RELAY);
-    assert.equal(calls.length, 2, 'refreshed before expiry');
+    t += 26 * 60 * 1000; // past the refresh point, still usable
+    assert.equal(await provider(RELAY), first, 'served at once from cache');
+    assert.equal(calls.length, 2, 'a refresh started before expiry');
   });
 
   test('concurrent callers share one mint; a non-200 or a non-JWT body is PIVOTA_RELAY_IDENTITY', async () => {
@@ -263,5 +263,122 @@ describe('metadata ID token provider', () => {
     await assert.rejects(bad(RELAY), { code: 'PIVOTA_RELAY_IDENTITY' });
     const html = createMetadataIdTokenProvider({ fetchImpl: async () => new Response('<html>', { status: 200 }) });
     await assert.rejects(html(RELAY), { code: 'PIVOTA_RELAY_IDENTITY' });
+  });
+});
+
+describe('metadata ID token provider: background refresh', () => {
+  // A metadata server that answers only when the test says so.
+  function slowMetadata(clock) {
+    const pending = [];
+    let n = 0;
+    const fetchImpl = () => {
+      n += 1;
+      return new Promise((resolve, reject) => {
+        pending.push({
+          // exp follows the fake clock, so every mint is a different token.
+          answer: (lifetimeS = 3600) => resolve(new Response(jwt(Math.floor(clock.t / 1000) + lifetimeS), { status: 200 })),
+          fail: () => resolve(new Response('down', { status: 503 })),
+          reject,
+        });
+      });
+    };
+    return { fetchImpl, pending, count: () => n };
+  }
+  const settled = async (p) => {
+    let done = false;
+    p.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    return done;
+  };
+
+  test('a caller near expiry is served the cached token at once while ONE refresh runs', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const md = slowMetadata(clock);
+    const provider = createMetadataIdTokenProvider({ fetchImpl: md.fetchImpl, now: () => clock.t });
+    const first = provider(RELAY);
+    md.pending[0].answer(3600);
+    const token1 = await first;
+    clock.t += 56 * 60 * 1000; // past the refresh point (55 min), before the usable end (59 min)
+    const callers = [provider(RELAY), provider(RELAY), provider(RELAY)];
+    for (const c of callers) assert.equal(await settled(c), true, 'served without waiting for metadata');
+    for (const c of callers) assert.equal(await c, token1);
+    assert.equal(md.count(), 2, 'exactly one refresh in flight for three callers');
+    clock.t += 1000;
+    md.pending[1].answer(3600);
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    const token2 = await provider(RELAY);
+    assert.notEqual(token2, token1, 'the refreshed token is served once it lands');
+    assert.equal(md.count(), 2);
+  });
+
+  test('an expired token makes the caller wait; waiters share one mint', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const md = slowMetadata(clock);
+    const provider = createMetadataIdTokenProvider({ fetchImpl: md.fetchImpl, now: () => clock.t });
+    const first = provider(RELAY);
+    md.pending[0].answer(3600);
+    const token1 = await first;
+    clock.t += 59 * 60 * 1000 + 1; // past the usable end
+    const a = provider(RELAY);
+    const b = provider(RELAY);
+    assert.equal(await settled(a), false, 'an expired token is not served');
+    assert.equal(md.count(), 2);
+    clock.t += 50;
+    md.pending[1].answer(3600);
+    const [ta, tb] = await Promise.all([a, b]);
+    assert.equal(ta, tb);
+    assert.notEqual(ta, token1);
+  });
+
+  test('no token yet: the first caller waits', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const md = slowMetadata(clock);
+    const provider = createMetadataIdTokenProvider({ fetchImpl: md.fetchImpl, now: () => clock.t });
+    const p = provider(RELAY);
+    assert.equal(await settled(p), false);
+    md.pending[0].answer(3600);
+    assert.match(await p, /\./);
+  });
+
+  test('a refresh that returns the same near-expiry token is not repeated within 30 s; callers keep the valid token', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const sameToken = jwt(Math.floor(clock.t / 1000) + 3600);
+    let n = 0;
+    const provider = createMetadataIdTokenProvider({
+      fetchImpl: async () => { n += 1; return new Response(sameToken, { status: 200 }); },
+      now: () => clock.t,
+    });
+    assert.equal(await provider(RELAY), sameToken);
+    clock.t += 56 * 60 * 1000; // past the refresh point; the server will answer the SAME token
+    assert.equal(await provider(RELAY), sameToken);
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(n, 2, 'one refresh');
+    for (let i = 0; i < 20; i += 1) {
+      clock.t += 1000; // 20 calls over 20 s
+      assert.equal(await provider(RELAY), sameToken, 'still served');
+      for (let j = 0; j < 3; j += 1) await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(n, 2, 'no refresh repeated within the interval');
+    clock.t += 10_001; // 30 s since the refresh landed
+    await provider(RELAY);
+    assert.equal(n, 3, 'the next refresh after the interval');
+  });
+
+  test('a failed background refresh keeps serving the valid token, and is retried only after the backoff', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const md = slowMetadata(clock);
+    const provider = createMetadataIdTokenProvider({ fetchImpl: md.fetchImpl, now: () => clock.t });
+    const first = provider(RELAY);
+    md.pending[0].answer(3600);
+    const token1 = await first;
+    clock.t += 56 * 60 * 1000;
+    assert.equal(await provider(RELAY), token1);
+    md.pending[1].fail();
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(await provider(RELAY), token1, 'still served');
+    assert.equal(md.count(), 2, 'no retry inside the backoff');
+    clock.t += 10_001;
+    assert.equal(await provider(RELAY), token1);
+    assert.equal(md.count(), 3, 'retried after the backoff');
   });
 });

@@ -259,7 +259,6 @@ describe('payment partners never use the relay', () => {
     'src/services/liveMerchantSearchPrice.js',
     'src/services/shopifyVariantResolver.js',
     'src/services/storefrontProductPage.js',
-    'src/services/ucpSignatureVerifier.js',
     'tests/door_relay_server.node.test.cjs',
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',
@@ -311,55 +310,117 @@ describe('payment partners never use the relay', () => {
   });
 });
 
-// THE OUTBOUND INVENTORY. Every merchant-transport primitive in gateway runtime code (src, mcp-server/src, connectors,
-// safety-kernel/src), counted per file, against a pinned list. A NEW direct site (a createPublicNetworkFetch that is not
-// the relay's own, a hand-built pinned lookup, a raw node:https request, another axios public-URL lane) fails here, and
-// so does a site that moves: either way the list and its reasons are updated on purpose. Generic fetch/axios calls
-// cannot be told apart from internal ones by reading source, so a second pin lists the files that combine a
-// merchant-door path with a generic outbound call.
-describe('merchant-facing outbound inventory', () => {
+// THE OUTBOUND TRIPWIRE. This is a TRIPWIRE, not a proof: it reads source, so it sees only the shapes it knows, and a
+// call made through a variable it cannot name (an axios instance's `client.get`, a fetch passed in under another
+// name) walks past it. KNOWN GAPS: a bare fetch(merchantUrl) in a file that names no merchant path; fetch aliasing
+// (`const f = fetch; f(url)`, a fetch handed in as a parameter or option); calls on an http module alias (only the
+// binding is pinned, not its calls). What it does do: every merchant-transport primitive and every outbound-call shape below, in
+// gateway runtime code (src, mcp-server/src, connectors, safety-kernel/src), is counted per file against a pinned
+// list with a reason per file. A NEW site of any shape fails here, and so does one that moves or goes: either way the
+// list and its reasons are updated on purpose, and a new merchant-facing call is routed through createMerchantDoorFetch
+// (or the buyer client) when the relay must carry it.
+describe('merchant-facing outbound tripwire', () => {
   const ROOT = path.join(__dirname, '..');
   const SCAN = ['src', 'mcp-server/src', 'connectors', 'safety-kernel/src'];
-  const PRIMITIVES = {
+  const HTTP_MODULE = String.raw`['"](?:node:)?(?:https?|http2)['"]`;
+  const PATTERNS = {
     // createPublicNetworkFetch: the transport that leaves from THIS process's egress.
     direct_transport: /\bcreatePublicNetworkFetch\s*\(/g,
     // The switching transport: direct with the relay off, the relay with it on. Pinned so a new caller is a decision.
     door_fetch: /\bcreateMerchantDoorFetch\s*\(/g,
     pinned_lookup: /\bcreatePublicOnlyLookup\s*\(/g,
-    raw_https: /\b(?:https|nodeHttps|http2|nodeHttp2)\.(?:request|get|connect)\s*\(/g,
+    // node:http(s)/http2 called through a module binding: https.request(, nodeHttps.get(, http.request(, http2.connect(
+    raw_http: /\b(?:https?|nodeHttps?|http2|nodeHttp2)\.(?:request|get|connect)\s*\(/g,
+    // ... reached straight off the require: require('node:https').request
+    raw_http_require_member: new RegExp(String.raw`require\(\s*${HTTP_MODULE}\s*\)\s*\.\s*(?:request|get|connect)\b`, 'g'),
+    // ... destructured: const { request } = require('https'), const { get: g } = require('node:http')
+    raw_http_destructured: new RegExp(String.raw`\{[^}]*\b(?:request|get|connect)\b[^}]*\}\s*=\s*require\(\s*${HTTP_MODULE}\s*\)`, 'g'),
+    raw_http_import: new RegExp(String.raw`import\s*\{[^}]*\b(?:request|get|connect)\b[^}]*\}\s*from\s*${HTTP_MODULE}`, 'g'),
+    undici: /require\(\s*['"]undici['"]\s*\)|from\s*['"]undici['"]|import\(\s*['"]undici['"]\s*\)|\bundici\.(?:request|fetch|stream|pipeline|connect)\s*\(/g,
+    // The http modules bound to ANY name (`const h = require('https'); h.get(...)`): the alias's calls cannot be
+    // followed, so the binding itself is pinned.
+    http_module_binding: new RegExp(String.raw`(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*require\(\s*${HTTP_MODULE}\s*\)|import\s+(?:\*\s+as\s+)?[A-Za-z_$][\w$]*\s+from\s*${HTTP_MODULE}`, 'g'),
+    // Raw sockets: tls.connect / net.connect / net.createConnection, called or passed on (`connect = net.connect`).
+    socket_connect: /\b(?:tls|net|nodeTls|nodeNet)\.(?:connect|createConnection)\b/g,
+    got: /require\(\s*['"]got['"]\s*\)|from\s*['"]got['"]|import\(\s*['"]got['"]\s*\)/g,
+    // Every axios call shape, in every file (merchant path or not).
+    axios: /\baxios\s*\.\s*(?:get|post|put|patch|delete|head|options|request)\s*\(|\baxios\s*\(|\baxios\.create\s*\(/g,
     axios_public_lane: /\bcreatePublicUrlFetch\s*\(/g,
   };
-  // file -> { primitive: count }, each with why it is where it is.
+  // Files that name a merchant-door path. In those, a bare fetch( whose argument is a merchant-ish URL is counted.
+  const MERCHANT_PATH_RE = /\/\.well-known\/ucp|products\.json|\/admin\/api\/|\/api\/ucp\/mcp|\/cart\.js|\.myshopify\.com/;
+  const BARE_FETCH_RE = /(?<![\w.$])fetch\s*\(\s*(?:`https:\/\/\$\{|([A-Za-z_$][\w$]*(?:\.[\w$]+)*))/g;
+  const MERCHANTISH_ARG_RE = /url|endpoint|origin|host|store|shop|merchant|target|page|domain/i;
+  const GENERIC_CALL_RE = /\bglobalThis\.fetch\b|\bglobal\.fetch\b|\baxios\s*\.\s*(?:get|post|put|request|head)\s*\(|\baxios\s*\(|(?<![\w.])fetch\s*\(/;
+
+  // LATER PHASE = merchant-controlled URLs still fetched from the gateway's own egress, on a transport the relay does
+  // not speak today (axios: redirects, gzip and decoded-size caps differ). Listed for the PR body; not moved here.
   const EXPECTED = {
     // The transport itself (definition, createMerchantDoorFetch's off branch, the client's off default), its
-    // pinned lookup (definition + use) and its one node:https request.
-    'src/services/ucpBuyerAgentClient.js': { direct_transport: 3, door_fetch: 1, pinned_lookup: 2, raw_https: 1 },
-    // The relay service's own outbound call: it runs on the relay's egress, not the gateway's.
-    'src/services/doorRelay/server.js': { direct_transport: 1 },
-    // LATER PHASE: the AgenPaz product image fetcher (src/agenpas/productImage.js), wired here. Stays direct.
-    // shop.json currency read: moved.
-    'src/server.js': { direct_transport: 1, door_fetch: 1 },
+    // pinned lookup (definition + use), its node:https binding and its one node:https request.
+    'src/services/ucpBuyerAgentClient.js': { direct_transport: 3, door_fetch: 1, pinned_lookup: 2, raw_http: 1, http_module_binding: 1 },
+    // The relay service's own outbound call (it runs on the relay's egress, not the gateway's), and node:http for its
+    // inbound server.
+    'src/services/doorRelay/server.js': { direct_transport: 1, http_module_binding: 1 },
+    // The store-audit browser's CONNECT egress proxy (public DNS only, :443 only): it runs with the store-audit
+    // browser job, not in the gateway service.
+    'src/services/publicOnlyConnectProxy.js': { http_module_binding: 1, socket_connect: 1 },
+    // http/https keep-alive agents for axios.
+    'src/http/axiosKeepAlive.js': { http_module_binding: 2 },
+    'src/http/axiosKeepAlive.ts': { http_module_binding: 2 },
+    // DELIBERATELY DIRECT: merchant webhook keys and agent-platform profiles are not door calls, and a relay outage
+    // would turn every webhook into profile_unreachable.
+    'src/services/ucpSignatureVerifier.js': { direct_transport: 1 },
+    // direct_transport: LATER PHASE, the AgenPaz product image fetcher (src/agenpas/productImage.js) wired here.
+    // door_fetch: the shop.json currency read. axios: backend, model and vendor APIs (sampled, not audited per call).
+    // merchant_fetch: the Gemini OpenAI-compatible client's fetch(url) (not a merchant). http_module_binding: the
+    // http/https keep-alive agents.
+    'src/server.js': { direct_transport: 1, door_fetch: 1, axios: 16, merchant_fetch: 1, http_module_binding: 2 },
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },
     'src/services/storefrontProductPage.js': { door_fetch: 1 },
-    'src/services/ucpSignatureVerifier.js': { door_fetch: 1 },
     // LATER PHASE: the aurora BFF product-URL lane (axios, decoded-size cap, gzip): its fence and its one use.
-    'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1 },
-    // axios public-URL lane (LATER PHASE, above), and one node:https request to the Gemini REST API (not a merchant).
-    'src/auroraBff/routes.js': { axios_public_lane: 1, raw_https: 1 },
+    'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1, http_module_binding: 2 },
+    // axios_public_lane: LATER PHASE (above). raw_http: the Gemini REST API. axios: backend, model, vendor (a
+    // scraping API) and upload calls (sampled, not audited per call). http_module_binding: the https module behind
+    // the Gemini REST request.
+    'src/auroraBff/routes.js': { axios_public_lane: 1, raw_http: 1, axios: 16, http_module_binding: 1 },
+    // LATER PHASE: image URLs (may be a store CDN) fetched for the model; the rest are model API calls.
+    'src/llm/provider.js': { axios: 4 },
+    'src/llm/provider.ts': { axios: 3 }, // TypeScript twin of the above
     // LATER PHASE, with the lane above: the reco backfill's brand-domain guess probe (background job). It dials store
     // domains guessed from model-named brands, so it belongs on the relay's egress in the end, but it cannot move as it
     // is: it reads only where a redirect chain LANDS (the relay returns a 3xx unfollowed) and allows 5 MiB decoded (the
     // relay's body cap is 1 MiB). Until then it leaves from the gateway's own egress, behind the public-only fence.
     'src/auroraBff/recoAlternativesAuthorityBackfill.js': { axios_public_lane: 1 },
+    // LATER PHASE: an external offer's canonical (store) URL read with axios.
+    'src/layer3/external/externalOfferResolver.js': { axios: 1 },
+    'src/layer3/external/externalOfferResolver.ts': { axios: 1 },
+    // LATER PHASE: external seed images (store CDNs) cached with axios.
+    'src/services/externalSeedImageCache.js': { axios: 2 },
+    // Our backend's invoke / search / resolve APIs.
+    'src/recommend/index.js': { axios: 1 },
+    'src/auroraBff/usecases/recoHybridResolveCandidates.js': { axios: 3 },
+    'src/layer3/buildKitPlan.js': { axios: 2 },
+    'src/layer3/retrieval/getCandidates.js': { axios: 1 },
+    'src/layer3/retrieval/getCandidates.ts': { axios: 1 },
+    'src/services/productGroundingResolver.js': { axios: 1 },
+    'src/services/categories.js': { axios: 1 },
+    'src/services/externalSeedAttributionStamp.js': { axios: 1 },
+    'src/modules/execution/commerce_resolution/index.js': { axios: 1 },
+    'src/services/discoveryFeed.js': { axios: 1 },
+    'src/auroraBff/authStore.js': { axios: 2 },
+    // Model, decision and social-source service APIs.
+    'src/auroraBff/auroraDecisionClient.js': { axios: 1 },
+    'src/auroraBff/socialSourceAdapter.js': { axios: 1 },
+    'src/findProductsMulti/rerankLlm.js': { axios: 1 },
+    'src/findProductsMulti/intentLlm.js': { axios: 1 },
+    'src/services/embeddings.js': { axios: 1 },
   };
   // Files whose code names a merchant-door path AND makes a generic fetch/axios call.
-  const MERCHANT_PATH_RE = /\/\.well-known\/ucp|products\.json|\/admin\/api\/|\/api\/ucp\/mcp|\/cart\.js|\.myshopify\.com/;
-  const GENERIC_CALL_RE = /\bglobalThis\.fetch\b|\bglobal\.fetch\b|\baxios\s*\.\s*(?:get|post|put|request|head)\s*\(|\baxios\s*\(|(?<![\w.])fetch\s*\(/;
   const EXPECTED_GENERIC = [
-    // Serves our own /.well-known/ucp routes; its generic calls go to our backend and model APIs (sampled), and its
-    // one merchant admin read (shop.json) is on createMerchantDoorFetch.
+    // Serves our own /.well-known/ucp routes; its merchant admin read (shop.json) is on createMerchantDoorFetch.
     'src/server.js',
     // The client's token exchange (global fetch to the configured token endpoint) and its own profile URL helpers.
     'src/services/ucpBuyerAgentClient.js',
@@ -369,11 +430,11 @@ describe('merchant-facing outbound inventory', () => {
     'connectors/shopify/ShopifyConnector.js',
   ];
 
-  function codeLines(file) {
+  function codeText(file) {
     return fs.readFileSync(file, 'utf8').split('\n').filter((line) => {
       const t = line.trim();
       return !(t.startsWith('*') || t.startsWith('//') || t.startsWith('/*'));
-    });
+    }).join('\n');
   }
   function* walkCode(dir) {
     if (!fs.existsSync(dir)) return;
@@ -384,39 +445,143 @@ describe('merchant-facing outbound inventory', () => {
       else if (entry.isFile() && /\.(c|m)?[jt]s$/.test(entry.name)) yield full;
     }
   }
+  /** Counts for one source text (exported to the mutant check through the test below). */
+  function countsOf(text) {
+    const out = {};
+    for (const [name, re] of Object.entries(PATTERNS)) {
+      const n = (text.match(re) || []).length;
+      if (n) out[name] = n;
+    }
+    if (MERCHANT_PATH_RE.test(text)) {
+      let n = 0;
+      for (const m of text.matchAll(BARE_FETCH_RE)) if (m[1] === undefined || MERCHANTISH_ARG_RE.test(m[1])) n += 1;
+      if (n) out.merchant_fetch = n;
+    }
+    return out;
+  }
   function scan() {
     const counts = {};
     const generic = [];
     for (const root of SCAN) {
       for (const file of walkCode(path.join(ROOT, root))) {
         const rel = path.relative(ROOT, file).split(path.sep).join('/');
-        const lines = codeLines(file);
-        const text = lines.join('\n');
-        for (const [name, re] of Object.entries(PRIMITIVES)) {
-          const n = (text.match(re) || []).length;
-          if (n) (counts[rel] ||= {})[name] = n;
-        }
+        const text = codeText(file);
+        const c = countsOf(text);
+        if (Object.keys(c).length) counts[rel] = c;
         if (MERCHANT_PATH_RE.test(text) && GENERIC_CALL_RE.test(text)) generic.push(rel);
       }
     }
     return { counts, generic: generic.sort() };
   }
 
-  test('every merchant-transport primitive is where the inventory says, and nowhere else', () => {
+  test('every outbound shape is where the tripwire says, and nowhere else', () => {
     const { counts } = scan();
     assert.deepEqual(counts, EXPECTED,
-      'a merchant-facing transport was added, moved or removed: route it through createMerchantDoorFetch (or the '
-      + 'buyer client) when the relay must carry it, and update this inventory with the reason either way');
+      'an outbound call was added, moved or removed: route a merchant-facing one through createMerchantDoorFetch (or '
+      + 'the buyer client) when the relay must carry it, and update this tripwire with the reason either way');
   });
 
   test('the files that pair a merchant-door path with a generic fetch/axios call are the pinned ones', () => {
     assert.deepEqual(scan().generic, [...EXPECTED_GENERIC].sort());
   });
 
-  test('no payment, card or partner-rail module holds a merchant transport primitive', () => {
-    for (const rel of Object.keys(EXPECTED)) assert.equal(PAYMENT_RE_INVENTORY.test(rel), false, rel);
+  test('each pattern trips on the shape it is for (and a comment does not)', () => {
+    const cases = [
+      ['direct_transport', 'const f = createPublicNetworkFetch();'],
+      ['raw_http', 'https.request(u, o, cb);'],
+      ['raw_http', 'http.get(u, cb);'],
+      ['raw_http_require_member', "const req = require('node:https').request(u);"],
+      ['raw_http_require_member', 'require("http").get(u);'],
+      ['raw_http_destructured', "const { request } = require('node:https');"],
+      ['raw_http_destructured', "const { get: httpGet } = require('http');"],
+      ['raw_http_import', "import { request } from 'node:https';"],
+      ['undici', "const undici = require('undici');"],
+      ['undici', "import { request } from 'undici';"],
+      ['undici', 'await undici.request(u);'],
+      ['axios', 'await axios.get(u);'],
+      ['http_module_binding', "const h = require('https'); h.get(u);"],
+      ['http_module_binding', "let client = require('node:http');"],
+      ['http_module_binding', "import * as h from 'node:https';"],
+      ['socket_connect', 'tls.connect({ host, port: 443 });'],
+      ['socket_connect', 'net.connect(443, host);'],
+      ['socket_connect', 'net.createConnection({ host });'],
+      ['got', "const got = require('got');"],
+      ['got', "import got from 'got';"],
+      ['axios', 'await axios({ url: u });'],
+    ];
+    for (const [name, line] of cases) assert.equal(countsOf(line)[name], 1, `${name}: ${line}`);
+    assert.equal(countsOf('const p = "/products.json"; await fetch(storeUrl);').merchant_fetch, 1);
+    assert.equal(countsOf('const p = "/products.json"; await fetch(`https://${host}/x`);').merchant_fetch, 1);
+    assert.equal(countsOf('await fetch(storeUrl);').merchant_fetch, undefined, 'only in files with merchant paths');
+    assert.equal(countsOf('const p = "/products.json"; await fetch(BACKEND_BASE);').merchant_fetch, undefined);
+    assert.deepEqual(countsOf(codeTextOfLines(['// https.request(u)', ' * axios.get(u)'])), {});
   });
-  const PAYMENT_RE_INVENTORY = /reap|evonet|visa|agenpa[sz]|a2a|card|payment|psp|stripe|adyen/i;
+  function codeTextOfLines(lines) {
+    return lines.filter((l) => !(l.trim().startsWith('*') || l.trim().startsWith('//'))).join('\n');
+  }
+
+  test('no payment, card or partner-rail module holds a pinned merchant transport', () => {
+    const MERCHANT_KEYS = ['direct_transport', 'door_fetch', 'pinned_lookup', 'axios_public_lane'];
+    for (const [rel, counts] of Object.entries(EXPECTED)) {
+      if (MERCHANT_KEYS.some((k) => counts[k])) assert.equal(PAYMENT_RE_TRIPWIRE.test(rel), false, rel);
+    }
+  });
+  const PAYMENT_RE_TRIPWIRE = /reap|evonet|visa|agenpa[sz]|a2a|card|payment|psp|stripe|adyen/i;
+});
+
+describe('the UCP signature verifier never uses the relay', () => {
+  const nodeCrypto = require('node:crypto');
+  const { signUcpRequest } = require('../src/services/ucpBuyerAgentClient');
+  const { createUcpSignatureVerifier } = require('../src/services/ucpSignatureVerifier');
+  const PROFILE = 'https://platform.example/.well-known/ucp-agent';
+  const HOST = 'ucp.pivota.cc';
+  const KID = 'platform-test-key-1';
+
+  test('with MERCHANT_DOOR_RELAY=on and a valid URL, its key fetch goes direct and the signature verifies', async () => {
+    process.env.MERCHANT_DOOR_RELAY = 'on';
+    process.env.MERCHANT_DOOR_RELAY_URL = RELAY;
+    stubFetch(() => { throw new Error('the verifier must not reach the relay'); });
+    const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, use: 'sig', alg: 'ES256' };
+    const profileBody = JSON.stringify({ ucp: { version: '2026-04-08' }, signing_keys: [jwk] });
+    // The direct transport's socket layer: answer the profile.
+    nodeHttps.request = (url, opts, onResponse) => {
+      httpsCalls.push({ hostname: url.hostname, headers: opts.headers });
+      const request = new EventEmitter();
+      request.write = () => true;
+      request.destroy = () => {};
+      request.end = () => process.nextTick(() => {
+        const response = new EventEmitter();
+        response.statusCode = 200;
+        response.headers = { 'content-type': 'application/json' };
+        response.resume = () => {};
+        onResponse(response);
+        response.emit('data', Buffer.from(profileBody));
+        response.emit('end');
+      });
+      return request;
+    };
+    const url = `https://${HOST}/ucp/mcp`;
+    const bodyString = JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'search_catalog', arguments: { meta: { 'ucp-agent': { profile: PROFILE } }, query: 'serum' } },
+    });
+    const ucpAgentValue = `profile="${PROFILE}"`;
+    const now = Math.floor(Date.now() / 1000);
+    const { headers: sig } = signUcpRequest({
+      method: 'POST', url, bodyString, ucpAgentValue, keyObject: privateKey, keyid: KID, created: now, expires: now + 300,
+    });
+    const req = {
+      method: 'POST', originalUrl: '/ucp/mcp',
+      headers: { host: HOST, ...sig, 'content-type': 'application/json', 'ucp-agent': ucpAgentValue },
+    };
+    const verifier = createUcpSignatureVerifier({ env: {}, dnsLookup: PUBLIC_LOOKUP, trustedProfiles: [PROFILE] });
+    const result = await verifier.verifyRequest(req, { rawBody: Buffer.from(bodyString) });
+    assert.equal(result.verified, true, result.reason);
+    assert.deepEqual(httpsCalls.map((c) => c.hostname), ['platform.example'], 'the key fetch went direct');
+    assert.equal(relayHops().length, 0, 'no relay hop');
+    assert.equal(fetchCalls.length, 0, 'not even a metadata call');
+  });
 });
 
 describe('moved merchant reads follow the switch', () => {
