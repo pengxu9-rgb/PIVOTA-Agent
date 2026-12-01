@@ -159,11 +159,13 @@ test('ship-to: without it no answer carries the approval page, on any screen the
     { consent: { ...ACCEPTED, step: 'card_binding' } }, { detail: { ...ASKS['the hosted approval'].detail, contact_reentry_required: true } }];
   for (const bend of bends) {
     for (const more of [{}, { collectShipping: true }, { consentEnabled: false }, { embed: true }]) {
-      const b = { ...ASKS['the approval, no gate'], ...bend };
-      const v = view(b, more);
-      assert.equal(v.action, null, JSON.stringify([bend, more]));
-      assert.equal(JSON.stringify(v).includes('pay.partner.example'), false);
-      assert.equal('ship_to' in v, false);
+      // Accepted terms too: there no other rule takes the page away.
+      for (const ask of ['the approval, no gate', 'the hosted approval']) {
+        const v = view({ ...ASKS[ask], ...bend }, more);
+        assert.equal(v.action, null, JSON.stringify([ask, bend, more]));
+        assert.equal(JSON.stringify(v).includes('pay.partner.example'), false);
+        assert.equal('ship_to' in v, false);
+      }
     }
   }
 });
@@ -195,7 +197,7 @@ test('ship-to: values are never joined, never cut, and nothing in them is droppe
   const ask = ASKS['the hosted approval'];
   const v = view({ ...ask, ship_to: { ...RAW, first_name: ' Zq\u202e\u200bfirst\u0007 ', line1: '7731\n\tZq  One', email: 'zq@example.test', phone: '+15550107731', extra: 'Zqextra' } });
   assert.deepEqual(v.ship_to, { ...SHOWN, first_name: 'Zq\uFFFD\uFFFDfirst\uFFFD', line1: '7731 Zq One' });
-  for (const code of [0x202e, 0x202d, 0x2066, 0x2069, 0x200b, 0x200f, 0xfeff, 0x2028, 0x2029, 0, 7, 0x7f, 0x85, 0xe000, 0xd800]) {
+  for (const code of [0x202e, 0x202d, 0x2066, 0x2069, 0x200b, 0x200f, 0xfeff, 0x2028, 0x2029, 0, 7, 0x7f, 0x85, 0xe000, 0xd800, 0x0600, 0x06dd, 0x070f, 0x0890, 0x08e2, 0xfff9, 0xfffb]) {
     assert.equal(view({ ...ask, ship_to: { ...RAW, city: `Zq${String.fromCharCode(code)}city` } }).ship_to.city, 'Zq\uFFFDcity', code.toString(16));
   }
   for (const code of [0x0378, 0x1cfff, 0x2fe0]) assert.equal(view({ ...ask, ship_to: { ...RAW, city: `Zq${String.fromCodePoint(code)}city` } }).ship_to.city, 'Zq\uFFFDcity', 'unassigned');
@@ -216,7 +218,7 @@ test('ship-to: what a reader cannot see is no name and no street, and inside one
   const listed = new Set(points);
   for (let cp = 0; cp <= 0x10ffff; cp += 1) {
     if (cp >= 0xd800 && cp <= 0xdfff) continue;
-    const ignorable = /\p{Default_Ignorable_Code_Point}/u.test(String.fromCodePoint(cp)) || cp === 0x2800 || cp === 0x1d159;
+    const ignorable = /\p{Default_Ignorable_Code_Point}/u.test(String.fromCodePoint(cp)) || [0x2800, 0x1d159, 0x13441, 0x13442].includes(cp);
     if (ignorable !== listed.has(cp)) assert.fail(`U+${cp.toString(16)}`);
   }
   for (const cp of points.filter((p) => p < 0xe0000 || p % 97 === 0)) {
@@ -226,6 +228,31 @@ test('ship-to: what a reader cannot see is no name and no street, and inside one
     for (const text of TEXT.not_shown) assert.equal(view({ ...ask, ship_to: { ...RAW, [field]: text } }).screen, 'address_unavailable', `${field} ${JSON.stringify(text)}`);
     for (const text of TEXT.shown) assert.equal(view({ ...ask, ship_to: { ...RAW, [field]: text } }).screen, 'approve', `${field} ${JSON.stringify(text)}`);
   }
+});
+
+test('ship-to: a joiner inside a word of a script that is written with it is drawn; every other joiner is U+FFFD, and none is a letter', () => {
+  const ask = ASKS['the hosted approval'];
+  const drawn = (text) => view({ ...ask, ship_to: { ...RAW, first_name: text } }).ship_to.first_name;
+  assert.ok(TEXT.joined.length >= 5);
+  for (const text of TEXT.joined) {
+    assert.match(text, /[\u200c\u200d]/);
+    assert.equal(drawn(text), text);
+    assert.equal(drawn(`${text} Zq`), `${text} Zq`);
+    const at = text.search(/[\u200c\u200d]/);
+    const [head, joiner, rest] = [text.slice(0, at), text[at], text.slice(at + 1)];
+    const other = joiner === '\u200c' ? '\u200d' : '\u200c';
+    assert.equal(drawn(head + other + rest), head + other + rest);
+    for (const [bad, want] of [[head + joiner, `${head}\uFFFD`], [joiner + rest, `\uFFFD${rest}`], [head + joiner + joiner + rest, `${head}\uFFFD\uFFFD${rest}`],
+      [head + other + joiner + rest, `${head}\uFFFD\uFFFD${rest}`], [`${head}${joiner}7`, `${head}\uFFFD7`], [`7${joiner}${rest}`, `7\uFFFD${rest}`],
+      [`${head}${joiner} ${rest}`, `${head}\uFFFD ${rest}`], [`${head} ${joiner}${rest}`, `${head} \uFFFD${rest}`], [`${head}${joiner}Zq`, `${head}\uFFFDZq`], [`Zq${joiner}${rest}`, `Zq\uFFFD${rest}`],
+      [`${head}\u200b${rest}`, `${head}\uFFFD${rest}`], [`${head}\u202e${rest}`, `${head}\uFFFD${rest}`], [`${head}\u2060${rest}`, `${head}\uFFFD${rest}`]]) assert.equal(drawn(bad), want, JSON.stringify(bad));
+  }
+  // A mark alone before it is no letter; letters of scripts that are not written with it; emoji sequences.
+  for (const [a, b] of [['Z', 'q'], ['\u03b1', '\u03b2'], ['\u0436', '\u0438'], ['\u5f35', '\u4e09'], ['\uae40', '\uae40'], ['\u0e01', '\u0e02'], ['\u05d0', '\u05d1'],
+    ['7', '\u0915'], ['\u0967', '\u0915'], ['\u0915', '\u093e'], ['q\u094d', '\u0915'], ['\u{1f469}', '\u{1f4bb}']]) {
+    for (const joiner of ['\u200c', '\u200d']) assert.equal(drawn(`Zq ${a}${joiner}${b}`), `Zq ${a}\uFFFD${b}`, JSON.stringify([a, b]));
+  }
+  for (const text of ['\u200c', '\u200d\u200c', '\u200c-']) assert.equal(view({ ...ask, ship_to: { ...RAW, first_name: text } }).screen, 'address_unavailable');
 });
 
 test('ship-to: every market of the A2A rail has a name', () => {

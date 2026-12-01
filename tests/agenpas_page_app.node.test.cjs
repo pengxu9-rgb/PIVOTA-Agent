@@ -2249,9 +2249,12 @@ test('the terms refused because the address is another: nothing more goes, the p
 test('the card refused because the address is another: the popup is closed, the page says so, reads again and draws it', async () => {
   const { h, win } = await pressed(choiceView(), { status: 409, body: { error: 'address_changed' } }, ok(sealed(choiceView())));
   assert.deepEqual([win.closed, win.location.replaced], [true, null]);
-  assert.match(h.text(), /Something changed\. Check the shipping address, then approve again\./);
-  if (!byClass(h, 'ship-to').length) await readsAgain(h);
+  if (!byClass(h, 'ship-to').length) {
+    assert.deepEqual(notes(h), [], 'not while no address is on the page');
+    await readsAgain(h);
+  }
   assert.deepEqual(shipParts(h), SHIP_LINES);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
   assert.equal(posted(h).length, 1, 'nothing goes by itself');
 });
 
@@ -2311,6 +2314,159 @@ test('refused because the address is another: the page reads again within 2 seco
     assert.equal(reads(), 2, refused);
     assert.match(h.text(), /Zqother/);
   }
+});
+
+const ADDRESS_NOTE = 'Something changed. Check the shipping address, then approve again.';
+const notes = (h) => h.app.all((n) => n.attrs.role === 'alert').map((n) => n.textContent);
+const CHANGED = { status: 409, body: { error: 'address_changed' } };
+const approvalTermsView = (over = {}) => approvalView({ action: null, consent: pendingChoiceView().consent, ...over });
+
+test('the terms refused because the address is another: that sentence, beside the address, and never "read the terms again"', async () => {
+  for (const screen of [pendingChoiceView(), approvalTermsView()]) {
+    const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(screen))] });
+    h.start();
+    await settle();
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    h.answer(CHANGED, ok(sealed(screen, SEAL2, SHIP2)));
+    click(buttons(h, '').find((b) => /^Agree/.test(b.textContent)));
+    await settle();
+    if (!/Zqother/.test(h.text())) await readsAgain(h);
+    assert.deepEqual(notes(h), [ADDRESS_NOTE], screen.screen);
+    assert.equal(/read the terms again/.test(h.text()), false);
+    assert.equal(Boolean(checkbox(h).checked), false);
+  }
+  // Any other refusal of the terms says what it said.
+  const { h } = await pressed(sealed(pendingChoiceView()), { status: 409, body: { error: 'consent_stale' } }, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  assert.match(h.text(), /Please read the terms again/);
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), []);
+});
+
+test('that sentence goes with the next press of the terms too', async () => {
+  const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  const agree = async () => {
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    click(onetap(h));
+    await settle();
+  };
+  h.answer(CHANGED, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  await agree();
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+  h.answer({ ...ok({ recorded: true }), wait: new Promise(() => {}) });
+  await agree();
+  assert.deepEqual(posted(h), [['consent', SEAL], ['consent', SEAL2]]);
+  assert.deepEqual(notes(h), []);
+});
+
+test('that sentence stays beside the address it was said of, and goes with it, with the screen and with the next press', async () => {
+  const slow = { poll_after_seconds: 3 };
+  const start = async () => {
+    const { h } = await pressed(sealed(choiceView(slow)), CHANGED, ok(sealed(choiceView(slow), SEAL2, SHIP2)));
+    if (!/Zqother/.test(h.text())) await readsAgain(h);
+    assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+    return h;
+  };
+  for (const [name, next, want] of [
+    ['the same answer', sealed(choiceView(slow), SEAL2, SHIP2), [ADDRESS_NOTE]],
+    ['the same address, another answer', sealed(choiceView({ ...slow, quantity: 7 }), SEAL2, SHIP2), [ADDRESS_NOTE]],
+    ['a third address', sealed(choiceView(slow), 'c'.repeat(64), { ...SHIP_TO, city: 'Zqthird' }), []],
+    ['the first address back', sealed(choiceView(slow)), []],
+    ['drawn alike, sealed otherwise', sealed(choiceView(slow), 'c'.repeat(64), SHIP2), []],
+    ['no address any more', choiceView(slow), []],
+    ['a seal with no address', { ...choiceView(slow), ship_to_seal: SEAL2 }, []],
+    ['another screen', sealed(approvalTermsView(slow), SEAL2, SHIP2), []],
+  ]) {
+    const h = await start();
+    h.answer(ok(next), ok(sealed(choiceView(slow), SEAL2, SHIP2)));
+    await readsAgain(h);
+    assert.deepEqual(notes(h), want, name);
+    if (want.length) continue;
+    await readsAgain(h);
+    assert.deepEqual(notes(h), [], `${name}: and does not come back with it`);
+  }
+  const h = await start();
+  let answered;
+  h.answer({ ...ok(confirmedChoice()), wait: new Promise((done) => { answered = done; }) });
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(notes(h), [], 'the next press');
+  answered();
+  await settle();
+});
+
+test('that sentence is not said when the address read next is the one that was drawn', async () => {
+  const { h } = await pressed(sealed(choiceView()), CHANGED, ok(sealed(choiceView())));
+  assert.deepEqual(notes(h), [ADDRESS_NOTE], 'until it is read');
+  await readsAgain(h);
+  assert.deepEqual(notes(h), [], 'and the answer is drawn though it is the one already held');
+});
+
+test('that sentence waits for an address: the flag turned on after the page was read', async () => {
+  const { h } = await pressed(choiceView({ poll_after_seconds: 3 }), CHANGED, ok(choiceView({ poll_after_seconds: 4 })), ok(sealed(choiceView())));
+  await readsAgain(h);
+  assert.deepEqual(notes(h), []);
+  await readsAgain(h);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('a read asked before the refusal does not decide what is said', async () => {
+  const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  let refuse;
+  let read;
+  h.answer({ ...CHANGED, wait: new Promise((done) => { refuse = done; }) }, { ...ok(sealed(pendingChoiceView())), wait: new Promise((done) => { read = done; }) },
+    ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  click(onetap(h));
+  h.clock.t += 20000;
+  h.listeners.visibilitychange(); // this read is asked first, and answered last
+  h.clock.t += 100;
+  refuse();
+  await settle();
+  read();
+  await settle();
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+  await readsAgain(h);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('the popup opened beside an address loads nothing by itself when the approval comes without one', async () => {
+  for (const first of [sealed(choiceView()), sealed(pendingChoiceView())]) {
+    const after = first.consent ? [ok({ recorded: true })] : [];
+    const { h, win } = await pressed(first, ...after, ok(confirmedChoice()), ok(approvalView()));
+    assert.equal(win.closed, false, 'the confirmed choice carries no address: the popup waits');
+    await readsAgain(h);
+    assert.deepEqual([win.location.replaced, win.closed], [null, true]);
+    assert.ok(h.app.all((n) => /btn-primary/.test(n.className)).length >= 1, 'with its own button');
+  }
+});
+
+test('polling: a first load that is asked to wait says so after three quiet answers, and goes on', async () => {
+  const wait = { status: 429, headers: { 'retry-after': '2' }, body: {} };
+  const h = harness({ answers: [wait, wait, wait, wait, wait, { status: 200, body: view() }] });
+  h.start();
+  await settle();
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(h.app.children.length, 0);
+    h.runNext();
+    await settle();
+  }
+  assert.match(h.text(), /We can't load your purchase right now/);
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /We can't load your purchase right now/);
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /Add a card securely/);
 });
 
 test('a stale card is sent again with what was drawn at the press, not with what is drawn by then', async () => {

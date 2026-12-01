@@ -52,7 +52,7 @@ Process-local, like the public read tier's limiter:
   answer is dropped from memory when its 2 s are up. The buyer's name and address (`ship_to`) are never kept, not for 2 s:
   while the page shows them, a poll is its own backend read, at most one per buyer and purchase per 2 s on an instance (a
   faster ask, a second tab say, gets 429: a page that has an answer shows "Reconnecting…", one that has none yet goes on loading
-  and asks again when `Retry-After` says; the page itself waits 2 s after each answer). Whoever holds the link shares that
+  and asks again when `Retry-After` says, three times, and then says it can't load the purchase; the page itself waits 2 s after each answer). Whoever holds the link shares that
   bound: a script that asks every 2 s keeps the buyer's own page waiting. A page that draws no address, and a purchase whose
   address is null, do not spend it;
 - refusal logs are sampled: the first 5 per reason per minute, then one line with the count not logged.
@@ -333,7 +333,7 @@ the approval's terms or approve. The backend adds a top-level `ship_to` to its i
 agent's read), read from the checkout's own setup: no email, no phone. The view carries it on `choose_card`, on `approve`, and on
 `confirming_total` while the approval's terms are offered there. Each value is its own member and its own element, drawn as
 text; a control, format (bidi, zero-width) or similar character, and one a reader cannot see (a Hangul filler, a variation
-selector, the braille blank), is shown as U+FFFD, never dropped; the country is a name from a fixed list (the A2A rail's markets).
+selector, the braille blank), is shown as U+FFFD, never dropped, but a joiner inside a Persian or Indic word stays; the country is a name from a fixed list (the A2A rail's markets).
 
 No address, or one that does not check out (a required field missing, a value with no letter or digit, one over the checkout's
 own limit of 256 characters, never cut, or a country off the list): the view has no approval terms, no card choice and no approval
@@ -348,7 +348,7 @@ the page when the buyer pressed (`X-Agenpas-Shown`): the view carries `ship_to_s
 over the purchase id and the values as the backend sent them, and the page sends back the one it had drawn, or none. The write reads
 the purchase afresh, and any difference is 409 `address_changed`: nothing is recorded or sent on, the popup the press opened is
 closed, and the address is drawn. The popup loads the passkey page by itself only when that same address was on the page at
-the press; otherwise it is closed and the page shows the address with its own button. So the passkey page is never reached from
+the press, or none was and none is (the flag off); otherwise it is closed and the page shows its own button. So the passkey page is never reached from
 a page that did not show the address, with three limits: a partner page that was already open, or an approval button that
 was already on a page, when the flag was turned on (both are past any write of ours), and a script that sends the headers itself.
 

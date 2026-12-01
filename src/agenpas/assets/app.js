@@ -19,6 +19,7 @@
   'use strict';
 
   var POLL_MIN = 2;
+  var FIRST_WAITS_QUIET = 3;
   var POLL_MAX = 15;
   // The buyer has the offer in front of them at least this long before "Agree and continue" works: the backend's own
   // minimum plus a second when the API states it (`consent.min_dwell_seconds`), else 4 s (above the backend's default).
@@ -75,6 +76,8 @@
     pendingPopup: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
+    addressNote: null,
+    firstWaits: 0,
     image: { state: 'idle', src: null, slot: null },
     pollTimer: null,
     errors: 0,
@@ -566,6 +569,7 @@
   function submitConsent(shown) {
     var c = ui.consent;
     if (!c || !consentReady() || !c.offer) return;
+    ui.addressNote = null;
     c.posting = true;
     c.error = null;
     render();
@@ -637,8 +641,11 @@
       if (r.status === 409 || (r.status === 400 && r.body && r.body.error === 'consent_refused')) {
         // The offer or the terms moved on (or the backend refused this offer): read them again, from the newest
         // offer, and agree again.
-        adoptLatestOffer(c, 'Something changed. Please read the terms again, then agree.');
-        consentError('Something changed. Please read the terms again, then agree.');
+        var moved = Boolean(r.body && r.body.error === 'address_changed');
+        var again = moved ? null : 'Something changed. Please read the terms again, then agree.';
+        if (moved) addressChanged();
+        adoptLatestOffer(c, again);
+        consentError(again);
         pollNow();
         return;
       }
@@ -687,8 +694,41 @@
     var rows = el('dl', 'rows');
     var row = el('div', 'row');
     append(row, el('dt', null, 'Ship to'), value);
-    ui.shipToDrawn = typeof view.ship_to_seal === 'string' ? view.ship_to_seal : null;
-    return append(rows, row);
+    ui.shipToDrawn = sealOf(view);
+    append(rows, row);
+    if (!ui.addressNote) return rows;
+    // Beside the address it speaks of, so never on a page that shows none.
+    var note = el('p', 'form-error', 'Something changed. Check the shipping address, then approve again.');
+    note.setAttribute('role', 'alert');
+    return append(el('div', null), rows, note);
+  }
+
+  function sealOf(view) {
+    return view.ship_to && typeof view.ship_to_seal === 'string' ? view.ship_to_seal : null;
+  }
+
+  // A write was refused because the purchase's address is not the one that was drawn: said beside the next address, and only
+  // there. `drawn`: what was on the page. `seal`: the address it is said beside, once that has been read.
+  function addressChanged() {
+    ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: ui.shipToDrawn, seal: null };
+    ui.cardPostAt = Date.now(); // a read asked before this is older than what the write saw
+  }
+
+  /** The note ends with its screen and with its address (or when the address is the one that was drawn after all). True: it ended. */
+  function followAddressNote(view) {
+    var n = ui.addressNote;
+    if (!n) return false;
+    var seal = sealOf(view);
+    if (view.screen === n.screen) {
+      if (!n.seal && seal === null) return false;
+      if (!n.seal && seal !== n.drawn) {
+        n.seal = seal;
+        return false;
+      }
+      if (n.seal && seal === n.seal) return false;
+    }
+    ui.addressNote = null;
+    return true;
   }
 
   function actionCard(view, opts) {
@@ -900,6 +940,7 @@
     if (ui.cardBusy) return;
     ui.cardBusy = true;
     ui.cardMessage = null;
+    ui.addressNote = null;
     ui.cardPostAt = Date.now();
     render();
     fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
@@ -951,7 +992,7 @@
           : 'Your saved cards changed. Check the card, then approve again.';
         pollNow();
       } else if (refusal === 'address_changed') {
-        ui.cardMessage = 'Something changed. Check the shipping address, then approve again.';
+        addressChanged();
         pollNow();
       } else if (refusal === 'card_choice_closed') {
         ui.cardMessage = null;
@@ -1532,8 +1573,9 @@
       var a = view.action;
       if (windowClosed(p.win)) {
         ui.pendingPopup = null;
-      } else if (view.ship_to && p.shown !== view.ship_to_seal) {
-        // An address the buyer had not seen when they pressed: it is drawn now, with its own button.
+      } else if (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve') {
+        // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
+        // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
       } else if (view.screen === 'approve' && a && a.kind === 'approval' && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
@@ -1695,7 +1737,7 @@
         var json = viewKey(r.body);
         // An unchanged answer is not re-rendered: a re-render would reload a framed hosted page (embed mode) and
         // drop a focused button.
-        var changed = json !== ui.lastJson;
+        var changed = followAddressNote(r.body) || json !== ui.lastJson;
         ui.errors = 0;
         ui.view = r.body;
         ui.lastJson = json;
@@ -1724,8 +1766,10 @@
         }
         return;
       }
-      if (r.status === 429 && !ui.view) {
-        // Another page of this link asked a moment ago: still loading, and the next ask is when the answer says.
+      if (r.status === 429 && !ui.view && ui.firstWaits < FIRST_WAITS_QUIET) {
+        // Another page of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
+        // after a few of these the buyer is told that the purchase can't be loaded.
+        ui.firstWaits += 1;
         schedule(Number(r.retryAfter) || (r.body && Number(r.body.retry_after_seconds)) || POLL_MIN);
         return;
       }

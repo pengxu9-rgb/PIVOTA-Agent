@@ -807,8 +807,14 @@ const SHIP_TO_REQUIRED = Object.freeze(['first_name', 'last_name', 'line1', 'cit
 // Also what a reader cannot see though it is a letter, a mark or a symbol (the Hangul fillers, the variation selectors, the
 // braille blank, the null notehead): replaced BEFORE the letter test, or a name of nothing but them would pass. The backend
 // holds the same set (pivota-backend services/payment_orchestration/a2a_ship_to; tests/fixtures/agenpas_ship_to_text.json is
-// in both repos).
-const SHIP_TO_REPLACED_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{1D159}]/gu;
+// in both repos). One exception: a single joiner (U+200C, U+200D) between two letters of a script that is written with it
+// (Persian, the Indic scripts; a mark may stand on the first letter) is part of the name and stays. It is no letter, so it never
+// makes a name of nothing.
+const JOINING = ['Arabic', 'Syriac', 'Nko', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada',
+  'Malayalam', 'Sinhala', 'Khmer', 'Myanmar'].map((name) => `\\p{Script=${name}}`).join('');
+const JOINED_LETTER = `(?=\\p{L})[${JOINING}]`;
+const SHIP_TO_REPLACED_RE = new RegExp(`(?!(?<=${JOINED_LETTER}\\p{M}*)[\\u200C\\u200D]${JOINED_LETTER})`
+  + '[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800\\u{1D159}\\u{13441}\\u{13442}]', 'gu');
 const SHIP_TO_COUNTRIES = new Map([['US', 'United States'], ['CA', 'Canada'], ['AU', 'Australia'], ['NZ', 'New Zealand'],
   ['SG', 'Singapore'], ['JP', 'Japan'], ['KR', 'South Korea'], ['TW', 'Taiwan'], ['HK', 'Hong Kong']]);
 
