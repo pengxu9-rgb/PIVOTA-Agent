@@ -50,7 +50,7 @@ require('nock')('http://backend.price-log.test').persist()
     };
   });
 
-const doors = createPriceLogDoors({ port: 3994 });
+const doors = createPriceLogDoors();
 const { CASES } = doors;
 
 const fake = createFakeFirestore();
@@ -129,7 +129,7 @@ test('WRITE MODE wrote what the get_offers live read verified: the doors\' merch
   assert.equal(d.expire_at.toMillis() - d.read_at.toMillis(), 10 * 60 * 1000);
 });
 
-const supertest = require('supertest');
+const { requestTo } = require('./_support/loopbackServer.cjs');
 async function flushedDocs() {
   await pc.activePriceCache({ ...WRITE }).store.flush();
   return [...fake.docs.entries()].filter(([p]) => p.startsWith('verified_prices/')).map(([, d]) => d);
@@ -161,7 +161,7 @@ test('R13 WRITE MODE through the server\'s own overlay call: a search card the s
 test('R14 WRITE MODE through the MCP get_offers door: GET_OFFERS_LIVE_CART=on writes the minted cart (merchant_cart)', async () => {
   Object.assign(process.env, WRITE, { GET_OFFERS_LIVE_CART: 'on', OFFER_LIVE_VERIFICATION_SECRET: 'w'.repeat(40) });
   try {
-    const r = await supertest(doors.app).post('/mcp').send(rpc('get_offers', { product_id: 'sig_cartwire', market: 'US' }));
+    const r = await requestTo(doors.server).post('/mcp').send(rpc('get_offers', { product_id: 'sig_cartwire', market: 'US' }));
     assert.equal(r.status, 200);
     assert.match(r.text, /cart\/43734829564039:1\?country=US/, 'the backend minted the cart (the answer redacts the affiliate token)');
     const d = (await flushedDocs()).find((x) => x.variant_id === VARIANT && x.host === STORE);

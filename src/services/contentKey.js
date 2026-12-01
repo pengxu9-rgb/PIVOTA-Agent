@@ -269,4 +269,10 @@ module.exports = {
   normalizeGtin,
   makeContentKey,
   isContentKey,
+  // Python-whitespace helpers, shared with src/services/sellerAdmission/keys.js (the ADR-033 brand key runs the
+  // same catalog_identity.normalize_brand).
+  pythonSplit,
+  pythonStrip,
+  PY_WS_RUN_RE,
+  PY_PAREN_MARK_RE,
 };

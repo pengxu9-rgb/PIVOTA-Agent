@@ -7,8 +7,8 @@
 // names; ids, links and timings scrubbed).
 
 const assert = require('node:assert/strict');
-const supertest = require('supertest');
 const nock = require('nock');
+const { requestTo, serverFor } = require('./loopbackServer.cjs');
 
 const ISS = 'https://as.pivota.test';
 const RESOURCE = 'https://agent.test.example/mcp';
@@ -72,7 +72,7 @@ async function callGetOffersRaw(app, door, backendBody, args) {
   nock(BACKEND)
     .post('/agent/shop/v1/invoke', (body) => body && body.operation === 'offers.resolve')
     .reply(200, backendBody);
-  const res = await supertest(app)
+  const res = await requestTo(serverFor(app))
     .post(door)
     .set('Authorization', `Bearer ${await token()}`)
     .set('Accept', 'application/json, text/event-stream')
@@ -83,7 +83,7 @@ async function callGetOffersRaw(app, door, backendBody, args) {
 }
 
 async function listTools(app, door) {
-  const res = await supertest(app)
+  const res = await requestTo(serverFor(app))
     .post(door)
     .set('Authorization', `Bearer ${await token()}`)
     .set('Accept', 'application/json, text/event-stream')

@@ -35,12 +35,12 @@ const { IDS } = require('./_support/partnerDoorFixture.cjs');
 const CHILD = path.join(__dirname, '_support', 'partnerDoorChainChild.cjs');
 const CATALOG_SIGNATURE = /^sig_[0-9a-f]{32}$/;
 
-function runChild(env, port) {
+function runChild(env) {
   const childEnv = { ...process.env };
   delete childEnv.PARTNER_DOOR_ONE_PRODUCT_ID;
   Object.assign(childEnv, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CHILD, String(port)], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CHILD], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -65,8 +65,8 @@ let ON;
 let OFF;
 test.before(async () => {
   [ON, OFF] = await Promise.all([
-    runChild({ PARTNER_DOOR_ONE_PRODUCT_ID: 'on' }, 4393),
-    runChild({}, 4394),
+    runChild({ PARTNER_DOOR_ONE_PRODUCT_ID: 'on' }),
+    runChild({}),
   ]);
 });
 

@@ -23,10 +23,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const supertest = require('supertest');
+const { requestTo } = require('./_support/loopbackServer.cjs');
 const { createPriceLogDoors, rpc, AGENT_META, maskIds } = require('./_support/priceLogDoors.cjs');
 
-const doors = createPriceLogDoors({ port: 3996, env: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1' } });
+const doors = createPriceLogDoors({ env: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1' } });
 const { app } = doors;
 
 test.before(() => doors.start(test.mock.timers));
@@ -36,9 +36,9 @@ const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'pri
 
 const served = (r) => r.lines.filter((l) => l.event === 'price_verification_served');
 const counts = (l) => ({ live: l.live, recent: l.recent, stored: l.stored, verified_count: l.verified_count, total: l.total });
-const mcpSearch = (query) => () => supertest(app).post('/mcp').send(rpc('search_catalog', { query, market: 'US' }));
-const ucpSearch = (query) => () => supertest(app).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query } }));
-const publicSearch = (query) => () => supertest(app).post('/public/mcp').send(rpc('search_catalog', { query }));
+const mcpSearch = (query) => () => requestTo(doors.server).post('/mcp').send(rpc('search_catalog', { query, market: 'US' }));
+const ucpSearch = (query) => () => requestTo(doors.server).post('/ucp/mcp').send(rpc('search_catalog', { meta: AGENT_META, catalog: { query } }));
+const publicSearch = (query) => () => requestTo(doors.server).post('/public/mcp').send(rpc('search_catalog', { query }));
 
 test('/mcp: the miss and the replay each write one line; the replay is never live and waited for nothing', async () => {
   const miss = await doors.send(mcpSearch('cache probe one'), { flag: true });

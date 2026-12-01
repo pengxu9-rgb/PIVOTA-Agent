@@ -15,6 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const nock = require('nock');
+const { loopbackPort } = require('./loopbackServer.cjs');
 const supertest = require('supertest');
 
 const [outFile, authMode = 'real', serviceMode = 'on'] = process.argv.slice(2);
@@ -226,7 +227,7 @@ async function send(id, address, body, headers) {
 async function main() {
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  baseUrl = `http://127.0.0.1:${loopbackPort(server)}`;
 
   const credentials = authMode === 'real' ? ['key', 'key_buyer', 'key_token', 'token', 'none'] : ['none', 'token', 'key_buyer'];
   for (const [label, address] of Object.entries(ADDRESSES)) {
