@@ -314,6 +314,17 @@ const NOT_SUBMITTED_COPY = Object.freeze({
 });
 
 /**
+ * A2A: the checkout answered the setup that carried the card values, but not with something we could confirm. We never
+ * asked for the order (the confirm goes out later, pivota-backend a2a_rail_worker.py `_checkout_confirm`), and that is all
+ * we know ourselves: what reached the store rests on the rail's answer.
+ */
+const NOT_ASKED_CODES = new Set(['checkout_setup_incomplete', 'checkout_setup_unrecognised']);
+const NOT_ASKED_COPY = Object.freeze({
+  ...NOT_SUBMITTED_COPY,
+  message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.",
+});
+
+/**
  * The rp_ rail's refusal reasons (`refusal_reason` on a `refused` row; pivota-backend services/reap_agentic_purchase.py
  * `_QUOTE_REFUSAL_KINDS`, `_preflight_refusal_reason`, `_cart_link_verdict`, `_single_variant_verdict`,
  * `_price_verdict`, `merchant_not_completable`, routes/agent_commerce_reap.py `duplicate_idempotency_key`, and the
@@ -468,12 +479,20 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
-    // The expiry sweeps' own codes for rows that never reached a payment: A2A `stale` (no pending write, never
-    // `paying`), rp_-rail `hosted_url_expired` (no checkout id, no dispatch key).
+    // The rp_-rail expiry sweep's code for rows that never reached a payment (no checkout id, no dispatch key).
     kind: 'expired_unused',
-    codes: ['stale', 'hosted_url_expired'],
+    codes: ['hosted_url_expired'],
     title: 'This purchase expired',
     message: "It wasn't completed in time, so nothing was ordered or charged. You can start again from the chat.",
+    retry_hint: true,
+  },
+  {
+    // The A2A sweep's `stale` (no pending write, never `paying`): no order was asked for. It also ends a purchase whose
+    // payment token was already issued, so whether anything was charged is not ours to say.
+    kind: 'expired_unused',
+    codes: ['stale'],
+    title: 'This purchase expired',
+    message: "It wasn't completed in time, so nothing was ordered. You can start again from the chat.",
     retry_hint: true,
   },
   {
@@ -654,7 +673,9 @@ function outcomeFor(state, codes) {
       if (holdShaped) return { ...OUTCOME_UNKNOWN_COPY };
       return declined ? { ...DECLINED_COPY } : { ...NOT_CHARGED_COPY };
     }
-    return { ...NOT_SUBMITTED_COPY };
+    // Only when no other FAILED code is there: some of those follow a confirm, where "we did not ask" would be false.
+    return segments.filter((seg) => FAILED_CODES.has(seg)).every((seg) => NOT_ASKED_CODES.has(seg))
+      ? { ...NOT_ASKED_COPY } : { ...NOT_SUBMITTED_COPY };
   }
   if (c && (c.kind === 'held' || (c.kind === 'shape_unknown' && !definite))) return { ...OUTCOME_UNKNOWN_COPY };
   // An unrecognised code on a failed purchase: the checking wording, never "no order was sent", never a retry.

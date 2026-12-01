@@ -216,10 +216,12 @@ whose codes are built at run time):
   sweep only from `needs_enrollment`; two cases come after a checkout exists, both on the partner's own word that it
   EXPIRED (the buyer never approved; `processing` cannot expire): the poll's `checkout_expired` (a known code, the
   state's generic wording, never "nothing was ordered") and the operator's `manual_provider_expired` (reads "checking").
+- A2A `checkout_setup_incomplete` / `checkout_setup_unrecognised` (failed): "... so we did not ask for the order to be placed." The card
+  values had gone to the rail's checkout, our confirm had not. Beside any other FAILED code: "no order was sent", as before.
 
 The new A2A codes: `shipping_address_expired` ("The shipping address wasn't given in time, so nothing was ordered or
 charged."), `card_consent_expired` ("The terms weren't accepted in time, so nothing was ordered."), `shipping_address_not_collected` (opened -> expired when capture was turned off while the row waited, and the address
-POST's 409: "We can't take the shipping address here any more, so nothing was ordered or charged."), `stale` (the expiry sweep: "nothing was ordered or charged"), `buyer_email_required`,
+POST's 409: "We can't take the shipping address here any more, so nothing was ordered or charged."), `stale` (the expiry sweep: "nothing was ordered", and nothing about a charge: it also ends a purchase whose token was already issued), `buyer_email_required`,
 `contact_purged`, `token_payer_missing`, `shipping_market_mismatch` ("Some details were missing"), `checkout_ceiling_unconfigured` ("Our payment partner couldn't take this purchase"), `buyer_approval_missing` / `token_id_unstorable`
 (a token minted with no buyer approval step: "Our payment partner couldn't take this purchase"), `attempts_exhausted`,
 `approval_consent_missing` (the approval's terms were never accepted; no token was asked for), the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
