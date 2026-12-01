@@ -1284,7 +1284,9 @@
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
     switch (view.screen) {
       case 'preparing':
-        return progressCard('Getting your order ready', 'Checking the price and availability at ' + m + '…');
+        // The A2A rail asks no store here: its price is our own record's. The Reap rail (`storeQuoted`) keeps its words.
+        return progressCard('Getting your order ready', storeQuoted(view)
+          ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
         // Where the card number is entered is said once, in the page's footer.
         return assurance(view, actionCard(view, {
@@ -1296,7 +1298,10 @@
       case 'choose_card':
         return assurance(view, chooseCardCard(view));
       case 'confirming_total': {
-        var confirming = progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…');
+        // The same: on the A2A rail no store total is asked for, the maximum is ours.
+        var confirming = storeQuoted(view)
+          ? progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…')
+          : progressCard('Getting your approval ready', 'This page updates on its own.');
         // The approval's terms may be accepted while the total is confirmed.
         if (view.consent) confirming.appendChild(consentBlock(view));
         return assurance(view, confirming);

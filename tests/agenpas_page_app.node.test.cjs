@@ -719,11 +719,11 @@ test('consent: a 429 keeps the tick and says to wait; a 409 clears it and asks t
   assert.match(h.text(), /read the terms again/);
 });
 
-test('consent: the approval terms ride on "Confirming your total" too', async () => {
+test('consent: the approval terms ride on "Getting your approval ready" too', async () => {
   const h = harness({ answers: [{ status: 200, body: consentView({ state: 'locking', screen: 'confirming_total', consent: { ...consentView().consent, step: 'approval' } }) }] });
   h.start();
   await settle();
-  assert.match(h.text(), /Confirming your total/);
+  assert.match(h.text(), /Getting your approval ready/);
   assert.match(h.text(), /Before you approve, read the/);
   assert.ok(checkbox(h));
 });
@@ -1996,4 +1996,24 @@ test('wording: the start_purchase tool says what we do not ask for, never that t
   const { START_PURCHASE_TOOL_DEFINITION } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
   assert.match(START_PURCHASE_TOOL_DEFINITION.description, /Pivota does not ask for the buyer's card number\./);
   assert.doesNotMatch(START_PURCHASE_TOOL_DEFINITION.description, /never sees/);
+});
+
+test('wording: before the approval only a store\'s own quote says the store is being asked; every other value says neither', async () => {
+  const cases = [
+    ['preparing', 'routing', 'Getting your order ready', 'Getting your order ready', 'Checking the price and availability at merchant.example…'],
+    ['confirming_total', 'locking', 'Confirming your total', 'Getting your approval ready', 'Getting the final total from merchant.example, including shipping and tax…'],
+  ];
+  for (const [screen, state, quoteTitle, title, quoteLine] of cases) {
+    for (const [ceiling, words] of CEILINGS) {
+      const h = harness({ answers: [{ status: 200, body: { ...bareView({ state, screen, action: null }), amounts: { ...PLAIN_AMOUNTS, ceiling } } }] });
+      h.start();
+      await settle();
+      const text = squash(h);
+      const quote = words === 'quote';
+      assert.deepEqual(h.app.all((n) => n.tagName === 'H1').map((n) => n.textContent), [quote ? quoteTitle : title], `${screen} ${JSON.stringify(ceiling)}`);
+      assert.equal(text.includes(quoteLine), quote);
+      assert.equal(text.includes('This page updates on its own.'), !quote);
+      if (!quote) assert.equal(/price and availability|final total from|including shipping and tax…|Confirming your total/.test(text), false, text);
+    }
+  }
 });

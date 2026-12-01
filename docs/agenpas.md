@@ -86,9 +86,9 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 
 | State | Screen |
 |---|---|
-| `routing` | Getting your order ready |
+| `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
 | `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
-| `locking` | Confirming your total (the merchant prices the exact cart; nothing is approved yet) |
+| `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
 | a card / approval step that is consent GATED and not satisfied, with nothing the buyer can accept here | "This step isn't available right now" (screen `unavailable`; polling goes on). Never a dead approve screen. See "Terms and privacy consent". |
@@ -272,7 +272,7 @@ named) selected. Only display attributes and a per-purchase handle reach the gat
 rail, not held, whose `card_choice` checks out (1..10 cards, each handle 24 hex and unique, each with four digits,
 exactly one selected, an unconfirmed choice's deadline still ahead) is the `choose_card` screen, and the view carries
 `card_choice = {confirmed, cards: [{handle, label, last4, added_on, selected}]}` (the network as a label from the fixed
-list, else "Card"; `added_on` a real date or null). Anything else: no member, and the screen is "Confirming your total"
+list, else "Card"; `added_on` a real date or null). Anything else: no member, and the screen is the `locking` one
 as before; a `card_choice` the backend sent that does not check out is "not available right now", never a
 spinner until its deadline. **The approval terms come first**: the backend takes the card only after the buyer accepted the approval
 step's terms, so an unaccepted step marks the choice `consent_pending` and the screen offers the terms (Approve
@@ -306,7 +306,7 @@ saved cards changed", never replaced silently by another card.
 You'll add it on the secure page" and the button "Add card and approve $X", which posts exactly `{"new_card": true}`
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
-terms first), then "Confirming your total" while the order is locked again, then the approval on the new card. The
+terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The
 view carries `card_choice.new_card` while the backend has not opened the card page yet ("Getting the secure card page
 ready…"). A choice that says `new_card` is never checked for the approval terms again: the backend records one only
 after them, and the write's own answer carries no consent block (checked again, the page flashed "not available right
