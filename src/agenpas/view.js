@@ -436,7 +436,8 @@ const REASON_GROUPS = [
     // A2A `attempts_exhausted` (opened -> failed); rp_-rail `attempts_exhausted` and `contact_reentry_lapsed` (both SQL
     // statements require `checkout_dispatch_key IS NULL`: no checkout was ever sent).
     kind: 'not_started',
-    codes: ['attempts_exhausted', 'contact_reentry_lapsed'],
+    // A2A `approval_consent_missing` (quoting -> failed): the approval's terms were never accepted; no token was asked for.
+    codes: ['attempts_exhausted', 'contact_reentry_lapsed', 'approval_consent_missing'],
     title: "This purchase didn't go through",
     message: "It couldn't be completed, so nothing was ordered or charged. You can start again from the chat.",
     retry_hint: true,

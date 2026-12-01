@@ -56,6 +56,7 @@ const PINNED = [
   // Listed before the backend change that writes them is merged: not in the mirror until it is regenerated there.
   ['a2a', 'expired', 'card_consent_expired', 'terms_timed_out'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
+  ['a2a', 'failed', 'approval_consent_missing', 'not_started'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],
   ['a2a', 'failed', 'contact_purged', 'details_needed'],
   ['a2a', 'failed', 'token_payer_missing', 'details_needed'],
