@@ -12,11 +12,12 @@
 // IT MUST RUN UNCHANGED ON A TREE WITHOUT PR-5 (the flag-off fixture is captured on one), so it requires nothing
 // PR-5 adds (copy getProductDoorsProduct.cjs, the stored product, beside it).
 //
-// Usage: node tests/_support/getProductDoorsChild.cjs <port>   (env: the flags under test)
+// Usage: node tests/_support/getProductDoorsChild.cjs   (env: the flags under test)
 
 const crypto = require('node:crypto');
 const { mock } = require('node:test');
 const nock = require('nock');
+const { requestTo } = require('./loopbackServer.cjs');
 const { createPriceLogDoors, rpc, AGENT_META, maskIds } = require('./priceLogDoors.cjs');
 const { storedProduct } = require('./getProductDoorsProduct.cjs');
 
@@ -24,9 +25,7 @@ const PRODUCT_ID = 'sig_pr5_tint';
 const STORE = 'store.price-log.test';
 const VARIANT = '43734829564039';
 
-const port = Number(process.argv[2]) || 3994;
-const doors = createPriceLogDoors({ port });
-const supertest = require('supertest');
+const doors = createPriceLogDoors();
 
 // The unscoped detail: get_product_detail loops back into get_pdp_v2 (src/server.js); its canonical module is the
 // stored product. One variant, priced 25 USD, sold on STORE at /products/tint (the fake merchant's handle).
@@ -44,8 +43,8 @@ nock(doors.LOOPBACK, { allowUnmocked: true }).persist()
     }],
   });
 
-const listTools = (path) => () => supertest(doors.app).post(path).send({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
-const call = (path, name, args) => () => supertest(doors.app).post(path).send(rpc(name, args));
+const listTools = (path) => () => requestTo(doors.server).post(path).send({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
+const call = (path, name, args) => () => requestTo(doors.server).post(path).send(rpc(name, args));
 const ucpGet = (catalog) => call('/ucp/mcp', 'get_product', { meta: AGENT_META, catalog });
 
 // The UCP cases run FIRST: the reader's 30 s lookup memo would otherwise hand them the /mcp read's answer, and

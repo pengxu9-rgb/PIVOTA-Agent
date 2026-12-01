@@ -8,27 +8,26 @@
 // Driven by tests/recommendation_price_tiers_doors.node.test.cjs.
 //
 // IT MUST RUN UNCHANGED ON origin/main (the defaults fixture is captured there): it requires nothing this PR adds,
-// and loads every module from ROOT (argv[3], default: this tree), so the same file drives either tree.
+// and loads every module from ROOT (argv[2], default: this tree), so the same file drives either tree.
 //
 // No store, backend or merchant is contacted: the doors' own interceptions, a fake storefront fetch for the
 // `.json` overlay, the doors' fake UCP client, and fixed lane / edge fixtures. Date is frozen by doors.start.
 //
-// Usage: node tests/_support/priceTiersDoorsChild.cjs <port> [root]   (env: the flags under test)
+// Usage: node tests/_support/priceTiersDoorsChild.cjs [root]   (env: the flags under test)
 
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const ROOT = path.resolve(process.argv[3] || path.join(__dirname, '..', '..'));
+const ROOT = path.resolve(process.argv[2] || path.join(__dirname, '..', '..'));
 const fromRoot = (rel) => require(path.join(ROOT, rel));
 const { mock } = require('node:test');
 
 const { createPriceLogDoors, maskIds, NOW } = fromRoot('tests/_support/priceLogDoors.cjs');
-const port = Number(process.argv[2]) || 4201;
+const { requestTo } = fromRoot('tests/_support/loopbackServer.cjs');
 // The door read caches as the env says (prod runs both ON; the harness default is off).
 const cacheEnv = {};
 for (const k of ['COMMERCE_READ_CACHE_ENABLED', 'PUBLIC_READ_CACHE_ENABLED']) if (process.env[k] !== undefined) cacheEnv[k] = process.env[k];
-const doors = createPriceLogDoors({ port, env: cacheEnv });
-const supertest = require(path.join(ROOT, 'node_modules', 'supertest'));
+const doors = createPriceLogDoors({ env: cacheEnv });
 
 const DAY = 24 * 60 * 60 * 1000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -134,8 +133,8 @@ const finalExit = (body, search) => (typeof doors.app._debug.finalizeSearchListP
   : body);
 const CASES = {
   ...doors.CASES,
-  mcp_tools_list: () => supertest(doors.app).post('/mcp').send({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
-  ucp_tools_list: () => supertest(doors.app).post('/ucp/mcp').send({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+  mcp_tools_list: () => requestTo(doors.server).post('/mcp').send({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+  ucp_tools_list: () => requestTo(doors.server).post('/ucp/mcp').send({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
   overlay_search: async () => asResponse(await doors.app._debug.maybeOverlayLiveSearchPrice(page(), { query: 'tint', market: 'US' }, { buyerMarket: 'US' })),
   overlay_search_capped: async () => asResponse(await doors.app._debug.maybeOverlayLiveSearchPrice(page(), { query: 'tint', market: 'US', price_max: 30 }, { buyerMarket: 'US' })),
   overlay_search_cheapest: async () => asResponse(await doors.app._debug.maybeOverlayLiveSearchPrice(page(), { query: 'cheapest tint', market: 'US' }, { buyerMarket: 'US' })),

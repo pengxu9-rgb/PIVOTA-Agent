@@ -25,14 +25,15 @@
 //     translation's statement, and tests/integration/partner_door_group_member_signature_postgres.test.js
 //     requires the real lookup and PostgreSQL to agree with it.
 //
-// Usage: node tests/_support/partnerDoorChainChild.cjs <port>   (env: PARTNER_DOOR_ONE_PRODUCT_ID or nothing)
+// Usage: node tests/_support/partnerDoorChainChild.cjs   (env: PARTNER_DOOR_ONE_PRODUCT_ID or nothing)
 
 const nock = require('nock');
-const supertest = require('supertest');
+const { holdLoopbackPort, requestTo, serverFor } = require('./loopbackServer.cjs');
 const { IDS, fixtureQuery, groupLookup } = require('./partnerDoorFixture.cjs');
 const REFUSALS = require('../fixtures/partner_door_pdp_v2_refusals.json');
 
-const PORT = String(Number(process.argv[2]) || 4390);
+const { server: loopbackServer, port } = holdLoopbackPort();
+const PORT = String(port);
 const LOOPBACK = `http://127.0.0.1:${PORT}`;
 const BACKEND = 'http://backend.partner-door.test';
 
@@ -72,6 +73,8 @@ catalogEntityResolution.resolveMerchantScopedSourceProductId = (args) => {
   }
 };
 const app = require('../../src/server');
+loopbackServer.on('request', app);
+const server = serverFor(app);
 let merchantCalls = 0;
 app._debug.useUcpLiveClientForTest({
   async discoverEndpoint() { merchantCalls += 1; return { status: 404 }; },
@@ -220,7 +223,7 @@ nock(BACKEND).persist()
 const rpc = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
 async function call(name, args) {
   upstream.length = 0;
-  const resp = await supertest(app).post('/mcp').send(rpc(name, args));
+  const resp = await requestTo(server).post('/mcp').send(rpc(name, args));
   const result = resp.body && resp.body.result;
   const text = result && Array.isArray(result.content) && result.content[0] ? result.content[0].text : null;
   let value = null;
@@ -229,10 +232,10 @@ async function call(name, args) {
 }
 
 (async () => {
-  const server = await new Promise((resolve) => { const s = app.listen(Number(PORT), '127.0.0.1', () => resolve(s)); });
+  loopbackServer.ref();
   const out = { flag: process.env.PARTNER_DOOR_ONE_PRODUCT_ID || null, chains: [], cases: {} };
   try {
-    const tools = await supertest(app).post('/mcp').send({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
+    const tools = await requestTo(server).post('/mcp').send({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
     out.tools = Object.fromEntries((tools.body.result.tools || [])
       .filter((t) => ['get_product', 'get_offers'].includes(t.name))
       .map((t) => [t.name, { description: t.description, required: t.inputSchema.required || [], properties: Object.keys(t.inputSchema.properties) }]));
@@ -300,7 +303,7 @@ async function call(name, args) {
     await new Promise((r) => setTimeout(r, 50));
     out.merchant_calls = merchantCalls;
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => loopbackServer.close(resolve));
     nock.cleanAll();
   }
   process.stdout.write(`${JSON.stringify(out)}\n`, () => process.exit(0));

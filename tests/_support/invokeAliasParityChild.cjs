@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const nock = require('nock');
+const { loopbackPort } = require('./loopbackServer.cjs');
 const supertest = require('supertest');
 
 const [address, outFile] = process.argv.slice(2);
@@ -269,7 +270,7 @@ async function send(id, state, body, headers) {
 async function main() {
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  baseUrl = `http://127.0.0.1:${loopbackPort(server)}`;
 
   for (const state of STATES) {
     setState(state);

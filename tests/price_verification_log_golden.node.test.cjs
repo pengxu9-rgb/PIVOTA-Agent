@@ -12,7 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPriceLogDoors, NOW, iso, SECRET, QUERY, maskIds } = require('./_support/priceLogDoors.cjs');
 
-const doors = createPriceLogDoors({ port: 3993 });
+const doors = createPriceLogDoors();
 const { app, lines, CASES } = doors;
 
 test.before(() => doors.start(test.mock.timers));
