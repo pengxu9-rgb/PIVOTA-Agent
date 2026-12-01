@@ -62,11 +62,18 @@ const {
   forbiddenLiteralHost,
   unwrapToolPayload,
 } = require('../ucpBuyerAgentClient');
-const { merchantDoorFetchFromEnv, merchantDoorRelayMode } = require('../doorRelay/relayFetch');
+const {
+  merchantDoorFetchFromEnv,
+  merchantDoorRelayMode,
+  validRelayOrigin,
+  MERCHANT_DOOR_RELAY_URL_ENV,
+} = require('../doorRelay/relayFetch');
 const { parsePublicHttpUrl } = require('../publicUrlFetch');
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { normalizeProductHandle, productHandleFromUrl } = require('../ucpLiveOfferRead');
 const { sellerRegistrableHost } = require('./sellerRegistrableHost');
+const { majorUnitsOf } = require('../merchantVariantSource');
+const { parseLink, storeId } = require('./liveListingRules');
 
 const SKIP = Object.freeze({
   RELAY_OFF: 'relay_off',
@@ -80,6 +87,12 @@ const SKIP = Object.freeze({
   RELAY_UNAVAILABLE: 'relay_unavailable',
   DOOR_ERROR: 'door_error',
   SEARCH_INCOMPLETE: 'search_incomplete',
+  // readSellerDoorListing only:
+  NO_LINK_HOST: 'no_link_host',
+  NO_DOOR: 'no_ucp_door',
+  PAIR_UNKNOWN: 'pair_unknown',
+  LOOKUP_UNREADABLE: 'lookup_unreadable',
+  STOPPED: 'door_stopped_429_403',
 });
 
 /** Below this the three reads cannot finish; the read is skipped rather than started. */
@@ -92,6 +105,10 @@ const SEARCH_PAGE_LIMIT = 50;
 /** discovery, up to MAX_SEARCH_PAGES search_catalog pages, lookup_catalog. */
 const MAX_HOPS = 2 + MAX_SEARCH_PAGES;
 const MAX_BRAND_LENGTH = 200;
+/** readSellerDoorListing: discovery, then ONE lookup_catalog for every variant found at that host. */
+const MAX_LISTING_HOPS = 2;
+const MAX_LISTING_IDS = 10;
+const MAX_LISTING_OPTIONS = 8;
 
 const HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const MARKET_RE = /^[A-Z]{2}$/;
@@ -101,6 +118,8 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 
 // The answers this module made, each with the frozen snapshot the admission client reads.
 const doorReads = new WeakMap();
+// The listing answers, each with its frozen snapshot (listingAdmissionReads reads only that).
+const listingReads = new WeakMap();
 
 function coded(message, code) {
   const error = new Error(message);
@@ -255,6 +274,51 @@ function doorReadSnapshot(value) {
 }
 
 /**
+ * One bounded read of one seller's door: the only transport is the relay, behind the fence, the hop count and one
+ * deadline. Returns { client, step, startedAt, hops(), deadlineHit() }.
+ */
+function openDoorSession({ relay, now, budget, maxHops, createClient }) {
+  const startedAt = now();
+  const deadline = startedAt + Math.min(budget, MAX_BUDGET_MS);
+  let hops = 0;
+  let deadlineHit = false;
+
+  // EVERY HOP: the time left, the fence, the hop count, then the relay. Never a redirect.
+  const fencedFetch = async (url, init = {}) => {
+    const left = deadline - now();
+    if (left <= 0) { deadlineHit = true; throw coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT'); }
+    if (!fenceOk(url)) throw coded('merchant endpoint refused by the public-only fence', 'PIVOTA_SSRF_NAME');
+    if (hops >= maxHops) throw coded('seller door read made too many calls', 'PIVOTA_RELAY_BAD_REQUEST');
+    hops += 1;
+    const parsed = parsePublicHttpUrl(url, { field: 'merchantEndpoint' });
+    const redirect = init.redirect === 'manual' ? 'manual' : 'error';
+    return relay(parsed.toString(), { ...init, redirect, timeoutMs: Math.max(1, Math.floor(left)) });
+  };
+  const refusingFetch = async () => { throw coded('no non-door fetch in a seller door read', 'PIVOTA_RELAY_BAD_REQUEST'); };
+  const build = typeof createClient === 'function' ? createClient : createUcpBuyerAgentClient;
+  const client = build({
+    merchantFetchImpl: fencedFetch,
+    fetchImpl: refusingFetch,
+    allowTokenTier: false,
+    retryAttempts: 0,
+    timeoutMs: Math.max(1, Math.floor(deadline - now())),
+    sleepImpl: async () => {},
+  });
+
+  // One deadline over each step, so a hop that ignores its own time cap still cannot outlive the budget.
+  const step = (run) => new Promise((resolve, reject) => {
+    const left = deadline - now();
+    if (left <= 0) { deadlineHit = true; reject(coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT')); return; }
+    const timer = setTimeout(() => { deadlineHit = true; reject(coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT')); }, left);
+    Promise.resolve().then(run).then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+  return { client, step, startedAt, hops: () => hops, deadlineHit: () => deadlineHit };
+}
+
+/**
  * Read one seller's door facts.
  * @param {{ result: object, brand: string, market: string, budgetMs: number }} input
  * @param {{ env?: object, now?: () => number, relayFetchFromEnv?: Function, createClient?: Function }} [deps]
@@ -285,44 +349,9 @@ async function readSellerDoorFacts(input = {}, deps = {}) {
 
   if (forbiddenLiteralHost(host) || forbiddenHostName(host)) return skipped(SKIP.HOST_REFUSED);
 
-  const startedAt = now();
-  const deadline = startedAt + Math.min(budget, MAX_BUDGET_MS);
-  let hops = 0;
-  let deadlineHit = false;
-
-  // EVERY HOP: the time left, the fence, the hop count, then the relay. Never a redirect.
-  const fencedFetch = async (url, init = {}) => {
-    const left = deadline - now();
-    if (left <= 0) { deadlineHit = true; throw coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT'); }
-    if (!fenceOk(url)) throw coded('merchant endpoint refused by the public-only fence', 'PIVOTA_SSRF_NAME');
-    hops += 1;
-    if (hops > MAX_HOPS) throw coded('seller door read made too many calls', 'PIVOTA_RELAY_BAD_REQUEST');
-    const parsed = parsePublicHttpUrl(url, { field: 'merchantEndpoint' });
-    const redirect = init.redirect === 'manual' ? 'manual' : 'error';
-    return relay(parsed.toString(), { ...init, redirect, timeoutMs: Math.max(1, Math.floor(left)) });
-  };
-  const refusingFetch = async () => { throw coded('no non-door fetch in a seller door read', 'PIVOTA_RELAY_BAD_REQUEST'); };
-  const createClient = typeof deps.createClient === 'function' ? deps.createClient : createUcpBuyerAgentClient;
-  const client = createClient({
-    merchantFetchImpl: fencedFetch,
-    fetchImpl: refusingFetch,
-    allowTokenTier: false,
-    retryAttempts: 0,
-    timeoutMs: Math.max(1, Math.floor(deadline - now())),
-    sleepImpl: async () => {},
-  });
-
-  // One deadline over each step, so a hop that ignores its own time cap still cannot outlive the budget.
-  const step = (run) => new Promise((resolve, reject) => {
-    const left = deadline - now();
-    if (left <= 0) { deadlineHit = true; reject(coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT')); return; }
-    const timer = setTimeout(() => { deadlineHit = true; reject(coded('seller door read out of budget', 'PIVOTA_RELAY_TIMEOUT')); }, left);
-    Promise.resolve().then(run).then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); },
-    );
-  });
-  const readAt = new Date(startedAt).toISOString();
+  const session = openDoorSession({ relay, now, budget, maxHops: MAX_HOPS, createClient: deps.createClient });
+  const { client, step } = session;
+  const readAt = new Date(session.startedAt).toISOString();
   const base = { host, brand: brand.trim(), market };
   const facts = (over) => answered({
     ...base,
@@ -348,12 +377,245 @@ async function readSellerDoorFacts(input = {}, deps = {}) {
     return facts({ currency: variant.currency, brand_listed: brandListed, brand_in_stock: variant.inStock });
   } catch (error) {
     if (error instanceof Skip) return skipped(error.skip);
-    return skipped(classifyThrown(error, { deadlineHit }));
+    return skipped(classifyThrown(error, { deadlineHit: session.deadlineHit() }));
   }
+}
+
+// --- the door's listing of the variants a catalog answer found ---------------------------------------------------
+
+/** Can a seller's door be read at all here: the relay on, with a usable URL? Reads settings only. */
+function doorReadsReady(env = process.env) {
+  return merchantDoorRelayMode(env) === 'on' && Boolean(validRelayOrigin(env && env[MERCHANT_DOOR_RELAY_URL_ENV]));
+}
+
+/**
+ * What one listing read asks: { host, sellerHost, numbers }, or { skip }. Every result must be one the catalog lane
+ * marked, of ONE seller and ONE link domain, each naming a different variant. `host` is the LINK's host, where the
+ * discovery starts; `sellerHost` is the seller.domain the catalog gave.
+ */
+function listingRequest(results) {
+  if (!Array.isArray(results) || results.length < 1 || results.length > MAX_LISTING_IDS) return { skip: SKIP.BAD_INPUT };
+  const snaps = results.map((r) => catalogResultSnapshot(r));
+  if (snaps.some((s) => !s)) return { skip: SKIP.NOT_A_CATALOG_RESULT };
+  const links = snaps.map((s) => parseLink(s.url));
+  if (links.some((l) => l.problem)) return { skip: SKIP.NO_LINK_HOST };
+  const sellerHost = snaps[0].host;
+  if (!HOST_RE.test(sellerHost)) return { skip: SKIP.NO_SELLER_HOST };
+  const host = links[0].host;
+  const domain = sellerRegistrableHost(host);
+  if (!domain) return { skip: SKIP.NO_LINK_HOST };
+  const numbers = snaps.map((s) => storeId(s.variant_id, 'ProductVariant').id);
+  const oneSeller = snaps.every((s) => s.host === sellerHost) && links.every((l) => sellerRegistrableHost(l.host) === domain);
+  if (!oneSeller || numbers.some((n) => !n) || new Set(numbers).size !== numbers.length) return { skip: SKIP.BAD_INPUT };
+  return { host, sellerHost, numbers };
+}
+
+/**
+ * Do the link's host and the catalog's seller.domain belong to one seller, as this profile states it?
+ *   'same'  they are one registrable domain, and the endpoint is on it (the fence of readSellerDoorFacts)
+ *   null    anything else
+ */
+function pairStated({ endpoint, host, sellerHost }) {
+  const endpointHost = endpoint.hostname.toLowerCase().replace(/\.+$/, '');
+  const onePublicDomain = host === sellerHost || sellerRegistrableHost(host) === sellerRegistrableHost(sellerHost);
+  return onePublicDomain && endpointOnSeller(endpointHost, host) ? 'same' : null;
+}
+
+const textOf = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/** The first image URL a product or a variant carries, or null. */
+function imageUrlOf(product, variant) {
+  for (const holder of [variant, product]) {
+    if (textOf(holder.image_url)) return textOf(holder.image_url);
+    for (const one of [holder.image, holder.featured_image]) {
+      if (isPlainObject(one) && textOf(one.url)) return textOf(one.url);
+    }
+    for (const list of [holder.images, holder.media]) {
+      const first = Array.isArray(list) ? list.find((i) => isPlainObject(i) && textOf(i.url)) : null;
+      if (first) return textOf(first.url);
+    }
+  }
+  return null;
+}
+
+function brandOf(product) {
+  return textOf(product.vendor) || textOf(product.brand) || (isPlainObject(product.brand) ? textOf(product.brand.name) : null);
+}
+
+/** The variant's options as [{ name, value }], text only. */
+function optionsOf(variant) {
+  const list = [variant.options, variant.selected_options].find(Array.isArray) || [];
+  return list.filter(isPlainObject).slice(0, MAX_LISTING_OPTIONS)
+    .map((o) => ({ name: textOf(o.name), value: textOf(o.value) || textOf(o.label) }))
+    .filter((o) => o.name && o.value);
+}
+
+/** One listed variant, every fact the DOOR's own (nothing of the catalog's). */
+function listedVariant(product, variant, number) {
+  const money = majorUnitsOf(variant.price);
+  const currency = isPlainObject(variant.price) ? textOf(variant.price.currency) : null;
+  const available = isPlainObject(variant.availability) ? variant.availability.available : null;
+  const productId = storeId(product.id, 'Product');
+  const options = optionsOf(variant);
+  return Object.freeze({
+    state: 'listed',
+    variant_id: number,
+    product_id: productId.id,
+    product_id_shape: productId.shape,
+    price: money ? money.amount : null,
+    currency: currency && CURRENCY_RE.test(currency.toUpperCase()) ? currency.toUpperCase() : null,
+    in_stock: typeof available === 'boolean' ? available : null,
+    url: textOf(variant.url) || textOf(product.url),
+    checkout_url: textOf(variant.checkout_url),
+    title: textOf(product.title),
+    variant_title: textOf(variant.title) || textOf(options.map((o) => o.value).join(' / ')),
+    brand: brandOf(product),
+    options: Object.freeze(options),
+    image_url: imageUrlOf(product, variant),
+  });
+}
+
+/** For each number asked, in order: the one listing the door answered, or that it answered none (or more than one). */
+function listedVariants(products, numbers) {
+  const hits = new Map(numbers.map((n) => [n, []]));
+  for (const product of products) {
+    for (const variant of Array.isArray(product.variants) ? product.variants.filter(isPlainObject) : []) {
+      const list = hits.get(storeId(variant.id, 'ProductVariant').id);
+      if (list) list.push([product, variant]);
+    }
+  }
+  return numbers.map((n) => {
+    const found = hits.get(n);
+    if (found.length === 0) return Object.freeze({ state: 'not_found', variant_id: n });
+    if (found.length > 1) return Object.freeze({ state: 'ambiguous', variant_id: n });
+    return listedVariant(found[0][0], found[0][1], n);
+  });
+}
+
+/** A 429 or a 403 from the store: it asked not to be called (the caller stops visiting it). Else null. */
+function refusedStatus(status) {
+  return status === 429 || status === 403 ? SKIP.STOPPED : null;
+}
+
+/** The profile read's MCP endpoint (a URL) and the pair it states, or a thrown Skip. */
+function endpointOfProfile(found, asked) {
+  const status = Number(found && found.status);
+  if (refusedStatus(status)) throw new Skip(SKIP.STOPPED);
+  if (status === 404 || status === 410) throw new Skip(SKIP.NO_DOOR);
+  if (status !== 200) throw new Skip(SKIP.DOOR_ERROR);
+  if (typeof found.mcpEndpoint !== 'string' || !found.mcpEndpoint) throw new Skip(SKIP.NO_DOOR);
+  if (!fenceOk(found.mcpEndpoint)) throw new Skip(SKIP.HOST_REFUSED);
+  const endpoint = new URL(found.mcpEndpoint);
+  const pair = pairStated({ endpoint, host: asked.host, sellerHost: asked.sellerHost });
+  if (pair) return { endpoint: found.mcpEndpoint, pair };
+  const oneDomain = asked.host === asked.sellerHost
+    || sellerRegistrableHost(asked.host) === sellerRegistrableHost(asked.sellerHost);
+  throw new Skip(oneDomain ? SKIP.ENDPOINT_OFF_SELLER : SKIP.PAIR_UNKNOWN);
+}
+
+/**
+ * THE DOOR'S OWN LISTING of every variant a catalog answer found at one host: /.well-known/ucp, then ONE lookup_catalog
+ * for all of them (at most MAX_LISTING_IDS ids), priced for `market`. No brand, no query and no partner text is sent:
+ * variant ids and a country only. The relay, the fences, the budget and the redirects are readSellerDoorFacts' own.
+ *
+ * The discovery starts at the LINK's host (the page the buyer would open), never at the seller.domain the catalog gave.
+ *
+ * @param {{ results: object[], market: string, budgetMs: number }} input  results the catalog lane marked
+ * @param {{ env?: object, now?: () => number, relayFetchFromEnv?: Function, createClient?: Function }} [deps]
+ * @returns {Promise<{ ok: true, host, seller_host, pair, http, hops, variants: object[] }
+ *                  | { ok: false, skip: string, http, hops }>}
+ *   `variants` is in the order of `results`. `http` is the status of each hop answered ({ profile, lookup }, null when
+ *   it was not). Never rejects.
+ */
+async function readSellerDoorListing(input = {}, deps = {}) {
+  const env = deps.env || process.env;
+  const now = typeof deps.now === 'function' ? deps.now : Date.now;
+  const { results, market, budgetMs } = isPlainObject(input) ? input : {};
+  const http = { profile: null, lookup: null };
+  let session = null;
+  const skip = (reason) => ({ ...skipped(reason), http, hops: session ? session.hops() : 0 });
+
+  const asked = listingRequest(results);
+  if (asked.skip) return skip(asked.skip);
+  if (typeof market !== 'string' || !MARKET_RE.test(market)) return skip(SKIP.BAD_INPUT);
+  const budget = Number(budgetMs);
+  if (!Number.isFinite(budget) || budget < MIN_BUDGET_MS) return skip(SKIP.NO_BUDGET);
+  // THE RELAY OR NOTHING, as in readSellerDoorFacts: read before anything that could reach the network is built.
+  if (merchantDoorRelayMode(env) !== 'on') return skip(SKIP.RELAY_OFF);
+  const relayFetchFromEnv = typeof deps.relayFetchFromEnv === 'function' ? deps.relayFetchFromEnv : merchantDoorFetchFromEnv;
+  const relay = relayFetchFromEnv({ env });
+  if (typeof relay !== 'function') return skip(SKIP.RELAY_OFF);
+  if (forbiddenLiteralHost(asked.host) || forbiddenHostName(asked.host)) return skip(SKIP.HOST_REFUSED);
+
+  try {
+    session = openDoorSession({ relay, now, budget, maxHops: MAX_LISTING_HOPS, createClient: deps.createClient });
+    const { client, step } = session;
+    const found = await step(() => client.discoverEndpoint(`https://${asked.host}`));
+    http.profile = Number.isInteger(found && found.status) ? found.status : null;
+    const door = endpointOfProfile(found, asked);
+    const answer = await step(() => client.lookupCatalog(door.endpoint, {
+      ids: asked.numbers.map((n) => `gid://shopify/ProductVariant/${n}`),
+      context: { address_country: market },
+    }));
+    http.lookup = Number.isInteger(answer && answer.status) ? answer.status : null;
+    if (refusedStatus(http.lookup)) return skip(SKIP.STOPPED);
+    const products = productsOfToolResult(answer);
+    if (!products) return skip(SKIP.LOOKUP_UNREADABLE);
+    return listingAnswer({
+      host: asked.host,
+      seller_host: asked.sellerHost,
+      pair: door.pair,
+      market,
+      read_at: new Date(session.startedAt).toISOString(),
+      variants: Object.freeze(listedVariants(products, asked.numbers)),
+    }, http, session.hops());
+  } catch (error) {
+    if (error instanceof Skip) return skip(error.skip);
+    return skip(classifyThrown(error, { deadlineHit: session ? session.deadlineHit() : false }));
+  }
+}
+
+function listingAnswer(snapshot, http, hops) {
+  const out = { ok: true, host: snapshot.host, seller_host: snapshot.seller_host, pair: snapshot.pair, http, hops, variants: snapshot.variants };
+  listingReads.set(out, Object.freeze(snapshot));
+  return out;
+}
+
+/** True when any is in stock, false when every one says it is not, else null. */
+function stockOf(variants) {
+  if (variants.some((v) => v.in_stock === true)) return true;
+  return variants.every((v) => v.in_stock === false) ? false : null;
+}
+
+/**
+ * The admission inputs of one listing read, for the variants named by number: one marked door read for each seller key
+ * (the link's host, and the seller.domain too when the profile proved the pair). `brand_listed` is ALWAYS null: the
+ * listing read makes no brand search. The backend reads a null as unreadable and never admits on it.
+ */
+function listingAdmissionReads(read, { brand, variantIds } = {}) {
+  const snap = isPlainObject(read) ? listingReads.get(read) : null;
+  if (!snap || typeof brand !== 'string' || !brand.trim() || brand.length > MAX_BRAND_LENGTH) return [];
+  const wanted = new Set(Array.isArray(variantIds) ? variantIds : []);
+  const chosen = snap.variants.filter((v) => v.state === 'listed' && wanted.has(v.variant_id));
+  if (!chosen.length) return [];
+  const currencies = [...new Set(chosen.map((v) => v.currency))];
+  const doorFacts = {
+    store_answered: true,
+    currency: currencies.length === 1 ? currencies[0] : null,
+    brand_listed: null,
+    brand_in_stock: stockOf(chosen),
+    read_at: snap.read_at,
+  };
+  const hosts = snap.pair === 'proven' ? [snap.host, snap.seller_host] : [snap.host];
+  return hosts.map((host) => answered({ host, brand: brand.trim(), market: snap.market, door_facts: { ...doorFacts } }));
 }
 
 module.exports = {
   readSellerDoorFacts,
+  readSellerDoorListing,
+  listingAdmissionReads,
+  doorReadsReady,
+  pairStated,
   doorReadSnapshot,
   paginationOf,
   variantFactsFrom,
@@ -366,4 +628,6 @@ module.exports = {
   MAX_HOPS,
   MAX_SEARCH_PAGES,
   SEARCH_PAGE_LIMIT,
+  MAX_LISTING_HOPS,
+  MAX_LISTING_IDS,
 };
