@@ -19,7 +19,7 @@
  *
  * THE STAGES.
  *   search     one Shopify Global Catalog search through the catalog lane's searchForLiveLane (its scrub, bucket,
- *              breaker and whole call budget). DISCOVERY ONLY: the seller, the link to start from and the variant ids.
+ *              breaker and whole call budget; SHOPIFY_GLOBAL_CATALOG_LANE off refuses it). DISCOVERY ONLY: the seller, the link to start from and the variant ids.
  *   door       at most MAX_STORES stores, one after another, each through the merchant door relay and nothing else:
  *              readSellerDoorListing (discovery at the link's host, ONE lookup_catalog). From here on every price,
  *              currency, stock, id, link, title, brand and option is the DOOR's. A visit is taken from the gate below

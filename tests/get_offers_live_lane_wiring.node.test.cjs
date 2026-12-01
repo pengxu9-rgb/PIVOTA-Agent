@@ -398,16 +398,42 @@ test('tree scan: who names searchForLiveLane, runOnPartnerDoor and partnerDoorCa
   const sources = runtimeSources();
   const namers = (re) => sources.filter(([, text]) => re.test(text)).map(([rel]) => rel).sort();
   assert.deepEqual(namers(/\bsearchForLiveLane\b/),
-    ['src/services/liveLane/getOffersLiveLane.js', 'src/services/shopifyGlobalCatalogLane.js']);
+    // getOffersLiveShadow.js: the five-stage shadow (LIVE_LANE_SHADOW_STAGES=full) searches through the same instance.
+    ['src/services/liveLane/getOffersLiveLane.js', 'src/services/liveLane/getOffersLiveShadow.js', 'src/services/shopifyGlobalCatalogLane.js']);
   assert.deepEqual(namers(/\brunOnPartnerDoor\b/),
     ['mcp-server/src/globalCatalogShadowDoor.js', 'src/services/liveLane/partnerDoorScope.js']);
   assert.deepEqual(namers(/\bpartnerDoorCall\b/),
     ['src/server.js', 'src/services/liveLane/partnerDoorScope.js']);
 });
 
-test('sandbox: the partner sandbox refuses the switch by name', () => {
+test('sandbox: the partner sandbox refuses both switches by name', () => {
   const sandbox = require('../src/config/sandbox');
   assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'LIVE_LANE_SERVE'));
+  assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'LIVE_LANE_SHADOW_STAGES'));
+});
+
+test('server: the five stages\' own clients are built lazily, over the same pinned base, key and hop, and the admission client has no logger', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  const start = src.indexOf('function buildGetOffersLiveLane(');
+  const body = src.slice(start, src.indexOf('\nfunction ', start + 10));
+  assert.match(body, /stageClients: \(\) => \{/);
+  const lazy = body.slice(body.indexOf('stageClients: () => {'));
+  for (const name of ['identityLaneClient', 'sellerAdmissionClient', 'getOffersLiveShadow']) {
+    assert.ok(lazy.includes(`require('./services/liveLane/${name}')`), name);
+    assert.equal(body.slice(0, body.indexOf('stageClients: () => {')).includes(`require('./services/liveLane/${name}')`), false, `${name} is required only there`);
+  }
+  assert.match(lazy, /createIdentityLaneClient\(\{ baseUrl: base, allowedOrigins, fetchImpl: hop\.wrapFetch\(deps\.fetchImpl\), authHeaders \}\)/);
+  assert.match(lazy, /createSellerAdmissionClient\(\{ baseUrl: base, fetchImpl: hop\.wrapFetch\(deps\.fetchImpl\), authHeaders, timeoutMs: ADMISSION_CLIENT_MS \}\)/);
+});
+
+test('flag manifest: the five-stage settings are recorded, with their defaults and clamps', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'docs/agent-checkout/FLAG_MANIFEST.md'), 'utf8');
+  const row = (name) => { const r = doc.split('\n').find((l) => l.startsWith(`| \`${name}\` |`)); assert.ok(r, name); return r; };
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /^\| `LIVE_LANE_SHADOW_STAGES` \| absent \(empty\) \|/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /brand_search_time: not_measured/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /MERCHANT_DOOR_RELAY=on/);
+  assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
+  assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
 });
 
 test('flag manifest: LIVE_LANE_SERVE is recorded', () => {

@@ -1120,7 +1120,8 @@ test('outcome error: an exception inside the run is ONE `outcome: error` line, a
 
 test('nothing stored: the live-lane modules import nothing that writes', () => {
   const fs = require('node:fs');
-  for (const rel of ['getOffersLiveLane.js', 'getOffersAnchor.js', 'partnerDoorScope.js']) {
+  for (const rel of ['getOffersLiveLane.js', 'getOffersAnchor.js', 'partnerDoorScope.js', 'getOffersLiveShadow.js', 'identityLaneClient.js',
+    'liveListingRules.js', 'liveShadowReport.js']) {
     const src = fs.readFileSync(require.resolve(`../src/services/liveLane/${rel}`), 'utf8');
     const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of specs) {
