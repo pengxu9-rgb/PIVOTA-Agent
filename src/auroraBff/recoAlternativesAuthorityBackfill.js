@@ -4,6 +4,7 @@ const path = require('node:path');
 const axios = require('axios');
 
 const { getPool, query } = require('../db');
+const { createPublicUrlFetch } = require('../services/publicUrlFetch');
 const {
   fetchBrandCatalog,
   buildManifestFromExtract,
@@ -49,6 +50,10 @@ const ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS = Math.max(
   1000,
   Math.min(15000, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS || 5000) || 5000),
 );
+// The guess probe only reads the URL it LANDED on; the body is discarded. The cap bounds memory on a
+// lane that dials hosts derived from model-named brands. Decoded bytes (axios maxContentLength), sized
+// well above the largest brand home pages measured for the product-url lane (~1.25 MB decoded).
+const ASYNC_BACKFILL_SOURCE_DISCOVERY_MAX_BYTES = 5 * 1024 * 1024;
 const ASYNC_BACKFILL_POST_ENRICHMENT_ENABLED =
   String(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_POST_ENRICHMENT_ENABLED || 'true').trim().toLowerCase() !== 'false';
 const ASYNC_BACKFILL_PIVOTA_INSIGHTS_ENABLED =
@@ -67,6 +72,13 @@ const ASYNC_BACKFILL_COOLDOWN_MS = Math.max(
   10 * 1000,
   Math.min(24 * 60 * 60 * 1000, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_COOLDOWN_MS || 30 * 60 * 1000) || 30 * 60 * 1000),
 );
+// Background backfill jobs one gateway instance runs at once. Each job can make up to 18 guessed GETs
+// per brand plus a catalog extract, so without a cap concurrent coverage misses stack outbound traffic
+// without bound. Default = the per-request brand limit's default, so one request's brands can all run.
+const ASYNC_BACKFILL_MAX_IN_FLIGHT = Math.max(
+  1,
+  Math.min(16, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_MAX_IN_FLIGHT || 4) || 4),
+);
 const HISTORY_LIMIT = Math.max(10, Math.min(200, Number(process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_HISTORY_LIMIT || 60) || 60));
 const OUT_DIR = String(
   process.env.AURORA_RECO_ALTERNATIVES_ASYNC_BACKFILL_OUT_DIR ||
@@ -79,7 +91,35 @@ const state = {
   history: [],
   runnerOverride: null,
   sourcePlanResolverOverride: null,
+  sourceDiscoveryTransportOverride: null,
+  sourceDiscoveryFetch: null,
 };
+
+/*
+ * THE GUESS PROBE'S ONLY EGRESS, fenced to the public internet.
+ *
+ * discoverBrandSourcePlanByGuess dials `https://<brand>.com|.us/...`, where <brand> is a model-named
+ * alternative from POST /v1/dupe/suggest or the chat reco enrichment, and used to call a bare
+ * `axios.get(url, { maxRedirects: 5 })`: no address check, and axios's follower re-dialled any
+ * Location — so a brand domain that 302s (or simply resolves) to 10/8, 169.254.169.254, a ULA or a
+ * v4-mapped literal pivoted this gateway's egress into private space. Reproduced on loopback: four
+ * guessed candidates each followed `302 -> http://127.0.0.1:P/computeMetadata/v1/`.
+ *
+ * Routed through createPublicUrlFetch (src/services/publicUrlFetch.js), the same fence the product-url
+ * lane uses: the public-only DNS lookup (createPublicOnlyLookup, mixed answers refused), literal checks,
+ * `maxRedirects: 0` with every hop re-parsed and re-checked by the same rule, `proxy: false`, and a
+ * whole-chain deadline. Built on first use so it inherits server.js's keep-alive agent options.
+ */
+function getSourceDiscoveryFetch() {
+  if (!state.sourceDiscoveryFetch) {
+    const override = state.sourceDiscoveryTransportOverride || {};
+    state.sourceDiscoveryFetch = createPublicUrlFetch({
+      axiosInstance: override.axiosInstance || axios,
+      lookup: override.lookup,
+    });
+  }
+  return state.sourceDiscoveryFetch;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -191,9 +231,10 @@ async function discoverBrandSourcePlanByGuess({ brand, market = ASYNC_BACKFILL_M
   for (const candidateUrl of candidates) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const resp = await axios.get(candidateUrl, {
+      const resp = await getSourceDiscoveryFetch()(candidateUrl, {
+        // A deadline for the WHOLE redirect chain (the fence enforces it as a wall clock, DNS included).
         timeout: ASYNC_BACKFILL_SOURCE_DISCOVERY_TIMEOUT_MS,
-        maxRedirects: 5,
+        maxContentLength: ASYNC_BACKFILL_SOURCE_DISCOVERY_MAX_BYTES,
         responseType: 'text',
         validateStatus: (status) => Number.isFinite(Number(status)) && Number(status) >= 200 && Number(status) < 400,
         headers: {
@@ -223,6 +264,8 @@ async function discoverBrandSourcePlanByGuess({ brand, market = ASYNC_BACKFILL_M
       logger?.debug?.(
         {
           err: err?.message || String(err),
+          // PIVOTA_SSRF_* when the fence refused an address, so abuse is not lost among dead domains.
+          err_code: err?.code || null,
           brand,
           candidate_url: candidateUrl,
         },
@@ -1134,35 +1177,43 @@ async function enqueueRecoAlternativesAuthorityBackfill({
   const brandResults = [];
   let enqueuedBrandCount = 0;
   let enqueuedCandidateCount = 0;
+  /*
+   * NOTHING BELOW WAITS ON THE NETWORK OR THE DATABASE INSIDE THE REQUEST.
+   *
+   * The source plan (two authority-table queries, then — when they hold no official domain — up to 18
+   * guessed `<brand>.com|.us` GETs per brand, one after another, each up to the discovery timeout) used to
+   * be awaited HERE, before the cooldown check, for every brand in the group (up to
+   * ASYNC_BACKFILL_BRAND_LIMIT). So a coverage miss on /v1/dupe/suggest or the chat reco lane held the
+   * shopper's response through all of it, and the 30-minute cooldown throttled nothing: it was read only
+   * after the fetches, and a brand whose plan failed was never cooled down at all, so every request for it
+   * repeated them.
+   *
+   * Now: the cooldown and in-flight check come FIRST and the cooldown is marked at once, whatever the plan
+   * later finds. The plan is resolved inside the background job. A cap on jobs in flight bounds the
+   * outbound traffic one gateway instance can generate; a brand over the cap is not cooled down, so a later
+   * request can still queue it. The ledger therefore reports `enqueued` / `deduped` / `deferred_capacity`
+   * at answer time; the plan's domains and a `skipped_<reason>` outcome land in the job history.
+   */
   for (const group of coverage.groups) {
     const brand = pickFirstTrimmed(group?.brand);
+    const groupMarket = group?.market || market;
     const preferredTitles = uniqueStrings(group?.preferredTitles, ASYNC_BACKFILL_TITLE_LIMIT);
-    const jobKey = buildBackfillJobKey({ brand, market: group?.market || market });
-    // eslint-disable-next-line no-await-in-loop
-    const sourcePlan = await resolveSourcePlan({
-      brand,
-      market: group?.market || market,
-      preferredTitles,
-      ctx,
-      rows: Array.isArray(group?.rows) ? group.rows : [],
-      logger,
-    });
-    if (!sourcePlan?.ok) {
-      brandResults.push({
-        brand,
-        status: `skipped_${pickFirstTrimmed(sourcePlan?.reason, 'unknown')}`,
-        preferred_titles: preferredTitles,
-        evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-      });
-      continue;
-    }
+    const jobKey = buildBackfillJobKey({ brand, market: groupMarket });
     if (!canEnqueueJob(jobKey, nowMs)) {
       brandResults.push({
         brand,
         status: 'deduped',
         preferred_titles: preferredTitles,
         evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-        source_domain: sourcePlan.primaryDomain || null,
+      });
+      continue;
+    }
+    if (state.inFlight.size >= ASYNC_BACKFILL_MAX_IN_FLIGHT) {
+      brandResults.push({
+        brand,
+        status: 'deferred_capacity',
+        preferred_titles: preferredTitles,
+        evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
       });
       continue;
     }
@@ -1175,8 +1226,6 @@ async function enqueueRecoAlternativesAuthorityBackfill({
       status: 'enqueued',
       preferred_titles: preferredTitles,
       evidence_search_queries: uniqueStrings(group?.evidenceSearchQueries, 12),
-      source_domain: sourcePlan.primaryDomain || null,
-      fallback_domains: uniqueStrings(sourcePlan.fallbackDomains, 8),
     });
 
     let settle;
@@ -1187,9 +1236,25 @@ async function enqueueRecoAlternativesAuthorityBackfill({
     setImmediate(async () => {
       let result = null;
       try {
+        const sourcePlan = await resolveSourcePlan({
+          brand,
+          market: groupMarket,
+          preferredTitles,
+          ctx,
+          rows: Array.isArray(group?.rows) ? group.rows : [],
+          logger,
+        });
+        if (!sourcePlan?.ok) {
+          recordHistory({
+            job_key: jobKey,
+            brand,
+            status: `skipped_${pickFirstTrimmed(sourcePlan?.reason, 'unknown')}`,
+          });
+          return;
+        }
         result = await runJob({
           brand,
-          market: group?.market || market,
+          market: groupMarket,
           preferredTitles,
           sourcePlan,
           evidenceSearchQueries: uniqueStrings(group?.evidenceSearchQueries, 24),
@@ -1203,6 +1268,8 @@ async function enqueueRecoAlternativesAuthorityBackfill({
           mode: pickFirstTrimmed(result?.mode),
           report_path: pickFirstTrimmed(result?.report_path),
           applied_seed_ids: Array.isArray(result?.applied_seed_ids) ? result.applied_seed_ids : [],
+          source_domain: sourcePlan.primaryDomain || null,
+          fallback_domains: uniqueStrings(sourcePlan.fallbackDomains, 8),
         });
       } catch (err) {
         recordHistory({
@@ -1211,14 +1278,21 @@ async function enqueueRecoAlternativesAuthorityBackfill({
           status: 'failed',
           error: err?.message || String(err),
         });
-        logger?.warn?.(
-          {
-            err: err?.message || String(err),
-            brand,
-            market: group?.market || market,
-          },
-          'aurora bff: alternatives authority backfill failed',
-        );
+        // Nothing awaits this job: setImmediate drops its promise, so a throw that escapes here is an
+        // unhandled rejection (a process crash under Node's default). The logger is the caller's, so a
+        // throwing one is contained too.
+        try {
+          logger?.warn?.(
+            {
+              err: err?.message || String(err),
+              brand,
+              market: groupMarket,
+            },
+            'aurora bff: alternatives authority backfill failed',
+          );
+        } catch (_) {
+          // the history entry above already records the failure
+        }
       } finally {
         state.inFlight.delete(jobKey);
         settle(result);
@@ -1230,8 +1304,8 @@ async function enqueueRecoAlternativesAuthorityBackfill({
     ? 'enqueued'
     : brandResults.some((item) => item.status === 'deduped')
       ? 'deduped'
-      : brandResults.some((item) => String(item.status || '').startsWith('skipped_'))
-        ? 'blocked'
+      : brandResults.some((item) => item.status === 'deferred_capacity')
+        ? 'deferred'
         : 'not_needed';
   return {
     ...baseLedger,
@@ -1255,6 +1329,8 @@ function resetRecoAlternativesAuthorityBackfillStateForTest() {
   state.history.length = 0;
   state.runnerOverride = null;
   state.sourcePlanResolverOverride = null;
+  state.sourceDiscoveryTransportOverride = null;
+  state.sourceDiscoveryFetch = null;
 }
 
 module.exports = {
@@ -1277,6 +1353,12 @@ module.exports = {
     },
     setSourcePlanResolverForTest(fn) {
       state.sourcePlanResolverOverride = typeof fn === 'function' ? fn : null;
+    },
+    // Swaps what is UNDER the fence (the axios instance and/or the DNS lookup), never the fence itself:
+    // the guess probe always goes through createPublicUrlFetch.
+    setSourceDiscoveryTransportForTest({ axiosInstance, lookup } = {}) {
+      state.sourceDiscoveryTransportOverride = { axiosInstance, lookup };
+      state.sourceDiscoveryFetch = null;
     },
     buildBrandDomainGuessCandidates,
     discoverBrandSourcePlanByGuess,
