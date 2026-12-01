@@ -949,15 +949,62 @@ function* runtimeFiles(dir) {
   }
 }
 
-test('the seller checks are not wired (P6 wires them): the live lane\'s shadow modules and the catalog-result marker are the only liveLane imports, each from its one file', () => {
+// The liveLane modules a file loads: require, require.resolve, import() and import/export ... from, by a path that names
+// the folder or by a relative path that lands in it (a file of the folder naming its neighbour './x').
+const LIVE_LANE_DIR = 'src/services/liveLane';
+function liveLaneImports(src, rel) {
+  const names = new Set();
+  const specifiers = [
+    ...src.matchAll(/\b(?:require(?:\.resolve)?|import)\s*\(\s*['"`]([^'"`]+)['"`]/g),
+    ...src.matchAll(/\b(?:from|import)\s*['"]([^'"]+)['"]/g),
+  ].map((m) => m[1]);
+  for (const spec of specifiers) {
+    const at = spec.startsWith('.') ? path.posix.join(path.posix.dirname(rel), spec) : spec;
+    const i = at.indexOf('liveLane/');
+    if (i >= 0 && (at.startsWith(`${LIVE_LANE_DIR}/`) || !spec.startsWith('.'))) names.add(at.slice(i + 9).replace(/\.[cm]?[jt]s$/, ''));
+  }
+  return names;
+}
+
+test('the import scan sees every way a file can name a live lane module, from inside the folder and from outside it', () => {
+  const inside = `${LIVE_LANE_DIR}/getOffersLiveLane.js`;
+  const outside = 'src/agentSignals/x.js';
+  for (const [rel, line] of [
+    [inside, "const c = require('./sellerAdmissionClient');"],
+    [inside, 'const c = require( "./sellerAdmissionClient.js" );'],
+    [inside, "const c = require ('./sellerAdmissionClient');"],
+    [inside, "require.resolve('./sellerAdmissionClient')"],
+    [inside, "const c = await import('./sellerAdmissionClient.js');"],
+    [inside, 'await import(`./sellerAdmissionClient.mjs`)'],
+    [inside, "import { c } from './sellerAdmissionClient.js';"],
+    [inside, "import './sellerAdmissionClient.js';"],
+    [inside, "export * from './sellerAdmissionClient.js';"],
+    [inside, "require('../liveLane/sellerAdmissionClient')"],
+    [outside, "require('../services/liveLane/sellerAdmissionClient')"],
+    [outside, "await import('../services/liveLane/sellerAdmissionClient.js')"],
+    ['src/server.js', "require('./services/liveLane/sellerAdmissionClient')"],
+    ['mcp-server/src/x.mjs', "import c from '../../src/services/liveLane/sellerAdmissionClient.js';"],
+  ]) assert.deepEqual([...liveLaneImports(line, rel)], ['sellerAdmissionClient'], `${rel}: ${line}`);
+  for (const [rel, line] of [[outside, "require('./sellerAdmissionClient')"], [inside, "require('../doorRelay/relayFetch')"],
+    [inside, "const s = './sellerAdmissionClient';"]]) assert.deepEqual([...liveLaneImports(line, rel)], [], `${rel}: ${line}`);
+});
+
+test('no file of the live lane loads a module by a computed name (the scan could not read it)', () => {
+  for (const file of runtimeFiles(path.join(ROOT, LIVE_LANE_DIR))) {
+    const code = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const m of code.matchAll(/\b(?:require(?:\.resolve)?|import)\s*\(\s*([^)]*)\)/g)) {
+      assert.match(m[1], /^['"][^'"]+['"]\s*$/, `${path.basename(file)}: ${m[0]}`);
+    }
+  }
+});
+
+test('the seller checks are not wired (P6 wires them): outside the folder only the shadow modules and the catalog-result marker are loaded, by the files named here', () => {
   const importers = {};
   for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
     for (const file of runtimeFiles(path.join(ROOT, root))) {
       const rel = path.relative(ROOT, file).split(path.sep).join('/');
       const src = fs.readFileSync(file, 'utf8');
-      for (const m of src.matchAll(/require\(\s*['"]([^'"]*liveLane\/[^'"]+)['"]/g)) {
-        (importers[m[1].replace(/^.*liveLane\//, '').replace(/\.js$/, '')] ||= []).push(rel);
-      }
+      for (const name of liveLaneImports(src, rel)) (importers[name] ||= []).push(rel);
       if (/claimCatalogResultMarker\s*\(/.test(src) && !rel.endsWith('liveLane/catalogResultMark.js')) {
         (importers.claimers ||= []).push(rel);
       }
@@ -965,13 +1012,16 @@ test('the seller checks are not wired (P6 wires them): the live lane\'s shadow m
   }
   for (const list of Object.values(importers)) list.sort();
   assert.deepEqual(importers, {
-    catalogResultMark: ['src/services/shopifyGlobalCatalogLane.js'],
+    catalogResultMark: ['src/services/liveLane/sellerDoorFacts.js', 'src/services/shopifyGlobalCatalogLane.js'],
     claimers: ['src/services/shopifyGlobalCatalogLane.js'],
-    // The live lane's own shadow (LIVE_LANE_SERVE) lives in the same folder and is wired. It uses none of the live checks
-    // (sellerDoorFacts, sellerFullChecks, sellerAdmissionClient, sellerRegistrableHost): those still have no importer.
-    getOffersAnchor: ['src/agentSignals/intelligenceReads.js'],
+    // The live checks use each other, and nothing else uses them: no importer outside these three, sellerAdmissionClient
+    // and sellerFullChecks none at all. The live lane's own shadow (LIVE_LANE_SERVE) lives in the same folder, is wired, and
+    // uses none of them.
+    sellerDoorFacts: ['src/services/liveLane/sellerAdmissionClient.js'],
+    sellerRegistrableHost: ['src/services/liveLane/sellerDoorFacts.js'],
+    getOffersAnchor: ['src/agentSignals/intelligenceReads.js', 'src/services/liveLane/getOffersLiveLane.js'],
     getOffersLiveLane: ['src/server.js'],
-    partnerDoorScope: ['src/server.js'],
+    partnerDoorScope: ['mcp-server/src/globalCatalogShadowDoor.js', 'src/server.js'],
   });
 });
 
