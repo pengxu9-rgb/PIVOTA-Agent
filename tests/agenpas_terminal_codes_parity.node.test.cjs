@@ -31,6 +31,7 @@ const BACKEND = Object.freeze({ a2a: MIRROR.a2a, reap: MIRROR.reap });
 const COPY = Object.freeze({
   not_started: { kind: 'not_started', title: "This purchase didn't go through", message: "It couldn't be completed, so nothing was ordered or charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
   address_timed_out: { kind: 'address_timed_out', title: 'This purchase expired', message: "The shipping address wasn't given in time, so nothing was ordered or charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
+  terms_timed_out: { kind: 'terms_timed_out', title: 'This purchase expired', message: "The terms weren't accepted in time, so nothing was ordered.", retry_hint: true, outcome_unknown: false },
   address_not_collected: { kind: 'address_not_collected', title: "This purchase didn't go through", message: "We can't take the shipping address here any more, so nothing was ordered or charged. Go back to the chat to start again.", retry_hint: true, outcome_unknown: false },
   expired_unused: { kind: 'expired_unused', title: 'This purchase expired', message: "It wasn't completed in time, so nothing was ordered or charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
   refused_before_order: { kind: 'refused_before_order', title: "This purchase couldn't be started", message: "The store couldn't take this purchase as it was asked for, so nothing was ordered or charged. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
@@ -50,6 +51,11 @@ const PINNED = [
   ['a2a', 'expired', 'shipping_address_expired', 'address_timed_out'],
   ['a2a', 'expired', 'shipping_address_not_collected', 'address_not_collected'],
   ['a2a', 'expired', 'stale', 'expired_unused'],
+  ['a2a', 'failed', 'shipping_market_mismatch', 'details_needed'],
+  ['a2a', 'refused', 'checkout_ceiling_unconfigured', 'checkout_refused'],
+  // Listed before the backend change that writes them is merged: not in the mirror until it is regenerated there.
+  ['a2a', 'expired', 'card_consent_expired', 'terms_timed_out'],
+  ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],
   ['a2a', 'failed', 'contact_purged', 'details_needed'],
   ['a2a', 'failed', 'token_payer_missing', 'details_needed'],

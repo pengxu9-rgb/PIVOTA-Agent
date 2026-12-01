@@ -802,7 +802,7 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     'operator_confirmed_declined',
     // A2A pre-store failures listed in the fix round (pivota-backend a2a_rail_worker.py, all before any confirm).
     'binding_page_invalid', 'approval_page_invalid', 'vic_page_missing', 'vic_page_invalid', 'vic_amount_invalid',
-    'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted',
+    'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted', 'binding_not_started',
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',

@@ -211,12 +211,12 @@ whose codes are built at run time):
   state's generic wording, never "nothing was ordered") and the operator's `manual_provider_expired` (reads "checking").
 
 The new A2A codes: `shipping_address_expired` ("The shipping address wasn't given in time, so nothing was ordered or
-charged."), `shipping_address_not_collected` (opened -> expired when capture was turned off while the row waited, and the address
+charged."), `card_consent_expired` ("The terms weren't accepted in time, so nothing was ordered."), `shipping_address_not_collected` (opened -> expired when capture was turned off while the row waited, and the address
 POST's 409: "We can't take the shipping address here any more, so nothing was ordered or charged."), `stale` (the expiry sweep: "nothing was ordered or charged"), `buyer_email_required`,
-`contact_purged`, `token_payer_missing` ("Some details were missing"), `buyer_approval_missing` / `token_id_unstorable`
+`contact_purged`, `token_payer_missing`, `shipping_market_mismatch` ("Some details were missing"), `checkout_ceiling_unconfigured` ("Our payment partner couldn't take this purchase"), `buyer_approval_missing` / `token_id_unstorable`
 (a token minted with no buyer approval step: "Our payment partner couldn't take this purchase"), `attempts_exhausted`,
 the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
-`vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted` ("no order
+`vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted`, `binding_not_started` ("no order
 was sent"), the dead-card statuses `card_binding_failed|disabled|expired` ("Your card couldn't be used"), and
 `vic_checkout_failed` (the rail answered "failed" in `paying`: the generic wording, never "no order was sent").
 On the `rp_` rail: `pilot_scope_invalid` / `pilot_scope_refused` (a `_row_scope` refusal before the checkout create:
