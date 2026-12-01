@@ -75,6 +75,8 @@
  */
 
 const { majorUnitsOf } = require('./merchantVariantSource');
+// The catalog-result marker is handed out once; this lane claims it here, at load (./liveLane/catalogResultMark.js).
+const markCatalogResult = require('./liveLane/catalogResultMark').claimCatalogResultMarker(module);
 
 const SOURCE = 'shopify_global_catalog';
 const MODE_FLAG = 'SHOPIFY_GLOBAL_CATALOG_LANE';
@@ -855,8 +857,30 @@ function catalogVariantToOffer(product, variant) {
   };
 }
 
+/**
+ * THE RESULTS OF ONE CATALOG ANSWER, MARKED. Parses one transport answer the way the lane reads it (classifySearchAnswer)
+ * and maps each variant of each product with the pure catalogVariantToOffer, then marks each offer object as a catalog
+ * result with a frozen snapshot of what it names (./liveLane/catalogResultMark.js). Only objects that came out of
+ * here are results: ADR-033 Amendment 1 item 3 reads a seller's own door only for a seller a catalog answer named.
+ * Nothing is kept; wired to nothing yet (the live lane's later step uses it).
+ */
+function catalogResultsFromAnswer(answer) {
+  const classified = classifySearchAnswer(answer);
+  if (classified.reason !== REASON.OK) return [];
+  const out = [];
+  for (const product of classified.products) {
+    if (!isPlainObject(product)) continue;
+    for (const variant of (Array.isArray(product.variants) ? product.variants : []).filter(isPlainObject)) {
+      const offer = catalogVariantToOffer(product, variant);
+      if (offer) out.push(markCatalogResult(offer));
+    }
+  }
+  return out;
+}
+
 module.exports = {
   createShopifyGlobalCatalogLane,
+  catalogResultsFromAnswer,
   readMode,
   sampleOneIn,
   gatewayMaxInstances,
