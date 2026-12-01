@@ -970,7 +970,8 @@ function makeGetOffers(deps = {}) {
     };
     // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it.
     fireLiveLane(liveLaneCall, {
-      market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals, productId,
+      market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
+      productId: resolvedPartnerId || productId,
     });
     // The caller's own inputs as the backend echoed them, for the live lane (a later PR): on an internal,
     // non-enumerable field only, so no answer an agent sees carries them.

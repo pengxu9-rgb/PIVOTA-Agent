@@ -469,6 +469,41 @@ test('on: the live-cart second pass asks for the RESOLVED product (and variant) 
   assert.ok(Array.isArray(second.live_verifications) && second.live_verifications.length === 1);
 });
 
+// The live lane (LIVE_LANE_SERVE=shadow) names the product by the served offer's own id; the call's id is only its
+// fallback. For a partner input that fallback is the product the backend resolved, for any other call it is the
+// product_id that was sent.
+for (const [name, dep, payload, input, resolution, expected] of [
+  ['a resolved partner input: the resolved product', true, { gtin: EAN13 }, { product_id: SIG_A, sku_id: null },
+    { by: 'gtin', status: 'resolved' }, SIG_A],
+  ['a product_id call: the product_id sent', true, { product_id: 'prod_sent' }, { product_id: 'prod_sent' }, undefined, 'prod_sent'],
+  ['a product_id beside a partner input: the product_id sent', true, { product_id: 'prod_sent', gtin: EAN13 },
+    { product_id: 'prod_sent' }, undefined, 'prod_sent'],
+  ['partner input off: a product_id call is unchanged', false, { product_id: 'prod_sent', gtin: EAN13 },
+    { product_id: 'prod_sent' }, undefined, 'prod_sent'],
+]) {
+  for (const own of [null, 'prod_of_the_offer']) {
+    test(`the live lane's anchor, ${name}${own ? ' (the served offer\'s own id wins)' : ''}`, async () => {
+      const seen = [];
+      const liveLane = {
+        mode: () => 'shadow',
+        doorCall: () => ({ synthetic: false, startedAtMs: 1, memo: new Map() }),
+        now: () => 1,
+        observe: (args) => { seen.push(args); },
+      };
+      const offer = sampleOffer(own ? { source: { product_id: own } } : {});
+      const r = recorder(mapOffersResolveResponse({
+        status: 'success', input, offers: [offer], ...(resolution ? { subject_resolution: resolution } : {}),
+      }));
+      const answer = await makeGetOffers({ partnerInputEnabled: () => dep, fetchOffers: r.fetchOffers, liveLane })({
+        payload: { ...payload, market: 'US' },
+      });
+      assert.equal(answer.metadata.offer_count, 1);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].anchor.product_id, own || expected);
+    });
+  }
+}
+
 test('FLAG_MANIFEST: the backend switch goes on only after migration 306', () => {
   const manifest = fs.readFileSync(path.join(__dirname, '..', 'docs', 'agent-checkout', 'FLAG_MANIFEST.md'), 'utf8');
   const row = manifest.split('\n').find((l) => l.startsWith('| `OFFERS_RESOLVE_PARTNER_INPUT` |'));
