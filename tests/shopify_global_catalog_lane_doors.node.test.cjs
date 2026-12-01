@@ -9,6 +9,7 @@
 // The doors are offline (tests/_support/priceLogDoors.cjs). The catalog and its token endpoint are a fake
 // globalThis.fetch (the catalog client reads it per call while the relay switch is off); nothing reaches Shopify.
 
+const crypto = require('node:crypto');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPriceLogDoors, QUERY, maskIds } = require('./_support/priceLogDoors.cjs');
@@ -17,7 +18,6 @@ const TOKEN_ENDPOINT = 'https://api.shopify.com/auth/access_token';
 const CATALOG_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
 
 const doors = createPriceLogDoors({
-  port: 3979,
   env: {
     SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: '1',
     SHOPIFY_CATALOG_CLIENT_ID: 'client-id-fixture',
@@ -71,6 +71,12 @@ async function sendWith(mode, request) {
   return { ...out, catalog: [...catalogCalls], shadowLines };
 }
 
+// What a failed count needs said: which answer came back, and what the doors sent while it was made.
+const evidence = (name, out) => `${name}: status ${out.status}, body ${Buffer.byteLength(String(out.text))} bytes sha256 `
+  + `${crypto.createHash('sha256').update(String(out.text)).digest('hex').slice(0, 16)}, loopback calls ${out.headers.length}, `
+  + `backend calls ${out.backend.length}, catalog calls ${out.catalog.length}, shadow lines ${out.shadowLines.length}, `
+  + `request ids ${JSON.stringify([...new Set(out.lines.map((l) => l.request_id).filter(Boolean))])}`;
+
 const CASES = ['mcp_search', 'ucp_search', 'public_search', 'mcp_get_offers', 'rest_search', 'invoke_overlaid_elsewhere'];
 
 test('every door answers byte for byte the same with the lane off and in shadow', async () => {
@@ -87,7 +93,10 @@ test('in shadow only the partner searches send one catalog search; the log line 
   const expected = { mcp_search: 1, ucp_search: 1, public_search: 0, mcp_get_offers: 0, rest_search: 0, invoke_overlaid_elsewhere: 0 };
   for (const name of CASES) {
     const out = await sendWith('shadow', doors.CASES[name]);
-    assert.equal(out.catalog.length, expected[name], name);
+    // The answer first: a count is about nothing when the answer did not come from this app.
+    assert.equal(out.status, 200, evidence(name, out));
+    assert.ok(String(out.text).length > 2, evidence(name, out));
+    assert.equal(out.catalog.length, expected[name], evidence(name, out));
     if (expected[name]) {
       assert.equal(out.catalog[0].params.name, 'search_catalog');
       assert.equal(JSON.stringify(out.catalog[0]).includes('catalog_id'), false);
