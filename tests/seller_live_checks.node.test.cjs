@@ -949,7 +949,7 @@ function* runtimeFiles(dir) {
   }
 }
 
-test('not wired: no runtime file uses the live checks yet (P6 wires them), and the marker is claimed by the catalog lane only', () => {
+test('the seller checks are not wired (P6 wires them): the live lane\'s shadow modules and the catalog-result marker are the only liveLane imports, each from its one file', () => {
   const importers = {};
   for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
     for (const file of runtimeFiles(path.join(ROOT, root))) {
@@ -967,6 +967,11 @@ test('not wired: no runtime file uses the live checks yet (P6 wires them), and t
   assert.deepEqual(importers, {
     catalogResultMark: ['src/services/shopifyGlobalCatalogLane.js'],
     claimers: ['src/services/shopifyGlobalCatalogLane.js'],
+    // The live lane's own shadow (LIVE_LANE_SERVE) lives in the same folder and is wired. It uses none of the live checks
+    // (sellerDoorFacts, sellerFullChecks, sellerAdmissionClient, sellerRegistrableHost): those still have no importer.
+    getOffersAnchor: ['src/agentSignals/intelligenceReads.js'],
+    getOffersLiveLane: ['src/server.js'],
+    partnerDoorScope: ['src/server.js'],
   });
 });
 
