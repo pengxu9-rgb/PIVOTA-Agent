@@ -319,6 +319,11 @@ describe('merchant-facing outbound inventory', () => {
     'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1 },
     // axios public-URL lane (LATER PHASE, above), and one node:https request to the Gemini REST API (not a merchant).
     'src/auroraBff/routes.js': { axios_public_lane: 1, raw_https: 1 },
+    // LATER PHASE, with the lane above: the reco backfill's brand-domain guess probe (background job). It dials store
+    // domains guessed from model-named brands, so it belongs on the relay's egress in the end, but it cannot move as it
+    // is: it reads only where a redirect chain LANDS (the relay returns a 3xx unfollowed) and allows 5 MiB decoded (the
+    // relay's body cap is 1 MiB). Until then it leaves from the gateway's own egress, behind the public-only fence.
+    'src/auroraBff/recoAlternativesAuthorityBackfill.js': { axios_public_lane: 1 },
   };
   // Files whose code names a merchant-door path AND makes a generic fetch/axios call.
   const MERCHANT_PATH_RE = /\/\.well-known\/ucp|products\.json|\/admin\/api\/|\/api\/ucp\/mcp|\/cart\.js|\.myshopify\.com/;
