@@ -426,6 +426,83 @@ test('a public link and a platform seller.domain, the endpoint on a third host: 
   assert.equal(calls.length, 1);
 });
 
+// THE FENCE EXCEPTION: the endpoint may sit on the catalog's seller.domain only when the discovery started at the LINK.
+
+const PLATFORM_MCP = `https://${PLATFORM_SELLER}/api/ucp/mcp`;
+const pairRead = (endpoint, over = {}, spec = {}) => read(door({ profile: envelope(200, profile(endpoint)), ...over }),
+  { results: found([{ domain: PLATFORM_SELLER, ...spec }]) });
+
+test('pair proven: the LINK host\'s own profile names its endpoint on the seller.domain the catalog gave', async () => {
+  const { out, calls } = await pairRead(PLATFORM_MCP);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(out.pair, 'proven');
+  assert.deepEqual(calls.map((c) => c.host), [SHOP, PLATFORM_SELLER], 'discovered at the link, looked up at the endpoint it named');
+  assert.equal(out.host, SHOP);
+  assert.equal(out.seller_host, PLATFORM_SELLER);
+});
+
+test('pair proven: both seller keys go to the gate', async () => {
+  const { out } = await pairRead(PLATFORM_MCP);
+  const reads = listingAdmissionReads(out, { brand: 'Zqbrand', variantIds: [V1] });
+  assert.deepEqual(reads.map((r) => doorReadSnapshot(r).host), [SHOP, PLATFORM_SELLER]);
+});
+
+for (const [name, endpoint] of [
+  ['a subdomain of the seller.domain', `https://api.${PLATFORM_SELLER}/mcp`],
+  ['a port of the seller.domain', `https://${PLATFORM_SELLER}:8443/api/ucp/mcp`],
+  ['another tenant of the same platform', 'https://zq-other.myshopify.com/api/ucp/mcp'],
+  ['the platform itself', 'https://myshopify.com/api/ucp/mcp'],
+  ['a name that ends like the seller.domain', `https://x${PLATFORM_SELLER}/api/ucp/mcp`],
+]) {
+  test(`pair not proven: an endpoint on ${name}`, async () => {
+    const { out, calls } = await pairRead(endpoint);
+    assert.equal(out.skip, SKIP.PAIR_UNKNOWN);
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('pair not proven: a seller.domain that is a bare platform is nobody\'s domain', async () => {
+  const { out } = await pairRead('https://myshopify.com/api/ucp/mcp', {}, { domain: 'myshopify.com' });
+  assert.equal(out.skip, SKIP.PAIR_UNKNOWN);
+});
+
+test('not accepted: the seller.domain\'s own profile naming another host (the link is on the seller.domain)', async () => {
+  // Discovery starts at the link, which here IS the platform host; its profile names the public domain. Refused: the
+  // exception never runs from a seller.domain to a public host.
+  const { out, calls } = await read(door({ profile: envelope(200, profile(`https://${SELLER}/api/ucp/mcp`)) }),
+    { results: found([{ link: PLATFORM_SELLER, domain: PLATFORM_SELLER }]) });
+  assert.equal(out.skip, SKIP.ENDPOINT_OFF_SELLER);
+  assert.deepEqual(calls.map((c) => c.host), [PLATFORM_SELLER]);
+});
+
+test('not accepted: a platform tenant as the link, its profile naming a public seller.domain (a tenant does not speak for a public domain)', async () => {
+  const { out, calls } = await read(door(), { results: found([{ link: PLATFORM_SELLER, domain: SELLER }]) });
+  assert.equal(out.skip, SKIP.PAIR_UNKNOWN);
+  assert.deepEqual(calls.map((c) => c.host), [PLATFORM_SELLER]);
+});
+
+for (const status of [301, 302, 307, 308]) {
+  test(`not accepted: a ${status} from the link's profile to the seller.domain's`, async () => {
+    const { out, calls } = await pairRead(PLATFORM_MCP, { profile: envelope(status, '', [['location', `https://${PLATFORM_SELLER}/.well-known/ucp`]]) });
+    assert.equal(out.skip, SKIP.DOOR_ERROR);
+    assert.deepEqual(calls.map((c) => c.host), [SHOP]);
+  });
+}
+
+test('not accepted: a redirect on the lookup at the proven endpoint', async () => {
+  const { out, calls } = await pairRead(PLATFORM_MCP, { lookup: envelope(302, '', [['location', 'https://zq-third.invalid/mcp']]) });
+  assert.equal(out.skip, SKIP.DOOR_ERROR);
+  assert.deepEqual(calls.map((c) => c.host), [SHOP, PLATFORM_SELLER]);
+});
+
+test('the exception is not readSellerDoorFacts\': that reader still refuses an endpoint off its own seller host', async () => {
+  const [result] = found([{ domain: SHOP }]);
+  const r = fakeRelay(door({ profile: envelope(200, profile(PLATFORM_MCP)) }));
+  const out = await doorFacts.readSellerDoorFacts({ result, brand: 'Zqbrand', market: 'US', budgetMs: 2000 },
+    { env: RELAY_ON, relayFetchFromEnv: r.relayFetchFromEnv });
+  assert.deepEqual(out, { ok: false, skip: SKIP.ENDPOINT_OFF_SELLER });
+});
+
 // ── the admission inputs of a listing read ─────────────────────────────────────────────────────────────────
 
 test('admission inputs: marked, the door\'s currency and stock, brand_listed always null, one key for one domain', async () => {

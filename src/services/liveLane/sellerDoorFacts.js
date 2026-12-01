@@ -412,13 +412,21 @@ function listingRequest(results) {
 
 /**
  * Do the link's host and the catalog's seller.domain belong to one seller, as this profile states it?
- *   'same'  they are one registrable domain, and the endpoint is on it (the fence of readSellerDoorFacts)
- *   null    anything else
+ *   'same'    they are one registrable domain, and the endpoint is on it (the fence of readSellerDoorFacts)
+ *   'proven'  THE ONE EXCEPTION TO THAT FENCE: they are two, and the LINK host's own profile names an MCP endpoint on
+ *             exactly the seller.domain (no subdomain of it, no port). The discovery started at the link's host, so it
+ *             is the public domain itself that states the pair. The reverse is never read: no discovery starts at a
+ *             seller.domain that is not the link's, and a platform tenant's profile (a *.myshopify.com link) cannot
+ *             name a public domain as its own
+ *   null      anything else: the pair is not stated. A redirect states nothing (none is followed)
  */
 function pairStated({ endpoint, host, sellerHost }) {
   const endpointHost = endpoint.hostname.toLowerCase().replace(/\.+$/, '');
   const onePublicDomain = host === sellerHost || sellerRegistrableHost(host) === sellerRegistrableHost(sellerHost);
-  return onePublicDomain && endpointOnSeller(endpointHost, host) ? 'same' : null;
+  if (onePublicDomain) return endpointOnSeller(endpointHost, host) ? 'same' : null;
+  const publicLink = !host.endsWith('.myshopify.com');
+  const onSellerDomain = endpointHost === sellerHost && endpoint.port === '' && sellerRegistrableHost(sellerHost) !== null;
+  return publicLink && onSellerDomain ? 'proven' : null;
 }
 
 const textOf = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -519,6 +527,7 @@ function endpointOfProfile(found, asked) {
  * variant ids and a country only. The relay, the fences, the budget and the redirects are readSellerDoorFacts' own.
  *
  * The discovery starts at the LINK's host (the page the buyer would open), never at the seller.domain the catalog gave.
+ * Only then may the MCP endpoint sit on that seller.domain (pairStated: 'proven'); every other fence is unchanged.
  *
  * @param {{ results: object[], market: string, budgetMs: number }} input  results the catalog lane marked
  * @param {{ env?: object, now?: () => number, relayFetchFromEnv?: Function, createClient?: Function }} [deps]
