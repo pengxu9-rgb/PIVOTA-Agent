@@ -27,6 +27,8 @@
  *      SHOPIFY_GLOBAL_CATALOG_LANE_QUERY=none withholds it, exactly as for the search shadow.
  *   2. The search: the catalog lane INSTANCE the door view uses (its bucket, in-flight cap, 1.5 s budget and
  *      breaker: Shopify's per-client limit is one limit, so there is never a second bucket), for `country = market`.
+ *      It is given that 1.5 s budget WHOLE, so a live timeout counts toward the breaker like any other; a call with
+ *      under 500 ms of its 5 s left is not searched at all (`budget_spent`).
  *   3. The candidates: each variant mapped by catalogVariantToOffer; a variant whose seller (by any host it is named
  *      by) the answer already served is dropped; at most LIVE_LANE_MAX_STORES distinct seller hosts (default 3) and
  *      at most MAX_CANDIDATES (8) candidates.
@@ -554,8 +556,7 @@ function createGetOffersLiveLane(options = {}) {
       if (!query) { fields.skip_reason = 'anchor_no_title'; return finish('skipped'); }
       const lane = laneOf();
       if (!lane || typeof lane.searchForLiveLane !== 'function') { fields.skip_reason = 'no_catalog_lane'; return finish('skipped'); }
-      const searchBudget = Math.min(CALL_BUDGET_MS, remaining() - JUDGE_MARGIN_MS);
-      if (searchBudget < MIN_STAGE_MS) { fields.skip_reason = 'budget_spent'; return finish('skipped'); }
+      if (remaining() - JUDGE_MARGIN_MS < MIN_STAGE_MS) { fields.skip_reason = 'budget_spent'; return finish('skipped'); }
 
       const served = normalOfferDomains(servedOffers);
       const anchorHost = hostOf(anchor.host);
@@ -563,7 +564,9 @@ function createGetOffersLiveLane(options = {}) {
       fields.served_host_count = served.size;
 
       const s0 = now();
-      const found = await lane.searchForLiveLane({ query, country: fields.market, budgetMs: searchBudget });
+      // The catalog lane's own call budget, whole, however late this call is: nobody waits for a shadow, a cap shorter
+      // than a real search measures the cap, and a timeout on a shortened cap would never reach the lane's breaker.
+      const found = await lane.searchForLiveLane({ query, country: fields.market, budgetMs: CALL_BUDGET_MS });
       fields.search_ms = Math.max(0, now() - s0);
       fields.search_reason = found && typeof found.reason === 'string' ? found.reason : 'error';
       fields.search_http_status = found && Number.isInteger(found.http_status) ? found.http_status : null;

@@ -59,10 +59,10 @@
  *     SEARCH_SHADOW_FLOOR_SHARE (0.3) of the limit, however many get_offers calls arrive, and uses all 0.5 when the
  *     live lane is idle;
  *   - a live call has its own in-flight slot (MAX_IN_FLIGHT_LIVE), so it never holds the shadow's;
- *   - a live call that timed out on a budget SHORTER than CALL_BUDGET_MS (the rest of the get_offers call's 5 s)
- *     does not count toward the breaker (a slow judge or a late call is not Shopify failing), as the attribution
- *     lookups do for their own shortened budget; and a live call is NEVER the half-open probe: while the breaker is
- *     half-open, live calls are refused and the shadow probes;
+ *   - the get_offers live lane's shadow always asks with the whole CALL_BUDGET_MS, so its timeouts count toward the
+ *     breaker like this shadow's own. A caller that asks with a SHORTER budget does not count on a timeout (a late
+ *     call is not Shopify failing), as the attribution lookups do for their own shortened budget; and a live call is
+ *     NEVER the half-open probe: while the breaker is half-open, live calls are refused and the shadow probes;
  *   - SHOPIFY_GLOBAL_CATALOG_LANE off refuses live calls too: turning this lane off stops every catalog search.
  *
  * THE QUERY SENT (owner decision: scrub, then send). SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `none`

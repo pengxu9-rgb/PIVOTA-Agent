@@ -239,7 +239,7 @@ test('/mcp retry: one door call samples once, runs once, and its budget runs fro
   assert.equal(seen.length, 1, 'one catalog search for the door call');
   assert.equal(runs[0].startedAtMs, 46_000, 'the budget runs from the door start');
   assert.equal(runs[1].startedAtMs, 46_000);
-  assert.equal(seen[0].budgetMs, 1500 > 5000 - 4000 - 300 ? 700 : 1500, 'what is left of the door call\'s 5 s, less the margin');
+  assert.equal(seen[0].budgetMs, 1500, 'the catalog lane\'s own call budget, whole (H8)');
   // Two door calls: two draws, two runs.
   await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: 50_000 }, () => getOffers(ARGS));
   await settle();

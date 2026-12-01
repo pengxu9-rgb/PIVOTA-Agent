@@ -273,19 +273,22 @@ test('one bucket: the live lane never builds a catalog lane of its own', () => {
   assert.equal(/defaultGlobalCatalogLane/.test(src), false, 'the instance is injected by the wiring');
 });
 
-test('budget: the live search is handed at most the catalog lane\'s 1500 ms; less when the 5 s call budget is nearly spent', async () => {
+test('H8: the live search is handed the catalog lane\'s own 1500 ms, whole, however late the call; under 500 ms of the 5 s left it is not sent', async () => {
   const c = clock();
   const { l, calls } = buildCatalog({ c });
   const { lane } = buildLive({ c, catalogLane: l });
   await lane.run(input(c));
   assert.equal(calls[0].opts.budgetMs, 1500);
   c.advance(LIVE_PERIOD_MS);
-  await lane.run(input(c, { startedAtMs: c.now() - 4000 })); // 1000 left, 300 kept for the judge margin
-  assert.equal(calls[1].opts.budgetMs, 700);
+  await lane.run(input(c, { startedAtMs: c.now() - 4000 })); // 1000 left
+  assert.equal(calls[1].opts.budgetMs, 1500);
   c.advance(LIVE_PERIOD_MS);
-  const f = await lane.run(input(c, { startedAtMs: c.now() - 4600 })); // 400 left -> 100 for the search: skipped
+  await lane.run(input(c, { startedAtMs: c.now() - 4500 })); // 500 left: the last call that is searched
+  assert.equal(calls[2].opts.budgetMs, 1500);
+  c.advance(LIVE_PERIOD_MS);
+  const f = await lane.run(input(c, { startedAtMs: c.now() - 4501 })); // 499 left: skipped
   assert.equal(f.skip_reason, 'budget_spent');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 // --- candidates --------------------------------------------------------------------------------------------------
@@ -937,17 +940,24 @@ test('breaker: a live timeout on a SHORTENED budget never counts toward the shar
   }
   assert.equal(b.l.laneOutcomes()['breaker:opened'], 1);
   assert.equal(shadowSearch(b.l).reason, 'breaker_open');
-  // Through the lane: a late call's short budget is what reaches the transport, and the breaker stays closed.
-  const c3 = clock();
-  const d = buildCatalog({ c: c3, answer: TIMEOUT });
-  const { lane } = buildLive({ c: c3, catalogLane: d.l });
-  for (let i = 0; i < 4; i += 1) {
-    const f = await lane.run(input(c3, { startedAtMs: c3.now() - 4000 }));
+});
+
+test('H8: live timeouts through the lane count for the breaker, late calls included: two leave it closed, the third opens it', async () => {
+  const c = clock();
+  const d = buildCatalog({ c, answer: TIMEOUT });
+  const { lane } = buildLive({ c, catalogLane: d.l });
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(d.l.laneOutcomes()['breaker:opened'], undefined, `closed before timeout ${i + 1}`);
+    const f = await lane.run(input(c, { startedAtMs: c.now() - 4000 }));
     assert.equal(f.search_reason, 'timeout');
-    c3.advance(LIVE_PERIOD_MS);
+    assert.equal(d.calls[i].opts.budgetMs, 1500);
+    c.advance(LIVE_PERIOD_MS);
   }
-  assert.equal(d.calls[0].opts.budgetMs, 700);
-  assert.equal(d.l.laneOutcomes()['breaker:opened'], undefined);
+  assert.equal(d.l.laneOutcomes()['breaker:opened'], 1);
+  assert.equal(d.l.laneOutcomes()['live:timeout_not_counted'], undefined);
+  const refused = await lane.run(input(c));
+  assert.equal(refused.search_reason, 'breaker_open');
+  assert.equal(d.calls.length, 3, 'nothing is sent while it is open');
 });
 
 test('breaker: a live call is never the half-open probe; it is refused while half-open, and the shadow probes', async () => {
