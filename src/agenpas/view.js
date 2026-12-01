@@ -189,6 +189,9 @@ const FAILED_CODES = new Set([
   // or invalid; an unseen card-binding or token write past its reconcile limit (it "charged nothing").
   'binding_page_invalid', 'approval_page_invalid', 'vic_page_missing', 'vic_page_invalid', 'vic_amount_invalid',
   'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted',
+  // A2A: the card page was asked for three times after the buyer accepted the terms and none was kept (it ends the row
+  // in needs_payment_method, before any token or store step).
+  'binding_not_started',
   // An OPERATOR ended a held checkout after checking the provider's side: no order and no charge
   // (pivota-backend jobs/a2a_rail_operator.py). Its own wording below.
   'operator_confirmed_not_charged',
@@ -397,8 +400,10 @@ const REASON_GROUPS = [
     kind: 'checkout_refused',
     // `buyer_approval_missing` (A2A, quoting -> refused): the rail minted a token with no buyer approval step, which
     // this flow never uses (`token_id_unstorable` beside it: that token's id could not be kept). Nothing was charged.
+    // `checkout_ceiling_unconfigured` (A2A, quoting -> refused): no maximum can be built for the currency; before the
+    // order is locked, so no token is asked for and nothing is ordered.
     codes: ['checkout_currency_unsupported', 'checkout_ceiling_over_cap', 'checkout_ceiling_over_rail_limit',
-      'buyer_approval_missing', 'token_id_unstorable'],
+      'buyer_approval_missing', 'token_id_unstorable', 'checkout_ceiling_unconfigured'],
     title: "This purchase couldn't be started",
     message: "Our payment partner couldn't take this purchase. Go back to the chat for other options.",
     retry_hint: false,
@@ -418,9 +423,10 @@ const REASON_GROUPS = [
     kind: 'details_needed',
     // A2A: `buyer_email_required` (opened -> refused, no email to bind a card), `contact_purged` (opened /
     // needs_payment_method -> failed, the contact was deleted after its retention), `token_payer_missing` (the token
-    // needs the payer's name and email).
+    // needs the payer's name and email), `shipping_market_mismatch` (quoting / awaiting_authorization -> failed: the
+    // address is in another market than the currency. A token may exist by then, so nothing here speaks of one).
     codes: ['invalid_address', 'consent_required', 'vic_contact_missing', 'buyer_email_missing', 'buyer_email_required',
-      'contact_purged', 'token_payer_missing'],
+      'contact_purged', 'token_payer_missing', 'shipping_market_mismatch'],
     title: 'Some details were missing',
     message: 'The store needs a bit more information. Go back to the chat to check your details.',
     retry_hint: true,
@@ -430,7 +436,8 @@ const REASON_GROUPS = [
     // A2A `attempts_exhausted` (opened -> failed); rp_-rail `attempts_exhausted` and `contact_reentry_lapsed` (both SQL
     // statements require `checkout_dispatch_key IS NULL`: no checkout was ever sent).
     kind: 'not_started',
-    codes: ['attempts_exhausted', 'contact_reentry_lapsed'],
+    // A2A `approval_consent_missing` (quoting -> failed): the approval's terms were never accepted; no token was asked for.
+    codes: ['attempts_exhausted', 'contact_reentry_lapsed', 'approval_consent_missing'],
     title: "This purchase didn't go through",
     message: "It couldn't be completed, so nothing was ordered or charged. You can start again from the chat.",
     retry_hint: true,
@@ -441,6 +448,15 @@ const REASON_GROUPS = [
     codes: ['shipping_address_expired'],
     title: 'This purchase expired',
     message: "The shipping address wasn't given in time, so nothing was ordered or charged. You can start again from the chat.",
+    retry_hint: true,
+  },
+  {
+    // A2A `card_consent_expired` (expired): the card step's terms were not accepted in time (no card
+    // page was kept for the buyer, and no store step had begun).
+    kind: 'terms_timed_out',
+    codes: ['card_consent_expired'],
+    title: 'This purchase expired',
+    message: "The terms weren't accepted in time, so nothing was ordered.",
     retry_hint: true,
   },
   {
@@ -834,6 +850,22 @@ function railOf(src, detail, purchaseId) {
   return null;
 }
 
+/**
+ * What `quoted_total_minor` IS, for the page's words. A closed set that never falls back to the quote's wording:
+ *   allowance  `totals.ceiling_source` is exactly "allowance_v1": Pivota's own maximum (items + a shipping and a tax
+ *              allowance), not a total the store gave
+ *   quote      the Reap rail and nothing else says otherwise, and no ceiling_source: the store's own quoted total
+ *   unknown    everything else (a new source, the A2A rail with none, a body whose fields disagree on the rail)
+ */
+function ceilingOf(src, detail, totals, purchaseId) {
+  const source = totals.ceiling_source;
+  const ids = [src.rail_purchase_id, detail.id, purchaseId].filter((v) => typeof v === 'string');
+  const saysA2a = src.rail === 'a2a' || detail.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'));
+  if (source === 'allowance_v1') return 'allowance';
+  if ((source === undefined || source === null) && !saysA2a && railOf(src, detail, purchaseId) === 'reap') return 'quote';
+  return 'unknown';
+}
+
 /** The backend's consent block, validated field by field (a link off the legal hosts, or not https, is dropped). */
 function consentBlockOf(raw, legalHosts) {
   if (!isPlainObject(raw)) return null;
@@ -1060,6 +1092,7 @@ function buildView(body, {
       final_total_minor: amount(totals.final_total_minor),
       shipping_minor: amount(totals.shipping_minor),
       tax_minor: amount(totals.tax_minor),
+      ceiling: ceilingOf(src, detail, totals, purchaseId),
     },
     action,
     order,

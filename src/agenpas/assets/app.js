@@ -11,7 +11,7 @@
  * - Polls at the server's poll_after_seconds (2..15 s), backs off on errors, stops when the purchase is final or
  *   the link has expired, and polls at once when the buyer comes back to this tab or closes the popup.
  * - CONSENT (only when the API sends `consent`, i.e. AGENPAS_CONSENT_ENABLED is on and the backend asks for it): before
- *   the card or approval step, links to Pivota's Terms of Service and Privacy Policy, an UNCHECKED checkbox and
+ *   the card or approval step, links to the terms and the privacy notice, an UNCHECKED checkbox and
  *   "Agree and continue" (disabled until checked, and for a few seconds after the offer is first shown). The click
  *   POSTs {step, offer_id, issued_at} as JSON; the hosted page's button appears only once a later read carries its URL.
  */
@@ -168,6 +168,15 @@
 
   // ---- screens -------------------------------------------------------------------------------------------------
 
+  // The words for a store's own quote (the Reap rail) are only for a view that says so: `amounts.ceiling` "quote". Every
+  // other value, and none, reads the words that are true of a maximum we built ourselves.
+  function ceilingOf(view) {
+    return (view.amounts || {}).ceiling;
+  }
+  function storeQuoted(view) {
+    return ceilingOf(view) === 'quote';
+  }
+
   // The dark panel: the store, ONE amount, and the item. The amount is the quoted total once the store has priced the
   // cart (the most the buyer approves), the item price before that, and the total charged once the order is placed.
   function summaryCard(view) {
@@ -194,8 +203,10 @@
     if (amount) {
       // The number always says what it is. Before the store prices the cart it is the item price ONLY (shipping and
       // tax are not in it yet), and it is never called a total. On a stopped or held purchase the quoted total is
-      // "Quoted total": the buyer may never have approved it, and nothing says it was charged.
-      var label = done ? 'Total charged' : quoted ? (open ? null : 'Quoted total') : (qty > 1 ? 'Price for ' + qty + ' items' : 'Item price');
+      // "Quoted total" ("Maximum" for one we built, "Amount" when we can't say which): the buyer may never have approved
+      // it, and nothing says it was charged.
+      var stopped = storeQuoted(view) ? 'Quoted total' : ceilingOf(view) === 'allowance' ? 'Maximum' : 'Amount';
+      var label = done ? 'Total charged' : quoted ? (open ? null : stopped) : (qty > 1 ? 'Price for ' + qty + ' items' : 'Item price');
       if (label) append(card, el('p', 'hero-label', label));
       append(card, el('p', open || done ? 'hero-amount' : 'hero-amount hero-amount-off', amount));
     }
@@ -213,7 +224,7 @@
         // On the approval step itself "before you approve" would be wrong: there it only says the number leaves them out.
         append(card, el('p', 'hero-sub', view.screen === 'approve'
           ? 'Shipping and tax are not included.'
-          : 'Shipping and tax are added before you approve.'));
+          : storeQuoted(view) ? 'Shipping and tax are added before you approve.' : 'Shipping and tax are not in this price.'));
       }
     }
 
@@ -313,15 +324,22 @@
 
   // The one line under a buyer step (card, address form, confirming the total, approval). Only those call it: a
   // result screen, a dead end and a "checking" card never do.
-  // - Once the store has priced the cart, the amount on the page is the most the buyer approves: the ceiling line.
-  // - Before that the page shows the item price only, so it promises no ceiling: it says the full total comes first.
+  // - Once there is an amount to approve it is the most the buyer approves: the ceiling line, in the words of what the
+  //   amount is (`amounts.ceiling`); an amount we can't name says nothing.
+  // - Before that the page shows the item price only, so it promises no ceiling: it says what comes first.
   // - An approval step with no quoted total says neither (there is no amount on the page to be a ceiling).
   function assurance(view, card) {
     var a = view.amounts || {};
     if (money(a.quoted_total_minor, view.currency)) {
-      append(card, el('p', 'assure', "The final total can't be more than the amount you approve."));
+      if (storeQuoted(view)) {
+        append(card, el('p', 'assure', "The final total can't be more than the amount you approve."));
+      } else if (ceilingOf(view) === 'allowance') {
+        append(card, el('p', 'assure', "This is the most you're approving, including an allowance for shipping and tax. "
+          + "The store's final total may be lower."));
+      }
     } else if (view.screen !== 'approve') {
-      append(card, el('p', 'assure', "You'll see the full total before you approve."));
+      append(card, el('p', 'assure', storeQuoted(view)
+        ? "You'll see the full total before you approve." : "You'll see the most you're approving before you approve."));
     }
     return card;
   }
@@ -480,11 +498,14 @@
       return box;
     }
     var intro = el('p', 'consent-intro');
-    append(intro, el('span', null, offered.step === 'card_binding' ? "Before you add your card, read Pivota's "
-      : offered.step === 'shipping_address' ? "Before you give your shipping address, read Pivota's " : "Before you approve, read Pivota's "));
+    // What the documents are called: the Reap rail keeps the words it has until the owner decides (2026-12-01).
+    var named = storeQuoted(view);
+    append(intro, el('span', null, (offered.step === 'card_binding' ? 'Before you add your card, read '
+      : offered.step === 'shipping_address' ? 'Before you give your shipping address, read ' : 'Before you approve, read ')
+      + (named ? "Pivota's " : 'the ')));
     // The versions are the ones the acceptance records (the same read's values): the buyer sees what is recorded.
-    append(intro, externalLink('Terms of Service', offered.terms_url), versionNote(offered.terms_version), el('span', null, ' and '),
-      externalLink('Privacy Policy', offered.privacy_url), versionNote(offered.privacy_version), el('span', null, '.'));
+    append(intro, externalLink(named ? 'Terms of Service' : 'terms', offered.terms_url), versionNote(offered.terms_version),
+      el('span', null, named ? ' and ' : ' and the '), externalLink(named ? 'Privacy Policy' : 'privacy notice', offered.privacy_url), versionNote(offered.privacy_version), el('span', null, '.'));
     box.appendChild(intro);
 
     var label = el('label', 'consent-check');
@@ -498,7 +519,8 @@
       if (ui.consent.errorEl) ui.consent.errorEl.textContent = '';
       updateConsentButton();
     });
-    append(label, input, el('span', null, 'I agree to the Terms of Service and Privacy Policy'));
+    append(label, input, el('span', null, named ? 'I agree to the Terms of Service and Privacy Policy'
+      : 'I agree to the terms and the privacy notice'));
     box.appendChild(label);
 
     var buttonLabel = opts && opts.label ? opts.label : 'Agree and continue';
@@ -753,7 +775,7 @@
       render();
     });
     append(box, use, cancel);
-    append(box, el('p', 'fine', 'Saved with our payment partner. We only see the last four digits.'));
+    append(box, el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.'));
     return box;
   }
 
@@ -1262,9 +1284,11 @@
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
     switch (view.screen) {
       case 'preparing':
-        return progressCard('Getting your order ready', 'Checking the price and availability at ' + m + '…');
+        // The A2A rail asks no store here: its price is our own record's. The Reap rail (`storeQuoted`) keeps its words.
+        return progressCard('Getting your order ready', storeQuoted(view)
+          ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
-        // "Pivota never sees your card number" is said once, in the page's footer.
+        // Where the card number is entered is said once, in the page's footer.
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
@@ -1274,7 +1298,10 @@
       case 'choose_card':
         return assurance(view, chooseCardCard(view));
       case 'confirming_total': {
-        var confirming = progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…');
+        // The same: on the A2A rail no store total is asked for, the maximum is ours.
+        var confirming = storeQuoted(view)
+          ? progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…')
+          : progressCard('Getting your approval ready', 'This page updates on its own.');
         // The approval's terms may be accepted while the total is confirmed.
         if (view.consent) confirming.appendChild(consentBlock(view));
         return assurance(view, confirming);

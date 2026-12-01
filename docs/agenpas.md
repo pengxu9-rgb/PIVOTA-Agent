@@ -3,7 +3,7 @@
 AgenPaz (working name) is Pivota's buyer-facing checkout page. A partner chat app hands the buyer an AgenPaz link;
 the buyer reviews the purchase on our page, adds a card and approves the purchase on the payment partner's own
 hosted pages, and watches the order get placed. The card number is typed only on the payment partner's page: our
-pages have no card fields anywhere, and Pivota never sees the card.
+pages have no card fields anywhere, and we do not ask for or keep the card number.
 
 Underneath, the backend runs the purchase state machine on the A2A payment rail, and (behind
 `AGENPAS_RAILS` + `AGENPAS_CONSENT_ENABLED`, both off by default) on the Reap rail
@@ -86,9 +86,9 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 
 | State | Screen |
 |---|---|
-| `routing` | Getting your order ready |
-| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." ("Pivota never sees your card number" is said once, in the page's footer.) Then "Waiting for your card…" |
-| `locking` | Confirming your total (the merchant prices the exact cart; nothing is approved yet) |
+| `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
+| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
+| `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
 | a card / approval step that is consent GATED and not satisfied, with nothing the buyer can accept here | "This step isn't available right now" (screen `unavailable`; polling goes on). Never a dead approve screen. See "Terms and privacy consent". |
@@ -211,12 +211,12 @@ whose codes are built at run time):
   state's generic wording, never "nothing was ordered") and the operator's `manual_provider_expired` (reads "checking").
 
 The new A2A codes: `shipping_address_expired` ("The shipping address wasn't given in time, so nothing was ordered or
-charged."), `shipping_address_not_collected` (opened -> expired when capture was turned off while the row waited, and the address
+charged."), `card_consent_expired` ("The terms weren't accepted in time, so nothing was ordered."), `shipping_address_not_collected` (opened -> expired when capture was turned off while the row waited, and the address
 POST's 409: "We can't take the shipping address here any more, so nothing was ordered or charged."), `stale` (the expiry sweep: "nothing was ordered or charged"), `buyer_email_required`,
-`contact_purged`, `token_payer_missing` ("Some details were missing"), `buyer_approval_missing` / `token_id_unstorable`
+`contact_purged`, `token_payer_missing`, `shipping_market_mismatch` ("Some details were missing"), `checkout_ceiling_unconfigured` ("Our payment partner couldn't take this purchase"), `buyer_approval_missing` / `token_id_unstorable`
 (a token minted with no buyer approval step: "Our payment partner couldn't take this purchase"), `attempts_exhausted`,
-the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
-`vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted` ("no order
+`approval_consent_missing` (the approval's terms were never accepted; no token was asked for), the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
+`vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted`, `binding_not_started` ("no order
 was sent"), the dead-card statuses `card_binding_failed|disabled|expired` ("Your card couldn't be used"), and
 `vic_checkout_failed` (the rail answered "failed" in `paying`: the generic wording, never "no order was sent").
 On the `rp_` rail: `pilot_scope_invalid` / `pilot_scope_refused` (a `_row_scope` refusal before the checkout create:
@@ -229,21 +229,29 @@ ONE amount, and the item (product, variant, quantity, and the unit price when th
 always says what it is:
 
 - Before the backend has a quoted total it is the item price only, labelled "Item price" ("Price for N items" above
-  one), with "Shipping and tax are added before you approve." under it ("Shipping and tax are not included." on an
+  one), with "Shipping and tax are not in this price." under it ("Shipping and tax are not included." on an
   approval step that has no quoted total, where "before you approve" would be wrong). It is never called a total,
   and on a phone the small panel above the address form keeps both the label and that line.
 - Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
   the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
 - A placed order shows "Total charged" when the total could be read.
 - A purchase that stopped, and a HELD one ("We're checking with the store", final or not), keeps its amount, dimmed,
-  with no "you'll approve" line and no added claim. A quoted amount there is labelled "Quoted total": the buyer may
-  never have approved it, and nothing says it was charged.
+  with no "you'll approve" line and no added claim. An amount there is labelled "Maximum" (one we built from
+  allowances) or "Amount" (one we can't name): the buyer may never have approved it, and nothing says it was charged.
 
 Under a buyer step (the card step, the address terms and form, confirming the total, the approval step) one line:
-"The final total can't be more than the amount you approve." once there is a quoted total; before that, "You'll see
-the full total before you approve." (the page then shows the item price only, so it promises no ceiling); an approval
+"This is the most you're approving, including an allowance for shipping and tax. The store's final total may be lower."
+once there is a maximum (no line when the amount can't be named); before that, "You'll see the most you're approving
+before you approve." (the page then shows the item price only, so it promises no ceiling); an approval
 step with no quoted total says neither. A dead end ("We can't take your address here any more"), a "Checking the
 terms…" card and every result screen carry no such line.
+
+`amounts.ceiling` in the API view decides these words: `allowance` (the backend's `totals.ceiling_source` is exactly
+`allowance_v1`), `quote` (the Reap rail with no `ceiling_source`, and nothing in the body that says the A2A rail), else
+`unknown`. Only `quote` reads the words for a store's own total, which the Reap rail keeps unchanged: "Quoted total", "The
+final total can't be more than the amount you approve.", "You'll see the full total before you approve.", "Shipping and
+tax are added before you approve.", and "Pivota's Terms of Service" / "Privacy Policy" at the consent. A value the page
+does not know never reads them.
 
 The ceiling line is the page's wording for the amount the approval is bound to; this page enforces nothing. Where the
 ceiling is enforced depends on the rail. On the Reap rail it rests on the payment partner's own cap: the backend's
@@ -264,7 +272,7 @@ named) selected. Only display attributes and a per-purchase handle reach the gat
 rail, not held, whose `card_choice` checks out (1..10 cards, each handle 24 hex and unique, each with four digits,
 exactly one selected, an unconfirmed choice's deadline still ahead) is the `choose_card` screen, and the view carries
 `card_choice = {confirmed, cards: [{handle, label, last4, added_on, selected}]}` (the network as a label from the fixed
-list, else "Card"; `added_on` a real date or null). Anything else: no member, and the screen is "Confirming your total"
+list, else "Card"; `added_on` a real date or null). Anything else: no member, and the screen is the `locking` one
 as before; a `card_choice` the backend sent that does not check out is "not available right now", never a
 spinner until its deadline. **The approval terms come first**: the backend takes the card only after the buyer accepted the approval
 step's terms, so an unaccepted step marks the choice `consent_pending` and the screen offers the terms (Approve
@@ -298,7 +306,7 @@ saved cards changed", never replaced silently by another card.
 You'll add it on the secure page" and the button "Add card and approve $X", which posts exactly `{"new_card": true}`
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
-terms first), then "Confirming your total" while the order is locked again, then the approval on the new card. The
+terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The
 view carries `card_choice.new_card` while the backend has not opened the card page yet ("Getting the secure card page
 ready…"). A choice that says `new_card` is never checked for the approval terms again: the backend records one only
 after them, and the write's own answer carries no consent block (checked again, the page flashed "not available right
@@ -358,7 +366,7 @@ purchase). Until the buyer accepts, the backend withholds the field list: `next_
 - shows no form (no `address_request` in the view), even if the body listed fields, until the block says
   `shipping_address` is satisfied;
 - with `AGENPAS_CONSENT_ENABLED` on and a complete offer: the address screen ("Where should we send it?") with the
-  terms ("Before you give your shipping address, read Pivota's Terms of Service … and Privacy Policy …"), the checkbox
+  terms ("Before you give your shipping address, read the terms … and the privacy notice …"), the checkbox
   and "Agree and continue" (the same consent UI, dwell and POST as the other steps; the POST accepts
   `step: "shipping_address"`); once recorded the page reads again and the form appears;
 - with the gateway flag off (or an incomplete offer): "This step isn't available right now", never a dead form;
@@ -407,9 +415,9 @@ offer no consent.
 **The offer.** With the flag on, a gated, unsatisfied step whose consent block is complete (`required`, `available`,
 the step of the current state, both links https on `AGENPAS_LEGAL_HOSTS`, both versions at most 32 printable
 characters, and an `offer: {id, issued_at}`) shows, before any hosted button: "Before you add your card / approve,
-read Pivota's Terms of Service (version X) and Privacy Policy (version Y)" (both links open in a new tab,
+read the terms (version X) and the privacy notice (version Y)" (both links open in a new tab,
 `rel="noopener noreferrer"`; the versions shown are the very values the acceptance records), an
-UNCHECKED checkbox "I agree to the Terms of Service and Privacy Policy", and "Agree and continue", disabled until the
+UNCHECKED checkbox "I agree to the terms and the privacy notice", and "Agree and continue", disabled until the
 box is ticked and for a dwell after the offer is first shown: the backend's `min_dwell_seconds` plus 1 s when the
 consent block (or its offer) states it, else 4 s (the backend's default is 3 s). The approval's
 consent may be taken while the total is confirmed (`locking`) or on the approval screen. The view's `consent` member
