@@ -13,7 +13,8 @@
  * seller admission (ADR-033) at the seller's own door. Neither exists yet, so `on` is NOT a mode here: any value but
  * `shadow` is off, and `on` itself is refused with one warning. No function in this module hands a catalog product,
  * URL, id or price to a caller that serves it. ONE caller receives products: the get_offers live lane's shadow
- * (src/services/liveLane/getOffersLiveLane.js, LIVE_LANE_SERVE=shadow), through `searchForLiveLane` below, which
+ * (src/services/liveLane/getOffersLiveLane.js, LIVE_LANE_SERVE=shadow, and its five-stage form
+ * src/services/liveLane/getOffersLiveShadow.js, LIVE_LANE_SHADOW_STAGES=full), through `searchForLiveLane` below, which
  * judges them through the backend and logs counts; it serves nothing either. catalogVariantToOffer (below) is the
  * mapping both that shadow and the future "on" step use; it is pure and tested.
  *
@@ -746,6 +747,12 @@ function createShopifyGlobalCatalogLane(options = {}) {
         http_status: classified.http_status,
         error_code: classified.error_code === undefined ? null : classified.error_code,
         ...(classified.reason === REASON.OK ? { products: classified.products } : {}),
+        // `markResults` (the five-stage shadow, LIVE_LANE_SHADOW_STAGES=full, only): each variant's mapped offer,
+        // MARKED as a catalog result (./liveLane/catalogResultMark.js) here, where the answer was parsed, keyed by the
+        // variant object of `products`. A seller's door is read only for an object in this map.
+        ...(classified.reason === REASON.OK && request.markResults === true
+          ? { resultOf: markedResultsOf(classified.products) }
+          : {}),
       };
     } catch {
       return { reason: 'error', sent: false };
@@ -862,17 +869,22 @@ function catalogVariantToOffer(product, variant) {
  * and maps each variant of each product with the pure catalogVariantToOffer, then marks each offer object as a catalog
  * result with a frozen snapshot of what it names (./liveLane/catalogResultMark.js). Only objects that came out of
  * here are results: ADR-033 Amendment 1 item 3 reads a seller's own door only for a seller a catalog answer named.
- * Nothing is kept; wired to nothing yet (the live lane's later step uses it).
+ * Nothing is kept. The five-stage shadow gets the same marked objects from searchForLiveLane (`markResults`).
  */
 function catalogResultsFromAnswer(answer) {
   const classified = classifySearchAnswer(answer);
   if (classified.reason !== REASON.OK) return [];
-  const out = [];
-  for (const product of classified.products) {
+  return [...markedResultsOf(classified.products).values()];
+}
+
+/** Each variant of parsed catalog products -> its mapped offer, MARKED; keyed by the variant object, in order. */
+function markedResultsOf(products) {
+  const out = new Map();
+  for (const product of products) {
     if (!isPlainObject(product)) continue;
     for (const variant of (Array.isArray(product.variants) ? product.variants : []).filter(isPlainObject)) {
       const offer = catalogVariantToOffer(product, variant);
-      if (offer) out.push(markCatalogResult(offer));
+      if (offer) out.set(variant, markCatalogResult(offer));
     }
   }
   return out;

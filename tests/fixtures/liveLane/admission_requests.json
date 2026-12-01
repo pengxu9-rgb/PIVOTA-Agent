@@ -1,0 +1,175 @@
+{
+ "about": "What the real live-admission accepts (200) and refuses (400).",
+ "cases": [
+  {
+   "name": "store alpha (one key)",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "store beta, the link's key",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-beta.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "store beta, the seller.domain's key",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-beta.myshopify.com"
+   },
+   "status": 200
+  },
+  {
+   "name": "no currency",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": null,
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "stock not said",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": null,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "refused: an empty body",
+   "request": {},
+   "status": 400
+  },
+  {
+   "name": "refused: no brand",
+   "request": {
+    "brand": "",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a fact missing",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: an extra fact",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "price": 25,
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a read time with no zone",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  }
+ ],
+ "cases_sha256": "5e073905251321909e719178575e285aad24f3e834e68a975c8f9bed0e9fc038",
+ "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
+ "source": {
+  "commit": "732b068ec0a89d58540a9f3cb87ea00c0426a5ed",
+  "files": {
+   "routes/internal_seller_admission.py": "2072b0813bc45167879d8adcc7b8c2577db5dbe8456c39dfc669f2aeb6682425",
+   "services/seller_admission/agent_admission.py": "78ccb5c74d2d5b8972243006dbb2ae8943d266b7da9e30473c93523f0aa036f1",
+   "services/seller_admission/brand_key.py": "763f2548043bccd0d13456ef4f961c295f6b4096dd54d93418987ec90dd0059f",
+   "services/seller_admission/domain.py": "dbee5fc4b50c9363ea9bbb14cdd3ce6c6f80b1b0a43768b205f1e3a26b0ae073"
+  },
+  "repository": "pivota-backend"
+ }
+}

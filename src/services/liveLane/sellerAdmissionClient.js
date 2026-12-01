@@ -12,7 +12,8 @@
  * routes.agent_auth._is_service_caller). This module is handed that key's headers (`authHeaders`), the same way the
  * storefront hand-off record client is (src/server.js getStorefrontHandoffClient: PIVOTA_API_KEY through
  * buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false }),
- * over privateBackendHop.wrapFetch). Wiring it into get_offers is a later PR (P6); nothing calls this yet.
+ * over privateBackendHop.wrapFetch). Called by the get_offers live lane's five-stage shadow only
+ * (./getOffersLiveShadow.js, the live admission in `report`); full checks are called by nothing yet.
  *
  * ONLY WHAT THE DOOR READ COLLECTED IS SENT. liveAdmission takes the answer object ./sellerDoorFacts.js returned (and
  * marked), never a host string, and sends that read's frozen host, brand, market and facts. A copy, a look-alike or a
@@ -22,7 +23,8 @@
  *
  * WHAT AN ANSWER MEANS, read from the HTTP STATUS (the backend wraps an error body as {status, error, detail}, so a
  * body is read only on a 200):
- *   200 with a well-formed decision   { kind: 'decision', show, tier, reason, checks_stage, mode, written }
+ *   200 with a well-formed decision   { kind: 'decision', show, tier, reason, checks_stage, mode, written[, would] }
+ *                                     (`would`, in `report` only: what `on` would have answered)
  *   404                               { kind: 'off' }: SELLER_ADMISSION_AGENT is off on the backend
  *   anything else, a timeout, a malformed 200, no key, no base URL
  *                                     { kind: 'no_decision', code, http_status? }
@@ -60,6 +62,14 @@ function clampTimeout(value) {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(n)));
 }
 
+/** `report`'s `would` (what `on` would have answered), well formed, or null. It shows nobody anything. */
+function wouldOf(body) {
+  const w = isPlainObject(body.would) ? body.would : null;
+  if (!w || body.mode !== 'report' || typeof w.show !== 'boolean') return null;
+  if (typeof w.reason !== 'string' || !TOKEN_RE.test(w.reason) || typeof w.tier !== 'string' || !TIERS.has(w.tier)) return null;
+  return { show: w.show, tier: w.tier, reason: w.reason };
+}
+
 /** A 200's body as a decision, or null when it is not one. The decision token is never on the returned object. */
 function decisionOf(body) {
   if (!isPlainObject(body)) return null;
@@ -79,6 +89,7 @@ function decisionOf(body) {
     checks_stage: stage,
     mode,
     written: body.written === true,
+    ...(wouldOf(body) ? { would: wouldOf(body) } : {}),
   };
 }
 

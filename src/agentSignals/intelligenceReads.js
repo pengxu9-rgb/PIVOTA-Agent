@@ -684,7 +684,7 @@ function makeGetOffers(deps = {}) {
    * answer is returned first and never waits. Only for a DECLARED market (an assumed one is not a declaration).
    * Every error is swallowed: the answer is the same with the lane on, off or broken.
    */
-  function fireLiveLane(call, { market, assumed, offers, bestOffer, signals, productId }) {
+  function fireLiveLane(call, { market, assumed, offers, bestOffer, signals, productId, productKey, partnerAnchor }) {
     if (!call || !market || assumed) return;
     try {
       const { anchorFromServedOffers } = require('../services/liveLane/getOffersAnchor');
@@ -694,6 +694,10 @@ function makeGetOffers(deps = {}) {
         servedOffers: offers,
         startedAtMs: call.startedAtMs,
         memo: call.memo,
+        // The five-stage shadow only (LIVE_LANE_SHADOW_STAGES=full): the product id the offers are for, and whether the
+        // caller named a product we do not store.
+        productKey,
+        partnerAnchor,
       });
     } catch {
       // the lane never reaches the answer
@@ -976,6 +980,7 @@ function makeGetOffers(deps = {}) {
       fireLiveLane(liveLaneCall, {
         market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
         productId: resolvedPartnerId || productId,
+        productKey: resolvedPartnerId || productId, partnerAnchor: subjectStatus === 'unresolved',
       });
     }
     // The caller's own inputs as the backend echoed them, for the live lane (a later PR): on an internal,

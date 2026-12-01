@@ -7,6 +7,10 @@ Run one (no network, no database, no listening socket; DATABASE_URL must be unse
       PYTHONPATH=/Users/pengchydan/dev/controller-tools/pyguard:<backend worktree> \
       /Users/pengchydan/dev/pivota-backend-quality-gate/.venv/bin/python scripts/fixtures/<script>.py <backend worktree>
 
+A worktree with uncommitted work is never read: export its commit (git archive HEAD) to a scratch folder, put that folder
+on PYTHONPATH and name both: <script>.py <exported folder> <backend worktree>. Every source file is checked, byte for
+byte, against the commit that is recorded.
+
 The route is mounted on a bare app with the backend's real error middleware and called in process (httpx.ASGITransport).
 Stubbed, and only these: the caller's key (get_agent_context, _is_service_caller) and, per script, the statements or the
 model calls named in its own docstring. Invented names only.
@@ -33,24 +37,26 @@ def worktree() -> Path:
         raise SystemExit("DATABASE_URL must be unset")
     if getattr(socket.socket.connect, "__module__", "") != "sitecustomize":
         raise SystemExit("the network guard is not loaded (PYTHONPATH)")
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: <script> <backend worktree>")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: <script> <backend code> [<backend worktree it was exported from>]")
     root = Path(sys.argv[1]).resolve()
     if str(root) not in sys.path:
         raise SystemExit("the backend worktree is not on PYTHONPATH")
     return root
 
 
-def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
 
 
 def source_of(root: Path, files: Sequence[str]) -> Dict[str, Any]:
     """The commit the answers came from and the sha256 of each file that made them, as committed."""
+    repo = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else root
+    commit = _git(repo, "rev-parse", "HEAD").decode("ascii").strip()
     for f in files:
-        if _git(root, "status", "--porcelain", "--", f):
+        if _git(repo, "show", f"{commit}:{f}") != (root / f).read_bytes():
             raise SystemExit("a source file differs from its commit")
-    return {"repository": "pivota-backend", "commit": _git(root, "rev-parse", "HEAD"),
+    return {"repository": "pivota-backend", "commit": commit,
             "files": {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files}}
 
 
