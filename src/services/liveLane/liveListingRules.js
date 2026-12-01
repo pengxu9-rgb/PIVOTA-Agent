@@ -98,7 +98,7 @@ const POINTERS_SUFFIXES = Object.freeze(new Set([
   'co.id', 'co.il', 'co.in', 'co.nz', 'co.th', 'co.za',
 ]));
 // The backend's lane-pointers also asks for a top-level label that starts with a letter, and no internal name.
-const POINTERS_TLD_RE = /^(?!(?:local|internal|localhost|lan)$)[a-z][a-z0-9-]*$/;
+const POINTERS_TLD_RE = /^(?!(?:local|internal|localhost|lan|arpa)$)[a-z][a-z0-9-]*$/;
 
 /** Is `domain` its own registrable domain by lane-pointers' rule? */
 function pointersRegistrable(domain) {
