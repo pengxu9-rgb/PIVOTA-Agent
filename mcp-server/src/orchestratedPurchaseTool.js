@@ -1,6 +1,6 @@
 // `start_purchase` — the native MCP door's tool for buying a product through a PAYMENT RAIL (a partner that
 // places the order on the merchant's own checkout with the buyer's own card). Pivota never holds or moves the
-// buyer's money and never sees card data: it picks the rail, hands the buyer the rail's page to add a card or
+// buyer's money and does not ask for the buyer's card number: it picks the rail, hands the buyer the rail's page to add a card or
 // approve, and reports the purchase back.
 //
 // WHAT IT CALLS. The backend's rail-neutral create, `POST /agent/v2/commerce/purchases`
@@ -111,7 +111,7 @@ export const START_PURCHASE_INPUT_SCHEMA = Object.freeze({
 export const START_PURCHASE_TOOL_DEFINITION = Object.freeze({
   name: START_PURCHASE_TOOL,
   description:
-    "Buy one product for the signed-in buyer through Pivota's payment partners. The partner places the order on the merchant's own checkout with the buyer's own card; Pivota never sees card data. Returns the purchase: when `next_action.action_url` is present, give it to the buyer verbatim (they add a card or approve the purchase there), then poll with get_order using `order_id`. Requires the buyer's consent_version, the price shown to them, and an idempotency_key.",
+    "Buy one product for the signed-in buyer through Pivota's payment partners. The partner places the order on the merchant's own checkout with the buyer's own card; Pivota does not ask for the buyer's card number. Returns the purchase: when `next_action.action_url` is present, give it to the buyer verbatim (they add a card or approve the purchase there), then poll with get_order using `order_id`. Requires the buyer's consent_version, the price shown to them, and an idempotency_key.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: START_PURCHASE_INPUT_SCHEMA,
 });

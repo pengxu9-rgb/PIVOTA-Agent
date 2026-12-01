@@ -253,7 +253,7 @@ const SHELL_HTML = `<!doctype html>
 <section class="card"><p class="muted">Loading your purchase…</p></section>
 </main>
 <noscript><section class="card"><h1>Turn on JavaScript</h1><p>AgenPaz needs JavaScript to show your purchase. Your card details are never entered on this page.</p></section></noscript>
-<footer class="foot">Your card number stays with our payment partner. Pivota never sees it.</footer>
+<footer class="foot">You enter your card on our payment partner's page. We do not ask for or keep your card number.</footer>
 </div>
 </body>
 </html>

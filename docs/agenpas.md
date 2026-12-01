@@ -3,7 +3,7 @@
 AgenPaz (working name) is Pivota's buyer-facing checkout page. A partner chat app hands the buyer an AgenPaz link;
 the buyer reviews the purchase on our page, adds a card and approves the purchase on the payment partner's own
 hosted pages, and watches the order get placed. The card number is typed only on the payment partner's page: our
-pages have no card fields anywhere, and Pivota never sees the card.
+pages have no card fields anywhere, and we do not ask for or keep the card number.
 
 Underneath, the backend runs the purchase state machine on the A2A payment rail, and (behind
 `AGENPAS_RAILS` + `AGENPAS_CONSENT_ENABLED`, both off by default) on the Reap rail
@@ -87,7 +87,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 | State | Screen |
 |---|---|
 | `routing` | Getting your order ready |
-| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." ("Pivota never sees your card number" is said once, in the page's footer.) Then "Waiting for your card…" |
+| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
 | `locking` | Confirming your total (the merchant prices the exact cart; nothing is approved yet) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
@@ -229,21 +229,29 @@ ONE amount, and the item (product, variant, quantity, and the unit price when th
 always says what it is:
 
 - Before the backend has a quoted total it is the item price only, labelled "Item price" ("Price for N items" above
-  one), with "Shipping and tax are added before you approve." under it ("Shipping and tax are not included." on an
+  one), with "Shipping and tax are not in this price." under it ("Shipping and tax are not included." on an
   approval step that has no quoted total, where "before you approve" would be wrong). It is never called a total,
   and on a phone the small panel above the address form keeps both the label and that line.
 - Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
   the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
 - A placed order shows "Total charged" when the total could be read.
 - A purchase that stopped, and a HELD one ("We're checking with the store", final or not), keeps its amount, dimmed,
-  with no "you'll approve" line and no added claim. A quoted amount there is labelled "Quoted total": the buyer may
-  never have approved it, and nothing says it was charged.
+  with no "you'll approve" line and no added claim. An amount there is labelled "Maximum" (one we built from
+  allowances) or "Amount" (one we can't name): the buyer may never have approved it, and nothing says it was charged.
 
 Under a buyer step (the card step, the address terms and form, confirming the total, the approval step) one line:
-"The final total can't be more than the amount you approve." once there is a quoted total; before that, "You'll see
-the full total before you approve." (the page then shows the item price only, so it promises no ceiling); an approval
+"This is the most you're approving, including an allowance for shipping and tax. The store's final total may be lower."
+once there is a maximum (no line when the amount can't be named); before that, "You'll see the most you're approving
+before you approve." (the page then shows the item price only, so it promises no ceiling); an approval
 step with no quoted total says neither. A dead end ("We can't take your address here any more"), a "Checking the
 terms…" card and every result screen carry no such line.
+
+`amounts.ceiling` in the API view decides these words: `allowance` (the backend's `totals.ceiling_source` is exactly
+`allowance_v1`), `quote` (the Reap rail with no `ceiling_source`, and nothing in the body that says the A2A rail), else
+`unknown`. Only `quote` reads the words for a store's own total, which the Reap rail keeps unchanged: "Quoted total", "The
+final total can't be more than the amount you approve.", "You'll see the full total before you approve.", "Shipping and
+tax are added before you approve.", and "Pivota's Terms of Service" / "Privacy Policy" at the consent. A value the page
+does not know never reads them.
 
 The ceiling line is the page's wording for the amount the approval is bound to; this page enforces nothing. Where the
 ceiling is enforced depends on the rail. On the Reap rail it rests on the payment partner's own cap: the backend's
@@ -358,7 +366,7 @@ purchase). Until the buyer accepts, the backend withholds the field list: `next_
 - shows no form (no `address_request` in the view), even if the body listed fields, until the block says
   `shipping_address` is satisfied;
 - with `AGENPAS_CONSENT_ENABLED` on and a complete offer: the address screen ("Where should we send it?") with the
-  terms ("Before you give your shipping address, read Pivota's Terms of Service … and Privacy Policy …"), the checkbox
+  terms ("Before you give your shipping address, read the terms … and the privacy notice …"), the checkbox
   and "Agree and continue" (the same consent UI, dwell and POST as the other steps; the POST accepts
   `step: "shipping_address"`); once recorded the page reads again and the form appears;
 - with the gateway flag off (or an incomplete offer): "This step isn't available right now", never a dead form;
@@ -407,9 +415,9 @@ offer no consent.
 **The offer.** With the flag on, a gated, unsatisfied step whose consent block is complete (`required`, `available`,
 the step of the current state, both links https on `AGENPAS_LEGAL_HOSTS`, both versions at most 32 printable
 characters, and an `offer: {id, issued_at}`) shows, before any hosted button: "Before you add your card / approve,
-read Pivota's Terms of Service (version X) and Privacy Policy (version Y)" (both links open in a new tab,
+read the terms (version X) and the privacy notice (version Y)" (both links open in a new tab,
 `rel="noopener noreferrer"`; the versions shown are the very values the acceptance records), an
-UNCHECKED checkbox "I agree to the Terms of Service and Privacy Policy", and "Agree and continue", disabled until the
+UNCHECKED checkbox "I agree to the terms and the privacy notice", and "Agree and continue", disabled until the
 box is ticked and for a dwell after the offer is first shown: the backend's `min_dwell_seconds` plus 1 s when the
 consent block (or its offer) states it, else 4 s (the backend's default is 3 s). The approval's
 consent may be taken while the total is confirmed (`locking`) or on the approval screen. The view's `consent` member

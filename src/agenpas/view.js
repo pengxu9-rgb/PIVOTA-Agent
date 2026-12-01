@@ -849,6 +849,22 @@ function railOf(src, detail, purchaseId) {
   return null;
 }
 
+/**
+ * What `quoted_total_minor` IS, for the page's words. A closed set that never falls back to the quote's wording:
+ *   allowance  `totals.ceiling_source` is exactly "allowance_v1": Pivota's own maximum (items + a shipping and a tax
+ *              allowance), not a total the store gave
+ *   quote      the Reap rail and nothing else says otherwise, and no ceiling_source: the store's own quoted total
+ *   unknown    everything else (a new source, the A2A rail with none, a body whose fields disagree on the rail)
+ */
+function ceilingOf(src, detail, totals, purchaseId) {
+  const source = totals.ceiling_source;
+  const ids = [src.rail_purchase_id, detail.id, purchaseId].filter((v) => typeof v === 'string');
+  const saysA2a = src.rail === 'a2a' || detail.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'));
+  if (source === 'allowance_v1') return 'allowance';
+  if ((source === undefined || source === null) && !saysA2a && railOf(src, detail, purchaseId) === 'reap') return 'quote';
+  return 'unknown';
+}
+
 /** The backend's consent block, validated field by field (a link off the legal hosts, or not https, is dropped). */
 function consentBlockOf(raw, legalHosts) {
   if (!isPlainObject(raw)) return null;
@@ -1075,6 +1091,7 @@ function buildView(body, {
       final_total_minor: amount(totals.final_total_minor),
       shipping_minor: amount(totals.shipping_minor),
       tax_minor: amount(totals.tax_minor),
+      ceiling: ceilingOf(src, detail, totals, purchaseId),
     },
     action,
     order,

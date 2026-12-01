@@ -158,7 +158,13 @@ async function settle() {
   for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
 }
 
+// `amounts.ceiling` as the API sends it for an `ap_` purchase (an allowance ceiling), unless a test says otherwise.
 function view(over = {}) {
+  const built = bareView(over);
+  return { ...built, amounts: { ceiling: 'allowance', ...built.amounts } };
+}
+
+function bareView(over = {}) {
   return {
     purchase_id: PID, state: 'needs_payment_method', screen: 'add_card', terminal: false,
     merchant_domain: 'merchant.example', product_name: 'Sample Lip Gloss', variant_title: null, quantity: 1,
@@ -642,11 +648,11 @@ test('consent: unchecked box, "Agree and continue" disabled until checked AND th
   const h = harness({ answers: [{ status: 200, body: consentView() }] });
   h.start();
   await settle();
-  assert.match(h.text(), /Before you add your card, read Pivota's/);
+  assert.match(h.text(), /Before you add your card, read the/);
   const links = findAll(h, (n) => n.tagName === 'A');
   assert.deepEqual(links.map((a) => [a.textContent, a.href, a.target, a.rel]), [
-    ['Terms of Service', 'https://legal.example/terms', '_blank', 'noopener noreferrer'],
-    ['Privacy Policy', 'https://legal.example/privacy', '_blank', 'noopener noreferrer'],
+    ['terms', 'https://legal.example/terms', '_blank', 'noopener noreferrer'],
+    ['privacy notice', 'https://legal.example/privacy', '_blank', 'noopener noreferrer'],
   ]);
   assert.equal(hostedLinks(h).length, 0, 'no hosted page button before the URL');
   const box = checkbox(h);
@@ -718,7 +724,7 @@ test('consent: the approval terms ride on "Confirming your total" too', async ()
   h.start();
   await settle();
   assert.match(h.text(), /Confirming your total/);
-  assert.match(h.text(), /Before you approve, read Pivota's/);
+  assert.match(h.text(), /Before you approve, read the/);
   assert.ok(checkbox(h));
 });
 
@@ -902,7 +908,7 @@ test('the terms and privacy versions are shown next to their links; new versions
   h.start();
   await settle();
   // (the fake DOM joins text nodes with spaces)
-  assert.match(h.text().replace(/\s+/g, ' '), /Terms of Service \(version terms-2026-11\) and Privacy Policy \(version privacy-2026-11\)/);
+  assert.match(h.text().replace(/\s+/g, ' '), /terms \(version terms-2026-11\) and the privacy notice \(version privacy-2026-11\)/);
   const box = checkbox(h);
   tick(h, box);
   h.answer({ status: 200, body: versioned('terms-2026-12', 'privacy-2026-11', { offer: { id: 'offerv2v2v2v2v2v2v2v2v2v2v2v2v2v2v', issued_at: '2026-11-17T12:00:05Z' } }) });
@@ -932,7 +938,7 @@ test('address consent: the terms first on the address screen (no address field),
   h.start();
   await settle();
   assert.match(h.text(), /Where should we send it\?/);
-  assert.match(h.text(), /Before you give your shipping address, read Pivota's/);
+  assert.match(h.text(), /Before you give your shipping address, read the/);
   assert.deepEqual(findAll(h, (n) => n.tagName === 'INPUT' || n.tagName === 'SELECT').map((n) => n.type || n.tagName), ['checkbox']);
   assert.equal(findAll(h, (n) => n.tagName === 'FORM').length, 0, 'no form before the consent');
   await readyToAgree(h);
@@ -961,7 +967,7 @@ test('address consent: a 409 consent_required on submit goes back to the terms, 
   assert.match(h.text(), /Checking the terms… This page updates on its own\. What you typed is kept\./);
   assert.equal(/couldn't save|We already have your address/.test(h.text()), false, 'no generic error, not "already have it"');
   await nextRead(h);
-  assert.match(h.text(), /Before you give your shipping address, read Pivota's/);
+  assert.match(h.text(), /Before you give your shipping address, read the/);
   assert.match(h.text(), /Please accept the terms first/);
   assert.equal(findAll(h, (n) => n.tagName === 'FORM').length, 0);
   assert.equal([...h.storage.values()].some((v) => v.includes('buyer@example.test')), false, 'never stored');
@@ -979,7 +985,7 @@ test('address consent: with the gate off the address screen is the form at once 
   h.start();
   await settle();
   assert.deepEqual(h.app.all((n) => n.tagName === 'INPUT' || n.tagName === 'SELECT').map((n) => n.name), ['email']);
-  assert.equal(/Terms of Service/.test(h.text()), false);
+  assert.equal(/I agree|privacy notice/.test(h.text()), false);
 });
 
 test('address: a second 409 consent_required after agreeing again closes the step (no loop); the form never shows without the terms', async () => {
@@ -1107,8 +1113,8 @@ test('address: a read that shows a NEW form starts the "not requested" count aga
 // ---- the amount panel and the line under the step ---------------------------------------------------------------
 
 const byClass = (h, name) => h.app.all((n) => String(n.className).split(' ').includes(name));
-const CEILING_RE = /The final total can't be more than the amount you approve\./;
-const TOTAL_FIRST = "You'll see the full total before you approve.";
+const CEILING_RE = /This is the most you're approving, including an allowance for shipping and tax\. The store's final total may be lower\./;
+const TOTAL_FIRST = "You'll see the most you're approving before you approve.";
 const CSS = fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', 'app.css'), 'utf8');
 
 test('panel: before the store prices the cart the number is LABELLED the item price, and the step promises no ceiling', async () => {
@@ -1120,7 +1126,7 @@ test('panel: before the store prices the cart the number is LABELLED the item pr
   assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary']);
   assert.match(h.text(), /merchant\.example/);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Item price']);
-  assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are added before you approve.']);
+  assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are not in this price.']);
   // The item price is not a ceiling: the ceiling line waits for the quoted total.
   assert.doesNotMatch(h.text(), CEILING_RE);
   assert.deepEqual(byClass(h, 'assure').map((n) => n.textContent), [TOTAL_FIRST]);
@@ -1186,11 +1192,11 @@ test('panel: a HELD purchase that is not final ("checking with the store") shows
   await settle();
   assert.match(h.text(), /don't try again/);
   assert.equal(byClass(h, 'hero-cap').length, 0);
-  assert.doesNotMatch(h.text(), /approve up to|approved up to|can't be more than|before you approve/);
+  assert.doesNotMatch(h.text(), /approve up to|approved up to|can't be more than|most you're approving|before you approve/);
   const amount = byClass(h, 'hero-amount');
   assert.deepEqual(amount.map((n) => n.textContent), ['$23.49']);
   assert.match(amount[0].className, /hero-amount-off/);
-  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Quoted total']);
+  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Maximum']);
   assert.equal(byClass(h, 'assure').length, 0);
   assert.equal(h.app.all((n) => n.tagName === 'BUTTON' || (n.tagName === 'A' && /btn/.test(n.className))).length, 0);
 });
@@ -1267,7 +1273,7 @@ test('panel: a purchase that stopped keeps its amount, dimmed, and claims nothin
   const amount = byClass(h, 'hero-amount');
   assert.deepEqual(amount.map((n) => n.textContent), ['$23.49']);
   assert.match(amount[0].className, /hero-amount-off/);
-  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Quoted total']);
+  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Maximum']);
   assert.equal(byClass(h, 'hero-cap').length, 0);
   assert.equal(byClass(h, 'assure').length, 0);
   assert.deepEqual(byClass(h, 'back-hint').map((n) => n.textContent), ['You can go back to the chat to try again.']);
@@ -1279,10 +1285,10 @@ test('address: each field is one box named for its field, and a refused field is
   await settle();
   assert.deepEqual(byClass(h, 'field').map((n) => n.className), ['field field-firstName', 'field field-lastName', 'field field-phone']);
   // The panel above the long form is the small one; every other screen draws the full panel. Small hides nothing:
-  // the item price keeps its label and its "shipping and tax are added" line, in the page and in the stylesheet.
+  // the item price keeps its label and its "shipping and tax" line, in the page and in the stylesheet.
   assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary summary-compact']);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Item price']);
-  assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are added before you approve.']);
+  assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are not in this price.']);
   assert.deepEqual(byClass(h, 'assure').map((n) => n.textContent), [TOTAL_FIRST]);
   for (const rule of CSS.split('}')) {
     if (/display:\s*none/.test(rule)) assert.doesNotMatch(rule, /hero-(label|sub|amount|cap|store)/, rule.trim());
@@ -1805,7 +1811,7 @@ test('one tap: "Agree and approve $X" records the terms, then posts the card, in
   h.start();
   await settle();
   assert.match(h.text(), /Visa ending 4242/);
-  assert.match(h.text(), /Before you approve, read Pivota's/);
+  assert.match(h.text(), /Before you approve, read the/);
   assert.equal(buttons(h, 'Agree and continue').length, 0, 'no separate agree button');
   assert.equal(buttons(h, 'Change').length, 1, 'the card can still be changed first');
   const btn = onetap(h);
@@ -1885,4 +1891,109 @@ test('one tap elsewhere is unchanged: the card and address steps keep "Agree and
   await settle();
   assert.ok(agree(h));
   assert.equal(buttons(h, 'Agree and approve').length, 0);
+});
+
+// ---- the words by what the amount is (`amounts.ceiling`), on every screen -----------------------------------------
+//
+// "quote" (the Reap rail) reads exactly the words the page had before 2026-12-01: typed here, not taken from the page.
+
+const QUOTED_AMOUNTS = { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: 2297, shipping_minor: null, tax_minor: null };
+const PLAIN_AMOUNTS = { unit_price_minor: 1800, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null };
+const APPROVE_ACTION = { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' };
+const STOPPED_OUTCOME = { kind: 'declined', title: 'The approval was declined', message: 'Not placed.', retry_hint: false, outcome_unknown: false };
+const WORDING_SCREENS = Object.freeze({
+  add_card: {},
+  shipping_address: { state: 'routing', screen: 'shipping_address', action: null, address_request: { fields: ['firstName'], prefill: {} } },
+  confirming_total: { state: 'locking', screen: 'confirming_total', action: null },
+  choose_card: null,
+  approve: { state: 'awaiting_buyer_authorization', screen: 'approve', action: APPROVE_ACTION },
+  placing: { state: 'placing', screen: 'placing', action: null },
+  done: { state: 'completed', screen: 'done', terminal: true, action: null, order: { reference: 'R-1', status_url: null, total_unparsed: false, reference_withheld: false } },
+  failed: { state: 'failed', screen: 'failed', terminal: true, action: null, outcome: STOPPED_OUTCOME },
+  outcome_unknown: { state: 'awaiting_buyer_authorization', screen: 'outcome_unknown', action: null, outcome: { ...STOPPED_OUTCOME, outcome_unknown: true } },
+});
+const ASSURED = ['add_card', 'shipping_address', 'confirming_total', 'choose_card', 'approve'];
+const OLD_WORDS = ['Quoted total', "The final total can't be more than the amount you approve.", "You'll see the full total before you approve.",
+  'Shipping and tax are added before you approve.', 'Terms of Service', 'Privacy Policy', "Pivota's"];
+const WORDS = Object.freeze({
+  quote: { label: 'Quoted total', assure: ["The final total can't be more than the amount you approve."], first: "You'll see the full total before you approve.", sub: 'Shipping and tax are added before you approve.' },
+  allowance: { label: 'Maximum', assure: ["This is the most you're approving, including an allowance for shipping and tax. The store's final total may be lower."], first: "You'll see the most you're approving before you approve.", sub: 'Shipping and tax are not in this price.' },
+  unknown: { label: 'Amount', assure: [], first: "You'll see the most you're approving before you approve.", sub: 'Shipping and tax are not in this price.' },
+});
+// Values the page must read as "unknown": a new one, none, and shapes nobody sends. Never the quote's words.
+const CEILINGS = [['quote', 'quote'], ['allowance', 'allowance'], ['unknown', 'unknown'], ['QUOTE', 'unknown'], [undefined, 'unknown'], [null, 'unknown'], [true, 'unknown'], [['quote'], 'unknown']];
+
+async function drawn(screen, ceiling, amounts, over = {}) {
+  const base = screen === 'choose_card' ? choiceView() : bareView(WORDING_SCREENS[screen]);
+  const h = harness({ answers: [{ status: 200, body: { ...base, ...over, amounts: { ...amounts, ceiling } } }] });
+  h.start();
+  await settle();
+  return h;
+}
+const textsOf = (h, name) => byClass(h, name).map((n) => n.textContent);
+
+for (const screen of Object.keys(WORDING_SCREENS)) {
+  for (const [ceiling, words] of CEILINGS) {
+    test(`wording: ${screen}, ceiling ${JSON.stringify(ceiling)} reads the ${words} words, with and without an amount`, async () => {
+      const w = WORDS[words];
+      const quoted = await drawn(screen, ceiling, QUOTED_AMOUNTS);
+      assert.deepEqual(textsOf(quoted, 'assure'), ASSURED.includes(screen) ? w.assure : [], 'the line once there is an amount');
+      assert.deepEqual(textsOf(quoted, 'hero-label'),
+        screen === 'done' ? ['Total charged'] : ['failed', 'outcome_unknown'].includes(screen) ? [w.label] : []);
+      const plain = await drawn(screen, ceiling, PLAIN_AMOUNTS);
+      assert.deepEqual(textsOf(plain, 'assure'), ASSURED.includes(screen) && screen !== 'approve' ? [w.first] : []);
+      const open = !['done', 'failed', 'outcome_unknown'].includes(screen);
+      assert.deepEqual(textsOf(plain, 'hero-sub'), !open ? [] : [screen === 'approve' ? 'Shipping and tax are not included.' : w.sub]);
+      if (words !== 'quote') {
+        for (const h of [quoted, plain]) for (const old of OLD_WORDS) assert.equal(h.text().includes(old), false, `${screen}: ${old}`);
+      }
+      if (words === 'unknown') for (const h of [quoted, plain]) assert.doesNotMatch(h.text(), /including an allowance|Maximum/);
+    });
+  }
+}
+
+const squash = (h) => h.text().replace(/\s+/g, ' ');
+for (const [step, screen, before] of [['card_binding', 'add_card', 'Before you add your card, read'],
+  ['approval', 'confirming_total', 'Before you approve, read'], ['shipping_address', 'shipping_address', 'Before you give your shipping address, read']]) {
+  test(`wording: the consent at ${step} names the documents by what the amount is`, async () => {
+    const consent = { ...consentView().consent, step };
+    for (const [ceiling, words] of CEILINGS) {
+      const h = await drawn(screen, ceiling, PLAIN_AMOUNTS, { consent, action: null, address_request: undefined });
+      const text = squash(h);
+      const links = h.app.all((n) => n.tagName === 'A').map((a) => [a.textContent, a.href]);
+      if (words === 'quote') {
+        assert.ok(text.includes(`${before} Pivota's`), text);
+        assert.ok(text.includes('I agree to the Terms of Service and Privacy Policy'), text);
+        assert.match(text, /Pivota's Terms of Service.* and Privacy Policy/);
+        assert.equal(text.includes('and the Privacy'), false, text);
+        assert.deepEqual(links, [['Terms of Service', consent.terms_url], ['Privacy Policy', consent.privacy_url]]);
+      } else {
+        assert.ok(text.includes(`${before} the`), text);
+        assert.ok(text.includes('I agree to the terms and the privacy notice'), text);
+        assert.deepEqual(links, [['terms', consent.terms_url], ['privacy notice', consent.privacy_url]]);
+        for (const old of OLD_WORDS) assert.equal(text.includes(old), false, old);
+      }
+    }
+  });
+}
+
+test('wording: the card picker says what we keep of a saved card', async () => {
+  const h = harness({ answers: [{ status: 200, body: choiceView() }] });
+  h.start();
+  await settle();
+  click(buttons(h, 'Change')[0]);
+  assert.match(h.text(), /Saved with our payment partner\. We keep its brand and last four digits\./);
+  assert.doesNotMatch(h.text(), /We only see/);
+});
+
+test('wording: the footer, one static line for both rails', () => {
+  const router = fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'router.js'), 'utf8');
+  const footers = router.match(/<footer[^>]*>[^<]*<\/footer>/g);
+  assert.deepEqual(footers, ['<footer class="foot">You enter your card on our payment partner\'s page. We do not ask for or keep your card number.</footer>']);
+});
+
+test('wording: the start_purchase tool says what we do not ask for, never that the card is not seen', async () => {
+  const { START_PURCHASE_TOOL_DEFINITION } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  assert.match(START_PURCHASE_TOOL_DEFINITION.description, /Pivota does not ask for the buyer's card number\./);
+  assert.doesNotMatch(START_PURCHASE_TOOL_DEFINITION.description, /never sees/);
 });

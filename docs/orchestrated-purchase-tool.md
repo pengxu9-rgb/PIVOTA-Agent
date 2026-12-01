@@ -3,8 +3,8 @@
 `start_purchase` opens one purchase for the signed-in buyer through the backend's rail-neutral create,
 `POST /agent/v2/commerce/purchases` (pivota-backend `routes/agent_commerce_purchases.py`). The backend picks
 the payment rail (Reap, or the A2A token rail) and the rail's own checkout agent places the order on the
-merchant's checkout with the buyer's own card. Pivota never holds or moves the buyer's money and never sees
-card data.
+merchant's checkout with the buyer's own card. Pivota never holds or moves the buyer's money and does not
+ask for the buyer's card number.
 
 Code: `mcp-server/src/orchestratedPurchaseTool.js`, `src/services/agentPurchaseCreateClient.js`, wired into
 `mcp-server/src/commerceToolSurface.js` and `src/server.js`.

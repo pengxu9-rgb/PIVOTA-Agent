@@ -107,7 +107,7 @@ test('projection: exactly the allowlisted fields; no rail, executor, other ids, 
   assert.equal(view.variant_title, 'Rose 04');
   assert.equal(view.quantity, 2);
   assert.equal(view.currency, 'USD');
-  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150 });
+  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150, ceiling: 'unknown' });
   assert.deepEqual(view.action, { kind: 'card_binding', url: CARD_PAGE, expires_at: '2026-11-17T12:15:00.000Z', open_mode: 'popup' });
   assert.equal(view.poll_after_seconds, 15);
   assert.equal(view.link_expires_at, new Date(NOW + 600_000).toISOString());
@@ -411,7 +411,7 @@ test('two currencies that disagree: no amount at all, and a completed order says
     { currency: 'EUR' });
   const view = project(body);
   assert.equal(view.currency, null);
-  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null });
+  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null, ceiling: 'unknown' });
   const done = project({ ...body, state: 'completed', order_reference: '#1001' });
   assert.equal(done.order.total_unparsed, true);
   assert.equal(done.amounts.final_total_minor, null);
@@ -1131,4 +1131,49 @@ test('agent name: a name without a name\'s shape is dropped whole, never repaire
     'Agent Ñandu', '!!! ---', 42, null, ['Example'], { name: 'Example' }]) {
     assert.equal(at(bad), undefined, JSON.stringify(bad));
   }
+});
+
+// ---- what the quoted amount is (amounts.ceiling): a closed set that never falls back to the quote's words ---------
+
+const RP = 'rp_0123456789abcdef01234567';
+const ceilingFor = (over = {}, totals = {}, detail = {}, purchaseId = PP) => {
+  const body = unified('awaiting_buyer_authorization', over, detail);
+  return projectPurchaseView({ ...body, totals: { ...body.totals, ...totals } }, { purchaseId, hostedHosts: HOSTS, now: NOW }).amounts.ceiling;
+};
+const REAP = [{ rail: 'reap', rail_purchase_id: RP }, {}, { id: RP }];
+
+test('ceiling: "allowance" only for exactly allowance_v1; every other value on the A2A rail is "unknown"', () => {
+  assert.equal(ceilingFor({}, { ceiling_source: 'allowance_v1' }), 'allowance');
+  for (const value of [undefined, null, '', 'allowance', 'allowance_v2', 'ALLOWANCE_V1', ' allowance_v1', 'quote', true, 1, {}, ['allowance_v1']]) {
+    assert.equal(ceilingFor({}, { ceiling_source: value }), 'unknown', JSON.stringify(value));
+  }
+});
+
+test('ceiling: "quote" only for a Reap purchase with no ceiling_source and nothing that says another rail', () => {
+  const [over, totals, detail] = REAP;
+  assert.equal(ceilingFor(over, totals, detail), 'quote');
+  assert.equal(ceilingFor(over, { ceiling_source: null }, detail), 'quote');
+  assert.equal(ceilingFor(over, totals, detail, RP), 'quote');
+  for (const value of ['', 'quote', 'new_v9', false, 0, {}]) assert.equal(ceilingFor(over, { ceiling_source: value }, detail), 'unknown', JSON.stringify(value));
+  // Fields that disagree on the rail: not a quote, whichever one says A2A.
+  assert.equal(ceilingFor({ ...over, rail: 'a2a' }, totals, detail), 'unknown');
+  assert.equal(ceilingFor({ ...over, rail_purchase_id: AP }, totals, detail), 'unknown');
+  assert.equal(ceilingFor(over, totals, { id: AP }), 'unknown');
+  assert.equal(ceilingFor(over, totals, { id: RP, rail: 'a2a' }), 'unknown');
+  assert.equal(ceilingFor(over, totals, detail, AP), 'unknown');
+  // No rail named anywhere.
+  assert.equal(ceilingFor({ rail: undefined, rail_purchase_id: undefined }, totals, { id: undefined }), 'unknown');
+});
+
+test('a card step whose terms are not accepted yet and that has no page (A2A): add_card with the terms, no hosted page', () => {
+  const body = unified('needs_payment_method', {
+    next_action: { kind: 'card_binding', expires_at: '2026-11-17T12:25:00Z', consent_required: true },
+    consent: { required: true, available: true, step: 'card_binding', satisfied: false, terms_url: 'https://legal.example/t', privacy_url: 'https://legal.example/p',
+      terms_version: 't1', privacy_version: 'p1', offer: { id: 'a'.repeat(64), issued_at: '2026-11-17T11:59:55Z' } },
+  }, { last_error_code: 'card_consent_required:1' });
+  const view = projectPurchaseView(body, { purchaseId: PP, hostedHosts: HOSTS, now: NOW, consentEnabled: true, legalHosts: ['legal.example'] });
+  assert.equal(view.screen, 'add_card');
+  assert.equal(view.action, null);
+  assert.equal(view.outcome, null);
+  assert.equal(view.consent.step, 'card_binding');
 });
