@@ -1093,7 +1093,7 @@ function buildView(body, {
   // The rp_ rail never takes an address on this page, whatever a body carries: "add it in the chat".
   const reapAddress = rail === 'reap' && !held && !terminal && PRE_PLACING_STATES.has(state)
     && isShippingStep(state, rawAction, buyerStep);
-  const addressRequest = held || shippingGated || markerOnly || reapAddress ? null : readAddressRequest(state, rawAction, { now: nowMs });
+  const addressRequest = held || shippingGated || markerOnly || reapAddress ? null : readAddressRequest(state, rawAction, { now: nowMs, currency });
   if (reapAddress) screen = 'shipping_address_elsewhere';
   if (addressRequest) screen = collectShipping ? 'shipping_address' : 'shipping_address_elsewhere';
   else if (shippingGated) screen = !collectShipping ? 'shipping_address_elsewhere' : shippingOfferable ? 'shipping_address' : 'unavailable';

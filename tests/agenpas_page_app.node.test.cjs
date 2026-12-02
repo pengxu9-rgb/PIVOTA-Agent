@@ -516,6 +516,26 @@ test('address screen: the state and ZIP are not added to a form that does not as
   assert.deepEqual(h.app.all((n) => n.tagName === 'INPUT' || n.tagName === 'SELECT').map((n) => n.name), ['email', 'phone']);
 });
 
+test('address form: the country is the purchase\'s own, with its labels and its phone length', async () => {
+  const next = view({ state: 'needs_payment_method', screen: 'add_card' });
+  const hk = view({ state: 'routing', screen: 'shipping_address', action: null, poll_after_seconds: 15,
+    address_request: { fields_missing: ['phone', 'addressLine1', 'country'], expires_at: '2026-11-17T12:30:00.000Z', prefill: {}, country: 'HK' } });
+  const h = harness({ answers: [{ status: 200, body: hk }, { status: 200, body: next }] });
+  h.start();
+  await settle();
+  const country = byName(h, 'country');
+  assert.equal(country.value, 'HK');
+  assert.deepEqual(country.children.map((o) => o.textContent), ['Hong Kong']);
+  assert.match(h.text(), /Area/); // the region label for Hong Kong (offered as optional beside the address)
+  assert.match(h.text(), /Postal code/);
+  type(byName(h, 'phone'), '2123 4567'); // 8 digits: a whole Hong Kong number
+  type(byName(h, 'addressLine1'), '1 Example Road');
+  submit(h);
+  await settle();
+  assert.equal(h.fetches.length, 2, 'the 8-digit number is not stopped on the page');
+  assert.deepEqual(JSON.parse(h.fetches[1].init.body), { phone: '2123 4567', addressLine1: '1 Example Road', country: 'HK' });
+});
+
 test('address form: a state and ZIP given are sent as the buyer wrote them', async () => {
   const next = view({ state: 'needs_payment_method', screen: 'add_card' });
   const h = harness({ answers: [{ status: 200, body: addressView(['addressLine1']) }, { status: 200, body: next }] });

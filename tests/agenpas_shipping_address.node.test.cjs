@@ -157,6 +157,20 @@ test('view: collection on -> the address screen with the request; off -> the "ad
   assert.equal(Object.hasOwn(off, 'address_request'), false);
 });
 
+test('view: a purchase not in dollars shows the form only when the backend names its country', () => {
+  const hkd = { currency: 'HKD', our_price_minor: 18000 };
+  const named = view(body('routing', { totals: hkd, next_action: addressAction({ country: 'HK' }) }), { collectShipping: true });
+  assert.equal(named.screen, 'shipping_address');
+  assert.equal(named.address_request.country, 'HK');
+  const unnamed = view(body('needs_shipping_address', { totals: hkd, next_action: undefined }), { collectShipping: true });
+  assert.notEqual(unnamed.screen, 'shipping_address'); // never a US form for an HKD purchase
+  assert.equal(Object.hasOwn(unnamed, 'address_request'), false);
+  const usd = view(body('needs_shipping_address', { next_action: undefined }), { collectShipping: true });
+  assert.equal(usd.address_request.country, 'US'); // dollars, no country named: the US, as before
+  const unknown = view(body('needs_shipping_address', { next_action: undefined, totals: {} }), { collectShipping: true });
+  assert.equal(Object.hasOwn(unknown, 'address_request'), false); // no currency to go by: no form, never a guessed country
+});
+
 test('view: a hold beats the address step (no form, the checking screen)', () => {
   const held = view(body('routing', { detail: { id: PID, last_error_code: 'money_result_seen' } }), { collectShipping: true });
   assert.equal(held.screen, 'outcome_unknown');
@@ -253,6 +267,78 @@ test('POST: validates, forwards the NORMALISED address for the token\'s owner, a
   assert.deepEqual(submit.address, NORMALISED);
   assert.equal(submit.claims.agentId, CLAIMS.agentId);
   assert.equal(submit.claims.purchaseId, PID);
+});
+
+test('the request names the purchase\'s one country; unknown or absent reads as the US', () => {
+  const at = (over) => readAddressRequest('routing', addressAction(over), { now: NOW });
+  assert.equal(at({ country: 'HK' }).country, 'HK');
+  assert.equal(at({ country: 'kr' }).country, 'KR');
+  assert.equal(at({ country: 'GB' }).country, 'US');
+  assert.equal(at({}).country, 'US');
+  // No country named for a purchase that is not in dollars: no form (a US one would be refused), never the wrong country.
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: 'HKD' }), null);
+  assert.equal(readAddressRequest('routing', addressAction(), { now: NOW, currency: 'KRW' }), null);
+  assert.equal(readAddressRequest('routing', addressAction({ country: 'KR' }), { now: NOW, currency: 'KRW' }).country, 'KR');
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: 'USD' }).country, 'US');
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW }).country, 'US');
+  // A currency the view could not read (null: absent or conflicting) is not known to be dollars: no form either.
+  assert.equal(readAddressRequest('needs_shipping_address', null, { now: NOW, currency: null }), null);
+  assert.equal(readAddressRequest('routing', addressAction({ country: 'US' }), { now: NOW, currency: null }).country, 'US');
+});
+
+test('validation: the phone is read in the purchase\'s country; the country must be exactly it', () => {
+  const at = (country, over) => validateAddress({ ...ADDRESS, country, ...over }, { required: ADDRESS_FIELDS, country });
+  assert.equal(at('HK', { phone: '2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('SG', { phone: '6123 4567' }).value.phone, '+6561234567');
+  assert.equal(at('KR', { phone: '010-1234-5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '0912 345 678' }).value.phone, '+886912345678');
+  assert.equal(at('JP', { phone: '090-1234-5678' }).value.phone, '+819012345678');
+  assert.equal(at('AU', { phone: '0412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('HK', { phone: '+852 2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('HK', { phone: '852 2123 4567' }).value.phone, '+85221234567'); // the code typed without +
+  // "00" is the international prefix; a trunk 0 kept after the buyer's own code is dropped.
+  assert.equal(at('KR', { phone: '00821012345678' }).value.phone, '+821012345678');
+  assert.equal(at('JP', { phone: '0081 90 1234 5678' }).value.phone, '+819012345678');
+  assert.equal(at('AU', { phone: '0061 412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('HK', { phone: '00852 2123 4567' }).value.phone, '+85221234567');
+  assert.equal(at('KR', { phone: '+82 010-1234-5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '+886 0912 345 678' }).value.phone, '+886912345678');
+  // Each market's own international prefixes, followed by its own calling code; another code after one is refused.
+  assert.equal(at('KR', { phone: '001 82 10 1234 5678' }).value.phone, '+821012345678');
+  assert.equal(at('KR', { phone: '00700 82 10 1234 5678' }).value.phone, '+821012345678');
+  assert.equal(at('TW', { phone: '002 886 912 345 678' }).value.phone, '+886912345678');
+  assert.equal(at('HK', { phone: '001 852 9123 4567' }).value.phone, '+85291234567');
+  assert.equal(at('AU', { phone: '0011 61 412 345 678' }).value.phone, '+61412345678');
+  assert.equal(at('SG', { phone: '000 65 9123 4567' }).value.phone, '+6591234567');
+  assert.equal(at('JP', { phone: '010 81 90 1234 5678' }).value.phone, '+819012345678');
+  assert.equal(at('US', { phone: '011 1 415 555 0142' }).value.phone, '+14155550142');
+  assert.equal(at('KR', { phone: '001 1 415 555 0142' }).field_errors.phone, 'invalid_phone'); // another code
+  assert.equal(at('HK', { phone: '001 82 10 1234 5678' }).field_errors.phone, 'invalid_phone');
+  assert.equal(at('HK', { phone: '+0 852 9123 4567' }).field_errors.phone, 'invalid_phone'); // no code starts with 0
+  assert.equal(at('KR', { phone: '010-1234-5678' }).value.phone, '+821012345678'); // a Korean mobile, not a prefix
+  assert.equal(at('HK', { phone: `852${'1'.repeat(13)}` }).field_errors.phone, 'invalid_phone'); // over 15 digits
+  assert.equal(at('KR', { phone: `00700 82 ${'1'.repeat(14)}` }).field_errors.phone, 'invalid_phone'); // 16 after the code
+  assert.equal(at('CA', { phone: '(613) 555-0142' }).value.phone, '+16135550142');
+  assert.equal(at('HK', { phone: '12345' }).field_errors.phone, 'invalid_phone');
+  assert.deepEqual(at('HK', { country: 'US' }).field_errors, { country: 'unsupported_country' });
+  assert.deepEqual(validateAddress({ ...ADDRESS, country: 'HK' }, { required: ADDRESS_FIELDS }).field_errors,
+    { country: 'unsupported_country' }); // no country named: the US, as before
+  assert.equal(at('US', {}).value.phone, '+14155550142');
+});
+
+test('POST: the write takes the country the backend names for the purchase, and refuses another', async () => {
+  const hk = body('routing', { next_action: addressAction({ country: 'HK' }) });
+  const reader = fakeBackend({ view: hk });
+  const ok = await post(app({ reader }), { ...ADDRESS, country: 'HK', phone: '2123 4567' });
+  assert.equal(ok.status, 200);
+  const sent = reader.calls.find((c) => c.op === 'submit').address;
+  assert.equal(sent.country, 'HK');
+  assert.equal(sent.phone, '+85221234567');
+  const reader2 = fakeBackend({ view: hk });
+  const us = await post(app({ reader: reader2 }), ADDRESS);
+  assert.equal(us.status, 422);
+  assert.equal(us.body.field_errors.country, 'unsupported_country');
+  assert.equal(reader2.calls.filter((c) => c.op === 'submit').length, 0);
 });
 
 test('POST: only application/json (415), at most 4 KB (413), malformed JSON (400)', async () => {

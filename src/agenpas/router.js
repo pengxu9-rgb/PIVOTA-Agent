@@ -690,7 +690,7 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface: 'address', reason: 'not_requested' });
       return res.status(409).json({ error: 'address_not_requested' });
     }
-    const checked = validateAddress(parsed.body, { required: request.fields_missing });
+    const checked = validateAddress(parsed.body, { required: request.fields_missing, country: request.country });
     if (!checked.ok) {
       logRefusal({ surface: 'address', reason: 'invalid_address' });
       return res.status(422).json({ error: 'invalid_address', field_errors: checked.field_errors });
