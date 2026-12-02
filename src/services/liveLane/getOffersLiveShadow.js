@@ -13,9 +13,17 @@
  * ./getOffersLiveLane.js, so P1's door scope, sampling, one run per door call and declared market hold here too.
  *
  * NOTHING IS SPENT WHEN A SWITCH IS MISSING. Before the catalog is asked, a store visited or a model called: the anchor
- * is a stored product of ours with a brand, a link and a key; MERCHANT_DOOR_RELAY is on with a usable URL; and the
- * backend says its lane-pointers are `on` (a call with no candidate) and its judge is not off (an EMPTY body: the judge
- * answers 404 when off, and refuses the body with a 400 otherwise, before any model is called).
+ * is a stored product of ours with a brand, a link and a key, or a partner's own line with a brand and a title;
+ * MERCHANT_DOOR_RELAY is on with a usable URL; and the backend says its lane-pointers are `on` (a call with no candidate;
+ * not asked for a partner line) and its judge is not off (an EMPTY body: the judge answers 404 when off, and refuses the
+ * body with a 400 otherwise, before any model is called).
+ *
+ * A PARTNER'S OWN LINE (owner 2026-12-02: "Partner's three fields", and "Yes, allow the search"). A line we store nothing
+ * for runs on its brand, title and variant title and nothing else of it (never its gtin or its link): they are the catalog
+ * search's words (the lane's own scrub) and the judge's anchor (source `partner_input`, no link). lane-pointers is
+ * skipped, and counted (`pointers_skipped`): there is no product of ours to key it by. No store is sent any of it. The
+ * backend judge takes an anchor with no link only from its own change (partner_input without host or url); before it, such
+ * a call is refused 400 and counted as `judge_failed`.
  *
  * THE STAGES.
  *   search     one Shopify Global Catalog search through the catalog lane's searchForLiveLane (its scrub, bucket,
@@ -190,6 +198,8 @@ function newFields(input) {
     market: /^[A-Z]{2}$/.test(str(input.market)) ? str(input.market) : null,
     mode: 'shadow',
     stages: FULL,
+    // `stored`: a product of ours; `partner`: a partner's own line, read as its brand, title and variant title only.
+    anchor_kind: input.partnerAnchor === true ? 'partner' : 'stored',
     outcome: null,
     reason: null,
     started_after_call_ms: null,
@@ -220,6 +230,7 @@ function newFields(input) {
     pointers_mode: null,
     pointers_calls: 0,
     pointers_keys: 0,
+    pointers_skipped: null,
     pointers_blocked: 0,
     judge_ms: null,
     judge_done_from_call_ms: null,
@@ -290,22 +301,42 @@ function anchorKeyOf(input) {
   return key ? { product_key: key } : null;
 }
 
+/**
+ * A partner's own line as the judge and the catalog search take it: its brand, title and variant title, each capped, and
+ * nothing else (owner 2026-12-02: "Partner's three fields", and "Yes, allow the search" for the catalog search's words).
+ * No link, no image, no gtin, no price: none of them is in `partnerText`, and none is added here. Null without a title.
+ */
+function partnerListing(text) {
+  if (!isObj(text)) return null;
+  const title = capText(text.title);
+  if (!title) return null;
+  return { source: 'partner_input', title, brand: capText(text.brand), variant_title: capText(text.variant_title) };
+}
+
 /** Why this run starts nothing, from what is known here, or null. */
 function localSkip(ctx, input, run) {
-  if (input.partnerAnchor === true) return 'partner_anchor'; // no partner text goes anywhere in this pass
+  const partner = input.partnerAnchor === true;
   if (!run.fields.market) return 'no_market';
-  if (!isObj(input.anchor)) return 'no_anchor';
-  if (!ctx.buildAnchorQuery(input.anchor)) return 'anchor_no_title';
-  const anchor = ctx.boundedAnchor(input.anchor);
-  if (!anchor.host || !judgeUrl(anchor.url)) return 'anchor_no_link'; // the judge takes none without
-  if (!anchor.brand || anchor.brand.length > MAX_BRAND_LENGTH) return 'anchor_no_brand';
-  if (!anchorKeyOf(input)) return 'no_anchor_key';
+  if (partner) {
+    const text = partnerListing(input.partnerText);
+    if (!text) return 'partner_no_text';
+    if (!ctx.buildAnchorQuery(text)) return 'anchor_no_title';
+    if (!text.brand || text.brand.length > MAX_BRAND_LENGTH) return 'anchor_no_brand';
+  } else {
+    if (!isObj(input.anchor)) return 'no_anchor';
+    if (!ctx.buildAnchorQuery(input.anchor)) return 'anchor_no_title';
+    const anchor = ctx.boundedAnchor(input.anchor);
+    if (!anchor.host || !judgeUrl(anchor.url)) return 'anchor_no_link'; // the judge takes none without
+    if (!anchor.brand || anchor.brand.length > MAX_BRAND_LENGTH) return 'anchor_no_brand';
+    if (!anchorKeyOf(input)) return 'no_anchor_key';
+  }
   if (!ctx.marketCurrency(run.fields.market)) return 'no_market_currency';
   if (!ctx.doorReadsReady(ctx.env())) return 'relay_off';
   const lane = ctx.catalogLane();
   if (!isObj(lane) || typeof lane.searchForLiveLane !== 'function') return 'no_catalog_lane';
   if (!isObj(ctx.judge) || ctx.judge.configured() !== true) return 'judge_not_configured';
-  if (!isObj(ctx.pointers) || ctx.pointers.configured() !== true) return 'pointers_not_configured';
+  // A partner line has no product of ours to key lane-pointers by: it skips that stage, so it needs no client.
+  if (!partner && (!isObj(ctx.pointers) || ctx.pointers.configured() !== true)) return 'pointers_not_configured';
   if (!isObj(ctx.admission) || typeof ctx.admission.liveAdmission !== 'function') return 'admission_not_configured';
   return null;
 }
@@ -314,9 +345,13 @@ function localSkip(ctx, input, run) {
 async function preflight(ctx, run, anchorKey) {
   const { fields } = run;
   const asked = await run.bounded(CAP_MS.preflight, async () => {
-    const p = await ctx.pointers.ready({ market: fields.market, anchor: anchorKey }, { timeoutMs: PREFLIGHT_CALL_MS });
-    fields.preflight_pointers = isObj(p) && p.ok === true ? 'ok' : code(p && p.reason);
-    if (fields.preflight_pointers !== 'ok') return;
+    if (anchorKey) {
+      const p = await ctx.pointers.ready({ market: fields.market, anchor: anchorKey }, { timeoutMs: PREFLIGHT_CALL_MS });
+      fields.preflight_pointers = isObj(p) && p.ok === true ? 'ok' : code(p && p.reason);
+      if (fields.preflight_pointers !== 'ok') return;
+    } else {
+      fields.preflight_pointers = 'not_asked'; // a partner line: no lane-pointers stage
+    }
     const j = await ctx.judge.judge({}, { deadlineMs: PREFLIGHT_CALL_MS });
     // An empty body is refused (400) by a judge that is on; a judge that is off answers 404 before it reads one.
     const on = isObj(j) && j.reason === 'judge_bad_request' && j.http_status === 400;
@@ -324,17 +359,17 @@ async function preflight(ctx, run, anchorKey) {
   });
   fields.preflight_ms = asked.ms;
   if (asked.timeout || asked.error) return 'preflight_failed';
-  if (fields.preflight_pointers !== 'ok') return 'pointers_not_ready';
+  if (fields.preflight_pointers !== 'ok' && fields.preflight_pointers !== 'not_asked') return 'pointers_not_ready';
   return fields.preflight_judge === 'ok' ? null : 'judge_not_ready';
 }
 
 // --- search -----------------------------------------------------------------------------------------------------------
 
 /** The catalog's marked results of sellers the answer did not serve, at most MAX_STORES sellers. Null: the run ended. */
-async function searchStage(ctx, input, run) {
+async function searchStage(ctx, queryFrom, run) {
   const { fields } = run;
   if (run.left() < CAP_MS.search) return run.end('budget_spent', 'search');
-  const query = ctx.buildAnchorQuery(input.anchor);
+  const query = ctx.buildAnchorQuery(queryFrom);
   const s = await run.bounded(CAP_MS.search, () => ctx.catalogLane().searchForLiveLane({
     query, country: fields.market, budgetMs: ctx.searchBudgetMs, markResults: true,
   }));
@@ -561,7 +596,9 @@ async function judgeStage(ctx, run, open, anchor) {
     request_id: fields.request_id || ctx.randomId(),
     market: fields.market,
     deadline_ms: JUDGE_BACKEND_MS,
-    anchor: { ...anchor, url: capUrl(judgeUrl(anchor.url)), image_url: capUrl(judgeUrl(anchor.image_url)) },
+    anchor: anchor.source === 'partner_input'
+      ? partnerListing(anchor) // brand, title and variant title: nothing else of the line goes to the judge
+      : { ...anchor, url: capUrl(judgeUrl(anchor.url)), image_url: capUrl(judgeUrl(anchor.image_url)) },
     candidates: open.map((o) => judgeListing(o.listed, o.store.read.host)),
   }, { deadlineMs: JUDGE_CLIENT_MS }));
   run.stageDone('judge', r.ms);
@@ -638,19 +675,22 @@ async function admissionStage(ctx, run, matched, brand) {
 async function allStages(ctx, input, run) {
   const skip = localSkip(ctx, input, run);
   if (skip) return run.end('skipped', skip);
-  const anchor = ctx.boundedAnchor(input.anchor);
-  const anchorKey = anchorKeyOf(input);
+  const partner = input.partnerAnchor === true;
+  const anchor = partner ? partnerListing(input.partnerText) : ctx.boundedAnchor(input.anchor);
+  const anchorKey = partner ? null : anchorKeyOf(input);
   const sanitizer = await run.bounded(CAP_MS.sanitizer, () => ctx.loadSanitizer());
   if (typeof sanitizer.value !== 'function') return run.end('skipped', 'sanitizer_unavailable');
   const notReady = await preflight(ctx, run, anchorKey);
   if (notReady) return run.end('skipped', notReady);
 
-  const results = await searchStage(ctx, input, run);
+  const results = await searchStage(ctx, partner ? anchor : input.anchor, run);
   if (!results) return null;
   if (!results.length) return run.end('no_candidates');
   const accepted = await doorStage(ctx, run, results, { brand: anchor.brand, sanitize: sanitizer.value });
   if (!accepted) return null;
-  const open = await pointersStage(ctx, run, accepted, anchorKey);
+  let open = accepted;
+  if (partner) run.fields.pointers_skipped = 'partner_anchor'; // no product of ours to key it by; counted, never asked
+  else open = await pointersStage(ctx, run, accepted, anchorKey);
   if (!open) return null;
   const matched = await judgeStage(ctx, run, open, anchor);
   if (!matched) return null;
@@ -701,6 +741,7 @@ module.exports = {
   judgeListing,
   verdictsOf,
   anchorKeyOf,
+  partnerListing,
   newFields,
   loadSanitizer,
   DOOR_PER_HOST_FLAG,

@@ -190,6 +190,20 @@ function partnerAnchorOf(res) {
 }
 
 /**
+ * A partner line's product text for the live lane's five-stage shadow, and nothing else of the line: brand, title and
+ * variant_title, each a capped string (owner 2026-12-02: "Partner's three fields" for the judge, "Yes, allow the search"
+ * for the catalog search's words). Never its gtin or its link. Null when it names none of the three.
+ */
+function partnerTextOf(res) {
+  const a = partnerAnchorOf(res);
+  const product = a && isPlainObject(a.product) ? a.product : null;
+  if (!product) return null;
+  const out = {};
+  for (const key of PRODUCT_FIELDS) if (product[key]) out[key] = product[key];
+  return Object.keys(out).length ? Object.freeze(out) : null;
+}
+
+/**
  * The product the backend answered a RESOLVED partner input for: `{ productId, variantId }` (its
  * `input.product_id`, and `input.sku_id` when a GTIN named one variant), or null.
  */
@@ -254,6 +268,7 @@ module.exports = {
   carriesPartnerInput,
   subjectResolutionOf,
   partnerAnchorOf,
+  partnerTextOf,
   resolvedSubjectOf,
   withPartnerAnchor,
 };

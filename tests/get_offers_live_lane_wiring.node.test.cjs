@@ -432,6 +432,7 @@ test('flag manifest: the five-stage settings are recorded, with their defaults a
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /^\| `LIVE_LANE_SHADOW_STAGES` \| absent \(empty\) \|/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /brand_search_time: not_measured/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /MERCHANT_DOOR_RELAY=on/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it; .* before this switch goes on\./);
   assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
   assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
 });

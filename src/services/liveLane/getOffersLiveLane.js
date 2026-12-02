@@ -690,15 +690,21 @@ function createGetOffersLiveLane(options = {}) {
         if (memo) memo.set(MEMO_SAMPLED, sampled);
       }
       if (!sampled) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
-      // A partner's own description (no stored product of ours) is not run by the five stages: it goes straight to the
-      // line that counts it, and does not use up the door call's run.
-      const partnerSkip = input.partnerAnchor === true && shadowStages(envOf()) === FULL_STAGES;
-      if (memo && !partnerSkip) {
+      // A partner's own line (no stored product of ours) runs the five stages on its own brand, title and variant title
+      // (owner 2026-12-02: "Partner's three fields", "Yes, allow the search"), so its anchor is that text, not a served
+      // offer. In P1's mode it is what it always was: the served anchor, or nothing.
+      const partnerLine = input.partnerAnchor === true && shadowStages(envOf()) === FULL_STAGES;
+      if (memo) {
         if (memo.get(MEMO_RAN) === true) { count('skipped:already_ran_this_door_call'); return { reason: 'already_ran' }; }
         // A call with no anchor (an empty answer the door may retry) does not use up the door call's run.
-        if (!isObj(input.anchor)) { count('skipped:no_anchor'); return { reason: 'no_anchor' }; }
+        if (partnerLine ? !isObj(input.partnerText) : !isObj(input.anchor)) {
+          count('skipped:no_anchor');
+          return { reason: 'no_anchor' };
+        }
         memo.set(MEMO_RAN, true);
       }
+      // P1's search and judge never see the partner's text: it is handed on to the five stages only.
+      if (!partnerLine && 'partnerText' in input) input = { ...input, partnerText: null };
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }

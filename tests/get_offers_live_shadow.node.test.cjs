@@ -159,6 +159,10 @@ function fakeRelay(doors, onHop = () => {}) {
 }
 
 const ANCHOR = caseOf('judge_requests.json', 'one run (two stores)').request.anchor;
+// The brand is the doors' own (the door stage keeps only a listing of the anchor's brand); the title and the variant are
+// the partner's words, which no store may see.
+const PARTNER_TEXT = Object.freeze({ brand: 'Zqbrand', title: 'Zqpartnerline Glow Serum', variant_title: 'Zqpartnershade' });
+const PARTNER_WORDS = ['Zqpartnerline', 'Zqpartnershade'];
 
 function clock(start = START) { let t = start; return { now: () => t, advance: (ms) => { t += ms; } }; }
 function captureLogger() {
@@ -408,8 +412,9 @@ test('the pass report: from log counts only; its first words; the number of stor
 
 const { MERCHANT_DOOR_RELAY: _r, ...NO_RELAY } = ENV;
 for (const [name, options, extra, reason] of [
-  ['a partner anchor', {}, { partnerAnchor: true }, 'partner_anchor'],
-  ['a partner anchor with no product at all', {}, { partnerAnchor: true, anchor: null }, 'partner_anchor'],
+  ['a partner line with no text', {}, { partnerAnchor: true, anchor: null, partnerText: null }, 'partner_no_text'],
+  ['a partner line with no title', {}, { partnerAnchor: true, anchor: null, partnerText: { brand: 'Zqpartnerbrand' } }, 'partner_no_text'],
+  ['a partner line with no brand', {}, { partnerAnchor: true, anchor: null, partnerText: { title: 'Zqpartnerline Glow' } }, 'anchor_no_brand'],
   ['no market', {}, { market: null }, 'no_market'],
   ['a market with no currency here', {}, { market: 'ZZ' }, 'no_market_currency'],
   ['no anchor', {}, { anchor: null }, 'no_anchor'],
@@ -459,23 +464,54 @@ for (const [name, over, reason, kinds] of [
   });
 }
 
-test('a partner anchor is counted through observe even with no anchor, and does not use up the door call\'s run', async () => {
+test('a partner line runs the five stages through observe on its own text, and uses up the door call\'s run', async () => {
   const b = build();
   const memo = new Map();
-  const first = b.lane.observe(input(b.c, { partnerAnchor: true, anchor: null, memo }));
+  assert.deepEqual(b.lane.observe(input(b.c, { partnerAnchor: true, anchor: null, partnerText: null, memo })), { reason: 'no_anchor' });
+  const first = b.lane.observe(input(b.c, { partnerAnchor: true, anchor: null, productKey: null, partnerText: PARTNER_TEXT, memo }));
   assert.equal(first.reason, 'scheduled');
-  assert.equal((await first.done).reason, 'partner_anchor');
-  assert.equal(b.lane.laneOutcomes()['full:skipped'], 1);
-  const second = b.lane.observe(input(b.c, { memo }));
-  assert.equal((await second.done).outcome, 'measured');
+  const fields = await first.done;
+  assert.deepEqual([fields.anchor_kind, fields.pointers_skipped, fields.preflight_pointers], ['partner', 'partner_anchor', 'not_asked']);
   assert.equal(b.lane.observe(input(b.c, { memo })).reason, 'already_ran');
 });
 
-test('in P1\'s mode a partner anchor with no product is what it always was: no_anchor, no line', () => {
+test('in P1\'s mode a partner anchor with no product is what it always was: no_anchor, no line, its text unused', () => {
   const { LIVE_LANE_SHADOW_STAGES: _unset, ...env } = ENV;
   const b = build({ env });
-  assert.deepEqual(b.lane.observe(input(b.c, { partnerAnchor: true, anchor: null, memo: new Map() })), { reason: 'no_anchor' });
+  assert.deepEqual(b.lane.observe(input(b.c, { partnerAnchor: true, anchor: null, partnerText: PARTNER_TEXT, memo: new Map() })), { reason: 'no_anchor' });
   assert.equal(b.logger.lines.length, 0);
+  assert.deepEqual([b.searches.length, b.backend.calls.length, b.hops.length], [0, 0, 0]);
+});
+
+// THE PARTNER'S THREE FIELDS (owner 2026-12-02: "Partner's three fields", and "Yes, allow the search"). A line we store
+// nothing for runs on its brand, title and variant title: they make the catalog search's words and the judge's anchor
+// (source partner_input, nothing else of the line). lane-pointers is skipped (no product of ours to key it by). NOTHING
+// OF THE LINE REACHES ANY STORE: the door is asked for variant ids and the country only.
+test('a partner line: its words make the catalog query and the judge anchor, pointers is skipped, and no store sees any of it', async () => {
+  const { fields, backend, hops, searches, logger } = await run({}, { partnerAnchor: true, anchor: null, productKey: null, partnerText: PARTNER_TEXT });
+  assert.deepEqual([fields.anchor_kind, fields.pointers_skipped, fields.preflight_pointers], ['partner', 'partner_anchor', 'not_asked']);
+  assert.equal(backend.calls.some((x) => x.kind === 'pointers' || x.kind === 'pointersReady'), false);
+  assert.equal(searches.length, 1);
+  assert.match(searches[0].args.query, /Zqbrand/);
+  assert.match(searches[0].args.query, /Zqpartnerline/);
+  assert.match(searches[0].args.query, /Zqpartnershade/);
+  const judged = backend.of('judge');
+  assert.equal(judged.length, 1);
+  assert.deepEqual(judged[0].anchor, { source: 'partner_input', title: 'Zqpartnerline Glow Serum', brand: 'Zqbrand', variant_title: 'Zqpartnershade' });
+  assert.ok(hops.length > 0, 'the doors were read');
+  for (const h of hops) {
+    for (const w of PARTNER_WORDS) assert.equal(String(h.raw || '').includes(w) || JSON.stringify(h.args || {}).includes(w), false, `${h.host}: ${w}`);
+  }
+  const logged = JSON.stringify(logger.lines);
+  for (const w of PARTNER_WORDS) assert.equal(logged.includes(w), false, w);
+});
+
+test('a partner line\'s text never brings a link, an image, a gtin or a price to the judge, whatever it was handed', async () => {
+  const handed = { ...PARTNER_TEXT, url: 'https://zq-partner.invalid/p', image_url: 'https://zq-partner.invalid/i.jpg', gtin: '00012345678905', price: 9 };
+  const { backend } = await run({}, { partnerAnchor: true, anchor: null, productKey: null, partnerText: handed });
+  assert.deepEqual(Object.keys(backend.of('judge')[0].anchor).sort(), ['brand', 'source', 'title', 'variant_title']);
+  assert.equal(shadow.partnerListing({ brand: 'x' }), null);
+  assert.equal(shadow.partnerListing(null), null);
 });
 
 // ── each stage's refusals ──────────────────────────────────────────────────────────────────────────────────
@@ -1036,15 +1072,20 @@ test('through makeGetOffers: the answer is handed back before anything starts, t
   assert.equal(fields.outcome, 'skipped', 'no clients were given to this lane');
 });
 
-test('through makeGetOffers: an unresolved partner input is a partner anchor; its line, and nothing spent', async () => {
+test('through makeGetOffers: an unresolved partner input runs on its three fields; its gtin and link go nowhere', async () => {
   const b = build({ env: { ...ENV, LIVE_LANE_SAMPLE: '1' } });
-  const answer = { offers: [], product_group_id: null, subject_resolution: { by: 'product', status: 'unresolved' }, input: {} };
+  const answer = { offers: [], product_group_id: null, subject_resolution: { by: 'product', status: 'unresolved' }, input: {},
+    partner_anchor: { gtin: '00012345678905', product_url: 'https://zq-partner.invalid/p/zqlinkword', product: { ...PARTNER_TEXT } } };
   await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: START }, () => makeGetOffers({ now: () => START, liveLane: b.lane,
-    partnerInputEnabled: () => true, fetchOffers: async () => answer })({ product: { brand: 'Zqbrand', title: 'Hydra' }, market: 'US' }));
+    partnerInputEnabled: () => true, fetchOffers: async () => answer })({ product: { ...PARTNER_TEXT }, market: 'US' }));
   await flush();
-  assert.deepEqual(b.logger.lines.map((x) => [x.fields.outcome, x.fields.reason]), [['skipped', 'partner_anchor']]);
-  assert.deepEqual([b.searches.length, b.hops.length, b.backend.calls.length], [0, 0, 0]);
-  assert.equal(JSON.stringify(b.logger.lines).includes('Zqbrand'), false);
+  assert.equal(b.logger.lines.length, 1);
+  assert.equal(b.logger.lines[0].fields.anchor_kind, 'partner');
+  assert.equal(b.searches.length, 1);
+  assert.deepEqual(b.backend.of('judge')[0].anchor, { source: 'partner_input', ...PARTNER_TEXT });
+  const everything = JSON.stringify([b.searches, b.backend.calls, b.hops, b.logger.lines]);
+  for (const w of ['00012345678905', 'zqlinkword', 'zq-partner']) assert.equal(everything.includes(w), false, w);
+  for (const h of b.hops) for (const w of PARTNER_WORDS) assert.equal(String(h.raw || '').includes(w), false, w);
 });
 
 test('nothing in the five-stage modules writes or opens a transport of its own', () => {
