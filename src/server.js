@@ -102,7 +102,6 @@ function requestSourceLogFields(req) {
 }
 const { isExternalSeedRow } = require('./externalSeedIdentity');
 const commerceMcpOAuth = require('./commerceMcpOAuth');
-const buyerCardSetup = require('./agenpas/cardSetup');
 const {
   commitSha: platformCommitSha,
   deploymentId: platformDeploymentId,
@@ -34335,7 +34334,6 @@ async function getCommerceRemoteMcpAdapter() {
       const { createCommerceToolSurface } = await import('../mcp-server/src/commerceToolSurface.js');
       const { createMerchantQuoteCatalogVerifier } = await import('../mcp-server/src/merchantCheckoutQuoteTool.js');
       const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
-      const { nativeCardSetupSurface } = await import('../mcp-server/src/cardSetupSurface.js');
       const verifyPaymentAuthorization = await getCommercePaymentAuthorizationVerifier();
       // Read-only intelligence reads (get_alternatives/get_offers) injected as localReads — the relationship
       // graph + offers live in the app DB, so the handlers are wired here (not in the safety kernel).
@@ -34786,7 +34784,6 @@ async function getCommerceRemoteMcpAdapter() {
       const shadowOptions = { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall };
       return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
-        resolveToolSurface: nativeCardSetupSurface,
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
             throw new Error('MCP channel authentication is required.');
@@ -35497,7 +35494,6 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             let out = await adapter.handleJsonRpc(withMcpToolCallObserver({
               headers: req.headers || {},
               body: req.body,
-              cardSetupEligible: door === 'mcp' && !req.syntheticCaller && buyerCardSetup.eligible(mcpOAuthOutcome),
               authInfo: buildStrictSessionAuthInfo(req, sessionContext),
               sessionContext,
             }, toolCallRecorder));

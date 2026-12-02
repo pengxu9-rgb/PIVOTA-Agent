@@ -1,0 +1,37 @@
+# Submit a clean archive of agenpaz/card_pilot from protected main. See docs/agenpas.md.
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --label=org.opencontainers.image.revision=${COMMIT_SHA}
+      - --label=org.opencontainers.image.source=https://github.com/pengxu9-rgb/PIVOTA-Agent
+      - --tag=us-west1-docker.pkg.dev/pivota-shared/pivota/agenpaz-card-pilot:${COMMIT_SHA}
+      - .
+  - id: check-disabled-service
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - --network=none
+      - --entrypoint=python
+      - us-west1-docker.pkg.dev/pivota-shared/pivota/agenpaz-card-pilot:${COMMIT_SHA}
+      - -c
+      - |
+        import asyncio
+        import sys
+        import httpx
+        sys.path.insert(0, '/app/agenpaz_card_pilot')
+        from services.payment_orchestration.a2a_rail import A2ARailClient
+        from app import app
+        async def check():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+                response = await client.get('https://pay.agenpaz.com/agenpas/card-setup')
+                if response.status_code != 404:
+                    raise RuntimeError(f'Disabled service returned {response.status_code}')
+        asyncio.run(check())
+images:
+  - us-west1-docker.pkg.dev/pivota-shared/pivota/agenpaz-card-pilot:${COMMIT_SHA}
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 600s

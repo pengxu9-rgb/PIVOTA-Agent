@@ -670,8 +670,42 @@ step), `happy` (about a minute from routing to completed), `outcome_unknown`, `r
 the approval page appear only after the terms are accepted on the page; the fixture links point at `pivota.cc`). Hosted page buttons point at `hosted.example`, which resolves nowhere; the purchase
 advances on its own timeline either way.
 
-## Internal card setup pilot
+## Private ChatGPT card-page pilot
 
-The native ChatGPT commerce MCP can return `https://pay.agenpaz.com/agenpas/card-setup` through the zero-argument `open_binding_page` tool. Set `BUYER_CARD_ENROLLMENT_ENABLED=true`, `BUYER_CARD_ENROLLMENT_USER_SHA256` (lowercase SHA-256 of the one Pivota Accounts user ID encoded as UTF-8), and `BUYER_CARD_ENROLLMENT_UNTIL` (ten-digit Unix timestamp in seconds, at most 24 hours ahead) on the gateway and enrollment backend. The gateway requires the existing production AgenPaz origin, production native MCP resource, and a verified `pivota.checkout` grant issued by `https://api.pivota.cc` for the designated non-guest subject. Every request rechecks the pilot window. Set the enable flag to `false` to close the pilot early.
+The designated buyer opens `https://pay.agenpaz.com/agenpas/card-setup` in the browser they will use for the test. The first visit pairs that browser with a challenge. The operator supplies the challenge to the private ChatGPT connector. In that chat, the buyer supplies their email and the connector submits its signed registration directly to the isolated service. ChatGPT receives the fixed pay URL and a receipt. The paired browser displays the agent-supplied email and terms on the official pay domain. The buyer's confirmation creates one Evonet enrollment session. Acceptance ends at the empty card-number field. The displayed email records the agent’s assertion. The service authenticates the agent and pairs the browser.
 
-The tool returns a fixed link containing no credentials. Its destination is a static landing page with a link to `https://agent.pivota.cc/api/accounts/buyer/v1/card-enrollment`. The Accounts backend independently checks the signed-in browser account, window and consent before creating a provider session. The MCP tool and the landing page cannot create a session or initiate a purchase. The pilot does not require enabling the general purchase or payment rail.
+The shared commerce MCP keeps its existing tool catalog. Route the single exact pay-domain path to the dedicated `buyer-card-enrollment` service. The other pay routes continue to use the gateway.
+
+### Configure one buyer test
+
+The dedicated runtime requires `PIVOTA_ENV=production`, `BUYER_CARD_ENROLLMENT_ENABLED=true` and a ten-digit Unix cutoff in `BUYER_CARD_ENROLLMENT_UNTIL` no more than 24 hours ahead. Set `AGENPAZ_PILOT_SUB` to a fresh test entitlement (`gptqa_` plus 32 lowercase hex digits) and `AGENPAZ_PILOT_CONNECTOR_PUBLIC_JWK` to the test connector's public P-256 JWK with only `kty`, `crv`, `x` and `y`. The connector keeps its signing key private. Configure the approved `AGENPAS_TERMS_URL`, `AGENPAS_TERMS_VERSION`, `AGENPAS_PRIVACY_URL` and `AGENPAS_PRIVACY_VERSION`. The service accepts HTTPS policy links under the corresponding `pivota.cc/agenpaz/terms/` and `pivota.cc/agenpaz/privacy/` paths.
+
+The connector sends a compact ES256 JWS to the exact pay URL using `Content-Type: application/jwt`. The protected header has only `alg=ES256` and `typ=JWT`. Required claims are `iss=urn:agenpaz:private-chatgpt-pilot`, `aud=https://pay.agenpaz.com/agenpas/card-setup`, the configured `sub`, `purpose=card_enrollment_display`, `customer_email`, `browser_challenge`, `iat`, `exp` and a random 16-byte base64url `jti`. The challenge is lowercase SHA-256 hex over the browser's host-only nonce. The launch JWT is valid for at most five minutes. The registered contact is available for at most twenty minutes and never beyond the pilot cutoff. An equivalent registration retry preserves the original deadline. Leave email, JWT, cookies, form proofs and provider URL out of logs. Run Uvicorn with access logging disabled as in the dedicated Dockerfile.
+
+Set `BUYER_CARD_ENROLLMENT_BUCKET` to the dedicated private bucket. Grant its service account conditional `roles/storage.objectCreator` only for the two exact objects `evonet-card-display/v1/registration.enc` and `evonet-card-display/v1/claim.json`, and conditional object read only on `registration.enc`. The service encrypts the registration with a key derived from the pilot's independently generated `BUYER_CARD_ENROLLMENT_OFFER_KEY`. The one-shot claim records the test-run digest, policy versions and the time of consent. An uncertain provider result consumes the claim. Retain it through the end of the test and remove the temporary encrypted registration after closing the runtime.
+
+Use `A2A_RAIL_BASE_URL=https://agent.agenzo.com` and the authorized production credential through `A2A_RAIL_API_KEY`. Mount the provider and offer secrets at numeric versions, with time-limited per-secret reader grants on the dedicated identity. When using a worker credential of unverified provider scope, obtain the owner's explicit approval for that credential and identity. Stop the isolated service and revoke the test grants after verification.
+
+### Build the isolated image
+
+Use a reviewed commit from this repository's protected main branch. Record the successful checks for its merged PR. The service's Dockerfile pins the production backend image by digest for its existing Evonet client. The build context contains only that Dockerfile and the pilot application. The recipe tests the disabled app with networking off before Cloud Build publishes the commit tag.
+
+From a PIVOTA-Agent checkout with `SHA` set to the full merged commit, run:
+
+```bash
+set -euo pipefail
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+git fetch https://github.com/pengxu9-rgb/PIVOTA-Agent.git refs/heads/main
+git merge-base --is-ancestor "$SHA" FETCH_HEAD
+build_dir=$(mktemp -d)
+git archive --format=tar.gz --output="$build_dir/source.tar.gz" \
+  "$SHA:agenpaz/card_pilot" Dockerfile app.py
+git show "$SHA:infra/gcp/cloudbuild.agenpaz-card-pilot.yaml" > "$build_dir/build.yaml"
+gcloud builds submit "$build_dir/source.tar.gz" --project=pivota-shared --region=global \
+  --config="$build_dir/build.yaml" --substitutions="COMMIT_SHA=$SHA"
+gcloud artifacts docker images describe \
+  "us-west1-docker.pkg.dev/pivota-shared/pivota/agenpaz-card-pilot:$SHA" \
+  --project=pivota-shared --format='value(image_summary.fully_qualified_digest)'
+```
+
+Match the registry digest to `results.images[0].digest` on the successful Cloud Build record. Use that digest for the dedicated service. The recipe publishes a single image tag and contains no deployment step.
