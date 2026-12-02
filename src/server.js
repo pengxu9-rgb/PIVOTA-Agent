@@ -32397,6 +32397,41 @@ function buildReadStorefrontHandoff(client) {
   };
 }
 
+// THE GET_OFFERS LIVE LANE (LIVE_LANE_SERVE=off|shadow, read per call; src/services/liveLane/getOffersLiveLane.js).
+// SHADOW ONLY: after a partner-door get_offers answer (one in LIVE_LANE_SAMPLE), one Shopify Global Catalog search
+// through the SAME catalog lane instance the door view uses (`catalogLane`: its bucket, in-flight cap, budget and
+// breaker; Shopify's per-client limit is one limit), then the backend judge at PIVOTA_API_BASE (PINNED, as the
+// storefront hand-off client is; the key may go to that origin only, or the private hop's target while the hop is on)
+// with this gateway's OWN key through the private backend hop, and one line of counts. The door scope
+// (partnerDoorScope) is opened by the door view on the two authenticated partner MCP doors only; a call outside an
+// invoke auth context is treated as synthetic (no lane).
+function buildGetOffersLiveLane(log, deps = {}) {
+  const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
+  const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
+  const hop = deps.privateBackendHop || privateBackendHop;
+  const base = deps.baseUrl || PIVOTA_API_BASE;
+  return createGetOffersLiveLane({
+    catalogLane: deps.catalogLane,
+    judge: createLiveLaneJudgeClient({
+      baseUrl: base,
+      allowedOrigins: () => {
+        const out = [];
+        try { out.push(new URL(base).origin); } catch { /* no backend origin: nothing is allowed */ }
+        if (hop.enabled && hop.targetOrigin) out.push(hop.targetOrigin);
+        return out;
+      },
+      fetchImpl: hop.wrapFetch(deps.fetchImpl),
+      authHeaders: () => (PIVOTA_API_KEY
+        ? buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false })
+        : null),
+    }),
+    doorCall: partnerDoorCall,
+    hasInvokeContext: () => Boolean(getInvokeAuthContext()),
+    requestId: () => getInvokeAuthContext()?.gw_request_id || null,
+    logger: log,
+  });
+}
+
 function buildReapAgenticPurchaseClient(log, deps = {}) {
   const { createReapAgenticPurchaseClient } = require('./services/reapAgenticPurchaseClient');
   return createReapAgenticPurchaseClient({
@@ -34297,6 +34332,10 @@ async function getCommerceRemoteMcpAdapter() {
         intelIdentityProductId,
       } = require('./agentSignals/intelligenceReads');
       const getOffersEmptyReason = require('./agentSignals/getOffersEmptyReason');
+      // LIVE_LANE_SERVE: the get_offers live lane's shadow, over the door view's own catalog lane instance (read
+      // lazily, so that instance is built exactly when the door view would build it).
+      const { defaultGlobalCatalogLane } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+      const getOffersLiveLane = buildGetOffersLiveLane(logger, { catalogLane: () => defaultGlobalCatalogLane(logger) });
       const { makeRecommendProducts, classifyVerifyPriceResponse, withheldPriceOfVerifyResponse } = require('./agentSignals/recommendProducts');
       const { verifyPriceAnswerOfPdpProduct } = require('./agentSignals/recommendProducts');
       const {
@@ -34412,11 +34451,21 @@ async function getCommerceRemoteMcpAdapter() {
           // GET_OFFERS_EMPTY_REASON: true only inside a get_offers call of the `/mcp` door's own view of the
           // surface (mcp-server/src/getOffersEmptyReasonDoor.js), which exists only with the flag on.
           emptyReasonDoor: getOffersEmptyReason.emptyReasonDoorActive,
-          fetchOffers: async ({ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, signal }) =>
+          // LIVE_LANE_SERVE=shadow: one detached catalog search + judge after a partner-door answer; counts only.
+          liveLane: getOffersLiveLane,
+          // GET_OFFERS_PARTNER_INPUT=off (default) | on, read per call: a call with no product id may name the
+          // product by gtin / product_url / product (agentSignals/getOffersPartnerInput; pivota-backend
+          // OFFERS_RESOLVE_PARTNER_INPUT resolves them, exact matches only). Off: never read, never forwarded.
+          partnerInputEnabled: () => require('./agentSignals/getOffersPartnerInput').getOffersPartnerInputEnabled(process.env),
+          fetchOffers: async ({ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, gtin, product_url, partner_product, signal }) =>
             mapOffersResolveResponse(
               await invokeCommerceKernelRawUpstream('offers.resolve', {
                 // `sku_id` names one variant: offers.resolve then answers that variant (and its cart) only.
-                product: { product_id, merchant_id, ...(variant_id ? { sku_id: variant_id } : {}) },
+                // P5: a partner's brand / title / variant_title ride in `product` (makeGetOffers sends them only
+                // under GET_OFFERS_PARTNER_INPUT=on with no product id; absent, the payload is byte-identical).
+                product: { product_id, merchant_id, ...(variant_id ? { sku_id: variant_id } : {}), ...(partner_product || {}) },
+                ...(gtin ? { gtin } : {}),
+                ...(product_url ? { product_url } : {}),
                 limit: Math.min(Math.max(Number(limit) || 10, 1), 30),
                 commerceSurface: 'agent_api',
                 // The buyer market the caller STATED (makeGetOffers.getOffersBuyerMarket: ISO-2, priceable,

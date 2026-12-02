@@ -99,7 +99,16 @@ async function callGetOffers(args, offers) {
     .set('Accept', 'application/json, text/event-stream')
     .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_offers', arguments: args } });
   nock.cleanAll();
-  assert.equal(res.status, 200, JSON.stringify(res.body));
+  // On failure, say what answered: the status, the body as JSON and as text, its type, and the strict gate's setting
+  // at that moment (an intermittent 404 with an empty JSON body was seen once on Node 24; the strict gate is the one
+  // 404 on /mcp before any tool runs).
+  assert.equal(res.status, 200, JSON.stringify({
+    status: res.status,
+    body: res.body,
+    text: typeof res.text === 'string' ? res.text.slice(0, 500) : null,
+    content_type: res.headers && res.headers['content-type'],
+    agent_checkout_strict: process.env.AGENT_CHECKOUT_STRICT === undefined ? '(unset)' : process.env.AGENT_CHECKOUT_STRICT,
+  }));
   const result = res.body && res.body.result;
   assert.ok(result && !result.isError, `get_offers errored: ${JSON.stringify(res.body).slice(0, 500)}`);
   const out = result.structuredContent || JSON.parse(result.content[0].text);
