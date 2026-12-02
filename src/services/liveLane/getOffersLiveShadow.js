@@ -862,7 +862,9 @@ async function runShadowStages(deps, input = {}) {
     doorGate: deps.doorGate || processDoorGate(),
   };
   const run = newRun(ctx, isObj(input) ? input : {});
-  if (runsInFlight >= MAX_RUNS_IN_FLIGHT) {
+  // The cap is MAX_RUNS_IN_FLIGHT; only a caller in code (a test of the door gate under a burst) may raise it.
+  const cap = Number.isInteger(deps.maxRunsInFlight) && deps.maxRunsInFlight > 0 ? deps.maxRunsInFlight : MAX_RUNS_IN_FLIGHT;
+  if (runsInFlight >= cap) {
     run.end('skipped', 'runs_in_flight_cap');
     return run.fields;
   }

@@ -432,7 +432,7 @@ test('flag manifest: the five-stage settings are recorded, with their defaults a
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /^\| `LIVE_LANE_SHADOW_STAGES` \| absent \(empty\) \|/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /brand_search_time: not_measured/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /MERCHANT_DOOR_RELAY=on/);
-  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it; .* before this switch goes on\./);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it, nor the seller admission .* before this switch goes on\./);
   assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
   assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
   assert.match(row('LIVE_LANE_STOP'), /before EVERY outbound call \(the preflight, the catalog search, each store visit, lane-pointers, the judge, the mode read, each admission call\): any value but unset or empty \(a typo too\) stops/);

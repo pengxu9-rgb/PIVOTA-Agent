@@ -882,10 +882,11 @@ test('caps under a burst: forty runs at once make at most ten visits, two a stor
   const visits = [];
   const lines = [];
   await Promise.all(Array.from({ length: 40 }, async (_, i) => {
-    // Each run its own catalog lane (its bucket is not what is tested here), one gate for the process.
+    // Each run its own catalog lane (its bucket is not what is tested here), one gate for the process, and the runs-in-
+    // flight cap raised for this test only (the gate is what is tested; the cap has its own test).
     const hosts = [names[i % 8], names[(i + 1) % 8], names[(i + 2) % 8]];
     const b = build({ c, gate, products: hosts.map((h, k) => catalogProduct(h, h, [String(5000 + k)])),
-      stage: { readDoorListing: async (r) => { visits.push(new URL(r.results[0].url).hostname); return { ok: false, skip: 'door_error', http: {}, hops: 1 }; } } });
+      stage: { maxRunsInFlight: 40, readDoorListing: async (r) => { visits.push(new URL(r.results[0].url).hostname); return { ok: false, skip: 'door_error', http: {}, hops: 1 }; } } });
     lines.push(await b.lane.run(input(c)));
   }));
   assert.equal(visits.length, 10);
