@@ -669,3 +669,9 @@ step), `happy` (about a minute from routing to completed), `outcome_unknown`, `r
 `unknown_state`, `expired`, and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
 the approval page appear only after the terms are accepted on the page; the fixture links point at `pivota.cc`). Hosted page buttons point at `hosted.example`, which resolves nowhere; the purchase
 advances on its own timeline either way.
+
+## Internal card setup pilot
+
+The native ChatGPT commerce MCP can return `https://pay.agenpaz.com/agenpas/card-setup` through the zero-argument `open_binding_page` tool. Set `BUYER_CARD_ENROLLMENT_ENABLED=true`, `BUYER_CARD_ENROLLMENT_USER_SHA256` (lowercase SHA-256 of the one Pivota Accounts user ID encoded as UTF-8), and `BUYER_CARD_ENROLLMENT_UNTIL` (ten-digit Unix timestamp in seconds, at most 24 hours ahead) on the gateway and enrollment backend. The gateway requires the existing production AgenPaz origin, production native MCP resource, and a verified `pivota.checkout` grant issued by `https://api.pivota.cc` for the designated non-guest subject. Every request rechecks the pilot window. Set the enable flag to `false` to close the pilot early.
+
+The tool returns a fixed link containing no credentials. Its destination is a static landing page with a link to `https://agent.pivota.cc/api/accounts/buyer/v1/card-enrollment`. The Accounts backend independently checks the signed-in browser account, window and consent before creating a provider session. The MCP tool and the landing page cannot create a session or initiate a purchase. The pilot does not require enabling the general purchase or payment rail.
