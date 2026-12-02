@@ -96,6 +96,21 @@ def post(app: Any, path: str, body: Any) -> Dict[str, Any]:
     return answer
 
 
+def get(app: Any, path: str) -> Dict[str, Any]:
+    import httpx
+
+    async def go() -> Dict[str, Any]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://in-process.invalid") as client:
+            res = await client.get(path)
+            return {"status": res.status_code, "body": res.json()}
+
+    answer = asyncio.run(go())
+    if isinstance(answer["body"], dict):
+        answer["body"].pop("metadata", None)
+    return answer
+
+
 def write(name: str, *, about: str, script: str, source: Dict[str, Any], cases: List[Dict[str, Any]]) -> None:
     canonical = json.dumps(cases, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     doc = {"about": about, "generated_by": f"scripts/fixtures/{script}", "source": source,

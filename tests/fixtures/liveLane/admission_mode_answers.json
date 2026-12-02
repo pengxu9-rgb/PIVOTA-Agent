@@ -1,0 +1,49 @@
+{
+ "about": "What the real admission mode read answers, in each mode.",
+ "cases": [
+  {
+   "body": {
+    "live_check_fail_action": "refuse",
+    "mode": "report"
+   },
+   "name": "mode report",
+   "status": 200
+  },
+  {
+   "body": {
+    "live_check_fail_action": "refuse",
+    "mode": "on"
+   },
+   "name": "mode on",
+   "status": 200
+  },
+  {
+   "body": {
+    "detail": "Not Found",
+    "error": {
+     "code": "PRODUCT_NOT_FOUND",
+     "details": {
+      "error": "Not Found"
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "Not Found"
+    },
+    "status": "error"
+   },
+   "name": "mode off",
+   "status": 404
+  }
+ ],
+ "cases_sha256": "7653684ab234803f49a5278c886a7be5d20ac24d0372aae747ca90b11c740151",
+ "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
+ "source": {
+  "commit": "03182b007a814c82327b7c4b183546e911bb2b07",
+  "files": {
+   "routes/internal_seller_admission.py": "8c346f5940104307197e85c6931c9fbdb77fd0743d8e354018514a91562c911e",
+   "services/seller_admission/agent_admission.py": "868d007943935ae4042eb15273dc30e15c3f6122b1857c3249e3062d09241cd4",
+   "services/seller_admission/brand_key.py": "7648cf4dbd03179db6e3b632c4fbda4fd5e1b5c9c954dea2dfd38b2fa62a94ce",
+   "services/seller_admission/domain.py": "630f67e89cc8c99c57433b8e3dc58fa6e91603ea828c4745676c7575bbfae329"
+  },
+  "repository": "pivota-backend"
+ }
+}

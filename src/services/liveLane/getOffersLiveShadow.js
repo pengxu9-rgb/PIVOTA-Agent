@@ -42,8 +42,17 @@
  * WHAT IT WOULD REFUSE is a count, never a value (`refused`): see doorRefusal.
  *
  * THE GATE (createDoorGate), one per process: LIVE_LANE_DOOR_PER_HOST_MIN visits a minute for one store (default 2,
- * clamped 1..30) and LIVE_LANE_DOOR_PER_MIN for all of them (default 10, clamped 1..60); a store that answered 429 or
- * 403 is not visited again for STOPPED_MS. It holds hashes of store domains, never a name.
+ * clamped 1..30) and LIVE_LANE_DOOR_PER_MIN for all of them (default 10, clamped 1..60); a store that answered 429, 430
+ * or 403 once, or a 5xx twice within STOPPED_MS, is not visited again for STOPPED_MS. It holds hashes of store domains,
+ * never a name.
+ *
+ * THE STOP DIAL. LIVE_LANE_STOP, read before every store visit and before a run starts: any value but unset or empty
+ * stops it. A run that meets it visits no further store and ends (`stopped`, `stop_dial`), so a pass can be ended mid-run.
+ *
+ * THE ADMISSION MODE. Before the admission stage the backend's mode is read (GET /internal/sellers/v1/mode). Only
+ * exactly `report` with live_check_fail_action `refuse` lets the stage run; anything else, unreadable or off included,
+ * skips it. Each call then requires `report` (require_mode), so a switch moved between the read and the call is answered
+ * 409 and ends the stage.
  *
  * ONE LINE per run, counts and codes only: no query, title, URL, host, seller, id, price or brand.
  */
@@ -61,6 +70,9 @@ const { keyOf } = require('./identityLaneClient');
 const FULL = 'full'; // LIVE_LANE_SHADOW_STAGES's one value, read by ./getOffersLiveLane.js shadowStages
 const DOOR_PER_HOST_FLAG = 'LIVE_LANE_DOOR_PER_HOST_MIN';
 const DOOR_PER_MIN_FLAG = 'LIVE_LANE_DOOR_PER_MIN';
+const STOP_FLAG = 'LIVE_LANE_STOP';
+/** Two 5xx answers from one store within STOPPED_MS stop it. */
+const SERVER_ERRORS_TO_STOP = 2;
 const EVENT = 'get_offers_live_lane_shadow_full';
 const NOT_MEASURED = 'not_measured';
 const LINE_MESSAGE = `brand_search_time: ${NOT_MEASURED}; get_offers live lane shadow, all stages`;
@@ -131,6 +143,8 @@ function clampedInt(raw, fallback, low, high) {
 }
 const doorPerHostMin = (env = process.env) => clampedInt(env && env[DOOR_PER_HOST_FLAG], 2, 1, 30);
 const doorPerMin = (env = process.env) => clampedInt(env && env[DOOR_PER_MIN_FLAG], 10, 1, 60);
+/** The stop dial: any value but unset or empty stops (a typo stops too). */
+const stopDialOn = (env = process.env) => str(env && env[STOP_FLAG]) !== '';
 
 // --- the gate -----------------------------------------------------------------------------------------------------
 
@@ -164,7 +178,26 @@ function createDoorGate({ env = () => process.env, now = Date.now } = {}) {
   function stop(domains) {
     for (const h of hashesOf(domains)) stopped.set(h, now() + STOPPED_MS);
   }
-  return { take, stop, stats: () => ({ stopped: stopped.size }) };
+  const serverErrors = new Map(); // hash of a domain -> { n, until }
+  /** A 5xx from a store, counted per domain: true when this one stops it (the second within STOPPED_MS). */
+  function serverError(domains) {
+    const t = now();
+    for (const [k, e] of serverErrors) if (e.until <= t) serverErrors.delete(k);
+    const hashes = hashesOf(domains);
+    let stops = false;
+    for (const h of hashes) {
+      const e = serverErrors.get(h);
+      const n = e ? e.n + 1 : 1;
+      if (serverErrors.size < MAX_STOPPED || e) serverErrors.set(h, { n, until: t + STOPPED_MS });
+      if (n >= SERVER_ERRORS_TO_STOP) stops = true;
+    }
+    if (stops) {
+      stop(domains);
+      for (const h of hashes) serverErrors.delete(h);
+    }
+    return stops;
+  }
+  return { take, stop, serverError, stats: () => ({ stopped: stopped.size, server_errors: serverErrors.size }) };
 }
 
 let processGate = null;
@@ -218,7 +251,8 @@ function newFields(input) {
     door_visits: 0,
     door_requests: 0,
     door_ok: 0,
-    door_stopped_429_403: 0,
+    door_stopped_429_403: 0, // a 429, a 430 or a 403 (the name is kept for the log's readers)
+    door_stopped_5xx: 0,
     door_not_visited: {},
     door_skips: {},
     door_http: {},
@@ -255,6 +289,7 @@ function newFields(input) {
     admission_modes: {},
     admission_reasons: {},
     admission_sellers_stopped: 0,
+    admission_mode_read: null,
     admission_sellers_would_show: 0,
     candidates_found: 0,
     candidates_accepted: 0,
@@ -263,6 +298,7 @@ function newFields(input) {
     catalog_variant_id_shapes: {},
     door_product_id_shapes: {},
     would_add_ms: null,
+    would_add_parallel_ms: null,
     total_ms: null,
   };
 }
@@ -286,6 +322,9 @@ function newRun(ctx, input) {
     // What the stages that ran would have added, one after another: no stage is credited for running beside another.
     const ran = STAGES.map((s) => fields[`${s}_ms`]).filter((ms) => ms !== null);
     fields.would_add_ms = ran.length ? ran.reduce((a, b) => a + b, 0) : null;
+    // The same with the stores read in parallel: the door stage counted as its slowest store, beside the serial sum.
+    fields.would_add_parallel_ms = fields.would_add_ms === null ? null
+      : fields.would_add_ms - (fields.door_ms || 0) + (fields.door_ms === null ? 0 : (fields.door_store_max_ms || 0));
     fields.total_ms = Math.max(0, now() - t0);
     return null; // a stage that ended the run answers this
   };
@@ -316,6 +355,7 @@ function partnerListing(text) {
 /** Why this run starts nothing, from what is known here, or null. */
 function localSkip(ctx, input, run) {
   const partner = input.partnerAnchor === true;
+  if (stopDialOn(ctx.env())) return 'stop_dial';
   if (!run.fields.market) return 'no_market';
   if (partner) {
     const text = partnerListing(input.partnerText);
@@ -337,7 +377,9 @@ function localSkip(ctx, input, run) {
   if (!isObj(ctx.judge) || ctx.judge.configured() !== true) return 'judge_not_configured';
   // A partner line has no product of ours to key lane-pointers by: it skips that stage, so it needs no client.
   if (!partner && (!isObj(ctx.pointers) || ctx.pointers.configured() !== true)) return 'pointers_not_configured';
-  if (!isObj(ctx.admission) || typeof ctx.admission.liveAdmission !== 'function') return 'admission_not_configured';
+  if (!isObj(ctx.admission) || typeof ctx.admission.liveAdmission !== 'function' || typeof ctx.admission.readMode !== 'function') {
+    return 'admission_not_configured';
+  }
   return null;
 }
 
@@ -481,6 +523,7 @@ function judgeListing(listed, host) {
 /** The read of one store: the door's answer, or null (counted). The visit is taken before it is made. */
 async function visitStore(ctx, run, store) {
   const { fields } = run;
+  if (stopDialOn(ctx.env())) { bump(fields.door_not_visited, 'stop_dial'); return 'stop_dial'; } // read per visit
   const budget = Math.floor(Math.min(CAP_MS.door_store, run.left() - DOOR_SLACK_MS));
   if (budget < MIN_DOOR_MS) { bump(fields.door_not_visited, 'budget'); return 'budget'; }
   const taken = ctx.doorGate.take(store.domains);
@@ -501,8 +544,14 @@ async function visitStore(ctx, run, store) {
   const skip = read ? code(read.skip) : (r.timeout ? 'timeout' : 'error');
   bump(fields.door_skips, skip);
   if (skip === SKIP.STOPPED) { ctx.doorGate.stop(store.domains); fields.door_stopped_429_403 += 1; }
+  else if (read && serverErrorIn(read.http) && typeof ctx.doorGate.serverError === 'function' && ctx.doorGate.serverError(store.domains)) {
+    fields.door_stopped_5xx += 1;
+  }
   return skip;
 }
+
+/** Did any hop of a store's read answer a 5xx? */
+const serverErrorIn = (http) => isObj(http) && ['profile', 'lookup'].some((hop) => Number.isInteger(http[hop]) && http[hop] >= 500 && http[hop] <= 599);
 
 /** Why the candidates of a store that was not read are refused. */
 const notReadRefusal = (outcome) => (outcome === SKIP.PAIR_UNKNOWN ? 'pair_unknown' : 'door_not_read');
@@ -514,6 +563,10 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
   const accepted = [];
   for (const store of storesOf(results, run)) {
     const outcome = await visitStore(ctx, run, store);
+    if (outcome === 'stop_dial') {
+      run.stageDone('door', Math.max(0, now() - t0));
+      return run.end('stopped', 'stop_dial');
+    }
     if (!store.read) {
       for (const _c of store.candidates) run.refuse(notReadRefusal(outcome));
       continue;
@@ -621,9 +674,11 @@ async function admitOnce(ctx, run, requestId, doorRead) {
   const { fields } = run;
   if (run.left() < CAP_MS.admission_call) { bump(fields.admission_outcomes, 'budget'); return null; }
   fields.admission_calls += 1;
-  const r = await run.bounded(CAP_MS.admission_call, () => ctx.admission.liveAdmission({ requestId, doorRead }));
+  const r = await run.bounded(CAP_MS.admission_call, () => ctx.admission.liveAdmission({ requestId, doorRead, requireMode: 'report' }));
   const d = isObj(r.value) ? r.value : {};
   const outcome = r.timeout ? 'timeout' : (r.error ? 'error' : code(d.kind === 'no_decision' ? d.code : d.kind));
+  // The switch moved after the mode read: the backend refused before using the body (409). The stage ends.
+  if (d.kind === 'no_decision' && d.code === 'mode_mismatch') { bump(fields.admission_outcomes, outcome); return { stop: true }; }
   bump(fields.admission_outcomes, outcome);
   if (Number.isInteger(d.http_status)) bump(fields.admission_http, String(d.http_status));
   else if (d.kind === 'decision') bump(fields.admission_http, '200');
@@ -653,9 +708,29 @@ async function admitSeller(ctx, run, requestId, reads) {
 }
 
 /** The matched stores, admitted in `report`. Ends the run. */
+/** The backend's admission mode, read once before the stage: 'report' (and fail action refuse) runs it. Else a reason. */
+async function admissionModeRefusal(ctx, run) {
+  const { fields } = run;
+  if (run.left() < CAP_MS.admission_call) return 'budget';
+  const r = await run.bounded(CAP_MS.admission_call, () => ctx.admission.readMode());
+  const m = isObj(r.value) ? r.value : {};
+  if (r.timeout || r.error || m.kind !== 'mode') {
+    fields.admission_mode_read = r.timeout ? 'timeout' : (r.error ? 'error' : code(m.kind === 'no_decision' ? m.code : m.kind));
+    return 'mode_unreadable';
+  }
+  fields.admission_mode_read = m.mode === 'report' || m.mode === 'on' ? m.mode : 'other';
+  if (m.mode !== 'report') return 'mode_not_report';
+  return m.live_check_fail_action === 'refuse' ? null : 'fail_action_not_refuse';
+}
+
 async function admissionStage(ctx, run, matched, brand) {
   const { fields, now } = run;
   const t0 = now();
+  const refusal = await admissionModeRefusal(ctx, run);
+  if (refusal) {
+    run.stageDone('admission', Math.max(0, now() - t0));
+    return run.end('measured', `admission_skipped_${refusal}`);
+  }
   const requestId = fields.request_id || ctx.randomId();
   let stopped = false;
   for (const store of new Set(matched.map((m) => m.store))) {
@@ -734,6 +809,8 @@ module.exports = {
   runShadowStages,
   doorPerHostMin,
   doorPerMin,
+  stopDialOn,
+  STOP_FLAG,
   createDoorGate,
   processDoorGate,
   bounded,

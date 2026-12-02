@@ -34,7 +34,7 @@ const ROOT = path.join(__dirname, '..');
 const lane = require('../src/services/shopifyGlobalCatalogLane');
 const doorFacts = require('../src/services/liveLane/sellerDoorFacts');
 const { gatherSellerFullChecks, evidenceLink } = require('../src/services/liveLane/sellerFullChecks');
-const { createSellerAdmissionClient, KIND, LIVE_PATH, FULL_PATH } = require('../src/services/liveLane/sellerAdmissionClient');
+const { createSellerAdmissionClient, KIND, LIVE_PATH, FULL_PATH, MODE_PATH } = require('../src/services/liveLane/sellerAdmissionClient');
 const mark = require('../src/services/liveLane/catalogResultMark');
 const { createRelayFetch } = require('../src/services/doorRelay/relayFetch');
 
@@ -795,7 +795,7 @@ const DECISION_TOKEN = 'D'.repeat(43);
 function backend(answer) {
   const calls = [];
   const fetchImpl = async (url, init) => {
-    calls.push({ url, init, body: JSON.parse(init.body) });
+    calls.push({ url, init, body: init.body === undefined ? undefined : JSON.parse(init.body) });
     const a = typeof answer === 'function' ? await answer(url, init, calls.length) : answer;
     return { status: a.status, text: async () => (typeof a.body === 'string' ? a.body : JSON.stringify(a.body)) };
   };
@@ -813,6 +813,33 @@ const DECISION = { show: true, tier: 'verified_retailer', reason: 'live_checks_p
 function client(b, extra = {}) {
   return createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl, ...extra });
 }
+
+test('the mode read: a GET with the gateway\'s key and no body; only exactly {mode, live_check_fail_action} is a mode', async () => {
+  const b = backend({ status: 200, body: { mode: 'report', live_check_fail_action: 'refuse' } });
+  assert.deepEqual(await client(b).readMode(), { kind: KIND.MODE, mode: 'report', live_check_fail_action: 'refuse' });
+  const [call] = b.calls;
+  assert.deepEqual([call.url, call.init.method, call.init.body, call.init.redirect], [`${BACKEND}${MODE_PATH}`, 'GET', undefined, 'error']);
+  assert.equal(call.init.headers['X-API-Key'], KEY_HEADERS['X-API-Key']);
+  for (const body of [{ mode: 'off', live_check_fail_action: 'refuse' }, { mode: 'report' }, { mode: 'report', live_check_fail_action: 'x' },
+    { mode: 'report', live_check_fail_action: 'refuse', counts: 3 }, [], 'report']) {
+    assert.deepEqual(await client(backend({ status: 200, body })).readMode(), { kind: KIND.NO_DECISION, code: 'malformed', http_status: 200 }, JSON.stringify(body));
+  }
+  assert.deepEqual(await client(backend({ status: 404, body: {} })).readMode(), { kind: KIND.OFF });
+  assert.equal((await client(backend({ status: 503, body: {} })).readMode()).code, 'http_status');
+});
+
+test('the live admission call may require report: sent as require_mode, and a 409 is mode_mismatch', async () => {
+  const dr = await doorRead();
+  const b = backend({ status: 409, body: { detail: { error: 'mode_mismatch' } } });
+  assert.deepEqual(await client(b).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode: 'report' }),
+    { kind: KIND.NO_DECISION, code: 'mode_mismatch', http_status: 409 });
+  assert.equal(b.calls[0].body.require_mode, 'report');
+  for (const requireMode of [undefined, 'on', '', null]) {
+    const b2 = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });
+    await client(b2).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode });
+    assert.equal('require_mode' in b2.calls[0].body, false, String(requireMode));
+  }
+});
 
 test('the live admission call: the gateway\'s own key, and exactly what the door read collected', async () => {
   const b = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });

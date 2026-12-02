@@ -38,7 +38,7 @@ function tally(lines, name) {
   return sumMap(lines.map((l) => ({ t: typeof l[name] === 'string' ? { [l[name]]: 1 } : {} })), 't');
 }
 
-const SUMS = Object.freeze(['door_visits', 'door_requests', 'door_stopped_429_403', 'pointers_calls', 'pointers_blocked', 'judge_sent',
+const SUMS = Object.freeze(['door_visits', 'door_requests', 'door_stopped_429_403', 'door_stopped_5xx', 'pointers_calls', 'pointers_blocked', 'judge_sent',
   'verdict_confirmed', 'verdict_likely', 'verdict_not_shown', 'verdict_invalid', 'verdict_missing', 'admission_calls',
   'admission_sellers_stopped', 'admission_sellers_would_show', 'candidates_found', 'candidates_accepted']);
 const MAPS = Object.freeze(['refused', 'door_not_visited', 'door_skips', 'door_http', 'door_pairs', 'verdict_reasons', 'admission_outcomes',
@@ -52,8 +52,14 @@ function passReport(logFields) {
     `runs: ${lines.length}`,
     `outcomes: ${tally(lines, 'outcome')}`,
     `reasons: ${tally(lines, 'reason')}`,
+    `anchors: ${tally(lines, 'anchor_kind')}`,
+    `pointers_skipped: ${tally(lines, 'pointers_skipped')}`,
+    `admission_mode_read: ${tally(lines, 'admission_mode_read')}`,
     ...STAGES.map((s) => msLine(`${s}_ms`, lines)),
+    // The door stage is read store after store; beside its sum, the same runs with their stores read in parallel.
+    msLine('door_store_max_ms', lines),
     msLine('would_add_ms', lines),
+    msLine('would_add_parallel_ms', lines),
     ...SUMS.map((name) => `${name}: ${sumOf(lines, name)}`),
     ...MAPS.map((name) => `${name}: ${sumMap(lines, name)}`),
   ].join('\n');

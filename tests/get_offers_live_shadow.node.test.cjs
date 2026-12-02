@@ -46,10 +46,11 @@ const { createDoorGate, doorPerHostMin, doorPerMin, STOPPED_MS } = shadow;
 const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
-  'judge_requests.json': 'ecbdc5c837301d619039a31244e42ad449b98dd6b12a7d701f5868c431950194',
-  'judge_answers.json': 'a5eb7141696127945630265bde2c3650ab480db4cf285a053c764c59bc1582d0',
-  'admission_requests.json': 'f04454aa9531513d8850ff8f8db4b50b0a39b0ef421f040518fc3f4533bdeb03',
-  'admission_answers.json': 'b38ff0dac4f4244d0664912060188aed12c6b379747f1bcf22f00c76e5410d8f',
+  'judge_requests.json': '30534aa6a57426f1c58438e7f8c93569e57e2717677d357b4323f58c850e51bd',
+  'judge_answers.json': '4d8d5abb3eb2c7bbe38fe92135fec3a6a756c6413526aba1848a15b6b6565053',
+  'admission_requests.json': '7a3522e73e728b9a8d8917e3255a6f943a43210ab588d20e7875d00c8f2e800e',
+  'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
+  'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
   'pointers_requests.json': 'd6fb3737efb674952634aacea5a3de6f82e52f4edf96742a3ebf50b7cc0dabb7',
   'pointers_answers.json': '573b22522ad98b817bb720ec29d144c7d087d5626314238a00fa5e43c9e65e0d',
 };
@@ -74,14 +75,23 @@ function fakeBackend(over = {}) {
     pointersReady: () => caseOf('pointers_answers.json', 'on, preflight'),
     pointers: () => caseOf('pointers_answers.json', 'on, nothing kept'),
     judgeReady: () => caseOf('judge_answers.json', 'the preflight in shadow'),
-    judge: () => caseOf('judge_answers.json', JUDGED),
+    // A partner line's anchor is answered from ITS recorded case: the real route, a28cf53fb's, took it (200).
+    judge: (body) => caseOf('judge_answers.json', body.anchor && body.anchor.source === 'partner_input' ? PARTNER_JUDGED : JUDGED),
     admission: () => caseOf('admission_answers.json', UNKNOWN_SELLER),
+    mode: () => caseOf('admission_mode_answers.json', 'mode report'),
     ...over,
   };
   const calls = [];
   const fetchImpl = async (url, init) => {
-    const body = JSON.parse(init.body);
     const at = new URL(url).pathname;
+    if (init.method === 'GET') {
+      assert.ok(at.endsWith('/internal/sellers/v1/mode'), at);
+      calls.push({ kind: 'mode', body: null, headers: init.headers });
+      const a = await pick.mode(null, init);
+      const text = JSON.stringify(a.body);
+      return { status: a.status, json: async () => JSON.parse(text), text: async () => text };
+    }
+    const body = JSON.parse(init.body);
     let kind = 'admission';
     if (at.endsWith('/lane-pointers')) kind = body.candidates.length ? 'pointers' : 'pointersReady';
     else if (at.endsWith('/judge')) kind = body.candidates ? 'judge' : 'judgeReady';
@@ -159,9 +169,13 @@ function fakeRelay(doors, onHop = () => {}) {
 }
 
 const ANCHOR = caseOf('judge_requests.json', 'one run (two stores)').request.anchor;
-// The brand is the doors' own (the door stage keeps only a listing of the anchor's brand); the title and the variant are
-// the partner's words, which no store may see.
-const PARTNER_TEXT = Object.freeze({ brand: 'Zqbrand', title: 'Zqpartnerline Glow Serum', variant_title: 'Zqpartnershade' });
+// The partner line of the RECORDED contract (judge_requests.json, from the real route): its brand is the doors' own (the
+// door stage keeps only a listing of the anchor's brand); its title and variant are the partner's words, which no store
+// may see. The gateway must send exactly that anchor.
+const PARTNER_REQUEST = caseOf('judge_requests.json', 'a partner line (its three fields, no link)');
+const { source: _partnerSource, ...PARTNER_FIELDS } = PARTNER_REQUEST.request.anchor;
+const PARTNER_TEXT = Object.freeze(PARTNER_FIELDS);
+const PARTNER_JUDGED = 'a partner line: its three fields, no link';
 const PARTNER_WORDS = ['Zqpartnerline', 'Zqpartnershade'];
 
 function clock(start = START) { let t = start; return { now: () => t, advance: (ms) => { t += ms; } }; }
@@ -400,6 +414,9 @@ test('the pass report: from log counts only; its first words; the number of stor
   assert.match(text, /^runs: 3$/m);
   assert.match(text, /^door_visits: 6$/m);
   assert.match(text, /^door_ms: n=3 p50=8 p95=12 max=12$/m);
+  assert.match(text, /^door_store_max_ms: n=3 p50=4 p95=6 max=6$/m, 'the parallel reading beside the sum');
+  assert.match(text, /^anchors: stored=3$/m);
+  assert.match(text, /^admission_mode_read: report=3$/m);
   assert.match(text, /^outcomes: measured=3$/m);
   for (const s of SENTINELS.filter((x) => x !== 'Serum')) assert.equal(text.includes(s), false, s);
   assert.equal(passReport([]).includes('runs: 0'), true);
@@ -497,7 +514,11 @@ test('a partner line: its words make the catalog query and the judge anchor, poi
   assert.match(searches[0].args.query, /Zqpartnershade/);
   const judged = backend.of('judge');
   assert.equal(judged.length, 1);
-  assert.deepEqual(judged[0].anchor, { source: 'partner_input', title: 'Zqpartnerline Glow Serum', brand: 'Zqbrand', variant_title: 'Zqpartnershade' });
+  // THE CONTRACT: the anchor sent is the recorded request's anchor, which the real route answered 200 (the route before
+  // its partner change refused it 400, judge_requests.json's source commit says which took it).
+  assert.equal(PARTNER_REQUEST.status, 200);
+  assert.deepEqual(judged[0].anchor, PARTNER_REQUEST.request.anchor);
+  assert.ok(fields.verdict_likely > 0, 'the recorded answer is read as the real one was given');
   assert.ok(hops.length > 0, 'the doors were read');
   for (const h of hops) {
     for (const w of PARTNER_WORDS) assert.equal(String(h.raw || '').includes(w) || JSON.stringify(h.args || {}).includes(w), false, `${h.host}: ${w}`);
@@ -694,7 +715,7 @@ test('M2: one store that fails costs only its own candidates', async () => {
   assert.deepEqual(backend.of('pointers')[0].candidates.map((x) => x.seller_domain), [BETA, BETA_PLATFORM]);
 });
 
-for (const status of [429, 403]) {
+for (const status of [429, 430, 403]) {
   for (const where of ['profile', 'lookup']) {
     test(`a ${status} on the ${where}: counted, and that store is not visited again for one hour`, async () => {
       const c = clock();
@@ -726,7 +747,7 @@ test('the stop covers both names of a proven pair', async () => {
 });
 
 for (const status of [500, 503, 401, 404]) {
-  test(`a ${status} is not a stop`, async () => {
+  test(`one ${status} is not a stop`, async () => {
     const c = clock();
     const gate = createDoorGate({ env: () => ({}), now: c.now });
     const b = build({ c, gate, products: oneFound({}), doors: doorsOf({ [ALPHA]: { profile: [status, {}] } }) });
@@ -735,6 +756,68 @@ for (const status of [500, 503, 401, 404]) {
     assert.equal(gate.stats().stopped, 0);
   });
 }
+
+// THE 5xx RAIL: a second 5xx from one store within STOPPED_MS stops it, as a 429 does.
+for (const status of [500, 503]) {
+  for (const where of ['profile', 'lookup']) {
+    test(`two ${status}s on the ${where} stop that store for one hour; one does not`, async () => {
+      const c = clock();
+      const gate = createDoorGate({ env: () => ({}), now: c.now });
+      const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf(listed())], [where]: [status, {}] } });
+      const visit = async () => { const b = build({ c, gate, doors, products: oneFound({}) }); return { ...b, fields: await b.lane.run(input(c)) }; };
+      const first = await visit();
+      assert.deepEqual([first.fields.door_visits, first.fields.door_stopped_5xx, gate.stats().stopped], [1, 0, 0]);
+      const second = await visit();
+      assert.deepEqual([second.fields.door_visits, second.fields.door_stopped_5xx, gate.stats().stopped], [1, 1, 1]);
+      const third = await visit();
+      assert.deepEqual([third.hops.length, third.fields.door_visits], [0, 0]);
+      assert.deepEqual(third.fields.door_not_visited, { stopped: 1 });
+      c.advance(STOPPED_MS);
+      assert.equal((await visit()).fields.door_visits, 1, 'and is visited again after it');
+    });
+  }
+}
+
+test('the gate: 5xx answers older than STOPPED_MS are forgotten, and both names of a pair count as one store', () => {
+  const c = clock();
+  const gate = createDoorGate({ env: () => ({}), now: c.now });
+  assert.equal(gate.serverError([BETA, BETA_PLATFORM]), false);
+  c.advance(STOPPED_MS);
+  assert.equal(gate.serverError([BETA_PLATFORM]), false, 'the first one lapsed');
+  assert.equal(gate.serverError([BETA]), true);
+  assert.equal(gate.take([BETA_PLATFORM]), 'stopped');
+  assert.equal(gate.take([ALPHA]), 'ok');
+});
+
+// THE STOP DIAL: LIVE_LANE_STOP, read before a run and before every store visit. Any value but unset or empty stops.
+for (const [raw, on] of [[undefined, false], ['', false], ['  ', false], ['stop', true], ['1', true], ['no', true], ['off', true]]) {
+  test(`stop dial ${JSON.stringify(raw)} ${on ? 'stops' : 'does not stop'}`, () => {
+    assert.equal(shadow.stopDialOn(raw === undefined ? {} : { LIVE_LANE_STOP: raw }), on);
+  });
+}
+
+test('stop dial set before the run: nothing is spent, one line', async () => {
+  const { fields, backend, hops, searches, logger } = await run({ env: { ...ENV, LIVE_LANE_STOP: 'stop' } });
+  assert.deepEqual([fields.outcome, fields.reason], ['skipped', 'stop_dial']);
+  assert.deepEqual([backend.calls.length, hops.length, searches.length, logger.lines.length], [0, 0, 0, 1]);
+});
+
+test('stop dial set during the run: the next store is not visited, the run ends, nothing after the door is asked', async () => {
+  const env = { ...ENV };
+  const { fields, hops, backend } = await run({ env, onHop: ({ host }) => { if (host === ALPHA) env.LIVE_LANE_STOP = 'stop'; } });
+  assert.deepEqual([fields.outcome, fields.reason], ['stopped', 'stop_dial']);
+  assert.equal(fields.door_not_visited.stop_dial, 1);
+  assert.ok(hops.length > 0 && hops.every((h) => h.host === ALPHA), 'only the store visited before the dial');
+  assert.deepEqual(backend.calls.map((x) => x.kind).filter((k) => !['pointersReady', 'judgeReady'].includes(k)), []);
+});
+
+test('the parallel reading beside the sum: the door stage counted as its slowest store', async () => {
+  const c = clock();
+  const { fields } = await run({ c, onHop: ({ host }) => c.advance(host === ALPHA ? 5 : 3) });
+  assert.equal(typeof fields.door_ms, 'number');
+  assert.equal(fields.would_add_parallel_ms, fields.would_add_ms - fields.door_ms + fields.door_store_max_ms);
+  assert.ok(fields.would_add_parallel_ms <= fields.would_add_ms);
+});
 
 // ── the visit caps ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -927,6 +1010,40 @@ for (const name of ['on: nothing known of the seller, brand_listed not read', 'o
     assert.equal(fields.admission_sellers_would_show, 0);
   });
 }
+
+// THE ADMISSION MODE, read before the stage from the recorded mode read; every call then requires `report`.
+for (const [name, mode, reason, read] of [
+  ['mode on', () => caseOf('admission_mode_answers.json', 'mode on'), 'admission_skipped_mode_not_report', 'on'],
+  ['mode off (404)', () => caseOf('admission_mode_answers.json', 'mode off'), 'admission_skipped_mode_unreadable', 'off'],
+  ['report, fail action hold', () => ({ status: 200, body: { mode: 'report', live_check_fail_action: 'hold' } }), 'admission_skipped_fail_action_not_refuse', 'report'],
+  ['a 500', () => ({ status: 500, body: {} }), 'admission_skipped_mode_unreadable', 'http_status'],
+  ['a body with more in it', () => ({ status: 200, body: { mode: 'report', live_check_fail_action: 'refuse', counts: 1 } }), 'admission_skipped_mode_unreadable', 'malformed'],
+]) {
+  test(`admission mode: ${name} skips the stage; no live admission is asked`, async () => {
+    const { fields, backend } = await run({ backend: fakeBackend({ mode }) });
+    assert.deepEqual([fields.outcome, fields.reason, fields.admission_mode_read], ['measured', reason, read]);
+    assert.deepEqual([backend.of('mode').length, backend.of('admission').length], [1, 0]);
+  });
+}
+
+test('admission mode: report and refuse run the stage; every call requires report, as the recorded request does', async () => {
+  const { fields, backend } = await run();
+  assert.equal(fields.admission_mode_read, 'report');
+  assert.deepEqual(caseOf('admission_mode_answers.json', 'mode report').body, { live_check_fail_action: 'refuse', mode: 'report' });
+  const recorded = caseOf('admission_requests.json', 'store alpha, report required');
+  assert.equal(recorded.status, 200);
+  assert.ok(backend.of('admission').length >= 1);
+  for (const b of backend.of('admission')) assert.equal(b.require_mode, 'report');
+  assert.deepEqual(Object.keys(backend.of('admission')[0]).sort(), Object.keys(recorded.request).sort());
+});
+
+test('admission mode: a switch moved after the read (the recorded 409) ends the stage at the first call', async () => {
+  const { fields, backend } = await run({ backend: fakeBackend({ admission: () => caseOf('admission_answers.json', 'on: report required is refused') }) });
+  assert.equal(caseOf('admission_answers.json', 'on: report required is refused').status, 409);
+  assert.equal(backend.of('admission').length, 1);
+  assert.deepEqual(fields.admission_outcomes, { mode_mismatch: 1 });
+  assert.equal(fields.reason, 'admission_mode_not_report');
+});
 
 test('admission: brand_listed is null in every body this lane sends, so no live check of it can pass', async () => {
   const { backend } = await run();

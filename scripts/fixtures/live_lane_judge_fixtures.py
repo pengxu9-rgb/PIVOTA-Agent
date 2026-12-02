@@ -44,6 +44,10 @@ def listed(host: str, product: str, variant: str, size: str, price: int) -> Dict
             "image_url": f"https://{host}/cdn/shop/files/a.jpg", "gtin": None, "product_id": product, "variant_id": variant}
 
 
+# A partner's own line, as the gateway's five-stage shadow sends it: its brand, title and variant title, no link
+# (owner 2026-12-02: "Partner's three fields"). The brand is the doors' own; the title and the variant are the partner's.
+PARTNER = {"source": "partner_input", "title": "Zqpartnerline Glow Serum", "brand": "Zqbrand", "variant_title": "Zqpartnershade"}
+
 A1 = listed("zq-alpha.invalid", "7001", "1001", "30 ml", 24)
 A2 = listed("zq-alpha.invalid", "7001", "1002", "50 ml", 39)
 B1 = listed("zq-beta.invalid", "7002", "2001", "30 ml", 26)
@@ -64,6 +68,9 @@ REQUESTS = [
     ("refused: an anchor with no url", body(anchor={**ANCHOR, "url": None})),
     ("refused: an anchor with no host", body(anchor={**ANCHOR, "host": None})),
     ("refused: an unknown member", body([{**A1, "in_stock": True}])),
+    ("a partner line (its three fields, no link)", body(anchor=PARTNER)),
+    ("refused: a partner line with an unknown member", body(anchor={**PARTNER, "in_stock": True})),
+    ("refused: a stored anchor with no url, even beside a partner line", body(anchor={**ANCHOR, "url": None, "source": "pivota_catalog"})),
 ]
 
 
@@ -120,6 +127,7 @@ def answer_cases() -> List[Dict[str, Any]]:
     add("the preflight in shadow", sent={})
     add("the preflight, off", mode="off", sent={})
     add("off", mode="off")
+    add("a partner line: its three fields, no link", sent=body(anchor=PARTNER))
 
     # WHAT A MODEL VENDOR IS SENT, by the real builder: each side's members and the link and image as they go.
     os.environ["IDENTITY_REQUEST_JUDGE"] = "shadow"
@@ -127,6 +135,12 @@ def answer_cases() -> List[Dict[str, Any]]:
     run(body(), matcher, Agent(same()))
     views = [{side: {k: view[side][k] for k in sorted(view[side])} for side in ("a", "b")} for view in matcher.views]
     out.append({"name": "what the model vendor is sent", "views": views,
+                "vendor_sides": [jg.vendor_sides(rj.model_view(v)) for v in matcher.views]})
+    # ...and for a partner line: the model's anchor side is the three fields, nothing else.
+    matcher = Agent(same())
+    run(body(anchor=PARTNER), matcher, Agent(same()))
+    views = [{side: {k: view[side][k] for k in sorted(view[side])} for side in ("a", "b")} for view in matcher.views]
+    out.append({"name": "what the model vendor is sent for a partner line", "views": views,
                 "vendor_sides": [jg.vendor_sides(rj.model_view(v)) for v in matcher.views]})
     return out
 

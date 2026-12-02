@@ -500,9 +500,9 @@ function listedVariants(products, numbers) {
   });
 }
 
-/** A 429 or a 403 from the store: it asked not to be called (the caller stops visiting it). Else null. */
+/** A 429, a 430 or a 403 from the store: it asked not to be called (the caller stops visiting it). Else null. */
 function refusedStatus(status) {
-  return status === 429 || status === 403 ? SKIP.STOPPED : null;
+  return status === 429 || status === 430 || status === 403 ? SKIP.STOPPED : null;
 }
 
 /** The profile read's MCP endpoint (a URL) and the pair it states, or a thrown Skip. */

@@ -981,6 +981,143 @@
    "status": 404
   },
   {
+   "body": {
+    "deadline_hit": false,
+    "judge_version": "rj.v2/lj.v2",
+    "mode": "shadow",
+    "models": {
+     "matcher": "gemini-test-m",
+     "sceptic": "gemini-test-s"
+    },
+    "prompt_versions": {
+     "matcher": "p1",
+     "sceptic": "p2"
+    },
+    "results": [
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "agree",
+       "form": "agree",
+       "line": "unknown",
+       "price": "unknown",
+       "shade": "not_applicable",
+       "size": "unknown"
+      },
+      "grain": "family",
+      "index": 0,
+      "reasons": [
+       "unknown:image",
+       "unknown:line",
+       "unknown:price",
+       "unknown:size"
+      ],
+      "verdict": "likely",
+      "view_version": "pa1"
+     },
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "agree",
+       "form": "agree",
+       "line": "unknown",
+       "price": "unknown",
+       "shade": "not_applicable",
+       "size": "unknown"
+      },
+      "grain": "family",
+      "index": 1,
+      "reasons": [
+       "unknown:image",
+       "unknown:line",
+       "unknown:price",
+       "unknown:size"
+      ],
+      "verdict": "likely",
+      "view_version": "pa1"
+     },
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "agree",
+       "form": "agree",
+       "line": "unknown",
+       "price": "unknown",
+       "shade": "not_applicable",
+       "size": "unknown"
+      },
+      "grain": "family",
+      "index": 2,
+      "reasons": [
+       "unknown:image",
+       "unknown:line",
+       "unknown:price",
+       "unknown:size"
+      ],
+      "verdict": "likely",
+      "view_version": "pa1"
+     }
+    ]
+   },
+   "name": "a partner line: its three fields, no link",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "source": "partner_input",
+     "title": "Zqpartnerline Glow Serum",
+     "variant_title": "Zqpartnershade"
+    },
+    "candidates": [
+     {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     },
+     {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 39,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 50 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1002",
+      "variant_id": "1002",
+      "variant_title": "50 ml"
+     },
+     {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-beta.invalid",
+      "image_url": "https://zq-beta.invalid/cdn/shop/files/a.jpg",
+      "price": 26,
+      "product_id": "7002",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-beta.invalid/products/hydra-serum?variant=2001",
+      "variant_id": "2001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
    "name": "what the model vendor is sent",
    "vendor_sides": [
     {
@@ -1074,14 +1211,123 @@
      }
     }
    ]
+  },
+  {
+   "name": "what the model vendor is sent for a partner line",
+   "vendor_sides": [
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24.0,
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_title": "30 ml"
+     }
+    },
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 39.0,
+      "title": "Zqbrand Hydra Serum 50 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1002",
+      "variant_title": "50 ml"
+     }
+    },
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-beta.invalid",
+      "image_url": "https://zq-beta.invalid/cdn/shop/files/a.jpg",
+      "price": 26.0,
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-beta.invalid/products/hydra-serum?variant=2001",
+      "variant_title": "30 ml"
+     }
+    }
+   ],
+   "views": [
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24.0,
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_title": "30 ml"
+     }
+    },
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 39.0,
+      "title": "Zqbrand Hydra Serum 50 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1002",
+      "variant_title": "50 ml"
+     }
+    },
+    {
+     "a": {
+      "brand": "Zqbrand",
+      "title": "Zqpartnerline Glow Serum",
+      "variant_title": "Zqpartnershade"
+     },
+     "b": {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "host": "zq-beta.invalid",
+      "image_url": "https://zq-beta.invalid/cdn/shop/files/a.jpg",
+      "price": 26.0,
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-beta.invalid/products/hydra-serum?variant=2001",
+      "variant_title": "30 ml"
+     }
+    }
+   ]
   }
  ],
- "cases_sha256": "02ffabab41ff337908775a4a7ceb9da00f2b13f2f62f8582599dacb0481cef3a",
+ "cases_sha256": "e90cc4a42f99395261fee5394f27b46da560b363202f91e1a639410d22557cc6",
  "generated_by": "scripts/fixtures/live_lane_judge_fixtures.py",
  "source": {
-  "commit": "402f58ba202eb950f0952a4520d00ba2e1d55c19",
+  "commit": "a28cf53fb255ce354c29ad35f4fd8dd178c7ffb9",
   "files": {
-   "routes/identity_request_judge.py": "7c5201e8e11b1981ff3e58c48835171d87cf35d5bbfea7a59d4caa5d856a92c4",
+   "routes/identity_request_judge.py": "9f864d7a65393851e02c011a39463345938794cafcd972baf59bd74ef787a87e",
    "services/identity_judge_gemini.py": "2c4dd9db1456c49e61cdaa75044cd5f58e8ce45e485af1a71c5f744890fc37f0",
    "services/identity_live_judge.py": "0e3799a0febefaf4a25ba0404a8652fe97cc55a43ddae28706a1ebacc3920ff2",
    "services/identity_request_judge.py": "8277d3a9c65e8ecdfb69f2fe103250aa4cf8a625ed1bc91ff945674f86965c15",

@@ -435,6 +435,8 @@ test('flag manifest: the five-stage settings are recorded, with their defaults a
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it; .* before this switch goes on\./);
   assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
   assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
+  assert.match(row('LIVE_LANE_STOP'), /before EVERY store visit: any value but unset or empty \(a typo too\) stops/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /429, 430 or 403 .* a 5xx twice within that hour .* `require_mode: report`/);
 });
 
 test('flag manifest: LIVE_LANE_SERVE is recorded', () => {

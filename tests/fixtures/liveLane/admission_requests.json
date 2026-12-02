@@ -87,6 +87,24 @@
    "status": 200
   },
   {
+   "name": "store alpha, report required",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
    "name": "refused: an empty body",
    "request": {},
    "status": 400
@@ -158,17 +176,53 @@
     "seller_host": "zq-alpha.invalid"
    },
    "status": 400
+  },
+  {
+   "name": "refused: a required mode that is not report",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "on",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a required mode of null",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": null,
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
   }
  ],
- "cases_sha256": "5e073905251321909e719178575e285aad24f3e834e68a975c8f9bed0e9fc038",
+ "cases_sha256": "e0b586f37fe6b0877d28d683a42fcf16ab2e0ea605e489d4a98b2509605db117",
  "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
  "source": {
-  "commit": "732b068ec0a89d58540a9f3cb87ea00c0426a5ed",
+  "commit": "03182b007a814c82327b7c4b183546e911bb2b07",
   "files": {
-   "routes/internal_seller_admission.py": "2072b0813bc45167879d8adcc7b8c2577db5dbe8456c39dfc669f2aeb6682425",
-   "services/seller_admission/agent_admission.py": "78ccb5c74d2d5b8972243006dbb2ae8943d266b7da9e30473c93523f0aa036f1",
-   "services/seller_admission/brand_key.py": "763f2548043bccd0d13456ef4f961c295f6b4096dd54d93418987ec90dd0059f",
-   "services/seller_admission/domain.py": "dbee5fc4b50c9363ea9bbb14cdd3ce6c6f80b1b0a43768b205f1e3a26b0ae073"
+   "routes/internal_seller_admission.py": "8c346f5940104307197e85c6931c9fbdb77fd0743d8e354018514a91562c911e",
+   "services/seller_admission/agent_admission.py": "868d007943935ae4042eb15273dc30e15c3f6122b1857c3249e3062d09241cd4",
+   "services/seller_admission/brand_key.py": "7648cf4dbd03179db6e3b632c4fbda4fd5e1b5c9c954dea2dfd38b2fa62a94ce",
+   "services/seller_admission/domain.py": "630f67e89cc8c99c57433b8e3dc58fa6e91603ea828c4745676c7575bbfae329"
   },
   "repository": "pivota-backend"
  }

@@ -79,11 +79,14 @@ REQUESTS = [
     ("store beta, the seller.domain's key", body("zq-beta.myshopify.com")),
     ("no currency", body(door_facts=facts(currency=None))),
     ("stock not said", body(door_facts=facts(brand_in_stock=None))),
+    ("store alpha, report required", body(require_mode="report")),
     ("refused: an empty body", {}),
     ("refused: no brand", body(brand="")),
     ("refused: a fact missing", body(door_facts={k: v for k, v in facts().items() if k != "brand_listed"})),
     ("refused: an extra fact", body(door_facts=facts(price=25))),
     ("refused: a read time with no zone", body(door_facts=facts(read_at="2027-01-15T08:00:00"))),
+    ("refused: a required mode that is not report", body(require_mode="on")),
+    ("refused: a required mode of null", body(require_mode=None)),
 ]
 
 
@@ -123,6 +126,20 @@ def answer_cases() -> List[Dict[str, Any]]:
     # so nothing is written even there (every write above raises).
     add("on: nothing known of the seller, brand_listed not read", mode="on")
     add("on: a served tier covers it, brand_listed not read", mode="on", may=served)
+    # require_mode: what part 1 sends. Answered in report; refused 409 in any other mode, before the body is used.
+    add("report: report required", sent=body(require_mode="report"))
+    add("on: report required is refused", mode="on", sent=body(require_mode="report"))
+    add("off: report required", mode="off", sent=body(require_mode="report"))
+    os.environ["SELLER_ADMISSION_AGENT"] = "report"
+    return out
+
+
+def mode_cases() -> List[Dict[str, Any]]:
+    """GET /internal/sellers/v1/mode: the mode and the live-check fail action, read before the admission stage."""
+    out: List[Dict[str, Any]] = []
+    for mode in ("report", "on", "off"):
+        os.environ["SELLER_ADMISSION_AGENT"] = mode
+        out.append({"name": f"mode {mode}", **lib.get(app, route.MODE_PATH)})
     os.environ["SELLER_ADMISSION_AGENT"] = "report"
     return out
 
@@ -133,3 +150,5 @@ if __name__ == "__main__":
               script="live_lane_admission_fixtures.py", source=source, cases=request_cases())
     lib.write("admission_answers.json", about="What the real live-admission answers, its store's reads given and every write refused.",
               script="live_lane_admission_fixtures.py", source=source, cases=answer_cases())
+    lib.write("admission_mode_answers.json", about="What the real admission mode read answers, in each mode.",
+              script="live_lane_admission_fixtures.py", source=source, cases=mode_cases())
