@@ -276,7 +276,7 @@ for (const value of [undefined, '', 'Full', 'on', 'full ']) {
 test('one run, all five stages, real through real: the bodies are ones the real backend accepted', async () => {
   const { fields, backend, hops, searches } = await run();
   assert.equal(fields.outcome, 'measured', JSON.stringify(fields));
-  assert.deepEqual(backend.calls.map((x) => x.kind), ['pointersReady', 'judgeReady', 'pointers', 'judge', 'admission', 'admission', 'admission']);
+  assert.deepEqual(backend.calls.map((x) => x.kind), ['pointersReady', 'judgeReady', 'pointers', 'judge', 'mode', 'admission', 'admission', 'admission']);
 
   const accepted = (doc, name) => { const x = caseOf(doc, name); assert.equal(x.status, 200, name); return x.request; };
   assert.deepEqual(backend.of('pointersReady')[0], accepted('pointers_requests.json', 'preflight: no candidate'));
@@ -642,7 +642,7 @@ for (const [name, product, reason] of [
   ['a link with user info', listed({ url: `https://u:p@${ALPHA}/products/hydra-serum` }), 'link_user_info'],
   ['a link with a port', listed({ url: `https://${ALPHA}:8443/products/hydra-serum` }), 'link_port'],
   ['a link that is an IP', listed({ url: 'https://127.0.0.1/products/hydra-serum' }), 'link_ip'],
-  ['a link that is not https', listed({ url: `http://${ALPHA}/products/hydra-serum` }), 'link_not_https'],
+  ['a link that is not https', listed({ url: `http://${ALPHA}/products/hydra-serum` }), 'link_not_secure'],
   ['a link the sanitizer would change (code=)', listed({ url: `https://${ALPHA}/products/hydra-serum?code=SAVE10` }), 'link_sanitized'],
   ['a link the sanitizer would change (a card-like number)', listed({ url: `https://${ALPHA}/products/4111111111111111` }), 'link_sanitized'],
   ['a checkout link on another host', listed({ checkout_url: 'https://zq-other.invalid/cart/1001:1' }), 'link_host'],
@@ -783,8 +783,8 @@ test('the gate: 5xx answers older than STOPPED_MS are forgotten, and both names 
   const gate = createDoorGate({ env: () => ({}), now: c.now });
   assert.equal(gate.serverError([BETA, BETA_PLATFORM]), false);
   c.advance(STOPPED_MS);
-  assert.equal(gate.serverError([BETA_PLATFORM]), false, 'the first one lapsed');
-  assert.equal(gate.serverError([BETA]), true);
+  assert.equal(gate.serverError([BETA, BETA_PLATFORM]), false, 'the first one lapsed');
+  assert.equal(gate.serverError([BETA_PLATFORM, BETA]), true);
   assert.equal(gate.take([BETA_PLATFORM]), 'stopped');
   assert.equal(gate.take([ALPHA]), 'ok');
 });

@@ -33,7 +33,7 @@ function parseLink(raw) {
   if (typeof raw !== 'string' || raw === '') return { problem: 'link_missing' };
   if (raw.length > MAX_LINK_LENGTH || UNSAFE_LINK_RE.test(raw)) return { problem: 'link_unreadable' };
   const authority = AUTHORITY_RE.exec(raw);
-  if (!authority) return { problem: 'link_not_https' };
+  if (!authority) return { problem: 'link_not_secure' };
   let url;
   try { url = new URL(raw); } catch { return { problem: 'link_unreadable' }; }
   // Read from the text as well: the parser drops an empty user name and the scheme's own port.

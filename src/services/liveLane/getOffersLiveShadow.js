@@ -397,7 +397,8 @@ async function preflight(ctx, run, anchorKey) {
     const j = await ctx.judge.judge({}, { deadlineMs: PREFLIGHT_CALL_MS });
     // An empty body is refused (400) by a judge that is on; a judge that is off answers 404 before it reads one.
     const on = isObj(j) && j.reason === 'judge_bad_request' && j.http_status === 400;
-    fields.preflight_judge = on ? 'ok' : code(j && j.reason);
+    // A 200 to an empty body is NOT a judge that is on (its meaning could change): it is counted, and nothing runs.
+    fields.preflight_judge = on ? 'ok' : (isObj(j) && j.reason === 'ok' ? 'answered_empty' : code(j && j.reason));
   });
   fields.preflight_ms = asked.ms;
   if (asked.timeout || asked.error) return 'preflight_failed';
