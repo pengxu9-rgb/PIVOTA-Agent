@@ -451,6 +451,11 @@ for (const [name, options, extra, reason] of [
   ['a judge that is not configured', { stage: { judge: { configured: () => false } } }, {}, 'judge_not_configured'],
   ['no admission client', { stage: { admission: null } }, {}, 'admission_not_configured'],
   ['no catalog lane', { stage: { catalogLane: () => null } }, {}, 'no_catalog_lane'],
+  ['the catalog lane off', { stage: { catalogLane: () => ({ searchForLiveLane: async () => ({}), liveSearchRefusal: () => 'catalog_lane_off' }) } }, {}, 'search_catalog_lane_off'],
+  ['the catalog rate-capped', { stage: { catalogLane: () => ({ searchForLiveLane: async () => ({}), liveSearchRefusal: () => 'rate_cap' }) } }, {}, 'search_rate_cap'],
+  ['the catalog breaker open', { stage: { catalogLane: () => ({ searchForLiveLane: async () => ({}), liveSearchRefusal: () => 'breaker_open' }) } }, {}, 'search_breaker_open'],
+  ['a catalog lane that cannot say whether it would search', { stage: { catalogLane: () => ({ searchForLiveLane: async () => ({}) }) } }, {}, 'search_no_catalog_lane'],
+  ['the stop dial', { env: { ...ENV, LIVE_LANE_STOP: 'stop' } }, {}, 'stop_dial'],
   ['no sanitizer', { stage: { loadSanitizer: async () => { throw new Error('x'); } } }, {}, 'sanitizer_unavailable'],
 ]) {
   test(`nothing is spent: ${name}`, async () => {
@@ -555,12 +560,14 @@ for (const [name, search, outcome, reason] of [
   });
 }
 
-test('search: a rate-capped run still has its one line, and no summary line', async () => {
+test('search: a rate-capped run still has its one line, no summary line, and spends nothing on the backend', async () => {
   const b = build();
   await b.lane.run(input(b.c));
+  const before = b.backend.calls.length;
   const second = await b.lane.run(input(b.c));
-  assert.equal(second.outcome, 'search_not_sent');
-  assert.equal(second.reason, 'rate_cap');
+  assert.equal(second.outcome, 'skipped');
+  assert.equal(second.reason, 'search_rate_cap');
+  assert.equal(b.backend.calls.length, before, 'no preflight for a search that could not be sent');
   assert.equal(b.logger.lines.length, 2);
   assert.ok(b.logger.lines.every((x) => Object.keys(x.fields)[0] === 'brand_search_time'));
 });
@@ -1203,6 +1210,151 @@ test('through makeGetOffers: an unresolved partner input runs on its three field
   const everything = JSON.stringify([b.searches, b.backend.calls, b.hops, b.logger.lines]);
   for (const w of ['00012345678905', 'zqlinkword', 'zq-partner']) assert.equal(everything.includes(w), false, w);
   for (const h of b.hops) for (const w of PARTNER_WORDS) assert.equal(String(h.raw || '').includes(w), false, w);
+});
+
+
+// ── the review of ab095e530 ─────────────────────────────────────────────────────────────────────────────────
+
+test('the catalog lane\'s own read: off, withheld or capped is said without taking anything; shadow and ready is null', () => {
+  const lane = (env) => catalog.createShopifyGlobalCatalogLane({ startJitter: () => 0, env, logger: captureLogger(), now: () => START, random: () => 0.99,
+    search: async () => { throw new Error('never called'); } });
+  assert.equal(lane({ SHOPIFY_GLOBAL_CATALOG_LANE: 'off' }).liveSearchRefusal(), 'catalog_lane_off');
+  assert.equal(lane({}).liveSearchRefusal(), 'catalog_lane_off');
+  assert.equal(lane({ SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow', SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: 'none' }).liveSearchRefusal(), 'query_withheld');
+  const ready = lane({ SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' });
+  assert.equal(ready.liveSearchRefusal(), null);
+  assert.equal(ready.liveSearchRefusal(), null, 'asking twice takes no token');
+});
+
+// F1: a partner line's brand is its own spelling; the grant covers the judge and the search only, not the admission.
+test('a partner line never reaches the seller admission, even with a brand spelled its own way', async () => {
+  const text = { ...PARTNER_TEXT, brand: 'ZQBRAND®' };
+  const { fields, backend } = await run({}, { partnerAnchor: true, anchor: null, productKey: null, partnerText: text });
+  assert.deepEqual([fields.outcome, fields.reason], ['measured', 'admission_skipped_partner_anchor']);
+  assert.deepEqual([backend.of('mode').length, backend.of('admission').length], [0, 0]);
+  assert.equal(backend.of('judge').length, 1, 'the judge was asked');
+  for (const call of backend.calls.filter((x) => x.kind !== 'judge')) {
+    for (const w of ['ZQBRAND', ...PARTNER_WORDS]) assert.equal(JSON.stringify(call.body || {}).includes(w), false, `${call.kind}: ${w}`);
+  }
+});
+
+// F2: a link, an email, a member id or a GTIN typed inside a field goes nowhere.
+test('the partner scrub drops links, emails, member ids and GTINs typed inside a field, and keeps product words', () => {
+  const { scrubPartnerText } = shadow;
+  const dirty = 'Zqpartnerline Glow Serum zq-partner.invalid/p?member=ab12 jane@zq-mail.invalid 00012345678905';
+  assert.deepEqual(scrubPartnerText(dirty), { text: 'Zqpartnerline Glow Serum', dropped: 3 });
+  for (const drop of ['https://zq.invalid/p', 'www.zq-shop.com', 'zq-shop.com/products/x', '/products/x', 'x?y', 'member=1', 'a@b',
+    '12345678', 'ab12cd34ef56gh']) {
+    assert.equal(scrubPartnerText(`Glow ${drop}`).text, 'Glow', drop);
+  }
+  for (const keep of ['30ml/1oz', '#21', '1.7oz', 'No.5', 'e.l.f.', 'Dr.Jart+', 'SPF50', 'Red / Gold', '2-in-1', '1234567'.slice(0, 6)]) {
+    assert.equal(scrubPartnerText(`Glow ${keep}`).text, `Glow ${keep}`, keep);
+  }
+  assert.deepEqual(scrubPartnerText(null), { text: null, dropped: 0 });
+});
+
+test('a partner line with a link, an email and a GTIN in its title: none of them is in the search or the judge anchor', async () => {
+  const text = { ...PARTNER_TEXT, title: 'Zqpartnerline Glow Serum zq-partner.invalid/p?member=ab12 jane@zq-mail.invalid 00012345678905' };
+  const { fields, backend, searches } = await run({}, { partnerAnchor: true, anchor: null, productKey: null, partnerText: text });
+  assert.equal(fields.partner_tokens_dropped, 3);
+  const sent = JSON.stringify([searches.map((x) => x.args), backend.calls.map((x) => x.body)]);
+  for (const w of ['zq-partner', 'member', 'jane', 'zq-mail', '00012345678905', '@']) assert.equal(sent.includes(w), false, w);
+  assert.equal(backend.of('judge')[0].anchor.title, 'Zqpartnerline Glow Serum');
+  assert.ok(JSON.stringify(fields).includes('zq-') === false, 'the line carries no token');
+});
+
+test('a partner title that is nothing but a link is no text: nothing is spent', async () => {
+  const { fields, backend, searches } = await run({}, { partnerAnchor: true, anchor: null, productKey: null,
+    partnerText: { ...PARTNER_TEXT, title: 'https://zq-partner.invalid/p' } });
+  assert.deepEqual([fields.outcome, fields.reason, backend.calls.length, searches.length], ['skipped', 'partner_no_text', 0, 0]);
+});
+
+// F3: the stop dial is read before every outbound call, not only at the doors.
+for (const [name, at, after] of [
+  ['during the preflight', 'judgeReady', ['search', 'pointers', 'judge', 'mode', 'admission']],
+  ['during lane-pointers', 'pointers', ['judge', 'mode', 'admission']],
+  ['during the judge', 'judge', ['mode', 'admission']],
+  ['during the mode read', 'mode', ['admission']],
+]) {
+  test(`stop dial set ${name}: no call after it, the run ends stopped`, async () => {
+    const env = { ...ENV };
+    const set = (inner) => async (...args) => { env.LIVE_LANE_STOP = 'stop'; return inner(...args); };
+    const over = {
+      judgeReady: () => caseOf('judge_answers.json', 'the preflight in shadow'),
+      pointers: () => caseOf('pointers_answers.json', 'on, nothing kept'),
+      judge: () => caseOf('judge_answers.json', JUDGED),
+      mode: () => caseOf('admission_mode_answers.json', 'mode report'),
+    };
+    over[at] = set(over[at]);
+    const { fields, backend, searches } = await run({ env, backend: fakeBackend(over) });
+    assert.deepEqual([fields.outcome, fields.reason], ['stopped', 'stop_dial']);
+    const kinds = backend.calls.map((x) => x.kind);
+    for (const k of after) {
+      if (k === 'search') assert.equal(searches.length, 0, 'no search');
+      else assert.equal(kinds.includes(k), false, k);
+    }
+  });
+}
+
+test('stop dial set during the first admission call: no second call', async () => {
+  const env = { ...ENV };
+  const { fields, backend } = await run({ env, backend: fakeBackend({ admission: async () => { env.LIVE_LANE_STOP = 'stop'; return caseOf('admission_answers.json', UNKNOWN_SELLER); } }) });
+  assert.deepEqual([fields.outcome, fields.reason], ['stopped', 'stop_dial']);
+  assert.equal(backend.of('admission').length, 1);
+});
+
+// F4: at most MAX_RUNS_IN_FLIGHT five-stage runs at once in a process.
+test('runs in flight are capped: one past the cap starts nothing, and the cap frees when they end', async () => {
+  assert.equal(shadow.MAX_RUNS_IN_FLIGHT, 2);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  // One lane each: one catalog lane's own rate cap would refuse the second search before the run cap is reached.
+  const lanes = [0, 1, 2].map(() => build({ backend: fakeBackend({ judge: async () => { await held; return caseOf('judge_answers.json', JUDGED); } }) }));
+  const first = lanes[0].lane.run(input(lanes[0].c, { requestId: 'req-a' }));
+  const second = lanes[1].lane.run(input(lanes[1].c, { requestId: 'req-b' }));
+  const third = await lanes[2].lane.run(input(lanes[2].c, { requestId: 'req-c' }));
+  assert.equal(lanes[2].backend.calls.length, 0, 'it spent nothing');
+  assert.deepEqual([third.outcome, third.reason], ['skipped', 'runs_in_flight_cap']);
+  release();
+  await Promise.all([first, second]);
+  const b2 = build();
+  assert.equal((await b2.lane.run(input(b2.c))).outcome, 'measured', 'the cap is free again');
+});
+
+// F5 / M15: the whole run is bounded at 20 s whatever the stages took, the bound stated here, not read from the module.
+test('the whole run: 20 s from its start, so a slow preflight leaves no time to search and nothing after it starts', async () => {
+  const c = clock();
+  const slow = fakeBackend({ judgeReady: () => { c.advance(19_000); return caseOf('judge_answers.json', 'the preflight in shadow'); } });
+  const { fields, hops, searches, backend } = await run({ c, backend: slow });
+  assert.deepEqual([fields.outcome, fields.reason], ['budget_spent', 'search']);
+  assert.deepEqual([searches.length, hops.length], [0, 0]);
+  assert.deepEqual(backend.calls.map((x) => x.kind), ['pointersReady', 'judgeReady']);
+  assert.ok(fields.total_ms <= 20_000);
+});
+
+// M16: a stage's own bound is never longer than the time the run has left.
+test('a stage is cut at the time the run has left, not at its own longer cap', async () => {
+  const c = clock();
+  const r = shadow.newRun({ now: c.now }, {});
+  c.advance(19_970);
+  const t0 = Date.now();
+  const out = await r.bounded(5_000, () => new Promise(() => {}));
+  assert.equal(out.timeout, true);
+  assert.ok(Date.now() - t0 < 1_000, `cut after ${Date.now() - t0} ms`);
+});
+
+// M21: a resolved partner line hands none of its words, even when the backend echoed its product text.
+test('through makeGetOffers: a RESOLVED partner line with product text hands no partner text', async () => {
+  const b = build({ env: { ...ENV, LIVE_LANE_SAMPLE: '1' } });
+  const seen = [];
+  const spy = { ...b.lane, observe: (x) => { seen.push(x); return { reason: 'scheduled' }; } };
+  const answer = { offers: OFFERS(), product_group_id: 'pg_1', subject_resolution: { by: 'gtin', status: 'resolved' }, input: { product_id: SIG },
+    partner_anchor: { gtin: '00012345678905', product: { ...PARTNER_TEXT } } };
+  await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: START }, () => makeGetOffers({ now: () => START, liveLane: spy,
+    partnerInputEnabled: () => true, fetchOffers: async () => answer })({ gtin: '00012345678905', market: 'US' }));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].partnerText, null);
+  assert.equal(seen[0].partnerAnchor, false);
 });
 
 test('nothing in the five-stage modules writes or opens a transport of its own', () => {

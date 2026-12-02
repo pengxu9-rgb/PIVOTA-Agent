@@ -536,6 +536,14 @@ function createShopifyGlobalCatalogLane(options = {}) {
     try { if (logger && typeof logger.info === 'function') logger.info(fields, msg); } catch { /* never reaches a caller */ }
   };
 
+  /** Whether the shared bucket holds a whole token (refilled to now, as the next take would). Takes nothing. */
+  function sharedTokenReady() {
+    const t = now();
+    if (refilledAtMs === null) return t >= firstTokenAtMs;
+    const elapsed = Math.max(0, t - refilledAtMs);
+    return Math.min(BUCKET_CAPACITY, tokens + (elapsed / 1000) * perInstanceRateRps(envOf())) >= 1 - 1e-9;
+  }
+
   function takeToken() {
     const t = now();
     if (refilledAtMs === null) {
@@ -767,7 +775,26 @@ function createShopifyGlobalCatalogLane(options = {}) {
     };
   }
 
-  return { observe, searchForLiveLane, laneOutcomes, stateForTest };
+  /**
+   * Why searchForLiveLane would refuse NOW, before a query is built, or null: the lane's switch, the query switch, the
+   * breaker, the in-flight slot and both buckets. A read: it takes no token and no slot and counts nothing. The
+   * five-stage shadow asks it before it spends anything on the backend.
+   */
+  function liveSearchRefusal() {
+    try {
+      if (readMode(envOf(), { warn }) !== MODES.SHADOW) return 'catalog_lane_off';
+      if (readQueryMode(envOf()) === QUERY_MODES.NONE) return 'query_withheld';
+      if (breakerRefuses()) return 'breaker_open';
+      if (halfOpen) return 'breaker_half_open';
+      if (liveInFlight >= MAX_IN_FLIGHT_LIVE) return 'in_flight_cap';
+      if (!liveTokenReady() || !sharedTokenReady()) return 'rate_cap';
+      return null;
+    } catch {
+      return 'error';
+    }
+  }
+
+  return { observe, searchForLiveLane, liveSearchRefusal, laneOutcomes, stateForTest };
 }
 
 // --- THE "ON" STEP'S MAPPING (wired to nothing) ------------------------------------------------------------------

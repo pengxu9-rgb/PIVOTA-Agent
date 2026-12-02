@@ -14,16 +14,19 @@
  *
  * NOTHING IS SPENT WHEN A SWITCH IS MISSING. Before the catalog is asked, a store visited or a model called: the anchor
  * is a stored product of ours with a brand, a link and a key, or a partner's own line with a brand and a title;
- * MERCHANT_DOOR_RELAY is on with a usable URL; and the backend says its lane-pointers are `on` (a call with no candidate;
+ * MERCHANT_DOOR_RELAY is on with a usable URL; the catalog lane would send the search now (its switch, its query switch,
+ * its breaker, its slot and its buckets, read without taking anything); and the backend says its lane-pointers are `on` (a call with no candidate;
  * not asked for a partner line) and its judge is not off (an EMPTY body: the judge answers 404 when off, and refuses the
  * body with a 400 otherwise, before any model is called).
  *
  * A PARTNER'S OWN LINE (owner 2026-12-02: "Partner's three fields", and "Yes, allow the search"). A line we store nothing
  * for runs on its brand, title and variant title and nothing else of it (never its gtin or its link): they are the catalog
  * search's words (the lane's own scrub) and the judge's anchor (source `partner_input`, no link). lane-pointers is
- * skipped, and counted (`pointers_skipped`): there is no product of ours to key it by. No store is sent any of it. The
- * backend judge takes an anchor with no link only from its own change (partner_input without host or url); before it, such
- * a call is refused 400 and counted as `judge_failed`.
+ * skipped, and counted (`pointers_skipped`): there is no product of ours to key it by. No store is sent any of it, and
+ * neither is the seller admission: the partner's brand spelling is outside the grant, so the admission stage is skipped
+ * (`admission_skipped_partner_anchor`). A link, an email, a member id or a GTIN typed inside a field is dropped first (THE
+ * PARTNER SCRUB, counted as `partner_tokens_dropped`). The backend judge takes an anchor with no link only from its own
+ * change (partner_input without host or url); before it, such a call is refused 400 and counted as `judge_failed`.
  *
  * THE STAGES.
  *   search     one Shopify Global Catalog search through the catalog lane's searchForLiveLane (its scrub, bucket,
@@ -46,8 +49,11 @@
  * or 403 once, or a 5xx twice within STOPPED_MS, is not visited again for STOPPED_MS. It holds hashes of store domains,
  * never a name.
  *
- * THE STOP DIAL. LIVE_LANE_STOP, read before every store visit and before a run starts: any value but unset or empty
- * stops it. A run that meets it visits no further store and ends (`stopped`, `stop_dial`), so a pass can be ended mid-run.
+ * THE STOP DIAL. LIVE_LANE_STOP, read before a run starts and before EVERY outbound call (the preflight, the search, each
+ * store visit, lane-pointers, the judge, the mode read, each admission call): any value but unset or empty stops it. A run
+ * that meets it makes no further call and ends (`stopped`, `stop_dial`), so a pass can be ended mid-run.
+ *
+ * AT MOST MAX_RUNS_IN_FLIGHT runs at once per process; one past it starts nothing (`skipped`, `runs_in_flight_cap`).
  *
  * THE ADMISSION MODE. Before the admission stage the backend's mode is read (GET /internal/sellers/v1/mode). Only
  * exactly `report` with live_check_fail_action `refuse` lets the stage run; anything else, unreadable or off included,
@@ -265,6 +271,7 @@ function newFields(input) {
     pointers_calls: 0,
     pointers_keys: 0,
     pointers_skipped: null,
+    partner_tokens_dropped: 0,
     pointers_blocked: 0,
     judge_ms: null,
     judge_done_from_call_ms: null,
@@ -347,10 +354,40 @@ function anchorKeyOf(input) {
  */
 function partnerListing(text) {
   if (!isObj(text)) return null;
-  const title = capText(text.title);
+  const title = capText(scrubPartnerText(text.title).text);
   if (!title) return null;
-  return { source: 'partner_input', title, brand: capText(text.brand), variant_title: capText(text.variant_title) };
+  return {
+    source: 'partner_input', title, brand: capText(scrubPartnerText(text.brand).text), variant_title: capText(scrubPartnerText(text.variant_title).text),
+  };
 }
+
+// THE PARTNER SCRUB. A partner types its three fields; a link, an email, a member id or a GTIN typed INSIDE one of them is
+// not product text and goes nowhere: neither into the catalog search's words nor to the judge. Whole tokens are dropped
+// (counted, never logged): a host (one of these endings) or a host with a path, a token with a scheme, '@', '?' or '=',
+// one that starts with '/', a run of 7 or more digits, and a long token of letters and digits mixed like an id. Product
+// words such as `30ml/1oz`, `#21`, `1.7oz` and `No.5` stay.
+const PARTNER_HOST_END = /\.(com|net|org|io|co|shop|store|us|uk|ca|au|nz|de|fr|it|es|nl|jp|kr|cn|tw|hk|sg|my|in|info|biz|app|dev|me|ai|ly|site|online|invalid|test|example|local)$/i;
+const HOST_LIKE = /^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+function partnerTokenDropped(token) {
+  const t = token.replace(/^[("'[<]+/u, '').replace(/[)"'\]>,.;:!]+$/u, '');
+  if (!t) return false;
+  if (/[@\\?=]/.test(t) || /:\/\//.test(t) || (t.startsWith('/') && t.length > 1)) return true; // a lone '/' is no path
+  const head = t.split('/')[0];
+  if (HOST_LIKE.test(head) && PARTNER_HOST_END.test(head)) return true;
+  if (/\d{7,}/.test(t)) return true;
+  const digits = (t.match(/\d/g) || []).length;
+  const letters = (t.match(/[A-Za-z]/g) || []).length;
+  return t.length >= 12 && /^[A-Za-z0-9_-]+$/.test(t) && digits >= 3 && letters >= 3;
+}
+/** A partner field with those tokens dropped: { text, dropped }. */
+function scrubPartnerText(value) {
+  if (typeof value !== 'string') return { text: null, dropped: 0 };
+  const tokens = value.split(/\s+/u).filter(Boolean);
+  const kept = tokens.filter((tok) => !partnerTokenDropped(tok));
+  return { text: kept.join(' ') || null, dropped: tokens.length - kept.length };
+}
+const partnerDropped = (text) => (isObj(text)
+  ? ['brand', 'title', 'variant_title'].reduce((n, k) => n + scrubPartnerText(text[k]).dropped, 0) : 0);
 
 /** Why this run starts nothing, from what is known here, or null. */
 function localSkip(ctx, input, run) {
@@ -374,6 +411,9 @@ function localSkip(ctx, input, run) {
   if (!ctx.doorReadsReady(ctx.env())) return 'relay_off';
   const lane = ctx.catalogLane();
   if (!isObj(lane) || typeof lane.searchForLiveLane !== 'function') return 'no_catalog_lane';
+  // The catalog search would be refused anyway (lane off, query withheld, breaker, slot, rate cap): spend nothing.
+  const searchRefusal = typeof lane.liveSearchRefusal === 'function' ? lane.liveSearchRefusal() : 'no_catalog_lane';
+  if (searchRefusal) return `search_${code(searchRefusal)}`;
   if (!isObj(ctx.judge) || ctx.judge.configured() !== true) return 'judge_not_configured';
   // A partner line has no product of ours to key lane-pointers by: it skips that stage, so it needs no client.
   if (!partner && (!isObj(ctx.pointers) || ctx.pointers.configured() !== true)) return 'pointers_not_configured';
@@ -674,6 +714,7 @@ async function judgeStage(ctx, run, open, anchor) {
 async function admitOnce(ctx, run, requestId, doorRead) {
   const { fields } = run;
   if (run.left() < CAP_MS.admission_call) { bump(fields.admission_outcomes, 'budget'); return null; }
+  if (stopDialOn(ctx.env())) return { stop: true, dial: true }; // read before every call
   fields.admission_calls += 1;
   const r = await run.bounded(CAP_MS.admission_call, () => ctx.admission.liveAdmission({ requestId, doorRead, requireMode: 'report' }));
   const d = isObj(r.value) ? r.value : {};
@@ -700,15 +741,14 @@ async function admitSeller(ctx, run, requestId, reads) {
   const answers = [];
   for (const doorRead of reads) {
     const a = await admitOnce(ctx, run, requestId, doorRead);
-    if (a && a.stop) return true;
+    if (a && a.stop) return a.dial ? 'stop_dial' : 'admission_mode_not_report';
     answers.push(a);
   }
   if (answers.some((a) => a && ADMISSION_STOPS.has(a.reason))) fields.admission_sellers_stopped += 1;
   else if (answers.length && answers.every((a) => a && a.show)) fields.admission_sellers_would_show += 1;
-  return false;
+  return null;
 }
 
-/** The matched stores, admitted in `report`. Ends the run. */
 /** The backend's admission mode, read once before the stage: 'report' (and fail action refuse) runs it. Else a reason. */
 async function admissionModeRefusal(ctx, run) {
   const { fields } = run;
@@ -724,16 +764,18 @@ async function admissionModeRefusal(ctx, run) {
   return m.live_check_fail_action === 'refuse' ? null : 'fail_action_not_refuse';
 }
 
+/** The matched stores, admitted in `report`. Ends the run. */
 async function admissionStage(ctx, run, matched, brand) {
   const { fields, now } = run;
   const t0 = now();
+  if (dialed(ctx, run)) return null;
   const refusal = await admissionModeRefusal(ctx, run);
   if (refusal) {
     run.stageDone('admission', Math.max(0, now() - t0));
     return run.end('measured', `admission_skipped_${refusal}`);
   }
   const requestId = fields.request_id || ctx.randomId();
-  let stopped = false;
+  let stopped = null;
   for (const store of new Set(matched.map((m) => m.store))) {
     const variantIds = matched.filter((m) => m.store === store).map((m) => m.listed.variant_id);
     const reads = ctx.listingAdmissionReads(store.read, { brand, variantIds });
@@ -743,22 +785,33 @@ async function admissionStage(ctx, run, matched, brand) {
     if (stopped) break;
   }
   run.stageDone('admission', Math.max(0, now() - t0));
-  return run.end('measured', stopped ? 'admission_mode_not_report' : null);
+  if (stopped === 'stop_dial') return run.end('stopped', 'stop_dial');
+  return run.end('measured', stopped);
 }
 
 // --- the run ----------------------------------------------------------------------------------------------------------------
+
+/** The stop dial, read before every outbound call: true (and the run ended) when it is set. */
+function dialed(ctx, run) {
+  if (!stopDialOn(ctx.env())) return false;
+  run.end('stopped', 'stop_dial');
+  return true;
+}
 
 async function allStages(ctx, input, run) {
   const skip = localSkip(ctx, input, run);
   if (skip) return run.end('skipped', skip);
   const partner = input.partnerAnchor === true;
   const anchor = partner ? partnerListing(input.partnerText) : ctx.boundedAnchor(input.anchor);
+  if (partner) run.fields.partner_tokens_dropped = partnerDropped(input.partnerText);
   const anchorKey = partner ? null : anchorKeyOf(input);
   const sanitizer = await run.bounded(CAP_MS.sanitizer, () => ctx.loadSanitizer());
   if (typeof sanitizer.value !== 'function') return run.end('skipped', 'sanitizer_unavailable');
+  if (dialed(ctx, run)) return null;
   const notReady = await preflight(ctx, run, anchorKey);
   if (notReady) return run.end('skipped', notReady);
 
+  if (dialed(ctx, run)) return null;
   const results = await searchStage(ctx, input, run, partner ? anchor : input.anchor);
   if (!results) return null;
   if (!results.length) return run.end('no_candidates');
@@ -766,12 +819,23 @@ async function allStages(ctx, input, run) {
   if (!accepted) return null;
   let open = accepted;
   if (partner) run.fields.pointers_skipped = 'partner_anchor'; // no product of ours to key it by; counted, never asked
-  else open = await pointersStage(ctx, run, accepted, anchorKey);
+  else {
+    if (dialed(ctx, run)) return null;
+    open = await pointersStage(ctx, run, accepted, anchorKey);
+  }
   if (!open) return null;
+  if (dialed(ctx, run)) return null;
   const matched = await judgeStage(ctx, run, open, anchor);
   if (!matched) return null;
+  // A partner line's brand is the partner's own spelling: it goes to the judge and the search only (the owner's grant),
+  // never to the seller admission. Its admission stage is skipped, and counted.
+  if (partner) return run.end('measured', 'admission_skipped_partner_anchor');
   return admissionStage(ctx, run, matched, anchor.brand);
 }
+
+/** Five-stage runs in flight in this process, at most MAX_RUNS_IN_FLIGHT: a run past it starts nothing (one line). */
+const MAX_RUNS_IN_FLIGHT = 2;
+let runsInFlight = 0;
 
 async function loadSanitizer() {
   const { sanitizeResult } = await import('../../../safety-kernel/src/protocol/resultSanitizer.js');
@@ -798,10 +862,17 @@ async function runShadowStages(deps, input = {}) {
     doorGate: deps.doorGate || processDoorGate(),
   };
   const run = newRun(ctx, isObj(input) ? input : {});
+  if (runsInFlight >= MAX_RUNS_IN_FLIGHT) {
+    run.end('skipped', 'runs_in_flight_cap');
+    return run.fields;
+  }
+  runsInFlight += 1;
   try {
     await allStages(ctx, isObj(input) ? input : {}, run);
   } catch {
     run.end('error', 'error');
+  } finally {
+    runsInFlight -= 1;
   }
   return run.fields;
 }
@@ -820,6 +891,9 @@ module.exports = {
   verdictsOf,
   anchorKeyOf,
   partnerListing,
+  scrubPartnerText,
+  newRun,
+  MAX_RUNS_IN_FLIGHT,
   newFields,
   loadSanitizer,
   DOOR_PER_HOST_FLAG,

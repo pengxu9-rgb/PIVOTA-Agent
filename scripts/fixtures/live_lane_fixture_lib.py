@@ -4,8 +4,10 @@ and records what it answered, so a gateway test holds its client to the backend'
 Run one (no network, no database, no listening socket; DATABASE_URL must be unset):
 
     env -u DATABASE_URL PYTHONDONTWRITEBYTECODE=1 \
-      PYTHONPATH=/Users/pengchydan/dev/controller-tools/pyguard:<backend worktree> \
-      /Users/pengchydan/dev/pivota-backend-quality-gate/.venv/bin/python scripts/fixtures/<script>.py <backend worktree>
+      PYTHONPATH=<network guard dir>:<backend worktree> \
+      <the backend's python> scripts/fixtures/<script>.py <backend worktree>
+
+<network guard dir> holds a sitecustomize.py that refuses every socket connect (the run below checks it is loaded).
 
 A worktree with uncommitted work is never read: export its commit (git archive HEAD) to a scratch folder, put that folder
 on PYTHONPATH and name both: <script>.py <exported folder> <backend worktree>. Every source file is checked, byte for
