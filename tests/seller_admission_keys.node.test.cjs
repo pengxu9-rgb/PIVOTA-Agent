@@ -27,7 +27,7 @@ const CASES = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8'));
 // The backend's tests/test_seller_admission_keys.py holds the same digests.
 const CASES_SHA256 = '2165914ccadb231dccc30494ca963d5bc3b18fc741b28665cd8346b78a7e26fa';
 // The version-dependent code points (src/services/sellerAdmission/version_dependent_code_points_v1.json).
-const VERSION_DEPENDENT_SHA256 = 'aa50491862f595fb84679fcc9a9fcb26a59029d4898c03ad8b50e92aad575b6f';
+const VERSION_DEPENDENT_SHA256 = '34655e94079bce664f963dc9ba52b6f11039c1e4d3e5daa626cd8b9bc3e74797';
 const PUBLIC_SUFFIXES_SHA256 = 'c42763ae99fe0d5729324654b9fbce4a17bf3ff0a3877644513f23da2649ef4d';
 const SHARED_HOSTS_SHA256 = '73618533add1935d92ab76287090d905da81a17fac0009bef4dc2ceba02cd916';
 const GENERIC_SECOND_LEVEL_LABELS_SHA256 = 'e93422572646acd5b31a34d11dcc2651073cee821990d7bbfa95110d52afc623';
@@ -362,7 +362,7 @@ test('the version-dependent list is the generated one, pinned by the backend\'s 
 });
 
 test('a brand holding a version-dependent code point gets no key, and is told apart from no brand', () => {
-  for (const cp of [0x1E030, 0x1CCD6, 0x10D50, 0xA7CB, 0x1171E, 0x31350, 0x2EBF0]) {
+  for (const cp of [0x1E030, 0x1CCD6, 0x10D50, 0xA7CB, 0x1171E, 0x0295, 0x31350, 0x2EBF0]) {
     const raw = `Brand${String.fromCodePoint(cp)}Alpha`;
     assert.equal(keys.versionDependent(raw), true, cp.toString(16));
     assert.equal(sellerBrandKey(raw), null, cp.toString(16));
@@ -383,7 +383,7 @@ test('no shared case is version-dependent', () => {
 });
 
 test('TRIPWIRE: the Unicode and ICU of this Node, against the versions the list was checked with', () => {
-  // The list was checked against Unicode 15.0 and 16.0 (and 17.0's lower case); it holds while this runtime's
+  // The list was checked against Unicode 15.0 and 16.0, and 17.0's lower case and final sigma (ICU 78); it holds while this runtime's
   // Unicode is one of those or 14.0, as far as Unicode's normalization and case stability hold. A newer Node:
   // rerun the backend's generator check with that version's tables, then add it here.
   const { unicode, icu } = process.versions;

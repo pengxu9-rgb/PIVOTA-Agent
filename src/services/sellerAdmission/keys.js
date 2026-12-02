@@ -31,7 +31,7 @@
  * never JS `\s`. NOT offerSellerIdentity.normalizeBrand: it empties every non-Latin name.
  *
  * VERSION-DEPENDENT CODE POINTS. A brand whose text holds a code point unassigned in Unicode 14.0 (less the
- * invisible ones and the noncharacters), or U+1171E, gets null from sellerBrandKey, and versionDependent(raw) is
+ * invisible ones and the noncharacters), or U+0295 or U+1171E (assigned, but their category moved later), gets null from sellerBrandKey, and versionDependent(raw) is
  * true. That null is NOT "no brand": NFKC, lower case and the final sigma of such text can differ between this
  * runtime, the backend's Python (Unicode 14.0) and its database, so no code copy computes the key. A writer refuses
  * it; a reader asks the database (seller_exclusion_for_row with the raw text), within its budget, and treats the
