@@ -73,13 +73,14 @@ def body(host: str = "zq-alpha.invalid", **over: Any) -> Dict[str, Any]:
     return {"request_id": "req-1", "market": "US", "seller_host": host, "brand": "Zqbrand", "door_facts": facts(), **over}
 
 
+# The three store calls as part 1 sends them: each requires report (require_mode).
 REQUESTS = [
-    ("store alpha (one key)", body()),
-    ("store beta, the link's key", body("zq-beta.invalid")),
-    ("store beta, the seller.domain's key", body("zq-beta.myshopify.com")),
+    ("store alpha (one key)", body(require_mode="report")),
+    ("store beta, the link's key", body("zq-beta.invalid", require_mode="report")),
+    ("store beta, the seller.domain's key", body("zq-beta.myshopify.com", require_mode="report")),
     ("no currency", body(door_facts=facts(currency=None))),
     ("stock not said", body(door_facts=facts(brand_in_stock=None))),
-    ("store alpha, report required", body(require_mode="report")),
+    ("store alpha, no mode required", body()),
     ("refused: an empty body", {}),
     ("refused: no brand", body(brand="")),
     ("refused: a fact missing", body(door_facts={k: v for k, v in facts().items() if k != "brand_listed"})),

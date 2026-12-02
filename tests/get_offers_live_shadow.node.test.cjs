@@ -48,7 +48,7 @@ const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 const SHA256 = {
   'judge_requests.json': '30534aa6a57426f1c58438e7f8c93569e57e2717677d357b4323f58c850e51bd',
   'judge_answers.json': '4d8d5abb3eb2c7bbe38fe92135fec3a6a756c6413526aba1848a15b6b6565053',
-  'admission_requests.json': '7a3522e73e728b9a8d8917e3255a6f943a43210ab588d20e7875d00c8f2e800e',
+  'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
   'pointers_requests.json': 'd6fb3737efb674952634aacea5a3de6f82e52f4edf96742a3ebf50b7cc0dabb7',
@@ -1030,7 +1030,7 @@ test('admission mode: report and refuse run the stage; every call requires repor
   const { fields, backend } = await run();
   assert.equal(fields.admission_mode_read, 'report');
   assert.deepEqual(caseOf('admission_mode_answers.json', 'mode report').body, { live_check_fail_action: 'refuse', mode: 'report' });
-  const recorded = caseOf('admission_requests.json', 'store alpha, report required');
+  const recorded = caseOf('admission_requests.json', 'store alpha (one key)');
   assert.equal(recorded.status, 200);
   assert.ok(backend.of('admission').length >= 1);
   for (const b of backend.of('admission')) assert.equal(b.require_mode, 'report');

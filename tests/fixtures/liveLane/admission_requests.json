@@ -14,6 +14,7 @@
     },
     "market": "US",
     "request_id": "req-1",
+    "require_mode": "report",
     "seller_host": "zq-alpha.invalid"
    },
    "status": 200
@@ -31,6 +32,7 @@
     },
     "market": "US",
     "request_id": "req-1",
+    "require_mode": "report",
     "seller_host": "zq-beta.invalid"
    },
    "status": 200
@@ -48,6 +50,7 @@
     },
     "market": "US",
     "request_id": "req-1",
+    "require_mode": "report",
     "seller_host": "zq-beta.myshopify.com"
    },
    "status": 200
@@ -87,7 +90,7 @@
    "status": 200
   },
   {
-   "name": "store alpha, report required",
+   "name": "store alpha, no mode required",
    "request": {
     "brand": "Zqbrand",
     "door_facts": {
@@ -99,7 +102,6 @@
     },
     "market": "US",
     "request_id": "req-1",
-    "require_mode": "report",
     "seller_host": "zq-alpha.invalid"
    },
    "status": 200
@@ -214,7 +216,7 @@
    "status": 400
   }
  ],
- "cases_sha256": "e0b586f37fe6b0877d28d683a42fcf16ab2e0ea605e489d4a98b2509605db117",
+ "cases_sha256": "7367247b80ddfd3b536fe9aad745dc54a66ed89bf936af34c7e1cdae9ba0381d",
  "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
  "source": {
   "commit": "03182b007a814c82327b7c4b183546e911bb2b07",
