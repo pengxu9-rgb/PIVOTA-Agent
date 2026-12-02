@@ -471,6 +471,16 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // A2A `shipping_country_unsupported` (the owner's words, 12-01): the purchase's market was switched off after it
+    // opened. The worker ends it before any new call, `opened` -> refused or `needs_payment_method` -> failed, and never
+    // a row with a payment token, so nothing was ordered or charged.
+    kind: 'market_closed',
+    codes: ['shipping_country_unsupported'],
+    title: "This purchase can't be completed",
+    message: "We can't deliver this order to your country right now, so it has ended. Nothing was ordered and nothing was charged.",
+    retry_hint: false,
+  },
+  {
     // A2A `shipping_address_not_collected` (expired): the row waited for the address when collection was turned off.
     kind: 'address_not_collected',
     codes: ['shipping_address_not_collected'],
