@@ -53,6 +53,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const cardSetup = require('./cardSetup');
 const express = require('express');
 
 const config = require('./config');
@@ -502,6 +503,16 @@ function createAgenpasRouter(deps = {}) {
     if (!secret) return { ok: false, reason: REASON.noSecret };
     return verifyLinkToken(token, { purchaseId, aud: config.publicBaseUrl(env), secret, now: now() });
   }
+
+  // The shared link contains no bearer and does not create a session. Accounts verifies the signed-in
+  // buyer again before showing terms or issuing a provider URL, even when this link is forwarded.
+  router.get(cardSetup.PAGE_PATH, (req, res, next) => {
+    const env = envOf();
+    if (!cardSetup.configured(env)) return next('router');
+    setPageHeaders(res, env);
+    const link = `<a href="${cardSetup.REVIEW_URL}" rel="noreferrer">Continue to card setup</a>`;
+    return res.type('html').send(messageHtml('Add a card', link));
+  });
 
   router.get('/agenpas/assets/:name', (req, res, next) => {
     const type = Object.prototype.hasOwnProperty.call(ASSETS, req.params.name) ? ASSETS[req.params.name] : null;
@@ -1054,6 +1065,7 @@ function admitted(req, env) {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw));
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (raw === cardSetup.PAGE_PATH) return cardSetup.configured(env);
   if (ADMITTED_PATHS.some((re) => re.test(raw))) return true;
   return config.devFixturesEnabled(env) && isLoopbackHost(req) && DEV_PATHS.some((re) => re.test(raw));
 }
