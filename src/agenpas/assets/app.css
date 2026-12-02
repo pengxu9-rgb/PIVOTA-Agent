@@ -183,6 +183,7 @@ p:last-child { margin-bottom: 0; }
   border-bottom: 1px solid var(--line);
 }
 .row dt { color: var(--muted); }
+.ship-to-line { display: block; }
 .row dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 /* The card choice: the card row's Change, and the inline picker. */

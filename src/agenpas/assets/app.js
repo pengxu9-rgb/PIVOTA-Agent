@@ -19,6 +19,7 @@
   'use strict';
 
   var POLL_MIN = 2;
+  var FIRST_WAITS_QUIET = 3;
   var POLL_MAX = 15;
   // The buyer has the offer in front of them at least this long before "Agree and continue" works: the backend's own
   // minimum plus a second when the API states it (`consent.min_dwell_seconds`), else 4 s (above the backend's default).
@@ -73,6 +74,10 @@
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
+    // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
+    shipToDrawn: null,
+    addressNote: null,
+    firstWaits: 0,
     image: { state: 'idle', src: null, slot: null },
     pollTimer: null,
     errors: 0,
@@ -528,9 +533,10 @@
     button.type = 'button';
     button.addEventListener('click', function () {
       if (!consentReady()) return;
-      if (opts && typeof opts.onTap === 'function') opts.onTap();
+      var shown = ui.shipToDrawn;
+      if (opts && typeof opts.onTap === 'function') opts.onTap(shown);
       if (ui.consent) ui.consent.then = opts && typeof opts.then === 'function' ? opts.then : null;
-      submitConsent();
+      submitConsent(shown);
     });
     box.appendChild(button);
     var errorEl = el('p', 'fine consent-error', c && c.error ? c.error : '');
@@ -552,15 +558,24 @@
     render();
   }
 
-  function submitConsent() {
+  // `X-Agenpas-Shows`: what this page CAN draw. `X-Agenpas-Shown`: the address that WAS on the page when the buyer pressed
+  // (`shown`, taken then: what is drawn may change before the write goes), so a write never goes on beside another, or none.
+  function writeHeaders(shown) {
+    var headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' };
+    if (shown) headers['X-Agenpas-Shown'] = shown;
+    return headers;
+  }
+
+  function submitConsent(shown) {
     var c = ui.consent;
     if (!c || !consentReady() || !c.offer) return;
+    ui.addressNote = null;
     c.posting = true;
     c.error = null;
     render();
     fetch('/agenpas/api/p/' + match[1] + '/consent', {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token },
+      headers: writeHeaders(shown),
       body: JSON.stringify({ step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
       cache: 'no-store',
       credentials: 'omit',
@@ -583,7 +598,7 @@
         c.then = null;
         if (then) {
           // The card choice's one tap: the terms are recorded, so the card goes now (its own answer is the next view).
-          then();
+          then(shown);
           return;
         }
         render();
@@ -626,8 +641,11 @@
       if (r.status === 409 || (r.status === 400 && r.body && r.body.error === 'consent_refused')) {
         // The offer or the terms moved on (or the backend refused this offer): read them again, from the newest
         // offer, and agree again.
-        adoptLatestOffer(c, 'Something changed. Please read the terms again, then agree.');
-        consentError('Something changed. Please read the terms again, then agree.');
+        var moved = Boolean(r.body && r.body.error === 'address_changed');
+        var again = moved ? null : 'Something changed. Please read the terms again, then agree.';
+        if (moved) addressChanged();
+        adoptLatestOffer(c, again);
+        consentError(again);
         pollNow();
         return;
       }
@@ -657,6 +675,62 @@
     return c.label + ' ending ' + c.last4;
   }
 
+  // "Ship to": the name and address the API sends for an approval, each value in its own element (nothing is joined), as
+  // text only. Null when the API sends none: the API then offers no approval (screen `address_unavailable`).
+  function shipToBlock(view) {
+    var a = view.ship_to;
+    if (!a) return null;
+    var value = el('dd', 'ship-to');
+    [['first_name', 'last_name'], ['line1'], ['line2'], ['city', 'region', 'postal_code'], ['country']].forEach(function (names) {
+      var line = null;
+      names.forEach(function (name) {
+        if (typeof a[name] !== 'string' || !a[name]) return;
+        // A space between two parts of a line, as text: what is read aloud or copied does not run them together.
+        if (line) line.appendChild(document.createTextNode(' '));
+        line = line || value.appendChild(el('span', 'ship-to-line'));
+        line.appendChild(el('bdi', 'ship-to-part', a[name]));
+      });
+    });
+    var rows = el('dl', 'rows');
+    var row = el('div', 'row');
+    append(row, el('dt', null, 'Ship to'), value);
+    ui.shipToDrawn = sealOf(view);
+    append(rows, row);
+    if (!ui.addressNote) return rows;
+    // Beside the address it speaks of, so never on a page that shows none.
+    var note = el('p', 'form-error', 'Something changed. Check the shipping address, then approve again.');
+    note.setAttribute('role', 'alert');
+    return append(el('div', null), rows, note);
+  }
+
+  function sealOf(view) {
+    return view.ship_to && typeof view.ship_to_seal === 'string' ? view.ship_to_seal : null;
+  }
+
+  // A write was refused because the purchase's address is not the one that was drawn: said beside the next address, and only
+  // there. `drawn`: what was on the page. `seal`: the address it is said beside, once that has been read.
+  function addressChanged() {
+    ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: ui.shipToDrawn, seal: null };
+    ui.cardPostAt = Date.now(); // a read asked before this is older than what the write saw
+  }
+
+  /** The note ends with its screen and with its address (or when the address is the one that was drawn after all). True: it ended. */
+  function followAddressNote(view) {
+    var n = ui.addressNote;
+    if (!n) return false;
+    var seal = sealOf(view);
+    if (view.screen === n.screen) {
+      if (!n.seal && seal === null) return false;
+      if (!n.seal && seal !== n.drawn) {
+        n.seal = seal;
+        return false;
+      }
+      if (n.seal && seal === n.seal) return false;
+    }
+    ui.addressNote = null;
+    return true;
+  }
+
   function actionCard(view, opts) {
     var card = el('section', 'card step');
     append(card, el('h1', null, opts.title));
@@ -668,6 +742,7 @@
       append(payRow, el('dt', null, 'Pay with'), el('dd', null, cardText(view)));
       append(card, append(pay, payRow));
     }
+    if (opts.showCard) append(card, shipToBlock(view));
     // The terms first: no hosted page button exists until a later read carries its URL.
     if (view.consent && !view.action) {
       card.appendChild(consentBlock(view));
@@ -815,6 +890,7 @@
     }
     // While the picker is open it IS the card line: the row comes back when a card is picked.
     if (!ui.cardPickerOpen || choice.confirmed) append(card, append(rows, row));
+    append(card, shipToBlock(view));
     if (choice.confirmed || choice.new_card === true) {
       var prep = el('div', 'waiting');
       append(prep, spinner(), el('p', 'waiting-text', choice.new_card === true
@@ -839,8 +915,8 @@
       if (view.consent) {
         card.appendChild(consentBlock(view, {
           label: 'Agree and ' + (wantsNew ? 'add card and approve' : 'approve') + (quoted ? ' ' + quoted : ''),
-          onTap: function () { if (!wantsNew && !ui.cardBusy) preOpenApproval(); },
-          then: function () { submitCardChoice(picked); },
+          onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenApproval(shown); },
+          then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
       return card;
@@ -851,23 +927,25 @@
     approve.addEventListener('click', function () {
       // Inside the buyer's own tap (a popup opened later, without one, is blocked): a saved card's approval page is
       // the next step, so its popup is opened now and filled when the page exists.
-      if (!wantsNew && !ui.cardBusy) preOpenApproval();
-      submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle });
+      var shown = ui.shipToDrawn;
+      if (!wantsNew && !ui.cardBusy) preOpenApproval(shown);
+      submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
     card.appendChild(approve);
     return card;
   }
 
   // `choice` is exactly what is sent: {handle} or {new_card: true}; a stale retry sends the same again.
-  function submitCardChoice(choice) {
+  function submitCardChoice(choice, shown) {
     if (ui.cardBusy) return;
     ui.cardBusy = true;
     ui.cardMessage = null;
+    ui.addressNote = null;
     ui.cardPostAt = Date.now();
     render();
     fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token },
+      headers: writeHeaders(shown),
       body: JSON.stringify(choice),
       cache: 'no-store',
       credentials: 'omit',
@@ -901,7 +979,7 @@
         ui.cardRetries += 1;
         ui.cardBusy = true;
         render();
-        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice); }, CARD_CHOICE_RETRY_MS);
+        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice, shown); }, CARD_CHOICE_RETRY_MS);
         return;
       }
       ui.cardRetries = 0;
@@ -912,6 +990,9 @@
         ui.cardMessage = choice && choice.new_card === true
           ? "We couldn't start adding a new card. Check the card, then try again."
           : 'Your saved cards changed. Check the card, then approve again.';
+        pollNow();
+      } else if (refusal === 'address_changed') {
+        addressChanged();
         pollNow();
       } else if (refusal === 'card_choice_closed') {
         ui.cardMessage = null;
@@ -992,6 +1073,10 @@
     // The hint line only when the message does not already say it.
     if (outcome.retry_hint && !outcome.outcome_unknown && !/start again|try again/i.test(outcome.message || '')) {
       extra = el('p', 'back-hint', 'You can go back to the chat to try again.');
+    }
+    if (view.token_note === true) {
+      var note = el('p', 'fine token-note', 'If a payment token was issued for this purchase, it was not cancelled and expires on its own.');
+      extra = extra ? append(el('div'), extra, note) : note;
     }
     return resultCard(kind, outcome.title || "This purchase didn't go through", outcome.message || 'Go back to the chat to check what happened.', extra);
   }
@@ -1193,7 +1278,7 @@
     render();
     fetch('/agenpas/api/p/' + match[1] + '/shipping-address', {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: 'omit',
@@ -1303,11 +1388,14 @@
           ? progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…')
           : progressCard('Getting your approval ready', 'This page updates on its own.');
         // The approval's terms may be accepted while the total is confirmed.
+        append(confirming, shipToBlock(view));
         if (view.consent) confirming.appendChild(consentBlock(view));
         return assurance(view, confirming);
       }
       case 'unavailable':
         return noticeCard("This step isn't available right now", 'Please go back to the chat and try again in a little while. This page updates on its own.');
+      case 'address_unavailable':
+        return noticeCard("We can't show your shipping address right now", 'Go back to the chat. This page updates on its own.');
       case 'details_needed':
         return noticeCard((view.outcome && view.outcome.title) || 'Some details are needed',
           (view.outcome && view.outcome.message) || 'Go back to the chat to continue.');
@@ -1356,6 +1444,7 @@
     }
     reconcilePopups(view);
     clear(app);
+    ui.shipToDrawn = null;
     append(app, summaryCard(view), stepCard(view), noticeEl());
   }
 
@@ -1439,7 +1528,8 @@
     }
   }
 
-  function preOpenApproval() {
+  /** `shown`: the address on the page at this press. The passkey page is loaded only beside that same one (reconcilePopups). */
+  function preOpenApproval(shown) {
     if (!isDesktop()) return;
     closePendingPopup();
     var w = null;
@@ -1455,7 +1545,7 @@
       w.document.title = 'Secure page';
       w.document.body.textContent = 'Getting the secure page ready…';
     } catch (e) { /* a window of another origin under that name: it is replaced when the page is ready */ }
-    ui.pendingPopup = { win: w, until: Date.now() + PENDING_POPUP_MS };
+    ui.pendingPopup = { win: w, until: Date.now() + PENDING_POPUP_MS, shown: shown || null };
   }
 
   function closePendingPopup() {
@@ -1483,6 +1573,10 @@
       var a = view.action;
       if (windowClosed(p.win)) {
         ui.pendingPopup = null;
+      } else if (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve') {
+        // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
+        // there was one: a button the buyer presses, not a page that opens by itself.
+        closePendingPopup();
       } else if (view.screen === 'approve' && a && a.kind === 'approval' && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);
@@ -1622,14 +1716,16 @@
     var startedAt = ui.lastPollAt;
     fetch('/agenpas/api/p/' + match[1], {
       method: 'GET',
-      headers: { Accept: 'application/json', 'X-Agenpas-Link': token },
+      headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       cache: 'no-store',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body }; });
+      var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
+      return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after }; });
     }).then(function (r) {
       ui.inFlight = false;
+      ui.lastPollAt = Date.now(); // POLL_MIN counts from the answer: the server then never sees two reads closer than that
       if (r.status === 200 && r.body && typeof r.body.screen === 'string' && startedAt < ui.cardPostAt) {
         // Read before the card was confirmed (or refused): older than what the page holds. Read again shortly.
         schedule(POLL_MIN);
@@ -1641,7 +1737,7 @@
         var json = viewKey(r.body);
         // An unchanged answer is not re-rendered: a re-render would reload a framed hosted page (embed mode) and
         // drop a focused button.
-        var changed = json !== ui.lastJson;
+        var changed = followAddressNote(r.body) || json !== ui.lastJson;
         ui.errors = 0;
         ui.view = r.body;
         ui.lastJson = json;
@@ -1670,9 +1766,17 @@
         }
         return;
       }
+      if (r.status === 429 && !ui.view && ui.firstWaits < FIRST_WAITS_QUIET) {
+        // Another page of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
+        // after a few of these the buyer is told that the purchase can't be loaded.
+        ui.firstWaits += 1;
+        schedule(Number(r.retryAfter) || (r.body && Number(r.body.retry_after_seconds)) || POLL_MIN);
+        return;
+      }
       onError();
     }).catch(function () {
       ui.inFlight = false;
+      ui.lastPollAt = Date.now();
       onError();
     });
   }

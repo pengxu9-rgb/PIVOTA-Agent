@@ -75,6 +75,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   const fetches = [];
   const queue = [...answers];
   const replaced = [];
+  const listeners = {};
   const app = new El('main');
   const location = { pathname: `/agenpas/p/${PID}`, search: '', hash, assign(u) { location.assigned = u; } };
   const window = {
@@ -94,7 +95,8 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     visibilityState: 'visible',
     getElementById: (id) => (id === 'app' ? app : null),
     createElement: (tag) => new El(tag),
-    addEventListener() {},
+    createTextNode: (text) => { const n = new El('#text'); n.textContent = text; return n; },
+    addEventListener(name, fn) { listeners[name] = fn; },
   };
   class FakeDate extends Date {
     static now() { return clock.t; }
@@ -115,12 +117,15 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     }
     fetches.push({ url, init });
     const next = queue.length ? queue.shift() : { status: 503, body: { error: 'unavailable' } };
-    return Promise.resolve({
+    clock.t += next.takes || 0; // a slow answer
+    if (next.lost) return Promise.reject(new TypeError('network'));
+    // `wait`: a promise the test resolves, so another answer can come first.
+    return (next.wait || Promise.resolve()).then(() => ({
       status: next.status,
       headers: { get: (k) => ((next.headers || {})[String(k).toLowerCase()] ?? null) },
       // `text`: a non-JSON answer (a guard's plain-text 404), whose json() rejects.
       json: () => (next.text !== undefined ? Promise.reject(new SyntaxError('not json')) : Promise.resolve(next.body)),
-    });
+    }));
   };
   class FileReader {
     readAsDataURL(blob) {
@@ -136,7 +141,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: removeTimer,
   });
   return {
-    app, clock, timers, storage, fetches, imageFetches, replaced, location,
+    app, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
@@ -2016,4 +2021,499 @@ test('wording: before the approval only a store\'s own quote says the store is b
       if (!quote) assert.equal(/price and availability|final total from|including shipping and tax…|Confirming your total/.test(text), false, text);
     }
   }
+});
+
+test('polling: whatever asks, the page waits 2 s after the ANSWER, not after the question (a slow one never lets two reads meet)', async () => {
+  for (const first of [{ status: 200, body: view(), takes: 1500 }, { status: 503, body: { error: 'unavailable' }, takes: 1500 }, { lost: true, takes: 1500 }]) {
+    const h = harness({ answers: [first, { status: 200, body: view() }, { status: 200, body: view() }] });
+    h.start();
+    await settle();
+    assert.equal(h.fetches.length, 1);
+    h.clock.t += 600; // 2.1 s after the question, 0.6 s after the answer
+    h.listeners.visibilitychange();
+    await settle();
+    assert.equal(h.fetches.length, 1, 'not yet');
+    assert.ok(h.pollTimers().every((x) => x.ms >= 1400), 'and none is set sooner');
+    assert.equal(h.pollTimers().length, 1);
+    h.clock.t += 1400;
+    h.listeners.visibilitychange();
+    await settle();
+    assert.equal(h.fetches.length, 2);
+  }
+});
+
+// ---- the address before the approval (the API sends `ship_to` only with AGENPAS_SHIP_TO_ENABLED) ------------------
+
+const SHIP_TO = { first_name: 'Zqfirst', last_name: 'Zqlast', line1: '<b>7731</b> Zqline', line2: 'Zqtwo', city: 'Zqcity', region: 'ZQ', postal_code: '77319', country: 'United States' };
+const shipParts = (h) => byClass(h, 'ship-to-line').map((line) => line.children.filter((n) => n.tagName !== '#TEXT').map((n) => [n.tagName, n.textContent]));
+// The line as it is read out or copied: the text nodes, nothing added between them.
+const shipText = (h) => byClass(h, 'ship-to-line').map((line) => line.children.map((n) => n.textContent).join(''));
+const SHIP_LINES = [[['BDI', 'Zqfirst'], ['BDI', 'Zqlast']], [['BDI', '<b>7731</b> Zqline']], [['BDI', 'Zqtwo']],
+  [['BDI', 'Zqcity'], ['BDI', 'ZQ'], ['BDI', '77319']], [['BDI', 'United States']]];
+
+async function page(body) {
+  const h = harness({ answers: [{ status: 200, body }] });
+  h.start();
+  await settle();
+  return h;
+}
+
+for (const [name, body] of [
+  ['choose card', () => choiceView({ ship_to: SHIP_TO })],
+  ['choose card, terms first', () => ({ ...pendingChoiceView(), ship_to: SHIP_TO })],
+  ['choose card, confirmed', () => ({ ...confirmedChoice(), ship_to: SHIP_TO })],
+  ['approve', () => view({ ...WORDING_SCREENS.approve, ship_to: SHIP_TO })],
+  ['approve, terms first', () => view({ ...WORDING_SCREENS.approve, action: null, consent: { ...consentView().consent, step: 'approval' }, ship_to: SHIP_TO })],
+  ['confirming, terms first', () => view({ ...WORDING_SCREENS.confirming_total, consent: { ...consentView().consent, step: 'approval' }, ship_to: SHIP_TO })],
+]) {
+  test(`ship-to: ${name}: the page draws each value in its own element, as text`, async () => {
+    const h = await page(body());
+    assert.deepEqual(shipParts(h), SHIP_LINES);
+    assert.deepEqual(shipText(h), ['Zqfirst Zqlast', '<b>7731</b> Zqline', 'Zqtwo', 'Zqcity ZQ 77319', 'United States']);
+    assert.equal(h.app.all((n) => n.tagName === 'B').length, 0);
+    assert.match(h.text(), /Ship to/);
+  });
+
+  test(`ship-to: ${name}: without the member the page is the one it was`, async () => {
+    const b = body();
+    delete b.ship_to;
+    const h = await page(b);
+    assert.deepEqual([byClass(h, 'ship-to').length, /Ship to/.test(h.text())], [0, false]);
+  });
+}
+
+test('ship-to: while the card picker is open the address stays on the page', async () => {
+  const h = await page(choiceView({ ship_to: SHIP_TO }));
+  click(buttons(h, 'Change')[0]);
+  assert.ok(radio(h, 'new'));
+  assert.deepEqual(shipParts(h), SHIP_LINES);
+});
+
+test('ship-to: missing parts leave no empty line; a value that is not text draws nothing', async () => {
+  const h = await page(choiceView({ ship_to: { first_name: 'Zqfirst', last_name: 'Zqlast', line1: 'Zqline', line2: '', city: 'Zqcity', region: null, postal_code: 7, country: 'United States' } }));
+  assert.deepEqual(shipParts(h).map((l) => l.map((p) => p[1])), [['Zqfirst', 'Zqlast'], ['Zqline'], ['Zqcity'], ['United States']]);
+});
+
+test('ship-to: the address comes before the terms and before the button', async () => {
+  for (const body of [{ ...pendingChoiceView(), ship_to: SHIP_TO }, choiceView({ ship_to: SHIP_TO }), view({ ...WORDING_SCREENS.approve, ship_to: SHIP_TO }),
+    view({ ...WORDING_SCREENS.approve, action: null, consent: { ...consentView().consent, step: 'approval' }, ship_to: SHIP_TO }),
+    view({ ...WORDING_SCREENS.confirming_total, consent: { ...consentView().consent, step: 'approval' }, ship_to: SHIP_TO })]) {
+    const h = await page(body);
+    const order = h.app.all((n) => n.className === 'ship-to' || n.className === 'consent' || /btn-primary/.test(n.className));
+    assert.equal(order[0].className, 'ship-to');
+    assert.ok(order.length >= 2, 'and there is something after it');
+  }
+});
+
+test('ship-to: "address_unavailable" offers nothing to press, says where to go, and keeps polling', async () => {
+  const h = await page(view({ state: 'awaiting_buyer_authorization', screen: 'address_unavailable', action: null, consent: null }));
+  assert.match(h.text(), /We can't show your shipping address right now/);
+  assert.match(h.text(), /Go back to the chat\. This page updates on its own\./);
+  assert.equal(h.app.all((n) => n.tagName === 'BUTTON' || n.tagName === 'INPUT' || n.tagName === 'A').length, 0);
+  assert.equal(h.timers.length > 0, true);
+  assert.deepEqual(byClass(h, 'assure').length, 0);
+});
+
+const TOKEN_NOTE = 'If a payment token was issued for this purchase, it was not cancelled and expires on its own.';
+test('token note: one line on a purchase that stopped, only for exactly true, beside the retry hint when there is one', async () => {
+  for (const [retry, hint] of [[true, 1], [false, 0]]) {
+    const stoppedView = (extra) => view({ ...WORDING_SCREENS.failed, outcome: { ...STOPPED_OUTCOME, retry_hint: retry }, poll_after_seconds: null, ...extra });
+    const h = await page(stoppedView({ token_note: true }));
+    assert.deepEqual(textsOf(h, 'token-note'), [TOKEN_NOTE]);
+    assert.equal(byClass(h, 'back-hint').length, hint);
+    for (const said of [undefined, false, 'true', 1]) assert.equal(byClass(await page(stoppedView({ token_note: said })), 'token-note').length, 0);
+  }
+});
+
+test('ship-to: a long value is drawn whole', async () => {
+  const long = 'x'.repeat(256);
+  const h = await page(choiceView({ ship_to: { ...SHIP_TO, line1: long } }));
+  assert.equal(shipParts(h)[1][0][1], long);
+});
+
+test('polling: the first load that is asked to wait goes on loading, and asks again when the answer says', async () => {
+  for (const [headers, body, ms] of [[{ 'retry-after': '2' }, {}, 2000], [{ 'retry-after': '7' }, {}, 7000], [{}, { retry_after_seconds: 4 }, 4000],
+    [{ 'retry-after': '600' }, {}, 15000], [{}, null, 2000], [{ 'retry-after': 'soon' }, {}, 2000]]) {
+    const h = harness({ answers: [{ status: 429, headers, body }, { status: 429, headers, body }, { status: 200, body: view() }] });
+    h.start();
+    await settle();
+    for (let i = 0; i < 2; i += 1) {
+      assert.equal(h.app.children.length, 0, 'the shell\'s own "Loading" stays: nothing is drawn over it');
+      assert.deepEqual(h.pollTimers().map((x) => x.ms), [ms]);
+      h.runNext();
+      await settle();
+    }
+    assert.equal(h.fetches.length, 3);
+    assert.ok(h.app.children.length > 0);
+  }
+  // Once it has an answer, a 429 is what it was: the notice, and what is drawn stays.
+  const h = harness({ answers: [{ status: 200, body: view() }, { status: 429, headers: { 'retry-after': '2' }, body: {} }] });
+  h.start();
+  await settle();
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /Reconnecting/);
+  assert.match(h.text(), /Add a card securely/);
+});
+
+// ---- what was drawn when the buyer pressed: the two writes, and the popup ------------------------------------------
+
+const SEAL = 'a'.repeat(64);
+const SEAL2 = 'b'.repeat(64);
+const SHIP2 = { ...SHIP_TO, city: 'Zqother' };
+const sealed = (b, seal = SEAL, ship_to = SHIP_TO) => ({ ...b, ship_to, ship_to_seal: seal });
+const ok = (body) => ({ status: 200, body });
+const posted = (h) => h.fetches.filter((f) => f.init.method === 'POST').map((f) => [f.url.split('/').pop(), f.init.headers['X-Agenpas-Shown']]);
+/** Run timers until the page reads again. */
+async function readsAgain(h) {
+  const n = h.fetches.length;
+  for (let i = 0; i < 20 && h.fetches.length === n; i += 1) {
+    assert.notEqual(h.runNext(), null, 'a timer to run');
+    await settle();
+  }
+  assert.ok(h.fetches.length > n);
+}
+async function pressed(first, ...after) {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(first)] });
+  h.start();
+  await settle();
+  const [approve] = buttons(h, 'Approve $23.49');
+  h.answer(...after);
+  if (approve) click(approve);
+  else {
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    click(onetap(h));
+  }
+  await settle();
+  return { h, win: pop.opened[0].w };
+}
+
+test('pressed beside an address: the write names it; beside none, or one with no seal: it names none; a read never does', async () => {
+  for (const [first, want] of [[sealed(choiceView()), SEAL], [choiceView(), undefined], [{ ...choiceView(), ship_to: SHIP_TO }, undefined],
+    [sealed(choiceView(), 7), undefined], [{ ...choiceView(), ship_to_seal: SEAL }, undefined]]) {
+    const { h } = await pressed(first, ok(confirmedChoice()));
+    assert.deepEqual(posted(h), [['card-choice', want]]);
+    assert.equal(h.fetches.filter((f) => f.init.method === 'GET' && 'X-Agenpas-Shown' in f.init.headers).length, 0);
+  }
+});
+
+test('the approval\'s terms name it, wherever they are agreed', async () => {
+  const consent = { ...consentView().consent, step: 'approval' };
+  for (const body of [view({ ...WORDING_SCREENS.approve, action: null, consent }), view({ ...WORDING_SCREENS.confirming_total, consent })]) {
+    const h = harness({ answers: [ok(sealed(body))] });
+    h.start();
+    await settle();
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    h.answer(ok({ recorded: true }));
+    click(buttons(h, 'Agree and continue')[0]);
+    await settle();
+    assert.deepEqual(posted(h), [['consent', SEAL]]);
+  }
+});
+
+test('one tap: the terms and the card both name the address drawn at that tap, even when another is drawn in between', async () => {
+  const plain = await pressed(sealed(pendingChoiceView()), ok({ recorded: true }), ok(confirmedChoice()));
+  assert.deepEqual(posted(plain.h), [['consent', SEAL], ['card-choice', SEAL]]);
+  // Another address is drawn while the terms are on their way (the read is answered first).
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  h.answer(ok({ recorded: true }), ok(sealed(pendingChoiceView(), SEAL2, SHIP2)), ok(confirmedChoice()));
+  const btn = onetap(h);
+  click(btn);
+  h.clock.t += 20000;
+  h.listeners.visibilitychange(); // a read, asked before the terms are answered
+  await settle();
+  await settle();
+  const sent = posted(h);
+  assert.deepEqual(sent.map((p) => p[1]), sent.map(() => SEAL), JSON.stringify(sent));
+  assert.equal(sent[0][0], 'consent');
+});
+
+test('the terms refused because the address is another: nothing more goes, the popup is closed, the page reads again and draws it', async () => {
+  const { h, win } = await pressed(pendingChoiceView(), { status: 409, body: { error: 'address_changed' } }, ok(sealed(pendingChoiceView())));
+  assert.deepEqual(posted(h), [['consent', undefined]]);
+  assert.deepEqual([win.closed, win.location.replaced], [true, null]);
+  if (!byClass(h, 'ship-to').length) await readsAgain(h);
+  assert.deepEqual(shipParts(h), SHIP_LINES);
+  assert.equal(Boolean(checkbox(h).checked), false, 'to be agreed again, beside it');
+  assert.equal(posted(h).length, 1);
+});
+
+test('the card refused because the address is another: the popup is closed, the page says so, reads again and draws it', async () => {
+  const { h, win } = await pressed(choiceView(), { status: 409, body: { error: 'address_changed' } }, ok(sealed(choiceView())));
+  assert.deepEqual([win.closed, win.location.replaced], [true, null]);
+  if (!byClass(h, 'ship-to').length) {
+    assert.deepEqual(notes(h), [], 'not while no address is on the page');
+    await readsAgain(h);
+  }
+  assert.deepEqual(shipParts(h), SHIP_LINES);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+  assert.equal(posted(h).length, 1, 'nothing goes by itself');
+});
+
+test('the card refused that way is drawn again even when the next answer is the one already held', async () => {
+  const { h } = await pressed(sealed(choiceView()), { status: 409, body: { error: 'address_changed' } }, ok(sealed(choiceView())));
+  await readsAgain(h);
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(posted(h), [['card-choice', SEAL], ['card-choice', SEAL]]);
+});
+
+test('the terms name what is drawn, not what the answer carries', async () => {
+  for (const [first, want] of [[sealed(pendingChoiceView()), SEAL], [{ ...pendingChoiceView(), ship_to_seal: SEAL }, undefined],
+    [sealed(pendingChoiceView(), 7), undefined], [pendingChoiceView(), undefined]]) {
+    const { h } = await pressed(first, ok({ recorded: true }), ok(confirmedChoice()));
+    assert.deepEqual(posted(h), [['consent', want], ['card-choice', want]]);
+  }
+});
+
+test('one tap: the terms answered only after another address is drawn: the card still names the one at the tap', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  let recorded;
+  h.answer({ ...ok({ recorded: true }), wait: new Promise((done) => { recorded = done; }) }, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)), ok(confirmedChoice()));
+  click(onetap(h));
+  await settle();
+  h.clock.t += 20000;
+  h.listeners.visibilitychange();
+  await settle();
+  assert.match(h.text(), /Zqother/, 'the other address is drawn');
+  recorded();
+  await settle();
+  assert.deepEqual(posted(h), [['consent', SEAL], ['card-choice', SEAL]]);
+});
+
+test('one tap: the popup opened with the terms loads the passkey page only beside the address drawn at that tap', async () => {
+  for (const [first, last, loads] of [[sealed(pendingChoiceView()), sealed(approvalView()), true], [sealed(pendingChoiceView()), sealed(approvalView(), SEAL2, SHIP2), false],
+    [pendingChoiceView(), sealed(approvalView()), false], [pendingChoiceView(), approvalView(), true]]) {
+    const { h, win } = await pressed(first, ok({ recorded: true }), ok(confirmedChoice()), ok(last));
+    if (win.location.replaced === null) await readsAgain(h);
+    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closed], [loads, !loads]);
+  }
+});
+
+test('refused because the address is another: the page reads again within 2 seconds, however slow its polls are', async () => {
+  const slow = { poll_after_seconds: 15 };
+  for (const [first, refused] of [[sealed(choiceView(slow)), 'card-choice'], [sealed(pendingChoiceView(slow)), 'consent']]) {
+    const { h } = await pressed(first, { status: 409, body: { error: 'address_changed' } }, ok(sealed(choiceView(slow), SEAL2, SHIP2)));
+    assert.equal(posted(h)[0][0], refused);
+    const reads = () => h.fetches.filter((f) => f.init.method === 'GET').length;
+    const until = h.clock.t + 2000;
+    for (let i = 0; i < 20 && reads() < 2 && h.timers.some((x) => !x.repeat && x.at <= until); i += 1) { h.runNext(); await settle(); }
+    assert.equal(reads(), 2, refused);
+    assert.match(h.text(), /Zqother/);
+  }
+});
+
+const ADDRESS_NOTE = 'Something changed. Check the shipping address, then approve again.';
+const notes = (h) => h.app.all((n) => n.attrs.role === 'alert').map((n) => n.textContent);
+const CHANGED = { status: 409, body: { error: 'address_changed' } };
+const approvalTermsView = (over = {}) => approvalView({ action: null, consent: pendingChoiceView().consent, ...over });
+
+test('the terms refused because the address is another: that sentence, beside the address, and never "read the terms again"', async () => {
+  for (const screen of [pendingChoiceView(), approvalTermsView()]) {
+    const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(screen))] });
+    h.start();
+    await settle();
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    h.answer(CHANGED, ok(sealed(screen, SEAL2, SHIP2)));
+    click(buttons(h, '').find((b) => /^Agree/.test(b.textContent)));
+    await settle();
+    if (!/Zqother/.test(h.text())) await readsAgain(h);
+    assert.deepEqual(notes(h), [ADDRESS_NOTE], screen.screen);
+    assert.equal(/read the terms again/.test(h.text()), false);
+    assert.equal(Boolean(checkbox(h).checked), false);
+  }
+  // Any other refusal of the terms says what it said.
+  const { h } = await pressed(sealed(pendingChoiceView()), { status: 409, body: { error: 'consent_stale' } }, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  assert.match(h.text(), /Please read the terms again/);
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), []);
+});
+
+test('that sentence goes with the next press of the terms too', async () => {
+  const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  const agree = async () => {
+    tick(h, checkbox(h));
+    advance(h, 4100);
+    click(onetap(h));
+    await settle();
+  };
+  h.answer(CHANGED, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  await agree();
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+  h.answer({ ...ok({ recorded: true }), wait: new Promise(() => {}) });
+  await agree();
+  assert.deepEqual(posted(h), [['consent', SEAL], ['consent', SEAL2]]);
+  assert.deepEqual(notes(h), []);
+});
+
+test('that sentence stays beside the address it was said of, and goes with it, with the screen and with the next press', async () => {
+  const slow = { poll_after_seconds: 3 };
+  const start = async () => {
+    const { h } = await pressed(sealed(choiceView(slow)), CHANGED, ok(sealed(choiceView(slow), SEAL2, SHIP2)));
+    if (!/Zqother/.test(h.text())) await readsAgain(h);
+    assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+    return h;
+  };
+  for (const [name, next, want] of [
+    ['the same answer', sealed(choiceView(slow), SEAL2, SHIP2), [ADDRESS_NOTE]],
+    ['the same address, another answer', sealed(choiceView({ ...slow, quantity: 7 }), SEAL2, SHIP2), [ADDRESS_NOTE]],
+    ['a third address', sealed(choiceView(slow), 'c'.repeat(64), { ...SHIP_TO, city: 'Zqthird' }), []],
+    ['the first address back', sealed(choiceView(slow)), []],
+    ['drawn alike, sealed otherwise', sealed(choiceView(slow), 'c'.repeat(64), SHIP2), []],
+    ['no address any more', choiceView(slow), []],
+    ['a seal with no address', { ...choiceView(slow), ship_to_seal: SEAL2 }, []],
+    ['another screen', sealed(approvalTermsView(slow), SEAL2, SHIP2), []],
+  ]) {
+    const h = await start();
+    h.answer(ok(next), ok(sealed(choiceView(slow), SEAL2, SHIP2)));
+    await readsAgain(h);
+    assert.deepEqual(notes(h), want, name);
+    if (want.length) continue;
+    await readsAgain(h);
+    assert.deepEqual(notes(h), [], `${name}: and does not come back with it`);
+  }
+  const h = await start();
+  let answered;
+  h.answer({ ...ok(confirmedChoice()), wait: new Promise((done) => { answered = done; }) });
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(notes(h), [], 'the next press');
+  answered();
+  await settle();
+});
+
+test('that sentence is not said when the address read next is the one that was drawn', async () => {
+  const { h } = await pressed(sealed(choiceView()), CHANGED, ok(sealed(choiceView())));
+  assert.deepEqual(notes(h), [ADDRESS_NOTE], 'until it is read');
+  await readsAgain(h);
+  assert.deepEqual(notes(h), [], 'and the answer is drawn though it is the one already held');
+});
+
+test('that sentence waits for an address: the flag turned on after the page was read', async () => {
+  const { h } = await pressed(choiceView({ poll_after_seconds: 3 }), CHANGED, ok(choiceView({ poll_after_seconds: 4 })), ok(sealed(choiceView())));
+  await readsAgain(h);
+  assert.deepEqual(notes(h), []);
+  await readsAgain(h);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('a read asked before the refusal does not decide what is said', async () => {
+  const h = harness({ desktop: true, open: popupRecorder().open, answers: [ok(sealed(pendingChoiceView()))] });
+  h.start();
+  await settle();
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  let refuse;
+  let read;
+  h.answer({ ...CHANGED, wait: new Promise((done) => { refuse = done; }) }, { ...ok(sealed(pendingChoiceView())), wait: new Promise((done) => { read = done; }) },
+    ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
+  click(onetap(h));
+  h.clock.t += 20000;
+  h.listeners.visibilitychange(); // this read is asked first, and answered last
+  h.clock.t += 100;
+  refuse();
+  await settle();
+  read();
+  await settle();
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+  await readsAgain(h);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('the popup opened beside an address loads nothing by itself when the approval comes without one', async () => {
+  for (const first of [sealed(choiceView()), sealed(pendingChoiceView())]) {
+    const after = first.consent ? [ok({ recorded: true })] : [];
+    const { h, win } = await pressed(first, ...after, ok(confirmedChoice()), ok(approvalView()));
+    assert.equal(win.closed, false, 'the confirmed choice carries no address: the popup waits');
+    await readsAgain(h);
+    assert.deepEqual([win.location.replaced, win.closed], [null, true]);
+    assert.ok(h.app.all((n) => /btn-primary/.test(n.className)).length >= 1, 'with its own button');
+  }
+});
+
+test('polling: a first load that is asked to wait says so after three quiet answers, and goes on', async () => {
+  const wait = { status: 429, headers: { 'retry-after': '2' }, body: {} };
+  const h = harness({ answers: [wait, wait, wait, wait, wait, { status: 200, body: view() }] });
+  h.start();
+  await settle();
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(h.app.children.length, 0);
+    h.runNext();
+    await settle();
+  }
+  assert.match(h.text(), /We can't load your purchase right now/);
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /We can't load your purchase right now/);
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /Add a card securely/);
+});
+
+test('a stale card is sent again with what was drawn at the press, not with what is drawn by then', async () => {
+  const { h } = await pressed(sealed(choiceView()), { status: 409, body: { error: 'card_choice_stale' } }, ok(sealed(choiceView(), SEAL2, SHIP2)), ok(confirmedChoice()));
+  h.clock.t += 2100;
+  h.listeners.visibilitychange(); // the other address is drawn before the retry
+  await settle();
+  for (let i = 0; i < 10 && posted(h).length < 2; i += 1) { h.runNext(); await settle(); }
+  assert.deepEqual(posted(h).map((p) => p[1]), [SEAL, SEAL]);
+});
+
+test('the popup opened by the press loads the passkey page by itself only beside the address that was drawn at the press', async () => {
+  for (const [name, first, last, loads] of [
+    ['the same', sealed(choiceView()), sealed(approvalView()), true],
+    ['drawn only afterwards (the flag turned on in between)', choiceView(), sealed(approvalView()), false],
+    ['another one', sealed(choiceView()), sealed(approvalView(), SEAL2, SHIP2), false],
+    ['an address with no seal', sealed(choiceView()), { ...approvalView(), ship_to: SHIP_TO }, false],
+    ['an address with no seal, none drawn', choiceView(), { ...approvalView(), ship_to: SHIP_TO }, false],
+    ['the flag off throughout', choiceView(), approvalView(), true],
+  ]) {
+    const { h, win } = await pressed(first, ok(confirmedChoice()), ok(last));
+    assert.equal(win.closed, false, `${name}: kept while the choice is confirmed`);
+    if (win.location.replaced === null) await readsAgain(h);
+    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closed], [loads, !loads], name);
+    if (!loads) {
+      assert.equal(byClass(h, 'ship-to').length, 1, `${name}: drawn`);
+      assert.ok(h.app.all((n) => /btn-primary/.test(n.className)).length >= 1, `${name}: with its own button`);
+    }
+  }
+});
+
+test('the popup waits through an answer that carries the same address on the way, and not through one that carries another', async () => {
+  for (const [mid, kept] of [[sealed(confirmedChoice()), true], [sealed(confirmedChoice(), SEAL2, SHIP2), false]]) {
+    const { h, win } = await pressed(sealed(choiceView()), ok(mid), ok(sealed(approvalView())));
+    assert.equal(win.closed, !kept);
+    await readsAgain(h);
+    assert.equal(win.location.replaced === APPROVE_URL, kept);
+  }
+});
+
+test('the address that counts is the one on the page now: gone from the page, it is named by no write', async () => {
+  const h = harness({ answers: [ok(sealed(choiceView())), ok(choiceView({ poll_after_seconds: 3 })), ok(confirmedChoice())] });
+  h.start();
+  await settle();
+  await readsAgain(h);
+  assert.equal(byClass(h, 'ship-to').length, 0);
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(posted(h), [['card-choice', undefined]]);
 });
