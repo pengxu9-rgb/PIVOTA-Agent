@@ -34334,7 +34334,8 @@ async function getCommerceRemoteMcpAdapter() {
       const { createCanonicalExecutor } = await import('../safety-kernel/src/protocol/canonicalExecutor.js');
       const { createCommerceToolSurface } = await import('../mcp-server/src/commerceToolSurface.js');
       const { createMerchantQuoteCatalogVerifier } = await import('../mcp-server/src/merchantCheckoutQuoteTool.js');
-      const { createNativeCardSetupAdapter } = await import('../mcp-server/src/cardSetupAdapter.js');
+      const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
+      const { nativeCardSetupSurface } = await import('../mcp-server/src/cardSetupSurface.js');
       const verifyPaymentAuthorization = await getCommercePaymentAuthorizationVerifier();
       // Read-only intelligence reads (get_alternatives/get_offers) injected as localReads — the relationship
       // graph + offers live in the app DB, so the handlers are wired here (not in the safety kernel).
@@ -34783,8 +34784,9 @@ async function getCommerceRemoteMcpAdapter() {
       // schedule one catalog search that only logs counts (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const shadowOptions = { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall };
-      return createNativeCardSetupAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
+      return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
+        resolveToolSurface: nativeCardSetupSurface,
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
             throw new Error('MCP channel authentication is required.');

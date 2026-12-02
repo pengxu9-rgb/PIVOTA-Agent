@@ -15,6 +15,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
  * @param {{ tools:Array, callTool:Function }} surface
  * @param {{
  *   authenticate?: (req:object)=>Promise<any>|any,
+ *   resolveToolSurface?: (surface:object, req:object)=>object,
  *   resolveSessionContext?: (req:object, authResult:any)=>Promise<object>|object,
  *   allowUnauthenticated?: boolean,
  *   serverInfo?: { name?:string, version?:string },
@@ -25,6 +26,7 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
   const {
     authenticate,
     resolveSessionContext,
+    resolveToolSurface,
     allowUnauthenticated = false,
     serverInfo = { name: "pivota-commerce-mcp", version: "0.1.0" },
     protocolVersion = DEFAULT_PROTOCOL_VERSION,
@@ -65,8 +67,11 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
         });
       }
 
+      // A host can extend its catalog for an authenticated request. Listing and calling use the same view.
+      const toolSurface = resolveToolSurface ? resolveToolSurface(surface, req) : surface;
+
       if (rpc.method === "tools/list") {
-        return ok(id, { tools: surface.tools });
+        return ok(id, { tools: toolSurface.tools });
       }
 
       if (rpc.method === "tools/call") {
@@ -92,7 +97,7 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
         const inSandbox = sandbox.isSandbox();
         const marked = (result) => (inSandbox ? sandbox.markSandboxToolResult(result) : result);
         try {
-          const value = await surface.callTool(...callArgs);
+          const value = await toolSurface.callTool(...callArgs);
           noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value) }));
           return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
         } catch (error) {
