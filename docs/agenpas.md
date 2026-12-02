@@ -29,6 +29,7 @@ All read per request; no restart needed.
 | `AGENPAS_EMBED_HOSTED_PAGES` | off | Off: hosted pages open in a popup or a new tab. On: the page frames them (see below). |
 | `AGENPAS_COLLECT_SHIPPING` | off | Inside `AGENPAS_ENABLED`. On: when the purchase lacks a shipping address or email, the page asks for it (see "Shipping address"). Off: the page says "Go back to the chat to add your address", and the write route does not exist. |
 | `AGENPAS_CARD_PICKER_ENABLED` | off | Inside `AGENPAS_ENABLED`, and only while `AGENPAS_CONSENT_ENABLED` is on too (the approval terms come first; without them every waiting order would read "not available"). On: while the backend says an A2A purchase waits for the buyer's card (its `card_choice`, behind the backend's flag of the same name), the page shows the card it will pay with, lets the buyer pick another saved card and confirms it on Approve (see "Card choice"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. Turn it on together with the backend's flag on `web`, before the backend's worker. |
+| `AGENPAS_SHIP_TO_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: an A2A purchase's name and shipping address (the backend's `ship_to`, behind its flag of the same name) are shown wherever the buyer accepts the approval's terms or approves, and without them that step offers nothing (see "Ship to"). Off: the view has exactly its old members, whatever the backend sends. Turn the backend's flag on FIRST and this one off first: on alone, every A2A approval is blocked. |
 | `AGENPAS_CONSENT_ENABLED` | off | On: the card and approval screens can take the buyer's acceptance of Pivota's Terms of Service and Privacy Policy (`POST /agenpas/api/p/<id>/consent`), the API view gains a `consent` member, and `start_purchase` / `get_order` (and, with the Reap rail served, UCP `create_checkout`) each gain one sentence. Off: that route does not exist (the host guard refuses it exactly as before), the view has exactly its old members, and every description is byte-identical. See "Terms and privacy consent". |
 | `AGENPAS_INTERNAL_CONSENT_KEY` | none | The dedicated key (`X-Internal-Key`, at least 32 characters) the gateway presents on the backend's internal consent write. Separate from `AGENPAS_INTERNAL_READ_KEY`, which stays read-only. Missing or short: every consent write is unavailable (503; nothing recorded). |
 | `AGENPAS_LEGAL_HOSTS` | `pivota.cc` | Comma-separated exact host names the terms and privacy links may point at (https, default port, no user-info, exact host, the same check as hosted pages). A link anywhere else drops the offer: "not available right now". |
@@ -47,7 +48,13 @@ Process-local, like the public read tier's limiter:
 - the image route has its own bucket per link token (5, refilling one per 5 s; a page asks once per load), after the
   same IP bucket, and caches each store image per URL;
 - a single-flight read with a 2 s cache per (agent id, purchase id): however many pages poll one purchase, the
-  backend sees at most one read per 2 s (unavailable answers are cached too, so an outage is not amplified);
+  backend sees at most one read per 2 s (unavailable answers are cached too, so an outage is not amplified), and each
+  answer is dropped from memory when its 2 s are up. The buyer's name and address (`ship_to`) are never kept, not for 2 s:
+  while the page shows them, a poll is its own backend read, at most one per buyer and purchase per 2 s on an instance (a
+  faster ask, a second tab say, gets 429: a page that has an answer shows "Reconnecting…", one that has none yet goes on loading
+  and asks again when `Retry-After` says, three times, and then says it can't load the purchase; the page itself waits 2 s after each answer). Whoever holds the link shares that
+  bound: a script that asks every 2 s keeps the buyer's own page waiting. A page that draws no address, and a purchase whose
+  address is null, do not spend it;
 - refusal logs are sampled: the first 5 per reason per minute, then one line with the count not logged.
 
 ## Routes
@@ -318,6 +325,41 @@ is on the AgenPas page itself, so with consent on the `start_purchase` / `get_or
 minted link as `next_action.action_url` too, exactly as for a consent-gated step (see "Agent surfaces"). A returning
 buyer with a saved card has no earlier step to open the page from: without this, nothing told the agent to hand the
 link over (staging run-through 11-27).
+
+## Ship to
+
+With `AGENPAS_SHIP_TO_ENABLED` on, an A2A buyer sees the name and address the store's checkout would be sent before they accept
+the approval's terms or approve. The backend adds a top-level `ship_to` to its internal read only (never `detail`, never an
+agent's read), read from the checkout's own setup: no email, no phone. The view carries it on `choose_card`, on `approve`, and on
+`confirming_total` while the approval's terms are offered there. Each value is its own member and its own element, drawn as
+text; a control, format (bidi, zero-width) or similar character, and one a reader cannot see (a Hangul filler, a variation
+selector, the braille blank), is shown as U+FFFD, never dropped, but a joiner inside a Persian or Indic word stays; the country is a name from a fixed list (the A2A rail's markets).
+
+No address, or one that does not check out (a required field missing, a value with no letter or digit, one over the checkout's
+own limit of 256 characters, never cut, or a country off the list): the view has no approval terms, no card choice and no approval
+page, and the screen is `address_unavailable` ("We can't show your shipping address right now"), polling on. The consent POST and the
+card-choice POST read the same view, so they are refused too. **Some addresses the checkout would take are blocked for good**:
+one whose line2, region or postal code is given and has no letter or digit ("-", "#", "."). The purchase then ends at its deadline. A choice already confirmed, or a new card already asked for, is not blocked: the
+write's own answer carries no address. The Reap rail is untouched; a body whose fields disagree on the rail is not the Reap rail.
+
+The page says that it can draw the address (`X-Agenpas-Shows: ship-to`, on each of its requests). Without that header (a page
+loaded before the deploy, still open in a tab) it gets no approval to act on. And its two approval writes say WHICH address was on
+the page when the buyer pressed (`X-Agenpas-Shown`): the view carries `ship_to_seal` beside the address, an HMAC (the link secret)
+over the purchase id and the values as the backend sent them, and the page sends back the one it had drawn, or none. The write reads
+the purchase afresh, and any difference is 409 `address_changed`: nothing is recorded or sent on, the popup the press opened is
+closed, and the address is drawn. The popup loads the passkey page by itself only when that same address was on the page at
+the press, or none was and none is (the flag off); otherwise it is closed and the page shows its own button. So the passkey page is never reached from
+a page that did not show the address, with three limits: a partner page that was already open, or an approval button that
+was already on a page, when the flag was turned on (both are past any write of ours), and a script that sends the headers itself.
+
+The script is cached for 5 minutes (`max-age=300`) at a fixed address: for that long after a deploy, reloading the link can load the
+old one, which gets no approval (it sends no header, or no seal). **Turn the flag on only when the last old instance is gone and 5
+more minutes have passed.**
+
+`token_note`: with the flag on and the backend's `token_requested` exactly true, an A2A purchase that stopped for good says "If a
+payment token was issued for this purchase, it was not cancelled and expires on its own." Never beside "checking".
+
+Whoever holds the link sees the address, the agent included: the agent gave it, and its link is the buyer's.
 
 ## Shipping address
 

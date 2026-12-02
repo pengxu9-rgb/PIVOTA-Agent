@@ -58,11 +58,35 @@ const express = require('express');
 const config = require('./config');
 const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./linkToken');
 const { hostedOrigins } = require('./hostedUrl');
-const { consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
+const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
 const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 const { clientIpFromRequest } = require('../guardrails/gatewayGuardrails');
 const { SCENARIOS, createFixtures } = require('./devFixtures');
+
+/** What the page that asks can draw, beyond what every version of it could (sent by assets/app.js on every request). */
+const PAGE_SHOWS_HEADER = 'X-Agenpas-Shows';
+/** On the consent and card-choice writes: the seal of the address that page had DRAWN when the buyer pressed; none when none. */
+const PAGE_SHOWN_HEADER = 'X-Agenpas-Shown';
+
+/** The seal of one purchase's address as the backend sent it: keyed, so it says nothing of the address to who has no key, and
+ * different for every purchase. Never logged. Its key is derived from the link secret under a label of its own, so a seal is never
+ * a link's signature and a signature never a seal. The values are one JSON list: no two addresses, however their words are
+ * split over the fields, are the same text. After the secret changes every seal does: the next write is refused once, and the
+ * page is drawn with the new one. */
+function sealShipTo(secret, purchaseId, raw) {
+  const values = [...SHIP_TO_FIELDS, 'country'].map((k) => (Object.prototype.hasOwnProperty.call(raw, k) ? raw[k] : null));
+  const key = crypto.createHmac('sha256', String(secret)).update('agenpas/ship-to-seal/v1').digest();
+  return crypto.createHmac('sha256', key).update(JSON.stringify([purchaseId, values])).digest('hex');
+}
+
+/** This read offers the approval beside an address, and the page's write names another one, or none: it was not shown it. */
+function shownAnother(req, seal) {
+  if (typeof seal !== 'string') return false;
+  const shown = Buffer.from(String(req.get(PAGE_SHOWN_HEADER) || ''));
+  const now = Buffer.from(seal);
+  return shown.length !== now.length || !crypto.timingSafeEqual(shown, now);
+}
 const { productImageUrlFor } = require('./productImage');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
@@ -74,6 +98,20 @@ const LINK_HEADER = 'x-agenpas-link';
 const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 const READ_CACHE_MS = 2000;
 const READ_CACHE_MAX_KEYS = 5000;
+
+/** What the read cache keeps of an answer: all of it but the buyer's name and address (the top-level `ship_to`; nothing else
+ * in the body holds them). The same object when there is none. */
+function keptAnswer(answer) {
+  const purchase = answer && answer.purchase;
+  if (!purchase || typeof purchase !== 'object' || !Object.prototype.hasOwnProperty.call(purchase, 'ship_to')) return answer;
+  const { ship_to: _shipTo, ...rest } = purchase;
+  return { ...answer, purchase: rest };
+}
+/** Whether an answer has an address to show at all (a null one has none). */
+function hasAddress(answer) {
+  const purchase = answer && answer.purchase;
+  return Boolean(purchase) && typeof purchase === 'object' && purchase.ship_to !== undefined && purchase.ship_to !== null;
+}
 // Per link token: a page polls every 2..15 s, so 2/s with a burst of 10 only ever stops a script.
 const TOKEN_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 2 });
 // The address write, per link token: 5 a minute.
@@ -323,6 +361,8 @@ function consentBodyOf(body) {
  *   logger?: object,
  *   env?: object,                                     tests only; defaults to process.env, read per request
  *   now?: () => number,                               tests only
+ *   dropLater?: (fn, ms) => void,                     tests only: the timer that empties the read cache
+ *   readCache?: Map,                                  tests only: the read cache itself
  *   consentWriter?: { record: (claims, consent) => Promise<object> },  the backend consent write (purchaseReader.js)
  *   fixtureReader?: { read: Function },               tests only
  *   fixtureConsentWriter?: { record: Function },      tests only
@@ -333,6 +373,8 @@ function consentBodyOf(body) {
 function createAgenpasRouter(deps = {}) {
   const envOf = () => deps.env || process.env;
   const now = typeof deps.now === 'function' ? deps.now : () => Date.now();
+  // A timer that never keeps the process alive (tests pass their own).
+  const dropLater = typeof deps.dropLater === 'function' ? deps.dropLater : (fn, ms) => { setTimeout(fn, ms).unref(); };
   const logger = deps.logger && typeof deps.logger.info === 'function' ? deps.logger : null;
   const backendReader = deps.reader;
   const backendConsentWriter = deps.consentWriter;
@@ -385,34 +427,50 @@ function createAgenpasRouter(deps = {}) {
 
   // SINGLE-FLIGHT + SHORT CACHE per (reader, agent id, purchase id). Every answer (unavailable included) is kept
   // for READ_CACHE_MS: during a backend outage pollers wait on one read instead of each sending their own.
-  const reads = new Map();
-  const readKey = (claims, fixture) => `${fixture ? 'fx' : 'be'}|${claims.agentId}|${claims.purchaseId}`;
+  const reads = deps.readCache instanceof Map ? deps.readCache : new Map();
+  // With the address shown, per buyer too: the backend answers only the buyer its link names, and a read under way is shared.
+  const readKey = (claims, fixture) => `${fixture ? 'fx' : 'be'}|${claims.agentId}|${claims.purchaseId}${config.shipTo(envOf()) ? `|${claims.userRef}` : ''}`;
   // After a recorded consent the next poll must see the backend's new answer (the hosted page), not a cached one.
   function forgetRead(claims, fixture) {
     reads.delete(readKey(claims, fixture));
   }
-  function readOnce(reader, claims, fixture) {
+  // `wantsAddress`: the caller shows or requires the buyer's address. It is NEVER in this map: the answer is kept without it
+  // (`keptAnswer`), and a kept answer that had one is no hit for such a caller, who reads afresh (or joins a read under way).
+  // A POLL that wants it gets at most one such read per purchase per READ_CACHE_MS, counted from that read's start; a faster ask is
+  // `throttled` (429). The page never asks faster: it waits POLL_MIN after the answer. A POST's own read is not a poll (each
+  // has its own bucket) and never delays the poll that follows it. Nor does the poll of a page that draws no address (it does
+  // not want it), or of a purchase whose address is null. `fresh`: never a kept answer, never one under way (a write judges
+  // what the buyer saw against the purchase as it is now).
+  function readOnce(reader, claims, fixture, { wantsAddress = false, poll = false, fresh = false } = {}) {
     const key = readKey(claims, fixture);
     const t = now();
     const hit = reads.get(key);
-    if (hit && (hit.pending || t - hit.at < READ_CACHE_MS)) return hit.promise;
+    if (hit && !fresh && (hit.pending || (t - hit.at < READ_CACHE_MS && !(wantsAddress && hit.hadAddress)))) return hit.promise;
+    if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) return Promise.resolve({ kind: 'throttled' });
     if (reads.size >= READ_CACHE_MAX_KEYS) {
       for (const [k, v] of reads) if (!v.pending && t - v.at >= READ_CACHE_MS) reads.delete(k);
       if (reads.size >= READ_CACHE_MAX_KEYS) reads.clear();
     }
-    const entry = { pending: true, at: t, promise: null };
-    entry.promise = (async () => {
+    const entry = { pending: true, at: t, promise: null, hadAddress: false, polledAt: poll && wantsAddress ? t : hit ? hit.polledAt : -Infinity };
+    const reading = (async () => {
       try {
         return reader && typeof reader.read === 'function' ? await reader.read(claims) : { kind: 'unavailable', code: 'no_reader' };
       } catch {
         return { kind: 'unavailable', code: 'threw' };
-      } finally {
-        entry.pending = false;
-        entry.at = now();
       }
     })();
+    entry.promise = reading;
+    // First in line when the read settles, so nothing ever finds a settled entry that still has the whole answer.
+    reading.then((answer) => {
+      entry.hadAddress = hasAddress(answer);
+      entry.promise = Promise.resolve(keptAnswer(answer));
+      entry.pending = false;
+      entry.at = now();
+      // Not only stale after READ_CACHE_MS: gone. An entry nobody asks for again would otherwise stay until the map is full.
+      dropLater(() => { if (reads.get(key) === entry) reads.delete(key); }, READ_CACHE_MS);
+    });
     reads.set(key, entry);
-    return entry.promise;
+    return reading;
   }
 
   function tooMany(res, surface, reason) {
@@ -471,7 +529,10 @@ function createAgenpasRouter(deps = {}) {
     return res.status(200).send(SHELL_HTML);
   });
 
-  function viewOptions(env, purchaseId, claims) {
+  const drawsShipTo = (req) => req.get(PAGE_SHOWS_HEADER) === 'ship-to';
+
+  /** `req`: the page's own request, which says whether that page draws the address ("Ship to"). */
+  function viewOptions(env, purchaseId, claims, req) {
     const consentOn = config.consentEnabled(env);
     return {
       purchaseId,
@@ -484,6 +545,7 @@ function createAgenpasRouter(deps = {}) {
       // Only while the flag is on: off, the projection is called exactly as before.
       ...(consentOn ? { consentEnabled: true, legalHosts: config.legalHosts(env) } : {}),
       ...(config.cardPicker(env) ? { cardPicker: true } : {}),
+      ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw) => sealShipTo(config.linkSecret(env), purchaseId, raw) } : {}),
     };
   }
 
@@ -509,9 +571,10 @@ function createAgenpasRouter(deps = {}) {
     }
     if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'api', 'rate_limited_token');
     const fixture = fixturesFor(req, env);
-    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture);
+    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, { wantsAddress: config.shipTo(env) && drawsShipTo(req), poll: true });
+    if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims));
+      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
       log('info', { surface: 'api', outcome: 'served', state: view.state, screen: view.screen });
       return res.status(200).json(view);
     }
@@ -643,7 +706,7 @@ function createAgenpasRouter(deps = {}) {
     // Whatever happened, the next poll reads afresh.
     forgetRead(verdict.claims, fixture);
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims));
+      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
       log('info', { surface: 'address', outcome: 'accepted', state: view.state, screen: view.screen });
       return res.status(200).json(view);
     }
@@ -728,13 +791,13 @@ function createAgenpasRouter(deps = {}) {
     // A FRESH read (never the 2 s cache), and what it shows decides: the card goes on ONLY when the page would show the
     // choice with that card on it (the flag on, A2A, locking, not held, not confirmed by another card).
     forgetRead(verdict.claims, fixture);
-    const current = await readOnce(reader, verdict.claims, fixture);
+    const current = await readOnce(reader, verdict.claims, fixture, { wantsAddress: config.shipTo(env), fresh: config.shipTo(env) });
     if (!current || (current.kind !== 'accepted' && current.kind !== 'not_found')) {
       res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
       return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
     }
     if (current.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
-    const projected = projectPurchaseView(current.purchase, viewOptions(env, purchaseId, verdict.claims));
+    const projected = projectPurchaseView(current.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     const choice = projected.screen === 'choose_card' ? projected.card_choice : null;
     const card = choice && handle ? choice.cards.find((c) => c.handle === handle) : null;
     // A new card: only while the choice is open (or already asked for); a saved card: only one the read offers (a
@@ -745,6 +808,11 @@ function createAgenpasRouter(deps = {}) {
     if (!offered) {
       logRefusal({ surface: 'card_choice', reason: 'not_offered' });
       return res.status(409).json({ error: 'card_choice_not_offered' });
+    }
+    // The address beside the choice must be the one this page had drawn when the buyer pressed: nothing is sent on.
+    if (shownAnother(req, projected.ship_to_seal)) {
+      logRefusal({ surface: 'card_choice', reason: 'address_changed' });
+      return res.status(409).json({ error: 'address_changed' });
     }
     // The approval terms first (the backend refuses the card without them): nothing is sent on.
     if (choice.consent_pending) {
@@ -762,7 +830,7 @@ function createAgenpasRouter(deps = {}) {
     // Whatever happened, the next poll reads afresh.
     forgetRead(verdict.claims, fixture);
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims));
+      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
       log('info', { surface: 'card_choice', outcome: 'accepted', state: view.state, screen: view.screen });
       return res.status(200).json(view);
     }
@@ -841,15 +909,17 @@ function createAgenpasRouter(deps = {}) {
     if (!consent) return refuse(400, 'bad_request', 'body_shape');
 
     const fixture = fixturesFor(req, env);
-    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture);
+    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, { wantsAddress: config.shipTo(env), fresh: config.shipTo(env) });
     if (!answer || answer.kind !== 'accepted') {
       if (answer && answer.kind === 'not_found') return refuse(404, 'not_found', 'not_found');
       res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
       logRefusal({ surface: 'consent', reason: 'read_unavailable' });
       return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
     }
-    const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims));
+    const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     if (!toRecord || toRecord.step !== consent.step) return refuse(409, 'consent_stale', 'not_offered');
+    // The approval's terms are accepted beside an address: it must be the one this page had drawn when the buyer pressed.
+    if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 
     const writer = fixture ? fixtureConsentWriter : backendConsentWriter;
     let written;
