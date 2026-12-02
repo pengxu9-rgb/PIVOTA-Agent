@@ -34,7 +34,7 @@ const ROOT = path.join(__dirname, '..');
 const lane = require('../src/services/shopifyGlobalCatalogLane');
 const doorFacts = require('../src/services/liveLane/sellerDoorFacts');
 const { gatherSellerFullChecks, evidenceLink } = require('../src/services/liveLane/sellerFullChecks');
-const { createSellerAdmissionClient, KIND, LIVE_PATH, FULL_PATH } = require('../src/services/liveLane/sellerAdmissionClient');
+const { createSellerAdmissionClient, KIND, LIVE_PATH, FULL_PATH, MODE_PATH } = require('../src/services/liveLane/sellerAdmissionClient');
 const mark = require('../src/services/liveLane/catalogResultMark');
 const { createRelayFetch } = require('../src/services/doorRelay/relayFetch');
 
@@ -694,7 +694,9 @@ test('only the live lane calls sellerRegistrableHost, and the shared registrable
       if (/sellerRegistrableHost/.test(fs.readFileSync(file, 'utf8'))) callers.push(rel);
     }
   }
-  assert.deepEqual(callers.sort(), ['src/services/liveLane/sellerDoorFacts.js', 'src/services/liveLane/sellerRegistrableHost.js']);
+  // liveListingRules: the live lane's seller key for lane-pointers is this domain, when that backend rule agrees.
+  assert.deepEqual(callers.sort(), ['src/services/liveLane/liveListingRules.js', 'src/services/liveLane/sellerDoorFacts.js',
+    'src/services/liveLane/sellerRegistrableHost.js']);
   assert.ok(callers.every((rel) => rel.startsWith('src/services/liveLane/')));
   const door = fs.readFileSync(path.join(ROOT, 'src/services/liveLane/sellerDoorFacts.js'), 'utf8');
   assert.equal(/registrableBase|offerSellerIdentity/.test(door.replace(/\/\*[\s\S]*?\*\//g, '')), false,
@@ -793,7 +795,7 @@ const DECISION_TOKEN = 'D'.repeat(43);
 function backend(answer) {
   const calls = [];
   const fetchImpl = async (url, init) => {
-    calls.push({ url, init, body: JSON.parse(init.body) });
+    calls.push({ url, init, body: init.body === undefined ? undefined : JSON.parse(init.body) });
     const a = typeof answer === 'function' ? await answer(url, init, calls.length) : answer;
     return { status: a.status, text: async () => (typeof a.body === 'string' ? a.body : JSON.stringify(a.body)) };
   };
@@ -811,6 +813,34 @@ const DECISION = { show: true, tier: 'verified_retailer', reason: 'live_checks_p
 function client(b, extra = {}) {
   return createSellerAdmissionClient({ baseUrl: BACKEND, authHeaders: () => KEY_HEADERS, fetchImpl: b.fetchImpl, ...extra });
 }
+
+test('the mode read: a GET with the gateway\'s key and no body; only exactly {mode, live_check_fail_action} is a mode', async () => {
+  const b = backend({ status: 200, body: { mode: 'report', live_check_fail_action: 'refuse' } });
+  assert.deepEqual(await client(b).readMode(), { kind: KIND.MODE, mode: 'report', live_check_fail_action: 'refuse' });
+  const [call] = b.calls;
+  assert.deepEqual([call.url, call.init.method, call.init.body, call.init.redirect], [`${BACKEND}${MODE_PATH}`, 'GET', undefined, 'error']);
+  assert.equal(call.init.headers['X-API-Key'], KEY_HEADERS['X-API-Key']);
+  for (const body of [{ mode: 'off', live_check_fail_action: 'refuse' }, { mode: 'report' }, { mode: 'report', live_check_fail_action: 'x' },
+    { mode: 'report', live_check_fail_action: 'refuse', counts: 3 }, [], 'report']) {
+    assert.deepEqual(await client(backend({ status: 200, body })).readMode(), { kind: KIND.NO_DECISION, code: 'malformed', http_status: 200 }, JSON.stringify(body));
+  }
+  assert.deepEqual(await client(backend({ status: 404, body: {} })).readMode(), { kind: KIND.OFF });
+  assert.equal((await client(backend({ status: 503, body: {} })).readMode()).code, 'http_status');
+});
+
+test('the live admission call may require report: sent as require_mode, and a 409 is mode_mismatch', async () => {
+  const dr = await doorRead();
+  const b = backend({ status: 409, body: { detail: { error: 'mode_mismatch' } } });
+  assert.deepEqual(await client(b).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode: 'report' }),
+    { kind: KIND.NO_DECISION, code: 'mode_mismatch', http_status: 409 });
+  assert.equal(b.calls[0].body.require_mode, 'report');
+  assert.equal((await client(b).liveAdmission({ requestId: 'req_0001', doorRead: dr })).code, 'http_status', 'without require_mode a 409 is no mode answer');
+  for (const requireMode of [undefined, 'on', '', null]) {
+    const b2 = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });
+    await client(b2).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode });
+    assert.equal('require_mode' in b2.calls[0].body, false, String(requireMode));
+  }
+});
 
 test('the live admission call: the gateway\'s own key, and exactly what the door read collected', async () => {
   const b = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });
@@ -998,7 +1028,11 @@ test('no file of the live lane loads a module by a computed name (the scan could
   }
 });
 
-test('the seller checks are not wired (P6 wires them): outside the folder only the shadow modules and the catalog-result marker are loaded, by the files named here', () => {
+// WHO USES THE LIVE LANE'S MODULES, all of it. The live checks (sellerDoorFacts, sellerAdmissionClient) are reached only
+// through the five-stage shadow (getOffersLiveShadow, LIVE_LANE_SHADOW_STAGES=full), which serves nothing and writes
+// nothing: it reads doors with readSellerDoorListing and asks the live admission in the backend's `report`. sellerFullChecks
+// is used by nothing. Only the catalog lane marks a catalog result.
+test('wiring: every user of a live-lane module, in-folder and ESM included, and the marker is claimed by the catalog lane only', () => {
   const importers = {};
   for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
     for (const file of runtimeFiles(path.join(ROOT, root))) {
@@ -1012,21 +1046,38 @@ test('the seller checks are not wired (P6 wires them): outside the folder only t
   }
   for (const list of Object.values(importers)) list.sort();
   assert.deepEqual(importers, {
-    catalogResultMark: ['src/services/liveLane/sellerDoorFacts.js', 'src/services/shopifyGlobalCatalogLane.js'],
+    catalogResultMark: [
+      'src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerDoorFacts.js',
+      'src/services/shopifyGlobalCatalogLane.js',
+    ],
     claimers: ['src/services/shopifyGlobalCatalogLane.js'],
-    // The live checks use each other, and nothing else uses them: no importer outside these three, sellerAdmissionClient
-    // and sellerFullChecks none at all. The live lane's own shadow (LIVE_LANE_SERVE) lives in the same folder, is wired, and
-    // uses none of them.
-    sellerDoorFacts: ['src/services/liveLane/sellerAdmissionClient.js'],
-    sellerRegistrableHost: ['src/services/liveLane/sellerDoorFacts.js'],
-    getOffersAnchor: ['src/agentSignals/intelligenceReads.js', 'src/services/liveLane/getOffersLiveLane.js'],
+    getOffersAnchor: [
+      'src/agentSignals/intelligenceReads.js', 'src/services/liveLane/getOffersLiveLane.js',
+      'src/services/liveLane/getOffersLiveShadow.js',
+    ],
     getOffersLiveLane: ['src/server.js'],
+    getOffersLiveShadow: [
+      'src/server.js', 'src/services/liveLane/getOffersLiveLane.js', 'src/services/liveLane/liveShadowReport.js',
+    ],
+    identityLaneClient: ['src/server.js', 'src/services/liveLane/getOffersLiveShadow.js'],
+    liveListingRules: ['src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerDoorFacts.js'],
     partnerDoorScope: ['mcp-server/src/globalCatalogShadowDoor.js', 'src/server.js'],
+    sellerAdmissionClient: ['src/server.js'],
+    sellerDoorFacts: ['src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerAdmissionClient.js'],
+    sellerRegistrableHost: ['src/services/liveLane/liveListingRules.js', 'src/services/liveLane/sellerDoorFacts.js'],
   });
 });
 
+test('the five-stage shadow uses the listing read only: no brand search, no full checks, no write-back', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/services/liveLane/getOffersLiveShadow.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const name of ['readSellerDoorFacts', 'searchCatalog', 'sellerFullChecks', 'fullChecks', 'intake']) {
+    assert.equal(src.includes(name), false, name);
+  }
+});
+
 test('the live lane modules open no transport of their own: no fetch, http(s), net, dns or axios', () => {
-  for (const name of ['sellerDoorFacts.js', 'sellerFullChecks.js', 'sellerAdmissionClient.js', 'catalogResultMark.js']) {
+  for (const name of ['sellerDoorFacts.js', 'sellerFullChecks.js', 'sellerAdmissionClient.js', 'catalogResultMark.js',
+    'getOffersLiveShadow.js', 'identityLaneClient.js', 'liveListingRules.js', 'liveShadowReport.js']) {
     const src = fs.readFileSync(path.join(ROOT, 'src/services/liveLane', name), 'utf8');
     assert.equal(/require\(\s*['"](node:)?(https?|net|tls|dns|axios|undici)['"]\s*\)/.test(src), false, name);
     assert.equal(/globalThis\.fetch|\bfetch\(/.test(src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), false, name);

@@ -1,0 +1,543 @@
+{
+ "about": "What the real live-admission answers, its store's reads given and every write refused.",
+ "cases": [
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "live_check_unreadable",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: nothing known of the seller",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "verified_retailer",
+    "would": {
+     "checks_stage": null,
+     "reason": "served_tier",
+     "show": true,
+     "tier": "verified_retailer"
+    },
+    "written": false
+   },
+   "name": "report: a served tier covers it",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "excluded",
+    "would": {
+     "checks_stage": null,
+     "reason": "excluded",
+     "show": false,
+     "tier": "excluded"
+    },
+    "written": false
+   },
+   "name": "report: excluded",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "held",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: held",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "withdrawn",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: withdrawn",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "live_check_failed",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: another currency",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "SGD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "live_check_failed",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: out of stock",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": false,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "live_check_failed",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: quarantined",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "international_domain",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: an international domain",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "xn--zq-shop.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "detail": {
+     "error": "record_unattested"
+    },
+    "error": {
+     "code": "EXTERNAL_SERVICE_ERROR",
+     "details": {
+      "error": "record_unattested"
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "record_unattested"
+    },
+    "status": "error"
+   },
+   "name": "report: nothing can be decided",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 503
+  },
+  {
+   "body": {
+    "detail": "Not Found",
+    "error": {
+     "code": "PRODUCT_NOT_FOUND",
+     "details": {
+      "error": "Not Found"
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "Not Found"
+    },
+    "status": "error"
+   },
+   "name": "off",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 404
+  },
+  {
+   "body": {
+    "detail": {
+     "error": "invalid_body",
+     "fields": [
+      {
+       "loc": "brand",
+       "type": "string_too_short"
+      }
+     ]
+    },
+    "error": {
+     "code": "INVALID_REQUEST",
+     "details": {
+      "error": "invalid_body",
+      "fields": [
+       {
+        "loc": "brand",
+        "type": "string_too_short"
+       }
+      ]
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "invalid_body"
+    },
+    "status": "error"
+   },
+   "name": "a body it refuses",
+   "request": {
+    "brand": "",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "on",
+    "reason": "live_check_unreadable",
+    "show": false,
+    "tier": "unverified",
+    "written": false
+   },
+   "name": "on: nothing known of the seller, brand_listed not read",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "on",
+    "reason": "served_tier",
+    "show": true,
+    "tier": "verified_retailer",
+    "written": false
+   },
+   "name": "on: a served tier covers it, brand_listed not read",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "checks_stage": null,
+    "mode": "report",
+    "reason": "report_only",
+    "show": false,
+    "tier": "unverified",
+    "would": {
+     "checks_stage": null,
+     "reason": "live_check_unreadable",
+     "show": false,
+     "tier": "unverified"
+    },
+    "written": false
+   },
+   "name": "report: report required",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "detail": {
+     "error": "mode_mismatch"
+    },
+    "error": {
+     "code": "CONFLICT",
+     "details": {
+      "error": "mode_mismatch"
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "mode_mismatch"
+    },
+    "status": "error"
+   },
+   "name": "on: report required is refused",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 409
+  },
+  {
+   "body": {
+    "detail": "Not Found",
+    "error": {
+     "code": "PRODUCT_NOT_FOUND",
+     "details": {
+      "error": "Not Found"
+     },
+     "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+     "message": "Not Found"
+    },
+    "status": "error"
+   },
+   "name": "off: report required",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 404
+  }
+ ],
+ "cases_sha256": "d3bd5e2c955671012dc238b8a490d5aa26d8677496c97e04ad2189d24b4e791a",
+ "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
+ "source": {
+  "commit": "03182b007a814c82327b7c4b183546e911bb2b07",
+  "files": {
+   "routes/internal_seller_admission.py": "8c346f5940104307197e85c6931c9fbdb77fd0743d8e354018514a91562c911e",
+   "services/seller_admission/agent_admission.py": "868d007943935ae4042eb15273dc30e15c3f6122b1857c3249e3062d09241cd4",
+   "services/seller_admission/brand_key.py": "7648cf4dbd03179db6e3b632c4fbda4fd5e1b5c9c954dea2dfd38b2fa62a94ce",
+   "services/seller_admission/domain.py": "630f67e89cc8c99c57433b8e3dc58fa6e91603ea828c4745676c7575bbfae329"
+  },
+  "repository": "pivota-backend"
+ }
+}

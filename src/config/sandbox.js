@@ -446,6 +446,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'SHOPIFY_GLOBAL_CATALOG_LANE' },
   // The get_offers live lane's shadow (src/services/liveLane/getOffersLiveLane.js readMode): a catalog search + judge.
   { name: 'LIVE_LANE_SERVE' },
+  // Its five-stage form (src/services/liveLane/getOffersLiveShadow.js): also visits stores through the relay. It does
+  // nothing without LIVE_LANE_SERVE=shadow; refused by its own name as well.
+  { name: 'LIVE_LANE_SHADOW_STAGES' },
   // Checkout-intake variant lookup at the merchant's own endpoint (src/server.js isMerchantVariantSourcingEnabled).
   { name: 'MERCHANT_VARIANT_SOURCING_ENABLED' },
   // PDP identity graph's live promotion (src/services/pdpIdentityGraph.js).

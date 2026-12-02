@@ -239,12 +239,46 @@ test('/mcp retry: one door call samples once, runs once, and its budget runs fro
   assert.equal(seen.length, 1, 'one catalog search for the door call');
   assert.equal(runs[0].startedAtMs, 46_000, 'the budget runs from the door start');
   assert.equal(runs[1].startedAtMs, 46_000);
-  assert.equal(seen[0].budgetMs, 1500 > 5000 - 4000 - 300 ? 700 : 1500, 'what is left of the door call\'s 5 s, less the margin');
+  assert.equal(seen[0].budgetMs, 1500, 'the catalog lane\'s own call budget, whole (H8)');
   // Two door calls: two draws, two runs.
   await runOnPartnerDoor({ door: 'mcp', synthetic: false, startedAtMs: 50_000 }, () => getOffers(ARGS));
   await settle();
   assert.equal(draws.length, 2);
   assert.equal(seen.length, 2);
+});
+
+// --- the partner input's resolution (P5) ----------------------------------------------------------------------------
+
+/** One partner-input call whose backend answered `status`, with the offers it answered beside it. */
+async function partnerCall(status, answeredOffers) {
+  const { lane, seen } = spyLane();
+  const args = { gtin: '4006381333931', market: 'US' };
+  const answer = { offers: answeredOffers, product_group_id: null, subject_resolution: { by: 'gtin', status }, input: {} };
+  const withLane = deps({ liveLane: lane, partnerInputEnabled: () => true, fetchOffers: async () => answer }).d;
+  const without = deps({ partnerInputEnabled: () => true, fetchOffers: async () => answer }).d;
+  const got = await onDoor(() => makeGetOffers(withLane)(args));
+  const want = await makeGetOffers(without)(args);
+  assert.equal(JSON.stringify(got), JSON.stringify(want), 'the answer is the one without the lane');
+  await settle();
+  return seen.observe.length;
+}
+
+test('H7: a partner input whose lookup failed (unavailable) never reaches the lane, offers or none', async () => {
+  assert.equal(await partnerCall('unavailable', []), 0);
+  assert.equal(await partnerCall('unavailable', offers()), 0);
+});
+
+test('H7: a partner input that names several stored products (ambiguous) never reaches the lane, offers or none', async () => {
+  assert.equal(await partnerCall('ambiguous', []), 0);
+  assert.equal(await partnerCall('ambiguous', offers()), 0);
+});
+
+test('H7, the other direction: unresolved and resolved still reach the lane once, and so does a plain product-id call', async () => {
+  assert.equal(await partnerCall('unresolved', []), 1);
+  assert.equal(await partnerCall('resolved', offers()), 1);
+  const { lane, seen } = spyLane();
+  await onDoor(() => makeGetOffers(deps({ liveLane: lane, partnerInputEnabled: () => true }).d)(ARGS));
+  assert.equal(seen.observe.length, 1);
 });
 
 test('the early answers (no source, bad market, unpriced market) never fire the lane', async () => {
@@ -364,16 +398,46 @@ test('tree scan: who names searchForLiveLane, runOnPartnerDoor and partnerDoorCa
   const sources = runtimeSources();
   const namers = (re) => sources.filter(([, text]) => re.test(text)).map(([rel]) => rel).sort();
   assert.deepEqual(namers(/\bsearchForLiveLane\b/),
-    ['src/services/liveLane/getOffersLiveLane.js', 'src/services/shopifyGlobalCatalogLane.js']);
+    // getOffersLiveShadow.js: the five-stage shadow (LIVE_LANE_SHADOW_STAGES=full) searches through the same instance.
+    ['src/services/liveLane/getOffersLiveLane.js', 'src/services/liveLane/getOffersLiveShadow.js', 'src/services/shopifyGlobalCatalogLane.js']);
   assert.deepEqual(namers(/\brunOnPartnerDoor\b/),
     ['mcp-server/src/globalCatalogShadowDoor.js', 'src/services/liveLane/partnerDoorScope.js']);
   assert.deepEqual(namers(/\bpartnerDoorCall\b/),
     ['src/server.js', 'src/services/liveLane/partnerDoorScope.js']);
 });
 
-test('sandbox: the partner sandbox refuses the switch by name', () => {
+test('sandbox: the partner sandbox refuses both switches by name', () => {
   const sandbox = require('../src/config/sandbox');
   assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'LIVE_LANE_SERVE'));
+  assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'LIVE_LANE_SHADOW_STAGES'));
+});
+
+test('server: the five stages\' own clients are built lazily, over the same pinned base, key and hop, and the admission client has no logger', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  const start = src.indexOf('function buildGetOffersLiveLane(');
+  const body = src.slice(start, src.indexOf('\nfunction ', start + 10));
+  assert.match(body, /stageClients: \(\) => \{/);
+  const lazy = body.slice(body.indexOf('stageClients: () => {'));
+  for (const name of ['identityLaneClient', 'sellerAdmissionClient', 'getOffersLiveShadow']) {
+    assert.ok(lazy.includes(`require('./services/liveLane/${name}')`), name);
+    assert.equal(body.slice(0, body.indexOf('stageClients: () => {')).includes(`require('./services/liveLane/${name}')`), false, `${name} is required only there`);
+  }
+  assert.match(lazy, /createIdentityLaneClient\(\{ baseUrl: base, allowedOrigins, fetchImpl: hop\.wrapFetch\(deps\.fetchImpl\), authHeaders \}\)/);
+  assert.match(lazy, /createSellerAdmissionClient\(\{ baseUrl: base, fetchImpl: hop\.wrapFetch\(deps\.fetchImpl\), authHeaders, timeoutMs: ADMISSION_CLIENT_MS \}\)/);
+});
+
+test('flag manifest: the five-stage settings are recorded, with their defaults and clamps', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'docs/agent-checkout/FLAG_MANIFEST.md'), 'utf8');
+  const row = (name) => { const r = doc.split('\n').find((l) => l.startsWith(`| \`${name}\` |`)); assert.ok(r, name); return r; };
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /^\| `LIVE_LANE_SHADOW_STAGES` \| absent \(empty\) \|/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /brand_search_time: not_measured/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /MERCHANT_DOOR_RELAY=on/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it, nor the seller admission .* before this switch goes on\./);
+  assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
+  assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
+  assert.match(row('LIVE_LANE_STOP'), /before EVERY outbound call \(the preflight, the catalog search, each store visit, lane-pointers, the judge, the mode read, each admission call\): any value but unset or empty \(a typo too\) stops/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /nor the seller admission \(its stage is skipped: `admission_skipped_partner_anchor`\)/);
+  assert.match(row('LIVE_LANE_SHADOW_STAGES'), /429, 430 or 403 .* a 5xx twice within that hour .* `require_mode: report`/);
 });
 
 test('flag manifest: LIVE_LANE_SERVE is recorded', () => {

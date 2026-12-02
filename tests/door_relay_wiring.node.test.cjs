@@ -261,7 +261,14 @@ describe('payment partners never use the relay', () => {
     'src/services/storefrontProductPage.js',
     // ADR-033 Amendment 1's live checks read a seller's own door ONLY through the relay (relay off: nothing is read).
     'src/services/liveLane/sellerDoorFacts.js',
+    // The five-stage live-lane shadow reads stores' doors through that reader, so through the relay only, and starts
+    // nothing while the relay is off (LIVE_LANE_SHADOW_STAGES=full). It makes no relay call of its own.
+    'src/services/liveLane/getOffersLiveShadow.js',
     'tests/seller_live_checks.node.test.cjs',
+    'tests/seller_door_listing.node.test.cjs',
+    'tests/get_offers_live_shadow.node.test.cjs',
+    // Reads FLAG_MANIFEST's LIVE_LANE_SHADOW_STAGES row, which names MERCHANT_DOOR_RELAY=on. It makes no relay call.
+    'tests/get_offers_live_lane_wiring.node.test.cjs',
     'tests/door_relay_server.node.test.cjs',
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',

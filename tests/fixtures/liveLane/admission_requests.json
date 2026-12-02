@@ -1,0 +1,231 @@
+{
+ "about": "What the real live-admission accepts (200) and refuses (400).",
+ "cases": [
+  {
+   "name": "store alpha (one key)",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "store beta, the link's key",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-beta.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "store beta, the seller.domain's key",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "report",
+    "seller_host": "zq-beta.myshopify.com"
+   },
+   "status": 200
+  },
+  {
+   "name": "no currency",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": null,
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "stock not said",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": null,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "store alpha, no mode required",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 200
+  },
+  {
+   "name": "refused: an empty body",
+   "request": {},
+   "status": 400
+  },
+  {
+   "name": "refused: no brand",
+   "request": {
+    "brand": "",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a fact missing",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: an extra fact",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "price": 25,
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a read time with no zone",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a required mode that is not report",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": "on",
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a required mode of null",
+   "request": {
+    "brand": "Zqbrand",
+    "door_facts": {
+     "brand_in_stock": true,
+     "brand_listed": null,
+     "currency": "USD",
+     "read_at": "2027-01-15T08:00:00.000Z",
+     "store_answered": true
+    },
+    "market": "US",
+    "request_id": "req-1",
+    "require_mode": null,
+    "seller_host": "zq-alpha.invalid"
+   },
+   "status": 400
+  }
+ ],
+ "cases_sha256": "7367247b80ddfd3b536fe9aad745dc54a66ed89bf936af34c7e1cdae9ba0381d",
+ "generated_by": "scripts/fixtures/live_lane_admission_fixtures.py",
+ "source": {
+  "commit": "03182b007a814c82327b7c4b183546e911bb2b07",
+  "files": {
+   "routes/internal_seller_admission.py": "8c346f5940104307197e85c6931c9fbdb77fd0743d8e354018514a91562c911e",
+   "services/seller_admission/agent_admission.py": "868d007943935ae4042eb15273dc30e15c3f6122b1857c3249e3062d09241cd4",
+   "services/seller_admission/brand_key.py": "7648cf4dbd03179db6e3b632c4fbda4fd5e1b5c9c954dea2dfd38b2fa62a94ce",
+   "services/seller_admission/domain.py": "630f67e89cc8c99c57433b8e3dc58fa6e91603ea828c4745676c7575bbfae329"
+  },
+  "repository": "pivota-backend"
+ }
+}

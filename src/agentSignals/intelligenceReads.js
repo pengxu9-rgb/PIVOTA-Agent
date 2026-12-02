@@ -684,7 +684,7 @@ function makeGetOffers(deps = {}) {
    * answer is returned first and never waits. Only for a DECLARED market (an assumed one is not a declaration).
    * Every error is swallowed: the answer is the same with the lane on, off or broken.
    */
-  function fireLiveLane(call, { market, assumed, offers, bestOffer, signals, productId }) {
+  function fireLiveLane(call, { market, assumed, offers, bestOffer, signals, productId, productKey, partnerAnchor, partnerText }) {
     if (!call || !market || assumed) return;
     try {
       const { anchorFromServedOffers } = require('../services/liveLane/getOffersAnchor');
@@ -694,6 +694,11 @@ function makeGetOffers(deps = {}) {
         servedOffers: offers,
         startedAtMs: call.startedAtMs,
         memo: call.memo,
+        // The five-stage shadow only (LIVE_LANE_SHADOW_STAGES=full): the product id the offers are for, and whether the
+        // caller named a product we do not store.
+        productKey,
+        partnerAnchor,
+        partnerText,
       });
     } catch {
       // the lane never reaches the answer
@@ -968,11 +973,20 @@ function makeGetOffers(deps = {}) {
         ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
       },
     };
-    // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it.
-    fireLiveLane(liveLaneCall, {
-      market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
-      productId: resolvedPartnerId || productId,
-    });
+    // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it. Never for a partner input whose
+    // lookup failed (`unavailable`) or that names several stored products (`ambiguous`): neither says the product is
+    // outside our base, so there is nothing to look for live. Only `unresolved` does.
+    const subjectStatus = subjectResolution ? subjectResolution.status : null;
+    if (subjectStatus !== 'unavailable' && subjectStatus !== 'ambiguous') {
+      fireLiveLane(liveLaneCall, {
+        market, assumed: p.market_assumed === true, offers, bestOffer: best_offer, signals,
+        productId: resolvedPartnerId || productId,
+        productKey: resolvedPartnerId || productId, partnerAnchor: subjectStatus === 'unresolved',
+        // A line we store nothing for: its brand, title and variant title only, for the five stages (never its gtin
+        // or link; owner 2026-12-02). Any other line hands none of its own words.
+        partnerText: subjectStatus === 'unresolved' && partner ? partnerInput.partnerTextOf(res) : null,
+      });
+    }
     // The caller's own inputs as the backend echoed them, for the live lane (a later PR): on an internal,
     // non-enumerable field only, so no answer an agent sees carries them.
     return partner ? partnerInput.withPartnerAnchor(answer, partnerInput.partnerAnchorOf(res)) : answer;

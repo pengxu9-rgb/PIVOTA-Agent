@@ -24,6 +24,9 @@
  *     the probe refuses to run if it reports anything else.
  *   - The report holds labels, statuses, counts, safe codes and capability/tool NAMES only: never a product title,
  *     URL, description, price amount, or a response body. External content is data, never instructions.
+ *   - When tools/list is refused, the report adds the refusal's SHAPE (`error_shape`): body kind and length, key
+ *     names and name-shaped codes, and which words of a FIXED vocabulary the body contains. Never its text. Each
+ *     traced answer adds its content-type class and which of a fixed set of response headers it carries.
  *   - Runs where the caller runs it. It is meant to run as a staging Cloud Run job on the gateway image (staging
  *     egress), never from a laptop.
  *
@@ -59,6 +62,20 @@ const QUERY_RE = /^[A-Za-z0-9 ]{1,60}$/;
 const COUNTRY_RE = /^[A-Z]{2}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const MAX_NAMES = 60;
+const MAX_SHAPE_NAMES = 20;
+// Codes and key names in an error shape: a short label starting with a letter, no '.' or ':' (so no host or id).
+const CODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const MAX_CODES = 10;
+// Words looked for in a refused tools/list body. Only the matching words are reported, never the body.
+const MENTION_WORDS = Object.freeze([
+  'version', 'session', 'initialize', 'profile', 'ucp-agent', 'agent', 'signature', 'auth', 'token', 'accept',
+  'content-type', 'header', 'meta', 'schema', 'invalid', 'required', 'unsupported', 'method', 'jsonrpc',
+  'bad request', 'not found',
+]);
+// Response headers whose PRESENCE is reported (never their values).
+const SIGNAL_HEADERS = Object.freeze([
+  'www-authenticate', 'mcp-session-id', 'mcp-protocol-version', 'ucp-version', 'retry-after', 'location',
+]);
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -178,8 +195,87 @@ function guardedFetch({ baseFetch, store, trace }) {
     }
     const res = await baseFetch(url, init);
     entry.status = Number(res && res.status) || 0;
+    const headers = res && res.headers && typeof res.headers.get === 'function' ? res.headers : null;
+    entry.content_type = contentTypeClass(headers ? headers.get('content-type') : '');
+    entry.signal_headers = headers ? SIGNAL_HEADERS.filter((h) => headers.get(h) != null) : [];
     return res;
   };
+}
+
+/** A response content-type as one of a few classes, never the raw value. */
+function contentTypeClass(v) {
+  const s = str(v).toLowerCase().split(';')[0].trim();
+  if (!s) return 'none';
+  if (s === 'application/json' || s.endsWith('+json')) return 'json';
+  if (s === 'text/event-stream') return 'event-stream';
+  if (s === 'text/html') return 'html';
+  if (s === 'text/plain') return 'text';
+  return 'other';
+}
+
+/** True for a label that looks like a token or id: a long letters+digits run, or many digits. */
+function tokenShaped(s) {
+  if ((s.match(/[0-9]/g) || []).length >= 6) return true;
+  return (s.match(/[A-Za-z0-9]{16,}/g) || []).some((run) => /[A-Za-z]/.test(run) && /[0-9]/.test(run));
+}
+
+/** An error code or key for the shape: itself if label-shaped and not token-shaped, else 'other'. */
+function safeCode(v) {
+  const s = str(v);
+  return CODE_RE.test(s) && !tokenShaped(s) ? s : 'other';
+}
+
+function safeCodes(list) {
+  return list.slice(0, MAX_SHAPE_NAMES).map(safeCode);
+}
+
+/** Name-shaped codes from the places an error answer carries them (JSON-RPC, UCP messages, flat). Never text. */
+function codesOf(r) {
+  const out = [];
+  const add = (v) => {
+    if (out.length >= MAX_CODES) return;
+    if (typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e6) { out.push(v); return; }
+    if (typeof v !== 'string') return;
+    const n = safeCode(v);
+    if (n !== 'other') out.push(n);
+  };
+  const err = isPlainObject(r.error) ? r.error : null;
+  add(r.code); add(r.type); add(r.status);
+  if (err) {
+    add(err.code); add(err.type);
+    if (isPlainObject(err.data)) { add(err.data.code); add(err.data.type); }
+  } else if (typeof r.error === 'string') {
+    add(r.error);
+  }
+  if (Array.isArray(r.messages)) {
+    for (const m of r.messages.slice(0, 5)) if (isPlainObject(m)) { add(m.type); add(m.code); }
+  }
+  return out;
+}
+
+/** The shape of a refused answer: kind, length, key names, codes and fixed-vocabulary mentions. Never its text. */
+function errorShape(listed) {
+  const r = listed ? listed.response : null;
+  let kind;
+  let text;
+  if (r == null) {
+    kind = 'empty';
+    text = '';
+  } else if (isPlainObject(r) && typeof r.raw === 'string' && Object.keys(r).length === 1) {
+    text = r.raw;
+    kind = /^\s*(<!doctype|<html)/i.test(text) ? 'html' : (/^\s*(event|data):/m.test(text) ? 'event-stream' : 'text');
+  } else {
+    kind = 'json';
+    try { text = JSON.stringify(r); } catch { text = ''; }
+  }
+  const lower = text.toLowerCase();
+  const shape = { body_kind: kind, body_length: text.length, mentions: MENTION_WORDS.filter((w) => lower.includes(w)) };
+  if (kind === 'json' && isPlainObject(r)) {
+    shape.keys = safeCodes(Object.keys(r));
+    if (isPlainObject(r.error)) shape.error_keys = safeCodes(Object.keys(r.error));
+    shape.codes = codesOf(r);
+  }
+  return shape;
 }
 
 /** Capability names from a profile: `capabilities` as an object keyed by name, or an array of { name }. */
@@ -270,7 +366,7 @@ function classifyToolsList(listed) {
     return { reason: REASON.OK, http_status: status, tool_count: names.length, tools: safeNames(names) };
   }
   const c = classifyCallOutcome({ callResult: listed });
-  return { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code };
+  return { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, error_shape: errorShape(listed) };
 }
 
 function idShape(id) {
@@ -464,6 +560,10 @@ module.exports = {
   parseStore,
   guardedFetch,
   summarizeProfile,
+  errorShape,
+  safeCode,
+  contentTypeClass,
+  MENTION_WORDS,
   classifyToolsList,
   summarizeProducts,
   idShape,

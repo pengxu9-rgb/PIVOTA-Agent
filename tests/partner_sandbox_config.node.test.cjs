@@ -329,6 +329,7 @@ const REAL_READERS = {
   CAFE24_CATALOG_SEARCH: (env) => require('../src/services/cafe24GlobalCatalog').readMode(env) !== 'off',
   SHOPIFY_GLOBAL_CATALOG_LANE: (env) => require('../src/services/shopifyGlobalCatalogLane').readMode(env) !== 'off',
   LIVE_LANE_SERVE: (env) => require('../src/services/liveLane/getOffersLiveLane').readMode(env) !== 'off',
+  LIVE_LANE_SHADOW_STAGES: (env) => require('../src/services/liveLane/getOffersLiveLane').shadowStages(env) !== '',
   CATALOG_IMAGE_CACHE_BOOTSTRAP_ENABLED: (env) => require('../src/services/externalSeedImageCacheBootstrap').buildBootstrapConfig(env).enabled,
   CATALOG_IMAGE_CACHE_JOB_RUNNER_ENABLED: (env) => require('../src/services/externalSeedImageCacheJobRunner').buildRunnerConfig(env).enabled,
 };
@@ -356,6 +357,12 @@ test('boot check: every live-read / store-fetch flag the real reader would arm i
     }
   }
   assert.deepEqual(Object.keys(REAL_READERS).filter((n) => !sandbox.LIVE_READ_FLAGS.some((f) => f.name === n)), []);
+});
+
+test('boot check: LIVE_LANE_SHADOW_STAGES=full, the one value its reader arms, is refused by name', () => {
+  assert.equal(REAL_READERS.LIVE_LANE_SHADOW_STAGES({ LIVE_LANE_SHADOW_STAGES: 'full' }), true);
+  const msg = refusalOf({ ...SAFE_SANDBOX, LIVE_LANE_SHADOW_STAGES: 'full' });
+  assert.ok(msg && msg.includes('LIVE_LANE_SHADOW_STAGES(must be off'), String(msg));
 });
 
 test('boot check: the image cache job runner defaults ON, so the sandbox must set it off explicitly', () => {

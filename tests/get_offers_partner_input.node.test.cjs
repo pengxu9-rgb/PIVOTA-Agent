@@ -504,8 +504,11 @@ for (const [name, dep, payload, input, resolution, expected] of [
   }
 }
 
-// A partner line's own words (gtin, link, brand, title, variant) are never handed to the live lane, so they reach no search
-// and no judge: its anchor is read from the served offers alone, and with none served there is no anchor.
+// A partner line's own words. CHANGED ON PURPOSE (owner 2026-12-02: "Partner's three fields", and "Yes, allow the
+// search"): this test used to hold that the live lane is handed none of them. Now a line we store nothing for
+// (`unresolved`) hands its brand, title and variant title, on `partnerText` and nowhere else, for the five-stage shadow's
+// catalog search and judge. Its gtin and its link are still handed to nothing, and a resolved line hands none of its words:
+// its anchor is read from the served offers alone, and with none served there is no anchor.
 for (const [name, payload, resolution, offers] of [
   ['a resolved gtin', { gtin: EAN13 }, { by: 'gtin', status: 'resolved' }, 1],
   ['a resolved product_url', { product_url: 'https://store.example.test/p/partnerword-link' }, { by: 'product_url', status: 'resolved' }, 1],
@@ -514,7 +517,7 @@ for (const [name, payload, resolution, offers] of [
   ['a line whose answer has offers all the same', { product: { brand: 'Partnerword Brand', title: 'Partnerword Title', variant_title: 'Partnerword 3' } },
     { by: 'product', status: 'unresolved' }, 1],
 ]) {
-  test(`the live lane is handed none of the partner's own words: ${name}`, async () => {
+  test(`the live lane is handed only the partner's three fields, and only for a line we store nothing for: ${name}`, async () => {
     const seen = [];
     const liveLane = {
       mode: () => 'shadow',
@@ -535,8 +538,14 @@ for (const [name, payload, resolution, offers] of [
     await makeGetOffers({ partnerInputEnabled: () => true, fetchOffers: r.fetchOffers, liveLane })({ payload: { ...payload, market: 'US' } });
     assert.equal(r.calls.length, 1);
     assert.equal(seen.length, 1);
-    const handed = require('node:util').inspect(seen[0], { depth: null, showHidden: true });
+    const unresolved = resolution.status === 'unresolved';
+    assert.deepEqual(seen[0].partnerText, unresolved
+      ? { brand: 'Partnerword Brand', title: 'Partnerword Title', variant_title: 'Partnerword 3' } : null);
+    const { partnerText: _text, ...rest } = seen[0];
+    const handed = require('node:util').inspect(rest, { depth: null, showHidden: true });
     assert.equal(/partnerword/i.test(handed) || handed.includes(EAN13), false, handed);
+    const all = require('node:util').inspect(seen[0], { depth: null, showHidden: true });
+    assert.equal(all.includes(EAN13) || all.includes('partnerword-link'), false, 'never the gtin or the link');
     assert.equal(seen[0].anchor === null, offers === 0);
   });
 }
