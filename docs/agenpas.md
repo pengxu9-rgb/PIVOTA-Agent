@@ -376,7 +376,9 @@ form.
 for neither a state nor a ZIP; the store's own checkout asks if it needs one. So a form that asks for the address's
 first line also offers the state and the ZIP when the backend does NOT list them, labelled "(optional)" and not
 `aria-required`. A field the backend lists stays required, whatever it is: the form never calls optional what the
-backend will refuse without. US only for the pilot (the rail is USD only): `country` is a one-option select. The
+backend will refuse without. `country` is a one-option select of the one country the backend names for the purchase
+(`next_action.country`, the purchase's own market; absent or unknown reads as the US), with that country's region and
+postcode labels (State / ZIP code in the US, Area / Postal code in Hong Kong, ...). The
 state and the ZIP are free text, sent as the buyer wrote them: no format of ours (which fields a store needs, and in
 what format, is its platform's to say in its checkout; Visa validates what it is sent). The inputs carry the shipping autocomplete tokens (`shipping given-name`, `shipping family-name`,
 `shipping address-line1/2`, `shipping address-level2/1`, `shipping postal-code`, `shipping country`, `shipping tel`,
@@ -389,7 +391,9 @@ what format, is its platform's to say in its checkout; Visa validates what it is
 - needs the link token in `X-Agenpas-Link` (never a cookie, so no cross-site form can send it);
 - limits 5 writes a minute per link, on top of the per-IP bucket;
 - validates: the request's required fields, at most 200 characters, no control characters, an email shape, an
-  E.164-ish phone (normalised, `+1` for a 10-digit US number); the state and the ZIP only by the length (the
+  E.164-ish phone read in the purchase's country (a number without `+` gets its calling code, a leading trunk 0
+  dropped where the country dials one: `+1` for a 10-digit US or Canadian number, `010-1234-5678` in Korea is
+  `+821012345678`); exactly the country the backend names; the state and the ZIP only by the length (the
   backend's caps: 100 and 32 characters) and control-character rules (required only when the request lists them; a request that names no fields asks for
   everything but these two);
 - forwards the normalised address server-to-server to the backend's
