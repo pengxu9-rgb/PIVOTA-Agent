@@ -30,14 +30,14 @@
  * `toLocaleLowerCase`. Every whitespace step uses PYTHON whitespace (contentKey.js's pythonSplit / pythonStrip),
  * never JS `\s`. NOT offerSellerIdentity.normalizeBrand: it empties every non-Latin name.
  *
- * VERSION-DEPENDENT CODE POINTS. A brand whose text holds a code point unassigned in Unicode 14.0 (less the
- * invisible ones and the noncharacters), or U+0295 or U+1171E (assigned, but their category moved later), gets null from sellerBrandKey, and versionDependent(raw) is
- * true. That null is NOT "no brand": NFKC, lower case and the final sigma of such text can differ between this
- * runtime, the backend's Python (Unicode 14.0) and its database, so no code copy computes the key. A writer refuses
- * it; a reader asks the database (seller_exclusion_for_row with the raw text), within its budget, and treats the
- * exclusion check as unreadable when it cannot (Amendment 3 item 6). The list is generated from the Unicode tables
- * (version_dependent_code_points_v1.json, pinned by sha256 in both repositories) and checked against every newer
- * version at hand; rerun the check when Node, Python, ICU or Postgres moves.
+ * VERSION-DEPENDENT CODE POINTS. A brand whose text holds a code point unassigned in Unicode 14.0 (less the invisible
+ * ones and the noncharacters), or U+0295 or U+1171E (assigned, but their category moved later), gets null from
+ * sellerBrandKey, and versionDependent(raw) is true. That null is NOT "no brand": NFKC, lower case and the final sigma
+ * of such text can differ between this runtime, the backend's Python (Unicode 14.0) and its database, so no code copy
+ * computes the key. A writer refuses it; a reader asks the database (seller_exclusion_for_row with the raw text),
+ * within its budget, and treats the exclusion check as unreadable when it cannot (Amendment 3 item 6). The list is
+ * generated from the Unicode tables (version_dependent_code_points_v1.json, pinned by sha256 in both repositories) and
+ * checked against every newer version at hand; rerun the check when Node, Python, ICU or Postgres moves.
  *
  * THE SELLER KEY (S1), as the backend's domain.py
  * -----------------------------------------------
@@ -141,10 +141,10 @@ const BRAND_SUFFIX_STRIPPED = new Set(BRAND_SUFFIX_TOKENS.map((t) => rstripChars
 
 /**
  * Code points whose NFKC, lower case, combining class or effect on a final sigma can differ between the Unicode
- * versions the copies use (the backend's Python 3.11 is 14.0, its database's NFKC 15.1 and ICU 14.0, Node's ICU
- * its own). A brand whose text holds one gets no key from this copy or the backend's: a write is refused, and a
- * reader asks the database (see versionDependent). Generated from the Unicode tables by the backend's script;
- * pinned here and there by its sha256.
+ * versions the copies use (the backend's Python is Unicode 14.0, the version the rule is built on; its database's NFKC
+ * and ICU; Node's ICU its own). A brand whose text holds one gets no key from this copy or the backend's: a write is
+ * refused, and a reader asks the database (see versionDependent). Generated from the Unicode tables by the backend's
+ * script; pinned here and there by its sha256.
  */
 const VERSION_DEPENDENT = JSON.parse(fs.readFileSync(path.join(__dirname, 'version_dependent_code_points_v1.json'), 'utf8'));
 const VD_STARTS = Int32Array.from(VERSION_DEPENDENT.ranges, ([a]) => Number.parseInt(a, 16));

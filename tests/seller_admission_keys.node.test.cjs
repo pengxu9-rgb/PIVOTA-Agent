@@ -361,6 +361,22 @@ test('the version-dependent list is the generated one, pinned by the backend\'s 
   assert.equal(count, doc.count);
 });
 
+test('the loaded lookup is the file, for every code point', () => {
+  const doc = JSON.parse(fs.readFileSync(VD_PATH, 'utf8'));
+  const wanted = new Uint8Array(0x110000);
+  for (const [a, b] of doc.ranges) wanted.fill(1, Number.parseInt(a, 16), Number.parseInt(b, 16) + 1);
+  const wrong = [];
+  for (let cp = 0; cp < 0x110000; cp += 1) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue; // a lone surrogate is not a code point a string can hold alone
+    if (keys.versionDependent(String.fromCodePoint(cp)) !== (wanted[cp] === 1)) wrong.push(cp.toString(16));
+    if (wrong.length > 10) break;
+  }
+  assert.deepEqual(wrong, []);
+  // The last range, whose loss a hash of the file would not notice.
+  const last = Number.parseInt(doc.ranges[doc.ranges.length - 1][1], 16);
+  assert.equal(sellerBrandKey(`Brand${String.fromCodePoint(last)}`), null);
+});
+
 test('a brand holding a version-dependent code point gets no key, and is told apart from no brand', () => {
   for (const cp of [0x1E030, 0x1CCD6, 0x10D50, 0xA7CB, 0x1171E, 0x0295, 0x31350, 0x2EBF0]) {
     const raw = `Brand${String.fromCodePoint(cp)}Alpha`;
@@ -383,12 +399,13 @@ test('no shared case is version-dependent', () => {
 });
 
 test('TRIPWIRE: the Unicode and ICU of this Node, against the versions the list was checked with', () => {
-  // The list was checked against Unicode 15.0 and 16.0, and 17.0's lower case and final sigma (ICU 78); it holds while this runtime's
-  // Unicode is one of those or 14.0, as far as Unicode's normalization and case stability hold. A newer Node:
-  // rerun the backend's generator check with that version's tables, then add it here.
+  // Only versions a check has run on: 14.0 (the rule's own), 15.0 and 16.0 (the backend's generator, with Python's
+  // tables) and 17.0 (with ICU 78's tables, by a one-off Node run, not by the generator: each code point's NFKC and
+  // lower case alone and its effect on a capital sigma beside 'a', nothing outside the set). A newer Node or a new ICU
+  // in a 20.x release fails here: check that version the same way, then add it.
   const { unicode, icu } = process.versions;
   console.log(`node ${process.version} unicode ${unicode} icu ${icu}`); // eslint-disable-line no-console
-  assert.ok(['14.0', '15.0', '15.1', '16.0'].includes(unicode), `Unicode ${unicode}: not checked`);
+  assert.ok(['14.0', '15.0', '16.0', '17.0'].includes(unicode), `Unicode ${unicode}: not checked`);
   assert.ok(icu, 'Node without ICU: String.prototype.normalize is not reliable');
 });
 
@@ -398,10 +415,15 @@ test('the backend\'s answers over a random corpus (tests/fixtures/seller_admissi
   const corpus = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'seller_admission_key_corpus_v1.json'), 'utf8'));
   assert.ok(corpus.brands.length >= 3000 && corpus.domains.length >= 3000);
   const wrong = [];
-  for (const [raw, key] of corpus.brands) {
-    const want = keys.versionDependent(raw) ? null : key;
-    if (sellerBrandKey(raw) !== want) wrong.push(['brand', raw, key, sellerBrandKey(raw)]);
+  let versionDependent = 0;
+  for (const [raw, key, vd] of corpus.brands) {
+    // The backend's answers, both of them: its key (null for a version-dependent brand) and is_version_dependent.
+    if (vd) versionDependent += 1;
+    if (sellerBrandKey(raw) !== key || keys.versionDependent(raw) !== vd) {
+      wrong.push(['brand', raw, key, sellerBrandKey(raw), vd, keys.versionDependent(raw)]);
+    }
   }
+  assert.ok(versionDependent >= 100, `only ${versionDependent} version-dependent brands in the corpus`);
   for (const [raw, key, international] of corpus.domains) {
     if (sellerRegistrableDomain(raw) !== key || isInternationalDomain(raw) !== international) {
       wrong.push(['domain', raw, key, sellerRegistrableDomain(raw), international, isInternationalDomain(raw)]);
