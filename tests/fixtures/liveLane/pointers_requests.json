@@ -1,0 +1,380 @@
+{
+ "about": "What the real lane-pointers accepts (200) and refuses (400).",
+ "cases": [
+  {
+   "name": "preflight: no candidate",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "the four keys of one run (two stores, one proven pair)",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1002"
+     },
+     {
+      "seller_domain": "zq-beta.invalid",
+      "store_product_id": "7002",
+      "store_variant_id": "2001"
+     },
+     {
+      "seller_domain": "zq-beta.myshopify.com",
+      "store_product_id": "7002",
+      "store_variant_id": "2001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "one key",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "eight keys",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1000"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1002"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1003"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1004"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1005"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1006"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1007"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "a prod:: anchor",
+   "request": {
+    "anchor": {
+     "product_key": "prod::merch_zq::shopify::1"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "an ext: anchor",
+   "request": {
+    "anchor": {
+     "product_key": "ext:zq:serum-30ml"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 200
+  },
+  {
+   "name": "refused: nine keys",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1000"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1002"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1003"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1004"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1005"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1006"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1007"
+     },
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1008"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: an ext_ anchor",
+   "request": {
+    "anchor": {
+     "product_key": "ext_0123456789abcdef"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a raw store id as the anchor",
+   "request": {
+    "anchor": {
+     "product_key": "7001"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a UPID as the product id",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "gid://shopify/p/ZqUpid1",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a product id with a leading zero",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "07001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a variant id with a query",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "gid://shopify/ProductVariant/1001?shcgid=a"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a www. domain",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "www.zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: one odd domain refuses the whole chunk",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     },
+     {
+      "seller_domain": "zq-tienda.com.ar",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: an unknown member",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001",
+      "title": "x"
+     }
+    ],
+    "market": "US"
+   },
+   "status": 400
+  },
+  {
+   "name": "refused: a lower-case market",
+   "request": {
+    "anchor": {
+     "product_key": "sig_abababababababababababababababab"
+    },
+    "candidates": [
+     {
+      "seller_domain": "zq-alpha.invalid",
+      "store_product_id": "7001",
+      "store_variant_id": "1001"
+     }
+    ],
+    "market": "us"
+   },
+   "status": 400
+  }
+ ],
+ "cases_sha256": "210a55beef0dbad2d7172403e7a84b16428c5ed9d4a1146b3766c8b3dff27394",
+ "generated_by": "scripts/fixtures/live_lane_pointers_fixtures.py",
+ "source": {
+  "commit": "07621d184926ddb17faf5ac41c0be6594c141ea9",
+  "files": {
+   "db/identity_lane_memberships.py": "60a6fc82e4dc4cb0d2b2cf3dc7090771502d28e484cc92483cc50ba18eb1dc1c",
+   "jobs/merchant_protocol_profile_census.py": "7c65222cb8c7a48226dd581aa6fc15e626f3493ba1d2645f3db836249906f145",
+   "routes/identity_lane_intake.py": "f407dc8e894665e10cb436cc8c72bc5180e74857998ba3d911f93d52d96380ea",
+   "services/brand_claim_service.py": "6d0c6a1a5ac9c1c535262caee10e3f0af93a65542817e2a37f988f7eae3b5137",
+   "services/seller_identity.py": "11a44e30dde07fc709090f2a0c18beb8dad472d8d05c77de47c921a7dd3cd6d6"
+  },
+  "repository": "pivota-backend"
+ }
+}

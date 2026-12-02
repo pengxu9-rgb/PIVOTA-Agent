@@ -32405,26 +32405,42 @@ function buildReadStorefrontHandoff(client) {
 // with this gateway's OWN key through the private backend hop, and one line of counts. The door scope
 // (partnerDoorScope) is opened by the door view on the two authenticated partner MCP doors only; a call outside an
 // invoke auth context is treated as synthetic (no lane).
+//
+// LIVE_LANE_SHADOW_STAGES=full (src/services/liveLane/getOffersLiveShadow.js; still shadow, serves nothing): two more
+// backend clients over the same pinned base, key and hop, built on the first such run only: lane-pointers (reads), and
+// the seller live admission, which part 1 asks in the backend's `report` only. The admission client is given no logger:
+// the run's one line carries its counts.
 function buildGetOffersLiveLane(log, deps = {}) {
   const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
   const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
   const hop = deps.privateBackendHop || privateBackendHop;
   const base = deps.baseUrl || PIVOTA_API_BASE;
+  const allowedOrigins = () => {
+    const out = [];
+    try { out.push(new URL(base).origin); } catch { /* no backend origin: nothing is allowed */ }
+    if (hop.enabled && hop.targetOrigin) out.push(hop.targetOrigin);
+    return out;
+  };
+  const authHeaders = () => (PIVOTA_API_KEY
+    ? buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false })
+    : null);
   return createGetOffersLiveLane({
     catalogLane: deps.catalogLane,
     judge: createLiveLaneJudgeClient({
       baseUrl: base,
-      allowedOrigins: () => {
-        const out = [];
-        try { out.push(new URL(base).origin); } catch { /* no backend origin: nothing is allowed */ }
-        if (hop.enabled && hop.targetOrigin) out.push(hop.targetOrigin);
-        return out;
-      },
+      allowedOrigins,
       fetchImpl: hop.wrapFetch(deps.fetchImpl),
-      authHeaders: () => (PIVOTA_API_KEY
-        ? buildInvokeUpstreamAuthHeaders({ forceInternalFallback: true, forwardAgentUserJwt: false, forwardBuyerRef: false })
-        : null),
+      authHeaders,
     }),
+    stageClients: () => {
+      const { createIdentityLaneClient } = require('./services/liveLane/identityLaneClient');
+      const { createSellerAdmissionClient } = require('./services/liveLane/sellerAdmissionClient');
+      const { ADMISSION_CLIENT_MS } = require('./services/liveLane/getOffersLiveShadow');
+      return {
+        pointers: createIdentityLaneClient({ baseUrl: base, allowedOrigins, fetchImpl: hop.wrapFetch(deps.fetchImpl), authHeaders }),
+        admission: createSellerAdmissionClient({ baseUrl: base, fetchImpl: hop.wrapFetch(deps.fetchImpl), authHeaders, timeoutMs: ADMISSION_CLIENT_MS }),
+      };
+    },
     doorCall: partnerDoorCall,
     hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,

@@ -565,6 +565,10 @@ test('no serving: the mapping feeds only the get_offers live-lane shadow, and on
   // The live lane's shadow (LIVE_LANE_SERVE=shadow) maps candidates for the backend judge and counts them; it serves
   // nothing (tests/get_offers_live_lane.node.test.cjs). No other runtime file may use the mapping.
   assert.deepEqual(callers, ['src/services/liveLane/getOffersLiveLane.js'], 'catalogVariantToOffer: only the live-lane shadow');
+  // MARKED results (searchForLiveLane's `markResults`) are a second way to the mapping, without its name: their one
+  // consumer is the five-stage shadow (LIVE_LANE_SHADOW_STAGES=full), which uses them for discovery and serves nothing.
+  const marked = sources.filter(([, src]) => /\bmarkResults\b/.test(src)).map(([rel]) => rel).sort();
+  assert.deepEqual(marked, ['src/services/liveLane/getOffersLiveShadow.js', 'src/services/shopifyGlobalCatalogLane.js']);
   const importers = sources.filter(([, src]) => /(?:require\(\s*|from\s+|import\(\s*)['"][^'"]*shopifyGlobalCatalogLane(?:\.js)?['"]/.test(src)).map(([rel]) => rel);
   assert.deepEqual(importers.sort(), ['mcp-server/src/globalCatalogShadowDoor.js', 'src/services/liveLane/getOffersLiveLane.js']);
   const viewImporters = sources.filter(([, src]) => /(?:require\(\s*|from\s+|import\(\s*)['"][^'"]*globalCatalogShadowDoor(?:\.js)?['"]/.test(src)).map(([rel]) => rel);
@@ -596,7 +600,9 @@ test('partner doors only: the view wraps exactly the /mcp and /ucp/mcp adapters,
     // And the get_offers live-lane shadow, which searches through the lane, and the door scope the view opens for it.
     if (['src/server.js', 'src/config/sandbox.js', 'mcp-server/src/globalCatalogShadowDoor.js', 'src/services/shopifyGlobalCatalogLane.js',
       'mcp-server/src/shopifyCatalogAttribution.js', 'src/services/liveLane/getOffersLiveLane.js',
-      'src/services/liveLane/partnerDoorScope.js'].includes(rel)) continue;
+      'src/services/liveLane/partnerDoorScope.js',
+      // The five-stage shadow (LIVE_LANE_SHADOW_STAGES=full): searches through the lane instance it is handed.
+      'src/services/liveLane/getOffersLiveShadow.js'].includes(rel)) continue;
     assert.equal(/globalCatalogShadow|shopifyGlobalCatalogLane|SHOPIFY_GLOBAL_CATALOG_LANE/.test(text), false, rel);
   }
 });

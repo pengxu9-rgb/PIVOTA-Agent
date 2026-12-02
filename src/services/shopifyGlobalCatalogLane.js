@@ -13,7 +13,8 @@
  * seller admission (ADR-033) at the seller's own door. Neither exists yet, so `on` is NOT a mode here: any value but
  * `shadow` is off, and `on` itself is refused with one warning. No function in this module hands a catalog product,
  * URL, id or price to a caller that serves it. ONE caller receives products: the get_offers live lane's shadow
- * (src/services/liveLane/getOffersLiveLane.js, LIVE_LANE_SERVE=shadow), through `searchForLiveLane` below, which
+ * (src/services/liveLane/getOffersLiveLane.js, LIVE_LANE_SERVE=shadow, and its five-stage form
+ * src/services/liveLane/getOffersLiveShadow.js, LIVE_LANE_SHADOW_STAGES=full), through `searchForLiveLane` below, which
  * judges them through the backend and logs counts; it serves nothing either. catalogVariantToOffer (below) is the
  * mapping both that shadow and the future "on" step use; it is pure and tested.
  *
@@ -59,10 +60,10 @@
  *     SEARCH_SHADOW_FLOOR_SHARE (0.3) of the limit, however many get_offers calls arrive, and uses all 0.5 when the
  *     live lane is idle;
  *   - a live call has its own in-flight slot (MAX_IN_FLIGHT_LIVE), so it never holds the shadow's;
- *   - a live call that timed out on a budget SHORTER than CALL_BUDGET_MS (the rest of the get_offers call's 5 s)
- *     does not count toward the breaker (a slow judge or a late call is not Shopify failing), as the attribution
- *     lookups do for their own shortened budget; and a live call is NEVER the half-open probe: while the breaker is
- *     half-open, live calls are refused and the shadow probes;
+ *   - the get_offers live lane's shadow always asks with the whole CALL_BUDGET_MS, so its timeouts count toward the
+ *     breaker like this shadow's own. A caller that asks with a SHORTER budget does not count on a timeout (a late
+ *     call is not Shopify failing), as the attribution lookups do for their own shortened budget; and a live call is
+ *     NEVER the half-open probe: while the breaker is half-open, live calls are refused and the shadow probes;
  *   - SHOPIFY_GLOBAL_CATALOG_LANE off refuses live calls too: turning this lane off stops every catalog search.
  *
  * THE QUERY SENT (owner decision: scrub, then send). SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `none`
@@ -535,6 +536,14 @@ function createShopifyGlobalCatalogLane(options = {}) {
     try { if (logger && typeof logger.info === 'function') logger.info(fields, msg); } catch { /* never reaches a caller */ }
   };
 
+  /** Whether the shared bucket holds a whole token (refilled to now, as the next take would). Takes nothing. */
+  function sharedTokenReady() {
+    const t = now();
+    if (refilledAtMs === null) return t >= firstTokenAtMs;
+    const elapsed = Math.max(0, t - refilledAtMs);
+    return Math.min(BUCKET_CAPACITY, tokens + (elapsed / 1000) * perInstanceRateRps(envOf())) >= 1 - 1e-9;
+  }
+
   function takeToken() {
     const t = now();
     if (refilledAtMs === null) {
@@ -746,6 +755,12 @@ function createShopifyGlobalCatalogLane(options = {}) {
         http_status: classified.http_status,
         error_code: classified.error_code === undefined ? null : classified.error_code,
         ...(classified.reason === REASON.OK ? { products: classified.products } : {}),
+        // `markResults` (the five-stage shadow, LIVE_LANE_SHADOW_STAGES=full, only): each variant's mapped offer,
+        // MARKED as a catalog result (./liveLane/catalogResultMark.js) here, where the answer was parsed, keyed by the
+        // variant object of `products`. A seller's door is read only for an object in this map.
+        ...(classified.reason === REASON.OK && request.markResults === true
+          ? { resultOf: markedResultsOf(classified.products) }
+          : {}),
       };
     } catch {
       return { reason: 'error', sent: false };
@@ -760,7 +775,26 @@ function createShopifyGlobalCatalogLane(options = {}) {
     };
   }
 
-  return { observe, searchForLiveLane, laneOutcomes, stateForTest };
+  /**
+   * Why searchForLiveLane would refuse NOW, before a query is built, or null: the lane's switch, the query switch, the
+   * breaker, the in-flight slot and both buckets. A read: it takes no token and no slot and counts nothing. The
+   * five-stage shadow asks it before it spends anything on the backend.
+   */
+  function liveSearchRefusal() {
+    try {
+      if (readMode(envOf(), { warn }) !== MODES.SHADOW) return 'catalog_lane_off';
+      if (readQueryMode(envOf()) === QUERY_MODES.NONE) return 'query_withheld';
+      if (breakerRefuses()) return 'breaker_open';
+      if (halfOpen) return 'breaker_half_open';
+      if (liveInFlight >= MAX_IN_FLIGHT_LIVE) return 'in_flight_cap';
+      if (!liveTokenReady() || !sharedTokenReady()) return 'rate_cap';
+      return null;
+    } catch {
+      return 'error';
+    }
+  }
+
+  return { observe, searchForLiveLane, liveSearchRefusal, laneOutcomes, stateForTest };
 }
 
 // --- THE "ON" STEP'S MAPPING (wired to nothing) ------------------------------------------------------------------
@@ -862,17 +896,22 @@ function catalogVariantToOffer(product, variant) {
  * and maps each variant of each product with the pure catalogVariantToOffer, then marks each offer object as a catalog
  * result with a frozen snapshot of what it names (./liveLane/catalogResultMark.js). Only objects that came out of
  * here are results: ADR-033 Amendment 1 item 3 reads a seller's own door only for a seller a catalog answer named.
- * Nothing is kept; wired to nothing yet (the live lane's later step uses it).
+ * Nothing is kept. The five-stage shadow gets the same marked objects from searchForLiveLane (`markResults`).
  */
 function catalogResultsFromAnswer(answer) {
   const classified = classifySearchAnswer(answer);
   if (classified.reason !== REASON.OK) return [];
-  const out = [];
-  for (const product of classified.products) {
+  return [...markedResultsOf(classified.products).values()];
+}
+
+/** Each variant of parsed catalog products -> its mapped offer, MARKED; keyed by the variant object, in order. */
+function markedResultsOf(products) {
+  const out = new Map();
+  for (const product of products) {
     if (!isPlainObject(product)) continue;
     for (const variant of (Array.isArray(product.variants) ? product.variants : []).filter(isPlainObject)) {
       const offer = catalogVariantToOffer(product, variant);
-      if (offer) out.push(markCatalogResult(offer));
+      if (offer) out.set(variant, markCatalogResult(offer));
     }
   }
   return out;

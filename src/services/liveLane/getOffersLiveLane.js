@@ -27,6 +27,8 @@
  *      SHOPIFY_GLOBAL_CATALOG_LANE_QUERY=none withholds it, exactly as for the search shadow.
  *   2. The search: the catalog lane INSTANCE the door view uses (its bucket, in-flight cap, 1.5 s budget and
  *      breaker: Shopify's per-client limit is one limit, so there is never a second bucket), for `country = market`.
+ *      It is given that 1.5 s budget WHOLE, so a live timeout counts toward the breaker like any other; a call with
+ *      under 500 ms of its 5 s left is not searched at all (`budget_spent`).
  *   3. The candidates: each variant mapped by catalogVariantToOffer; a variant whose seller (by any host it is named
  *      by) the answer already served is dropped; at most LIVE_LANE_MAX_STORES distinct seller hosts (default 3) and
  *      at most MAX_CANDIDATES (8) candidates.
@@ -42,6 +44,10 @@
  *      the shared bucket or in-flight cap refused gets no line of its own: it is counted, and at most once a minute
  *      per process one `get_offers_live_lane_shadow_refusals` line carries those counts.
  *
+ * THE FIVE STAGES (LIVE_LANE_SHADOW_STAGES=full, ./getOffersLiveShadow.js): instead of steps 2 to 5, the same sampled
+ * call runs search, door, pointers, judge and admission and logs its own line. Any other value of that setting, unset
+ * included, is the search + judge described here, unchanged.
+ *
  * NOTHING IS KEPT (ADR-031 Am1 item 3, open dependency 1): no DB, cache, file or memo; the catalog's answer is
  * reduced to counts inside the call and dropped. The candidates reach the backend judge only, inside the request.
  */
@@ -54,6 +60,8 @@ const { catalogVariantToOffer, normalOfferDomains, normalHost, CALL_BUDGET_MS, R
 const MODE_FLAG = 'LIVE_LANE_SERVE';
 const MAX_STORES_FLAG = 'LIVE_LANE_MAX_STORES';
 const SAMPLE_FLAG = 'LIVE_LANE_SAMPLE';
+const STAGES_FLAG = 'LIVE_LANE_SHADOW_STAGES';
+const FULL_STAGES = 'full';
 const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
 const ON_REFUSAL = 'serving waits for the seller door read and seller admission';
 
@@ -116,6 +124,11 @@ function sampleOneIn(env = process.env) {
   if (!/^\d+$/.test(raw)) return DEFAULT_SAMPLE_ONE_IN;
   const n = Number(raw);
   return n >= 1 && n <= MAX_SAMPLE_ONE_IN ? n : DEFAULT_SAMPLE_ONE_IN;
+}
+
+/** LIVE_LANE_SHADOW_STAGES, read per call: exactly `full`, or '' (this module's own search + judge). */
+function shadowStages(env = process.env) {
+  return env && env[STAGES_FLAG] === FULL_STAGES ? FULL_STAGES : '';
 }
 
 // --- the query --------------------------------------------------------------------------------------------------
@@ -196,8 +209,9 @@ function candidateListing(offer, product, variant, host) {
 /**
  * The catalog's products -> at most MAX_CANDIDATES candidate Listings from at most `storeCap` distinct sellers the
  * answer did not serve, and counts. Read only; nothing here leaves but the Listings (for the judge) and numbers.
+ * `resultOf` (the five-stage shadow only): each variant's MARKED catalog result; they are answered beside the Listings.
  */
-function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES } = {}) {
+function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null } = {}) {
   const counts = {
     result_count: 0,
     variant_count: 0,
@@ -213,6 +227,7 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
   const sellers = new Map(); // seller key -> served?
   const kept = new Set();
   const listings = [];
+  const results = [];
   for (const product of Array.isArray(products) ? products : []) {
     if (!isObj(product)) continue;
     counts.result_count += 1;
@@ -227,18 +242,19 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
       if (key) sellers.set(key, sellers.get(key) === true || served);
       if (served) { counts.variants_dropped_served += 1; continue; }
       if (!key) { counts.variants_dropped_no_seller += 1; continue; }
-      const offer = catalogVariantToOffer(product, variant);
+      const offer = resultOf ? resultOf.get(variant) : catalogVariantToOffer(product, variant);
       if (!offer) { counts.variants_dropped_unmapped += 1; continue; }
       if (!kept.has(key) && kept.size >= storeCap) { counts.variants_dropped_store_cap += 1; continue; }
       if (listings.length >= MAX_CANDIDATES) { counts.variants_dropped_candidate_cap += 1; continue; }
       kept.add(key);
       listings.push(candidateListing(offer, product, variant, key));
+      results.push(offer);
     }
   }
   counts.seller_count = sellers.size;
   for (const served of sellers.values()) if (!served) counts.new_seller_count += 1;
   counts.stores_kept = kept.size;
-  return { listings, counts };
+  return resultOf ? { listings, counts, results } : { listings, counts };
 }
 
 /** The anchor as it is SENT: every field bounded as a candidate's are, whatever the caller handed in. */
@@ -441,6 +457,7 @@ function summarizeVerdicts(payload, n) {
  *   requestId?: () => string|null,
  *   env?: object, now?: () => number, logger?: object, schedule?: (fn: Function) => void, randomId?: () => string,
  *   random?: () => number,                  // the LIVE_LANE_SAMPLE draw
+ *   stageClients?: () => object,            // LIVE_LANE_SHADOW_STAGES=full only: { pointers, admission }
  * }} options
  */
 function createGetOffersLiveLane(options = {}) {
@@ -504,8 +521,46 @@ function createGetOffersLiveLane(options = {}) {
     return typeof rid === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(rid) ? rid : randomId();
   }
 
+  // The five-stage shadow's own backend clients, built on its first run only (`stageClients`).
+  let stageClients = null;
+  function stageClientsOf() {
+    if (!stageClients) stageClients = typeof options.stageClients === 'function' ? options.stageClients() : {};
+    return isObj(stageClients) ? stageClients : {};
+  }
+
+  /** The seller hosts of the answer, the anchor's included. */
+  function servedHosts({ servedOffers, anchor }) {
+    const served = normalOfferDomains(servedOffers);
+    const anchorHost = isObj(anchor) ? hostOf(anchor.host) : null;
+    if (anchorHost) served.add(anchorHost);
+    return served;
+  }
+
+  /** LIVE_LANE_SHADOW_STAGES=full: the five stages (./getOffersLiveShadow.js), one line. Never rejects. */
+  async function runAllStages(input) {
+    try {
+      const shadow = require('./getOffersLiveShadow');
+      const fields = await shadow.runShadowStages({
+        now, env: envOf, catalogLane: laneOf, judge, searchBudgetMs: CALL_BUDGET_MS, buildAnchorQuery, boundedAnchor,
+        selectCandidates, maxStores, servedHosts, randomId, ...stageClientsOf(),
+      }, input);
+      count(`full:${fields.outcome}`);
+      info(fields, shadow.LINE_MESSAGE);
+      return fields;
+    } catch {
+      const fields = { brand_search_time: 'not_measured', event: 'get_offers_live_lane_shadow_full', outcome: 'error', reason: 'not_started' };
+      count('full:error');
+      info(fields, 'brand_search_time: not_measured; get_offers live lane shadow, all stages');
+      return fields;
+    }
+  }
+
   /** The lane, for one answered call. Resolves to the log line's fields. Never rejects. */
-  async function run({ anchor, market, servedOffers, startedAtMs, requestId: rid } = {}) {
+  async function run(input = {}) {
+    return shadowStages(envOf()) === FULL_STAGES ? runAllStages(input) : runSearchAndJudge(input);
+  }
+
+  async function runSearchAndJudge({ anchor, market, servedOffers, startedAtMs, requestId: rid } = {}) {
     const t0 = now();
     const start = Number.isFinite(startedAtMs) ? startedAtMs : t0;
     const remaining = () => CALL_BUDGET_TOTAL_MS - (now() - start);
@@ -554,16 +609,15 @@ function createGetOffersLiveLane(options = {}) {
       if (!query) { fields.skip_reason = 'anchor_no_title'; return finish('skipped'); }
       const lane = laneOf();
       if (!lane || typeof lane.searchForLiveLane !== 'function') { fields.skip_reason = 'no_catalog_lane'; return finish('skipped'); }
-      const searchBudget = Math.min(CALL_BUDGET_MS, remaining() - JUDGE_MARGIN_MS);
-      if (searchBudget < MIN_STAGE_MS) { fields.skip_reason = 'budget_spent'; return finish('skipped'); }
+      if (remaining() - JUDGE_MARGIN_MS < MIN_STAGE_MS) { fields.skip_reason = 'budget_spent'; return finish('skipped'); }
 
-      const served = normalOfferDomains(servedOffers);
-      const anchorHost = hostOf(anchor.host);
-      if (anchorHost) served.add(anchorHost);
+      const served = servedHosts({ servedOffers, anchor });
       fields.served_host_count = served.size;
 
       const s0 = now();
-      const found = await lane.searchForLiveLane({ query, country: fields.market, budgetMs: searchBudget });
+      // The catalog lane's own call budget, whole, however late this call is: nobody waits for a shadow, a cap shorter
+      // than a real search measures the cap, and a timeout on a shortened cap would never reach the lane's breaker.
+      const found = await lane.searchForLiveLane({ query, country: fields.market, budgetMs: CALL_BUDGET_MS });
       fields.search_ms = Math.max(0, now() - s0);
       fields.search_reason = found && typeof found.reason === 'string' ? found.reason : 'error';
       fields.search_http_status = found && Number.isInteger(found.http_status) ? found.http_status : null;
@@ -636,12 +690,21 @@ function createGetOffersLiveLane(options = {}) {
         if (memo) memo.set(MEMO_SAMPLED, sampled);
       }
       if (!sampled) { count('skipped:not_sampled'); return { reason: 'not_sampled' }; }
+      // A partner's own line (no stored product of ours) runs the five stages on its own brand, title and variant title
+      // (owner 2026-12-02: "Partner's three fields", "Yes, allow the search"), so its anchor is that text, not a served
+      // offer. In P1's mode it is what it always was: the served anchor, or nothing.
+      const partnerLine = input.partnerAnchor === true && shadowStages(envOf()) === FULL_STAGES;
       if (memo) {
         if (memo.get(MEMO_RAN) === true) { count('skipped:already_ran_this_door_call'); return { reason: 'already_ran' }; }
         // A call with no anchor (an empty answer the door may retry) does not use up the door call's run.
-        if (!isObj(input.anchor)) { count('skipped:no_anchor'); return { reason: 'no_anchor' }; }
+        if (partnerLine ? !isObj(input.partnerText) : !isObj(input.anchor)) {
+          count('skipped:no_anchor');
+          return { reason: 'no_anchor' };
+        }
         memo.set(MEMO_RAN, true);
       }
+      // P1's search and judge never see the partner's text: it is handed on to the five stages only.
+      if (!partnerLine && 'partnerText' in input) input = { ...input, partnerText: null };
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }
@@ -668,12 +731,15 @@ module.exports = {
   readMode,
   maxStores,
   sampleOneIn,
+  shadowStages,
+  boundedAnchor,
   safeLabel,
   resetModeWarningsForTest,
   MODES,
   MODE_FLAG,
   MAX_STORES_FLAG,
   SAMPLE_FLAG,
+  STAGES_FLAG,
   DEFAULT_SAMPLE_ONE_IN,
   BACKEND_DEADLINE_SLACK_MS,
   REFUSAL_SUMMARY_EVERY_MS,
