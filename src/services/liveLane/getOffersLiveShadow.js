@@ -408,7 +408,7 @@ async function preflight(ctx, run, anchorKey) {
 // --- search -----------------------------------------------------------------------------------------------------------
 
 /** The catalog's marked results of sellers the answer did not serve, at most MAX_STORES sellers. Null: the run ended. */
-async function searchStage(ctx, queryFrom, run) {
+async function searchStage(ctx, input, run, queryFrom) {
   const { fields } = run;
   if (run.left() < CAP_MS.search) return run.end('budget_spent', 'search');
   const query = ctx.buildAnchorQuery(queryFrom);
@@ -758,7 +758,7 @@ async function allStages(ctx, input, run) {
   const notReady = await preflight(ctx, run, anchorKey);
   if (notReady) return run.end('skipped', notReady);
 
-  const results = await searchStage(ctx, partner ? anchor : input.anchor, run);
+  const results = await searchStage(ctx, input, run, partner ? anchor : input.anchor);
   if (!results) return null;
   if (!results.length) return run.end('no_candidates');
   const accepted = await doorStage(ctx, run, results, { brand: anchor.brand, sanitize: sanitizer.value });

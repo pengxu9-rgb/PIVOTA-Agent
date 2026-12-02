@@ -30,8 +30,9 @@
  *   200 with a well-formed decision   { kind: 'decision', show, tier, reason, checks_stage, mode, written[, would] }
  *                                     (`would`, in `report` only: what `on` would have answered)
  *   404                               { kind: 'off' }: SELLER_ADMISSION_AGENT is off on the backend
- *   409 (a required mode the switch is not in)
+ *   409 to a call that required a mode (the switch is not in it)
  *                                     { kind: 'no_decision', code: 'mode_mismatch', http_status: 409 }
+ *                                     (a 409 to any other call is the line below: http_status)
  *   anything else, a timeout, a malformed 200, no key, no base URL
  *                                     { kind: 'no_decision', code, http_status? }
  * readMode answers { kind: 'mode', mode: 'report' | 'on', live_check_fail_action: 'refuse' | 'hold' }, { kind: 'off' }
@@ -137,7 +138,7 @@ function createSellerAdmissionClient(deps = {}) {
     try { fn.call(logger, { event: 'seller_live_admission_call', ...fields }, 'seller live admission'); } catch { /* never */ }
   }
 
-  async function post(op, path, body, { method = 'POST', parse = decisionOf } = {}) {
+  async function post(op, path, body, { method = 'POST', parse = decisionOf, modeRequired = false } = {}) {
     if (!baseUrl || !fetchImpl || !/^https?:\/\//.test(baseUrl)) {
       log('warn', { op, outcome: KIND.NO_DECISION, code: 'unconfigured' });
       return { result: { kind: KIND.NO_DECISION, code: 'unconfigured' } };
@@ -178,7 +179,7 @@ function createSellerAdmissionClient(deps = {}) {
       log('info', { op, outcome: KIND.OFF, http_status: status });
       return { result: { kind: KIND.OFF } };
     }
-    if (status === 409) {
+    if (status === 409 && modeRequired) { // only a call that required a mode reads a 409 as the mode's
       log('info', { op, outcome: KIND.NO_DECISION, code: 'mode_mismatch', http_status: status });
       return { result: { kind: KIND.NO_DECISION, code: 'mode_mismatch', http_status: status } };
     }
@@ -221,7 +222,7 @@ function createSellerAdmissionClient(deps = {}) {
         read_at: f.read_at,
       },
       ...(requireMode === 'report' ? { require_mode: 'report' } : {}),
-    });
+    }, { modeRequired: requireMode === 'report' });
     if (result.kind === KIND.DECISION && token && result.mode === 'on') {
       admissions.set(result, Object.freeze({ host: read.host, brand: read.brand, market: read.market, token }));
     }

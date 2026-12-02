@@ -267,6 +267,8 @@ describe('payment partners never use the relay', () => {
     'tests/seller_live_checks.node.test.cjs',
     'tests/seller_door_listing.node.test.cjs',
     'tests/get_offers_live_shadow.node.test.cjs',
+    // Reads FLAG_MANIFEST's LIVE_LANE_SHADOW_STAGES row, which names MERCHANT_DOOR_RELAY=on. It makes no relay call.
+    'tests/get_offers_live_lane_wiring.node.test.cjs',
     'tests/door_relay_server.node.test.cjs',
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',

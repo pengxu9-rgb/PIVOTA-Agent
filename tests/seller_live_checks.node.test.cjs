@@ -834,6 +834,7 @@ test('the live admission call may require report: sent as require_mode, and a 40
   assert.deepEqual(await client(b).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode: 'report' }),
     { kind: KIND.NO_DECISION, code: 'mode_mismatch', http_status: 409 });
   assert.equal(b.calls[0].body.require_mode, 'report');
+  assert.equal((await client(b).liveAdmission({ requestId: 'req_0001', doorRead: dr })).code, 'http_status', 'without require_mode a 409 is no mode answer');
   for (const requireMode of [undefined, 'on', '', null]) {
     const b2 = backend({ status: 200, body: { ...DECISION, decision_token: DECISION_TOKEN } });
     await client(b2).liveAdmission({ requestId: 'req_0001', doorRead: dr, requireMode });

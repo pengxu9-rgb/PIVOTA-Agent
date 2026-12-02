@@ -321,7 +321,7 @@ test('a client that tries a third hop is stopped at two', async () => {
 });
 
 for (const [name, over] of [['a lower-case market', { market: 'us' }], ['a three-letter market', { market: 'USA' }],
-  ['no budget', { budgetMs: undefined }], ['a tiny budget', { budgetMs: 199 }]]) {
+  ['no budget', { budgetMs: null }], ['a tiny budget', { budgetMs: 199 }]]) {
   test(`${name}: nothing is read`, async () => {
     const { out, calls } = await read(door(), over);
     assert.ok([SKIP.BAD_INPUT, SKIP.NO_BUDGET].includes(out.skip), out.skip);
