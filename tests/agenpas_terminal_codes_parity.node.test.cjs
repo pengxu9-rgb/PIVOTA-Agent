@@ -34,6 +34,7 @@ const COPY = Object.freeze({
   terms_timed_out: { kind: 'terms_timed_out', title: 'This purchase expired', message: "The terms weren't accepted in time, so nothing was ordered.", retry_hint: true, outcome_unknown: false },
   address_not_collected: { kind: 'address_not_collected', title: "This purchase didn't go through", message: "We can't take the shipping address here any more, so nothing was ordered or charged. Go back to the chat to start again.", retry_hint: true, outcome_unknown: false },
   expired_unused: { kind: 'expired_unused', title: 'This purchase expired', message: "It wasn't completed in time, so nothing was ordered or charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
+  expired_not_ordered: { kind: 'expired_unused', title: 'This purchase expired', message: "It wasn't completed in time, so nothing was ordered. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
   refused_before_order: { kind: 'refused_before_order', title: "This purchase couldn't be started", message: "The store couldn't take this purchase as it was asked for, so nothing was ordered or charged. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
   offer_code_refused: { kind: 'offer_code_refused', title: "The discount code couldn't be used", message: "The discount code wasn't accepted, so the purchase wasn't started and nothing was charged. Go back to the chat to try again without it.", retry_hint: true, outcome_unknown: false },
   details_needed: { kind: 'details_needed', title: 'Some details were missing', message: 'The store needs a bit more information. Go back to the chat to check your details.', retry_hint: true, outcome_unknown: false },
@@ -41,6 +42,7 @@ const COPY = Object.freeze({
   card_not_added: { kind: 'card_not_added', title: "Your card couldn't be used", message: "The card couldn't be set up for this purchase, so the order wasn't placed.", retry_hint: true, outcome_unknown: false },
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
+  not_asked: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.", retry_hint: false, outcome_unknown: false },
   post_checkout_failed: { kind: 'failed', title: "This purchase didn't complete", message: 'Go back to the chat for the latest on this purchase.', retry_hint: false, outcome_unknown: false },
   payment_declined: { kind: 'payment_declined', title: 'Your payment was declined', message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
   checking: { kind: 'outcome_unknown', title: "We're checking with the store", message: "We're checking with the store — don't try again. Your order may already be in progress, and we'll confirm what happened in the chat.", retry_hint: false, outcome_unknown: true },
@@ -50,7 +52,12 @@ const COPY = Object.freeze({
 const PINNED = [
   ['a2a', 'expired', 'shipping_address_expired', 'address_timed_out'],
   ['a2a', 'expired', 'shipping_address_not_collected', 'address_not_collected'],
-  ['a2a', 'expired', 'stale', 'expired_unused'],
+  ['a2a', 'expired', 'stale', 'expired_not_ordered'],
+  ['a2a', 'failed', 'checkout_setup_incomplete', 'not_asked'],
+  ['a2a', 'failed', 'checkout_setup_unrecognised', 'not_asked'],
+  ...['checkout_relay_refused', 'checkout_setup_refused:http_error:400', 'checkout_confirm_refused:http_error:422',
+    'checkout_confirm_total_refused', 'checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled',
+    'token_request_unresolved', 'checkout_token_unavailable'].map((code) => ['a2a', 'failed', code, 'not_submitted']),
   ['a2a', 'failed', 'shipping_market_mismatch', 'details_needed'],
   ['a2a', 'refused', 'checkout_ceiling_unconfigured', 'checkout_refused'],
   // Listed before the backend change that writes them is merged: not in the mirror until it is regenerated there.
@@ -147,6 +154,27 @@ for (const [rail, state, code, copy] of PINNED) {
     assert.equal(view.terminal, true);
   });
 }
+
+test('"we did not ask for the order" only when every failed code is one of the two: beside any other, its own words', () => {
+  const both = (reason, code) => projectPurchaseView({
+    purchase_id: 'pp_aaaaaaaaaaaaaaaaaaaaaaaa', rail: 'a2a', rail_purchase_id: ID.a2a, state: 'failed', poll_after_seconds: null,
+    detail: { id: ID.a2a, merchant_domain: 'merchant.example', refusal_reason: reason, last_error_code: code },
+  }, { purchaseId: ID.a2a }).outcome;
+  for (const own of ['checkout_setup_incomplete', 'checkout_setup_unrecognised']) {
+    for (const other of ['checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled', 'checkout_relay_refused']) {
+      assert.deepEqual(both(other, own), COPY.not_submitted, `${other} + ${own}`);
+      assert.deepEqual(both(own, other), COPY.not_submitted, `${own} + ${other}`);
+    }
+    assert.deepEqual(both(own, null), COPY.not_asked, own);
+    assert.deepEqual(outcome('a2a', 'failed', `paid_sent:1:scheme:${own}`).outcome, COPY.not_asked, own);
+  }
+  assert.deepEqual(both('checkout_setup_incomplete', 'checkout_setup_unrecognised'), COPY.not_asked);
+});
+
+test('"nothing was ordered or charged" is never said of an A2A purchase the sweep ended, and the rp_ rail keeps its words', () => {
+  assert.equal(/charged/.test(outcome('a2a', 'expired', 'stale', 'last_error_code').outcome.message), false);
+  assert.deepEqual(outcome('reap', 'expired', 'hosted_url_expired', 'last_error_code').outcome, COPY.expired_unused);
+});
 
 test('an unrecognised code: "checking" on a failed row only; refused / expired read their own words (both rails)', () => {
   for (const rail of ['a2a', 'reap']) {
