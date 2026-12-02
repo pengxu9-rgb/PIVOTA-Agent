@@ -63,6 +63,8 @@ const COUNTRY_RE = /^[A-Z]{2}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const MAX_NAMES = 60;
 const MAX_SHAPE_NAMES = 20;
+// Codes and key names in an error shape: a short label starting with a letter, no '.' or ':' (so no host or id).
+const CODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const MAX_CODES = 10;
 // Words looked for in a refused tools/list body. Only the matching words are reported, never the body.
 const MENTION_WORDS = Object.freeze([
@@ -211,6 +213,22 @@ function contentTypeClass(v) {
   return 'other';
 }
 
+/** True for a label that looks like a token or id: a long letters+digits run, or many digits. */
+function tokenShaped(s) {
+  if ((s.match(/[0-9]/g) || []).length >= 6) return true;
+  return (s.match(/[A-Za-z0-9]{16,}/g) || []).some((run) => /[A-Za-z]/.test(run) && /[0-9]/.test(run));
+}
+
+/** An error code or key for the shape: itself if label-shaped and not token-shaped, else 'other'. */
+function safeCode(v) {
+  const s = str(v);
+  return CODE_RE.test(s) && !tokenShaped(s) ? s : 'other';
+}
+
+function safeCodes(list) {
+  return list.slice(0, MAX_SHAPE_NAMES).map(safeCode);
+}
+
 /** Name-shaped codes from the places an error answer carries them (JSON-RPC, UCP messages, flat). Never text. */
 function codesOf(r) {
   const out = [];
@@ -218,7 +236,7 @@ function codesOf(r) {
     if (out.length >= MAX_CODES) return;
     if (typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e6) { out.push(v); return; }
     if (typeof v !== 'string') return;
-    const n = safeName(v);
+    const n = safeCode(v);
     if (n !== 'other') out.push(n);
   };
   const err = isPlainObject(r.error) ? r.error : null;
@@ -253,8 +271,8 @@ function errorShape(listed) {
   const lower = text.toLowerCase();
   const shape = { body_kind: kind, body_length: text.length, mentions: MENTION_WORDS.filter((w) => lower.includes(w)) };
   if (kind === 'json' && isPlainObject(r)) {
-    shape.keys = safeNames(Object.keys(r)).slice(0, MAX_SHAPE_NAMES);
-    if (isPlainObject(r.error)) shape.error_keys = safeNames(Object.keys(r.error)).slice(0, MAX_SHAPE_NAMES);
+    shape.keys = safeCodes(Object.keys(r));
+    if (isPlainObject(r.error)) shape.error_keys = safeCodes(Object.keys(r.error));
     shape.codes = codesOf(r);
   }
   return shape;
@@ -543,6 +561,7 @@ module.exports = {
   guardedFetch,
   summarizeProfile,
   errorShape,
+  safeCode,
   contentTypeClass,
   MENTION_WORDS,
   classifyToolsList,

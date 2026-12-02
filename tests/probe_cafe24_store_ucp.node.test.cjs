@@ -311,6 +311,20 @@ test('content-type classes and error shapes of odd bodies', () => {
   const urlKeys = probe.errorShape({ status: 400, response: { 'https://x.example.net/k': 1, error: { 'https://x.example.net/e': 1, code: 'c' } } });
   assert.deepEqual(urlKeys.keys, ['other', 'error']);
   assert.deepEqual(urlKeys.error_keys, ['other', 'code']);
+  const hex40 = 'a'.repeat(4) + '0123456789abcdef0123456789abcdef0123';
+  const uuid = 'a23e4567-e89b-12d3-a456-426614174000';
+  const ids = probe.errorShape({ status: 400, response: {
+    [uuid]: 1, sess_9f3a77c1e2d4b8a0f6c3: 1,
+    error: { 'mall-x.example.com': 1, abcdefghijklmno12: 1, code: 'mall-x.example.com', type: hex40, data: { code: 'invalid_request', type: 'sess_9f3a77c1e2d4b8a0f6c3' } },
+    messages: [{ type: 'error', code: -32600 }, { code: 'store:12345' }],
+  } });
+  assert.deepEqual(ids.keys, ['other', 'other', 'error', 'messages']);
+  assert.deepEqual(ids.codes, ['invalid_request', 'error', -32600]);
+  assert.deepEqual(ids.error_keys, ['other', 'other', 'code', 'type', 'data']);
+  for (const v of ['version_unsupported', 'invalid_request', 'E1001', 'not-found']) assert.equal(probe.safeCode(v), v);
+  for (const v of ['mall-x.example.com', 'a:b', '9abc', hex40, uuid, 'sess_9f3a77c1e2d4b8a0f6c3', 'abcdefghijklmno12', 'x'.repeat(41)]) {
+    assert.equal(probe.safeCode(v), 'other', v);
+  }
   assert.deepEqual(coded.codes.slice(0, 7), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
 });
 
