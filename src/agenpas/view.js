@@ -400,10 +400,13 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // The backend sets no spending limit of its own as the target (the buyer approves the total, the card issuer
+    // authorises it): these codes now mean a total the rail cannot take (a cap an operator set, or a number that
+    // cannot be a price). The copy never says "allowed" or names a limit.
     kind: 'over_approved_amount',
     codes: ['vic_quote_over_limit', 'amount_over_limit'],
-    title: 'The total was higher than allowed',
-    message: "The total came in above the amount that can be approved, so the order wasn't placed.",
+    title: "This total couldn't be approved here",
+    message: "The store's total couldn't be approved through this checkout, so the order wasn't placed. Go back to the chat for other options.",
     retry_hint: false,
   },
   {
