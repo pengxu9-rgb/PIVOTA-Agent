@@ -27,6 +27,9 @@ What it reads (static values only):
 What it cannot read (listed under "dynamic" in the output): codes built at run time from a partner's answer
 (`_error_code(<partner code>)`), and helper arguments it cannot resolve to a literal.
 
+Also the A2A rail's market table, `MARKETS` in services/payment_orchestration/a2a_markets.py (a literal tuple), as
+`a2a_markets`: the gateway's own copies of it are pinned to it (tests/agenpas_rail_markets_parity.node.test.cjs).
+
 HOOK: if the backend ships its own contract file of final codes (`--contract <path in the backend repo>`), its
 per-state lists are merged in, so the test checks the union.
 """
@@ -41,6 +44,7 @@ FINAL = ("failed", "refused", "expired")
 A2A_WORKER = "services/payment_orchestration/a2a_rail_worker.py"
 A2A_SHIPPING = "services/payment_orchestration/a2a_shipping_address.py"
 A2A_LEDGER = "db/a2a_rail_ledger.py"
+A2A_MARKETS = "services/payment_orchestration/a2a_markets.py"
 REAP_SERVICE = "services/reap_agentic_purchase.py"
 REAP_LEDGER = "db/reap_agentic_ledger.py"
 REAP_RECOVERY = "services/reap_checkout_recovery.py"
@@ -295,6 +299,20 @@ def reap(repo, sha, out, dynamic):
     dynamic.append(f"reap/failed {REAP_SERVICE} _error_code(<partner code>): the partner's own codes")
 
 
+def a2a_markets(repo, sha):
+    """`MARKETS` in a2a_markets.py, a literal tuple of codes, in its order. Anything else stops the script."""
+    for node in ast.parse(show(repo, sha, A2A_MARKETS)).body:
+        target = node.target if isinstance(node, ast.AnnAssign) else (
+            node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else None)
+        if isinstance(target, ast.Name) and target.id == "MARKETS":
+            value = ast.literal_eval(node.value)
+            if not (isinstance(value, tuple) and value and all(isinstance(c, str) and re.fullmatch(r"[A-Z]{2}", c)
+                                                               for c in value)):
+                sys.exit(f"{A2A_MARKETS}: MARKETS is not a tuple of two-letter codes")
+            return list(value)
+    sys.exit(f"{A2A_MARKETS}: no MARKETS")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", required=True, help="a pivota-backend checkout (read with git show only)")
@@ -317,6 +335,7 @@ def main():
         "note": "`<arg>` / `<kind>` / `<status>` stand for a run-time segment; every segment is read.",
         **{rail: {state: sorted(codes) for state, codes in by.items()} for rail, by in out.items()},
         "dynamic": sorted(set(d for d in dynamic if d)),
+        "a2a_markets": a2a_markets(args.repo, sha),
     }
     json.dump(doc, sys.stdout, indent=2)
     sys.stdout.write("\n")
