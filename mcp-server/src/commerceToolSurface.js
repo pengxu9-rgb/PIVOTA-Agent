@@ -2190,9 +2190,19 @@ export function toToolError(error) {
     // shipping_country_unsupported: this call opened nothing, but the backend's key-replay check is an unlocked read and
     // its rail choice reads a heartbeat, so a concurrent call with the same key can open a purchase on the other rail
     // while this one is refused. So the same hedge as below: check first; a new key only if the buyer wants that.
+    // The countries come from the backend's refusal (the markets switched on for the A2A rail), never from here: with
+    // none named, the answer names none.
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "shipping_country_unsupported") {
-      body.message = "This purchase can only ship to the United States on this route, so this call opened nothing.";
-      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a US shipping address and only if the buyer wants that, start again with a new idempotency_key";
+      const markets = Array.isArray(error.detail.markets) && error.detail.markets.length > 0
+        && error.detail.markets.length <= 9 && error.detail.markets.every((m) => typeof m === "string" && /^[A-Z]{2}$/.test(m))
+        ? error.detail.markets : null;
+      if (markets) {
+        body.detail.markets = [...markets];
+        body.message = `This purchase can't ship to that country on this route (it ships only to ${markets.join(", ")}), so this call opened nothing.`;
+      } else {
+        body.message = "This purchase can't ship to that country on this route, so this call opened nothing.";
+      }
+      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country this route ships to (detail.markets, when given) and only if the buyer wants that, start again with a new idempotency_key";
     }
     // shipping_market_unknown is raised BEFORE the key lookup: a retry of an earlier call whose outcome was unknown can
     // get it while that earlier purchase exists. So: check first, never "start again with a new key" outright.

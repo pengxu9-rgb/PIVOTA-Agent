@@ -78,6 +78,20 @@ function conflictPurchaseId(body) {
   return found || null;
 }
 
+// The A2A rail's markets (the backend's a2a_markets.MARKETS). A country refusal's `markets` is read only when every
+// entry is one of these, once each: our own codes, never a request value.
+const RAIL_MARKETS = Object.freeze(['US', 'CA', 'AU', 'NZ', 'SG', 'JP', 'KR', 'TW', 'HK']);
+
+/** The markets a 400 `shipping_country_unsupported` names as switched on (`detail.markets`, else `markets`), or null
+ * when absent or not exactly a list of known market codes. */
+function refusalMarkets(body) {
+  if (!isPlainObject(body)) return null;
+  const value = isPlainObject(body.detail) && body.detail.markets !== undefined ? body.detail.markets : body.markets;
+  if (!Array.isArray(value) || value.length === 0 || value.length > RAIL_MARKETS.length) return null;
+  if (!value.every((code) => RAIL_MARKETS.includes(code)) || new Set(value).size !== value.length) return null;
+  return [...value];
+}
+
 /** The rail a purchase id belongs to, or null. */
 function railOf(purchaseId) {
   if (typeof purchaseId !== 'string' || !RAIL_PURCHASE_ID_RE.test(purchaseId)) return null;
@@ -208,6 +222,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
         const existing = conflictPurchaseId(parsed);
         if (existing) refused.existingPurchaseId = existing;
       }
+      // A country refusal names the markets the A2A rail ships to (the backend's, when it sends them).
+      if (reason === 'shipping_country_unsupported') {
+        const markets = refusalMarkets(parsed);
+        if (markets) refused.markets = markets;
+      }
       return refused;
     }
     const code = reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`);
@@ -221,6 +240,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
 module.exports = {
   AGENT_PURCHASES_PATH,
   CREATE_REFUSALS,
+  RAIL_MARKETS,
   RAIL_PURCHASE_ID_RE,
   createAgentPurchaseCreateClient,
   railOf,
