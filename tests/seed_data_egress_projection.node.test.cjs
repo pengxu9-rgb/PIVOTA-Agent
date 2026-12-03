@@ -9,7 +9,9 @@ const {
   projectSeedData,
   projectSeedDataDeep,
   SEED_VARIANT_FIELDS,
-  MAX_WALK_DEPTH,
+  EGRESS_PROJECTION_FAILED_BODY,
+  projectSeedDataBySerializer,
+  projectSeedDataFailClosed,
 } = require('../src/services/seedDataEgressProjection');
 const { projectInvokeResponse } = require('../src/invokeEgress');
 const { buildExternalSeedProduct } = require('../src/services/externalSeedProducts');
@@ -128,12 +130,164 @@ test('a body with no seed_data anywhere comes back as the same object', () => {
   }
 });
 
-test('non-plain objects are passed through, and the walk is bounded', () => {
+const INTERNAL = { price_read: { source: 'refresh_job' }, utm_template: 'utm_source=x', image_url: 'https://cdn.example.com/a.jpg' };
+const PROJECTED = { image_url: 'https://cdn.example.com/a.jpg' };
+const internalSeed = () => JSON.parse(JSON.stringify(INTERNAL));
+
+test('FAIL CLOSED AT DEPTH: a seed_data 40 levels down is projected (there is no depth bound)', () => {
+  let deep = { seed_data: internalSeed() };
+  for (let i = 0; i < 40; i += 1) deep = i % 2 ? { child: deep } : [deep];
+  let node = projectSeedDataDeep(deep);
+  for (let i = 39; i >= 0; i -= 1) node = i % 2 ? node.child : node[0];
+  assert.deepEqual(node.seed_data, PROJECTED);
+  assert.ok(!JSON.stringify(projectSeedDataDeep(deep)).includes('refresh_job'));
+});
+
+test('FAIL CLOSED AT DEPTH: a body deep enough to exhaust the stack is still projected, by the serializer', () => {
+  // Deeper than the recursive walk can go, shallow enough for the native serializer.
+  let deep = { seed_data: internalSeed() };
+  let depth = 0;
+  for (; depth < 20000; depth += 1) deep = { child: deep };
+  let walkThrew = false;
+  try {
+    projectSeedDataDeep(deep);
+  } catch (_) {
+    walkThrew = true;
+  }
+  let serializable = true;
+  try {
+    JSON.stringify(deep);
+  } catch (_) {
+    serializable = false;
+  }
+  const stages = [];
+  const out = projectSeedDataFailClosed(deep, (stage) => stages.push(stage));
+  if (serializable) {
+    const text = JSON.stringify(out);
+    assert.ok(!text.includes('refresh_job'), 'no internal value leaves');
+    assert.ok(text.includes('https://cdn.example.com/a.jpg'), 'the allowlisted value is kept');
+    assert.deepEqual(stages, walkThrew ? ['serializer'] : []);
+  } else {
+    // Unsendable either way: the fixed error body, never the original.
+    assert.deepEqual(out, EGRESS_PROJECTION_FAILED_BODY);
+  }
+});
+
+test('NON-PLAIN CONTAINERS: a class-instance product or wrapper is walked, as res.json writes it', () => {
+  class Product {
+    constructor() {
+      this.id = 'p1';
+      this.seed_data = internalSeed();
+    }
+  }
+  class Envelope {
+    constructor(products) {
+      this.products = products;
+    }
+  }
+  const body = new Envelope([new Product()]);
+  const out = projectSeedDataDeep(body);
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), { products: [{ id: 'p1', seed_data: PROJECTED }] });
+  assert.equal(body.products[0].seed_data.price_read.source, 'refresh_job', 'the input is not mutated');
+  // A Map/Set has no own enumerable keys, so it serialises as {} and carries nothing either way.
+  const nullProto = Object.assign(Object.create(null), { seed_data: internalSeed() });
+  assert.deepEqual(projectSeedDataDeep({ p: nullProto }).p.seed_data, PROJECTED);
+});
+
+test('NON-PLAIN CONTAINERS: an object with toJSON is projected as what toJSON returns', () => {
+  const wrapper = { toJSON: () => ({ products: [{ id: 'p1', seed_data: internalSeed() }] }) };
+  const out = projectSeedDataDeep({ data: wrapper });
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), { data: { products: [{ id: 'p1', seed_data: PROJECTED }] } });
+  // A toJSON with nothing to project keeps the original object (and so its own serialisation).
+  const plain = { toJSON: () => ({ id: 'p2' }) };
+  const body = { data: plain };
+  assert.equal(projectSeedDataDeep(body), body);
+});
+
+test('leaves: Date, Buffer and typed arrays come back as the same objects', () => {
   const date = new Date(0);
+  const buf = Buffer.from('x');
+  const arr = new Uint8Array([1]);
   assert.equal(projectSeedDataDeep(date), date);
-  let deep = { seed_data: { price_read: {} } };
-  for (let i = 0; i < MAX_WALK_DEPTH + 5; i += 1) deep = { child: deep };
-  assert.doesNotThrow(() => projectSeedDataDeep(deep));
+  const body = { date, buf, arr };
+  assert.equal(projectSeedDataDeep(body), body);
+});
+
+test('cycles terminate, and a cyclic body still cannot be sent (so nothing leaks from one)', () => {
+  const product = { id: 'p1', seed_data: internalSeed() };
+  product.self = product;
+  const body = { products: [product] };
+  const out = projectSeedDataDeep(body);
+  assert.deepEqual(out.products[0].seed_data, PROJECTED);
+  assert.throws(() => JSON.stringify(out), TypeError);
+  // Through the fail-closed entry point the outcome is the projected (still cyclic) object, which res.json
+  // refuses exactly as it refused the original.
+  assert.deepEqual(projectSeedDataFailClosed(body).products[0].seed_data, PROJECTED);
+});
+
+test('a shared product object is projected once and both places get the projection', () => {
+  const shared = { id: 'p1', seed_data: internalSeed() };
+  const out = projectSeedDataDeep({ products: [shared], featured: shared });
+  assert.deepEqual(out.products[0].seed_data, PROJECTED);
+  assert.equal(out.featured, out.products[0]);
+  assert.ok(shared.seed_data.price_read, 'the shared input is not mutated');
+});
+
+test('FAIL CLOSED ON THROW: a walk that throws is re-projected by the serializer, never sent raw', () => {
+  let reads = 0;
+  const product = { id: 'p1', seed_data: internalSeed() };
+  Object.defineProperty(product, 'title', {
+    enumerable: true,
+    get() {
+      reads += 1;
+      if (reads === 1) throw new Error('first read throws');
+      return 'Cream';
+    },
+  });
+  const stages = [];
+  const out = projectSeedDataFailClosed({ products: [product] }, (stage) => stages.push(stage));
+  assert.deepEqual(stages, ['serializer']);
+  assert.deepEqual(out, { products: [{ id: 'p1', seed_data: PROJECTED, title: 'Cream' }] });
+});
+
+test('FAIL CLOSED ON THROW: a body nothing can serialise becomes the fixed error body, not the original', () => {
+  const product = { id: 'p1', seed_data: internalSeed() };
+  Object.defineProperty(product, 'title', { enumerable: true, get() { throw new Error('always throws'); } });
+  const stages = [];
+  const out = projectSeedDataFailClosed({ products: [product] }, (stage) => stages.push(stage));
+  assert.deepEqual(stages, ['serializer', 'error_body']);
+  assert.deepEqual(out, EGRESS_PROJECTION_FAILED_BODY);
+  // A throwing report cannot change the outcome.
+  assert.deepEqual(
+    projectSeedDataFailClosed({ products: [product] }, () => { throw new Error('report throws'); }),
+    EGRESS_PROJECTION_FAILED_BODY,
+  );
+});
+
+test('the serializer pass applies the same allowlist as the walk', () => {
+  const body = { products: [{ id: 'p1', seed_data: rawSeedData() }], metadata: { a: 1 } };
+  assert.deepEqual(projectSeedDataBySerializer(body), JSON.parse(JSON.stringify(projectSeedDataDeep(body))));
+  assert.equal(projectSeedDataBySerializer(undefined), undefined);
+});
+
+test('THROUGH THE DOOR: a projector-side throw does not let raw seed_data out of installInvokeEgress', () => {
+  const { installInvokeEgress } = require('../src/invokeEgress');
+  let reads = 0;
+  const product = { id: 'p1', seed_data: internalSeed() };
+  Object.defineProperty(product, 'title', {
+    enumerable: true,
+    get() {
+      reads += 1;
+      if (reads === 1) throw new Error('first read throws');
+      return 'Cream';
+    },
+  });
+  const sent = [];
+  const res = { json(b) { sent.push(JSON.parse(JSON.stringify(b))); return this; }, status() { return this; } };
+  installInvokeEgress(res, { operation: 'get_discovery_feed' });
+  res.json({ products: [product] });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].products[0].seed_data, PROJECTED);
 });
 
 test('the invoke egress projector applies it (the door, not just the helper)', () => {

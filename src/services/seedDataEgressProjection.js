@@ -46,9 +46,6 @@ const SEED_VARIANT_FIELDS = Object.freeze([
   'availability_status',
 ]);
 
-// Deep enough for any real response (products sit 2-5 levels down); a bound so a pathological body can
-// never recurse without limit. Below it the body is passed through unchanged.
-const MAX_WALK_DEPTH = 32;
 
 function isPlainObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -132,18 +129,48 @@ function projectSeedData(seedData) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// What JSON.stringify writes as a value of its own rather than by walking own enumerable keys. A Date or a
+// Buffer has its own toJSON; a typed array or a DataView is written from its indices. None can hold a key.
+function isSerializedLeaf(value) {
+  return value instanceof Date || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+}
+
 // Walk a response body and replace every `seed_data` value, at any depth, with its projection.
+//
+// FAIL CLOSED. This is the anti-leak rule, so the walk follows what the SERIALIZER writes, not a guess at it:
+//   - NO DEPTH BOUND. A bound that passed the subtree below it through unchanged let a seed_data down there
+//     leave whole. A cycle guard takes its place (below). A body deep enough to exhaust the stack throws, and
+//     projectSeedDataFailClosed then projects it through the serializer itself.
+//   - EVERY OBJECT the serializer would walk is walked, not only plain ones. res.json writes a class
+//     instance's own enumerable keys, so a seed_data on a class-instance product or wrapper would otherwise
+//     leave whole. An object with a toJSON method is written as what toJSON returns, so THAT is what is
+//     walked. Only Date / typed arrays / ArrayBuffer (isSerializedLeaf) are left alone.
+//   - A seed_data VALUE that is not a plain object is dropped (projectSeedData), never passed through.
+//
+// CYCLES AND SHARED REFERENCES. A WeakMap remembers what each object became, so an object shared by two
+// products is projected once and both get the same projection. A body cannot be cyclic once serialised,
+// but cached objects can be: on a back-reference the walk returns the object as it is, and the serializer
+// then refuses the cyclic body as it always did. Nothing is sent from a cycle, so nothing leaks from one.
 //
 // COPY-ON-WRITE: response bodies are often shared objects (feed and search caches hand out the same
 // product objects to later requests), so the input is never mutated, and a subtree with no seed_data in it
 // is returned as the SAME reference. A body with no seed_data anywhere therefore comes back as the very
-// object that went in -- byte-identical output, no allocation.
-function projectSeedDataDeep(value, depth = 0) {
-  if (depth > MAX_WALK_DEPTH) return value;
+// object that went in. A subtree that does change is rebuilt as a plain object or array, which serialises
+// exactly as the original did minus the projected seed_data (JSON keeps no prototype).
+function projectSeedDataDeep(value, seen = new WeakMap(), key = '') {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  seen.set(value, value);
+  const result = projectObject(value, seen, key);
+  seen.set(value, result);
+  return result;
+}
+
+function projectObject(value, seen, key) {
   if (Array.isArray(value)) {
     let copy = null;
     for (let i = 0; i < value.length; i += 1) {
-      const next = projectSeedDataDeep(value[i], depth + 1);
+      const next = projectSeedDataDeep(value[i], seen, String(i));
       if (next !== value[i]) {
         if (!copy) copy = value.slice();
         copy[i] = next;
@@ -151,37 +178,88 @@ function projectSeedDataDeep(value, depth = 0) {
     }
     return copy || value;
   }
-  if (!isPlainObject(value)) return value;
+  if (isSerializedLeaf(value)) return value;
+  if (typeof value.toJSON === 'function') {
+    // The serializer writes what toJSON returns, so the projection is taken of that.
+    const serialized = value.toJSON(key);
+    const next = projectSeedDataDeep(serialized, seen, key);
+    return next === serialized ? value : next;
+  }
 
   let copy = null;
-  for (const key of Object.keys(value)) {
-    const current = value[key];
-    let next;
-    if (key === 'seed_data') {
-      next = projectSeedData(current);
+  for (const field of Object.keys(value)) {
+    const current = value[field];
+    if (field === 'seed_data') {
+      const next = projectSeedData(current);
+      if (!copy) copy = { ...value };
       // A missing projection drops the key; even an already-empty seed_data is rewritten so the
       // contract "seed_data on the wire is allowlisted" has no exceptions.
-      if (next === undefined) {
-        if (!copy) copy = { ...value };
-        delete copy[key];
-        continue;
-      }
-    } else {
-      next = projectSeedDataDeep(current, depth + 1);
-      if (next === current) continue;
+      if (next === undefined) delete copy[field];
+      else copy[field] = next;
+      continue;
     }
+    const next = projectSeedDataDeep(current, seen, field);
+    if (next === current) continue;
     if (!copy) copy = { ...value };
-    copy[key] = next;
+    copy[field] = next;
   }
   return copy || value;
 }
 
+// The same rule applied BY the serializer: a JSON.stringify replacer sees every key at every depth exactly as
+// res.json will write it (after toJSON, through class instances, at any depth the serializer can reach).
+// Slower (a full serialise + parse), so it is the fallback, not the path.
+function projectSeedDataBySerializer(body) {
+  if (body === undefined) return body;
+  return JSON.parse(
+    JSON.stringify(body, (field, value) => (field === 'seed_data' ? projectSeedData(value) : value)),
+  );
+}
+
+const EGRESS_PROJECTION_FAILED_BODY = Object.freeze({
+  error: 'EGRESS_PROJECTION_FAILED',
+  message: 'The response could not be completed.',
+});
+
+// THE ENTRY POINT the invoke egress door calls. It never throws, and it never returns an unprojected body:
+//   1. the walk (copy-on-write, identity when there is no seed_data);
+//   2. if the walk throws (a stack-exhausting body, a throwing getter, a throwing toJSON), the serializer
+//      pass above;
+//   3. if that throws too, the body cannot be serialised at all (a cycle, a BigInt, the same throwing
+//      getter), so res.json would have failed on the original body as well: a fixed error body is sent
+//      instead of the original.
+// This matters because the door, by design, sends the UNPROJECTED body when a projector throws (an outage
+// is worse than a leak for its other policies). For seed_data a throw must not become a leak, so no throw
+// leaves this function. `onFallback(stage, err)` is told when steps 2 or 3 are taken.
+function projectSeedDataFailClosed(body, onFallback = null) {
+  const report = (stage, err) => {
+    try {
+      if (typeof onFallback === 'function') onFallback(stage, err);
+    } catch (_) {
+      // a report must never decide what is sent
+    }
+  };
+  try {
+    return projectSeedDataDeep(body);
+  } catch (walkErr) {
+    report('serializer', walkErr);
+  }
+  try {
+    return projectSeedDataBySerializer(body);
+  } catch (serializeErr) {
+    report('error_body', serializeErr);
+  }
+  return { ...EGRESS_PROJECTION_FAILED_BODY };
+}
+
 module.exports = {
+  EGRESS_PROJECTION_FAILED_BODY,
   projectSeedData,
+  projectSeedDataBySerializer,
   projectSeedDataDeep,
+  projectSeedDataFailClosed,
   SEED_IMAGE_FIELDS,
   SEED_IMAGE_OBJECT_URL_FIELDS,
   SEED_SNAPSHOT_TEXT_FIELDS,
   SEED_VARIANT_FIELDS,
-  MAX_WALK_DEPTH,
 };

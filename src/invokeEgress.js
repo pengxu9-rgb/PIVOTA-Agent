@@ -32,7 +32,7 @@
 const crypto = require('crypto');
 const logger = require('./logger');
 const { isLoopbackSelfCall } = require('./attribution/callerLogFields');
-const { projectSeedDataDeep } = require('./services/seedDataEgressProjection');
+const { projectSeedDataFailClosed } = require('./services/seedDataEgressProjection');
 const {
   dropUnopenableLegacySeedRows,
   isLegacySeedProjectedOp,
@@ -128,6 +128,7 @@ function warnEgress(fields, message) {
 // whole (get_discovery_feed 'full', find_products_multi's discovery bridge and creator apparel lane). The
 // backend's projection (pivota-backend services/seed_data_egress_projection.py) covers only the backend's
 // own responses, so it never sees these. Copy-on-write: a body with no seed_data is the same object.
+// It fails closed: no depth bound, every object the serializer writes is walked, and a throw is never a leak.
 //
 // Everything else is the identity, on purpose. Shrinking the rest of the surface is a separate change with a separate
 // blast radius: `destination_url` carries Pivota click attribution (the backend stamps it in
@@ -162,8 +163,16 @@ function logLegacySeedProjection(ctx, counts) {
   }
 }
 
+// Policy 1 must fail CLOSED: when a projector throws, the door below sends the unprojected body (right for
+// its other policies, a leak for this one). projectSeedDataFailClosed never throws and never returns the
+// unprojected body; it falls back to the serializer's own pass, and past that to a fixed error body.
 function projectInvokeResponse(body, ctx = {}) {
-  const seedProjected = projectSeedDataDeep(body);
+  const seedProjected = projectSeedDataFailClosed(body, (stage, err) =>
+    warnEgress(
+      { op: ctx && ctx.operation, door: 'invoke_egress', stage, err: String((err && err.message) || err).slice(0, 200) },
+      'invoke egress: seed_data walk failed; projected by fallback',
+    ),
+  );
   if (!isLegacySeedProjectedOp(ctx && ctx.operation)) return seedProjected;
   const r = projectLegacySeedRows(seedProjected);
   logLegacySeedProjection(ctx, r);
