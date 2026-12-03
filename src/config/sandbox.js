@@ -64,9 +64,10 @@ function agentApiKeyFormatOk(key, env) {
  *     `<tag>---`), so matching the PROJECT part covers every service in the project.
  *
  * THE PROJECT PARTS ARE NOT WRITTEN HERE. This repository is public, and the prod project's number and URL hash
- * have no other reason to be published. What ships is a salted scrypt digest of each (N=2^14, so guessing a
- * 12-digit project number back from its digest is impractical); a host's candidate segments are digested and
- * compared. The four digests are prod hash, prod number, staging hash, staging number, in that order. To check
+ * have no other reason to be published. What ships is a salted scrypt digest of each (N=2^14); a host's candidate
+ * segments are digested and compared. The digests keep the values out of plain sight for a casual reader, nothing
+ * more: they do NOT hide them from someone who sets out to search the space (a project number is 12 digits; the
+ * private-IP digests below cover a far smaller space). The four digests are prod hash, prod number, staging hash, staging number, in that order. To check
  * them against the real values, run tests/partner_sandbox_config.node.test.cjs with
  * SANDBOX_REFUSED_PROJECT_PARTS_FOR_TEST=<the four values, comma-separated, in that order> (never commit them).
  */
@@ -190,7 +191,8 @@ const GUARDED_ZONES = Object.freeze(['pivota.cc', 'agenpaz.com', 'agenpas.com', 
 const RAILWAY_ZONES = Object.freeze(['railway.app', 'railway.internal', 'rlwy.net']);
 const PROD_PROJECT_NAME_RE = /(?<![a-z0-9])(pivota-prod|pivota-staging)(?![a-z0-9])/;
 // Prod's Cloud SQL and Redis and staging's Cloud SQL private IPs, as salted scrypt digests (projectPartDigest), NOT
-// written here: this repository is public. Order: prod SQL, prod Redis, staging SQL. Check them against the real values
+// written here: this repository is public. A casual-reader bar only: they do NOT hide the addresses (the private
+// address space can be searched through these digests in days on one machine). Order: prod SQL, prod Redis, staging SQL. Check them against the real values
 // locally with SANDBOX_REFUSED_IPS_FOR_TEST=<the three, comma-separated, in that order> (never commit them).
 const SHIPPED_REFUSED_IP_DIGESTS = Object.freeze([
   '7970f70f6165b83240176d7802b643a3c768365ef97480f065fbe6268c7a0e11',

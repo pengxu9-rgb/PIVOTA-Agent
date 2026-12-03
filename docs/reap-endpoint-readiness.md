@@ -23,7 +23,7 @@ Set only the authoritative discovery origin on the staging gateway:
 
 ```bash
 gcloud run services update gateway --project=pivota-staging --region=us-west1 \
-  --update-env-vars=UCP_BASE_URL=https://gateway-42ogcsuwxq-uw.a.run.app
+  --update-env-vars=UCP_BASE_URL="$(gcloud run services describe gateway --project=pivota-staging --region=us-west1 --format='value(status.url)')"
 ```
 
 This is a proposed infrastructure mutation, not a command executed by the tests
