@@ -508,6 +508,19 @@ test('HELD beats FAILED in either field and inside one compound code', () => {
   assert.equal(isOutcomeUnknownCode(['checkout_relay_refused', 'checkout_total_unverified']), true);
 });
 
+for (const [field, code, state] of [['last_error_code', 'vic_quote_over_limit', 'failed'],
+  ['refusal_reason', 'amount_over_limit', 'refused']]) {
+  test(`${code}: the total couldn't be approved here, never a limit of ours`, () => {
+    const view = project(unified(state, { poll_after_seconds: null }, { [field]: code }));
+    assert.equal(view.outcome.kind, 'over_approved_amount');
+    assert.equal(view.outcome.title, "This total couldn't be approved here");
+    assert.equal(view.outcome.message,
+      "The store's total couldn't be approved through this checkout, so the order wasn't placed. Go back to the chat for other options.");
+    assert.doesNotMatch(`${view.outcome.title} ${view.outcome.message}`, /allowed|limit|higher than/i);
+    assert.equal(view.outcome.retry_hint, false);
+  });
+}
+
 for (const code of ['checkout_currency_unsupported', 'checkout_ceiling_over_cap', 'checkout_ceiling_over_rail_limit']) {
   test(`REFUSED ${code}: plain refusal wording`, () => {
     const view = project(unified('refused', { poll_after_seconds: null }, { refusal_reason: code }));
