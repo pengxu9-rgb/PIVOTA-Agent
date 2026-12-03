@@ -95,7 +95,7 @@ describe('strict body, checked before the verifier', () => {
     ['a bad seller host', { ...BODY, seller_host: 'localhost' }, 'seller_host_invalid'],
     ['a code with invisible characters', { ...BODY, code: 'SAVE​10' }, 'code_invalid'],
     ['a lowercase market', { ...BODY, market: 'us' }, 'market_invalid'],
-    ['our own host', { ...BODY, seller_host: 'gateway-42ogcsuwxq-uw.a.run.app' }, 'seller_host_refused'],
+    ['our own host', { ...BODY, seller_host: 'gateway-abc123def4-uw.a.run.app' }, 'seller_host_refused'],
     ['a discovery host that is not the seller', { ...BODY, discovery_host: 'other.example' }, 'discovery_host_mismatch'],
     ['a numeric variant', { ...BODY, variant_gid: 44012345678901 }, 'variant_invalid'],
     ['no currency', (({ expected_currency, ...rest }) => rest)(BODY), 'currency_invalid'],

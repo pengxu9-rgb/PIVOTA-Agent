@@ -53,7 +53,7 @@ describe('input is refused before any seller is contacted', () => {
   const cases = {
     seller_host_invalid: [{ sellerHost: '10.0.0.1' }, { sellerHost: 'localhost' }, { sellerHost: 'https://brand.example' }, { sellerHost: 'Brand.example' }, { sellerHost: 'brand.example/x' }],
     // Our own estate and names that are never a merchant (review of gw#2552, P2-2).
-    seller_host_refused: [{ sellerHost: 'mcp.pivota.cc' }, { sellerHost: 'gateway-42ogcsuwxq-uw.a.run.app' }, { sellerHost: 'metadata.google.internal' },
+    seller_host_refused: [{ sellerHost: 'mcp.pivota.cc' }, { sellerHost: 'gateway-abc123def4-uw.a.run.app' }, { sellerHost: 'metadata.google.internal' },
       { sellerHost: 'svc.default.svc.cluster.local' }, { sellerHost: 'printer.local' }, { sellerHost: 'app.localhost' }, { sellerHost: '169.254.169.254.nip.io' }, { sellerHost: 'x.sslip.io' }],
     discovery_host_mismatch: [{ discoveryHost: 'other.example' }, { discoveryHost: 'shop.brand.example' }],
     discovery_host_invalid: [{ discoveryHost: '10.0.0.1' }, { discoveryHost: 7 }],
