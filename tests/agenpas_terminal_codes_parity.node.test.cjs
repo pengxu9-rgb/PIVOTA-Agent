@@ -23,7 +23,7 @@ const {
   projectPurchaseView, isKnownFinalCode, HELD_CODES, FINAL_CHECKING_CODES,
 } = require('../src/agenpas/view');
 
-const PINNED_BACKEND_SHA = 'ec53ab7f6';
+const PINNED_BACKEND_SHA = 'f16728747';
 const MIRROR = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'agenpas_backend_final_codes.backend.json'), 'utf8'));
 const BACKEND = Object.freeze({ a2a: MIRROR.a2a, reap: MIRROR.reap });
 
@@ -45,6 +45,7 @@ const COPY = Object.freeze({
   not_asked: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.", retry_hint: false, outcome_unknown: false },
   post_checkout_failed: { kind: 'failed', title: "This purchase didn't complete", message: 'Go back to the chat for the latest on this purchase.', retry_hint: false, outcome_unknown: false },
   payment_declined: { kind: 'payment_declined', title: 'Your payment was declined', message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
+  market_closed: { kind: 'market_closed', title: "This purchase can't be completed", message: "We can't deliver this order to your country right now, so it has ended. Nothing was ordered and nothing was charged.", retry_hint: false, outcome_unknown: false },
   checking: { kind: 'outcome_unknown', title: "We're checking with the store", message: "We're checking with the store — don't try again. Your order may already be in progress, and we'll confirm what happened in the chat.", retry_hint: false, outcome_unknown: true },
 });
 
@@ -60,6 +61,9 @@ const PINNED = [
     'token_request_unresolved', 'checkout_token_unavailable'].map((code) => ['a2a', 'failed', code, 'not_submitted']),
   ['a2a', 'failed', 'shipping_market_mismatch', 'details_needed'],
   ['a2a', 'refused', 'checkout_ceiling_unconfigured', 'checkout_refused'],
+  // A market switched off after the purchase opened (owner's words 12-01): opened -> refused, needs_payment_method -> failed.
+  ['a2a', 'refused', 'shipping_country_unsupported', 'market_closed'],
+  ['a2a', 'failed', 'shipping_country_unsupported', 'market_closed'],
   // Listed before the backend change that writes them is merged: not in the mirror until it is regenerated there.
   ['a2a', 'expired', 'card_consent_expired', 'terms_timed_out'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
