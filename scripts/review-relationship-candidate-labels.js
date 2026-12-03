@@ -50,7 +50,7 @@ const { REVALIDATION_MISMATCH_MARKER, reviewErrorCodeKey } = require('../src/ser
 
 const { __internal: { inferRelationship } } = require('../src/auroraBff/productRelationshipGraphBuilder');
 const { classifyComplementPair, SAME_JOB_REASON } = require('../src/auroraBff/relationshipComplementPolicy');
-const { fragranceAlternativeRejection } = require('../src/auroraBff/relationshipFragranceProfile');
+const { fragranceAlternativeRejection, scentFamilies } = require('../src/auroraBff/relationshipFragranceProfile');
 const { catalogGateKeys, isNonProductListing, loadCatalogServingGateFailures } = require('../src/auroraBff/relationshipCatalogServingGate');
 
 const REVIEWER_ID = 'codex-gpt-5.5-xhigh';
@@ -67,10 +67,15 @@ const RUBRIC_VERSION = 'v4';
 // 2026-10-31: a grounded quote must read back as itself (groundedQuotes), and an elided passage over the
 // 350-character quote cap is kept as its longest prefix that ends on a whole quoted part (capPassage)
 // instead of being cut mid-word on the next read. What is kept is v3's own grounded text or a whole-part
-// prefix of that same text, and the full passage must still be showable, so against v3's first pass this
-// only REFUSES (a prefix that is not showable, a pair that does not read back). Against what v3
+// prefix of that same text, the full passage must still be showable, and a prefix names no scent family
+// the full passage does not (scentWithin; the fragrance rule also reads every quote where it stands in
+// the product's text, so a prefix ending on 'amber' before 'glass bottle' grounds no amber). So against
+// v3's first pass this only REFUSES (a prefix that is not showable, a prefix that would gain a scent
+// family, a pair that does not read back). Against what v3
 // APPLIED it also admits over-cap passages that apply refused, stored as the prefix; those rows threw
 // before any negative memo was written, so the validator version is unchanged.
+// 2026-12-03: a fragrance quote's families are read from its span in the product's own scent text
+// (quotedScentFamilies), never more than the quote names alone: it only refuses, version unchanged.
 const REVIEW_VALIDATOR_VERSION = 'relgraph_review_validator.v3';
 // A validator change releases only the memos whose rejection it could change. v2 -> v3 changed quote
 // grounding alone, so a v2 memo stays remembered unless it was recommendation_facts_not_supplied: on
@@ -1498,9 +1503,17 @@ function capPassage(passage, parts) {
   const own = [{ norm: normalizeQuoteText(passage), raw: foldQuoteText(passage) }];
   for (let count = parts.length - 1; count >= 1; count -= 1) {
     const prefix = elidedPassage(own, parts.slice(0, count));
-    if (prefix && prefix.length <= QUOTE_MAX_CHARS && own[0].norm.startsWith(normalizeQuoteText(prefix))) return prefix;
+    if (prefix && prefix.length <= QUOTE_MAX_CHARS && own[0].norm.startsWith(normalizeQuoteText(prefix))
+      && scentWithin(prefix, passage)) return prefix;
   }
   return '';
+}
+// A prefix names no scent family its full passage does not: cut before a packaging noun ('… in an amber'
+// out of '… in an amber glass bottle') it would otherwise read as a note. The fragrance rule reads a quote
+// in its source text, so it already refuses that prefix; this keeps the cut itself from adding a family.
+function scentWithin(prefix, passage) {
+  const full = scentFamilies(passage);
+  return [...scentFamilies(prefix)].every((family) => full.has(family));
 }
 // The same passage in the fact's own case and spacing (normalisation only lowercases and respaces).
 function originalPassage(raw, passage) {

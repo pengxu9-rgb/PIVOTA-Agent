@@ -379,3 +379,39 @@ describe('the sync routine relays refused approvals to its own stderr (the revie
     expect(quiet.lines.filter((line) => /RELGRAPH_REVIEW_/.test(line.message || ''))).toEqual([]);
   });
 });
+
+// Review of gw#2522: a whole-part prefix ending on a note word cut before its packaging noun ('… poured
+// into an amber' out of '… poured into an amber glass bottle') named a scent family the full passage did
+// not, so the cap could ADD a family to what v3's first pass judged. Such a prefix is not kept.
+describe('capPassage never keeps a prefix that names a scent family its passage does not', () => {
+  const PGAP = 'Layered slowly over several weeks so that each note settles before the next one is added by hand in small batches at the studio';
+  const P1 = 'Opens with bergamot and fig leaf';
+  const P2 = 'Hand poured into an amber';
+  const P3 = 'Finished with a sandalwood drydown';
+  const description = `${P1}. ${PGAP}. ${P2} glass bottle. ${PGAP}. ${P3}.`;
+  const passage = description.slice(0, -1);
+  test('the amber-glass prefix is refused; the next whole-part prefix is kept', () => {
+    expect(passage.length).toBeGreaterThan(350);
+    const prefixTwo = passage.slice(0, passage.indexOf(P2) + P2.length);
+    expect(prefixTwo.length).toBeLessThanOrEqual(350); // without the scent check this prefix is kept
+    expect(capPassage(passage, [P1, P2, P3])).toBe(P1);
+  });
+  test('a prefix whose families are all in the passage is kept as before', () => {
+    const plain = `${P1}. ${PGAP}. Hand poured into a tall bottle. ${PGAP}. ${P3}`;
+    expect(capPassage(plain, [P1, 'Hand poured into a tall bottle', P3]))
+      .toBe(plain.slice(0, plain.indexOf('tall bottle') + 'tall bottle'.length));
+  });
+});
+
+test('the approval-blocked relay line carries at most 20 label ids, the first 20', () => {
+  const { approvalBlockedRelayLine } = require('../../src/services/relationshipGraphServingProgress');
+  const ids = Array.from({ length: 25 }, (_, i) => `label_${i + 1}`);
+  const line = approvalBlockedRelayLine({ approval_blocked_count: 25, approval_blocked_by_code: { LOW_CONFIDENCE_AI_APPROVAL_BLOCKED: 25 } },
+    { runId: 'run_1', labelIds: ids });
+  expect(line.endsWith('\n')).toBe(true);
+  expect(line.trim().split('\n')).toHaveLength(1);
+  const parsed = JSON.parse(line);
+  expect(parsed.label_ids).toEqual(ids.slice(0, 20));
+  expect(parsed.approval_blocked_count).toBe(25);
+  expect(JSON.parse(approvalBlockedRelayLine({ approval_blocked_by_code: { X: 1 } }, { labelIds: ids.slice(0, 20) })).label_ids).toHaveLength(20);
+});
