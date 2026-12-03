@@ -17,9 +17,9 @@
 // resurfaces at the next site. That is the mechanism behind fixing this class of bug
 // repeatedly and watching it reappear somewhere else.
 //
-// `projectInvokeResponse` carries one policy (legacy seed ids on search responses, below) and is
-// the identity for every other body. Its value is that there is exactly one place to answer the
-// question, and a test that fails if a 97th exit ever bypasses it.
+// `projectInvokeResponse` carries two policies (below): `seed_data` is reduced to an allowlist on
+// every body, and legacy seed ids are projected on search responses. Its value is that there is
+// exactly one place to answer the question, and a test that fails if a 97th exit ever bypasses it.
 //
 // WHY A WRAP RATHER THAN 96 EDITS. Converting every call site to `sendProductsResponse(res, …)`
 // carries real regression risk across 13,000 lines and buys a guarantee that lasts only until
@@ -32,6 +32,7 @@
 const crypto = require('crypto');
 const logger = require('./logger');
 const { isLoopbackSelfCall } = require('./attribution/callerLogFields');
+const { projectSeedDataFailClosed } = require('./services/seedDataEgressProjection');
 const {
   dropUnopenableLegacySeedRows,
   isLegacySeedProjectedOp,
@@ -120,14 +121,23 @@ function warnEgress(fields, message) {
 
 // The one place to decide what may leave the invoke route.
 //
-// IDENTITY BY DESIGN, for now. Shrinking the surface is a separate change with a separate
+// POLICY 1, every body: each `seed_data` value, at any depth, is reduced to an allowlist
+// (src/services/seedDataEgressProjection.js has the list and the consumer each field is kept for).
+// buildExternalSeedProduct attaches the stored external-seed blob to every product it builds, from the
+// gateway's OWN read of external_product_seeds, and several of this route's exits serialize the product
+// whole (get_discovery_feed 'full', find_products_multi's discovery bridge and creator apparel lane). The
+// backend's projection (pivota-backend services/seed_data_egress_projection.py) covers only the backend's
+// own responses, so it never sees these. Copy-on-write: a body with no seed_data is the same object.
+// It fails closed: no depth bound, every object the serializer writes is walked, and a throw is never a leak.
+//
+// Everything else is the identity, on purpose. Shrinking the rest of the surface is a separate change with a separate
 // blast radius: `destination_url` carries Pivota click attribution (the backend stamps it in
 // _attach_connected_product_redirects and the UI reads it for the buy link, JSON-LD, and the
 // SEO canonical), and `platform`/`source` feed the UI's own external-seed predicate in
 // ProductDetailClient.tsx. Removing fields here without settling those consumers would break
 // attribution and the PDP. Land the chokepoint first; decide policy behind it second.
 //
-// ONE POLICY SO FAR, on search responses only (find_products_multi / find_products), for rows with a
+// POLICY 2, on search responses only (find_products_multi / find_products), for rows with a
 // legacy `<slug>:<hex>` seed id under the shared seed seller (src/services/legacySeedIdServability.js,
 // FIX_PLAN D-06). The sync projector below makes such a row advertise an id that opens and removes no
 // field. The async `finalizeInvokeSearchBody` drops only a row that no detail lane can open, and only once
@@ -153,9 +163,18 @@ function logLegacySeedProjection(ctx, counts) {
   }
 }
 
+// Policy 1 must fail CLOSED: when a projector throws, the door below sends the unprojected body (right for
+// its other policies, a leak for this one). projectSeedDataFailClosed never throws and never returns the
+// unprojected body; it falls back to the serializer's own pass, and past that to a fixed error body.
 function projectInvokeResponse(body, ctx = {}) {
-  if (!isLegacySeedProjectedOp(ctx && ctx.operation)) return body;
-  const r = projectLegacySeedRows(body);
+  const seedProjected = projectSeedDataFailClosed(body, (stage, err) =>
+    warnEgress(
+      { op: ctx && ctx.operation, door: 'invoke_egress', stage, err: String((err && err.message) || err).slice(0, 200) },
+      'invoke egress: seed_data walk failed; projected by fallback',
+    ),
+  );
+  if (!isLegacySeedProjectedOp(ctx && ctx.operation)) return seedProjected;
+  const r = projectLegacySeedRows(seedProjected);
   logLegacySeedProjection(ctx, r);
   return r.body;
 }
