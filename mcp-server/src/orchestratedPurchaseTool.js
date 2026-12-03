@@ -292,7 +292,10 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
           ...(created.existingPurchaseId ? { purchase_id: created.existingPurchaseId } : {}),
         });
       }
-      throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code });
+      throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
+        op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
+        ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
+      });
     case "unauthenticated":
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: START_PURCHASE_TOOL, reason: "agent_api_key_required" });
     case "not_available":

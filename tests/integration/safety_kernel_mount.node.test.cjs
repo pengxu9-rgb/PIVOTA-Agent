@@ -393,18 +393,9 @@ describe('strict Safety Kernel mount on /agent/shop/v1/invoke', () => {
           name: 'create_checkout_session',
           arguments: {
             idempotency_key: 'idem_mcp_create_session',
-            user_ref: 'usr_body_attacker',
-            acp_session_id: 'acp_body_attacker',
             quote: {
               merchant_id: 'm_strict',
-              items: [
-                {
-                  product_id: 'p_strict',
-                  variant_id: 'v_strict',
-                  quantity: 1,
-                  amount: 999999,
-                },
-              ],
+              items: [{ product_id: 'p_strict', variant_id: 'v_strict', quantity: 1 }],
               // The MCP door now enforces the same intake the ACP door does: a buyer email and a
               // COMPLETE address (name + address_line1 + city + postal_code + country). A partial
               // address used to price shipping/tax against a destination order-create would reject.
@@ -429,6 +420,51 @@ describe('strict Safety Kernel mount on /agent/shop/v1/invoke', () => {
     assert.equal(result.totals.total, 2900);
     assert.equal(result.currency, 'USD');
     assert.equal(nock.isDone(), true);
+  });
+
+  // Identity and money come from the verified caller and server-side pricing, never from tool
+  // arguments. Since the native tools/call path enforces each schema's additionalProperties:false
+  // (#2103), a body that names its own user_ref / acp_session_id / item amount is REFUSED, naming
+  // the fields, before anything is priced: no quote request reaches the backend.
+  it('remote MCP create_checkout_session refuses caller-supplied identity and amount arguments', async () => {
+    const preview = nock(API_BASE).post('/agent/v2/quotes/preview').reply(200, {});
+
+    const res = await strictHeaders(request(app).post('/mcp'))
+      .send({
+        jsonrpc: '2.0',
+        id: 'mcp-create-session-spoof-1',
+        method: 'tools/call',
+        params: {
+          name: 'create_checkout_session',
+          arguments: {
+            idempotency_key: 'idem_mcp_create_session_spoof',
+            user_ref: 'usr_body_attacker',
+            acp_session_id: 'acp_body_attacker',
+            quote: {
+              merchant_id: 'm_strict',
+              items: [{ product_id: 'p_strict', variant_id: 'v_strict', quantity: 1, amount: 999999 }],
+              customer_email: 'buyer@example.test',
+              shipping_address: {
+                name: 'Strict Buyer',
+                address_line1: '1 Market St',
+                country: 'US',
+                postal_code: '94105',
+                city: 'San Francisco',
+                state: 'CA',
+              },
+            },
+          },
+        },
+      })
+      .expect(200);
+
+    const result = parseMcpToolResult(res);
+    assert.equal(result.error?.code, 'INVALID_ARGUMENTS');
+    assert.match(result.error.message, /"user_ref"/);
+    assert.match(result.error.message, /"acp_session_id"/);
+    assert.match(result.error.message, /"quote\.items\[0\]\.amount"/);
+    assert.equal(result.session_id, undefined);
+    assert.equal(preview.isDone(), false, 'a refused create must not price a quote');
   });
 
   it('remote MCP complete_checkout_session defaults to a hosted Stripe Checkout redirect surface', async () => {
