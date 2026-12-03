@@ -79,7 +79,6 @@ tests/catalog_row_trust_upserter.node.test.cjs
 tests/diagnosis_artifact_store_persistence.node.test.cjs
 tests/diagnosis_v2_orchestrator.node.test.cjs
 tests/diagnosis_v2_routes.node.test.cjs
-tests/integration/safety_kernel_mount.node.test.cjs
 # Found by the first CI run that gated it: five LOAD tests
 # in this file build `productRead: () => new Promise(() => {})` — a read that never settles
 # — and assert on deadline/concurrency behaviour. Green locally and on an unloaded box;

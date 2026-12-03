@@ -417,8 +417,9 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
     // This call opened nothing, but a concurrent call with the same key may have opened a purchase (the backend's
     // key-replay read is unlocked): check first; a new key only if the buyer wants that.
     shipping_country_unsupported: {
-      message: 'This purchase can only ship to the United States on this route, so this call opened nothing.',
-      recovery: 'nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a US shipping address and only if the buyer wants that, start again with a new idempotency_key',
+      // The backend named no markets (an older backend): the answer names no country.
+      message: "This purchase can't ship to that country on this route, so this call opened nothing.",
+      recovery: 'nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country this route ships to (detail.markets, when given) and only if the buyer wants that, start again with a new idempotency_key',
     },
     // Raised BEFORE the key lookup: a purchase from an earlier unknown-outcome call may exist, so check it first.
     shipping_market_unknown: {
@@ -445,6 +446,48 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
   backend.state.post = { status: 409, body: houseError('shipping_country_unsupported', 409) };
   const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
   assert.equal(err.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+});
+
+test('the country refusal names the countries the backend says the route ships to, and only those', async () => {
+  const countryRefusal = (markets, where = 'detail') => {
+    const body = houseError('shipping_country_unsupported', 400);
+    if (where === 'detail') body.detail.markets = markets;
+    else body.markets = markets;
+    return body;
+  };
+  for (const [markets, where, named] of [
+    [['US'], 'detail', ['US']],
+    [['AU', 'CA', 'US'], 'detail', ['AU', 'CA', 'US']],
+    [['US', 'HK'], 'top', ['US', 'HK']],
+    // Not exactly a list of the rail's market codes: nothing is named, never part of it.
+    [['US', 'GB'], 'detail', null], [['us'], 'detail', null], [['US', 'US'], 'detail', null], [[], 'detail', null],
+    ['US', 'detail', null], [[{ code: 'US' }], 'detail', null],
+    [['US', 'CA', 'AU', 'NZ', 'SG', 'JP', 'KR', 'TW', 'HK', 'US'], 'detail', null],
+  ]) {
+    const backend = fakeBackend();
+    backend.state.post = { status: 400, body: countryRefusal(markets, where) };
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    const label = JSON.stringify([markets, where]);
+    assert.equal(err.code, 'OPERATION_NOT_ALLOWED', label);
+    assert.equal(err.detail.refusal_code, 'shipping_country_unsupported', label);
+    if (named) {
+      assert.deepEqual(err.detail.markets, named, label);
+      assert.equal(err.message, `This purchase can't ship to that country on this route (it ships only to ${named.join(', ')}), so this call opened nothing.`, label);
+    } else {
+      assert.equal(err.detail.markets, undefined, label);
+      assert.equal(err.message, "This purchase can't ship to that country on this route, so this call opened nothing.", label);
+    }
+    assert.match(err.recovery, /a shipping address in a country this route ships to \(detail\.markets, when given\)/, label);
+    assert.doesNotMatch(err.message, /United States/, label);
+  }
+  // Another refusal never carries markets, even when the backend's body has them.
+  const backend = fakeBackend();
+  const body = houseError('merchant_not_eligible', 409);
+  body.detail.markets = ['US'];
+  backend.state.post = { status: 409, body };
+  const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+  assert.equal(err.detail.refusal_code, 'merchant_not_eligible');
+  assert.equal(err.detail.markets, undefined);
 });
 
 test('every other answer is an UNKNOWN outcome: retry the same call, never start another', async () => {

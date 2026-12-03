@@ -203,5 +203,16 @@
     "reap/refused services/reap_agentic_purchase.py:4016 refusal_reason",
     "reap/refused services/reap_agentic_purchase.py:4051 last_error_code",
     "reap/refused services/reap_agentic_purchase.py:4051 refusal_reason"
+  ],
+  "a2a_markets": [
+    "US",
+    "CA",
+    "AU",
+    "NZ",
+    "SG",
+    "JP",
+    "KR",
+    "TW",
+    "HK"
   ]
 }
