@@ -476,6 +476,17 @@ its own clock from when it first saw the offer (never from `issued_at`, so a pho
 then it takes the newest offer, clears the tick, restarts the dwell and redraws. It otherwise re-renders only when
 something other than the offer changes, so a tick or focus is never dropped by a poll.
 
+**The card page after its terms (2026-12-07).** On "Add a card", the desktop "Agree and continue" tap also opens the
+payment partner's popup ("Getting the secure page ready…"), and the card page is loaded into it as soon as a read
+carries it: no "Add a card securely" tap. It is given up exactly as the approval popup is: closed if the terms are not
+recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
+it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add a card securely".
+The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
+popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
+"session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
+new URL (an expired one) is loaded into the open window. If the terms are shown again while a
+partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
+
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
 `{step, offer_id, issued_at}` (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
 skips the AgenPaz host whenever AgenPaz is on, consent or not: so with AgenPaz on, a GET to an AgenPaz path that
