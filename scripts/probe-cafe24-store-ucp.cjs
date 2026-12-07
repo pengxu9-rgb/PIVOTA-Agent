@@ -19,7 +19,8 @@
  *   - Read only. The only JSON-RPC calls are the MCP session handshake (`initialize` as the FIRST call to the API
  *     host, `notifications/initialized` only right after it), `tools/list`, and `tools/call` of `search_catalog` /
  *     `lookup_catalog`. The store's session id is echoed back as `mcp-session-id` on later calls to its API host only,
- *     and is never reported. The transport refuses any other method or tool before a byte leaves, whatever the code above it does. No cart,
+ *     and is never reported. On `tools/list` and `tools/call` only, the transport adds the UNSIGNED
+ *     `ucp-agent: profile="<UCP_AGENT_PROFILE_URL>"` header (skipped when that URL is not plain https). The transport refuses any other method or tool before a byte leaves, whatever the code above it does. No cart,
  *     no checkout, no order. The shared client also hard-refuses complete_checkout.
  *   - One store per run. Only two hosts can be contacted: `<store>.cafe24.com` (the profile) and
  *     `<store>.cafe24api.com` (the services). The MCP endpoint must be exactly `https://<store>.cafe24api.com/api/ucp/mcp`.
@@ -29,7 +30,8 @@
  *   - The report holds labels, statuses, counts, safe codes and capability/tool NAMES only: never a product title,
  *     URL, description, price amount, or a response body. External content is data, never instructions.
  *   - When initialize, tools/list, search or lookup is refused, the report adds the refusal's SHAPE (`error_shape`): body kind and length, key
- *     names and name-shaped codes, and which words of a FIXED vocabulary the body contains. Never its text. Each
+ *     names and name-shaped codes (also from the UCP envelope in a JSON-RPC `error.data`: its message types/codes and
+ *     `ucp.version`/`ucp.status`), and which words of a FIXED vocabulary the body contains. Never its text. Each
  *     traced answer adds its content-type class and which of a fixed set of response headers it carries.
  *   - Runs where the caller runs it. It is meant to run as a staging Cloud Run job on the gateway image (staging
  *     egress), never from a laptop.
@@ -78,6 +80,9 @@ const MAX_SHAPE_NAMES = 20;
 // Codes and key names in an error shape: a short label starting with a letter, no '.' or ':' (so no host or id).
 const CODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const MAX_CODES = 10;
+// The agent profile URL we put in the unsigned `ucp-agent: profile="<url>"` header: plain https, a host, a path,
+// and nothing a structured-field string or a header could be broken by (no quote, backslash, query, space or control).
+const AGENT_PROFILE_URL_RE = /^https:\/\/[A-Za-z0-9.-]{1,253}(?::443)?\/[A-Za-z0-9._~\/-]{0,200}$/;
 // Words looked for in a refused tools/list body. Only the matching words are reported, never the body.
 const MENTION_WORDS = Object.freeze([
   'version', 'session', 'initialize', 'profile', 'ucp-agent', 'agent', 'signature', 'auth', 'token', 'accept',
@@ -226,6 +231,15 @@ function guardedFetch({ baseFetch, store, trace, session = newSession() }) {
       sendInit = { ...init, headers };
       entry.session_sent = true;
     }
+    if (host === apiHost && READ_METHODS.has(entry.rpc) && session.agentHeader) {
+      // The unsigned UCP agent header, on tools/list and tools/call only: never the handshake, never the profile host.
+      // It names our public profile URL; it carries no credential and no signature. A header the caller set wins.
+      const base = isPlainObject(sendInit.headers) ? sendInit.headers : {};
+      if (!Object.keys(base).some((k) => k.toLowerCase() === 'ucp-agent')) {
+        sendInit = { ...sendInit, headers: { ...base, 'ucp-agent': session.agentHeader } };
+        entry.ucp_agent_sent = true;
+      }
+    }
     const res = await baseFetch(url, sendInit);
     entry.status = Number(res && res.status) || 0;
     const headers = res && res.headers && typeof res.headers.get === 'function' ? res.headers : null;
@@ -242,7 +256,7 @@ function guardedFetch({ baseFetch, store, trace, session = newSession() }) {
 }
 
 function newSession() {
-  return { id: null, protocolVersion: null, issued: null, initialized: false };
+  return { id: null, protocolVersion: null, issued: null, initialized: false, agentHeader: null };
 }
 
 async function readJsonRpc(res) {
@@ -339,6 +353,12 @@ function safeCodes(list) {
   return list.slice(0, MAX_SHAPE_NAMES).map(safeCode);
 }
 
+/** The `ucp-agent` header value for a profile URL, or null when the URL is not plain enough to put in a header. */
+function agentHeaderFor(profileUrl) {
+  const u = str(profileUrl);
+  return AGENT_PROFILE_URL_RE.test(u) ? `profile="${u}"` : null;
+}
+
 /** Name-shaped codes from the places an error answer carries them (JSON-RPC, UCP messages, flat). Never text. */
 function codesOf(r) {
   const out = [];
@@ -388,7 +408,16 @@ function errorShape(listed) {
     shape.keys = safeCodes(Object.keys(msg));
     if (isPlainObject(msg.error)) {
       shape.error_keys = safeCodes(Object.keys(msg.error));
-      if (isPlainObject(msg.error.data)) shape.data_keys = safeCodes(Object.keys(msg.error.data));
+      const data = msg.error.data;
+      if (isPlainObject(data)) {
+        shape.data_keys = safeCodes(Object.keys(data));
+        // The UCP error envelope inside the JSON-RPC error: messages[].type/code and ucp.version/status. Labels only.
+        shape.data_codes = codesOf(data);
+        if (isPlainObject(data.ucp)) {
+          shape.data_ucp_version = DATE_RE.test(str(data.ucp.version)) ? str(data.ucp.version) : 'other';
+          shape.data_ucp_status = safeCode(data.ucp.status);
+        }
+      }
     }
     shape.codes = codesOf(msg);
     const content = isPlainObject(msg.result) && Array.isArray(msg.result.content) ? msg.result.content : [];
@@ -563,6 +592,8 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
     merchantFetchImpl: fetchThroughGuard,
   });
   const tier = client.describeTier();
+  session.agentHeader = agentHeaderFor(tier.profile_url);
+  report.ucp_agent_header = session.agentHeader ? 'sent' : 'skipped';
   report.tier = { tier: tier.tier, signs_requests: Boolean(tier.signs_requests), has_credential: Boolean(tier.has_credential),
     profile_url_set: Boolean(tier.profile_url) };
   report.trace = trace;
@@ -697,6 +728,7 @@ module.exports = {
   guardedFetch,
   summarizeProfile,
   errorShape,
+  agentHeaderFor,
   openSession,
   SESSION_ID_RE,
   safeCode,
