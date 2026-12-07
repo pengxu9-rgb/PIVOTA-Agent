@@ -1576,6 +1576,9 @@
    */
   function preOpenHosted(kind, shown) {
     if (!isDesktop()) return;
+    // A partner page is open in our window already (the terms shown again over a live card page): the named open would
+    // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
+    if (ui.popup && !windowClosed(ui.popup)) return;
     closePendingPopup();
     var w = null;
     try {
@@ -1609,6 +1612,7 @@
     }
     ui.popup = w;
     ui.popupKind = action.kind;
+    try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
   }
 
@@ -1654,6 +1658,15 @@
     }
     if (isDesktop()) {
       ev.preventDefault();
+      // The partner's page for this step is already open: bring it forward, never load it again. A card session is
+      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck).
+      if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind) {
+        try { ui.popup.focus(); } catch (e) { /* ignore */ }
+        ui.waitingKind = action.kind;
+        render();
+        schedule(POLL_MIN);
+        return;
+      }
       var w = null;
       try {
         w = window.open('', 'agenpas_hosted', 'popup=yes,width=480,height=760');

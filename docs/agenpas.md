@@ -481,6 +481,10 @@ payment partner's popup ("Getting the secure page ready…"), and the card page 
 carries it: no "Add a card securely" tap. It is given up exactly as the approval popup is: closed if the terms are not
 recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
 it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add a card securely".
+The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
+popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
+"session already used"), so a page is loaded only into a new or closed window. If the terms are shown again while a
+partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
 `{step, offer_id, issued_at}` (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
