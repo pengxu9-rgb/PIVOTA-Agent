@@ -252,9 +252,12 @@ test('a refused tools/list reports its shape: kind, length, keys, codes, fixed m
         assert.deepEqual(t.error_shape.keys, ['error']);
         assert.deepEqual(t.error_shape.error_keys, ['code', 'message']);
         assert.deepEqual(t.error_shape.codes, ['version_unsupported']);
-        assert.ok(t.error_shape.mentions.includes('version'));
-        assert.ok(t.error_shape.mentions.includes('unsupported'));
-        assert.ok(!t.error_shape.mentions.includes('session'));
+        // From the message text only: 'unsupported' is in the CODE, so it is not a mention.
+        assert.equal(t.error_shape.mentions, undefined);
+        assert.ok(t.error_shape.message_mentions.includes('version'));
+        assert.ok(t.error_shape.message_mentions.includes('not supported'));
+        assert.ok(!t.error_shape.message_mentions.includes('unsupported'));
+        assert.ok(!t.error_shape.message_mentions.includes('session'));
       },
       ct: 'json',
     },
@@ -483,9 +486,9 @@ test('a refused search reports its shape (codes, data keys, content codes, menti
         assert.deepEqual(s.error_shape.error_keys, ['code', 'message', 'data']);
         assert.deepEqual(s.error_shape.data_keys, ['code', 'supported']);
         assert.deepEqual(s.error_shape.codes, [-32001, 'version_unsupported']);
-        assert.ok(s.error_shape.mentions.includes('version'));
-        assert.ok(s.error_shape.mentions.includes('negotiat'));
-        assert.ok(!s.error_shape.mentions.includes('permission'));
+        assert.ok(s.error_shape.message_mentions.includes('version'));
+        assert.ok(s.error_shape.message_mentions.includes('negotiat'));
+        assert.ok(!s.error_shape.message_mentions.includes('permission'));
       },
     },
     {
@@ -495,16 +498,16 @@ test('a refused search reports its shape (codes, data keys, content codes, menti
         assert.equal(s.error_shape.body_kind, 'event-stream');
         assert.deepEqual(s.error_shape.codes, [-32001, 'auth_required']);
         assert.deepEqual(s.error_shape.data_keys, ['type']);
-        assert.ok(s.error_shape.mentions.includes('permission'));
-        assert.ok(s.error_shape.mentions.includes('denied'));
+        assert.ok(s.error_shape.message_mentions.includes('permission'));
+        assert.ok(s.error_shape.message_mentions.includes('denied'));
       },
     },
     {
-      answer: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ messages: [{ type: 'error', code: 'login_required', content: MARK }] }) }, { type: 'text', text: MARK }] } }),
+      answer: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ messages: [{ type: 'error', code: 'login_required', content: `${MARK} please login first` }] }) }, { type: 'text', text: MARK }] } }),
       check: (s) => {
         assert.notEqual(s.reason, 'ok');
         assert.deepEqual(s.error_shape.content_codes, ['error', 'login_required']);
-        assert.ok(s.error_shape.mentions.includes('login'));
+        assert.ok(s.error_shape.content_mentions.includes('login'));
       },
     },
   ];
@@ -531,7 +534,7 @@ test('a refused lookup reports its shape; an ok search and lookup carry none', a
   assert.equal(r.steps.search.error_shape, undefined);
   assert.equal(r.steps.lookup.reason, 'mcp_error');
   assert.deepEqual(r.steps.lookup.error_shape.codes, [-32602, 'invalid_request']);
-  assert.ok(r.steps.lookup.error_shape.mentions.includes('schema'));
+  assert.ok(r.steps.lookup.error_shape.message_mentions.includes('schema'));
   // Data key names go through the label check like every other key.
   const odd = probe.errorShape({ status: 200, response: { jsonrpc: '2.0', id: 1, error: { code: -32001, data: { 'mall-x.example.com': 1, sess_9f3a77c1e2d4b8a0f6c3: 2, reason: 'x' } } } });
   assert.deepEqual(odd.data_keys, ['other', 'other', 'reason']);
@@ -1101,7 +1104,7 @@ test('a refused search says whether it echoes our profile URL, and names the wid
     { message: `invalid profile url ${ENV.UCP_AGENT_PROFILE_URL}: platform not registered, expected 2026-08-25`, echoes: true,
       words: ['url', 'regist', 'expected', '2026-08-25', 'invalid', 'profile'] },
     { message: 'Profile URL is malformed, missing, or unresolvable', echoes: false, words: ['malformed', 'missing', 'unresolv', 'url'] },
-    { message: 'cached profile from an unknown host is not trusted', echoes: false, words: ['cache', 'known', 'host', 'trust'] },
+    { message: 'cached profile from an unknown host is not trusted', echoes: false, words: ['cache', 'unknown', 'host', 'trust'] },
   ];
   for (const { message, echoes, words } of cases) {
     const store = fakeStore({ search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id,
@@ -1109,11 +1112,88 @@ test('a refused search says whether it echoes our profile URL, and names the wid
     const out = sink();
     await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
     const s = reportOf(out).steps.search.error_shape;
-    assert.equal(s.echoes_profile_url, echoes, message);
-    for (const w of words) assert.ok(s.mentions.includes(w), `${w} not mentioned for: ${message}`);
+    assert.equal(s.body_echoes_profile_url, echoes, message);
+    for (const w of words) assert.ok(s.message_mentions.includes(w), `${w} not mentioned for: ${message}`);
     assert.deepEqual(s.data_codes, ['invalid_profile_url']);
     assert.ok(!out.text().includes(ENV.UCP_AGENT_PROFILE_URL), 'our profile URL reached the output');
     assert.ok(!out.text().includes(message), 'the refusal text reached the output');
   }
-  assert.equal(probe.errorShape({ response: { error: 'x' } }).echoes_profile_url, undefined);
+  assert.equal(probe.errorShape({ response: { error: 'x' } }).body_echoes_profile_url, undefined);
+});
+
+test('mentions come from message text only, per source; keys and codes never count, and words match at a word start', () => {
+  // Every vocabulary word appears as a KEY and inside a CODE; the human text holds exactly one word per source.
+  const keyed = Object.fromEntries(probe.MENTION_WORDS.map((w) => [w, w]));
+  const allWordsCode = probe.MENTION_WORDS.join('_');
+  const body = {
+    jsonrpc: '2.0', id: 1, ...keyed,
+    error: {
+      code: -32001, type: allWordsCode, message: 'the registry refused it', ...keyed,
+      data: {
+        ...keyed,
+        ucp: { version: '2026-08-25', status: 'error' },
+        code: 'invalid_profile_url',
+        messages: [{ type: allWordsCode, code: 'invalid_profile_url', content: 'cache expired', path: 'version profile url' }],
+      },
+    },
+  };
+  const shape = probe.errorShape({ status: 200, response: body });
+  assert.equal(shape.mentions, undefined);
+  assert.deepEqual(shape.message_mentions, ['regist']);
+  assert.deepEqual(shape.data_message_mentions, ['cache']);
+  assert.ok(shape.data_codes.includes('invalid_profile_url'));
+  // R6's real body shape: keys and codes only, no message text: no mentions at all.
+  const r6 = probe.errorShape({ status: 200, response: { jsonrpc: '2.0', id: 1, error: { code: -32001, data: {
+    ucp: { version: '2026-08-25', status: 'error' }, messages: [{ type: 'error', code: 'invalid_profile_url' }] } } } });
+  assert.equal(r6.mentions, undefined);
+  assert.equal(r6.message_mentions, undefined);
+  assert.equal(r6.data_message_mentions, undefined);
+  // A flat string error is human text (R2's 400 body was `{"error":"Session ID required"}`).
+  const flat = probe.errorShape({ status: 400, response: { error: 'Session ID required' } });
+  assert.equal(flat.mentions, undefined);
+  assert.deepEqual(flat.message_mentions, ['session', 'required']);
+  // Word-start matching.
+  const w = (t) => probe.errorShape({ response: { raw: t } }).mentions;
+  assert.deepEqual(w('more information here'), []);
+  assert.deepEqual(w('an unknown platform'), ['unknown']);
+  assert.ok(w('a known platform').includes('known'));
+  assert.deepEqual(w('curl failed'), []);
+  assert.ok(w('the URL is bad').includes('url'));
+  assert.ok(w('not registered').includes('regist'));
+  assert.ok(w('unauthorized').includes('unauth'));
+  assert.ok(!w('unauthorized').includes('auth'));
+  // isError content: plain text items are read whole, JSON items by their message fields only.
+  const content = probe.errorShape({ status: 200, response: { jsonrpc: '2.0', id: 1, result: { isError: true, content: [
+    { type: 'text', text: JSON.stringify({ messages: [{ type: 'fetch', code: 'redirect', content: 'host blocked' }] }) },
+    { type: 'text', text: 'try a different domain' },
+  ] } } });
+  assert.deepEqual(content.content_mentions, ['domain', 'host']);
+});
+
+test('schemaShape walks $defs / definitions and names local references; other references stay true', () => {
+  const shape = probe.schemaShape({
+    type: 'object',
+    properties: {
+      meta: { $ref: '#/$defs/Meta' },
+      other: { $ref: 'https://evil.example/schema.json#/x' },
+      odd: { $ref: '#/$defs/AbCdEfGh0123456789XyZ' },
+      legacy: { $ref: '#/definitions/Catalog' },
+    },
+    $defs: {
+      Meta: { type: 'object', properties: { 'ucp-agent': { type: 'object', required: ['profile'] } }, required: ['ucp-agent'] },
+      'https://evil.example/d': { type: 'string' },
+    },
+    definitions: { Catalog: { type: 'object', description: SCHEMA_MARK } },
+  });
+  const props = Object.fromEntries(shape.properties);
+  assert.deepEqual(props.meta, { ref: 'Meta' });
+  assert.deepEqual(props.other, { ref: true });
+  assert.deepEqual(props.odd, { ref: true });
+  assert.deepEqual(props.legacy, { ref: 'Catalog' });
+  assert.deepEqual(shape.defs.map(([n]) => n), ['Meta', 'other', 'Catalog']);
+  assert.deepEqual(shape.defs[0][1].required, ['ucp-agent']);
+  assert.deepEqual(shape.defs[0][1].properties, [['ucp-agent', { type: 'object', required: ['profile'] }]]);
+  const text = JSON.stringify(shape);
+  assert.ok(!text.includes('evil.example'));
+  assert.ok(!text.includes(SCHEMA_MARK));
 });
