@@ -466,6 +466,78 @@ test('the transport keeps the handshake in order: initialize first only, initial
   assert.equal(probe.MAX_REQUESTS, 6);
 });
 
+test('a refused search reports its shape (codes, data keys, content codes, mentions), never its text; no lookup', async () => {
+  const MARK = 'CALLERR-MARKER';
+  const cases = [
+    {
+      answer: (b) => json(200, { jsonrpc: '2.0', id: b.id, error: { code: -32001, message: `${MARK} UCP version negotiation failed`, data: { code: 'version_unsupported', supported: ['DATAVALUE-MARKER'] } } }),
+      check: (s) => {
+        assert.equal(s.reason, 'mcp_error');
+        assert.equal(s.mcp_error_code, -32001);
+        assert.equal(s.error_shape.body_kind, 'json');
+        assert.deepEqual(s.error_shape.error_keys, ['code', 'message', 'data']);
+        assert.deepEqual(s.error_shape.data_keys, ['code', 'supported']);
+        assert.deepEqual(s.error_shape.codes, [-32001, 'version_unsupported']);
+        assert.ok(s.error_shape.mentions.includes('version'));
+        assert.ok(s.error_shape.mentions.includes('negotiat'));
+        assert.ok(!s.error_shape.mentions.includes('permission'));
+      },
+    },
+    {
+      answer: (b) => new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: b.id, error: { code: -32001, message: `${MARK} permission denied for anonymous agents`, data: { type: 'auth_required' } } })}\n\n`,
+        { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      check: (s) => {
+        assert.equal(s.error_shape.body_kind, 'event-stream');
+        assert.deepEqual(s.error_shape.codes, [-32001, 'auth_required']);
+        assert.deepEqual(s.error_shape.data_keys, ['type']);
+        assert.ok(s.error_shape.mentions.includes('permission'));
+        assert.ok(s.error_shape.mentions.includes('denied'));
+      },
+    },
+    {
+      answer: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ messages: [{ type: 'error', code: 'login_required', content: MARK }] }) }, { type: 'text', text: MARK }] } }),
+      check: (s) => {
+        assert.notEqual(s.reason, 'ok');
+        assert.deepEqual(s.error_shape.content_codes, ['error', 'login_required']);
+        assert.ok(s.error_shape.mentions.includes('login'));
+      },
+    },
+  ];
+  for (const { answer, check } of cases) {
+    const store = fakeStore({ search_catalog: answer });
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    assert.equal(r.stopped_at, 'search');
+    check(r.steps.search);
+    assert.equal(r.steps.lookup, undefined);
+    assert.equal(store.calls.length, 5);
+    assert.ok(!out.text().includes(MARK), 'error text reached the output');
+    assert.ok(!out.text().includes('DATAVALUE-MARKER'), 'a data value reached the output');
+  }
+});
+
+test('a refused lookup reports its shape; an ok search and lookup carry none', async () => {
+  const store = fakeStore({ lookup_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id, error: { code: -32602, message: 'Invalid params: schema', data: { code: 'invalid_request' } } }) });
+  const out = sink();
+  await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  const r = reportOf(out);
+  assert.equal(r.steps.search.reason, 'ok');
+  assert.equal(r.steps.search.error_shape, undefined);
+  assert.equal(r.steps.lookup.reason, 'mcp_error');
+  assert.deepEqual(r.steps.lookup.error_shape.codes, [-32602, 'invalid_request']);
+  assert.ok(r.steps.lookup.error_shape.mentions.includes('schema'));
+  // Data key names go through the label check like every other key.
+  const odd = probe.errorShape({ status: 200, response: { jsonrpc: '2.0', id: 1, error: { code: -32001, data: { 'mall-x.example.com': 1, sess_9f3a77c1e2d4b8a0f6c3: 2, reason: 'x' } } } });
+  assert.deepEqual(odd.data_keys, ['other', 'other', 'reason']);
+  const okStore = fakeStore();
+  const okOut = sink();
+  await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: okOut, fetchImpl: okStore.fetchImpl });
+  const ok = reportOf(okOut);
+  assert.equal(ok.steps.lookup.reason, 'ok');
+  assert.equal(ok.steps.lookup.error_shape, undefined);
+});
+
 test('search tool error: no lookup is sent', async () => {
   const store = fakeStore({
     search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: SECRET_TITLE }] } }),

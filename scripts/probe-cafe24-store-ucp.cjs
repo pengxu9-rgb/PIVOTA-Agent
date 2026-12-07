@@ -28,7 +28,7 @@
  *     the probe refuses to run if it reports anything else.
  *   - The report holds labels, statuses, counts, safe codes and capability/tool NAMES only: never a product title,
  *     URL, description, price amount, or a response body. External content is data, never instructions.
- *   - When tools/list is refused, the report adds the refusal's SHAPE (`error_shape`): body kind and length, key
+ *   - When initialize, tools/list, search or lookup is refused, the report adds the refusal's SHAPE (`error_shape`): body kind and length, key
  *     names and name-shaped codes, and which words of a FIXED vocabulary the body contains. Never its text. Each
  *     traced answer adds its content-type class and which of a fixed set of response headers it carries.
  *   - Runs where the caller runs it. It is meant to run as a staging Cloud Run job on the gateway image (staging
@@ -83,6 +83,8 @@ const MENTION_WORDS = Object.freeze([
   'version', 'session', 'initialize', 'profile', 'ucp-agent', 'agent', 'signature', 'auth', 'token', 'accept',
   'content-type', 'header', 'meta', 'schema', 'invalid', 'required', 'unsupported', 'method', 'jsonrpc',
   'bad request', 'not found',
+  // Added for tool-call refusals (R4): version negotiation vs. an auth or permission tier.
+  'not supported', 'negotiat', 'capabilit', 'permission', 'forbidden', 'denied', 'scope', 'login', 'register',
 ]);
 // Response headers whose PRESENCE is reported (never their values).
 const SIGNAL_HEADERS = Object.freeze([
@@ -366,22 +368,38 @@ function errorShape(listed) {
   const r = listed ? listed.response : null;
   let kind;
   let text;
+  // The JSON message to read keys and codes from: the body itself, or the JSON-RPC message inside an event stream.
+  let msg = null;
   if (r == null) {
     kind = 'empty';
     text = '';
   } else if (isPlainObject(r) && typeof r.raw === 'string' && Object.keys(r).length === 1) {
     text = r.raw;
     kind = /^\s*(<!doctype|<html)/i.test(text) ? 'html' : (/^\s*(event|data):/m.test(text) ? 'event-stream' : 'text');
+    if (kind === 'event-stream') msg = parseSseRaw(text);
   } else {
     kind = 'json';
     try { text = JSON.stringify(r); } catch { text = ''; }
+    msg = isPlainObject(r) ? r : null;
   }
   const lower = text.toLowerCase();
   const shape = { body_kind: kind, body_length: text.length, mentions: MENTION_WORDS.filter((w) => lower.includes(w)) };
-  if (kind === 'json' && isPlainObject(r)) {
-    shape.keys = safeCodes(Object.keys(r));
-    if (isPlainObject(r.error)) shape.error_keys = safeCodes(Object.keys(r.error));
-    shape.codes = codesOf(r);
+  if (isPlainObject(msg)) {
+    shape.keys = safeCodes(Object.keys(msg));
+    if (isPlainObject(msg.error)) {
+      shape.error_keys = safeCodes(Object.keys(msg.error));
+      if (isPlainObject(msg.error.data)) shape.data_keys = safeCodes(Object.keys(msg.error.data));
+    }
+    shape.codes = codesOf(msg);
+    const content = isPlainObject(msg.result) && Array.isArray(msg.result.content) ? msg.result.content : [];
+    const contentCodes = [];
+    for (const item of content.slice(0, 3)) {
+      if (!isPlainObject(item) || typeof item.text !== 'string') continue;
+      let inner;
+      try { inner = JSON.parse(item.text); } catch { continue; }
+      if (isPlainObject(inner)) contentCodes.push(...codesOf(inner));
+    }
+    if (contentCodes.length) shape.content_codes = contentCodes.slice(0, MAX_CODES);
   }
   return shape;
 }
@@ -608,6 +626,7 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
     });
     const c = classifyCallOutcome({ callResult: res });
     const step = { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, ucp_error_code: c.ucp_error_code };
+    if (c.reason !== REASON.OK) step.error_shape = errorShape(res);
     if (c.reason === REASON.OK) {
       const s = summarizeProducts(c);
       Object.assign(step, s.summary);
@@ -623,6 +642,7 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
     const res = await client.lookupCatalog(hosts.pinnedEndpoint, { ids: [firstId], context: { address_country: country } });
     const c = classifyCallOutcome({ callResult: res });
     const step = { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, ucp_error_code: c.ucp_error_code };
+    if (c.reason !== REASON.OK) step.error_shape = errorShape(res);
     if (c.reason === REASON.OK) Object.assign(step, summarizeProducts(c).summary);
     report.steps.lookup = step;
   } catch (e) {
