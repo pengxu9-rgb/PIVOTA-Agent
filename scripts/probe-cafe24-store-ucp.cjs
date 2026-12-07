@@ -34,7 +34,10 @@
  *     `ucp.version`/`ucp.status`), and which words of a FIXED vocabulary the body contains. Never its text. Each
  *     traced answer adds its content-type class and which of a fixed set of response headers it carries.
  *   - Runs where the caller runs it. It is meant to run as a staging Cloud Run job on the gateway image (staging
- *     egress), never from a laptop.
+ *     egress), never from a laptop. Store calls use the gateway's merchant-door transport: direct by default, or the
+ *     merchant door relay when MERCHANT_DOOR_RELAY=on (then every call goes through the relay, and the probe refuses
+ *     to start if MERCHANT_DOOR_RELAY_URL is not valid). The guard above runs first either way. The report's
+ *     `transport` says which path ran (`relay` | `direct`).
  *
  * Usage:
  *   UCP_AGENT_PROFILE_URL=https://<agent profile host>/.well-known/ucp-agent \
@@ -47,10 +50,11 @@
 
 const {
   createUcpBuyerAgentClient,
-  createPublicNetworkFetch,
+  createMerchantDoorFetch,
   TRUST_TIER,
   profileAdvertisesCapability,
 } = require('../src/services/ucpBuyerAgentClient');
+const { merchantDoorRelayMode, validRelayOrigin, MERCHANT_DOOR_RELAY_URL_ENV } = require('../src/services/doorRelay/relayFetch');
 const { classifyCallOutcome, parseSseRaw, REASON } = require('../src/services/cafe24GlobalCatalog');
 const { UCP_SPEC_VERSION } = require('../safety-kernel/src/protocol/ucpSpecVersion.cjs');
 
@@ -688,12 +692,23 @@ function emit(stdout, report) {
   stdout.write(`${PREFIX}_DONE\n`);
 }
 
+/** Which path store calls take: 'direct', 'relay', or 'relay_unconfigured' (on, but no valid URL: refused). */
+function transportFromEnv(env) {
+  if (merchantDoorRelayMode(env) !== 'on') return 'direct';
+  return validRelayOrigin(env && env[MERCHANT_DOOR_RELAY_URL_ENV]) ? 'relay' : 'relay_unconfigured';
+}
+
 async function main(argv = process.argv.slice(2), { env = process.env, stdout = process.stdout, fetchImpl, createClient } = {}) {
   const args = parseArgs(argv);
   const profileUrl = str(env.UCP_AGENT_PROFILE_URL);
   let profileOk = false;
   try { profileOk = new URL(profileUrl).protocol === 'https:'; } catch { profileOk = false; }
   if (!profileOk) args.errors.push('UCP_AGENT_PROFILE_URL must be an https URL');
+  // The transport the merchant-door fetch will take, read from the same process env it reads per call.
+  const transport = transportFromEnv(process.env);
+  if (typeof fetchImpl !== 'function' && transport === 'relay_unconfigured') {
+    args.errors.push('MERCHANT_DOOR_RELAY is on but MERCHANT_DOOR_RELAY_URL is not a valid relay origin');
+  }
   if (args.errors.length) {
     emit(stdout, { verdict: 'INPUT_REFUSED', errors: args.errors });
     return 2;
@@ -704,9 +719,10 @@ async function main(argv = process.argv.slice(2), { env = process.env, stdout = 
       query: args.query,
       country: args.country,
       profileUrl,
-      baseFetch: typeof fetchImpl === 'function' ? fetchImpl : createPublicNetworkFetch(),
+      baseFetch: typeof fetchImpl === 'function' ? fetchImpl : createMerchantDoorFetch(undefined, { timeoutMs: CALL_TIMEOUT_MS }),
       ...(typeof createClient === 'function' ? { createClient } : {}),
     });
+    report.transport = typeof fetchImpl === 'function' ? 'injected' : transport;
     report.verdict = 'RAN';
     emit(stdout, report);
     return 0;
@@ -729,6 +745,7 @@ module.exports = {
   summarizeProfile,
   errorShape,
   agentHeaderFor,
+  transportFromEnv,
   openSession,
   SESSION_ID_RE,
   safeCode,

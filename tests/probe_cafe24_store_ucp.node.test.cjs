@@ -816,3 +816,155 @@ test('a refused search reads the UCP envelope in error.data: message codes, ucp 
     assert.ok(!out.text().includes('AbCdEfGh0123456789XyZ'), 'a token-shaped code reached the output');
   }
 });
+
+// ---- R6: store calls take the gateway's merchant-door transport (direct, or the relay when MERCHANT_DOOR_RELAY=on).
+const nodeHttps = require('node:https');
+const { EventEmitter } = require('node:events');
+const { resetMerchantDoorRelayState, METADATA_IDENTITY_URL } = require('../src/services/doorRelay/relayFetch');
+
+const RELAY = 'https://door-relay.example';
+const RELAY_ENV_KEYS = ['MERCHANT_DOOR_RELAY', 'MERCHANT_DOOR_RELAY_URL'];
+
+function relayJwt() {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  return `${b64({ alg: 'RS256' })}.${b64({ aud: RELAY, exp: Math.floor(Date.now() / 1000) + 3600 })}.c2ln`;
+}
+
+/** Swap node:https.request (direct transport) and globalThis.fetch (metadata + relay); restore afterwards. */
+async function withTransportStubs(relayEnv, body) {
+  const saved = Object.fromEntries(RELAY_ENV_KEYS.map((k) => [k, process.env[k]]));
+  const realFetch = globalThis.fetch;
+  const realRequest = nodeHttps.request;
+  const httpsCalls = [];
+  const fetchCalls = [];
+  const store = fakeStore();
+  for (const k of RELAY_ENV_KEYS) delete process.env[k];
+  Object.assign(process.env, relayEnv);
+  resetMerchantDoorRelayState();
+  nodeHttps.request = (url, opts) => {
+    httpsCalls.push({ hostname: url && url.hostname ? url.hostname : String(url) });
+    const req = new EventEmitter();
+    req.write = () => true;
+    req.destroy = () => {};
+    req.setTimeout = () => req;
+    req.end = () => process.nextTick(() => req.emit('error', Object.assign(new Error('stopped here'), { code: 'ECONNRESET' })));
+    return req;
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    fetchCalls.push({ url: u, init });
+    if (u.startsWith(METADATA_IDENTITY_URL)) return new Response(relayJwt(), { status: 200 });
+    if (u === `${RELAY}/v1/fetch`) {
+      const hop = JSON.parse(init.body);
+      const res = await store.fetchImpl(hop.url, {
+        method: hop.method,
+        headers: Object.fromEntries(hop.headers || []),
+        body: typeof hop.body_b64 === 'string' ? Buffer.from(hop.body_b64, 'base64').toString('utf8') : undefined,
+      });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      return new Response(JSON.stringify({ status: res.status, headers: [...res.headers.entries()], body_b64: bytes.toString('base64') }),
+        { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`unexpected fetch to ${u}`);
+  };
+  try {
+    return await body({ store, httpsCalls, fetchCalls, relayHops: () => fetchCalls.filter((c) => c.url === `${RELAY}/v1/fetch`) });
+  } finally {
+    globalThis.fetch = realFetch;
+    nodeHttps.request = realRequest;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    resetMerchantDoorRelayState();
+  }
+}
+
+test('relay on: every store call goes through the relay, the guard still rules, nothing goes direct', async () => {
+  await withTransportStubs({ MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: RELAY }, async ({ store, httpsCalls, relayHops }) => {
+    const out = sink();
+    const code = await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out });
+    assert.equal(code, 0, out.text());
+    const r = reportOf(out);
+    assert.equal(r.transport, 'relay');
+    assert.equal(r.stopped_at, 'done', out.text());
+    assert.equal(httpsCalls.length, 0, 'a store call went direct');
+    const hops = relayHops().map((c) => JSON.parse(c.init.body));
+    assert.equal(hops.length, 6);
+    assert.deepEqual(hops.map((h) => new URL(h.url).hostname), [PROFILE_HOST, API_HOST, API_HOST, API_HOST, API_HOST, API_HOST]);
+    assert.deepEqual(hops.map((h) => h.method), ['GET', 'POST', 'POST', 'POST', 'POST', 'POST']);
+    // The store saw the same requests as on the direct path: session echoed, the agent header on read calls only.
+    assert.deepEqual(store.calls.map((c) => c.body ? c.body.method : null),
+      [null, 'initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'tools/call']);
+    for (const c of store.calls.slice(2)) assert.equal(c.headers['mcp-session-id'], SESSION_ID);
+    for (const c of store.calls.slice(0, 3)) assert.equal(c.headers['ucp-agent'], undefined);
+    for (const c of store.calls.slice(3)) assert.equal(c.headers['ucp-agent'], `profile="${ENV.UCP_AGENT_PROFILE_URL}"`);
+    assert.equal(r.steps.initialize.session, 'issued');
+    assertAnonymous(store.calls);
+    assertNoSecretsIn(out.text());
+    assert.ok(!out.text().includes('door-relay.example'), 'the relay URL reached the output');
+    assert.ok(!out.text().includes(SESSION_ID));
+  });
+});
+
+test('relay on: the guard refuses before the relay is reached', async () => {
+  await withTransportStubs({ MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: RELAY }, async ({ httpsCalls, relayHops }) => {
+    const out = sink();
+    const createClient = (opts) => ({
+      describeTier: () => ({ tier: 'anonymous', signs_requests: false, has_credential: false, profile_url: opts.profileUrl }),
+      discoverEndpoint: async () => {
+        await opts.merchantFetchImpl('https://elsewhere.example/.well-known/ucp', { method: 'GET' });
+        return null;
+      },
+    });
+    await probe.main(['--store', STORE], { env: ENV, stdout: out, createClient });
+    const r = reportOf(out);
+    assert.equal(r.steps.profile.reason, 'probe_refused');
+    assert.equal(r.trace[0].refused, 'host_not_store');
+    assert.equal(relayHops().length, 0);
+    assert.equal(httpsCalls.length, 0);
+  });
+});
+
+test('relay on without a valid URL: input refused, exit 2, nothing sent anywhere', async () => {
+  for (const url of [undefined, '', 'http://door-relay.example', 'not a url']) {
+    const env = { MERCHANT_DOOR_RELAY: 'on', ...(url === undefined ? {} : { MERCHANT_DOOR_RELAY_URL: url }) };
+    await withTransportStubs(env, async ({ store, httpsCalls, fetchCalls }) => {
+      const out = sink();
+      const code = await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out });
+      assert.equal(code, 2, String(url));
+      const r = reportOf(out);
+      assert.equal(r.verdict, 'INPUT_REFUSED');
+      assert.ok(r.errors.some((e) => e.includes('MERCHANT_DOOR_RELAY')));
+      assert.equal(httpsCalls.length + fetchCalls.length + store.calls.length, 0, String(url));
+    });
+  }
+});
+
+test('relay off: store calls go direct (node:https), the relay and metadata server are never called', async () => {
+  for (const env of [{}, { MERCHANT_DOOR_RELAY: 'off', MERCHANT_DOOR_RELAY_URL: RELAY }]) {
+    await withTransportStubs(env, async ({ httpsCalls, fetchCalls }) => {
+      const out = sink();
+      const code = await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out });
+      assert.equal(code, 0, out.text());
+      const r = reportOf(out);
+      assert.equal(r.transport, 'direct');
+      assert.equal(r.stopped_at, 'profile');
+      assert.equal(fetchCalls.length, 0);
+      assert.ok(httpsCalls.length >= 1);
+      assert.ok(httpsCalls.every((c) => c.hostname === PROFILE_HOST), JSON.stringify(httpsCalls));
+    });
+  }
+});
+
+test('transport labels', () => {
+  assert.equal(probe.transportFromEnv({}), 'direct');
+  assert.equal(probe.transportFromEnv({ MERCHANT_DOOR_RELAY: 'off', MERCHANT_DOOR_RELAY_URL: RELAY }), 'direct');
+  assert.equal(probe.transportFromEnv({ MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: RELAY }), 'relay');
+  assert.equal(probe.transportFromEnv({ MERCHANT_DOOR_RELAY: 'on', MERCHANT_DOOR_RELAY_URL: 'http://door-relay.example' }), 'relay_unconfigured');
+  assert.equal(probe.transportFromEnv({ MERCHANT_DOOR_RELAY: 'on' }), 'relay_unconfigured');
+});
+
+test('an injected fetch is reported as injected', async () => {
+  const store = fakeStore();
+  const out = sink();
+  await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  assert.equal(reportOf(out).transport, 'injected');
+});
