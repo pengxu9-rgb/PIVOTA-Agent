@@ -13,49 +13,54 @@
  * this file follows it. The suffix sets, the generic labels and the brand suffix tokens are pinned by the same
  * digests the backend's tests/test_seller_admission_keys.py holds.
  *
- * Nothing calls this yet (the callers are P5). Nothing here changes what is served.
+ * Nothing calls this yet (the callers are P5), and no reader may compute a key with it where a stored mark or key
+ * exists. Nothing here changes what is served.
  *
- * THE BRAND KEY (S1, Amendment 3 item 7)
- * --------------------------------------
- *     step(raw)           = NFKC(normalize_brand(NFKC(raw without ™))), '' read as null
- *     sellerBrandKey(raw) = step(raw), kept only when step(step(raw)) === step(raw); else null
+ * THE BRAND KEY (S1, Amendment 3 item 7), as the backend's brand_key.py
+ * -------------------------------------------------------------------
+ *     step(raw)           = NFKC(tail(normalize_brand(NFKC(raw without ™, ® and the invisible code points, its
+ *                           blank ones as spaces)))), '' read as null
+ *     sellerBrandKey(raw) = step(raw), kept only when step(step(raw)) === step(raw); else null; and null when raw
+ *                           holds a version-dependent code point (below)
  *
- * In the Python's order: "™" is removed BEFORE NFKC (NFKC spells it "TM"); then NFKC; then the catalog_identity
- * normalize_brand (str.strip, str.lower, "®" and "™" removed, "(r)"/"(tm)" removed, trailing company-suffix
- * tokens popped, whitespace collapsed); then NFKC again (lower-casing NFKC text can leave text that is not NFKC).
- * Lower case, NOT case folding: "ß" stays "ß". `String.prototype.toLowerCase` is the root-locale full mapping,
- * like `str.lower`: a capital sigma ending a word becomes "ς", U+0130 becomes "i" + U+0307. Never
- * `toLocaleLowerCase`: a Turkish locale would lower "I" to dotless "ı".
+ * normalize_brand is catalog_identity's (str.strip, str.lower, "®" and "™" removed, "(r)"/"(tm)" removed,
+ * trailing company-suffix tokens popped, whitespace collapsed), given text whose whitespace runs are already one
+ * space. `tail` takes the commas and company words still at the end, however many. Lower case, NOT case folding:
+ * "ß" stays "ß". `String.prototype.toLowerCase` is the root-locale full mapping, like `str.lower`; never
+ * `toLocaleLowerCase`. Every whitespace step uses PYTHON whitespace (contentKey.js's pythonSplit / pythonStrip),
+ * never JS `\s`. NOT offerSellerIdentity.normalizeBrand: it empties every non-Latin name.
  *
- * Every whitespace step uses PYTHON whitespace (contentKey.js's pythonSplit / pythonStrip, built from the
- * Python-derived table), never JS `\s`: they differ on U+FEFF, U+0085 and U+001C-001F.
+ * VERSION-DEPENDENT CODE POINTS. A brand whose text holds a code point unassigned in Unicode 14.0 (less the invisible
+ * ones and the noncharacters), or U+0295 or U+1171E (assigned, but their category moved later), gets null from
+ * sellerBrandKey, and versionDependent(raw) is true. That null is NOT "no brand": NFKC, lower case and the final sigma
+ * of such text can differ between this runtime, the backend's Python (Unicode 14.0) and its database, so no code copy
+ * computes the key. A writer refuses it; a reader asks the database (seller_exclusion_for_row with the raw text),
+ * within its budget, and treats the exclusion check as unreadable when it cannot (Amendment 3 item 6). The list is
+ * generated from the Unicode tables (version_dependent_code_points_v1.json, pinned by sha256 in both repositories) and
+ * checked against every newer version at hand; rerun the check when Node, Python, ICU or Postgres moves.
  *
- * NOT offerSellerIdentity.normalizeBrand: it empties every non-Latin name.
+ * THE SELLER KEY (S1), as the backend's domain.py
+ * -----------------------------------------------
+ *   * the host: trimmed (Python's whitespace and the other ASCII control characters), trailing dots off, trimmed,
+ *     lower case, every backslash a slash; in a URL (a scheme of letters, digits, "+", "-", ".", starting with a
+ *     letter, then "//") or after a leading "//" the text up to the first "/", "?" or "#", otherwise the same cut
+ *     of the whole text; "://" without such a scheme, or a URL host holding "[" or "]", has none; longer than 1,024
+ *     code points as cut: none; then the text after the last "@", before the first ":", trailing dots off, one
+ *     "www." off; longer than 253: none;
+ *   * etld1's rule over SELLER_SUFFIXES (the public suffixes and the shared hosts): three or more labels whose last
+ *     two are a suffix give the last three, else the last two;
+ *   * none when: the first label is a generic registry label, the result is a suffix, its last label is a number
+ *     (decimal or 0x hexadecimal), it holds anything but a-z, 0-9, "-", "_" and ".", or its first label is empty;
+ *   * and it must be its own key.
+ * NOT `new URL()` (it rewrites a Unicode host to punycode) and NOT urllib's rules (they move with the Python
+ * version), and NOT the gateway's `registrableBase` (it folds a platform tenant to the platform).
  *
- * THE SELLER KEY (S1)
- * -------------------
- *     sellerRegistrableDomain(x) = the registrable domain of x by seller_identity.etld1's rule, with SELLER_SUFFIXES
- *                                  (the public suffixes plus the shared hosts) as its suffix set, kept only when
- *                                  plausible (first label not a generic registry label), not itself a suffix, its
- *                                  last label not all digits, and its own key
- *
- * The host is taken exactly as brand_claim_service.normalize_host takes it, INCLUDING the parts of Python's
- * urllib.parse.urlsplit (3.11) that decide the netloc: the scheme rule, the C0/space lstrip, the removal of tab,
- * CR and LF, the bracket checks (with ipaddress.ip_address's rules) and the NFKC netloc check. Where urlsplit
- * raises ValueError, the Python key is None (and is_international_domain falls back to the raw text), so this
- * file throws and catches the same cases.
- *
- * NOT `new URL()` and NOT the gateway's `registrableBase`. `new URL()` rewrites a Unicode host to punycode and
- * the case file keeps it in Unicode ("bücher-alpha.example"), as the Python does; it also refuses or rewrites
- * inputs urlsplit accepts. `registrableBase` folds a platform tenant ("x.myshopify.com") to the platform.
- *
- * International domains stay as given: a Unicode host keys in Unicode, a punycode host keys in punycode
- * (Amendment 3 item 8 refuses an exclusion for either in phase 1; isInternationalDomain finds them).
- *
- * UNICODE VERSIONS. Node's ICU and the backend's Python (3.11, Unicode 14.0) agree on every code point assigned
- * in both; code points assigned after Unicode 14.0 may lower-case or NFKC-fold here and not there. No case in the
- * shared file uses one.
+ * isInternationalDomain reads the same host as the key, or the text itself where there is none: a non-ASCII
+ * character or an "xn--" label wherever a label can start. Amendment 3 item 8 refuses an exclusion for either.
  */
+
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { pythonSplit, pythonStrip, PY_PAREN_MARK_RE, PY_WS_RUN_RE } = require('../contentKey');
 
@@ -99,11 +104,26 @@ const BRAND_SUFFIX_TOKENS = Object.freeze([
   '®', '™', '(r)', '(tm)',
 ]);
 
-/** brand_key.PRE_NFKC_MARKS: removed before NFKC, which would turn them into letters. */
-const PRE_NFKC_MARKS = Object.freeze(['™']);
+/** brand_key.PRE_NFKC_MARKS: removed before NFKC, with the invisible characters. */
+const PRE_NFKC_MARKS = Object.freeze(['™', '®']);
 
 /** brand_key.WILDCARD_BRAND: the brand key meaning every brand. */
 const WILDCARD_BRAND = '*';
+
+/** brand_key.INVISIBLE_CODE_POINTS, (first, last): removed before NFKC. The case file holds the same list. */
+const INVISIBLE_CODE_POINTS = Object.freeze([
+  [0x0001, 0x0008], [0x000E, 0x001B], [0x007F, 0x0084], [0x0086, 0x009F], [0x00AD, 0x00AD], [0x034F, 0x034F],
+  [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5], [0x180B, 0x180F], [0x200B, 0x200F], [0x202A, 0x202E],
+  [0x2060, 0x206F], [0xFE00, 0xFE0F], [0xFEFF, 0xFEFF], [0xFFF0, 0xFFFC], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A],
+  [0xE0000, 0xE0FFF],
+].map((pair) => Object.freeze(pair)));
+
+/** brand_key.BLANK_CODE_POINTS: read as a space before NFKC (a browser draws a gap for each). */
+const BLANK_CODE_POINTS = Object.freeze([0x2800, 0x3164, 0xFFA0]);
+
+/** brand_key.TAIL_REVERSED: commas and company words at the end, matched on the reversed key. */
+const TAIL_REVERSED = '^[ ,]*([.,]*(cni|cll|dtl|proc|oc|ynapmoc)[ ,]+)*';
+const TAIL_RE = new RegExp(TAIL_REVERSED);
 
 const SELLER_SUFFIX_SET = new Set(SELLER_SUFFIXES);
 const GENERIC_LABEL_SET = new Set(GENERIC_SECOND_LEVEL_LABELS);
@@ -117,7 +137,63 @@ function rstripChars(text, chars) {
 
 const BRAND_SUFFIX_STRIPPED = new Set(BRAND_SUFFIX_TOKENS.map((t) => rstripChars(t, '.,')));
 
+// ── the version-dependent code points ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Code points whose NFKC, lower case, combining class or effect on a final sigma can differ between the Unicode
+ * versions the copies use (the backend's Python is Unicode 14.0, the version the rule is built on; its database's NFKC
+ * and ICU; Node's ICU its own). A brand whose text holds one gets no key from this copy or the backend's: a write is
+ * refused, and a reader asks the database (see versionDependent). Generated from the Unicode tables by the backend's
+ * script; pinned here and there by its sha256.
+ */
+const VERSION_DEPENDENT = JSON.parse(fs.readFileSync(path.join(__dirname, 'version_dependent_code_points_v1.json'), 'utf8'));
+const VD_STARTS = Int32Array.from(VERSION_DEPENDENT.ranges, ([a]) => Number.parseInt(a, 16));
+const VD_ENDS = Int32Array.from(VERSION_DEPENDENT.ranges, ([, b]) => Number.parseInt(b, 16));
+
+function isVersionDependentCodePoint(cp) {
+  let lo = 0;
+  let hi = VD_STARTS.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cp < VD_STARTS[mid]) hi = mid - 1;
+    else if (cp > VD_ENDS[mid]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+/**
+ * True when `raw` holds a version-dependent code point, read on the raw text (before NFKC, which on a newer
+ * Unicode would already have folded it away). For such a brand, sellerBrandKey gives null, and null here does NOT
+ * mean "no brand": a reader must ask the database for the exclusion, and treat the check as unreadable when it
+ * cannot (ADR-033 Amendment 3 item 6). Never read null as "matches only the wildcard".
+ */
+function versionDependent(raw) {
+  if (typeof raw !== 'string') return false;
+  for (const ch of raw) {
+    if (isVersionDependentCodePoint(ch.codePointAt(0))) return true;
+  }
+  return false;
+}
+
 // ── the brand key ─────────────────────────────────────────────────────────────────────────────────────────
+
+/** Before NFKC: the invisible characters and the marks removed, the blank ones read as spaces. */
+const BEFORE_NFKC = new Map();
+for (const [first, last] of INVISIBLE_CODE_POINTS) {
+  for (let cp = first; cp <= last; cp += 1) BEFORE_NFKC.set(cp, '');
+}
+for (const cp of BLANK_CODE_POINTS) BEFORE_NFKC.set(cp, ' ');
+for (const mark of PRE_NFKC_MARKS) BEFORE_NFKC.set(mark.codePointAt(0), '');
+
+function beforeNfkc(raw) {
+  let out = '';
+  for (const ch of raw) {
+    const to = BEFORE_NFKC.get(ch.codePointAt(0));
+    out += to === undefined ? ch : to;
+  }
+  return out;
+}
 
 /** catalog_identity.normalize_brand, with its whole token tuple. */
 function catalogNormalizeBrand(brand) {
@@ -132,195 +208,96 @@ function catalogNormalizeBrand(brand) {
   return pythonStrip(tokens.join(' ').replace(PY_WS_RUN_RE, ' '));
 }
 
+/** brand_key._without_tail: where taking the tail would leave nothing, nothing is taken. */
+function withoutTail(key) {
+  const reversed = Array.from(key).reverse().join('');
+  const taken = TAIL_RE.exec(reversed)[0].length; // ASCII only, so UTF-16 units are code points
+  const kept = key.slice(0, key.length - taken);
+  return kept || key;
+}
+
 function brandKeyStep(raw) {
   if (typeof raw !== 'string') return null;
-  let text = raw;
-  for (const mark of PRE_NFKC_MARKS) text = text.split(mark).join('');
-  const key = catalogNormalizeBrand(text.normalize('NFKC')).normalize('NFKC');
+  const text = beforeNfkc(raw).normalize('NFKC');
+  // Runs of spaces first: the normaliser's own pattern is quadratic in them.
+  const key = withoutTail(catalogNormalizeBrand(pythonSplit(text).join(' '))).normalize('NFKC');
   return key || null;
 }
 
-/** The brand key of `raw`, or null when nothing is left (no admission is written or read for it). */
+/**
+ * The brand key of `raw`, or null: when nothing is left, and when `raw` holds a version-dependent code point
+ * (versionDependent tells the two apart; the second is not "no brand").
+ */
 function sellerBrandKey(raw) {
+  if (versionDependent(raw)) return null;
   const key = brandKeyStep(raw);
   if (key === null || brandKeyStep(key) !== key) return null;
   return key;
 }
 
-// ── urllib.parse.urlsplit (Python 3.11), the parts that decide the netloc ─────────────────────────────────
-
-/** Where Python raises ValueError. Caught here exactly where the backend catches it. */
-class PythonValueError extends Error {}
-
-const IPV4_OCTET_RE = /^[0-9]+$/;
-const HEX_DIGITS_RE = /^[0-9a-fA-F]*$/;
-
-/** ipaddress.IPv4Address(str): true when valid. */
-function isPythonIpv4(text) {
-  if (text.includes('/') || !text) return false;
-  const octets = text.split('.');
-  if (octets.length !== 4) return false;
-  for (const octet of octets) {
-    if (!octet || !IPV4_OCTET_RE.test(octet) || octet.length > 3) return false;
-    if (octet !== '0' && octet[0] === '0') return false;
-    if (Number.parseInt(octet, 10) > 255) return false;
-  }
-  return true;
-}
-
-/** Python `s.split(sep, maxsplit)`: the remainder stays in the last part. */
-function pythonSplitMax(text, sep, maxsplit) {
-  const parts = [];
-  let rest = text;
-  while (parts.length < maxsplit) {
-    const at = rest.indexOf(sep);
-    if (at < 0) break;
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sep.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-/** ipaddress.IPv6Address(str): true when valid. */
-function isPythonIpv6(text) {
-  if (text.includes('/')) return false;
-  const pct = text.indexOf('%');
-  let addr = text;
-  if (pct >= 0) {
-    const scope = text.slice(pct + 1);
-    if (!scope || scope.includes('%')) return false;
-    addr = text.slice(0, pct);
-  }
-  if (!addr || Array.from(addr).length > 45) return false;
-  const HEXTETS = 8;
-  const parts = pythonSplitMax(addr, ':', HEXTETS + 1);
-  if (parts.length < 3) return false;
-  if (parts[parts.length - 1].includes('.')) {
-    if (!isPythonIpv4(parts.pop())) return false;
-    parts.push('0', '0'); // two valid hextets in place of the IPv4 tail
-  }
-  if (parts.length > HEXTETS + 1) return false;
-  let skip = null;
-  for (let i = 1; i < parts.length - 1; i += 1) {
-    if (!parts[i]) {
-      if (skip !== null) return false;
-      skip = i;
-    }
-  }
-  let hi;
-  let lo;
-  if (skip !== null) {
-    hi = skip;
-    lo = parts.length - skip - 1;
-    if (!parts[0]) {
-      hi -= 1;
-      if (hi) return false;
-    }
-    if (!parts[parts.length - 1]) {
-      lo -= 1;
-      if (lo) return false;
-    }
-    if (HEXTETS - (hi + lo) < 1) return false;
-  } else {
-    if (parts.length !== HEXTETS || !parts[0] || !parts[parts.length - 1]) return false;
-    hi = parts.length;
-    lo = 0;
-  }
-  const parsed = [...parts.slice(0, hi), ...(lo ? parts.slice(-lo) : [])];
-  // _parse_hextet: hex digits only, at most 4, and int('', 16) raises.
-  return parsed.every((h) => h !== '' && HEX_DIGITS_RE.test(h) && h.length <= 4);
-}
-
-/** urllib.parse._check_bracketed_host. */
-function checkBracketedHost(hostname) {
-  if (hostname.startsWith('v')) {
-    // re.match(r"\Av[a-fA-F0-9]+\..+\Z"): Python's "." is anything but "\n".
-    if (!/^v[a-fA-F0-9]+\.[^\n]+$/u.test(hostname)) throw new PythonValueError('IPvFuture address is invalid');
-    return;
-  }
-  if (isPythonIpv4(hostname)) throw new PythonValueError('An IPv4 address cannot be in brackets');
-  if (!isPythonIpv6(hostname)) throw new PythonValueError('does not appear to be an IPv4 or IPv6 address');
-}
-
-/** urllib.parse._check_bracketed_netloc. */
-function checkBracketedNetloc(netloc) {
-  const hostAndPort = netloc.slice(netloc.lastIndexOf('@') + 1); // rpartition('@')[2]
-  const open = hostAndPort.indexOf('[');
-  let hostname;
-  if (open >= 0) {
-    if (open > 0) throw new PythonValueError('Invalid IPv6 URL');
-    const bracketed = hostAndPort.slice(open + 1);
-    const close = bracketed.indexOf(']');
-    hostname = close >= 0 ? bracketed.slice(0, close) : bracketed;
-    const port = close >= 0 ? bracketed.slice(close + 1) : '';
-    if (port && !port.startsWith(':')) throw new PythonValueError('Invalid IPv6 URL');
-  } else {
-    const colon = hostAndPort.indexOf(':');
-    hostname = colon >= 0 ? hostAndPort.slice(0, colon) : hostAndPort;
-  }
-  checkBracketedHost(hostname);
-}
-
-/** urllib.parse._checknetloc: a non-ASCII netloc whose NFKC grows a URL delimiter is refused. */
-function checkNetloc(netloc) {
-  if (!netloc || !/[^\u0000-\u007f]/u.test(netloc)) return;
-  const n = netloc.replace(/[@:#?]/g, '');
-  const n2 = n.normalize('NFKC');
-  if (n === n2) return;
-  for (const c of '/?#@:') {
-    if (n2.includes(c)) throw new PythonValueError('netloc contains invalid characters under NFKC normalization');
-  }
-}
-
-const SCHEME_RE = /^[A-Za-z0-9+\-.]*$/;
-
-/** urlparse(url).netloc, for a url already lower-cased. Throws PythonValueError where urlsplit raises. */
-function urlsplitNetloc(input) {
-  let url = input.replace(/^[\u0000- ]+/, '').replace(/[\t\r\n]/g, '');
-  const colon = url.indexOf(':');
-  if (colon > 0 && /^[A-Za-z]/.test(url) && SCHEME_RE.test(url.slice(0, colon))) {
-    url = url.slice(colon + 1);
-  }
-  let netloc = '';
-  if (url.slice(0, 2) === '//') {
-    let end = url.length;
-    for (const c of '/?#') {
-      const at = url.indexOf(c, 2);
-      if (at >= 0) end = Math.min(end, at);
-    }
-    netloc = url.slice(2, end);
-    const hasOpen = netloc.includes('[');
-    const hasClose = netloc.includes(']');
-    if (hasOpen !== hasClose) throw new PythonValueError('Invalid IPv6 URL');
-    if (hasOpen && hasClose) checkBracketedNetloc(netloc);
-  }
-  checkNetloc(netloc);
-  return netloc;
-}
-
-/** brand_claim_service.normalize_host: scheme, user info, port and path removed, lower case, one "www." off. */
-function normalizeHost(value) {
-  if (typeof value !== 'string' || !value) return '';
-  let v = pythonStrip(value).toLowerCase();
-  v = v.includes('://') ? urlsplitNetloc(v) : v.split('/')[0];
-  const atParts = v.split('@');
-  v = atParts[atParts.length - 1].split(':')[0];
-  return v.startsWith('www.') ? v.slice(4) : v;
-}
-
 // ── the seller key ────────────────────────────────────────────────────────────────────────────────────────
 
-/** domain.seller_host: stripped, trailing dots removed, then normalizeHost. null if none. */
+/** domain.MAX_EXTRACTED_HOST_CHARS and MAX_HOST_CHARS, in code points (Python's len). */
+const MAX_EXTRACTED_HOST_CHARS = 1024;
+const MAX_HOST_CHARS = 253;
+
+/** domain.C0 and domain._TRIM: Python's whitespace and the other ASCII control characters. */
+const C0 = String.fromCodePoint(...[...Array(8).keys()].map((i) => i + 1), ...[...Array(14).keys()].map((i) => i + 14));
+const TRIM = String.fromCodePoint(
+  ...[9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xA0, 0x1680],
+  ...[...Array(11).keys()].map((i) => 0x2000 + i),
+  0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+) + C0;
+
+function stripTrim(text) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && TRIM.includes(text[start])) start += 1;
+  while (end > start && TRIM.includes(text[end - 1])) end -= 1;
+  return text.slice(start, end);
+}
+
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/;
+const HOST_END_RE = /[/?#]/;
+const PUNYCODE_RE = /(?:^|[^a-z0-9-])xn--/;
+const PLAIN_RE = /^[a-z0-9_.-]*$/;
+const NUMERIC_LABEL_RE = /^(?:0x[0-9a-f]*|[0-9]+)$/;
+
+/** Python `len` with an early stop: true when `text` holds more than `limit` code points. */
+function longerThan(text, limit) {
+  if (text.length <= limit) return false; // fewer UTF-16 units than the limit: fewer code points too
+  let n = 0;
+  for (const _ of text) { // eslint-disable-line no-unused-vars
+    n += 1;
+    if (n > limit) return true;
+  }
+  return false;
+}
+
+/** The text up to the first "/", "?" or "#". */
+function cutAtHostEnd(text) {
+  const m = HOST_END_RE.exec(text);
+  return m ? text.slice(0, m.index) : text;
+}
+
+/** domain.seller_host: the host the key is taken from, or null. Not new URL() and not urllib. */
 function sellerHost(value) {
   if (typeof value !== 'string') return null;
-  let host;
-  try {
-    host = normalizeHost(rstripChars(pythonStrip(value), '.'));
-  } catch (err) {
-    if (err instanceof PythonValueError) return null;
-    throw err;
+  let v = stripTrim(rstripChars(stripTrim(value), '.')).toLowerCase().split('\\').join('/');
+  if (v.includes('://')) {
+    v = v.replace(/[\t\n\r]/g, '');
+    const scheme = URL_SCHEME_RE.exec(v);
+    const rest = scheme ? v.slice(scheme[0].length) : v;
+    v = rest.startsWith('//') ? cutAtHostEnd(rest.slice(2)) : '';
+    if (v.includes('[') || v.includes(']')) return null;
+  } else {
+    v = cutAtHostEnd(v.startsWith('//') ? v.slice(2) : v);
   }
+  if (longerThan(v, MAX_EXTRACTED_HOST_CHARS)) return null;
+  const atParts = v.split('@');
+  v = rstripChars(atParts[atParts.length - 1].split(':')[0], '.');
+  const host = v.startsWith('www.') ? v.slice(4) : v;
+  if (longerThan(host, MAX_HOST_CHARS)) return null;
   return host || null;
 }
 
@@ -329,8 +306,6 @@ function plausibleRegistrable(registrable) {
   if (!registrable || !registrable.includes('.')) return false;
   return !GENERIC_LABEL_SET.has(registrable.slice(0, registrable.indexOf('.')));
 }
-
-const NUMERIC_LABEL_RE = /^[0-9]+$/;
 
 function registrableStep(value) {
   const host = sellerHost(value);
@@ -342,6 +317,9 @@ function registrableStep(value) {
   if (!plausibleRegistrable(registrable)) return null;
   const lastLabel = registrable.slice(registrable.lastIndexOf('.') + 1);
   if (SELLER_SUFFIX_SET.has(registrable) || NUMERIC_LABEL_RE.test(lastLabel)) return null;
+  // A wrong key stops a row from falling to its next address and its merchant id; no key does not.
+  if (!PLAIN_RE.test(registrable)) return null;
+  if (registrable.startsWith('.')) return null; // an empty first label
   return registrable;
 }
 
@@ -355,15 +333,10 @@ function sellerRegistrableDomain(hostOrUrl) {
 /** True when the host of `value` carries a non-ASCII character or an `xn--` (punycode) label. */
 function isInternationalDomain(value) {
   if (typeof value !== 'string') return false;
-  let host;
-  try {
-    host = normalizeHost(pythonStrip(value));
-  } catch (err) {
-    if (!(err instanceof PythonValueError)) throw err;
-    host = pythonStrip(value).toLowerCase();
-  }
-  if (/[^\u0000-\u007f]/u.test(host)) return true;
-  return host.split('.').some((label) => label.startsWith('xn--'));
+  // The same host the key is taken from; where there is none, the text itself.
+  let host = sellerHost(value) || '';
+  if (!host.includes('.')) host = stripTrim(value).toLowerCase();
+  return /[^\u0000-\u007f]/u.test(host) || PUNYCODE_RE.test(host);
 }
 
 module.exports = {
@@ -374,9 +347,16 @@ module.exports = {
   BRAND_SUFFIX_TOKENS,
   PRE_NFKC_MARKS,
   WILDCARD_BRAND,
+  INVISIBLE_CODE_POINTS,
+  BLANK_CODE_POINTS,
+  TAIL_REVERSED,
+  MAX_EXTRACTED_HOST_CHARS,
+  MAX_HOST_CHARS,
+  VERSION_DEPENDENT_UNICODE: VERSION_DEPENDENT.unicode_version,
   sellerBrandKey,
   sellerRegistrableDomain,
   isInternationalDomain,
+  versionDependent,
   // The steps, exported for the pin tests only.
-  _internals: Object.freeze({ catalogNormalizeBrand, normalizeHost, sellerHost, PythonValueError }),
+  _internals: Object.freeze({ catalogNormalizeBrand, withoutTail, sellerHost, C0, TRIM }),
 };
