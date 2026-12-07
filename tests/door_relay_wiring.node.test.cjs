@@ -273,6 +273,11 @@ describe('payment partners never use the relay', () => {
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',
     'tests/door_relay_signed_roundtrip.node.test.cjs',
+    // The manual, read-only Cafe24 store UCP probe (a staging job, not CI) reads one store's door through
+    // createMerchantDoorFetch, so MERCHANT_DOOR_RELAY=on sends it via the relay. It reads the relay env only to
+    // refuse an on-without-URL start and to label its transport.
+    'scripts/probe-cafe24-store-ucp.cjs',
+    'tests/probe_cafe24_store_ucp.node.test.cjs',
   ]);
   const PAYMENT_RE = /reap|evonet|visa|agenpa[sz]|a2a|card|payment|psp|stripe|adyen|checkout_pay/i;
   // Skipped anywhere: dependencies and git. Skipped at the top only: folders that hold no gateway code.
