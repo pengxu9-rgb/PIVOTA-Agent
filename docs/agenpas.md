@@ -167,6 +167,9 @@ memory):
   `enrollment_id_conflict`, `enrollment_row_unreadable`, `enrollment_not_activatable`, `enrollment_dead`,
   `enrollment_create_failed`, `enrollment_read_failed`, `no_active_enrollment`, `enrollment_not_active` (Reap's
   `ENROLLMENT_NOT_ACTIVE` refusal of the checkout create, which creates nothing), `quote_id_missing`.
+  `enrollment_dead` alone (Reap read the buyer's pending enrollment as dead: the card page expired unused, or the
+  enrollment failed) has its own words: "The card step ended. No card was added before the card step ended, so no
+  order was sent to the store. You can start again from the chat." Beside any other FAILED code it reads as above.
 - Post-checkout, the state's generic wording (never "no order was sent", never the card wording, and they keep a FAILED
   code beside them from saying it either): `checkout_failed`, `checkout_expired`, `checkout_id_missing`,
   `partner_id_malformed`. `approval_window_lapsed` is "The approval didn't go through in time, so the order wasn't

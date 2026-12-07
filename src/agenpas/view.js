@@ -314,6 +314,21 @@ const NOT_SUBMITTED_COPY = Object.freeze({
 });
 
 /**
+ * Reap: the buyer's card step ended before a card was added. `enrollment_dead` is written ONLY from needs_enrollment, when
+ * Reap reads the buyer's pending enrollment as dead (its hosted card page EXPIRED unused, or the enrollment FAILED)
+ * (pivota-backend services/reap_agentic_purchase.py, the needs_enrollment step). No checkout was created, so "no order was
+ * sent" holds; it is a card step that ran out, not the store's checkout, and a new link from the chat starts it again.
+ */
+const CARD_STEP_ENDED_CODES = new Set(['enrollment_dead']);
+const CARD_STEP_ENDED_COPY = Object.freeze({
+  kind: 'card_step_ended',
+  title: 'The card step ended',
+  message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.',
+  retry_hint: true,
+  outcome_unknown: false,
+});
+
+/**
  * A2A: the checkout answered the setup that carried the card values, but not with something we could confirm. We never
  * asked for the order (the confirm goes out later, pivota-backend a2a_rail_worker.py `_checkout_confirm`), and that is all
  * we know ourselves: what reached the store rests on the rail's answer.
@@ -687,8 +702,11 @@ function outcomeFor(state, codes) {
       return declined ? { ...DECLINED_COPY } : { ...NOT_CHARGED_COPY };
     }
     // Only when no other FAILED code is there: some of those follow a confirm, where "we did not ask" would be false.
-    return segments.filter((seg) => FAILED_CODES.has(seg)).every((seg) => NOT_ASKED_CODES.has(seg))
-      ? { ...NOT_ASKED_COPY } : { ...NOT_SUBMITTED_COPY };
+    const failedSegs = segments.filter((seg) => FAILED_CODES.has(seg));
+    if (failedSegs.every((seg) => NOT_ASKED_CODES.has(seg))) return { ...NOT_ASKED_COPY };
+    // The card step ran out (and nothing else failed): say so, not "the store's checkout".
+    if (failedSegs.every((seg) => CARD_STEP_ENDED_CODES.has(seg))) return { ...CARD_STEP_ENDED_COPY };
+    return { ...NOT_SUBMITTED_COPY };
   }
   if (c && (c.kind === 'held' || (c.kind === 'shape_unknown' && !definite))) return { ...OUTCOME_UNKNOWN_COPY };
   // An unrecognised code on a failed purchase: the checking wording, never "no order was sent", never a retry.
