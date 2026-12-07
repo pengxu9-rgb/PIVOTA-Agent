@@ -177,6 +177,11 @@ test('full read: profile, tools/list, search, lookup; the report holds shapes an
   assert.deepEqual(store.calls[5].body.params.arguments.catalog.ids, ['12345']);
   // Our agent profile rides on every MCP request.
   for (const c of store.calls.slice(3)) assert.equal(c.body.params.arguments.meta['ucp-agent'].profile, ENV.UCP_AGENT_PROFILE_URL);
+  // The unsigned UCP agent header rides on tools/list and tools/call only: never the profile host or the handshake.
+  assert.equal(r.ucp_agent_header, 'sent');
+  for (const c of store.calls.slice(0, 3)) assert.equal(c.headers['ucp-agent'], undefined);
+  for (const c of store.calls.slice(3)) assert.equal(c.headers['ucp-agent'], `profile="${ENV.UCP_AGENT_PROFILE_URL}"`);
+  assert.deepEqual(r.trace.map((t) => Boolean(t.ucp_agent_sent)), [false, false, false, true, true, true]);
   assertNoSecretsIn(out.text());
   assertAnonymous(store.calls);
 });
@@ -710,4 +715,104 @@ test('id shapes', () => {
   assert.equal(probe.idShape('123'), 'numeric');
   assert.equal(probe.idShape('P000ABC'), 'other');
   assert.equal(probe.idShape(''), 'none');
+});
+
+test('the ucp-agent header is skipped when the profile URL is not plain https', async () => {
+  for (const url of [
+    'https://agent.example.org/.well-known/ucp-agent?x=1',
+    'https://agent.example.org/.well-known/ucp-agent#frag',
+    'https://agent.example.org:8443/.well-known/ucp-agent',
+    'https://user@agent.example.org/.well-known/ucp-agent',
+    'https://agent.example.org/a"b',
+    'https://agent.example.org/a b',
+    'https://agent.example.org/a\\b',
+    'https://agent.example.org',
+  ]) {
+    assert.equal(probe.agentHeaderFor(url), null, url);
+    const store = fakeStore();
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: { UCP_AGENT_PROFILE_URL: url }, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    if (r.verdict === 'INPUT_REFUSED') { assert.equal(store.calls.length, 0, url); continue; }
+    assert.equal(r.ucp_agent_header, 'skipped', url);
+    for (const c of store.calls) {
+      assert.ok(!Object.keys(c.headers).some((h) => h.toLowerCase() === 'ucp-agent'), `${url}: header sent to ${c.host}`);
+    }
+    assert.ok(r.trace.every((t) => !t.ucp_agent_sent), url);
+  }
+  assert.equal(probe.agentHeaderFor('https://agent.example.org/.well-known/ucp-agent'),
+    'profile="https://agent.example.org/.well-known/ucp-agent"');
+  assert.equal(probe.agentHeaderFor('https://agent.example.org:443/.well-known/ucp-agent'),
+    'profile="https://agent.example.org:443/.well-known/ucp-agent"');
+  assert.equal(probe.agentHeaderFor('http://agent.example.org/.well-known/ucp-agent'), null);
+  assert.equal(probe.agentHeaderFor(undefined), null);
+});
+
+test('the transport adds ucp-agent only to read calls on the API host, and a header the caller set wins', async () => {
+  const seen = [];
+  const baseFetch = async (url, init) => { seen.push(init.headers || {}); return json(200, { jsonrpc: '2.0', id: 1, result: {} }); };
+  const session = { id: null, protocolVersion: null, issued: null, initialized: false, agentHeader: 'profile="https://agent.example.org/p"' };
+  const f = probe.guardedFetch({ baseFetch, store: STORE, trace: [], session });
+  await f(`https://${PROFILE_HOST}/.well-known/ucp`, { method: 'GET', headers: {} });
+  await f(ENDPOINT, { method: 'POST', body: JSON.stringify({ method: 'initialize' }), headers: {} });
+  await f(ENDPOINT, { method: 'POST', body: JSON.stringify({ method: 'tools/list' }), headers: { 'content-type': 'application/json' } });
+  await f(ENDPOINT, { method: 'POST', body: JSON.stringify({ method: 'tools/call', params: { name: 'search_catalog' } }), headers: { 'UCP-Agent': 'caller-value' } });
+  await f(ENDPOINT, { method: 'POST', body: JSON.stringify({ method: 'tools/call', params: { name: 'lookup_catalog' } }) });
+  assert.equal(seen[0]['ucp-agent'], undefined);
+  assert.equal(seen[1]['ucp-agent'], undefined);
+  assert.equal(seen[2]['ucp-agent'], 'profile="https://agent.example.org/p"');
+  assert.equal(seen[2]['content-type'], 'application/json');
+  assert.equal(seen[3]['ucp-agent'], undefined);
+  assert.equal(seen[3]['UCP-Agent'], 'caller-value');
+  assert.equal(seen[4]['ucp-agent'], 'profile="https://agent.example.org/p"');
+});
+
+test('a refused search reads the UCP envelope in error.data: message codes, ucp version and status; never text or values', async () => {
+  const MARK = 'ENVELOPE-MARKER';
+  const cases = [
+    {
+      data: { ucp: { version: '2026-08-25', status: 'error' }, messages: [{ type: 'error', code: 'version_unsupported', content: MARK, path: '$.meta' }] },
+      check: (s) => {
+        assert.deepEqual(s.data_keys, ['ucp', 'messages']);
+        assert.deepEqual(s.data_codes, ['error', 'version_unsupported']);
+        assert.equal(s.data_ucp_version, '2026-08-25');
+        assert.equal(s.data_ucp_status, 'error');
+      },
+    },
+    {
+      data: { ucp: { version: `v-${MARK}`, status: `https://evil.example/${MARK}` }, messages: [{ type: 'error', code: 'AbCdEfGh0123456789XyZ' }, { code: `x ${MARK}` }] },
+      check: (s) => {
+        assert.deepEqual(s.data_codes, ['error']);
+        assert.equal(s.data_ucp_version, 'other');
+        assert.equal(s.data_ucp_status, 'other');
+      },
+    },
+    {
+      data: { ucp: MARK, code: 'agent_header_required' },
+      check: (s) => {
+        assert.deepEqual(s.data_codes, ['agent_header_required']);
+        assert.equal(s.data_ucp_version, undefined);
+        assert.equal(s.data_ucp_status, undefined);
+      },
+    },
+    {
+      data: MARK,
+      check: (s) => {
+        assert.equal(s.data_keys, undefined);
+        assert.equal(s.data_codes, undefined);
+        assert.equal(s.data_ucp_version, undefined);
+      },
+    },
+  ];
+  for (const { data, check } of cases) {
+    const store = fakeStore({ search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id, error: { code: -32001, message: MARK, data } }) });
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    assert.equal(r.stopped_at, 'search');
+    assert.equal(r.steps.search.mcp_error_code, -32001);
+    check(r.steps.search.error_shape);
+    assert.ok(!out.text().includes(MARK), 'envelope text or a value reached the output');
+    assert.ok(!out.text().includes('AbCdEfGh0123456789XyZ'), 'a token-shaped code reached the output');
+  }
 });
