@@ -483,7 +483,8 @@ recorded, the purchase leaves "Add a card" or ends, the page is to be framed (em
 it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add a card securely".
 The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
 popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
-"session already used"), so a page is loaded only into a new or closed window. If the terms are shown again while a
+"session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
+new URL (an expired one) is loaded into the open window. If the terms are shown again while a
 partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly

@@ -1891,6 +1891,27 @@ test('card terms: "Open the secure page again" while the card page is open bring
   assert.deepEqual(pop.opened[1].w.location.replaces, [BIND_URL]);
 });
 
+test('a re-issued session (same kind, new URL) is loaded into the open window by its button; the same URL only brought forward', async () => {
+  const pop = popupRecorder();
+  const BIND_B = 'https://pay.partner.example/bind?s=2';
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() },
+    { status: 200, body: view({ action: { ...view().action, url: BIND_B } }) }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  const w = pop.opened[0].w;
+  assert.deepEqual(w.location.replaces, [BIND_URL]);
+  h.runNext();  // the first session expired: the next read carries a new one of the same kind
+  await settle();
+  const again = () => hostedLinks(h).filter((a) => a.href === BIND_B)[0];
+  assert.ok(again(), h.text());
+  click(again());
+  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'the new session is loaded');
+  assert.equal(pop.opened.length, 1, 'into the same window');
+  click(again());
+  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'and then only brought forward');
+});
+
 test('card terms shown again over a live card page: the tap opens nothing, and a refusal leaves the buyer\'s page open', async () => {
   const pop = popupRecorder();
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: consentView() }] });

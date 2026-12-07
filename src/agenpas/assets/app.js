@@ -71,6 +71,8 @@
     popupTimer: null,
     // The step the open hosted popup is for (its `action.kind`): the page closes the popup once that step is over.
     popupKind: null,
+    // The URL loaded into that popup: a re-issued session (same kind, new URL) is loaded, the same one only focused.
+    popupUrl: null,
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
@@ -1527,6 +1529,7 @@
         clearInterval(ui.popupTimer);
         ui.popupTimer = null;
         ui.popup = null;
+        ui.popupUrl = null;
         pollNow();
       }
     }, 1000);
@@ -1612,6 +1615,7 @@
     }
     ui.popup = w;
     ui.popupKind = action.kind;
+    ui.popupUrl = action.url;
     try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
   }
@@ -1643,6 +1647,7 @@
       var w = ui.popup;
       ui.popup = null;
       ui.popupKind = null;
+      ui.popupUrl = null;
       if (ui.popupTimer) clearInterval(ui.popupTimer);
       ui.popupTimer = null;
       if (!windowClosed(w)) {
@@ -1659,8 +1664,9 @@
     if (isDesktop()) {
       ev.preventDefault();
       // The partner's page for this step is already open: bring it forward, never load it again. A card session is
-      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck).
-      if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind) {
+      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). A session
+      // re-issued with a new URL (an expired one) is loaded into the open window below.
+      if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
         try { ui.popup.focus(); } catch (e) { /* ignore */ }
         ui.waitingKind = action.kind;
         render();
