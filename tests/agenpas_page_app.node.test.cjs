@@ -1816,6 +1816,126 @@ test('hosted popups: the card page closes once the card is in; never on "not ava
   assert.equal(pop.opened[0].w.closed, true, 'closed: the card is in, the choice is on screen');
 });
 
+// ---- the card page after its terms (Peng 12-07) ---------------------------------------------------------------------
+//
+// Desktop: "Agree and continue" on "Add a card" opens the popup inside that tap, and the card page is loaded into it as
+// soon as a read carries it: no "Add a card securely" tap. Mobile, a blocked popup and embed mode keep the button.
+
+const BIND_URL = 'https://pay.partner.example/bind?s=1';
+
+function agreeToCardTerms(h) {
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  click(agree(h));
+}
+
+test('card terms: Agree and continue opens the popup in the tap, the card page fills it with no second tap, and it closes once the card is in', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  const before = h.fetches.length;
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() }, { status: 200, body: choiceView() });
+  agreeToCardTerms(h);
+  // Inside the tap: one popup, ours, blank, saying it is getting ready, opener cut; only the consent POST has started.
+  assert.equal(pop.opened.length, 1);
+  assert.equal(pop.opened[0].url, '');
+  assert.equal(pop.opened[0].name, 'agenpas_hosted');
+  assert.equal(pop.opened[0].w.opener, null);
+  assert.match(pop.opened[0].w.document.body.textContent, /Getting the secure page ready/);
+  assert.equal(h.fetches.length - before, 1);
+  assert.equal(pop.opened[0].w.location.replaced, null, 'nothing loaded before the card page exists');
+  await settle();  // the terms are recorded, and the read at once carries the card page
+  assert.equal(pop.opened[0].w.location.replaced, BIND_URL, 'loaded into the same popup, no second tap');
+  assert.equal(pop.opened.length, 1, 'never a second window');
+  assert.match(h.text(), /Waiting for your card/);
+  assert.equal(buttons(h, 'Add a card securely').length + hostedLinks(h).filter((a) => a.textContent === 'Add a card securely').length, 0);
+  h.runNext();  // the card is in: the choice is on screen
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true, 'the card page is closed for the buyer');
+});
+
+test('card terms: the popup waits through a read with no card page yet, and is filled by the one that has it', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: null }) }, { status: 200, body: view() });
+  agreeToCardTerms(h);
+  await settle();
+  assert.equal(pop.opened[0].w.closed, false);
+  assert.equal(pop.opened[0].w.location.replaced, null);
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.location.replaced, BIND_URL);
+});
+
+test('card terms: not recorded, an ended purchase, embed mode or the wait running out closes the popup opened in the tap', async () => {
+  const cases = [
+    { name: 'not recorded', after: [{ status: 500, body: { error: 'internal' } }] },
+    { name: 'failed', after: [{ status: 200, body: { recorded: true } }, { status: 200, body: view({ state: 'failed', screen: 'failed', terminal: true, action: null }) }] },
+    { name: 'embed', after: [{ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: { ...view().action, open_mode: 'embed' } }) }] },
+  ];
+  for (const c of cases) {
+    const pop = popupRecorder();
+    const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+    h.start();
+    await settle();
+    h.answer(...c.after);
+    agreeToCardTerms(h);
+    await settle();
+    assert.equal(pop.opened.length, 1, c.name);
+    assert.equal(pop.opened[0].w.closed, true, c.name);
+    assert.equal(pop.opened[0].w.location.replaced, null, c.name);
+  }
+  // 3 minutes with no card page: closed, and a later card page is offered by its button, never loaded on its own.
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: null }) }, { status: 200, body: view() });
+  agreeToCardTerms(h);
+  await settle();
+  h.clock.t += 181000;
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.location.replaced, null);
+  assert.equal(hostedLinks(h).length, 1, 'the button is the way there again');
+  assert.equal(hostedLinks(h)[0].href, BIND_URL);
+});
+
+test('card terms: mobile and a blocked popup keep "Add a card securely"', async () => {
+  const mobile = popupRecorder();
+  const m = harness({ open: mobile.open, answers: [{ status: 200, body: consentView() }] });
+  m.start();
+  await settle();
+  m.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
+  agreeToCardTerms(m);
+  await settle();
+  assert.equal(mobile.opened.length, 0);
+  assert.match(m.text(), /Add a card securely/);
+  const b = harness({ desktop: true, open: () => null, answers: [{ status: 200, body: consentView() }] });
+  b.start();
+  await settle();
+  b.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
+  agreeToCardTerms(b);
+  await settle();
+  assert.match(b.text(), /Add a card securely/);
+});
+
+test('card terms: the approval terms on the approve screen open nothing in the tap (unchanged)', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: approvalView({ action: null,
+    consent: { step: 'approval', terms_url: 'https://legal.example/terms', privacy_url: 'https://legal.example/privacy', offer: { ...OFFER } } }) }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: approvalView() });
+  agreeToCardTerms(h);
+  await settle();
+  assert.equal(pop.opened.length, 0);
+});
+
 // ---- one tap: agree AND approve on the card choice (staging run-through 11-27) --------------------------------------
 //
 // With the approval terms still to accept, the card choice shows the card, the terms and ONE button, "Agree and approve

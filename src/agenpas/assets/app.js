@@ -743,9 +743,11 @@
       append(card, append(pay, payRow));
     }
     if (opts.showCard) append(card, shipToBlock(view));
-    // The terms first: no hosted page button exists until a later read carries its URL.
+    // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
+    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add a card securely" tap.
     if (view.consent && !view.action) {
-      card.appendChild(consentBlock(view));
+      card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
+        ? { onTap: function () { preOpenHosted('card_binding', null); } } : undefined));
       return card;
     }
     if (!view.action) {
@@ -915,7 +917,7 @@
       if (view.consent) {
         card.appendChild(consentBlock(view, {
           label: 'Agree and ' + (wantsNew ? 'add card and approve' : 'approve') + (quoted ? ' ' + quoted : ''),
-          onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenApproval(shown); },
+          onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
@@ -928,7 +930,7 @@
       // Inside the buyer's own tap (a popup opened later, without one, is blocked): a saved card's approval page is
       // the next step, so its popup is opened now and filled when the page exists.
       var shown = ui.shipToDrawn;
-      if (!wantsNew && !ui.cardBusy) preOpenApproval(shown);
+      if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
     card.appendChild(approve);
@@ -1542,8 +1544,17 @@
   // CLOSING. A hosted popup this page opened is closed once its step is over (the partner's page may stay on "safe to
   // close now"): the approval once the order is being placed (or ended), the card page once the card is in. Never on a
   // screen that does not say the step moved on ("not available right now", a read error): the buyer may still be there.
+  //
+  // THE CARD PAGE AFTER ITS TERMS (Peng 12-07: after "Agree and continue" on "Add a card", open the partner's card page
+  // directly). The same, for the card step: the tap that agrees opens the popup, and the card page is loaded into it as
+  // soon as a read carries it, with no "Add a card securely" tap. Given up the same way.
   var PENDING_POPUP_MS = 180000;
-  var PENDING_POPUP_SCREENS = { choose_card: true, confirming_total: true, approve: true };
+  // Per kind: the screens the popup may wait through, and the one whose page fills it.
+  var PENDING_POPUP_SCREENS = {
+    approval: { choose_card: true, confirming_total: true, approve: true },
+    card_binding: { add_card: true },
+  };
+  var PENDING_POPUP_FILLS = { approval: 'approve', card_binding: 'add_card' };
   var STEP_OVER = {
     approval: { placing: true, authenticate: true, done: true, failed: true, refused: true, expired: true, outcome_unknown: true },
     card_binding: { choose_card: true, confirming_total: true, approve: true, placing: true, done: true, failed: true, refused: true,
@@ -1559,8 +1570,11 @@
     }
   }
 
-  /** `shown`: the address on the page at this press. The passkey page is loaded only beside that same one (reconcilePopups). */
-  function preOpenApproval(shown) {
+  /**
+   * `kind`: the step whose page will fill it ('approval' or 'card_binding'). `shown`: the address on the page at this
+   * press. The passkey page is loaded only beside that same one (reconcilePopups).
+   */
+  function preOpenHosted(kind, shown) {
     if (!isDesktop()) return;
     closePendingPopup();
     var w = null;
@@ -1576,7 +1590,7 @@
       w.document.title = 'Secure page';
       w.document.body.textContent = 'Getting the secure page ready…';
     } catch (e) { /* a window of another origin under that name: it is replaced when the page is ready */ }
-    ui.pendingPopup = { win: w, until: Date.now() + PENDING_POPUP_MS, shown: shown || null };
+    ui.pendingPopup = { kind: kind, win: w, until: Date.now() + PENDING_POPUP_MS, shown: shown || null };
   }
 
   function closePendingPopup() {
@@ -1604,16 +1618,19 @@
       var a = view.action;
       if (windowClosed(p.win)) {
         ui.pendingPopup = null;
-      } else if (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve') {
+      } else if (Date.now() > p.until) {
+        // Given up: a page that comes later is offered by its button, never loaded on its own.
+        closePendingPopup();
+      } else if (p.kind === 'approval' && (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve')) {
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
-      } else if (view.screen === 'approve' && a && a.kind === 'approval' && a.open_mode !== 'embed' && isHttps(a.url)) {
+      } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);
         ui.waitingKind = a.kind;
         schedule(POLL_MIN);
-      } else if (Date.now() > p.until || !PENDING_POPUP_SCREENS[view.screen] || (a && a.open_mode === 'embed') || view.terminal) {
+      } else if (!PENDING_POPUP_SCREENS[p.kind][view.screen] || (a && a.open_mode === 'embed') || view.terminal) {
         closePendingPopup();
       }
     }
