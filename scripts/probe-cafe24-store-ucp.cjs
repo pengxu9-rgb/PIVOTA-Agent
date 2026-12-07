@@ -9,17 +9,21 @@
  * is the same per-store model the gateway already drives on Shopify stores with ucpBuyerAgentClient. Nothing from a
  * Pivota runtime has called such a door yet. This probe answers, for one store:
  *   1. What the profile declares: version, transports, capabilities, payment handlers.
- *   2. Whether the MCP endpoint answers `tools/list` to our agent profile at the ANONYMOUS tier, or refuses
+ *   2. Whether the MCP endpoint opens an MCP session (`initialize`): the negotiated protocol version, the server's
+ *      name and capability names, and whether it issued a session id (never its value).
+ *   3. Whether the MCP endpoint answers `tools/list` to our agent profile at the ANONYMOUS tier, or refuses
  *      (profile refused, session required, 4xx, ...), and which tools it lists.
- *   3. Whether `search_catalog` and `lookup_catalog` answer, with counts, currencies and id shapes only.
+ *   4. Whether `search_catalog` and `lookup_catalog` answer, with counts, currencies and id shapes only.
  *
  * HARD BOUNDS (each one tested):
- *   - Read only. The only JSON-RPC calls are `tools/list` and `tools/call` of `search_catalog` / `lookup_catalog`.
- *     The transport refuses any other method or tool before a byte leaves, whatever the code above it does. No cart,
+ *   - Read only. The only JSON-RPC calls are the MCP session handshake (`initialize` as the FIRST call to the API
+ *     host, `notifications/initialized` only right after it), `tools/list`, and `tools/call` of `search_catalog` /
+ *     `lookup_catalog`. The store's session id is echoed back as `mcp-session-id` on later calls to its API host only,
+ *     and is never reported. The transport refuses any other method or tool before a byte leaves, whatever the code above it does. No cart,
  *     no checkout, no order. The shared client also hard-refuses complete_checkout.
  *   - One store per run. Only two hosts can be contacted: `<store>.cafe24.com` (the profile) and
  *     `<store>.cafe24api.com` (the services). The MCP endpoint must be exactly `https://<store>.cafe24api.com/api/ucp/mcp`.
- *   - At most 4 requests: profile, tools/list, one search, one lookup. No retries.
+ *   - At most 6 requests: profile, initialize, initialized, tools/list, one search, one lookup. No retries.
  *   - ANONYMOUS tier: no credential, no signature, no Authorization header. The client is built forceAnonymous and
  *     the probe refuses to run if it reports anything else.
  *   - The report holds labels, statuses, counts, safe codes and capability/tool NAMES only: never a product title,
@@ -49,10 +53,18 @@ const { classifyCallOutcome, parseSseRaw, REASON } = require('../src/services/ca
 const { UCP_SPEC_VERSION } = require('../safety-kernel/src/protocol/ucpSpecVersion.cjs');
 
 const PREFIX = 'CAFE24_STORE_UCP_PROBE';
-const MAX_REQUESTS = 4;
+const MAX_REQUESTS = 6;
 const CALL_TIMEOUT_MS = 10000;
 const READ_TOOLS = Object.freeze(new Set(['search_catalog', 'lookup_catalog']));
 const READ_METHODS = Object.freeze(new Set(['tools/list', 'tools/call']));
+// MCP session handshake (streamable HTTP): `initialize` must be the FIRST call to the API host, and
+// `notifications/initialized` only the one right after it. Neither reads or changes store data.
+const INIT_METHOD = 'initialize';
+const INITIALIZED_METHOD = 'notifications/initialized';
+const MCP_PROTOCOL_VERSION = '2025-06-18';
+// A session id we will echo back: visible ASCII only (MCP spec), bounded. Its value is never reported.
+const SESSION_ID_RE = /^[\x21-\x7E]{1,256}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STORE_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 // No '/' in a name: real UCP names are reverse-DNS, dates, transports and tool names, so a URL-shaped value (scheme
 // or host/path) becomes 'other'. Our own request paths use PATH_RE instead.
@@ -162,8 +174,10 @@ function hostsFor(store) {
  * request, a non-GET to the profile host, a GET to the API host, and any JSON-RPC body that is not `tools/list` or a
  * `tools/call` of a read tool. `trace` records one safe line per request attempted.
  */
-function guardedFetch({ baseFetch, store, trace }) {
+function guardedFetch({ baseFetch, store, trace, session = newSession() }) {
   const { profileHost, apiHost } = hostsFor(store);
+  let apiCalls = 0;
+  let lastApiRpc = null;
   return async (url, init = {}) => {
     const u = new URL(String(url));
     const host = u.hostname.toLowerCase();
@@ -183,7 +197,16 @@ function guardedFetch({ baseFetch, store, trace }) {
       let body;
       try { body = JSON.parse(String(init.body || '')); } catch { refuse('body_not_json'); }
       const rpc = isPlainObject(body) ? str(body.method) : '';
-      if (!READ_METHODS.has(rpc)) refuse('rpc_method');
+      apiCalls += 1;
+      const prevRpc = lastApiRpc;
+      lastApiRpc = rpc;
+      if (rpc === INIT_METHOD) {
+        if (apiCalls !== 1) refuse('initialize_not_first');
+      } else if (rpc === INITIALIZED_METHOD) {
+        if (prevRpc !== INIT_METHOD || !session.initialized) refuse('initialized_out_of_order');
+      } else if (!READ_METHODS.has(rpc)) {
+        refuse('rpc_method');
+      }
       entry.rpc = rpc;
       if (rpc === 'tools/call') {
         const tool = isPlainObject(body.params) ? str(body.params.name) : '';
@@ -193,13 +216,98 @@ function guardedFetch({ baseFetch, store, trace }) {
     } else {
       refuse('host_not_store');
     }
-    const res = await baseFetch(url, init);
+    let sendInit = init;
+    if (host === apiHost && entry.rpc !== INIT_METHOD && session.id) {
+      // Echo the store's own session id (and the negotiated protocol version) on every later call to its API host.
+      const headers = { ...(isPlainObject(init.headers) ? init.headers : {}), 'mcp-session-id': session.id };
+      if (session.protocolVersion) headers['mcp-protocol-version'] = session.protocolVersion;
+      sendInit = { ...init, headers };
+      entry.session_sent = true;
+    }
+    const res = await baseFetch(url, sendInit);
     entry.status = Number(res && res.status) || 0;
     const headers = res && res.headers && typeof res.headers.get === 'function' ? res.headers : null;
     entry.content_type = contentTypeClass(headers ? headers.get('content-type') : '');
     entry.signal_headers = headers ? SIGNAL_HEADERS.filter((h) => headers.get(h) != null) : [];
+    if (entry.rpc === INIT_METHOD) {
+      const sid = headers ? str(headers.get('mcp-session-id')) : '';
+      if (!sid) session.issued = 'none';
+      else if (SESSION_ID_RE.test(sid)) { session.issued = 'issued'; session.id = sid; }
+      else session.issued = 'invalid';
+    }
     return res;
   };
+}
+
+function newSession() {
+  return { id: null, protocolVersion: null, issued: null, initialized: false };
+}
+
+async function readJsonRpc(res) {
+  let text = '';
+  try { text = await res.text(); } catch { text = ''; }
+  let parsed;
+  try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
+  return { status: Number(res && res.status) || 0, response: parsed };
+}
+
+function mcpHeaders() {
+  return { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'pivota-ucp-probe/1' };
+}
+
+/**
+ * The MCP session handshake: `initialize`, then `notifications/initialized`. The store's session id is kept in
+ * `session` (for guardedFetch to echo) and never reported. Returns { initialize, initialized, ok }.
+ */
+async function openSession({ fetchImpl, endpoint, session }) {
+  let init;
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: mcpHeaders(),
+      redirect: 'error',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: INIT_METHOD,
+        params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'pivota-ucp-probe', version: '1' } },
+      }),
+    });
+    init = await readJsonRpc(res);
+  } catch (e) {
+    return { initialize: classifyThrown(e), ok: false };
+  }
+  const msg = rpcMessageOf(init);
+  if (init.status !== 200 || !msg || !isPlainObject(msg.result)) {
+    const c = classifyCallOutcome({ callResult: init });
+    return { initialize: { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, error_shape: errorShape(init) }, ok: false };
+  }
+  const r = msg.result;
+  const pv = str(r.protocolVersion);
+  session.protocolVersion = DATE_RE.test(pv) ? pv : null;
+  session.initialized = true;
+  const step = {
+    reason: REASON.OK,
+    http_status: init.status,
+    protocol_version: pv ? (DATE_RE.test(pv) ? pv : 'other') : 'none',
+    server_name: isPlainObject(r.serverInfo) ? safeCode(r.serverInfo.name) : 'none',
+    server_capabilities: isPlainObject(r.capabilities) ? safeCodes(Object.keys(r.capabilities)) : [],
+    session: session.issued || 'none',
+  };
+  let initialized;
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: mcpHeaders(),
+      redirect: 'error',
+      body: JSON.stringify({ jsonrpc: '2.0', method: INITIALIZED_METHOD }),
+    });
+    initialized = { http_status: Number(res && res.status) || 0 };
+    try { await res.text(); } catch { /* drained */ }
+  } catch (e) {
+    initialized = classifyThrown(e);
+  }
+  return { initialize: step, initialized, ok: true };
 }
 
 /** A response content-type as one of a few classes, never the raw value. */
@@ -425,14 +533,16 @@ function classifyThrown(e) {
 async function runProbe({ store, query, country, profileUrl, baseFetch, createClient = createUcpBuyerAgentClient }) {
   const hosts = hostsFor(store);
   const trace = [];
+  const session = newSession();
   const report = { store_host: hosts.profileHost, country, query_given: Boolean(query), steps: {} };
+  const fetchThroughGuard = guardedFetch({ baseFetch, store, trace, session });
   const client = createClient({
     forceAnonymous: true,
     allowTokenTier: false,
     retryAttempts: 0,
     timeoutMs: CALL_TIMEOUT_MS,
     profileUrl,
-    merchantFetchImpl: guardedFetch({ baseFetch, store, trace }),
+    merchantFetchImpl: fetchThroughGuard,
   });
   const tier = client.describeTier();
   report.tier = { tier: tier.tier, signs_requests: Boolean(tier.signs_requests), has_credential: Boolean(tier.has_credential),
@@ -471,7 +581,13 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
   }
   report.steps.profile.mcp_endpoint = 'pinned';
 
-  // 2. tools/list.
+  // 2. MCP session: initialize, then notifications/initialized.
+  const opened = await openSession({ fetchImpl: fetchThroughGuard, endpoint: hosts.pinnedEndpoint, session });
+  report.steps.initialize = opened.initialize;
+  if (opened.initialized) report.steps.initialized = opened.initialized;
+  if (!opened.ok) { report.stopped_at = 'initialize'; return report; }
+
+  // 3. tools/list.
   let listOutcome;
   try {
     listOutcome = classifyToolsList(await client.listTools(hosts.pinnedEndpoint));
@@ -482,7 +598,7 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
   if (listOutcome.reason !== REASON.OK) { report.stopped_at = 'tools_list'; return report; }
   if (!query) { report.stopped_at = 'no_query'; return report; }
 
-  // 3. search_catalog, then 4. lookup_catalog on the first id.
+  // 4. search_catalog, then 5. lookup_catalog on the first id.
   const listedTools = new Set(listOutcome.tools);
   if (!listedTools.has('search_catalog')) { report.steps.search = { reason: REASON.TOOL_NOT_LISTED }; report.stopped_at = 'search'; return report; }
   let firstId = null;
@@ -561,6 +677,8 @@ module.exports = {
   guardedFetch,
   summarizeProfile,
   errorShape,
+  openSession,
+  SESSION_ID_RE,
   safeCode,
   contentTypeClass,
   MENTION_WORDS,

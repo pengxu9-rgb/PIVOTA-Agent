@@ -16,6 +16,7 @@ const ENV = { UCP_AGENT_PROFILE_URL: 'https://agent.example.org/.well-known/ucp-
 const SECRET_TITLE = 'UNIQUE-TITLE-MARKER';
 const SECRET_URL = 'https://examplemall.cafe24.com/product/unique-url-marker';
 const SECRET_AMOUNT = 98765;
+const SESSION_ID = 'SESSIONVALUE-MARKER-7f3c';
 
 function sink() {
   let text = '';
@@ -88,7 +89,14 @@ function fakeStore(routes = {}) {
     }
     if (u.hostname === API_HOST && body) {
       const key = body.method === 'tools/call' ? body.params.name : body.method;
-      if (routes[key]) return routes[key](body);
+      if (routes[key]) return routes[key](body, init);
+      if (key === 'initialize') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {
+          protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'example-mcp', version: '1.0' } } }),
+        { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': SESSION_ID } });
+      }
+      if (key === 'notifications/initialized') return new Response(null, { status: 202 });
+      if ((init.headers || {})['mcp-session-id'] !== SESSION_ID) return json(400, { error: 'Session ID required' });
       if (key === 'tools/list') return json(200, { jsonrpc: '2.0', id: body.id, result: { tools: TOOLS.map((name) => ({ name })) } });
       if (key === 'search_catalog' || key === 'lookup_catalog') return json(200, toolResult(body.id, { products: [product()] }));
     }
@@ -146,27 +154,41 @@ test('full read: profile, tools/list, search, lookup; the report holds shapes an
   assert.equal(r.tier.signs_requests, false);
   // Exactly the four allowed requests, in order, and nothing else.
   assert.deepEqual(store.calls.map((c) => [c.method, c.host, c.body ? c.body.method : null, c.body && c.body.params ? (c.body.params.name ?? null) : null]),
-    [['GET', PROFILE_HOST, null, null], ['POST', API_HOST, 'tools/list', null],
+    [['GET', PROFILE_HOST, null, null], ['POST', API_HOST, 'initialize', null], ['POST', API_HOST, 'notifications/initialized', null],
+      ['POST', API_HOST, 'tools/list', null],
       ['POST', API_HOST, 'tools/call', 'search_catalog'], ['POST', API_HOST, 'tools/call', 'lookup_catalog']]);
-  assert.deepEqual(r.trace.map((t) => t.status), [200, 200, 200, 200]);
+  assert.deepEqual(r.trace.map((t) => t.status), [200, 200, 202, 200, 200, 200]);
+  // The session: opened once, echoed on every later API call (never on the handshake or the profile host).
+  assert.deepEqual(r.steps.initialize, { reason: 'ok', http_status: 200, protocol_version: '2025-06-18',
+    server_name: 'example-mcp', server_capabilities: ['tools'], session: 'issued' });
+  assert.deepEqual(r.steps.initialized, { http_status: 202 });
+  assert.equal(store.calls[1].body.params.protocolVersion, '2025-06-18');
+  for (const c of store.calls.slice(0, 2)) assert.equal(c.headers['mcp-session-id'], undefined);
+  assert.equal(store.calls[2].headers['mcp-session-id'], SESSION_ID);
+  for (const c of store.calls.slice(3)) {
+    assert.equal(c.headers['mcp-session-id'], SESSION_ID);
+    assert.equal(c.headers['mcp-protocol-version'], '2025-06-18');
+  }
+  assert.deepEqual(r.trace.map((t) => Boolean(t.session_sent)), [false, false, true, true, true, true]);
+  assert.ok(!out.text().includes(SESSION_ID), 'the session id reached the output');
   // The search asked for one result in the buyer's market; the lookup asked for the id the search returned.
-  assert.deepEqual(store.calls[2].body.params.arguments.catalog,
+  assert.deepEqual(store.calls[4].body.params.arguments.catalog,
     { query: 'cushion foundation', context: { address_country: 'KR' }, pagination: { limit: 1 } });
-  assert.deepEqual(store.calls[3].body.params.arguments.catalog.ids, ['12345']);
+  assert.deepEqual(store.calls[5].body.params.arguments.catalog.ids, ['12345']);
   // Our agent profile rides on every MCP request.
-  for (const c of store.calls.slice(1)) assert.equal(c.body.params.arguments.meta['ucp-agent'].profile, ENV.UCP_AGENT_PROFILE_URL);
+  for (const c of store.calls.slice(3)) assert.equal(c.body.params.arguments.meta['ucp-agent'].profile, ENV.UCP_AGENT_PROFILE_URL);
   assertNoSecretsIn(out.text());
   assertAnonymous(store.calls);
 });
 
-test('no --query: stops after tools/list, two requests', async () => {
+test('no --query: stops after tools/list, four requests', async () => {
   const store = fakeStore();
   const out = sink();
   const code = await probe.main(['--store', `${STORE}.cafe24.com`], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
   assert.equal(code, 0);
   const r = reportOf(out);
   assert.equal(r.stopped_at, 'no_query');
-  assert.equal(store.calls.length, 2);
+  assert.equal(store.calls.length, 4);
   assert.equal(r.steps.search, undefined);
 });
 
@@ -209,7 +231,7 @@ test('tools/list refusals are classified, and the probe stops there', async () =
     const r = reportOf(out);
     assert.equal(r.steps.tools_list.reason, reason);
     assert.equal(r.stopped_at, 'tools_list');
-    assert.equal(store.calls.length, 2);
+    assert.equal(store.calls.length, 4);
   }
 });
 
@@ -269,10 +291,10 @@ test('a refused tools/list reports its shape: kind, length, keys, codes, fixed m
     await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
     const r = reportOf(out);
     assert.equal(r.stopped_at, 'tools_list');
-    assert.equal(store.calls.length, 2);
+    assert.equal(store.calls.length, 4);
     check(r.steps.tools_list);
-    assert.equal(r.trace[1].content_type, ct);
-    assert.deepEqual(r.trace[1].signal_headers, headers);
+    assert.equal(r.trace[3].content_type, ct);
+    assert.deepEqual(r.trace[3].signal_headers, headers);
     assert.ok(!out.text().includes(MARK), 'refusal text reached the output');
     assert.ok(!out.text().includes('example.net'), 'a URL from the refusal reached the output');
     assert.ok(!out.text().includes('realm'), 'a header value reached the output');
@@ -286,8 +308,8 @@ test('an ok tools/list carries no error shape; traced answers carry a content-ty
   const r = reportOf(out);
   assert.equal(r.steps.tools_list.reason, 'ok');
   assert.equal(r.steps.tools_list.error_shape, undefined);
-  assert.deepEqual(r.trace.map((t) => t.content_type), ['json', 'json']);
-  assert.deepEqual(r.trace.map((t) => t.signal_headers), [[], []]);
+  assert.deepEqual(r.trace.map((t) => t.content_type), ['json', 'json', 'none', 'json']);
+  assert.deepEqual(r.trace.map((t) => t.signal_headers), [[], ['mcp-session-id'], [], []]);
 });
 
 test('content-type classes and error shapes of odd bodies', () => {
@@ -328,6 +350,122 @@ test('content-type classes and error shapes of odd bodies', () => {
   assert.deepEqual(coded.codes.slice(0, 7), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
 });
 
+test('initialize refused: stops at initialize with its shape, two requests, no tools/list', async () => {
+  const cases = [
+    [() => json(400, { error: 'Unsupported protocol version' }), 'http_4xx'],
+    [(b) => json(200, { jsonrpc: '2.0', id: b.id, error: { code: -32602, message: 'bad params' } }), 'mcp_error'],
+    [() => new Response('<html>blocked</html>', { status: 403, headers: { 'content-type': 'text/html' } }), 'http_403'],
+    // A non-200 is a refusal even when its body looks like a result.
+    [(b) => json(400, { jsonrpc: '2.0', id: b.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }), 'http_4xx'],
+  ];
+  for (const [answer, reason] of cases) {
+    const store = fakeStore({ initialize: answer });
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    assert.equal(r.stopped_at, 'initialize', reason);
+    assert.equal(r.steps.initialize.reason, reason);
+    assert.ok(r.steps.initialize.error_shape, reason);
+    assert.equal(r.steps.tools_list, undefined);
+    assert.equal(r.steps.initialized, undefined);
+    assert.equal(store.calls.length, 2);
+  }
+});
+
+test('initialize without a session id: tools/list goes without one; an invalid id is never echoed', async () => {
+  const initOk = (sid, pv = '2025-06-18') => (b) => new Response(JSON.stringify({ jsonrpc: '2.0', id: b.id, result: { protocolVersion: pv, capabilities: {} } }),
+    { status: 200, headers: { 'content-type': 'application/json', ...(sid == null ? {} : { 'mcp-session-id': sid }) } });
+  for (const [sid, session] of [[null, 'none'], ['bad id with spaces', 'invalid'], ['x'.repeat(257), 'invalid']]) {
+    const store = fakeStore({ initialize: initOk(sid) });
+    const out = sink();
+    await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const r = reportOf(out);
+    assert.equal(r.steps.initialize.session, session);
+    assert.equal(r.steps.initialize.server_name, 'none');
+    assert.equal(r.stopped_at, 'tools_list');
+    assert.equal(store.calls[3].body.method, 'tools/list');
+    for (const c of store.calls) assert.equal(c.headers['mcp-session-id'], undefined);
+    if (sid) assert.ok(!out.text().includes(sid.slice(0, 20)), 'an invalid session id reached the output');
+  }
+  // A protocol version that is not date-shaped is reported as other and never sent back as a header.
+  const store = fakeStore({ initialize: initOk(SESSION_ID, 'v9 latest') });
+  const out = sink();
+  await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  const r = reportOf(out);
+  assert.equal(r.steps.initialize.protocol_version, 'other');
+  assert.equal(r.steps.tools_list.reason, 'ok');
+  assert.equal(store.calls[3].headers['mcp-session-id'], SESSION_ID);
+  assert.equal(store.calls[3].headers['mcp-protocol-version'], undefined);
+});
+
+test('initialize answered as an event stream is read', async () => {
+  const store = fakeStore({
+    initialize: (b) => new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: b.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {}, logging: {} }, serverInfo: { name: 'cafe24-ucp' } } })}\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream', 'mcp-session-id': SESSION_ID } }),
+  });
+  const out = sink();
+  await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  const r = reportOf(out);
+  assert.equal(r.steps.initialize.reason, 'ok');
+  assert.equal(r.steps.initialize.protocol_version, '2025-03-26');
+  assert.equal(r.steps.initialize.server_name, 'cafe24-ucp');
+  assert.deepEqual(r.steps.initialize.server_capabilities, ['tools', 'logging']);
+  assert.equal(r.steps.tools_list.reason, 'ok');
+  assert.equal(store.calls[3].headers['mcp-protocol-version'], '2025-03-26');
+  assert.equal(r.trace[1].content_type, 'event-stream');
+  // A server name that is not a plain label (a host, a token) is reported as other.
+  for (const name of ['mall-x.example.com', 'sess_9f3a77c1e2d4b8a0f6c3']) {
+    const s2 = fakeStore({
+      initialize: (b) => new Response(JSON.stringify({ jsonrpc: '2.0', id: b.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name } } }),
+        { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': SESSION_ID } }),
+    });
+    const o2 = sink();
+    await probe.main(['--store', STORE], { env: ENV, stdout: o2, fetchImpl: s2.fetchImpl });
+    assert.equal(reportOf(o2).steps.initialize.server_name, 'other', name);
+    assert.ok(!o2.text().includes(name), name);
+  }
+});
+
+test('the transport keeps the handshake in order: initialize first only, initialized only right after it', async () => {
+  const ok = async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200, headers: { 'mcp-session-id': SESSION_ID } });
+  const post = (method, extra = {}) => ({ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method, ...extra }) });
+  const list = post('tools/list');
+  // initialize after another API call.
+  let trace = [];
+  let f = probe.guardedFetch({ baseFetch: ok, store: STORE, trace });
+  await f(ENDPOINT, list);
+  await assert.rejects(f(ENDPOINT, post('initialize')), /initialize_not_first/);
+  // initialized without a successful initialize (session not marked initialized).
+  trace = [];
+  f = probe.guardedFetch({ baseFetch: ok, store: STORE, trace });
+  await f(ENDPOINT, post('initialize'));
+  await assert.rejects(f(ENDPOINT, post('notifications/initialized')), /initialized_out_of_order/);
+  // initialized twice, or after tools/list.
+  for (const seq of [['initialize', 'notifications/initialized', 'notifications/initialized'], ['initialize', 'tools/list', 'notifications/initialized']]) {
+    trace = [];
+    const session = { id: null, protocolVersion: null, issued: null, initialized: false };
+    f = probe.guardedFetch({ baseFetch: ok, store: STORE, trace, session });
+    await f(ENDPOINT, post(seq[0]));
+    session.initialized = true;
+    await f(ENDPOINT, post(seq[1]));
+    await assert.rejects(f(ENDPOINT, post(seq[2])), /initialized_out_of_order/, seq.join(' > '));
+  }
+  // A second initialize, even straight after the first.
+  trace = [];
+  f = probe.guardedFetch({ baseFetch: ok, store: STORE, trace });
+  await f(ENDPOINT, post('initialize'));
+  await assert.rejects(f(ENDPOINT, post('initialize')), /initialize_not_first/);
+  // The session id is echoed to the API host only: never to the profile host, never on initialize itself.
+  const seen = [];
+  const session = { id: SESSION_ID, protocolVersion: '2025-06-18', issued: 'issued', initialized: true };
+  f = probe.guardedFetch({ baseFetch: async (u, init) => { seen.push(init.headers || {}); return json(200, {}); }, store: STORE, trace: [], session });
+  await f(`https://${PROFILE_HOST}/.well-known/ucp`, { method: 'GET', headers: {} });
+  await f(ENDPOINT, post('initialize', { id: 1 }));
+  await f(ENDPOINT, list);
+  assert.deepEqual(seen.map((h) => h['mcp-session-id'] ?? null), [null, null, SESSION_ID]);
+  assert.equal(probe.MAX_REQUESTS, 6);
+});
+
 test('search tool error: no lookup is sent', async () => {
   const store = fakeStore({
     search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { isError: true, content: [{ type: 'text', text: SECRET_TITLE }] } }),
@@ -337,7 +475,7 @@ test('search tool error: no lookup is sent', async () => {
   const r = reportOf(out);
   assert.equal(r.steps.search.reason, 'tool_error');
   assert.equal(r.steps.lookup, undefined);
-  assert.equal(store.calls.length, 3);
+  assert.equal(store.calls.length, 5);
   assertNoSecretsIn(out.text());
 });
 
@@ -347,7 +485,7 @@ test('search_catalog not listed: not called', async () => {
   await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
   const r = reportOf(out);
   assert.equal(r.steps.search.reason, 'tool_not_listed');
-  assert.equal(store.calls.length, 2);
+  assert.equal(store.calls.length, 4);
 });
 
 test('the transport refuses everything but the read calls, before anything is sent', async () => {
@@ -363,7 +501,10 @@ test('the transport refuses everything but the read calls, before anything is se
     [`https://${PROFILE_HOST}/products`, { method: 'GET' }, 'profile_host_path'],
     [ENDPOINT, { method: 'GET' }, 'api_host_method'],
     [ENDPOINT, { method: 'POST', body: 'not json' }, 'body_not_json'],
-    [ENDPOINT, post({ jsonrpc: '2.0', method: 'initialize' }), 'rpc_method'],
+    [ENDPOINT, post({ jsonrpc: '2.0', method: 'resources/read' }), 'rpc_method'],
+    [ENDPOINT, post({ jsonrpc: '2.0', method: 'prompts/get' }), 'rpc_method'],
+    [ENDPOINT, post({ jsonrpc: '2.0', method: 'notifications/cancelled' }), 'rpc_method'],
+    [ENDPOINT, post({ jsonrpc: '2.0', method: 'notifications/initialized' }), 'initialized_out_of_order'],
     [ENDPOINT, post({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'create_checkout' } }), 'tool_not_read_only'],
     [ENDPOINT, post({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'complete_checkout' } }), 'tool_not_read_only'],
     [ENDPOINT, post({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'create_cart' } }), 'tool_not_read_only'],
