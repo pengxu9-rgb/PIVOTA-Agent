@@ -12,7 +12,9 @@
  *   2. Whether the MCP endpoint opens an MCP session (`initialize`): the negotiated protocol version, the server's
  *      name and capability names, and whether it issued a session id (never its value).
  *   3. Whether the MCP endpoint answers `tools/list` to our agent profile at the ANONYMOUS tier, or refuses
- *      (profile refused, session required, 4xx, ...), and which tools it lists.
+ *      (profile refused, session required, 4xx, ...), which tools it lists, and the SHAPE of the read tools'
+ *      input schemas (types, property and required names, format, const/enum/default as labels; never a
+ *      description or a pattern's value).
  *   4. Whether `search_catalog` and `lookup_catalog` answer, with counts, currencies and id shapes only.
  *
  * HARD BOUNDS (each one tested):
@@ -94,7 +96,16 @@ const MENTION_WORDS = Object.freeze([
   'bad request', 'not found',
   // Added for tool-call refusals (R4): version negotiation vs. an auth or permission tier.
   'not supported', 'negotiat', 'capabilit', 'permission', 'forbidden', 'denied', 'scope', 'login', 'register',
+  // Added for invalid_profile_url (R7): the spec's sub-cases (malformed / missing / unresolvable), a registry or
+  // trust rule, a cached verdict, a fetch problem, and which protocol version the text names.
+  'malformed', 'missing', 'unresolv', 'unreach', 'allow', 'regist', 'approv', 'trust', 'known', 'cache', 'fetch',
+  'redirect', 'expected', 'format', 'domain', 'host', 'url', 'uri', '2026-04-08', '2026-08-25',
 ]);
+// Input-schema shapes (R7): how deep, how wide and how many nodes we walk. Labels only, never descriptions.
+const SCHEMA_MAX_DEPTH = 5;
+const SCHEMA_MAX_PROPS = 20;
+const SCHEMA_MAX_NODES = 120;
+const SCHEMA_MAX_VALUES = 10;
 // Response headers whose PRESENCE is reported (never their values).
 const SIGNAL_HEADERS = Object.freeze([
   'www-authenticate', 'mcp-session-id', 'mcp-protocol-version', 'ucp-version', 'retry-after', 'location',
@@ -388,7 +399,7 @@ function codesOf(r) {
 }
 
 /** The shape of a refused answer: kind, length, key names, codes and fixed-vocabulary mentions. Never its text. */
-function errorShape(listed) {
+function errorShape(listed, { profileUrl } = {}) {
   const r = listed ? listed.response : null;
   let kind;
   let text;
@@ -408,6 +419,9 @@ function errorShape(listed) {
   }
   const lower = text.toLowerCase();
   const shape = { body_kind: kind, body_length: text.length, mentions: MENTION_WORDS.filter((w) => lower.includes(w)) };
+  // Whether the refusal repeats our own agent profile URL (a yes/no, never the text around it). An echoed URL
+  // also explains url/uri/host mentions.
+  if (profileUrl) shape.echoes_profile_url = text.includes(profileUrl);
   if (isPlainObject(msg)) {
     shape.keys = safeCodes(Object.keys(msg));
     if (isPlainObject(msg.error)) {
@@ -517,12 +531,61 @@ function rpcMessageOf(callResult) {
 }
 
 /** tools/list → { reason, tools? }. An answer with a tools array is ok; anything else is classified as a call is. */
+/** A schema value as a label: a date, a safe code, a small number or a boolean; anything else is 'other'. */
+function safeLabel(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) < 1e6 ? v : 'other';
+  if (typeof v === 'string' && DATE_RE.test(v)) return v;
+  return safeCode(v);
+}
+
+/**
+ * The SHAPE of a JSON Schema: types, property names, required names, format, const/enum/default as labels, and
+ * whether a pattern / $ref is present (never their values). No title, description or example ever.
+ */
+function schemaShape(schema, budget = { nodes: SCHEMA_MAX_NODES }, depth = 0) {
+  if (!isPlainObject(schema)) return 'absent';
+  if (budget.nodes <= 0 || depth > SCHEMA_MAX_DEPTH) return 'truncated';
+  budget.nodes -= 1;
+  const out = {};
+  if (typeof schema.type === 'string') out.type = safeCode(schema.type);
+  else if (Array.isArray(schema.type)) out.type = schema.type.slice(0, 5).map(safeCode);
+  if (schema.format !== undefined) out.format = safeLabel(schema.format);
+  if (schema.const !== undefined) out.const = safeLabel(schema.const);
+  if (Array.isArray(schema.enum)) out.enum = schema.enum.slice(0, SCHEMA_MAX_VALUES).map(safeLabel);
+  if (schema.default !== undefined && (typeof schema.default !== 'object' || schema.default === null)) out.default = safeLabel(schema.default);
+  if (schema.pattern !== undefined) out.pattern = true;
+  if (schema.$ref !== undefined) out.ref = true;
+  if (Array.isArray(schema.required)) out.required = schema.required.slice(0, SCHEMA_MAX_PROPS).map(safeCode);
+  if (isPlainObject(schema.properties)) {
+    const keys = Object.keys(schema.properties);
+    out.properties = keys.slice(0, SCHEMA_MAX_PROPS)
+      .map((k) => [safeCode(k), schemaShape(schema.properties[k], budget, depth + 1)]);
+    if (keys.length > SCHEMA_MAX_PROPS) out.properties_more = keys.length - SCHEMA_MAX_PROPS;
+  }
+  if (schema.additionalProperties !== undefined) {
+    out.additional = typeof schema.additionalProperties === 'boolean' ? schema.additionalProperties : 'schema';
+  }
+  if (isPlainObject(schema.items)) out.items = schemaShape(schema.items, budget, depth + 1);
+  for (const k of ['anyOf', 'oneOf', 'allOf']) {
+    if (Array.isArray(schema[k])) out[k] = schema[k].slice(0, 5).map((sub) => schemaShape(sub, budget, depth + 1));
+  }
+  return out;
+}
+
 function classifyToolsList(listed) {
   const msg = rpcMessageOf(listed);
   const status = Number(listed && listed.status) || 0;
   if (status === 200 && msg && isPlainObject(msg.result) && Array.isArray(msg.result.tools)) {
-    const names = msg.result.tools.filter(isPlainObject).map((t) => t.name);
-    return { reason: REASON.OK, http_status: status, tool_count: names.length, tools: safeNames(names) };
+    const tools = msg.result.tools.filter(isPlainObject);
+    const names = tools.map((t) => t.name);
+    // The input-schema shape of the read tools only: where the store expects meta / ucp-agent, and in what form.
+    const inputSchemas = {};
+    for (const name of READ_TOOLS) {
+      const tool = tools.find((t) => t.name === name);
+      if (tool) inputSchemas[name] = schemaShape(tool.inputSchema);
+    }
+    return { reason: REASON.OK, http_status: status, tool_count: names.length, tools: safeNames(names), input_schemas: inputSchemas };
   }
   const c = classifyCallOutcome({ callResult: listed });
   return { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, error_shape: errorShape(listed) };
@@ -661,7 +724,7 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
     });
     const c = classifyCallOutcome({ callResult: res });
     const step = { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, ucp_error_code: c.ucp_error_code };
-    if (c.reason !== REASON.OK) step.error_shape = errorShape(res);
+    if (c.reason !== REASON.OK) step.error_shape = errorShape(res, { profileUrl: tier.profile_url });
     if (c.reason === REASON.OK) {
       const s = summarizeProducts(c);
       Object.assign(step, s.summary);
@@ -677,7 +740,7 @@ async function runProbe({ store, query, country, profileUrl, baseFetch, createCl
     const res = await client.lookupCatalog(hosts.pinnedEndpoint, { ids: [firstId], context: { address_country: country } });
     const c = classifyCallOutcome({ callResult: res });
     const step = { reason: c.reason, http_status: c.http_status, mcp_error_code: c.mcp_error_code, ucp_error_code: c.ucp_error_code };
-    if (c.reason !== REASON.OK) step.error_shape = errorShape(res);
+    if (c.reason !== REASON.OK) step.error_shape = errorShape(res, { profileUrl: tier.profile_url });
     if (c.reason === REASON.OK) Object.assign(step, summarizeProducts(c).summary);
     report.steps.lookup = step;
   } catch (e) {
@@ -749,6 +812,7 @@ module.exports = {
   openSession,
   SESSION_ID_RE,
   safeCode,
+  schemaShape,
   contentTypeClass,
   MENTION_WORDS,
   classifyToolsList,

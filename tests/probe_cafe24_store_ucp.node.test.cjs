@@ -968,3 +968,152 @@ test('an injected fetch is reported as injected', async () => {
   await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
   assert.equal(reportOf(out).transport, 'injected');
 });
+
+// ---- R7: input-schema shapes of the read tools, the wider fixed vocabulary, and the profile-URL echo flag.
+const SCHEMA_MARK = 'SCHEMA-TEXT-MARKER';
+
+function cafeLikeSearchSchema() {
+  return {
+    type: 'object',
+    title: SCHEMA_MARK,
+    description: SCHEMA_MARK,
+    properties: {
+      meta: {
+        type: 'object',
+        description: SCHEMA_MARK,
+        properties: {
+          'ucp-agent': {
+            type: 'object',
+            properties: {
+              profile: { type: 'string', format: 'uri', pattern: `^https://${SCHEMA_MARK}`, examples: [SCHEMA_MARK] },
+              version: { type: 'string', const: '2026-08-25' },
+            },
+            required: ['profile', 'version'],
+            additionalProperties: false,
+          },
+        },
+        required: ['ucp-agent'],
+      },
+      catalog: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: SCHEMA_MARK },
+          context: { $ref: `#/${SCHEMA_MARK}` },
+          pagination: { type: 'object', properties: { limit: { type: 'integer', default: 10 } } },
+          sort: { type: ['string', 'null'], enum: ['relevance', 'price_asc', `https://${SCHEMA_MARK}.example/x`, null] },
+        },
+      },
+    },
+    required: ['meta', 'catalog'],
+  };
+}
+
+test('schemaShape: types, names, required, format, labels; never a description, title, example or pattern value', () => {
+  const shape = probe.schemaShape(cafeLikeSearchSchema());
+  assert.equal(shape.type, 'object');
+  assert.deepEqual(shape.required, ['meta', 'catalog']);
+  assert.deepEqual(shape.properties.map(([k]) => k), ['meta', 'catalog']);
+  const meta = shape.properties[0][1];
+  assert.deepEqual(meta.required, ['ucp-agent']);
+  const agent = meta.properties[0];
+  assert.equal(agent[0], 'ucp-agent');
+  assert.deepEqual(agent[1].required, ['profile', 'version']);
+  assert.equal(agent[1].additional, false);
+  assert.deepEqual(agent[1].properties, [
+    ['profile', { type: 'string', format: 'uri', pattern: true }],
+    ['version', { type: 'string', const: '2026-08-25' }],
+  ]);
+  const catalog = Object.fromEntries(shape.properties[1][1].properties);
+  assert.deepEqual(catalog.context, { ref: true });
+  assert.deepEqual(catalog.pagination.properties, [['limit', { type: 'integer', default: 10 }]]);
+  assert.deepEqual(catalog.sort, { type: ['string', 'null'], enum: ['relevance', 'price_asc', 'other', 'other'] });
+  assert.ok(!JSON.stringify(shape).includes(SCHEMA_MARK), 'schema text reached the shape');
+});
+
+test('schemaShape: unsafe keys and values come out as other; depth, width and node bounds hold', () => {
+  const unsafe = probe.schemaShape({
+    type: 'object',
+    properties: { 'https://evil.example/x': { type: 'string' }, AbCdEfGh0123456789XyZ: { const: 'AbCdEfGh0123456789XyZ' } },
+    required: ['https://evil.example/x'],
+    format: 'https://evil.example/f',
+  });
+  assert.deepEqual(unsafe.properties.map(([k]) => k), ['other', 'other']);
+  assert.deepEqual(unsafe.required, ['other']);
+  assert.equal(unsafe.format, 'other');
+  assert.equal(unsafe.properties[1][1].const, 'other');
+  assert.ok(!JSON.stringify(unsafe).includes('evil.example'));
+
+  let deep = { type: 'string' };
+  for (let i = 0; i < 8; i += 1) deep = { type: 'object', properties: { n: deep } };
+  let node = probe.schemaShape(deep);
+  let levels = 0;
+  while (node && node !== 'truncated' && node.properties) { node = node.properties[0][1]; levels += 1; }
+  assert.equal(node, 'truncated');
+  assert.equal(levels, 6);
+
+  const wide = { type: 'object', properties: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`p${i}`, { type: 'string' }])) };
+  const w = probe.schemaShape(wide);
+  assert.equal(w.properties.length, 20);
+  assert.equal(w.properties_more, 10);
+
+  const many = { type: 'object', properties: {} };
+  for (let i = 0; i < 20; i += 1) many.properties[`a${i}`] = { type: 'object', properties: Object.fromEntries(Array.from({ length: 20 }, (_, j) => [`b${j}`, { type: 'string' }])) };
+  const text = JSON.stringify(probe.schemaShape(many));
+  assert.ok(text.includes('truncated'));
+  assert.ok((text.match(/"type"/g) || []).length <= 120);
+
+  const nested = probe.schemaShape({
+    type: 'object',
+    default: { leak: SCHEMA_MARK },
+    additionalProperties: { type: 'string', description: SCHEMA_MARK },
+    properties: { ids: { type: 'array', items: { type: 'string', format: 'uuid', description: SCHEMA_MARK } } },
+  });
+  assert.equal(nested.default, undefined);
+  assert.equal(nested.additional, 'schema');
+  assert.deepEqual(nested.properties, [['ids', { type: 'array', items: { type: 'string', format: 'uuid' } }]]);
+  assert.ok(!JSON.stringify(nested).includes(SCHEMA_MARK));
+
+  assert.equal(probe.schemaShape(undefined), 'absent');
+  assert.equal(probe.schemaShape('x'), 'absent');
+});
+
+test('tools/list reports the input-schema shape of the read tools only', async () => {
+  const store = fakeStore({
+    'tools/list': (b) => json(200, { jsonrpc: '2.0', id: b.id, result: { tools: [
+      { name: 'search_catalog', description: SCHEMA_MARK, inputSchema: cafeLikeSearchSchema() },
+      { name: 'lookup_catalog' },
+      { name: 'create_checkout', inputSchema: { type: 'object', properties: { secretfield: { type: 'string' } } } },
+    ] } }),
+  });
+  const out = sink();
+  await probe.main(['--store', STORE], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+  const r = reportOf(out);
+  assert.equal(r.steps.tools_list.reason, 'ok');
+  assert.deepEqual(Object.keys(r.steps.tools_list.input_schemas).sort(), ['lookup_catalog', 'search_catalog']);
+  assert.equal(r.steps.tools_list.input_schemas.lookup_catalog, 'absent');
+  assert.deepEqual(r.steps.tools_list.input_schemas.search_catalog.required, ['meta', 'catalog']);
+  assert.ok(!out.text().includes('secretfield'), 'a non-read tool schema was reported');
+  assert.ok(!out.text().includes(SCHEMA_MARK), 'schema text reached the output');
+});
+
+test('a refused search says whether it echoes our profile URL, and names the wider vocabulary; never the text', async () => {
+  const cases = [
+    { message: `invalid profile url ${ENV.UCP_AGENT_PROFILE_URL}: platform not registered, expected 2026-08-25`, echoes: true,
+      words: ['url', 'regist', 'expected', '2026-08-25', 'invalid', 'profile'] },
+    { message: 'Profile URL is malformed, missing, or unresolvable', echoes: false, words: ['malformed', 'missing', 'unresolv', 'url'] },
+    { message: 'cached profile from an unknown host is not trusted', echoes: false, words: ['cache', 'known', 'host', 'trust'] },
+  ];
+  for (const { message, echoes, words } of cases) {
+    const store = fakeStore({ search_catalog: (b) => json(200, { jsonrpc: '2.0', id: b.id,
+      error: { code: -32001, message, data: { code: 'invalid_profile_url' } } }) });
+    const out = sink();
+    await probe.main(['--store', STORE, '--query', 'toner'], { env: ENV, stdout: out, fetchImpl: store.fetchImpl });
+    const s = reportOf(out).steps.search.error_shape;
+    assert.equal(s.echoes_profile_url, echoes, message);
+    for (const w of words) assert.ok(s.mentions.includes(w), `${w} not mentioned for: ${message}`);
+    assert.deepEqual(s.data_codes, ['invalid_profile_url']);
+    assert.ok(!out.text().includes(ENV.UCP_AGENT_PROFILE_URL), 'our profile URL reached the output');
+    assert.ok(!out.text().includes(message), 'the refusal text reached the output');
+  }
+  assert.equal(probe.errorShape({ response: { error: 'x' } }).echoes_profile_url, undefined);
+});
