@@ -536,7 +536,10 @@ function doorRefusal(listed, { host, currency, brand, sanitize }) {
     if (refused) return refused;
   }
   if (!capUrl(judgeUrl(listed.url))) return 'link_too_long';
-  if (!listed.brand || normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_unknown';
+  // Two codes, so a pass can tell a door that names no brand (no vendor, brand or brand.name on its product) from one
+  // that names another. Staging's first full pass refused 192 of 213 candidates under the single code it had then.
+  if (!listed.brand) return 'brand_absent';
+  if (normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_mismatch';
   if (listed.price === null) return 'price_missing';
   if (listed.currency !== currency) return 'currency_wrong';
   if (listed.in_stock === false) return 'not_in_stock';
