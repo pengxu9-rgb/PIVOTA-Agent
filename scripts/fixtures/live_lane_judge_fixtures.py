@@ -51,6 +51,9 @@ PARTNER = {"source": "partner_input", "title": "Zqpartnerline Glow Serum", "bran
 A1 = listed("zq-alpha.invalid", "7001", "1001", "30 ml", 24)
 A2 = listed("zq-alpha.invalid", "7001", "1002", "50 ml", 39)
 B1 = listed("zq-beta.invalid", "7002", "2001", "30 ml", 26)
+# A Shopify store's UCP product names no brand (staging read, 2026-12-08): the gateway sends it with brand null, never
+# the anchor's (owner 2026-12-08: "(d) Judge decides").
+A1_NO_BRAND = {**A1, "brand": None}
 
 
 def body(candidates: Optional[List[Dict[str, Any]]] = None, **over: Any) -> Dict[str, Any]:
@@ -71,6 +74,8 @@ REQUESTS = [
     ("a partner line (its three fields, no link)", body(anchor=PARTNER)),
     ("refused: a partner line with an unknown member", body(anchor={**PARTNER, "in_stock": True})),
     ("refused: a stored anchor with no url, even beside a partner line", body(anchor={**ANCHOR, "url": None, "source": "pivota_catalog"})),
+    ("a door candidate that names no brand (brand null)", body([A1_NO_BRAND, B1])),
+    ("a door candidate that names no brand, beside a partner line", body([A1_NO_BRAND], anchor=PARTNER)),
 ]
 
 
@@ -128,6 +133,8 @@ def answer_cases() -> List[Dict[str, Any]]:
     add("the preflight, off", mode="off", sent={})
     add("off", mode="off")
     add("a partner line: its three fields, no link", sent=body(anchor=PARTNER))
+    add("a door candidate that names no brand: both agents say same", sent=body([A1_NO_BRAND]))
+    add("a door candidate that names no brand, a partner line: both agents say same", sent=body([A1_NO_BRAND], anchor=PARTNER))
 
     # WHAT A MODEL VENDOR IS SENT, by the real builder: each side's members and the link and image as they go.
     os.environ["IDENTITY_REQUEST_JUDGE"] = "shadow"
