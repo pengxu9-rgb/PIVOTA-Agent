@@ -532,10 +532,12 @@ test('judge: a 400/413 (our request refused) is said with one warning line, with
 });
 
 test('judge reasons: only the contract\'s token shapes are logged as they are', () => {
-  for (const t of ['veto:brand_mismatch', 'source_terms', 'deadline', 'text:dropped', 'image:different', 'text:error:TimeoutError']) {
+  for (const t of ['veto:brand_mismatch', 'source_terms', 'deadline', 'text:dropped', 'image:different', 'text:error:TimeoutError',
+    'veto:conflict:refill', 'veto:conflict:market_us', 'partner_text_truncated', 'text:error:AgentHTTPError_403']) {
     assert.equal(liveLane.safeReasonToken(t), t, t);
   }
-  for (const t of ['serum', TITLE, 'https://x.invalid/p', 'veto:', 'veto:Has Space', 'a:error:', 'text:error:1x', 'x'.repeat(200), 42, null]) {
+  for (const t of ['serum', TITLE, 'https://x.invalid/p', 'veto:', 'veto:Has Space', 'a:error:', 'text:error:1x', 'x'.repeat(200), 42, null,
+    'veto:conflict:', 'veto:conflict:Refill', 'veto:conflict:refill:x', 'veto:size:30ml', 'partner_text_truncated:x']) {
     assert.equal(liveLane.safeReasonToken(t), 'other', String(t));
   }
 });
