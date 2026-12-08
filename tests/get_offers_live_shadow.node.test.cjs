@@ -185,7 +185,7 @@ function captureLogger() {
 }
 
 /** The whole lane, real but for the transports. `over` replaces any of its parts. */
-function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = doorsOf(), onHop, backend = fakeBackend(), gate, stage = {}, logger = captureLogger() } = {}) {
+function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = doorsOf(), onHop, backend = fakeBackend(), gate, stage = {}, logger = captureLogger(), wrapJudge = (j) => j } = {}) {
   const searches = [];
   const catalogLane = catalog.createShopifyGlobalCatalogLane({
     startJitter: () => 0, env: { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' }, logger: captureLogger(), now: c.now, random: () => 0.99,
@@ -202,7 +202,7 @@ function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = 
   const lane = createGetOffersLiveLane({
     catalogLane, env, now: c.now, logger, schedule: (fn) => fn(), random: () => 0, randomId: () => 'rid-random',
     hasInvokeContext: () => true, doorCall: partnerDoorCall,
-    judge: createLiveLaneJudgeClient(common),
+    judge: wrapJudge(createLiveLaneJudgeClient(common)),
     stageClients: () => ({
       pointers: createIdentityLaneClient(common),
       admission: createSellerAdmissionClient({ ...common, timeoutMs: shadow.ADMISSION_CLIENT_MS }),
@@ -1170,6 +1170,64 @@ test('admission: its client waits longer than the backend\'s 500 ms lock wait, a
   assert.ok(shadow.CAP_MS.admission_call > shadow.ADMISSION_CLIENT_MS);
   assert.ok(shadow.CAP_MS.judge > shadow.JUDGE_CLIENT_MS && shadow.JUDGE_CLIENT_MS > shadow.JUDGE_BACKEND_MS);
   assert.ok(shadow.CAP_MS.search > 1500);
+});
+
+// ── the judge's deadline (LIVE_LANE_SHADOW_JUDGE_MS) ─────────────────────────────────────────────────────────
+// Staging pass 4 (2026-12-08): with real model calls the backend's 2500 ms ran out on 51 of 57 runs.
+
+test('judge deadline: unset, the judge is told 2500 ms, its client waits 2800 and its stage 3000, as before', () => {
+  assert.deepEqual(shadow.judgeTimes({}), { backend: 2500, client: 2800, stage: 3000 });
+  assert.deepEqual([shadow.JUDGE_BACKEND_MS, shadow.JUDGE_CLIENT_MS, shadow.CAP_MS.judge], [2500, 2800, 3000]);
+  assert.equal(shadow.JUDGE_MS_FLAG, 'LIVE_LANE_SHADOW_JUDGE_MS');
+  assert.equal(shadow.JUDGE_MS_CEILING, 12000);
+});
+
+for (const [raw, want] of [[undefined, 2500], ['', 2500], ['abc', 2500], ['-1', 2500], ['2.5', 2500], ['1e4', 2500],
+  ['0', 500], ['499', 500], ['500', 500], ['10000', 10000], [' 10000 ', 10000], ['12000', 12000], ['12001', 12000],
+  ['999999', 12000]]) {
+  test(`judge deadline: LIVE_LANE_SHADOW_JUDGE_MS=${JSON.stringify(raw)} tells the judge ${want} ms`, () => {
+    assert.deepEqual(shadow.judgeTimes({ LIVE_LANE_SHADOW_JUDGE_MS: raw }), { backend: want, client: want + 300, stage: want + 500 });
+  });
+}
+
+test('judge deadline: the setting is what the backend is told, and it is on the line', async () => {
+  const { fields, backend } = await run({ env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual(backend.of('judge').map((b) => b.deadline_ms), [10000]);
+  assert.equal(fields.judge_backend_ms, 10000);
+  const unset = await run();
+  assert.deepEqual(unset.backend.of('judge').map((b) => b.deadline_ms), [2500]);
+  assert.equal(unset.fields.judge_backend_ms, 2500);
+});
+
+test('judge deadline: the judge client\'s timer is the setting + 300 (preflight unchanged)', async () => {
+  const timers = [];
+  const wrapJudge = (j) => ({ ...j, judge: (body, opts) => { timers.push([Object.keys(body).length ? 'judge' : 'preflight', opts.deadlineMs]); return j.judge(body, opts); } });
+  await run({ wrapJudge, env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual(timers, [['preflight', 700], ['judge', 10300]]);
+  timers.length = 0;
+  await run({ wrapJudge });
+  assert.deepEqual(timers, [['preflight', 700], ['judge', 2800]]);
+});
+
+test('judge deadline: the stage gives up at the setting + 500 when the judge never answers (real time)', async () => {
+  const wrapJudge = (j) => ({ ...j, judge: (body, opts) => (Object.keys(body).length ? new Promise(() => {}) : j.judge(body, opts)) });
+  const t0 = Date.now();
+  const { fields } = await run({ wrapJudge, env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '500' } });
+  const ms = Date.now() - t0;
+  assert.deepEqual([fields.outcome, fields.judge_reason], ['judge_failed', 'judge_timeout']);
+  assert.ok(ms >= 950 && ms < 2500, `stage bound ~1000 ms, took ${ms}`); // not the default stage's 3000
+});
+
+test('judge deadline: a run without the setting\'s stage time left ends budget_spent at the judge; the default still runs', async () => {
+  const left = 9000; // less than 10000 + 500, more than the default's 3000
+  const at = (c) => fakeBackend({ pointers: () => { c.advance(shadow.TOTAL_BOUND_MS - left); return caseOf('pointers_answers.json', 'on, nothing kept'); } });
+  const c1 = clock();
+  const long = await run({ c: c1, backend: at(c1), env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual([long.fields.outcome, long.fields.reason], ['budget_spent', 'judge']);
+  assert.deepEqual(long.backend.of('judge'), []);
+  const c2 = clock();
+  const short = await run({ c: c2, backend: at(c2) });
+  assert.deepEqual(short.backend.of('judge').map((b) => b.deadline_ms), [2500]);
 });
 
 // ── bounded, detached, unchanged answers ───────────────────────────────────────────────────────────────────
