@@ -273,6 +273,9 @@ describe('payment partners never use the relay', () => {
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',
     'tests/door_relay_signed_roundtrip.node.test.cjs',
+    // Pins that the catalog client's requests leave the relay with its User-Agent (the relay's transport adds none).
+    // Real relay client and handler on 127.0.0.1 with a fake outbound transport; it makes no network call.
+    'mcp-server/test/shopifyCatalogUserAgent.test.js',
     // The manual, read-only Cafe24 store UCP probe (a staging job, not CI) reads one store's door through
     // createMerchantDoorFetch, so MERCHANT_DOOR_RELAY=on sends it via the relay. It reads the relay env only to
     // refuse an on-without-URL start and to label its transport.

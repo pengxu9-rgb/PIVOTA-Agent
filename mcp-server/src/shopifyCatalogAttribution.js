@@ -46,6 +46,14 @@ export const CATALOG_ATTRIBUTION_STORES_ENV = "SHOPIFY_CATALOG_ATTRIBUTION_STORE
 export const CATALOG_ATTRIBUTION_DENY_ENV = "SHOPIFY_CATALOG_ATTRIBUTION_DENY_HOSTS";
 export const CATALOG_ENDPOINT = "https://catalog.shopify.com/api/ucp/mcp";
 export const TOKEN_ENDPOINT = "https://api.shopify.com/auth/access_token";
+// EVERY REQUEST NAMES ITS CALLER. With MERCHANT_DOOR_RELAY=on these requests leave through the door relay, whose
+// transport is a raw https.request that adds no User-Agent of its own (undici's fetch would send "node"). Staging's
+// first live-lane shadow pass (2026-12-08) got a 403 of about 12 KB in 120 ms from the token endpoint through the relay
+// (the relay logged error_code null: Shopify's answer, not ours) while store door reads through the same relay, which
+// send the buyer agent's User-Agent, were answered. So the token exchange, the lookup and the search all send the
+// same fixed User-Agent as the buyer-agent client (ucpBuyerAgentClient.js), on every path.
+export const CATALOG_USER_AGENT = "Pivota-UCP-BuyerAgent/1.0";
+const JSON_HEADERS = Object.freeze({ "content-type": "application/json", accept: "application/json", "user-agent": CATALOG_USER_AGENT });
 export const ATTRIBUTION_BUDGET_MS = 800;
 export const LOOKUP_BATCH = 10; // lookup_catalog takes 1-10 ids
 export const ATTRIBUTION_MARKETS = Object.freeze(new Set(["US"]));
@@ -243,7 +251,7 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
       inflight = (async () => {
         const res = await fetchWithin(fetchImpl, TOKEN_ENDPOINT, {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
+          headers: { ...JSON_HEADERS },
           body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, grant_type: "client_credentials" }),
         }, TOKEN_EXCHANGE_TIMEOUT_MS);
         const value = res && res.status === 200 && isPlainObject(res.body) ? str(res.body.access_token) : null;
@@ -301,7 +309,7 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
     for (let i = 0; i < ids.length; i += LOOKUP_BATCH) batches.push(ids.slice(i, i + LOOKUP_BATCH));
     const answers = await Promise.all(batches.map((batch) => fetchWithin(fetchImpl, CATALOG_ENDPOINT, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${value}` },
+      headers: { ...JSON_HEADERS, authorization: `Bearer ${value}` },
       body: JSON.stringify({
         jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "lookup_catalog", arguments: {
@@ -368,7 +376,7 @@ export function createCatalogAttribution({ env = process.env, fetchImpl = global
     if (!(ms > 0)) return { sent: true, timedOut: true };
     const answer = await fetchWithin(fetchImpl, CATALOG_ENDPOINT, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${value}` },
+      headers: { ...JSON_HEADERS, authorization: `Bearer ${value}` },
       body: JSON.stringify({
         jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "search_catalog", arguments: {
