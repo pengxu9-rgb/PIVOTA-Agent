@@ -46,8 +46,8 @@ const { createDoorGate, doorPerHostMin, doorPerMin, STOPPED_MS } = shadow;
 const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
-  'judge_requests.json': '30534aa6a57426f1c58438e7f8c93569e57e2717677d357b4323f58c850e51bd',
-  'judge_answers.json': '4d8d5abb3eb2c7bbe38fe92135fec3a6a756c6413526aba1848a15b6b6565053',
+  'judge_requests.json': 'b791e40a25f765ff958709f8cb71210ed9df81b0bad74753679fff417852a5ce',
+  'judge_answers.json': '4c0c2bc056a0c855614147f159d1c7806290b33bc4e3e26181a2aa98728213e3',
   'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
@@ -75,7 +75,7 @@ function fakeBackend(over = {}) {
     pointersReady: () => caseOf('pointers_answers.json', 'on, preflight'),
     pointers: () => caseOf('pointers_answers.json', 'on, nothing kept'),
     judgeReady: () => caseOf('judge_answers.json', 'the preflight in shadow'),
-    // A partner line's anchor is answered from ITS recorded case: the real route, a28cf53fb's, took it (200).
+    // A partner line's anchor is answered from ITS recorded case: the real route took it (200).
     judge: (body) => caseOf('judge_answers.json', body.anchor && body.anchor.source === 'partner_input' ? PARTNER_JUDGED : JUDGED),
     admission: () => caseOf('admission_answers.json', UNKNOWN_SELLER),
     mode: () => caseOf('admission_mode_answers.json', 'mode report'),
@@ -655,9 +655,6 @@ for (const [name, product, reason] of [
   ['a checkout link on another host', listed({ checkout_url: 'https://zq-other.invalid/cart/1001:1' }), 'link_host'],
   ['a checkout link the sanitizer would change', listed({ checkout_url: `https://${ALPHA}/cart/1001:1?key=abc` }), 'link_sanitized'],
   ['a link too long for the judge', listed({ url: `https://${ALPHA}/products/${'a'.repeat(1950)}` }), 'link_too_long'],
-  ['no brand', listed({}, { vendor: undefined }), 'brand_absent'],
-  ['a brand of blanks only', listed({}, { vendor: '   ' }), 'brand_absent'],
-  ['a brand object with no name', listed({}, { vendor: undefined, brand: { id: 'zq-1' } }), 'brand_absent'],
   ['another brand', listed({}, { vendor: 'Zqbrand Two' }), 'brand_mismatch'],
   ['another brand under brand', listed({}, { vendor: undefined, brand: 'Zqbrand Two' }), 'brand_mismatch'],
   ['another brand under brand.name', listed({}, { vendor: undefined, brand: { name: 'Zqbrand Two' } }), 'brand_mismatch'],
@@ -694,6 +691,77 @@ for (const [name, extra, productExtra] of [
     assert.equal(fields.candidates_accepted, 1);
   });
 }
+
+// ── a door product that names no brand (owner 2026-12-08: "(d) Judge decides") ─────────────────────────────────
+// Shopify UCP stores name no brand on a product (staging read, 2026-12-08). Such a listing is not refused: it goes to
+// the judge with brand null, never the anchor's, and the real judge answers it (recorded: 200, likely, unknown:brand).
+
+const NO_BRAND_JUDGED = 'a door candidate that names no brand: both agents say same';
+const noBrandBackend = () => fakeBackend({ judge: () => caseOf('judge_answers.json', NO_BRAND_JUDGED) });
+
+for (const [name, productExtra] of [
+  ['no vendor and no brand', { vendor: undefined }],
+  ['a vendor of blanks only', { vendor: '   ' }],
+  ['a brand object with no name', { vendor: undefined, brand: { id: 'zq-1' } }],
+]) {
+  test(`a door product that names no brand goes to the judge with brand null, counted: ${name}`, async () => {
+    const backend = noBrandBackend();
+    const { fields, logger } = await run({ ...alphaOnly(listed({}, productExtra)), backend });
+    assert.deepEqual(fields.refused, {});
+    assert.equal(fields.candidates_accepted, 1);
+    assert.equal(fields.door_brand_absent_passed, 1);
+    const sent = backend.of('judge')[0];
+    assert.equal(sent.candidates.length, 1);
+    assert.equal(sent.candidates[0].brand, null, 'never the anchor\'s brand');
+    assert.equal(sent.candidates[0].source, 'shopify_door');
+    // The body is the one the real judge was recorded taking, member for member.
+    assert.deepEqual(sent, caseOf('judge_answers.json', NO_BRAND_JUDGED).request);
+    assert.equal(fields.verdict_likely, 1);
+    assert.deepEqual(fields.verdicts_brand_absent, { likely: 1 });
+    assert.equal(fields.verdict_reasons['unknown:brand'], 1);
+    const text = JSON.stringify(logger.lines);
+    for (const s of SENTINELS) assert.equal(text.includes(s), false, s);
+  });
+}
+
+test('the real judge took the gateway\'s body with a brand-less door candidate beside a stated one (recorded 200)', async () => {
+  const products = [catalogProduct(ALPHA, ALPHA, ['1001']), catalogProduct(BETA, BETA_PLATFORM, ['2001'])];
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)],
+    lookup: [200, toolOf([doorProduct(ALPHA, '7001', '1001', '30 ml', 2400, {}, { vendor: undefined })])] } });
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { mode: 'shadow', results: [
+    { index: 0, verdict: 'not_shown', reasons: [] }, { index: 1, verdict: 'likely', reasons: [] }] } }) });
+  const { fields } = await run({ products, doors, backend });
+  const recorded = caseOf('judge_requests.json', 'a door candidate that names no brand (brand null)');
+  assert.equal(recorded.status, 200);
+  assert.deepEqual(backend.of('judge')[0], recorded.request);
+  // Only the brand-less candidate is in the brand-less counts; the totals hold both.
+  assert.equal(fields.door_brand_absent_passed, 1);
+  assert.deepEqual(fields.verdicts_brand_absent, { not_shown: 1 });
+  assert.equal(fields.verdict_likely, 1);
+  assert.equal(fields.verdict_not_shown, 1);
+});
+
+test('a brand-less candidate the judge gives no verdict for is counted missing', async () => {
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { mode: 'shadow', results: [] } }) });
+  const { fields } = await run({ ...alphaOnly(listed({}, { vendor: undefined })), backend });
+  assert.equal(fields.door_brand_absent_passed, 1);
+  assert.deepEqual(fields.verdicts_brand_absent, { missing: 1 });
+  assert.equal(fields.verdict_missing, 1);
+});
+
+test('a candidate whose door names our brand is not in the brand-less counts', async () => {
+  const { fields } = await run(alphaOnly(listed()));
+  assert.equal(fields.candidates_accepted, 1);
+  assert.equal(fields.door_brand_absent_passed, 0);
+  assert.deepEqual(fields.verdicts_brand_absent, {});
+});
+
+test('the pass report carries the brand-less counts', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({}, { vendor: undefined })), backend: noBrandBackend() });
+  const text = passReport([fields, fields]);
+  assert.match(text, /^door_brand_absent_passed: 2$/m);
+  assert.match(text, /^verdicts_brand_absent: likely=2$/m);
+});
 
 test('the brand sent to the admission is the STORED one, whatever spelling the door uses (H1, H2)', async () => {
   const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf(listed({}, { vendor: 'ZQBRAND™' }))] } });

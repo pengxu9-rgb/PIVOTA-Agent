@@ -798,12 +798,96 @@
     "request_id": "req-1"
    },
    "status": 400
+  },
+  {
+   "name": "a door candidate that names no brand (brand null)",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "currency": "USD",
+     "gtin": null,
+     "host": "zq-anchor.invalid",
+     "image_url": "https://zq-anchor.invalid/cdn/shop/files/a.jpg",
+     "price": 25,
+     "product_id": "7000",
+     "source": "pivota_catalog",
+     "title": "Zqbrand Hydra Serum 30 ml",
+     "url": "https://zq-anchor.invalid/products/hydra-serum",
+     "variant_id": "111",
+     "variant_title": "30 ml"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     },
+     {
+      "brand": "Zqbrand",
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-beta.invalid",
+      "image_url": "https://zq-beta.invalid/cdn/shop/files/a.jpg",
+      "price": 26,
+      "product_id": "7002",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-beta.invalid/products/hydra-serum?variant=2001",
+      "variant_id": "2001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
+   "name": "a door candidate that names no brand, beside a partner line",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "source": "partner_input",
+     "title": "Zqpartnerline Glow Serum",
+     "variant_title": "Zqpartnershade"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
   }
  ],
- "cases_sha256": "a7930370cb045448c92571d1ef464170e820de6bc6010052642d2255ee499247",
+ "cases_sha256": "1220bc424e6cec6d959f7061d57511fe69f5beeb975cd246b3dd6b11fdc9769f",
  "generated_by": "scripts/fixtures/live_lane_judge_fixtures.py",
  "source": {
-  "commit": "a28cf53fb255ce354c29ad35f4fd8dd178c7ffb9",
+  "commit": "15bcfff41097b6f8bab157d262c6585fce3c1b14",
   "files": {
    "routes/identity_request_judge.py": "9f864d7a65393851e02c011a39463345938794cafcd972baf59bd74ef787a87e",
    "services/identity_judge_gemini.py": "2c4dd9db1456c49e61cdaa75044cd5f58e8ce45e485af1a71c5f744890fc37f0",

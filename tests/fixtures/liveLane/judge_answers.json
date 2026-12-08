@@ -1118,6 +1118,147 @@
    "status": 200
   },
   {
+   "body": {
+    "deadline_hit": false,
+    "judge_version": "rj.v2/lj.v2",
+    "mode": "shadow",
+    "models": {
+     "matcher": "gemini-test-m",
+     "sceptic": "gemini-test-s"
+    },
+    "prompt_versions": {
+     "matcher": "p1",
+     "sceptic": "p2"
+    },
+    "results": [
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "agree",
+       "price": "agree",
+       "shade": "not_applicable",
+       "size": "agree"
+      },
+      "grain": "variant",
+      "index": 0,
+      "reasons": [
+       "unknown:brand",
+       "unknown:image"
+      ],
+      "verdict": "likely",
+      "view_version": "ts1"
+     }
+    ]
+   },
+   "name": "a door candidate that names no brand: both agents say same",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "currency": "USD",
+     "gtin": null,
+     "host": "zq-anchor.invalid",
+     "image_url": "https://zq-anchor.invalid/cdn/shop/files/a.jpg",
+     "price": 25,
+     "product_id": "7000",
+     "source": "pivota_catalog",
+     "title": "Zqbrand Hydra Serum 30 ml",
+     "url": "https://zq-anchor.invalid/products/hydra-serum",
+     "variant_id": "111",
+     "variant_title": "30 ml"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "deadline_hit": false,
+    "judge_version": "rj.v2/lj.v2",
+    "mode": "shadow",
+    "models": {
+     "matcher": "gemini-test-m",
+     "sceptic": "gemini-test-s"
+    },
+    "prompt_versions": {
+     "matcher": "p1",
+     "sceptic": "p2"
+    },
+    "results": [
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "unknown",
+       "price": "unknown",
+       "shade": "not_applicable",
+       "size": "unknown"
+      },
+      "grain": "family",
+      "index": 0,
+      "reasons": [
+       "unknown:brand",
+       "unknown:image",
+       "unknown:line",
+       "unknown:price",
+       "unknown:size"
+      ],
+      "verdict": "likely",
+      "view_version": "pa1"
+     }
+    ]
+   },
+   "name": "a door candidate that names no brand, a partner line: both agents say same",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "source": "partner_input",
+     "title": "Zqpartnerline Glow Serum",
+     "variant_title": "Zqpartnershade"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
    "name": "what the model vendor is sent",
    "vendor_sides": [
     {
@@ -1322,10 +1463,10 @@
    ]
   }
  ],
- "cases_sha256": "e90cc4a42f99395261fee5394f27b46da560b363202f91e1a639410d22557cc6",
+ "cases_sha256": "baf84cf7327c8a691c52ae293529462dc6dd72a9e5b6e94c9845adbd596e02ba",
  "generated_by": "scripts/fixtures/live_lane_judge_fixtures.py",
  "source": {
-  "commit": "a28cf53fb255ce354c29ad35f4fd8dd178c7ffb9",
+  "commit": "15bcfff41097b6f8bab157d262c6585fce3c1b14",
   "files": {
    "routes/identity_request_judge.py": "9f864d7a65393851e02c011a39463345938794cafcd972baf59bd74ef787a87e",
    "services/identity_judge_gemini.py": "2c4dd9db1456c49e61cdaa75044cd5f58e8ce45e485af1a71c5f744890fc37f0",

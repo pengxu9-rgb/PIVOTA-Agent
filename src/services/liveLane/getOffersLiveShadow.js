@@ -300,6 +300,10 @@ function newFields(input) {
     admission_sellers_would_show: 0,
     candidates_found: 0,
     candidates_accepted: 0,
+    // Accepted candidates whose door product names no brand, and the judge's verdict for each of them that was sent
+    // (confirmed / likely / not_shown, or missing when it gave none): how brand-less listings fared.
+    door_brand_absent_passed: 0,
+    verdicts_brand_absent: {},
     refused: {},
     catalog_product_id_shapes: {},
     catalog_variant_id_shapes: {},
@@ -536,10 +540,12 @@ function doorRefusal(listed, { host, currency, brand, sanitize }) {
     if (refused) return refused;
   }
   if (!capUrl(judgeUrl(listed.url))) return 'link_too_long';
-  // Two codes, so a pass can tell a door that names no brand (no vendor, brand or brand.name on its product) from one
-  // that names another. Staging's first full pass refused 192 of 213 candidates under the single code it had then.
-  if (!listed.brand) return 'brand_absent';
-  if (normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_mismatch';
+  // A Shopify store's UCP product names no brand at all (read on staging 2026-12-08: no vendor, brand, brand_name or
+  // manufacturer on a brand's own store, search or lookup). Such a listing is NOT refused here: it goes to the judge
+  // with brand null (judgeListing; the anchor's brand is never copied into it), where a missing brand reads as unknown,
+  // caps the verdict at likely and vetoes nothing (owner 2026-12-08: "(d) Judge decides"). It is counted
+  // (door_brand_absent_passed, verdicts_brand_absent). A brand the door DOES state must be ours.
+  if (listed.brand && normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_mismatch';
   if (listed.price === null) return 'price_missing';
   if (listed.currency !== currency) return 'currency_wrong';
   if (listed.in_stock === false) return 'not_in_stock';
@@ -622,7 +628,10 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
         ? doorRefusal(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize })
         : 'variant_not_found';
       if (refused) run.refuse(refused);
-      else accepted.push({ store, candidate: c, listed });
+      else {
+        if (!listed.brand) fields.door_brand_absent_passed += 1;
+        accepted.push({ store, candidate: c, listed });
+      }
     });
   }
   run.stageDone('door', Math.max(0, now() - t0));
@@ -707,6 +716,9 @@ async function judgeStage(ctx, run, open, anchor) {
   fields.judge_mode = j.payload.mode === 'on' || j.payload.mode === 'shadow' ? j.payload.mode : 'other';
   fields.judge_deadline_hit = j.payload.deadline_hit === true;
   const verdicts = verdictsOf(j.payload, open.length, fields);
+  open.forEach((o, i) => {
+    if (!o.listed.brand) bump(fields.verdicts_brand_absent, verdicts.has(i) ? verdicts.get(i).verdict : 'missing');
+  });
   const matched = open.filter((_o, i) => verdicts.has(i) && MATCHED.includes(verdicts.get(i).verdict));
   return matched.length ? matched : run.end('no_match');
 }
