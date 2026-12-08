@@ -49,6 +49,9 @@
  * or 403 once, or a 5xx twice within STOPPED_MS, is not visited again for STOPPED_MS. It holds hashes of store domains,
  * never a name.
  *
+ * THE JUDGE'S DEADLINE. LIVE_LANE_SHADOW_JUDGE_MS (default 2500, clamped 500..12000), read per run, is what the backend
+ * is told; the client waits it + 300 and the stage it + 500 (judgeTimes). The backend caps it at its own setting.
+ *
  * THE STOP DIAL. LIVE_LANE_STOP, read before a run starts and before EVERY outbound call (the preflight, the search, each
  * store visit, lane-pointers, the judge, the mode read, each admission call): any value but unset or empty stops it. A run
  * that meets it makes no further call and ends (`stopped`, `stop_dial`), so a pass can be ended mid-run.
@@ -77,6 +80,8 @@ const FULL = 'full'; // LIVE_LANE_SHADOW_STAGES's one value, read by ./getOffers
 const DOOR_PER_HOST_FLAG = 'LIVE_LANE_DOOR_PER_HOST_MIN';
 const DOOR_PER_MIN_FLAG = 'LIVE_LANE_DOOR_PER_MIN';
 const STOP_FLAG = 'LIVE_LANE_STOP';
+/** The judge's deadline (what the backend is told), ms: default JUDGE_BACKEND_MS, clamped 500..JUDGE_MS_CEILING. */
+const JUDGE_MS_FLAG = 'LIVE_LANE_SHADOW_JUDGE_MS';
 /** Two 5xx answers from one store within STOPPED_MS stop it. */
 const SERVER_ERRORS_TO_STOP = 2;
 const EVENT = 'get_offers_live_lane_shadow_full';
@@ -96,9 +101,16 @@ const CAP_MS = Object.freeze({
 });
 const PREFLIGHT_CALL_MS = 700;
 const POINTERS_CALL_MS = 1300;
-/** The judge client's timer, and what the backend is told (its own cap). */
-const JUDGE_CLIENT_MS = 2800;
+/** The judge client's timer, and what the backend is told (its own cap), by default. LIVE_LANE_SHADOW_JUDGE_MS sets
+ * what the backend is told; the client's timer is it + JUDGE_CLIENT_SLACK_MS and the stage's bound it +
+ * JUDGE_STAGE_SLACK_MS (by default 2800 and CAP_MS.judge, 3000). The ceiling keeps the judge inside TOTAL_BOUND_MS
+ * after the stages before it; a run without that much time left ends `budget_spent` at the judge, as before. */
 const JUDGE_BACKEND_MS = 2500;
+const JUDGE_CLIENT_SLACK_MS = 300;
+const JUDGE_STAGE_SLACK_MS = 500;
+const JUDGE_CLIENT_MS = JUDGE_BACKEND_MS + JUDGE_CLIENT_SLACK_MS;
+const JUDGE_MS_FLOOR = 500;
+const JUDGE_MS_CEILING = 12_000;
 /** The admission client is built with this timeout (src/server.js): over the backend's 500 ms lock wait. */
 const ADMISSION_CLIENT_MS = 1500;
 const MIN_DOOR_MS = 500;
@@ -151,6 +163,11 @@ const doorPerHostMin = (env = process.env) => clampedInt(env && env[DOOR_PER_HOS
 const doorPerMin = (env = process.env) => clampedInt(env && env[DOOR_PER_MIN_FLAG], 10, 1, 60);
 /** The stop dial: any value but unset or empty stops (a typo stops too). */
 const stopDialOn = (env = process.env) => str(env && env[STOP_FLAG]) !== '';
+/** { backend, client, stage } ms for one judge call, from LIVE_LANE_SHADOW_JUDGE_MS (read per run). */
+function judgeTimes(env = process.env) {
+  const backend = clampedInt(env && env[JUDGE_MS_FLAG], JUDGE_BACKEND_MS, JUDGE_MS_FLOOR, JUDGE_MS_CEILING);
+  return { backend, client: backend + JUDGE_CLIENT_SLACK_MS, stage: backend + JUDGE_STAGE_SLACK_MS };
+}
 
 // --- the gate -----------------------------------------------------------------------------------------------------
 
@@ -274,6 +291,7 @@ function newFields(input) {
     partner_tokens_dropped: 0,
     pointers_blocked: 0,
     judge_ms: null,
+    judge_backend_ms: null,
     judge_done_from_call_ms: null,
     judge_reason: null,
     judge_http_status: null,
@@ -696,17 +714,19 @@ function verdictsOf(payload, n, fields) {
 /** The candidates the judge matched. Null: the run ended. */
 async function judgeStage(ctx, run, open, anchor) {
   const { fields } = run;
-  if (run.left() < CAP_MS.judge) return run.end('budget_spent', 'judge');
+  const times = judgeTimes(ctx.env());
+  fields.judge_backend_ms = times.backend;
+  if (run.left() < times.stage) return run.end('budget_spent', 'judge');
   fields.judge_sent = open.length;
-  const r = await run.bounded(CAP_MS.judge, () => ctx.judge.judge({
+  const r = await run.bounded(times.stage, () => ctx.judge.judge({
     request_id: fields.request_id || ctx.randomId(),
     market: fields.market,
-    deadline_ms: JUDGE_BACKEND_MS,
+    deadline_ms: times.backend,
     anchor: anchor.source === 'partner_input'
       ? partnerListing(anchor) // brand, title and variant title: nothing else of the line goes to the judge
       : { ...anchor, url: capUrl(judgeUrl(anchor.url)), image_url: capUrl(judgeUrl(anchor.image_url)) },
     candidates: open.map((o) => judgeListing(o.listed, o.store.read.host)),
-  }, { deadlineMs: JUDGE_CLIENT_MS }));
+  }, { deadlineMs: times.client }));
   run.stageDone('judge', r.ms);
   const j = isObj(r.value) ? r.value : {};
   fields.judge_reason = r.timeout ? 'judge_timeout' : (r.error ? 'judge_network' : code(j.reason));
@@ -922,6 +942,9 @@ module.exports = {
   CAP_MS,
   JUDGE_CLIENT_MS,
   JUDGE_BACKEND_MS,
+  JUDGE_MS_FLAG,
+  JUDGE_MS_CEILING,
+  judgeTimes,
   ADMISSION_CLIENT_MS,
   MAX_STORES,
   STOPPED_MS,
