@@ -54,6 +54,12 @@ B1 = listed("zq-beta.invalid", "7002", "2001", "30 ml", 26)
 # A Shopify store's UCP product names no brand (staging read, 2026-12-08): the gateway sends it with brand null, never
 # the anchor's (owner 2026-12-08: "(d) Judge decides").
 A1_NO_BRAND = {**A1, "brand": None}
+# A conflict word in one title only ("refill") ends the pair before any model call: veto:conflict:refill, a reason
+# with two colons (staging pass 3, 2026-12-08: 64 such reasons were counted as "other").
+A1_REFILL = {**A1, "title": "Zqbrand Hydra Serum Refill 30 ml"}
+# A partner title past the backend's 300-character cap: the model reads it cut, so the pair carries
+# partner_text_truncated.
+PARTNER_LONG = {**PARTNER, "title": ("Zqpartnerline Glow Serum " + "with zqextract " * 24).strip()}
 
 
 def body(candidates: Optional[List[Dict[str, Any]]] = None, **over: Any) -> Dict[str, Any]:
@@ -135,6 +141,8 @@ def answer_cases() -> List[Dict[str, Any]]:
     add("a partner line: its three fields, no link", sent=body(anchor=PARTNER))
     add("a door candidate that names no brand: both agents say same", sent=body([A1_NO_BRAND]))
     add("a door candidate that names no brand, a partner line: both agents say same", sent=body([A1_NO_BRAND], anchor=PARTNER))
+    add("a door candidate whose title says refill: vetoed on the conflict word", sent=body([A1_REFILL, B1]))
+    add("a partner line whose title passes the cap: both agents say same", sent=body([B1], anchor=PARTNER_LONG))
 
     # WHAT A MODEL VENDOR IS SENT, by the real builder: each side's members and the link and image as they go.
     os.environ["IDENTITY_REQUEST_JUDGE"] = "shadow"

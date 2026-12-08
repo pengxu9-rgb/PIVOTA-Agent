@@ -286,12 +286,13 @@ function safeCode(v) {
   return /^[a-z][a-z0-9_]{0,63}$/.test(c) ? c : 'other';
 }
 
-// THE JUDGE'S REASON TOKENS (contract): `veto:<rule>`, `source_terms`, `deadline`, `<role>:dropped`,
-// `<role>:error:<Class>`, `<role>:different`. A reason in exactly one of these shapes is logged as it is; anything
-// else is `other` (a free-text reason could echo a title or a URL back).
+// THE JUDGE'S REASON TOKENS (contract): `veto:<rule>`, `veto:conflict:<word>`, `source_terms`, `deadline`,
+// `partner_text_truncated`, `<role>:dropped`, `<role>:error:<Class>`, `<role>:different`. A reason in exactly one of
+// these shapes is logged as it is; anything else is `other` (a free-text reason could echo a title or a URL back).
 const REASON_TOKEN_RES = Object.freeze([
-  /^(?:source_terms|deadline)$/,
+  /^(?:source_terms|deadline|partner_text_truncated)$/,
   /^veto:[a-z0-9_]{1,48}$/,
+  /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^[a-z0-9_]{1,32}:(?:dropped|different)$/,
   /^[a-z0-9_]{1,32}:error:[A-Za-z][A-Za-z0-9_]{0,63}$/,
 ]);

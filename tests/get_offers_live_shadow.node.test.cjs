@@ -47,7 +47,7 @@ const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
   'judge_requests.json': 'b791e40a25f765ff958709f8cb71210ed9df81b0bad74753679fff417852a5ce',
-  'judge_answers.json': '4c0c2bc056a0c855614147f159d1c7806290b33bc4e3e26181a2aa98728213e3',
+  'judge_answers.json': '93f896c051a2b91d3e6be2de6e1150e35107dcedbf4f088e30107831aee0ebd1',
   'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
@@ -1015,6 +1015,37 @@ for (const [name, reasons] of [
     assert.deepEqual(backend.of('admission'), []);
   });
 }
+
+// Staging pass 3 (2026-12-08) counted 64 `veto:conflict:<word>` reasons as `other`: the backend's own recorded answer
+// for a conflict word in one title, and for a partner title past its cap, are counted by their own names.
+test('judge: a conflict-word veto is counted by its own name (veto:conflict:refill), never as other', async () => {
+  const recorded = caseOf('judge_answers.json', 'a door candidate whose title says refill: vetoed on the conflict word');
+  assert.deepEqual(recorded.body.results.map((r) => r.reasons), [['veto:conflict:refill'], ['unknown:image']]);
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, { 'veto:conflict:refill': 1, 'unknown:image': 1 });
+});
+
+test('judge: a partner title past the backend cap is counted as partner_text_truncated, never as other', async () => {
+  const recorded = caseOf('judge_answers.json', 'a partner line whose title passes the cap: both agents say same');
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend }, { partnerAnchor: true, anchor: null, productKey: null, partnerText: PARTNER_TEXT });
+  assert.deepEqual(fields.verdict_reasons, {
+    partner_text_truncated: 1, 'unknown:image': 1, 'unknown:line': 1, 'unknown:price': 1, 'unknown:size': 1,
+  });
+});
+
+test('judge: only the conflict veto takes a second segment; any other shape is still other', async () => {
+  const reasons = ['veto:conflict:market_us', 'veto:conflict:limited_edition', 'veto:conflict:', 'veto:conflict:Refill',
+    'veto:conflict:refill:x', 'veto:size:30ml', 'unknown:conflict:refill', 'veto:conflict:zq serum', 'partner_text_truncated',
+    'partner_text_truncated:x'];
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons }] } }) });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, {
+    'veto:conflict:market_us': 1, 'veto:conflict:limited_edition': 1, partner_text_truncated: 1, other: 7,
+  });
+});
 
 for (const [name, answer, reason] of [
   ['off', () => caseOf('judge_answers.json', 'off'), 'judge_off'],

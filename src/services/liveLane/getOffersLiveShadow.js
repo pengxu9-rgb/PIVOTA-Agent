@@ -138,9 +138,13 @@ const ADMISSION_REASONS = Object.freeze(new Set([
 /** What refuses a seller whichever of its keys it is recorded under. */
 const ADMISSION_STOPS = Object.freeze(new Set(['excluded', 'held', 'withdrawn']));
 // The judge's reason tokens; a reason in any other shape could carry text and is `other`.
+// `veto:conflict:<word>`: a conflict word (refill, tester, mini, edp...) in one title only; the backend's words are a
+// closed set of [a-z0-9_] tokens (staging pass 3, 2026-12-08: 64 of them were counted as `other`).
+// `partner_text_truncated`: a partner field passed the backend's cap, so the model read it cut.
 const JUDGE_REASON_RES = Object.freeze([
-  /^(?:source_terms|deadline|budget|prompt_too_long|error)$/,
+  /^(?:source_terms|deadline|budget|prompt_too_long|error|partner_text_truncated)$/,
   /^(?:veto|unknown):[a-z0-9_]{1,48}$/,
+  /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^(?:matcher|sceptic):(?:dropped|different|no_answer)$/,
   /^(?:matcher|sceptic):differ:[a-z_]{1,16}$/,
   /^(?:matcher|sceptic):error:[A-Za-z][A-Za-z0-9_]{0,63}$/,
