@@ -291,6 +291,7 @@ function safeCode(v) {
 // these shapes is logged as it is; anything else is `other` (a free-text reason could echo a title or a URL back).
 const REASON_TOKEN_RES = Object.freeze([
   /^(?:source_terms|deadline|partner_text_truncated)$/,
+  /^rules:(?:gtin|text|unclear)$/, // the backend's RULES FIRST (identity_rules_first)
   /^veto:[a-z0-9_]{1,48}$/,
   /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^[a-z0-9_]{1,32}:(?:dropped|different)$/,

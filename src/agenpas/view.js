@@ -971,6 +971,23 @@ function ceilingOf(src, detail, totals, purchaseId) {
   return 'unknown';
 }
 
+/**
+ * The parts of a maximum we built (`totals.ceiling_parts`, beside `ceiling_source` "allowance_v1" only): the items, the
+ * tax allowance and the shipping allowance. Kept only when each is a whole number of minor units and the three add up
+ * to the quoted total EXACTLY; otherwise null and the page shows the maximum alone.
+ */
+function ceilingPartsOf(totals, ceiling, amount) {
+  const raw = totals.ceiling_parts;
+  if (ceiling !== 'allowance' || !isPlainObject(raw)) return null;
+  const items = amount(raw.items_minor);
+  const tax = amount(raw.tax_allowance_minor);
+  const shipping = amount(raw.shipping_allowance_minor);
+  const quoted = amount(totals.quoted_total_minor);
+  if ([items, tax, shipping, quoted].some((v) => !Number.isSafeInteger(v) || v < 0)) return null;
+  if (items + tax + shipping !== quoted) return null;
+  return { items_minor: items, tax_allowance_minor: tax, shipping_allowance_minor: shipping };
+}
+
 /** The backend's consent block, validated field by field (a link off the legal hosts, or not https, is dropped). */
 function consentBlockOf(raw, legalHosts) {
   if (!isPlainObject(raw)) return null;
@@ -1214,6 +1231,7 @@ function buildView(body, {
       shipping_minor: amount(totals.shipping_minor),
       tax_minor: amount(totals.tax_minor),
       ceiling: ceilingOf(src, detail, totals, purchaseId),
+      ceiling_parts: ceilingPartsOf(totals, ceilingOf(src, detail, totals, purchaseId), amount),
     },
     action,
     order,

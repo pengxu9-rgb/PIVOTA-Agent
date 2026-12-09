@@ -887,12 +887,13 @@
  "cases_sha256": "1220bc424e6cec6d959f7061d57511fe69f5beeb975cd246b3dd6b11fdc9769f",
  "generated_by": "scripts/fixtures/live_lane_judge_fixtures.py",
  "source": {
-  "commit": "15bcfff41097b6f8bab157d262c6585fce3c1b14",
+  "commit": "26df5e37edd997311f3a972ea15bfff6e975beb4",
   "files": {
-   "routes/identity_request_judge.py": "9f864d7a65393851e02c011a39463345938794cafcd972baf59bd74ef787a87e",
+   "routes/identity_request_judge.py": "00f55cf5cb2b89aef20179fc08b2641c97a025d30e2a4f5d5c24663e19d0cd85",
    "services/identity_judge_gemini.py": "2c4dd9db1456c49e61cdaa75044cd5f58e8ce45e485af1a71c5f744890fc37f0",
-   "services/identity_live_judge.py": "0e3799a0febefaf4a25ba0404a8652fe97cc55a43ddae28706a1ebacc3920ff2",
-   "services/identity_request_judge.py": "8277d3a9c65e8ecdfb69f2fe103250aa4cf8a625ed1bc91ff945674f86965c15",
+   "services/identity_live_judge.py": "de751fe6c09dda5fb23789e2e9de45bf7bd793afb7e9b917121bb0f0ade90de1",
+   "services/identity_request_judge.py": "78d5abbd1b5f3a8bb0ad0a01973510e53a8e44fa5a94863c204dde2158a7dd5f",
+   "services/identity_rules_first.py": "7b6b379e63b60a7a4d91a8f1f7a398cbe5cd6ae8833aa5d0f8213eac82b6b600",
    "services/identity_truth_set.py": "e5edf356806efa43e54fd8be10cde2557231546bb72d51cb305ef55a798158aa"
   },
   "repository": "pivota-backend"

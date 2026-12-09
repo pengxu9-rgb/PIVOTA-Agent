@@ -2747,3 +2747,54 @@ test('the address that counts is the one on the page now: gone from the page, it
   await settle();
   assert.deepEqual(posted(h), [['card-choice', undefined]]);
 });
+
+
+// ---- the breakdown: a built maximum's parts before paying, the store's shipping and tax after ----------------------
+
+const BUILT = { unit_price_minor: 1199, quoted_total_minor: 2379, final_total_minor: null, shipping_minor: null, tax_minor: null,
+  ceiling: 'allowance', ceiling_parts: { items_minor: 1199, tax_allowance_minor: 180, shipping_allowance_minor: 1000 } };
+
+test('panel: a maximum we built lists the item, the tax allowance and the shipping allowance under it', async () => {
+  const approve = view({
+    state: 'awaiting_buyer_authorization', screen: 'approve', amounts: BUILT,
+    action: { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' },
+  });
+  const h = harness({ answers: [{ status: 200, body: approve }] });
+  h.start();
+  await settle();
+  assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$23.79']);
+  assert.deepEqual(byClass(h, 'hero-part').map((n) => n.textContent), ['Item $11.99', 'Tax allowance $1.80', 'Shipping allowance $10.00']);
+  assert.equal(byClass(h, 'hero-sub').length, 0);
+  assert.match(h.text(), /including an allowance for shipping and tax/);
+});
+
+test('panel: a built maximum without its parts shows the maximum alone', async () => {
+  const approve = view({
+    state: 'awaiting_buyer_authorization', screen: 'approve', amounts: { ...BUILT, ceiling_parts: null },
+    action: { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' },
+  });
+  const h = harness({ answers: [{ status: 200, body: approve }] });
+  h.start();
+  await settle();
+  assert.equal(byClass(h, 'hero-part').length, 0);
+  assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$23.79']);
+});
+
+test('done: the store\'s shipping and tax are listed on an A2A order, and never split from a store quote', async () => {
+  const order = { reference: '129217', status_url: null, total_unparsed: false, reference_withheld: false };
+  const paid = { ...BUILT, final_total_minor: 2198, shipping_minor: 999, tax_minor: 0 };
+  const h = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null,
+    poll_after_seconds: null, amounts: paid, order }) }] });
+  h.start();
+  await settle();
+  const rows = byClass(h, 'row').map((n) => n.textContent);
+  assert.deepEqual(rows.slice(0, 5), ['Order number 129217', 'Items $11.99', 'Shipping $9.99', 'Tax $0.00', 'Total charged $21.98']);
+  assert.equal(byClass(h, 'hero-part').length, 0);
+
+  const reap = { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: 2297, shipping_minor: 399, tax_minor: 150, ceiling: 'quote' };
+  const h2 = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null,
+    poll_after_seconds: null, amounts: reap, order }) }] });
+  h2.start();
+  await settle();
+  assert.equal(byClass(h2, 'row').some((n) => /^(Items|Shipping|Tax)/.test(n.textContent)), false);
+});
