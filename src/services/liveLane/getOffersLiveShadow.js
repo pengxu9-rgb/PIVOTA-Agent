@@ -141,8 +141,11 @@ const ADMISSION_STOPS = Object.freeze(new Set(['excluded', 'held', 'withdrawn'])
 // `veto:conflict:<word>`: a conflict word (refill, tester, mini, edp...) in one title only; the backend's words are a
 // closed set of [a-z0-9_] tokens (staging pass 3, 2026-12-08: 64 of them were counted as `other`).
 // `partner_text_truncated`: a partner field passed the backend's cap, so the model read it cut.
+// `rules:gtin` / `rules:text` / `rules:unclear`: the backend's RULES FIRST (identity_rules_first) settled the pair with
+// no model call, or (mode only) found it unclear and did not show it.
 const JUDGE_REASON_RES = Object.freeze([
   /^(?:source_terms|deadline|budget|prompt_too_long|error|partner_text_truncated)$/,
+  /^rules:(?:gtin|text|unclear)$/,
   /^(?:veto|unknown):[a-z0-9_]{1,48}$/,
   /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^(?:matcher|sceptic):(?:dropped|different|no_answer)$/,
@@ -309,6 +312,7 @@ function newFields(input) {
     verdict_invalid: 0,
     verdict_missing: 0,
     verdict_reasons: {},
+    rules_first: null, // the backend's RULES FIRST counts, when its switch is not off (rulesFirstOf)
     admission_ms: null,
     admission_done_from_call_ms: null,
     admission_sellers: 0,
@@ -715,6 +719,23 @@ function verdictsOf(payload, n, fields) {
   return verdicts;
 }
 
+const RULES_FIRST_MODES = Object.freeze(['shadow', 'on', 'only']);
+const RULES_FIRST_COUNTS = Object.freeze(['settled_gtin', 'settled_text', 'unclear']);
+const RULES_FIRST_SAID = Object.freeze(['confirmed', 'likely', 'not_shown', 'missing']);
+const countOf = (v) => (Number.isInteger(v) && v >= 0 && v <= 1000 ? v : null);
+
+/** The backend's rules-first counts as they may be logged: a known mode and bounded counts, else null. */
+function rulesFirstOf(rf) {
+  if (!isObj(rf) || !RULES_FIRST_MODES.includes(rf.mode)) return null;
+  const out = { mode: rf.mode };
+  for (const k of RULES_FIRST_COUNTS) out[k] = countOf(rf[k]);
+  if (isObj(rf.agents_on_settled)) {
+    out.agents_on_settled = {};
+    for (const k of RULES_FIRST_SAID) out.agents_on_settled[k] = countOf(rf.agents_on_settled[k]) ?? 0;
+  }
+  return out;
+}
+
 /** The candidates the judge matched. Null: the run ended. */
 async function judgeStage(ctx, run, open, anchor) {
   const { fields } = run;
@@ -739,6 +760,7 @@ async function judgeStage(ctx, run, open, anchor) {
   if (fields.judge_reason !== 'ok' || !isObj(j.payload)) return run.end('judge_failed', fields.judge_reason);
   fields.judge_mode = j.payload.mode === 'on' || j.payload.mode === 'shadow' ? j.payload.mode : 'other';
   fields.judge_deadline_hit = j.payload.deadline_hit === true;
+  fields.rules_first = rulesFirstOf(j.payload.rules_first);
   const verdicts = verdictsOf(j.payload, open.length, fields);
   open.forEach((o, i) => {
     if (!o.listed.brand) bump(fields.verdicts_brand_absent, verdicts.has(i) ? verdicts.get(i).verdict : 'missing');
