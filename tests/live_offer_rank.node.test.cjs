@@ -16,6 +16,7 @@ const settled = (price, more = {}) => ({ verdict: 'confirmed', reasons: ['rules:
 const model = (price, more = {}) => ({ verdict: 'likely', reasons: ['matcher:same'], in_stock: true, currency: 'USD',
   price, admission_show: true, ...more });
 const order = (r) => r.order.map((o) => o.index);
+const tiers = (r) => r.order.map((o) => [o.index, o.tier, o.low_price]);
 
 test('settled offers rank by price, cheapest first', () => {
   const r = rankLiveOffers([settled(30), settled(22), settled(25)], M);
@@ -32,14 +33,20 @@ test('a settled offer ranks above every model offer whatever the prices', () => 
 
 test('rules:text settles too; a confirmed verdict with no rule reason is model only', () => {
   const r = rankLiveOffers([settled(30, { verdict: 'confirmed', reasons: ['matcher:same'] }), settled(31, { reasons: ['rules:text'] })], M);
-  assert.deepEqual(r.order, [{ index: 1, tier: 'settled' }, { index: 0, tier: 'model' }]);
+  assert.deepEqual(tiers(r), [[1, 'settled', false], [0, 'model', false]]);
 });
 
-test('a settled pair from a seller the admission would not show (or did not read) is model only', () => {
-  for (const more of [{ admission_show: false }, { admission_show: undefined }, { admission_show: 'true' }]) {
+test('a settled pair from a seller the admission did not read is model only', () => {
+  for (const more of [{ admission_show: undefined }, { admission_show: null }, { admission_show: 'true' }]) {
     const r = rankLiveOffers([settled(20, more), settled(25)], M);
-    assert.deepEqual(r.order, [{ index: 1, tier: 'settled' }, { index: 0, tier: 'model' }], JSON.stringify(more));
+    assert.deepEqual(tiers(r), [[1, 'settled', false], [0, 'model', false]], JSON.stringify(more));
   }
+});
+
+test('a seller the admission read and would NOT show is out, settled or model (owner: "Drop it")', () => {
+  const r = rankLiveOffers([settled(20, { admission_show: false }), model(21, { admission_show: false }), model(25)], M);
+  assert.deepEqual(order(r), [2]);
+  assert.deepEqual(r.counts.out, { seller_not_shown: 2 });
 });
 
 test('out: not matched, not in stock, stock unknown, wrong currency, no price, stopped seller', () => {
@@ -56,12 +63,13 @@ test('out: not matched, not in stock, stock unknown, wrong currency, no price, s
     settled(20, { admission_reason: 'held' }),
     settled(20, { admission_reason: 'withdrawn' }),
     null,
+    settled(20, { admission_show: false, admission_reason: 'live_check_failed' }),
     settled(26),
   ], M);
-  assert.deepEqual(order(r), [12]);
+  assert.deepEqual(order(r), [13]);
   assert.deepEqual(r.counts.out, { not_matched: 1, not_in_stock: 1, stock_unknown: 1, currency_wrong: 1, price_missing: 4,
-    seller_stopped: 3, not_an_offer: 1 });
-  assert.equal(r.counts.candidates, 13);
+    seller_stopped: 3, not_an_offer: 1, seller_not_shown: 1 });
+  assert.equal(r.counts.candidates, 14);
   assert.equal(r.counts.offered, 1);
 });
 
@@ -72,39 +80,57 @@ test('no market currency: nothing is offered', () => {
   assert.equal(r.counts.first_tier, null);
 });
 
-test('outlier-low: under half the median of the offered prices demotes below every tier', () => {
+test('a low MODEL offer drops below every tier; a low SETTLED offer keeps its tier, flagged (owner: "Keep its tier")', () => {
   assert.equal(OUTLIER_RATIO, 0.5);
   assert.equal(MIN_FOR_MEDIAN, 3);
-  // median of 9, 28, 30, 32 = 29; 9 < 14.5 -> outlier; 28 stays.
-  const r = rankLiveOffers([settled(9), model(30), settled(28), model(32)], M);
-  assert.deepEqual(r.order, [{ index: 2, tier: 'settled' }, { index: 1, tier: 'model' }, { index: 3, tier: 'model' },
-    { index: 0, tier: 'outlier_low' }]);
-  assert.equal(r.counts.outlier_reference, 'median');
+  // 2 settled, no reference -> the median of all five offered: 9, 10, 28, 30, 32 -> 28; floor 14.
+  const r = rankLiveOffers([settled(9), model(30), settled(28), model(32), model(10)], M);
+  assert.deepEqual(tiers(r), [[0, 'settled', true], [2, 'settled', false], [1, 'model', false], [3, 'model', false],
+    [4, 'outlier_low', true]]);
+  assert.equal(r.counts.outlier_reference, 'all_median');
+  assert.equal(r.counts.settled_low_price, 1);
+  assert.deepEqual(r.counts.tiers, { settled: 2, model: 2, outlier_low: 1 });
+  assert.equal(r.counts.first_tier, 'settled');
+  assert.equal(r.counts.first_low_price, true);
 });
 
-test('outlier-low edge: exactly half the reference is not an outlier', () => {
-  const r = rankLiveOffers([settled(15), settled(30), settled(40)], M); // median 30, floor 15
-  assert.deepEqual(r.order.map((o) => o.tier), ['settled', 'settled', 'settled']);
-  assert.deepEqual(order(r), [0, 1, 2]);
+test('low edge: exactly half the reference is not low', () => {
+  const r = rankLiveOffers([settled(15), settled(30), settled(40), model(15)], M); // settled median 30, floor 15
+  assert.deepEqual(tiers(r), [[0, 'settled', false], [1, 'settled', false], [2, 'settled', false], [3, 'model', false]]);
+  assert.equal(r.counts.outlier_reference, 'settled_median');
 });
 
-test('only offered prices make the median: a refused offer cannot pull the reference down', () => {
-  // offered: 30, 31, 12 -> median 30, 12 < 15 is outlier. The refused 1.00 offers are not in the median.
-  const r = rankLiveOffers([settled(1, { in_stock: false }), settled(1, { currency: 'EUR' }), settled(30), settled(31), settled(12)], M);
-  assert.deepEqual(r.order, [{ index: 2, tier: 'settled' }, { index: 3, tier: 'settled' }, { index: 4, tier: 'outlier_low' }]);
+test('three or more settled offers set the reference: cheap model pairs cannot pull it down', () => {
+  // settled 30, 31, 32 -> 31, floor 15.5: every model pair at 10-12 is low. Over all six the median would be 21
+  // (floor 10.5) and only the 10 would be.
+  const r = rankLiveOffers([model(10), model(11), model(12), settled(30), settled(31), settled(32)], M);
+  assert.equal(r.counts.outlier_reference, 'settled_median');
+  assert.deepEqual(r.counts.tiers, { settled: 3, model: 0, outlier_low: 3 });
+  assert.deepEqual(order(r), [3, 4, 5, 0, 1, 2]);
 });
 
-test('fewer than three offered: the reference price is used when its currency is the market\'s', () => {
+test('only offered prices make the reference: a refused offer cannot pull it down', () => {
+  // settled offered 29, 30, 31 -> 30, floor 15: model 12 is low. The refused 1.00 offers are not in it.
+  const r = rankLiveOffers([settled(1, { in_stock: false }), settled(1, { currency: 'EUR' }), settled(1, { admission_show: false }),
+    settled(30), settled(31), settled(29), model(12)], M);
+  assert.deepEqual(tiers(r), [[5, 'settled', false], [3, 'settled', false], [4, 'settled', false], [6, 'outlier_low', true]]);
+});
+
+test('fewer than three settled: the given reference first (market currency only), then all offered, then none', () => {
   const ref = { ...M, referencePrice: 40, referenceCurrency: 'USD' };
-  let r = rankLiveOffers([settled(12), settled(35)], ref);
-  assert.deepEqual(r.order, [{ index: 1, tier: 'settled' }, { index: 0, tier: 'outlier_low' }]);
+  // 2 settled + 2 model = 4 offered: the reference (40, floor 20) wins over the all-offered median.
+  let r = rankLiveOffers([model(12), settled(35), settled(36), model(25)], ref);
   assert.equal(r.counts.outlier_reference, 'reference');
-  r = rankLiveOffers([settled(12), settled(35)], { ...ref, referenceCurrency: 'GBP' });
-  assert.deepEqual(order(r), [0, 1]);
+  assert.deepEqual(tiers(r), [[1, 'settled', false], [2, 'settled', false], [3, 'model', false], [0, 'outlier_low', true]]);
+  // the reference in another currency is not used: all offered (12, 25, 35, 36 -> 30, floor 15).
+  r = rankLiveOffers([model(12), settled(35), settled(36), model(25)], { ...ref, referenceCurrency: 'GBP' });
+  assert.equal(r.counts.outlier_reference, 'all_median');
+  assert.deepEqual(tiers(r).at(-1), [0, 'outlier_low', true]);
+  // two offered and no reference: nothing is low.
+  r = rankLiveOffers([model(12), settled(35)], M);
   assert.equal(r.counts.outlier_reference, 'none');
-  r = rankLiveOffers([settled(12), settled(35)], M);
-  assert.equal(r.counts.outlier_reference, 'none');
-  assert.equal(r.counts.tiers.outlier_low, 0);
+  assert.deepEqual(tiers(r), [[1, 'settled', false], [0, 'model', false]]);
+  assert.equal(r.counts.first_low_price, false);
 });
 
 test('equal prices: confirmed before likely, then the lane\'s order', () => {
@@ -125,6 +151,7 @@ test('not an array: an empty answer, never a throw', () => {
     const r = rankLiveOffers(v, M);
     assert.deepEqual(r.order, []);
     assert.equal(r.counts.candidates, 0);
+    assert.equal(r.counts.first_low_price, null);
   }
 });
 
