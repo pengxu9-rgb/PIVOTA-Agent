@@ -181,25 +181,42 @@ function serverEnv() {
   for (const k of ['MCP_OAUTH_ENABLED', 'PUBLIC_READ_MCP_ENABLED', 'DATABASE_URL']) delete process.env[k];
 }
 
-test('over the real /mcp door: the set is honoured for a listed agent; nothing sent on carries the header', async (t) => {
+test('over the real /mcp door: get_offers runs the lane with the set; nothing sent on carries the header', async (t) => {
   serverEnv();
+  Object.assign(process.env, { LIVE_LANE_SERVE: 'shadow', LIVE_LANE_SHADOW_STAGES: 'full', LIVE_LANE_SAMPLE: '1' });
+  for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy']) delete process.env[k];
   t.after(() => { nock.cleanAll(); process.env = { ...ORIGINAL_ENV }; });
   const sent = [];
   nock(INTROSPECT_BASE).persist().post(INTROSPECT_PATH).reply(function reply() {
     sent.push({ to: 'introspect', headers: this.req.headers });
     return [200, { valid: true, agent_id: AGENT, is_active: true, auth_source: 'api_keys' }];
   });
+  // offers.resolve answers one USD offer; every other backend call is seen and answered 404.
+  nock(BACKEND).persist().post('/agent/shop/v1/invoke', (body) => body && body.operation === 'offers.resolve').reply(function reply() {
+    sent.push({ to: 'backend:offers.resolve', headers: this.req.headers });
+    return [200, { status: 'success', offers: [{ merchant_id: 'ext_seed_us', merchant_name: 'Zq Store', price: 24, currency: 'USD',
+      availability: 'in_stock', in_stock: true, url: 'https://zq-store.invalid/products/zq-serum',
+      source: { title: 'Zqbrand Hydra Serum 30 ml', brand: 'Zqbrand', variant_id: '1001' } }] }];
+  });
   for (const method of ['get', 'post']) {
-    nock(BACKEND).persist()[method](/.*/).reply(function reply() {
-      sent.push({ to: 'backend', headers: this.req.headers });
+    nock(BACKEND).persist()[method](/.*/).reply(function reply(uri) {
+      sent.push({ to: `backend:${uri.split('?')[0]}`, headers: this.req.headers });
       return [404, { detail: 'not found' }];
     });
   }
-  // The handler calls the module's runWithEvalExpect at call time: see what it was handed.
+  // What the handler handed the scope, and what the lane's five stages were handed and logged.
   const handed = [];
-  const real = scopeModule.runWithEvalExpect;
-  scopeModule.runWithEvalExpect = (set, fn) => { handed.push(set ? [...set] : null); return real(set, fn); };
-  t.after(() => { scopeModule.runWithEvalExpect = real; });
+  const realRun = scopeModule.runWithEvalExpect;
+  scopeModule.runWithEvalExpect = (set, fn) => { handed.push(set ? [...set] : null); return realRun(set, fn); };
+  const shadow = require('../src/services/liveLane/getOffersLiveShadow');
+  const realStages = shadow.runShadowStages;
+  const lanes = [];
+  shadow.runShadowStages = async (deps, input) => {
+    const fields = await realStages(deps, input);
+    lanes.push({ expect: input && input.evalExpect ? [...input.evalExpect] : null, eval: fields.eval, outcome: fields.outcome });
+    return fields;
+  };
+  t.after(() => { scopeModule.runWithEvalExpect = realRun; shadow.runShadowStages = realStages; });
 
   const app = require('../src/server');
   const res = await supertest(app)
@@ -207,10 +224,16 @@ test('over the real /mcp door: the set is honoured for a listed agent; nothing s
     .set('X-Agent-API-Key', KEY)
     .set('X-Pivota-Live-Eval', GOOD)
     .set('Accept', 'application/json, text/event-stream')
-    .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_order', arguments: { order_id: 'ord_zq_eval_1' } } });
+    .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_offers', arguments: { merchant_id: 'ext_seed_us', product_id: 'p_zq_seed', market: 'US' } } });
   assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 300));
-  assert.deepEqual(handed, [[ALPHA, 'zq-beta.invalid']]);
-  assert.ok(sent.some((s) => s.to === 'backend'), 'the call reached the backend');
+  assert.ok(res.body.result && !res.body.result.isError, JSON.stringify(res.body).slice(0, 400));
+  for (let i = 0; i < 200 && lanes.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+
+  assert.deepEqual(handed, [[ALPHA, 'zq-beta.invalid']], 'the gate honoured the header');
+  assert.ok(sent.some((s) => s.to === 'backend:offers.resolve'), 'the call reached the backend');
+  assert.equal(lanes.length, 1, 'the live lane ran once');
+  assert.deepEqual(lanes[0].expect.sort(), [ALPHA, 'zq-beta.invalid'], 'the lane was handed the set');
+  assert.equal(lanes[0].eval && lanes[0].eval.expected, 2, `the eval code is on the shadow line: ${JSON.stringify(lanes[0])}`);
   for (const s of sent) {
     const names = Object.keys(s.headers).map((h) => h.toLowerCase());
     assert.equal(names.includes(HEADER), false, `${s.to} was sent the header`);
