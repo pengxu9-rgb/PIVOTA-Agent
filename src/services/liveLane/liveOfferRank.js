@@ -66,6 +66,9 @@ const settled = (c) => Array.isArray(c.reasons) && c.reasons.some((r) => SETTLED
 
 /**
  * candidates: [{ verdict, reasons, in_stock, currency, price, admission_show, admission_reason }]
+ * PRICE UNIT: `price` is in MAJOR units of `currency` (24.5 = $24.50), a finite number > 0: the door's own
+ *   listed.price (sellerDoorFacts.listedVariant -> merchantVariantSource.majorUnitsOf, which divides the store's
+ *   minor-unit integer by the currency's exponent). Never minor units: every source is converted before it is ranked.
  * opts: { marketCurrency, referencePrice?, referenceCurrency? }
  */
 function rankLiveOffers(candidates, opts = {}) {

@@ -134,6 +134,17 @@ test('the answer carries indexes and codes only: no price, currency or seller', 
   for (const v of ['23.45', '27.5', 'USD', 'zq-store']) assert.equal(text.includes(v), false, v);
 });
 
+test('price unit: major units, as the door\'s majorUnitsOf produces them from a store\'s minor-unit amount', () => {
+  const { majorUnitsOf } = require('../src/services/merchantVariantSource');
+  const usd = (minor) => majorUnitsOf({ amount: minor, currency: 'USD' }).amount;
+  assert.equal(usd(2450), 24.5);
+  const r = rankLiveOffers([settled(usd(2500)), settled(usd(2450)), settled(usd(2600))], M);
+  assert.deepEqual(order(r), [1, 0, 2]);
+  // A zero-exponent currency is the same number in both units; a three-exponent one is not.
+  assert.equal(majorUnitsOf({ amount: 3200, currency: 'JPY' }).amount, 3200);
+  assert.equal(majorUnitsOf({ amount: 3200, currency: 'KWD' }).amount, 3.2);
+});
+
 test('the module reads nothing: no require, no env, no clock', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/services/liveLane/liveOfferRank.js'), 'utf8');
   assert.equal(/require\(/.test(src), false);
