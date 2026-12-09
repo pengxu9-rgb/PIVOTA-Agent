@@ -102,6 +102,7 @@ function requestSourceLogFields(req) {
 }
 const { isExternalSeedRow } = require('./externalSeedIdentity');
 const commerceMcpOAuth = require('./commerceMcpOAuth');
+const hostCommerce = require('./hostCommerceAccess');
 const {
   commitSha: platformCommitSha,
   deploymentId: platformDeploymentId,
@@ -33980,7 +33981,7 @@ function buildStrictSessionAuthInfo(req, sessionContext = deriveStrictCommerceCt
 // `surface === 'mcp'` is what arms maybeApplyStrictMcpHostedPaymentDefaults. Leaving the UCP door off this
 // list would hand its charges different hosted-payment defaults (no return_url, no payment_method_hint)
 // than /mcp gets: a money-path fork created by a missing string.
-const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp']);
+const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp', hostCommerce.path]);
 
 // Does this request's path speak commerce MCP JSON-RPC? Normalized, not compared raw.
 //
@@ -35320,6 +35321,63 @@ function registerPublicReadMcpRoute() {
   app.post('/public/mcp', handlePublicReadMcp);
 }
 
+let hostCommerceTransportPromise;
+
+async function getHostCommerceTransport() {
+  if (!hostCommerceTransportPromise) {
+    hostCommerceTransportPromise = (async () => {
+      const [{ createHostCommerceTransport }, { createHostCatalog, hostCatalogTools }, { createHostCheckout, hostCheckoutTools }] = await Promise.all([
+        import('../mcp-server/src/hostCommerceTransport.js'),
+        import('../mcp-server/src/hostCatalog.js'),
+        import('../mcp-server/src/hostCheckout.js'),
+      ]);
+      const surface = await getCommerceToolSurface();
+      const commerce = await getCommerceMount();
+      const store = commerce.durable ? commerce.stateStore('host_commerce_checkouts') : null;
+      const { createHostShopifyCatalogClient } = await import('../mcp-server/src/hostShopifyCatalogClient.js');
+      const shopifyCatalog = createHostShopifyCatalogClient({
+        profileUrl: process.env.UCP_AGENT_PROFILE_URL || process.env.SHOPIFY_CATALOG_DRAFT_PROFILE_URL || 'https://ucp.pivota.cc/.well-known/ucp-agent',
+      });
+      const catalog = createHostCatalog({ surface, shopifyCatalog });
+      const checkout = createHostCheckout({ surface, catalog, store });
+      const tools = [...hostCatalogTools, ...hostCheckoutTools];
+      rememberMcpToolNames({ tools });
+      return createHostCommerceTransport({ tools, handlers: { ...catalog, ...checkout } });
+    })().catch(error => {
+      hostCommerceTransportPromise = undefined;
+      throw error;
+    });
+  }
+  return hostCommerceTransportPromise;
+}
+
+function registerHostCommerceRoute() {
+  app.all(hostCommerce.path, async (req, res) => {
+    if (!hostCommerce.enabled() || !isAgentCheckoutStrictEnabled() || !commerceMcpOAuth.mcpOAuthEnabled() || isPublicReadMcpHostRequest(req)) {
+      return res.sendStatus(404);
+    }
+    if (!hostCommerce.originAllowed(req.headers.origin, commerceMcpOAuth.resourceFor(req))) return res.sendStatus(403);
+    if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+    // One JSON-RPC message per request. Batches left MCP in 2025-06-18; accepting one here would put N tool calls
+    // under one caller-limit slot, one signature route group (a batched prepare_checkout read as a merchant-door
+    // call) and no tool-call completion line.
+    if (Array.isArray(req.body)) return res.status(400).json({ error: 'batch_not_supported' });
+    // The OAuth access token is the sole credential on this connector. In particular, a caller
+    // cannot attach a different buyer to a downstream loopback or substitute a partner API key.
+    if (['x-agent-user-jwt', 'x-buyer-ref', 'x-agent-api-key'].some(key => req.headers[key] !== undefined)) return res.sendStatus(403);
+    try {
+      return await serveCommerceMcpJsonRpc(req, res, {
+        handlerEnteredAtMs: Date.now(), door: 'host_commerce_mcp',
+        resolveBlockedOperation: resolveBlockedCommerceMcpOperation,
+        failureLabel: 'Host commerce MCP unavailable',
+        getSdkTransport: getHostCommerceTransport,
+      });
+    } catch {
+      if (!res.headersSent) return res.status(503).json({ error: 'mcp_unavailable' });
+    }
+  });
+}
+
 function registerCommerceRemoteMcpRoute() {
   app.post('/mcp', async (req, res) => {
     // Handler entry, not heartbeat construction: the auth channel below (token introspection, remote-JWKS
@@ -35360,7 +35418,7 @@ function registerCommerceRemoteMcpRoute() {
  * The caller owns whatever must happen BEFORE this (public-read host dispatch, per-door enable flags), so
  * nothing here can accidentally re-open a door its own route decided to keep shut.
  */
-async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath }) {
+async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath, getSdkTransport }) {
     // One id for this call on every hop (the outcome line, the loopback, the backend assertion).
     req.mcpGatewayRequestId = randomUUID();
     // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.
@@ -35387,6 +35445,14 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       );
     }
 
+    const hostContext = getSdkTransport && hostCommerce.contextFor(mcpOAuthOutcome);
+    if (getSdkTransport && !hostContext) {
+      const insufficient = mcpOAuthOutcome.mode === 'oauth';
+      const metadata = commerceMcpOAuth.resourceMetadataUrlFor(req);
+      res.setHeader('WWW-Authenticate', `Bearer scope="${hostCommerce.scope}"${insufficient ? ', error="insufficient_scope"' : ''}${metadata ? ', resource_metadata="' + metadata + '"' : ''}`);
+      return res.status(insufficient ? 403 : 401).json({ error: insufficient ? 'insufficient_scope_or_client' : 'unauthorized' });
+    }
+
     const runMcp = async () => {
       // A LISTED synthetic caller (src/guardrails/syntheticCallers.js) is restricted in every mode, before
       // any resolver, adapter or name-routed handler reads the body: handshake methods and the five read
@@ -35395,7 +35461,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       // SELF_INVOKE_BASE that is not this host's loopback (the loopback hop would drop the marker).
       if (req.syntheticCaller) {
         const refusal = syntheticRequestRefusal(req.body, {
-          dialect: door === 'ucp_mcp' ? 'ucp' : 'mcp',
+          dialect: getSdkTransport ? 'host_commerce' : (door === 'ucp_mcp' ? 'ucp' : 'mcp'),
           classification: req.syntheticCaller,
         }) || (req.syntheticCaller.synthetic === true
           && (!syntheticCarrierReady() || !loopbackAssertionStatus(selfInvokeBase(), { expectedPort: process.env.PORT }).active)
@@ -35480,6 +35546,18 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         if (admission.gone) return res.end();
 
         try {
+          if (getSdkTransport) {
+            const serve = await getSdkTransport();
+            const allowMerchant = merchantId => {
+              const mode = agentSignatureMode();
+              if (mode !== 'enforce') return true;
+              return decideAgentSignatureEnforcement({
+                mode, config: agentSignatureEnforcementConfig(), routeGroup: AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT,
+                merchantId, result: req.agentSignature, tapClaimed: claimsTapTag(req.headers),
+              }).action === 'pass';
+            };
+            return await serve(req, res, { ...hostContext, allowMerchant }, toolCallRecorder);
+          }
           // Same Railway edge first-body-byte deadline as the public tier (services/publicReadMcpHeartbeat):
           // a commerce tools/call that outlives ~13s (cold search, slow checkout upstream) gets its connection
           // reset while the server completes uselessly. Two things make committing 200 here safe. First,
@@ -39134,7 +39212,7 @@ app.use((req, res, next) => {
   // request, which is exactly what this middleware exists to stop.
   const pNorm = p.toLowerCase().replace(/\/+$/, '');
   const isPublicPath =
-    pNorm === '/public/mcp' ||
+    pNorm === '/public/mcp' || pNorm === hostCommerce.path ||
     pNorm === '/ucp/order-webhook' ||
     (pNorm === '/mcp' && isPublicReadMcpEnabled() && isPublicReadMcpHostRequest(req));
   if (!isPublicPath) return next();
@@ -39411,7 +39489,7 @@ function isAgentSignatureDoorPath(req) {
   // parser does, so no spelling of that path is inspected here either.
   if (isAcpDelegatePaymentRequest(req)) return false;
   const p = String(req.path || '').toLowerCase().replace(/\/+$/, '') || '/';
-  if (p === '/mcp' || p === '/ucp/mcp' || p.startsWith('/ucp/')) return true;
+  if (isCommerceMcpJsonRpcPath(p) || p.startsWith('/ucp/')) return true;
   return p === COMMERCE_ACP_BASE_PATH || p.startsWith(`${COMMERCE_ACP_BASE_PATH}/`);
 }
 function agentSignatureBudgetMs() {
@@ -39425,6 +39503,10 @@ async function agentSignatureRouteGroup(req) {
   const p = String(req.path || '').toLowerCase().replace(/\/+$/, '') || '/';
   if (p === `${COMMERCE_ACP_BASE_PATH}/checkout_sessions` || p.startsWith(`${COMMERCE_ACP_BASE_PATH}/checkout_sessions/`)) {
     return AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT;
+  }
+  if (p === hostCommerce.path) {
+    return mcpToolNameFromRpcBody(req.body) === 'prepare_checkout'
+      ? AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT : AGENT_SIGNATURE_ROUTE_GROUP.MERCHANT_DOORS;
   }
   if (p === '/mcp' || p === '/ucp/mcp') {
     const calls = Array.isArray(req.body) ? req.body : [req.body];
@@ -56318,12 +56400,14 @@ function registerInvokeRoutes() {
 }
 
 registerCommerceRemoteMcpRoute();
+registerHostCommerceRoute();
 registerPublicReadMcpRoute();
 commerceMcpOAuth.registerMcpOAuthDiscoveryRoutes(app, {
   logger,
   // Mirrors the /mcp dispatch above: on a public-read host, /mcp is the anonymous read tier,
   // so RFC 9728 metadata claiming OAuth protection there would misdescribe the auth model.
-  suppressForRequest: (req) => isPublicReadMcpEnabled() && isPublicReadMcpHostRequest(req),
+  suppressForRequest: (req) => isPublicReadMcpHostRequest(req) &&
+    (isPublicReadMcpEnabled() || commerceMcpOAuth.doorPathFor(req) === hostCommerce.path),
 });
 registerCommerceConfirmationActionRoute();
 registerCommerceDelegatePaymentRefusalRoute();

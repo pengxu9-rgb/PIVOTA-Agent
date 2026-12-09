@@ -1,6 +1,8 @@
 # Pivota MCP Server
 
-> **Read this first — there are two surfaces, and they are not the same.**
+For Grok Bot or ChatGPT Dot, the opt-in `/commerce/mcp` endpoint provides six headless tools over SDK Streamable HTTP, with OAuth and a merchant cart handoff. [Staging setup, connection steps and shopping skill](../docs/host-commerce/README.md)
+
+> **Existing gateway and local entry points**
 >
 > | | **Production surface (use this)** | **Legacy local adapter** |
 > |---|---|---|

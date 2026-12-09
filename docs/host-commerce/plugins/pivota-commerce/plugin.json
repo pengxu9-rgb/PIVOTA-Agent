@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pivota-commerce",
+  "version": "0.1.0",
+  "description": "Compare eligible merchant offers, review live terms, continue a prepared checkout, and check its outcome.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Pivota Commerce",
+        "shortDescription": "Compare offers and prepare merchant checkout",
+        "developerName": "Pivota",
+        "defaultPrompt": [
+          "Find a product and compare the available offers for my destination.",
+          "Check the current terms for my selected variant before preparing checkout."
+        ]
+      }
+    }
+  }
+}

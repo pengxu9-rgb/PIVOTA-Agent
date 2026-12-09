@@ -1026,6 +1026,8 @@ test('STRUCTURAL: every call site of the gate takes a decline from `offer === fa
     .filter((f) => /shouldOfferPurchase\s*\(|mayOfferPurchaseForDomain\s*\(/.test(fs.readFileSync(path.join(root, f), 'utf8')))
     .sort();
   assert.deepEqual(callers, [
+    path.join('mcp-server', 'src', 'hostCatalog.js'),
+    path.join('mcp-server', 'src', 'hostCheckout.js'),
     path.join('mcp-server', 'src', 'merchantCheckoutQuoteTool.js'),
     path.join('mcp-server', 'src', 'ucpCheckoutEscalation.js'),
     path.join('mcp-server', 'src', 'ucpReapAgenticLane.js'),
@@ -1045,6 +1047,16 @@ test('STRUCTURAL: every call site of the gate takes a decline from `offer === fa
     assert.match(src, consume, `${file}: the decline must come from \`offer === false\``);
     assert.doesNotMatch(src, /\.source\s*[!=]==?|SOURCE\.(gate|unkeyable_enforced|unkeyable_unenforced|failed|previous)/,
       `${file}: a seam must not key a decision on \`source\``);
+  }
+  // The host commerce connector (/commerce/mcp) is STRICTER, not looser: it offers a checkout only on a KEYED allow
+  // (`source === gate` AND `offer === true`), so a failed, previous or unkeyable answer is a decline there, never an
+  // offer. It keys on `source` only to narrow the offer; it never derives a decline from it.
+  for (const file of [path.join('mcp-server', 'src', 'hostCatalog.js'), path.join('mcp-server', 'src', 'hostCheckout.js')]) {
+    const src = code(file);
+    const uses = src.match(/decision\?\.source (?:===|!==) purchasability\.SOURCE\.gate (?:&&|\|\|) decision\.offer (?:===|!==) true/g) || [];
+    assert.equal(uses.length, 1, `${file}: the host seam offers only on a keyed allow (source gate AND offer true)`);
+    assert.doesNotMatch(src, /\.offer === false/, `${file}: the host seam never declines on \`offer === false\` alone`);
+    assert.doesNotMatch(src, /SOURCE\.(unkeyable_enforced|unkeyable_unenforced|failed|previous)/, `${file}: no other source opens it`);
   }
   // The Reap lane consumes through the escalation module's seam, and declines on its boolean.
   const reap = code(path.join('mcp-server', 'src', 'ucpReapAgenticLane.js'));
