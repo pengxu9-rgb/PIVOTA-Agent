@@ -114,7 +114,7 @@ function resultKeys(result) {
 function createEvalTracker(expect) {
   if (!(expect instanceof Set) || expect.size === 0) return null;
   const hits = (keys) => Array.isArray(keys) && keys.some((k) => expect.has(k));
-  const state = { rank: 0, stage: null, inSearch: 0, matchedExpected: 0, matchedUnexpected: 0 };
+  const state = { rank: 0, stage: null, inSearch: 0, matchedExpected: 0, matchedUnexpected: 0, linkHost: null };
   const note = (kind, sub) => {
     const rank = RANK[kind];
     if (!rank || rank < state.rank) return;
@@ -147,8 +147,10 @@ function createEvalTracker(expect) {
       if (!hits(domains) || outcome === 'ok') return;
       note(visited ? 'door_unread' : 'door_not_visited', outcome);
     }),
-    listing: safe((domains, refused) => {
+    /** One listing of a store: its refusal or null, and for `link_host` which link and what host (linkHostDetail). */
+    listing: safe((domains, refused, linkHost) => {
       if (!hits(domains)) return;
+      if (refused === 'link_host' && state.linkHost === null && linkHost) state.linkHost = code(linkHost);
       if (refused) note('door_refused', refused);
       else note('accepted_not_judged');
     }),
@@ -173,6 +175,9 @@ function createEvalTracker(expect) {
       stage: state.stage,
       matched_expected: state.matchedExpected,
       matched_unexpected: state.matchedUnexpected,
+      // When the stage is door_refused:link_host: the first such detail of an expected seller's listing
+      // (page_same_domain, checkout_myshopify, ...). Null on every other stage.
+      link_host: state.stage === 'door_refused:link_host' ? state.linkHost : null,
     }),
   };
 }

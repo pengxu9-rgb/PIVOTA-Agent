@@ -77,7 +77,7 @@ const { createHostReadBudget } = require('../hostReadBudget');
 const { currencyForBuyerRegion } = require('../../auroraBff/buyerRegion');
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { capText, capUrl } = require('./getOffersAnchor');
-const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, HOST_RE } = require('./liveListingRules');
+const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, HOST_RE } = require('./liveListingRules');
 const { readSellerDoorListing, listingAdmissionReads, doorReadsReady, SKIP } = require('./sellerDoorFacts');
 const { keyOf } = require('./identityLaneClient');
 const { createEvalTracker } = require('./evalExpect');
@@ -341,6 +341,10 @@ function newFields(input) {
     door_brand_absent_passed: 0,
     verdicts_brand_absent: {},
     refused: {},
+    // Each `link_host` refusal again, by WHICH door link was on another host (the page, or the checkout link when the
+    // page's was not) and what that host is to the door's (liveListingRules.linkHostRelation): page_same_domain,
+    // checkout_myshopify, ... Codes only, never a host. Sums to refused.link_host.
+    door_link_host: {},
     catalog_product_id_shapes: {},
     catalog_variant_id_shapes: {},
     door_product_id_shapes: {},
@@ -574,6 +578,19 @@ function linkRefusal(link, host, sanitize) {
   return same ? null : 'link_sanitized';
 }
 
+/**
+ * For a listing refused `link_host`: which link (the first that refused, in doorRefusal's order) and what its host is
+ * to the door's, as `<page|checkout>_<relation>`. Null when no link is on another host.
+ */
+function linkHostDetail(listed, host) {
+  for (const [which, link] of listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]]) {
+    const parsed = parseLink(link);
+    if (parsed.problem) return null;
+    if (!sameHost(parsed.host, host)) return `${which}_${linkHostRelation(parsed.host, host)}`;
+  }
+  return null;
+}
+
 /** What `on` would refuse one listed variant for, or null. Codes only. */
 function doorRefusal(listed, { host, currency, brand, sanitize }) {
   if (listed.state === 'not_found') return 'variant_not_found';
@@ -675,7 +692,9 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
       const refused = listed.variant_id === c.variantId
         ? doorRefusal(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize })
         : 'variant_not_found';
-      if (run.eval) run.eval.listing(store.domains, refused);
+      const linkHost = refused === 'link_host' ? linkHostDetail(listed, store.read.host) : null;
+      if (linkHost) bump(fields.door_link_host, linkHost);
+      if (run.eval) run.eval.listing(store.domains, refused, linkHost);
       if (refused) run.refuse(refused);
       else {
         if (!listed.brand) fields.door_brand_absent_passed += 1;

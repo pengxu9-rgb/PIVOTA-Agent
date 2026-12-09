@@ -41,7 +41,7 @@ function tally(lines, name) {
 const SUMS = Object.freeze(['door_visits', 'door_requests', 'door_stopped_429_403', 'door_stopped_5xx', 'pointers_calls', 'pointers_blocked', 'judge_sent',
   'verdict_confirmed', 'verdict_likely', 'verdict_not_shown', 'verdict_invalid', 'verdict_missing', 'admission_calls',
   'admission_sellers_stopped', 'admission_sellers_would_show', 'candidates_found', 'candidates_accepted', 'door_brand_absent_passed']);
-const MAPS = Object.freeze(['refused', 'door_not_visited', 'door_skips', 'door_http', 'door_pairs', 'verdict_reasons', 'admission_outcomes',
+const MAPS = Object.freeze(['refused', 'door_link_host', 'door_not_visited', 'door_skips', 'door_http', 'door_pairs', 'verdict_reasons', 'admission_outcomes',
   'admission_reasons', 'admission_modes', 'catalog_product_id_shapes', 'catalog_variant_id_shapes', 'door_product_id_shapes', 'verdicts_brand_absent']);
 
 /** @param {object[]} logFields  the fields of exported log lines; any other event is ignored */
