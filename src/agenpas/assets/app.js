@@ -186,6 +186,18 @@
 
   // The dark panel: the store, ONE amount, and the item. The amount is the quoted total once the store has priced the
   // cart (the most the buyer approves), the item price before that, and the total charged once the order is placed.
+  // Label / amount lines under the hero amount (which is their sum). A line with no amount is left out.
+  function breakdown(lines) {
+    var list = el('dl', 'hero-parts');
+    lines.forEach(function (line) {
+      if (!line[1]) return;
+      var wrap = el('div', 'hero-part');
+      append(wrap, el('dt', null, line[0]), el('dd', null, line[1]));
+      list.appendChild(wrap);
+    });
+    return list;
+  }
+
   function summaryCard(view) {
     // The address form is long: on a phone the panel above it is drawn small (`summary-compact`).
     var card = el('section', view.screen === 'shipping_address' ? 'card summary summary-compact' : 'card summary');
@@ -218,7 +230,16 @@
       append(card, el('p', open || done ? 'hero-amount' : 'hero-amount hero-amount-off', amount));
     }
     if (!done) {
-      if (quoted) {
+      var cp = a.ceiling_parts;
+      if (quoted && cp) {
+        // A maximum we built: what it holds, one line each, adding up to it (the view keeps them only then). The
+        // allowances are not the store's shipping and tax: those are in the final total, which may be lower.
+        append(card, breakdown([
+          [qty > 1 ? 'Items' : 'Item', money(cp.items_minor, view.currency)],
+          ['Tax allowance', money(cp.tax_allowance_minor, view.currency)],
+          ['Shipping allowance', money(cp.shipping_allowance_minor, view.currency)],
+        ]));
+      } else if (quoted) {
         // The parts as the store gave them, side by side: no sum is implied (a discount may sit between them).
         var parts = [];
         var shipping = money(a.shipping_minor, view.currency);
@@ -1051,6 +1072,16 @@
       list.appendChild(wrap);
     }
     row('Order number', order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
+    // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
+    // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
+    var am = view.amounts || {};
+    if (!order.total_unparsed && am.ceiling === 'allowance' && typeof am.final_total_minor === 'number'
+      && typeof am.shipping_minor === 'number'
+      && typeof am.tax_minor === 'number' && am.final_total_minor - am.shipping_minor - am.tax_minor >= 0) {
+      row('Items', money(am.final_total_minor - am.shipping_minor - am.tax_minor, view.currency));
+      row('Shipping', money(am.shipping_minor, view.currency));
+      row('Tax', money(am.tax_minor, view.currency));
+    }
     row('Total charged', order.total_unparsed
       ? 'See your email receipt'
       : money(view.amounts && view.amounts.final_total_minor, view.currency));

@@ -107,7 +107,7 @@ test('projection: exactly the allowlisted fields; no rail, executor, other ids, 
   assert.equal(view.variant_title, 'Rose 04');
   assert.equal(view.quantity, 2);
   assert.equal(view.currency, 'USD');
-  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150, ceiling: 'unknown' });
+  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150, ceiling: 'unknown', ceiling_parts: null });
   assert.deepEqual(view.action, { kind: 'card_binding', url: CARD_PAGE, expires_at: '2026-11-17T12:15:00.000Z', open_mode: 'popup' });
   assert.equal(view.poll_after_seconds, 15);
   assert.equal(view.link_expires_at, new Date(NOW + 600_000).toISOString());
@@ -411,7 +411,7 @@ test('two currencies that disagree: no amount at all, and a completed order says
     { currency: 'EUR' });
   const view = project(body);
   assert.equal(view.currency, null);
-  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null, ceiling: 'unknown' });
+  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null, ceiling: 'unknown', ceiling_parts: null });
   const done = project({ ...body, state: 'completed', order_reference: '#1001' });
   assert.equal(done.order.total_unparsed, true);
   assert.equal(done.amounts.final_total_minor, null);
@@ -1189,4 +1189,29 @@ test('a card step whose terms are not accepted yet and that has no page (A2A): a
   assert.equal(view.action, null);
   assert.equal(view.outcome, null);
   assert.equal(view.consent.step, 'card_binding');
+});
+
+
+// ---- a built maximum's parts (amounts.ceiling_parts): kept only when they add up to it ------------------------------
+
+const partsFor = (totals) => {
+  const body = unified('awaiting_buyer_authorization', {});
+  return projectPurchaseView({ ...body, totals: { ...body.totals, ...totals } }, { purchaseId: PP, hostedHosts: HOSTS, now: NOW }).amounts.ceiling_parts;
+};
+const PARTS = { items_minor: 1199, tax_allowance_minor: 180, shipping_allowance_minor: 1000 };
+
+test('ceiling_parts: kept for allowance_v1 when items + tax + shipping allowances equal the maximum', () => {
+  assert.deepEqual(partsFor({ quoted_total_minor: 2379, ceiling_source: 'allowance_v1', ceiling_parts: PARTS }), PARTS);
+});
+
+test('ceiling_parts: null when they do not add up, a part is not a whole amount, or the maximum is not ours', () => {
+  const base = { quoted_total_minor: 2379, ceiling_source: 'allowance_v1' };
+  for (const parts of [undefined, null, [], 'x', { ...PARTS, tax_allowance_minor: 181 }, { ...PARTS, items_minor: 11.99 },
+    { ...PARTS, shipping_allowance_minor: '1000' }, { ...PARTS, tax_allowance_minor: -1, items_minor: 1200 },
+    { items_minor: 1199, tax_allowance_minor: 180 }]) {
+    assert.equal(partsFor({ ...base, ceiling_parts: parts }), null, JSON.stringify(parts));
+  }
+  assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_source: 'quote_v1', ceiling_parts: PARTS }), null);
+  assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_parts: PARTS }), null);
+  assert.equal(partsFor({ quoted_total_minor: 2380, ceiling_source: 'allowance_v1', ceiling_parts: PARTS }), null);
 });
