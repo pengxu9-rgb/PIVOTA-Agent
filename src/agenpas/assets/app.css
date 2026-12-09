@@ -148,6 +148,10 @@ main { flex: 1; display: flex; flex-direction: column; }
 }
 .hero-amount-off { color: var(--hero-muted); }
 .hero-sub { margin: 10px 0 0; font-size: 14px; color: var(--hero-muted); font-variant-numeric: tabular-nums; }
+/* A built maximum's parts, under the maximum itself: label left, amount right. */
+.hero-parts { margin: 14px 0 0; font-size: 14px; color: var(--hero-muted); font-variant-numeric: tabular-nums; }
+.hero-part { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.hero-part dt, .hero-part dd { margin: 0; }
 .hero-item { margin-top: 20px; padding: 14px 16px; border-radius: 16px; background: var(--hero-card); }
 .hero-item-name { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .hero-item-meta { margin: 2px 0 0; font-size: 13px; color: var(--hero-muted); overflow-wrap: anywhere; }
