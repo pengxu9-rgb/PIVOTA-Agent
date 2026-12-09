@@ -46,8 +46,8 @@ const { createDoorGate, doorPerHostMin, doorPerMin, STOPPED_MS } = shadow;
 const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
-  'judge_requests.json': 'cffc411dcc71a908c1bad3dee36b5bb19830df52dd2aa5ce427ec0a5cdb9c497',
-  'judge_answers.json': '80d2f5c1749066bba5179eec9f108e267b7348f900991101da7281811c6ccf88',
+  'judge_requests.json': '0e8b73ac664915ee58b45e92062b2210bc5e26a422184c0e2bd6f251267b994d',
+  'judge_answers.json': '74c4883b54f6e6628bc2cd97e95e7194540cd145652832305abdbcd24ff65856',
   'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
@@ -1541,7 +1541,8 @@ test('judge: rules first only: rules:text and rules:unclear are counted by their
   const backend = fakeBackend({ judge: () => recorded });
   const { fields } = await run({ backend });
   assert.deepEqual(fields.verdict_reasons, { 'rules:text': 1, 'unknown:image': 1, 'rules:unclear': 1 });
-  assert.deepEqual(fields.rules_first, { mode: 'only', settled_gtin: 0, settled_text: 1, unclear: 1 });
+  assert.deepEqual(fields.rules_first, { mode: 'only', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0 });
 });
 
 test('judge: rules first shadow: the agents\' verdicts on the settled pairs are logged beside the counts', async () => {
@@ -1549,6 +1550,7 @@ test('judge: rules first shadow: the agents\' verdicts on the settled pairs are 
   const backend = fakeBackend({ judge: () => recorded });
   const { fields } = await run({ backend });
   assert.deepEqual(fields.rules_first, { mode: 'shadow', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0,
     agents_on_settled: { confirmed: 0, likely: 0, not_shown: 1, missing: 0 } });
 });
 
@@ -1561,10 +1563,15 @@ test('judge: no rules_first in the answer (its switch off) logs null; an unknown
     [{ mode: 'off', settled_gtin: 1, settled_text: 0, unclear: 0 }, null],
     [{ mode: 'Only', settled_gtin: 1 }, null],
     ['only', null],
-    [{ mode: 'on', settled_gtin: -1, settled_text: 1.5, unclear: 'x' }, { mode: 'on', settled_gtin: null, settled_text: null, unclear: null }],
-    [{ mode: 'on', settled_gtin: 2, settled_text: 1001, unclear: 3, note: 'zq title' }, { mode: 'on', settled_gtin: 2, settled_text: null, unclear: 3 }],
+    [{ mode: 'on', settled_gtin: -1, settled_text: 1.5, unclear: 'x' }, { mode: 'on', settled_gtin: null, settled_text: null, unclear: null, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
+    [{ mode: 'on', settled_gtin: 2, settled_text: 1001, unclear: 3, note: 'zq title' }, { mode: 'on', settled_gtin: 2, settled_text: null, unclear: 3, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
     [{ mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, agents_on_settled: { likely: 2, other: 5, confirmed: 'x' } },
-      { mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, agents_on_settled: { confirmed: 0, likely: 2, not_shown: 0, missing: 0 } }],
+      { mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null,
+        agents_on_settled: { confirmed: 0, likely: 2, not_shown: 0, missing: 0 } }],
+    [{ mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: 1001 },
+    { mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: null }],
   ]) {
     const backend = fakeBackend({ judge: () => body(rf) });
     const { fields } = await run({ backend });

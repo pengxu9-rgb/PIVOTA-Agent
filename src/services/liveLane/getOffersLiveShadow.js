@@ -720,7 +720,10 @@ function verdictsOf(payload, n, fields) {
 }
 
 const RULES_FIRST_MODES = Object.freeze(['shadow', 'on', 'only']);
-const RULES_FIRST_COUNTS = Object.freeze(['settled_gtin', 'settled_text', 'unclear']);
+// settled_text_own_domain / _stated_brand: which reading settled a text pair; settled_gtin_cores_differ: barcode
+// settles whose title cores differ (a mistyped barcode would show there).
+const RULES_FIRST_COUNTS = Object.freeze(['settled_gtin', 'settled_text', 'unclear', 'settled_text_own_domain',
+  'settled_text_stated_brand', 'settled_gtin_cores_differ']);
 const RULES_FIRST_SAID = Object.freeze(['confirmed', 'likely', 'not_shown', 'missing']);
 const countOf = (v) => (Number.isInteger(v) && v >= 0 && v <= 1000 ? v : null);
 
