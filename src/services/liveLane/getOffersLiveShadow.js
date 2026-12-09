@@ -63,6 +63,11 @@
  * skips it. Each call then requires `report` (require_mode), so a switch moved between the read and the call is answered
  * 409 and ends the stage.
  *
+ * THE RECALL TEST (./evalExpect.js, ./evalExpectScope.js; staging only, LIVE_LANE_EVAL_EXPECT). A run the /mcp door
+ * handed a set of expected sellers adds `eval` to its line: how far the furthest of them got, as one code, and counts.
+ * The set changes no call, body or header. Such a run ends after lane-pointers (`measured`, `eval_judge_off`) unless
+ * LIVE_LANE_EVAL_JUDGE is exactly `on`: every judge pass is its own go.
+ *
  * ONE LINE per run, counts and codes only: no query, title, URL, host, seller, id, price or brand.
  */
 
@@ -75,11 +80,14 @@ const { capText, capUrl } = require('./getOffersAnchor');
 const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, HOST_RE } = require('./liveListingRules');
 const { readSellerDoorListing, listingAdmissionReads, doorReadsReady, SKIP } = require('./sellerDoorFacts');
 const { keyOf } = require('./identityLaneClient');
+const { createEvalTracker } = require('./evalExpect');
 
 const FULL = 'full'; // LIVE_LANE_SHADOW_STAGES's one value, read by ./getOffersLiveLane.js shadowStages
 const DOOR_PER_HOST_FLAG = 'LIVE_LANE_DOOR_PER_HOST_MIN';
 const DOOR_PER_MIN_FLAG = 'LIVE_LANE_DOOR_PER_MIN';
 const STOP_FLAG = 'LIVE_LANE_STOP';
+/** A recall-test (eval) run reaches the judge only when this is exactly `on` (default: it ends before the judge). */
+const EVAL_JUDGE_FLAG = 'LIVE_LANE_EVAL_JUDGE';
 /** The judge's deadline (what the backend is told), ms: default JUDGE_BACKEND_MS, clamped 500..JUDGE_MS_CEILING. */
 const JUDGE_MS_FLAG = 'LIVE_LANE_SHADOW_JUDGE_MS';
 /** Two 5xx answers from one store within STOPPED_MS stop it. */
@@ -170,6 +178,8 @@ const doorPerHostMin = (env = process.env) => clampedInt(env && env[DOOR_PER_HOS
 const doorPerMin = (env = process.env) => clampedInt(env && env[DOOR_PER_MIN_FLAG], 10, 1, 60);
 /** The stop dial: any value but unset or empty stops (a typo stops too). */
 const stopDialOn = (env = process.env) => str(env && env[STOP_FLAG]) !== '';
+/** May an eval run call the judge? Only `on` (case-insensitive): anything else, unset included, ends it before. */
+const evalJudgeOn = (env = process.env) => str(env && env[EVAL_JUDGE_FLAG]).toLowerCase() === 'on';
 /** { backend, client, stage } ms for one judge call, from LIVE_LANE_SHADOW_JUDGE_MS (read per run). */
 function judgeTimes(env = process.env) {
   const backend = clampedInt(env && env[JUDGE_MS_FLAG], JUDGE_BACKEND_MS, JUDGE_MS_FLOOR, JUDGE_MS_CEILING);
@@ -337,6 +347,8 @@ function newFields(input) {
     would_add_ms: null,
     would_add_parallel_ms: null,
     total_ms: null,
+    // The recall test (./evalExpect.js): null on every run without an eval set. Codes and counts only.
+    eval: null,
   };
 }
 
@@ -353,9 +365,11 @@ function newRun(ctx, input) {
     fields[`${stage}_done_from_call_ms`] = Math.max(0, now() - start);
   };
   const refuse = (reason) => bump(fields.refused, reason);
+  const tracker = createEvalTracker(input.evalExpect);
   const end = (outcome, reason = null) => {
     fields.outcome = outcome;
     fields.reason = reason;
+    fields.eval = tracker ? tracker.fields() : null;
     // What the stages that ran would have added, one after another: no stage is credited for running beside another.
     const ran = STAGES.map((s) => fields[`${s}_ms`]).filter((ms) => ms !== null);
     fields.would_add_ms = ran.length ? ran.reduce((a, b) => a + b, 0) : null;
@@ -365,7 +379,7 @@ function newRun(ctx, input) {
     fields.total_ms = Math.max(0, now() - t0);
     return null; // a stage that ended the run answers this
   };
-  return { fields, now, left, stageDone, refuse, end, bounded: (ms, fn) => bounded(now, Math.min(ms, left()), fn) };
+  return { fields, now, left, stageDone, refuse, end, eval: tracker, bounded: (ms, fn) => bounded(now, Math.min(ms, left()), fn) };
 }
 
 // --- before anything is spent -----------------------------------------------------------------------------------------
@@ -500,25 +514,27 @@ async function searchStage(ctx, input, run, queryFrom) {
   });
   Object.assign(fields, counts);
   fields.candidates_found = results.length;
+  if (run.eval) run.eval.search(found.products, ctx.servedHosts(input), results);
   return results;
 }
 
 /** One candidate as the door stage asks for it, or null (counted) when its ids, link or domains cannot be used. */
 function foundCandidate(result, run, seenVariants) {
   const { fields } = run;
+  const refuse = (reason) => { run.refuse(reason); if (run.eval) run.eval.candidateRefused(result, reason); return null; };
   const snap = catalogResultSnapshot(result);
-  if (!snap) { run.refuse('not_a_catalog_result'); return null; }
+  if (!snap) return refuse('not_a_catalog_result');
   bump(fields.catalog_product_id_shapes, storeId(snap.product_id, 'Product').shape); // counted; never a key
   const variant = storeId(snap.variant_id, 'ProductVariant');
   bump(fields.catalog_variant_id_shapes, variant.shape);
-  if (!variant.id) { run.refuse('variant_id_shape'); return null; }
+  if (!variant.id) return refuse('variant_id_shape');
   const link = parseLink(snap.url);
-  if (link.problem) { run.refuse(link.problem); return null; }
-  if (!HOST_RE.test(snap.host)) { run.refuse('no_seller_host'); return null; }
+  if (link.problem) return refuse(link.problem);
+  if (!HOST_RE.test(snap.host)) return refuse('no_seller_host');
   const linkDomain = sellerDomainKey(link.host);
   const sellerDomain = sellerDomainKey(snap.host);
-  if (!linkDomain || !sellerDomain) { run.refuse('domain_not_canonical'); return null; }
-  if (seenVariants.has(variant.id)) { run.refuse('duplicate_variant'); return null; }
+  if (!linkDomain || !sellerDomain) return refuse('domain_not_canonical');
+  if (seenVariants.has(variant.id)) return refuse('duplicate_variant');
   seenVariants.add(variant.id);
   return { result, variantId: variant.id, linkDomain, sellerDomain, sellerHost: snap.host };
 }
@@ -531,7 +547,11 @@ function storesOf(results, run) {
     const c = foundCandidate(result, run, seenVariants);
     if (!c) continue;
     const key = `${c.linkDomain}\u0000${c.sellerHost}`;
-    if (!stores.has(key) && stores.size >= MAX_STORES) { run.refuse('store_cap'); continue; }
+    if (!stores.has(key) && stores.size >= MAX_STORES) {
+      run.refuse('store_cap');
+      if (run.eval) run.eval.storeCapped(c.result);
+      continue;
+    }
     if (!stores.has(key)) stores.set(key, { domains: [...new Set([c.linkDomain, c.sellerDomain])], candidates: [], read: null });
     stores.get(key).candidates.push(c);
   }
@@ -605,6 +625,7 @@ async function visitStore(ctx, run, store) {
   const taken = ctx.doorGate.take(store.domains);
   if (taken !== 'ok') { bump(fields.door_not_visited, taken); return taken; }
   fields.door_visits += 1;
+  store.visited = true;
   const r = await run.bounded(budget + DOOR_SLACK_MS, () => ctx.readDoorListing({
     results: store.candidates.map((c) => c.result), market: fields.market, budgetMs: budget,
   }));
@@ -639,6 +660,7 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
   const accepted = [];
   for (const store of storesOf(results, run)) {
     const outcome = await visitStore(ctx, run, store);
+    if (run.eval) run.eval.store(store.domains, outcome, store.visited === true);
     if (outcome === 'stop_dial') {
       run.stageDone('door', Math.max(0, now() - t0));
       return run.end('stopped', 'stop_dial');
@@ -653,6 +675,7 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
       const refused = listed.variant_id === c.variantId
         ? doorRefusal(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize })
         : 'variant_not_found';
+      if (run.eval) run.eval.listing(store.domains, refused);
       if (refused) run.refuse(refused);
       else {
         if (!listed.brand) fields.door_brand_absent_passed += 1;
@@ -689,6 +712,7 @@ async function pointersStage(ctx, run, accepted, anchorKey) {
   fields.pointers_reason = r.timeout ? 'pointers_timeout' : (p.ok === true ? 'ok' : code(p.reason));
   if (p.ok !== true || !(p.blocked instanceof Set)) return run.end('pointers_failed', fields.pointers_reason);
   const open = accepted.filter((a) => !pointerKeysOf(a).some((k) => p.blocked.has(keyOf(k))));
+  if (run.eval) for (const a of accepted) if (!open.includes(a)) run.eval.blocked(a.store.domains);
   fields.pointers_blocked = accepted.length - open.length;
   return open.length ? open : run.end('all_blocked');
 }
@@ -765,6 +789,7 @@ async function judgeStage(ctx, run, open, anchor) {
   fields.judge_deadline_hit = j.payload.deadline_hit === true;
   fields.rules_first = rulesFirstOf(j.payload.rules_first);
   const verdicts = verdictsOf(j.payload, open.length, fields);
+  if (run.eval) run.eval.judged(open.map((o) => ({ domains: o.store.domains })), verdicts);
   open.forEach((o, i) => {
     if (!o.listed.brand) bump(fields.verdicts_brand_absent, verdicts.has(i) ? verdicts.get(i).verdict : 'missing');
   });
@@ -888,6 +913,8 @@ async function allStages(ctx, input, run) {
     open = await pointersStage(ctx, run, accepted, anchorKey);
   }
   if (!open) return null;
+  // A recall-test run sends nothing to the judge unless LIVE_LANE_EVAL_JUDGE=on (every judge pass is its own go).
+  if (run.eval && !evalJudgeOn(ctx.env())) return run.end('measured', 'eval_judge_off');
   if (dialed(ctx, run)) return null;
   const matched = await judgeStage(ctx, run, open, anchor);
   if (!matched) return null;
@@ -949,6 +976,8 @@ module.exports = {
   doorPerMin,
   stopDialOn,
   STOP_FLAG,
+  EVAL_JUDGE_FLAG,
+  evalJudgeOn,
   createDoorGate,
   processDoorGate,
   bounded,

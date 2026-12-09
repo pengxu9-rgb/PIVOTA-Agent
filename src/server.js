@@ -685,6 +685,7 @@ const {
   sharedCacheWritesAllowed,
   syntheticLiveReadsAllowed,
 } = require('./guardrails/syntheticContext');
+const liveLaneEvalScope = require('./services/liveLane/evalExpectScope');
 // One `synthetic_hop` line per outgoing HTTP request a synthetic call makes, from Node's own client-request
 // channels, so no helper's hop escapes it (src/guardrails/syntheticHops.js). Outside a synthetic call, nothing.
 require('./guardrails/syntheticHops').installSyntheticHopLog({ log: logger });
@@ -32414,6 +32415,7 @@ function buildReadStorefrontHandoff(client) {
 function buildGetOffersLiveLane(log, deps = {}) {
   const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
   const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
+  const { currentEvalExpect } = require('./services/liveLane/evalExpectScope');
   const hop = deps.privateBackendHop || privateBackendHop;
   const base = deps.baseUrl || PIVOTA_API_BASE;
   const allowedOrigins = () => {
@@ -32443,6 +32445,7 @@ function buildGetOffersLiveLane(log, deps = {}) {
       };
     },
     doorCall: partnerDoorCall,
+    evalExpect: currentEvalExpect,
     hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,
     logger: log,
@@ -35418,6 +35421,8 @@ function registerCommerceRemoteMcpRoute() {
 async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath, getSdkTransport }) {
     // One id for this call on every hop (the outcome line, the loopback, the backend assertion).
     req.mcpGatewayRequestId = randomUUID();
+    // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.
+    const liveLaneEvalHeader = liveLaneEvalScope.takeEvalHeader(req);
     const toolCallRecorder = logMcpToolCallOnFinish(req, res, door || 'commerce_mcp');
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP
     // client (Claude/ChatGPT/Gemini) connect with an OAuth access token instead of a commerce
@@ -35482,7 +35487,10 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       // Identity is known only now, after the auth channel. Resolved BEFORE the invoke context is built so
       // the context (and through it every loopback call) carries it; admission happens below.
       attachMcpLimitCaller(req);
-      return INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
+      // The recall test's expected sellers (services/liveLane/evalExpectScope.js): honoured only behind its staging gate,
+      // held in their own store for the live lane alone. The header itself was taken off the request at the top.
+      const liveLaneEvalSet = liveLaneEvalScope.evalExpectFor(liveLaneEvalHeader, { door, agentId: req?.invokeAuth?.agent_id, log: logger });
+      return liveLaneEvalScope.runWithEvalExpect(liveLaneEvalSet, () => INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
         // The blocked-operation short-circuits run BEFORE the heartbeat exists. They decide purely from the
         // parsed body and two env flags — they never needed the adapter or the session context — so hoisting
         // them keeps a refused money op on the same instant, fully buffered path as the 404/401 refusals
@@ -35603,7 +35611,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         } finally {
           admission.release();
         }
-      });
+      }));
     };
 
     if (mcpOAuthOutcome.mode === 'oauth') {

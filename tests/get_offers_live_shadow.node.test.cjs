@@ -1579,3 +1579,143 @@ test('judge: no rules_first in the answer (its switch off) logs null; an unknown
     assert.deepEqual(fields.verdict_reasons, { 'rules:gtin': 1, other: 3 });
   }
 });
+
+// ── the recall test's expected sellers (Phase A; src/services/liveLane/evalExpect.js) ────────────────────────────
+// A run handed an eval set says, as ONE code, how far the furthest expected seller got, and four counts. The set changes
+// nothing else: the same calls, bodies and headers go out, and the line is the same but for `eval` (and, with the eval
+// judge off, the run ends before the judge). The line names no host.
+
+const { canonicalExpect } = require('../src/services/liveLane/evalExpect');
+const expectOf = (...domains) => canonicalExpect(domains).set;
+const EVAL_JUDGE = Object.freeze({ ...ENV, LIVE_LANE_EVAL_JUDGE: 'on' });
+const likelyAll = () => fakeBackend({
+  judge: (body) => ({ status: 200, body: { mode: 'shadow', results: body.candidates.map((_, index) => ({ index, verdict: 'likely', reasons: [] })) } }) });
+
+test('eval: no set, no `eval` (null) and nothing changes', async () => {
+  const { fields } = await run();
+  assert.equal(fields.eval, null);
+  assert.equal(fields.outcome, 'measured');
+});
+
+test('eval: with the eval judge on, the set changes no call, body, header, store hop or field but `eval`', async () => {
+  const strip = (f) => { const { eval: _e, total_ms: _t, ...rest } = f; return rest; };
+  const plain = await run({ env: EVAL_JUDGE });
+  const withSet = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA, BETA) });
+  assert.deepEqual(withSet.backend.calls, plain.backend.calls);
+  // Each store hop as sent, its JSON-RPC id aside (a fresh uuid per call).
+  const hopOf = (h) => { const o = JSON.parse(h.raw); const b = o.body_b64 ? JSON.parse(Buffer.from(o.body_b64, 'base64').toString('utf8')) : null;
+    if (b) delete b.id; return { ...o, body_b64: b }; };
+  assert.deepEqual(withSet.hops.map(hopOf), plain.hops.map(hopOf));
+  assert.deepEqual(withSet.searches, plain.searches);
+  assert.deepEqual(strip(withSet.fields), strip(plain.fields));
+  assert.notEqual(withSet.fields.eval, null);
+  const text = JSON.stringify([withSet.backend.calls, withSet.hops, withSet.searches]);
+  assert.equal(/eval|expect/i.test(text.replace(/"evaluat/gi, '')), false, 'no outbound call names the set');
+});
+
+test('eval: by default (LIVE_LANE_EVAL_JUDGE unset or anything but on) the run ends before the judge', async () => {
+  for (const value of [undefined, '', 'yes', 'true', 'off']) {
+    const env = value === undefined ? ENV : { ...ENV, LIVE_LANE_EVAL_JUDGE: value };
+    const { fields, backend } = await run({ env }, { evalExpect: expectOf(ALPHA) });
+    assert.equal(fields.outcome, 'measured', String(value));
+    assert.equal(fields.reason, 'eval_judge_off');
+    assert.deepEqual(backend.of('judge'), [], 'no judge pass');
+    assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0, matched_unexpected: 0 });
+  }
+  // A run with no set is not affected by the eval judge switch.
+  const { fields } = await run({ env: ENV });
+  assert.equal(fields.reason, null);
+  assert.equal(fields.judge_reason, 'ok');
+});
+
+test('eval: judged likely, with the matches split expected / unexpected', async () => {
+  const { fields } = await run({ env: EVAL_JUDGE, backend: likelyAll() }, { evalExpect: expectOf(BETA) });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'likely', matched_expected: 1, matched_unexpected: 2 });
+});
+
+test('eval: the recorded verdicts (two likely, one not shown on its size) read as the furthest seller\'s', async () => {
+  const { fields } = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'likely');
+  assert.equal(fields.eval.matched_expected + fields.eval.matched_unexpected, 2);
+});
+
+test('eval: judged not shown names the first reason\'s kind', async () => {
+  const backend = fakeBackend({
+    judge: (body) => ({ status: 200, body: { mode: 'shadow', results: body.candidates.map((_, index) => ({ index, verdict: 'not_shown', reasons: ['veto:size'] })) } }) });
+  const { fields } = await run({ env: EVAL_JUDGE, backend }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'not_shown:veto');
+  assert.equal(fields.eval.matched_expected, 0);
+});
+
+test('eval: a seller the search never named is search_miss', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid') });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 0, stage: 'search_miss', matched_expected: 0, matched_unexpected: 0 });
+});
+
+test('eval: a seller the answer already served is already_served', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(ALPHA), servedOffers: [{ url: `https://${ALPHA}/products/x` }] });
+  assert.equal(fields.eval.stage, 'already_served');
+  assert.equal(fields.eval.expected_in_search, 1);
+});
+
+test('eval: a seller past the store cap is cut_before_door', async () => {
+  const names = ['zq-a1.invalid', 'zq-a2.invalid', 'zq-a3.invalid', 'zq-a4.invalid'];
+  const products = names.map((h, i) => catalogProduct(h, h, [String(4000 + i)]));
+  const doors = Object.fromEntries(names.map((h) => [h, { profile: [404, {}] }]));
+  const { fields } = await run({ products, doors }, { evalExpect: expectOf('zq-a4.invalid') });
+  assert.equal(fields.eval.stage, 'cut_before_door');
+  const first = await run({ products, doors }, { evalExpect: expectOf('zq-a1.invalid') });
+  assert.match(first.fields.eval.stage, /^door_unread:[a-z0-9_]+$/);
+});
+
+test('eval: a store that answered 429 is door_unread with its skip code; stopped later, door_not_visited', async () => {
+  const doors = doorsOf({ [BETA]: { profile: [429, {}] } });
+  const gate = createDoorGate({ env: () => ENV, now: clock().now });
+  const { fields } = await run({ doors, gate }, { evalExpect: expectOf(BETA) });
+  assert.equal(fields.eval.stage, 'door_unread:door_stopped_429_403');
+  const again = await run({ doors, gate }, { evalExpect: expectOf(BETA) });
+  assert.match(again.fields.eval.stage, /^door_not_visited:[a-z0-9_]+$/);
+});
+
+test('eval: a listing refused at the door is door_refused with its code', async () => {
+  const { fields } = await run(alphaOnly(listed({ availability: { available: false } })), { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'door_refused:not_in_stock');
+});
+
+test('eval: a candidate blocked by lane-pointers is pointers_blocked', async () => {
+  const backend = fakeBackend({ pointers: (body) => ({ status: 200, body: { mode: 'on', pointers: [], blocked: body.candidates } }) });
+  const { fields } = await run({ backend }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'pointers_blocked');
+});
+
+test('eval: the furthest of several expected sellers is the one reported', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid', ALPHA) });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.expected, 2);
+  assert.equal(fields.eval.expected_in_search, 1);
+});
+
+test('eval: a seller known by its platform host matches the store read there', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(BETA_PLATFORM) });
+  assert.equal(fields.eval.expected_in_search, 1);
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+});
+
+test('eval: the line carries no host, domain, title or price of an expected seller', async () => {
+  const { fields, logger } = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA, BETA, BETA_PLATFORM) });
+  const text = JSON.stringify([fields, logger.lines]);
+  for (const s of [ALPHA, BETA, BETA_PLATFORM, 'zq-alpha', 'zq-beta', ...SENTINELS]) assert.equal(text.includes(s), false, s);
+});
+
+test('eval: observe reads the set from the injected getter, for the five stages only', async () => {
+  // The getter is read inside observe; P1 (stages not full) never reads it.
+  const reads = { n: 0 };
+  const lane = createGetOffersLiveLane({ env: { LIVE_LANE_SERVE: 'shadow' }, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => { reads.n += 1; return expectOf(ALPHA); } });
+  lane.observe({ anchor: ANCHOR, market: 'US' });
+  assert.equal(reads.n, 0, 'P1 never reads the set');
+  const full = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => { reads.n += 1; throw new Error('x'); } });
+  assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a getter that throws is no set');
+  assert.equal(reads.n, 1);
+});
