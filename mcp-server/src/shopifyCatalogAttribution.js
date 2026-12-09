@@ -416,3 +416,48 @@ export function defaultCatalogAttribution() {
 }
 /** Tests only: forget the process client (its token, backoff and breaker). */
 export function resetDefaultCatalogAttribution() { defaultClient = null; }
+
+/**
+ * A STANDALONE app-scoped token for the host commerce connector's Global Catalog reads
+ * (mcp-server/src/hostShopifyCatalogClient.js). The same exchange as createCatalogAttribution's (endpoint, headers,
+ * timeout, lifetime rules), with its OWN cache and backoff, so the host connector's traffic never refuses or backs off
+ * the attribution lookups or the shadow search, and the reverse.
+ *   bearer(budgetMs) -> token string | null;  invalidate(value) drops that token if it is the cached one.
+ */
+export function createShopifyCatalogTokenProvider({ env = process.env, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
+  let token = null; // { value, refreshAtMs }
+  let inflight = null;
+  let failedUntilMs = 0;
+  async function bearer(budgetMs) {
+    if (token && now() < token.refreshAtMs) return token.value;
+    if (now() < failedUntilMs) return null;
+    if (!inflight) {
+      const clientId = str(env.SHOPIFY_CATALOG_CLIENT_ID);
+      const clientSecret = str(env.SHOPIFY_CATALOG_CLIENT_SECRET);
+      if (!clientId || !clientSecret) return null;
+      const failed = (t) => { failedUntilMs = t + TOKEN_FAILURE_BACKOFF_MS; return null; };
+      inflight = (async () => {
+        const res = await fetchWithin(fetchImpl, TOKEN_ENDPOINT, {
+          method: "POST",
+          headers: { ...JSON_HEADERS },
+          body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, grant_type: "client_credentials" }),
+        }, TOKEN_EXCHANGE_TIMEOUT_MS);
+        const value = res && res.status === 200 && isPlainObject(res.body) ? str(res.body.access_token) : null;
+        if (!value) return failed(now());
+        const t = now();
+        const exp = jwtExpiryMs(value);
+        if (exp !== null && exp <= t) return failed(t);
+        const lifetimeEnd = Math.min(exp !== null ? exp : t + TOKEN_FALLBACK_TTL_MS, t + TOKEN_MAX_LIFETIME_MS);
+        const early = lifetimeEnd - TOKEN_REFRESH_SKEW_MS;
+        token = { value, refreshAtMs: early > t ? early : t + Math.min(TOKEN_MIN_REUSE_MS, Math.floor((lifetimeEnd - t) / 2)) };
+        return value;
+      })().finally(() => { inflight = null; });
+    }
+    const raced = await Promise.race([inflight, new Promise((r) => { const t = setTimeout(() => r(undefined), Math.max(0, budgetMs)); t.unref?.(); })]);
+    return typeof raced === "string" ? raced : null;
+  }
+  function invalidate(value) {
+    if (token && token.value === value) token = null;
+  }
+  return { bearer, invalidate };
+}

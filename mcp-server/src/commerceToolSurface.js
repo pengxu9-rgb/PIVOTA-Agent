@@ -46,7 +46,8 @@ import { shapeUcpResult, shapeUcpProduct } from "./ucpResponseShaper.js";
 import { merchantCheckoutQuoteDoorOpen } from "./merchantCheckoutQuote.js";
 import { createMerchantQuoteTool, MERCHANT_QUOTE_TOOL, merchantQuoteToolDefinition } from "./merchantCheckoutQuoteTool.js";
 import { MERCHANT_QUOTE_RATE_LIMITED } from "./merchantCheckoutQuoteRateLimit.js";
-import { tryEscalateUcpCheckout, refuseUnservedStorefrontCheckout, assertChosenVariantsBelong, storefrontDiscountCodesEnabled } from "./ucpCheckoutEscalation.js";
+import { recordKey, openCheckoutId, partnerPrincipalOf } from "./storefrontCartIdempotency.js";
+import { storeCartIdempotencyKey, tryEscalateUcpCheckout, refuseUnservedStorefrontCheckout, assertChosenVariantsBelong, storefrontDiscountCodesEnabled } from "./ucpCheckoutEscalation.js";
 // The native door's route to the same storefront path (AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED, default off).
 import { kernelQuoteMarketParams, storefrontCartInputSchema, storefrontMarketProblem, tryNativeStorefrontCart } from "./mcpStorefrontCart.js";
 import {
@@ -588,6 +589,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       namedElsewhere: dialect === TOOL_DIALECTS.ucp && ucpNamesUnforwardedMarket(op, toolArgs),
     });
     const params = toParams(op, nativeArgs, { assumeMarket: marketAssumed && MARKET_READ_OPS.includes(op.id) });
+    if (options.freshMerchantRead === true && (op.id === "get_product" || op.id === "get_offers")) {
+      ctx.freshMerchantRead = true;
+    }
+    if (op.id === "get_order" && options.requireBoundOrder === true) {
+      params.require_bound_order = true;
+      ctx.allowMerchant = options.allowMerchant;
+    }
     call.marketAssumed = marketAssumed;
     // The tools/call completion line records every call answered for an assumed US (`market_assumed: true`), so how
     // many partners rely on the default is measured in production, not only by the synthetic eval.
@@ -721,6 +729,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     the kernel, exactly where the UCP branch sits. `undefined` = not that path: the call continues below
     //     exactly as it does without the option. Only the escalation runs here (none of the UCP branch's other
     //     lanes), and nothing is sent to a store but the cart the escalation itself builds.
+    const hostCart = dialect === TOOL_DIALECTS.mcp && options.hostCart;
+    if (hostCart && !storefrontCartDoor) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED");
     if (storefrontCartDoor) {
       // BUYER INTAKE FIRST. This path answers a create without the kernel, so it must not answer one the kernel path
       // refuses at intake: the same rules (cart shape, a buyer email, the buyer name) are applied here, to a copy,
@@ -733,10 +743,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const answered = await tryNativeStorefrontCart({
         op, toolArgs, params, ctx, attested, executor: memoizedProductReads(executor), merchantDoor, log: logger,
         referralMinter: storefrontReferral, idempotencyStore: storefrontCartIdempotencyStore, idempotencyPartner: storefrontCartPartner,
+        ...(hostCart ? { hostCart, handoffRecorder: storefrontHandoff } : {}),
         // Only a re-read of an id the UCP door minted for an assumed market: a create here names its market or is refused.
         onMarketAssumed: () => noteToolCall(observeEarly, { market_assumed: true }),
       });
       if (answered !== undefined) return answered;
+      if (hostCart) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "seller_cart_unavailable" });
     }
 
     // 3b) BUYER INTAKE — the shared rules, applied before anything is priced. See the note below toParams.
@@ -1112,6 +1124,17 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     },
     callTool,
     isCommerceTool,
+    // Server-side recovery only. Never advertised or dispatched as an MCP tool.
+    async readHostCartOperation(rawKey, ctx) {
+      const serverKey = storeCartIdempotencyKey();
+      const partner = partnerPrincipalOf(storefrontCartPartner?.());
+      if (!serverKey || !partner || !ctx?.acp_session_id || !ctx.user_ref || !storefrontCartIdempotencyStore?.durable) return null;
+      const scope = { door: "host-commerce", partner, userRef: ctx.user_ref, sessionId: ctx.acp_session_id, rawKey, serverKey };
+      const saved = await storefrontCartIdempotencyStore.get(recordKey(scope));
+      if (saved?.status !== "done") return null;
+      const session = openCheckoutId(saved.sealed, scope);
+      return session ? { session } : null;
+    },
   };
 }
 

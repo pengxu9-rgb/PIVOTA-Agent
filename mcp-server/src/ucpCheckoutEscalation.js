@@ -1210,6 +1210,9 @@ export async function tryEscalateUcpCheckout({ op, params, ctx, executor, ucpArg
       const priced = notInMarketCurrency ? null : await priceOnMerchantDoor({
         items: normalized, rows, sellerHost, discoveryHost: sellerHostnameOf(continueUrl), catalogLink: continueUrl,
         expectedSeller, market: buyerMarket, discountCode, env, merchantDoor, log, signals: doorSignals,
+        // This host may dispatch only one cart for its durable operation, including when the
+        // first tracked cart received an ambiguous error or did not match its requested lines.
+        allowBareRetry: idempotencyDoor !== "host-commerce",
         ...(marketCurrency ? { marketCurrency, rowsInMarketCurrency: currencyRule.confirmed, storeAnswer } : {}),
         // A STORE REMEMBERED AS ANSWERING THIS MARKET IN ANOTHER CURRENCY (storeCartCurrencyMismatchMemo.js; own switch,
         // default OFF) is not asked again while that is remembered, when its answer could only be refused. The
@@ -1940,7 +1943,7 @@ function goneRefusal(productIds, hosts) {
 // (`https://api.pivota.cc/r?token=…`, see pivotaHopDestination), whose host names Pivota, not the seller. The hop's
 // `dest` is where the buyer lands, so that host is named; a hop that cannot be read, or any other Pivota host, names
 // nobody rather than naming Pivota as the seller. The link handed out stays the row's own (attribution intact).
-function sellerHostOf(url) {
+export function sellerHostOf(url) {
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   const hop = pivotaHopDestination(parsed);

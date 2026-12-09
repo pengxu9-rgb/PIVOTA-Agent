@@ -473,16 +473,16 @@ function createLookupCore({
   }
 
   /** One lookup per (host, country, ids) at a time: concurrent callers share the in-flight promise. */
-  function lookup(host, endpoint, ids, country, { deadline, retried = false } = {}) {
+  function lookup(host, endpoint, ids, country, { deadline, retried = false, freshMerchantRead = false } = {}) {
     const key = `${host}|${country}|${ids.join(',')}`;
     const hit = memo.get(key);
-    if (hit && hit.until > now()) {
+    if (hit && hit.until > now() && (!freshMerchantRead || hit.pending)) {
       if (retried || !Number.isFinite(deadline)) return hit.promise;
       // The shared promise may still be QUEUED for a slot under another caller's earlier deadline. When it
       // gives up on that deadline, this caller, whose own has not passed, asks once more on its own
       // (review round 2 of #2439). The memo entry is gone by then: its own catch runs first.
       return hit.promise.catch((e) => {
-        if (e && e.code === 'timeout' && deadline > now()) return lookup(host, endpoint, ids, country, { deadline, retried: true });
+        if (e && e.code === 'timeout' && deadline > now()) return lookup(host, endpoint, ids, country, { deadline, retried: true, freshMerchantRead });
         throw e;
       });
     }
@@ -521,7 +521,10 @@ function createLookupCore({
       };
       promise.then(done, done);
     }
-    memo.set(key, { promise, until: now() + memoTtlMs });
+    // Checkout revalidation can share work still in flight, never a prior completed lookup.
+    const entry = { promise, until: now() + memoTtlMs, pending: true };
+    memo.set(key, entry);
+    promise.then(() => { entry.pending = false; }, () => { entry.pending = false; });
     promise.catch(() => {
       if (memo.get(key) && memo.get(key).promise === promise) memo.delete(key);
     });
@@ -530,9 +533,9 @@ function createLookupCore({
   }
 
   /** True when a lookup for exactly these ids is memoized and live: asking again sends nothing. */
-  function isInFlight(host, ids, country) {
+  function isInFlight(host, ids, country, freshMerchantRead = false) {
     const hit = memo.get(`${host}|${country}|${ids.join(',')}`);
-    return Boolean(hit && hit.until > now());
+    return Boolean(hit && hit.until > now() && (!freshMerchantRead || hit.pending));
   }
 
   /** Room for `n` more lookups to `host` under the per-store cap (always, when uncapped). */
@@ -620,7 +623,7 @@ function createUcpLiveOfferReader(deps = {}) {
   const record = cacheRecorder(deps, 'offers');
 
   /** The live read of one offer: { status, live?, liveVariants? }. Never throws. */
-  async function readOne(offer, { country, currency, deadline }) {
+  async function readOne(offer, { country, currency, deadline, freshMerchantRead }) {
     const host = hostOf(offer);
     const ids = lookupIdsFor(offer);
     if (!host || ids.length === 0) return { status: STATUS.SKIPPED, reason: !host ? 'no_host' : 'no_variant_id' };
@@ -635,7 +638,7 @@ function createUcpLiveOfferReader(deps = {}) {
       if (remaining() <= 0) return { status: STATUS.TIMEOUT };
       const endpoint = await race(endpointFor(host));
       if (!endpoint) return { status: STATUS.NOT_UCP, host };
-      const parsed = parseLookup(await race(lookup(host, endpoint, ids, country)));
+      const parsed = parseLookup(await race(lookup(host, endpoint, ids, country, { freshMerchantRead })));
       // An answer that says it failed is not believed, whatever variants it also carries.
       if (parsed.error) return { status: STATUS.ERROR, host, reason: 'merchant_error' };
       const liveVariants = parsed.variants;
@@ -758,15 +761,15 @@ function createUcpLiveOfferReader(deps = {}) {
       readAndLog(list, { country, currency }).catch(() => {});
       return { offers: list, stats: null };
     }
-    const { reads, stats } = await readAndLog(list, { country, currency });
+    const { reads, stats } = await readAndLog(list, { country, currency, freshMerchantRead: ctx.freshMerchantRead === true });
     const applied = list.map((o, i) => (i < reads.length ? applyRead(o, reads[i], { currency, country }) : o));
     return { offers: applied, stats };
   }
 
-  async function readAndLog(list, { country, currency }) {
+  async function readAndLog(list, { country, currency, freshMerchantRead }) {
     const deadline = now() + budgetMs;
     const targets = list.slice(0, Math.max(0, maxOffers));
-    const reads = await Promise.all(targets.map((o) => readOne(o, { country, currency, deadline })));
+    const reads = await Promise.all(targets.map((o) => readOne(o, { country, currency, deadline, freshMerchantRead })));
     if (record) {
       reads.forEach((r, i) => {
         if (r.status === STATUS.VERIFIED && r.liveVariants) for (const [id, v] of r.liveVariants) record.verified(r.host, country, id, v);
@@ -960,13 +963,13 @@ function createUcpLiveProductReader(deps = {}) {
       // request). A chunk already in flight (a second viewer of the same product) shares that lookup
       // and sends nothing, so it does not count (review round 2 of #2446).
       const sends = typeof core.isInFlight === 'function'
-        ? chunks.filter((chunk) => !core.isInFlight(host, chunk, country)).length
+        ? chunks.filter((chunk) => !core.isInFlight(host, chunk, country, ctx.freshMerchantRead === true)).length
         : chunks.length;
       if (sends > 0 && typeof core.hostHasRoom === 'function' && !core.hostHasRoom(host, sends)) {
         return { status: STATUS.SKIPPED, reason: 'host_busy', host, country, currency, basis };
       }
       const payloads = await withDeadline(
-        Promise.all(chunks.map((chunk) => core.lookup(host, endpoint, chunk, country))),
+        Promise.all(chunks.map((chunk) => core.lookup(host, endpoint, chunk, country, { freshMerchantRead: ctx.freshMerchantRead === true }))),
         deadline,
         now,
       );
