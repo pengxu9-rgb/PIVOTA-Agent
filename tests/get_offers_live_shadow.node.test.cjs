@@ -46,8 +46,8 @@ const { createDoorGate, doorPerHostMin, doorPerMin, STOPPED_MS } = shadow;
 const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
-  'judge_requests.json': 'b791e40a25f765ff958709f8cb71210ed9df81b0bad74753679fff417852a5ce',
-  'judge_answers.json': '93f896c051a2b91d3e6be2de6e1150e35107dcedbf4f088e30107831aee0ebd1',
+  'judge_requests.json': '0e8b73ac664915ee58b45e92062b2210bc5e26a422184c0e2bd6f251267b994d',
+  'judge_answers.json': '74c4883b54f6e6628bc2cd97e95e7194540cd145652832305abdbcd24ff65856',
   'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
@@ -1531,5 +1531,51 @@ test('nothing in the five-stage modules writes or opens a transport of its own',
     }
     assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO)/i.test(src), false, rel);
     assert.equal(/lane-intake|full-checks|fullChecks\(/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), false, rel);
+  }
+});
+
+// RULES FIRST (backend services/identity_rules_first.py): the backend's own recorded answers in modes only and shadow.
+test('judge: rules first only: rules:text and rules:unclear are counted by their own names, and its counts are logged', async () => {
+  const recorded = caseOf('judge_answers.json', 'rules first only: the brand\'s own domain settles, the other is unclear, no model call');
+  assert.deepEqual(recorded.body.results.map((r) => r.reasons), [['rules:text', 'unknown:image'], ['rules:unclear']]);
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, { 'rules:text': 1, 'unknown:image': 1, 'rules:unclear': 1 });
+  assert.deepEqual(fields.rules_first, { mode: 'only', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0 });
+});
+
+test('judge: rules first shadow: the agents\' verdicts on the settled pairs are logged beside the counts', async () => {
+  const recorded = caseOf('judge_answers.json', 'rules first shadow: every pair still goes to the agents, the sceptic says different');
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.rules_first, { mode: 'shadow', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0,
+    agents_on_settled: { confirmed: 0, likely: 0, not_shown: 1, missing: 0 } });
+});
+
+test('judge: no rules_first in the answer (its switch off) logs null; an unknown mode or a bad count is never logged as given', async () => {
+  const body = (rf) => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons: ['rules:gtin', 'rules:other', 'rules:', 'rules:text:x'] }],
+    ...(rf === undefined ? {} : { rules_first: rf }) } });
+  for (const [rf, want] of [
+    [undefined, null],
+    [{ mode: 'off', settled_gtin: 1, settled_text: 0, unclear: 0 }, null],
+    [{ mode: 'Only', settled_gtin: 1 }, null],
+    ['only', null],
+    [{ mode: 'on', settled_gtin: -1, settled_text: 1.5, unclear: 'x' }, { mode: 'on', settled_gtin: null, settled_text: null, unclear: null, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
+    [{ mode: 'on', settled_gtin: 2, settled_text: 1001, unclear: 3, note: 'zq title' }, { mode: 'on', settled_gtin: 2, settled_text: null, unclear: 3, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
+    [{ mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, agents_on_settled: { likely: 2, other: 5, confirmed: 'x' } },
+      { mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null,
+        agents_on_settled: { confirmed: 0, likely: 2, not_shown: 0, missing: 0 } }],
+    [{ mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: 1001 },
+    { mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: null }],
+  ]) {
+    const backend = fakeBackend({ judge: () => body(rf) });
+    const { fields } = await run({ backend });
+    assert.deepEqual(fields.rules_first, want, JSON.stringify(rf));
+    assert.deepEqual(fields.verdict_reasons, { 'rules:gtin': 1, other: 3 });
   }
 });

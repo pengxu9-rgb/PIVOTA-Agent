@@ -22,7 +22,8 @@ from services import identity_judge_gemini as jg  # noqa: E402
 from services import identity_request_judge as rj  # noqa: E402
 
 FILES = ["routes/identity_request_judge.py", "services/identity_request_judge.py", "services/identity_live_judge.py",
-         "services/identity_judge_gemini.py", "services/identity_truth_set.py"]
+         "services/identity_judge_gemini.py", "services/identity_truth_set.py", "services/identity_rules_first.py"]
+RULES_FIRST_ENV = "IDENTITY_REQUEST_JUDGE_RULES_FIRST"
 PATH = route.PATH
 
 
@@ -60,6 +61,10 @@ A1_REFILL = {**A1, "title": "Zqbrand Hydra Serum Refill 30 ml"}
 # A partner title past the backend's 300-character cap: the model reads it cut, so the pair carries
 # partner_text_truncated.
 PARTNER_LONG = {**PARTNER, "title": ("Zqpartnerline Glow Serum " + "with zqextract " * 24).strip()}
+# RULES FIRST (services/identity_rules_first.py): a door candidate on the brand's OWN domain (its label is the brand),
+# naming no brand field but the brand in its title, with the anchor's every field: the rules settle it with no model
+# call. A1_NO_BRAND (zq-alpha.invalid, not the brand's domain) stays unclear.
+OWN_NO_BRAND = {**listed("zqbrand.invalid", "7003", "3001", "30 ml", 25), "brand": None}
 
 
 def body(candidates: Optional[List[Dict[str, Any]]] = None, **over: Any) -> Dict[str, Any]:
@@ -124,8 +129,12 @@ def answer_cases() -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
 
     def add(name: str, *, mode: str = "shadow", matcher: Optional[Agent] = None, sceptic: Optional[Agent] = None,
-            sent: Optional[Dict[str, Any]] = None) -> None:
+            sent: Optional[Dict[str, Any]] = None, rules_first: Optional[str] = None) -> None:
         os.environ["IDENTITY_REQUEST_JUDGE"] = mode
+        if rules_first is None:
+            os.environ.pop(RULES_FIRST_ENV, None)
+        else:
+            os.environ[RULES_FIRST_ENV] = rules_first
         sent = body() if sent is None else sent
         out.append({"name": name, "request": sent, **run(sent, matcher or Agent(same()), sceptic or Agent(same()))})
 
@@ -143,6 +152,12 @@ def answer_cases() -> List[Dict[str, Any]]:
     add("a door candidate that names no brand, a partner line: both agents say same", sent=body([A1_NO_BRAND], anchor=PARTNER))
     add("a door candidate whose title says refill: vetoed on the conflict word", sent=body([A1_REFILL, B1]))
     add("a partner line whose title passes the cap: both agents say same", sent=body([B1], anchor=PARTNER_LONG))
+    add("rules first only: the brand's own domain settles, the other is unclear, no model call",
+        sent=body([OWN_NO_BRAND, A1_NO_BRAND]), rules_first="only", matcher=Agent(None, AssertionError("no model call")),
+        sceptic=Agent(None, AssertionError("no model call")))
+    add("rules first shadow: every pair still goes to the agents, the sceptic says different",
+        sent=body([OWN_NO_BRAND, A1_NO_BRAND]), rules_first="shadow", sceptic=Agent({**same(), "same": False}))
+    os.environ.pop(RULES_FIRST_ENV, None)
 
     # WHAT A MODEL VENDOR IS SENT, by the real builder: each side's members and the link and image as they go.
     os.environ["IDENTITY_REQUEST_JUDGE"] = "shadow"

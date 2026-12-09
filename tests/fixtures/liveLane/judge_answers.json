@@ -1013,7 +1013,7 @@
        "unknown:size"
       ],
       "verdict": "likely",
-      "view_version": "pa1"
+      "view_version": "pa2"
      },
      {
       "elapsed_ms": 0,
@@ -1034,7 +1034,7 @@
        "unknown:size"
       ],
       "verdict": "likely",
-      "view_version": "pa1"
+      "view_version": "pa2"
      },
      {
       "elapsed_ms": 0,
@@ -1055,7 +1055,7 @@
        "unknown:size"
       ],
       "verdict": "likely",
-      "view_version": "pa1"
+      "view_version": "pa2"
      }
     ]
    },
@@ -1224,7 +1224,7 @@
        "unknown:size"
       ],
       "verdict": "likely",
-      "view_version": "pa1"
+      "view_version": "pa2"
      }
     ]
    },
@@ -1396,7 +1396,7 @@
        "unknown:size"
       ],
       "verdict": "likely",
-      "view_version": "pa1"
+      "view_version": "pa2"
      }
     ]
    },
@@ -1421,6 +1421,238 @@
       "title": "Zqbrand Hydra Serum 30 ml",
       "url": "https://zq-beta.invalid/products/hydra-serum?variant=2001",
       "variant_id": "2001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "deadline_hit": false,
+    "judge_version": "rj.v2/lj.v2",
+    "mode": "shadow",
+    "models": {
+     "matcher": "gemini-test-m",
+     "sceptic": "gemini-test-s"
+    },
+    "prompt_versions": {
+     "matcher": "p1",
+     "sceptic": "p2"
+    },
+    "results": [
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "agree",
+       "price": "agree",
+       "shade": "not_applicable",
+       "size": "agree"
+      },
+      "grain": "variant",
+      "index": 0,
+      "reasons": [
+       "rules:text",
+       "unknown:image"
+      ],
+      "verdict": "likely",
+      "view_version": "ts1"
+     },
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "agree",
+       "price": "agree",
+       "shade": "not_applicable",
+       "size": "agree"
+      },
+      "grain": "variant",
+      "index": 1,
+      "reasons": [
+       "rules:unclear"
+      ],
+      "verdict": "not_shown",
+      "view_version": "ts1"
+     }
+    ],
+    "rules_first": {
+     "mode": "only",
+     "settled_gtin": 0,
+     "settled_gtin_cores_differ": 0,
+     "settled_text": 1,
+     "settled_text_own_domain": 1,
+     "settled_text_stated_brand": 0,
+     "unclear": 1
+    }
+   },
+   "name": "rules first only: the brand's own domain settles, the other is unclear, no model call",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "currency": "USD",
+     "gtin": null,
+     "host": "zq-anchor.invalid",
+     "image_url": "https://zq-anchor.invalid/cdn/shop/files/a.jpg",
+     "price": 25,
+     "product_id": "7000",
+     "source": "pivota_catalog",
+     "title": "Zqbrand Hydra Serum 30 ml",
+     "url": "https://zq-anchor.invalid/products/hydra-serum",
+     "variant_id": "111",
+     "variant_title": "30 ml"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zqbrand.invalid",
+      "image_url": "https://zqbrand.invalid/cdn/shop/files/a.jpg",
+      "price": 25,
+      "product_id": "7003",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zqbrand.invalid/products/hydra-serum?variant=3001",
+      "variant_id": "3001",
+      "variant_title": "30 ml"
+     },
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
+      "variant_title": "30 ml"
+     }
+    ],
+    "deadline_ms": 2500,
+    "market": "US",
+    "request_id": "req-1"
+   },
+   "status": 200
+  },
+  {
+   "body": {
+    "deadline_hit": false,
+    "judge_version": "rj.v2/lj.v2",
+    "mode": "shadow",
+    "models": {
+     "matcher": "gemini-test-m",
+     "sceptic": "gemini-test-s"
+    },
+    "prompt_versions": {
+     "matcher": "p1",
+     "sceptic": "p2"
+    },
+    "results": [
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "agree",
+       "price": "agree",
+       "shade": "not_applicable",
+       "size": "agree"
+      },
+      "grain": "variant",
+      "index": 0,
+      "reasons": [
+       "sceptic:different"
+      ],
+      "verdict": "not_shown",
+      "view_version": "ts1"
+     },
+     {
+      "elapsed_ms": 0,
+      "fields": {
+       "brand": "unknown",
+       "form": "agree",
+       "line": "agree",
+       "price": "agree",
+       "shade": "not_applicable",
+       "size": "agree"
+      },
+      "grain": "variant",
+      "index": 1,
+      "reasons": [
+       "sceptic:different"
+      ],
+      "verdict": "not_shown",
+      "view_version": "ts1"
+     }
+    ],
+    "rules_first": {
+     "agents_on_settled": {
+      "confirmed": 0,
+      "likely": 0,
+      "not_shown": 1
+     },
+     "mode": "shadow",
+     "settled_gtin": 0,
+     "settled_gtin_cores_differ": 0,
+     "settled_text": 1,
+     "settled_text_own_domain": 1,
+     "settled_text_stated_brand": 0,
+     "unclear": 1
+    }
+   },
+   "name": "rules first shadow: every pair still goes to the agents, the sceptic says different",
+   "request": {
+    "anchor": {
+     "brand": "Zqbrand",
+     "currency": "USD",
+     "gtin": null,
+     "host": "zq-anchor.invalid",
+     "image_url": "https://zq-anchor.invalid/cdn/shop/files/a.jpg",
+     "price": 25,
+     "product_id": "7000",
+     "source": "pivota_catalog",
+     "title": "Zqbrand Hydra Serum 30 ml",
+     "url": "https://zq-anchor.invalid/products/hydra-serum",
+     "variant_id": "111",
+     "variant_title": "30 ml"
+    },
+    "candidates": [
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zqbrand.invalid",
+      "image_url": "https://zqbrand.invalid/cdn/shop/files/a.jpg",
+      "price": 25,
+      "product_id": "7003",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zqbrand.invalid/products/hydra-serum?variant=3001",
+      "variant_id": "3001",
+      "variant_title": "30 ml"
+     },
+     {
+      "brand": null,
+      "currency": "USD",
+      "gtin": null,
+      "host": "zq-alpha.invalid",
+      "image_url": "https://zq-alpha.invalid/cdn/shop/files/a.jpg",
+      "price": 24,
+      "product_id": "7001",
+      "source": "shopify_door",
+      "title": "Zqbrand Hydra Serum 30 ml",
+      "url": "https://zq-alpha.invalid/products/hydra-serum?variant=1001",
+      "variant_id": "1001",
       "variant_title": "30 ml"
      }
     ],
@@ -1635,15 +1867,16 @@
    ]
   }
  ],
- "cases_sha256": "20fa9a4cfd9dc7e5206f458bd48cb0e2a35f27651c6bc88d5b170148ecb397ee",
+ "cases_sha256": "4b958d8e5d63622ca92f693c520df425ae25b30cc1d810b28b33ff9bf7962d87",
  "generated_by": "scripts/fixtures/live_lane_judge_fixtures.py",
  "source": {
-  "commit": "15bcfff41097b6f8bab157d262c6585fce3c1b14",
+  "commit": "26df5e37edd997311f3a972ea15bfff6e975beb4",
   "files": {
-   "routes/identity_request_judge.py": "9f864d7a65393851e02c011a39463345938794cafcd972baf59bd74ef787a87e",
+   "routes/identity_request_judge.py": "00f55cf5cb2b89aef20179fc08b2641c97a025d30e2a4f5d5c24663e19d0cd85",
    "services/identity_judge_gemini.py": "2c4dd9db1456c49e61cdaa75044cd5f58e8ce45e485af1a71c5f744890fc37f0",
-   "services/identity_live_judge.py": "0e3799a0febefaf4a25ba0404a8652fe97cc55a43ddae28706a1ebacc3920ff2",
-   "services/identity_request_judge.py": "8277d3a9c65e8ecdfb69f2fe103250aa4cf8a625ed1bc91ff945674f86965c15",
+   "services/identity_live_judge.py": "de751fe6c09dda5fb23789e2e9de45bf7bd793afb7e9b917121bb0f0ade90de1",
+   "services/identity_request_judge.py": "78d5abbd1b5f3a8bb0ad0a01973510e53a8e44fa5a94863c204dde2158a7dd5f",
+   "services/identity_rules_first.py": "7b6b379e63b60a7a4d91a8f1f7a398cbe5cd6ae8833aa5d0f8213eac82b6b600",
    "services/identity_truth_set.py": "e5edf356806efa43e54fd8be10cde2557231546bb72d51cb305ef55a798158aa"
   },
   "repository": "pivota-backend"
