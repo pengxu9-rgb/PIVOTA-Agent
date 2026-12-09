@@ -99,6 +99,19 @@ jobs:
           echo "npm ci failed after 3 attempts" >&2
           exit 1
 
+      # The host commerce endpoint (/commerce/mcp) serves the MCP SDK's Streamable HTTP transport from the MCP
+      # package's own lock, exactly as the image installs it (Dockerfile: npm ci --prefix mcp-server --omit=dev).
+      # Its end-to-end suites drive that transport with the SDK's client, so the package is installed here too.
+      - name: Install MCP package
+        run: |
+          for attempt in 1 2 3; do
+            echo "npm ci --prefix mcp-server attempt $attempt/3"
+            if npm ci --prefix mcp-server --omit=dev; then exit 0; fi
+            sleep $((attempt * 15))
+          done
+          echo "npm ci --prefix mcp-server failed after 3 attempts" >&2
+          exit 1
+
       # The same command a developer runs. `test:node` is this script plus the
       # preflight guard; invoking the script directly keeps the guard's cwd-name
       # check (which wants the checkout to be named PIVOTA-Agent) from deciding

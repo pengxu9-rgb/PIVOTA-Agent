@@ -16,6 +16,10 @@ RUN if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then \
       npm install --omit=dev; \
     fi
 
+# The host commerce endpoint loads the Streamable HTTP SDK from the MCP package lock.
+COPY mcp-server/package*.json ./mcp-server/
+RUN npm ci --prefix mcp-server --omit=dev
+
 # Copy application files
 COPY . .
 

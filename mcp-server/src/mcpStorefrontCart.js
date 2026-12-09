@@ -29,6 +29,8 @@
 //            the `session_id` is an escalation id (`esc_…`) this door can decode.
 
 import externalSeedLane from "../../src/services/externalSeedLane.js";
+import liveOfferRead from "../../src/services/ucpLiveOfferRead.js";
+import { sellerVariantGidOf } from "./ucpMerchantDoorPricing.js";
 import partnerDoor from "../../src/services/partnerDoorOneProductId.js";
 import requestMarket from "../../src/services/requestMarket.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
@@ -44,6 +46,7 @@ import {
   escalationTargetOf,
   marketCurrencyOf,
   readCheckoutRows,
+  sellerHostOf,
   refuseUnservedStorefrontCheckout,
   tryEscalateUcpCheckout,
   ucpEscalationEnabled,
@@ -261,6 +264,20 @@ function storefrontOnlyRefusal(opId) {
     { reason: "escalated_checkout", continue_url_required: true });
 }
 
+// The host connector verifies an exact merchant SKU. Bind that same identity again on
+// the canonical cart adapter's own row read, including any catalog remapping in between.
+function assertHostCartRows(rows, items, hostCart) {
+  for (const item of items) {
+    const row = rows.get(item.product_id);
+    const expectedVariant = liveOfferRead.numericVariantId(item.variant_id);
+    const sellerVariant = sellerVariantGidOf(row, hostCart.sellerHost, item.variant_id);
+    if (!row || row.merchant_id !== hostCart.merchantId || sellerHostOf(escalationTargetOf(row)) !== hostCart.sellerHost
+        || !expectedVariant || expectedVariant !== liveOfferRead.numericVariantId(sellerVariant)) {
+      throw new PivotaCommerceError("NO_MERCHANT_OFFER", { reason: "seller_or_variant_changed" });
+    }
+  }
+}
+
 // ---- entry point -----------------------------------------------------------------------------------------------
 
 /**
@@ -272,11 +289,11 @@ function storefrontOnlyRefusal(opId) {
  * @param {{ op:{id:string}, toolArgs:object, params:object, ctx:object, attested?:object,
  *           executor:{execute:Function}, merchantDoor?:object, log?:object, onMarketAssumed?:Function, env?:object }} a
  */
-export async function tryNativeStorefrontCart({ op, toolArgs, params, ctx, attested = {}, executor, merchantDoor, log, onMarketAssumed, env = process.env, referralMinter, idempotencyStore, idempotencyPartner }) {
+export async function tryNativeStorefrontCart({ op, toolArgs, params, ctx, attested = {}, executor, merchantDoor, log, onMarketAssumed, env = process.env, referralMinter, idempotencyStore, idempotencyPartner, hostCart, handoffRecorder }) {
   const opId = op && op.id;
   try {
     if (opId === "create_checkout_session") {
-      return await createStorefrontCart({ op, toolArgs, params, ctx, attested, executor, merchantDoor, log, env, referralMinter, idempotencyStore, idempotencyPartner });
+      return await createStorefrontCart({ op, toolArgs, params, ctx, attested, executor, merchantDoor, log, env, referralMinter, idempotencyStore, idempotencyPartner, hostCart, handoffRecorder });
     }
     const sessionId = str(own(params, "session_id"));
     // An id this buyer may not read (the id binding, ucpCheckoutEscalation.js) is treated as an id that is not one
@@ -286,6 +303,10 @@ export async function tryNativeStorefrontCart({ op, toolArgs, params, ctx, attes
     // get, update, complete: the UCP door's own answer for an escalation id. A re-read carries no market on the
     // wire on either door; the id carries the one the cart was created for. An id marked as created for an assumed
     // market can only be the UCP door's (no create here mints one); it is read back as that door reads it, label kept.
+    if (hostCart) {
+      const items = decodeEscalationId(sessionId);
+      assertHostCartRows(await readCheckoutRows(items, executor, ctx), items, hostCart);
+    }
     const declines = [];
     const escalated = await tryEscalateUcpCheckout({ op, params, ctx, executor, ucpArgs: {}, attested, declines, merchantDoor, log, env });
     if (escalated) {
@@ -301,7 +322,7 @@ export async function tryNativeStorefrontCart({ op, toolArgs, params, ctx, attes
   }
 }
 
-async function createStorefrontCart({ op, toolArgs, params, ctx, attested, executor, merchantDoor, log, env, referralMinter, idempotencyStore, idempotencyPartner }) {
+async function createStorefrontCart({ op, toolArgs, params, ctx, attested, executor, merchantDoor, log, env, referralMinter, idempotencyStore, idempotencyPartner, hostCart, handoffRecorder }) {
   const quote = isPlainObject(own(params, "quote")) ? own(params, "quote") : {};
   // ONLY A SELLER PIVOTA IS NOT CONNECTED TO. A connected merchant's product read can carry a storefront link too
   // (the backend stamps Pivota's own hop on it), so the row alone does not decide: the seller named must be
@@ -334,6 +355,7 @@ async function createStorefrontCart({ op, toolArgs, params, ctx, attested, execu
   for (const row of rows.values()) {
     if (!partnerDoor.sellerMatchesProduct(quote.merchant_id, row)) return undefined;
   }
+  if (hostCart) assertHostCartRows(rows, items, hostCart);
   // THIS IS A STOREFRONT CART, SO ITS MARKET MUST BE NAMED. Decided on the reads above (which this path makes with
   // or without a market), before the variant check, the purchasability gate and any store call. With the
   // escalation's own switch off no store cart can be built, so nothing is required: that call continues as before.
@@ -344,9 +366,9 @@ async function createStorefrontCart({ op, toolArgs, params, ctx, attested, execu
   if (!escalationOn) return undefined;
   const declines = [];
   const escalated = await tryEscalateUcpCheckout({
-    op, params, ctx, executor, ucpArgs: escalationArgsFor(market), attested, declines, merchantDoor, log, env, referralMinter,
+    op, params, ctx, executor, ucpArgs: escalationArgsFor(market), attested, declines, merchantDoor, log, env, referralMinter, handoffRecorder,
     // A retried create returns the same checkout (storefrontCartIdempotency.js). This door's keys are its own.
-    idempotencyStore, idempotencyDoor: "mcp", idempotencyPartner,
+    idempotencyStore, idempotencyDoor: hostCart ? "host-commerce" : "mcp", idempotencyPartner,
   });
   if (escalated) {
     const codes = own(quote, "discount_codes");

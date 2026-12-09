@@ -133,7 +133,7 @@ function carriesAnotherUrl(parsed) {
 const SINGLE_TENANT_DOOR_HOST_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 
 /** An https URL exactly on the answering UCP door's host (no subdomain widening), with the same refusals. */
-function onDoorHost(url, doorHost) {
+export function onDoorHost(url, doorHost) {
   if (!doorHost) return null;
   const door = String(doorHost).toLowerCase();
   if (!SINGLE_TENANT_DOOR_HOST_RE.test(door) || SELF_HOST_RE.test(door)) return null;
@@ -143,7 +143,7 @@ function onDoorHost(url, doorHost) {
   return parsed.hostname.toLowerCase() === door ? parsed : null;
 }
 
-function onSellerHost(url, sellerHost) {
+export function onSellerHost(url, sellerHost) {
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   if (parsed.protocol !== "https:") return null;
@@ -1180,10 +1180,12 @@ export async function priceOnMerchantDoor(args) {
     return out;
   }
   const remaining = typeof attempt.left === "function" ? attempt.left() : 0;
-  if (!attempt.retryable || !(remaining >= BARE_RETRY_MIN_MS)) {
+  const retryBlock = args.allowBareRetry === false ? "single_cart_required"
+    : !attempt.retryable ? "not_retryable" : remaining < BARE_RETRY_MIN_MS ? "no_budget" : null;
+  if (retryBlock) {
     emitAttribution(args.log, {
       mode: attempt.attributionMode, seller_host: args.sellerHost, outcome: "sent_fallback", retried: false,
-      why: !attempt.retryable ? "not_retryable" : "no_budget", answer: attempt.answer || null,
+      why: retryBlock, answer: attempt.answer || null,
     });
     return null;
   }
