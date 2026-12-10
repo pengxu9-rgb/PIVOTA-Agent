@@ -141,6 +141,21 @@ function linkHostRelation(linkHost, doorHost) {
   return linkDomain === doorDomain ? 'same_domain' : 'other_domain';
 }
 
+/*
+ * MAY A DOOR'S PAGE LINK ON ANOTHER HOST PASS (getOffersLiveShadow's page-link rule, LIVE_LANE_PAGE_LINK_RULE=same_domain;
+ * owner 2026-12-10)? Only when linkHostRelation is `same_domain` AND one of the two hosts IS that registrable domain
+ * (www. aside): shop.<d> with <d>, either way round. Two subdomains never pass. The suffix lists behind sellerDomainKey
+ * do not know every PRIVATE (shared-host) suffix: zqa.pages.dev and zqb.pages.dev, or two blogspot.com names, read as
+ * one domain (`pages.dev`), so two TENANTS of a shared host would read as one seller. Neither tenant is ever the
+ * registrable domain itself, so this refuses them.
+ */
+function pageOnDoorDomain(linkHost, doorHost) {
+  if (linkHostRelation(linkHost, doorHost) !== 'same_domain') return false;
+  const domain = sellerDomainKey(doorHost);
+  return bareHost(linkHost) === domain || bareHost(doorHost) === domain;
+}
+
 module.exports = {
-  parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, HOST_RE, POINTERS_SUFFIXES, LINK_HOST_RELATIONS,
+  parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, pageOnDoorDomain, HOST_RE, POINTERS_SUFFIXES,
+  LINK_HOST_RELATIONS,
 };

@@ -68,6 +68,16 @@
  * The set changes no call, body or header. Such a run ends after lane-pointers (`measured`, `eval_judge_off`) unless
  * LIVE_LANE_EVAL_JUDGE is exactly `on`: every judge pass is its own go.
  *
+ * THE PAGE-LINK RULE (LIVE_LANE_PAGE_LINK_RULE, read per run; owner 2026-12-10, "go build the page-link rule"). The
+ * door is read at the link's host, and a link the buyer could be handed must be on that host (sameHost). Recall run 3
+ * (2026-12-10) refused four brands' own stores on every listing (26) because the door's PAGE link sat on another host of
+ * the same registrable domain. Exactly `same_domain` lets a page link pass when ALL of: (a) its host is on the door's
+ * registrable domain by both rules AND one of the two hosts IS that domain (liveListingRules.pageOnDoorDomain: shop.<d>
+ * with <d>; a myshopify name, Shopify's own hosts, two subdomains, or two tenants of a shared host such as pages.dev
+ * never are), (b) the door's pair is `proven` or `same`, (c) every other link check passes as before. The checkout
+ * link stays sameHost. Each page that passed only so is counted (`door_link_host_passed.page_same_domain`), and the line
+ * names the rule it ran under (`page_link_rule`). Anything else, unset included, is `same_host`: today's rule.
+ *
  * ONE LINE per run, counts and codes only: no query, title, URL, host, seller, id, price or brand.
  */
 
@@ -77,7 +87,7 @@ const { createHostReadBudget } = require('../hostReadBudget');
 const { currencyForBuyerRegion } = require('../../auroraBff/buyerRegion');
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { capText, capUrl } = require('./getOffersAnchor');
-const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, HOST_RE } = require('./liveListingRules');
+const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, pageOnDoorDomain, HOST_RE } = require('./liveListingRules');
 const { readSellerDoorListing, listingAdmissionReads, doorReadsReady, SKIP } = require('./sellerDoorFacts');
 const { keyOf } = require('./identityLaneClient');
 const { createEvalTracker } = require('./evalExpect');
@@ -90,6 +100,11 @@ const STOP_FLAG = 'LIVE_LANE_STOP';
 const EVAL_JUDGE_FLAG = 'LIVE_LANE_EVAL_JUDGE';
 /** The judge's deadline (what the backend is told), ms: default JUDGE_BACKEND_MS, clamped 500..JUDGE_MS_CEILING. */
 const JUDGE_MS_FLAG = 'LIVE_LANE_SHADOW_JUDGE_MS';
+const PAGE_LINK_RULE_FLAG = 'LIVE_LANE_PAGE_LINK_RULE';
+const SAME_HOST = 'same_host';
+const SAME_DOMAIN = 'same_domain';
+// The door pairs a page link on the door's registrable domain may pass under `same_domain` (sellerDoorFacts pairStated).
+const PAIRS_FOR_DOMAIN = Object.freeze(new Set(['proven', 'same']));
 /** Two 5xx answers from one store within STOPPED_MS stop it. */
 const SERVER_ERRORS_TO_STOP = 2;
 const EVENT = 'get_offers_live_lane_shadow_full';
@@ -180,6 +195,8 @@ const doorPerMin = (env = process.env) => clampedInt(env && env[DOOR_PER_MIN_FLA
 const stopDialOn = (env = process.env) => str(env && env[STOP_FLAG]) !== '';
 /** May an eval run call the judge? Only `on` (case-insensitive): anything else, unset included, ends it before. */
 const evalJudgeOn = (env = process.env) => str(env && env[EVAL_JUDGE_FLAG]).toLowerCase() === 'on';
+/** The page-link rule a run checks under: `same_domain` (case-insensitive) only; anything else, unset included, is `same_host`. */
+const pageLinkRule = (env = process.env) => (str(env && env[PAGE_LINK_RULE_FLAG]).toLowerCase() === SAME_DOMAIN ? SAME_DOMAIN : SAME_HOST);
 /** { backend, client, stage } ms for one judge call, from LIVE_LANE_SHADOW_JUDGE_MS (read per run). */
 function judgeTimes(env = process.env) {
   const backend = clampedInt(env && env[JUDGE_MS_FLAG], JUDGE_BACKEND_MS, JUDGE_MS_FLOOR, JUDGE_MS_CEILING);
@@ -345,6 +362,13 @@ function newFields(input) {
     // page's was not) and what that host is to the door's (liveListingRules.linkHostRelation): page_same_domain,
     // checkout_myshopify, ... Codes only, never a host. Sums to refused.link_host.
     door_link_host: {},
+    // Page links that passed ONLY under LIVE_LANE_PAGE_LINK_RULE=same_domain (on the door's registrable domain, pair
+    // proven or same), by the same code: `page_same_domain`. A later check may still refuse the listing (counted in
+    // `refused`). Empty under `same_host`.
+    door_link_host_passed: {},
+    // The page-link rule this run checked under: `same_host` (today's, the default) or `same_domain`. Null until the
+    // door stage.
+    page_link_rule: null,
     catalog_product_id_shapes: {},
     catalog_variant_id_shapes: {},
     door_product_id_shapes: {},
@@ -568,22 +592,31 @@ const MARKS_RE = /[®™]|\((?:r|tm)\)/giu;
 /** A brand as two spellings of it are compared here. Never sent: the backend computes the brand key. */
 const normalBrand = (v) => str(v).replace(MARKS_RE, '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 
-/** A link rule's refusal for one of the door's links, or null. */
-function linkRefusal(link, host, sanitize) {
+/**
+ * A link rule's verdict on one of the door's links: { refused } (a code, or null), and `byDomain` when it passed only
+ * because `domainOk` let a link on the door's registrable domain through (see THE PAGE-LINK RULE).
+ */
+function linkCheck(link, host, sanitize, domainOk) {
   const parsed = parseLink(link);
-  if (parsed.problem) return parsed.problem;
-  if (!sameHost(parsed.host, host)) return 'link_host';
+  if (parsed.problem) return { refused: parsed.problem, byDomain: false };
+  let byDomain = false;
+  if (!sameHost(parsed.host, host)) {
+    if (!(domainOk && pageOnDoorDomain(parsed.host, host))) return { refused: 'link_host', byDomain: false };
+    byDomain = true;
+  }
   let same = false;
   try { same = sanitize({ url: link }).url === link; } catch { same = false; }
-  return same ? null : 'link_sanitized';
+  return same ? { refused: null, byDomain } : { refused: 'link_sanitized', byDomain: false };
 }
 
 /**
  * For a listing refused `link_host`: which link (the first that refused, in doorRefusal's order) and what its host is
- * to the door's, as `<page|checkout>_<relation>`. Null when no link is on another host.
+ * to the door's, as `<page|checkout>_<relation>`. Null when no link is on another host. `pagePassed`: the page passed
+ * under the page-link rule, so the refusal is the checkout link's.
  */
-function linkHostDetail(listed, host) {
-  for (const [which, link] of listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]]) {
+function linkHostDetail(listed, host, pagePassed = false) {
+  const links = listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]];
+  for (const [which, link] of pagePassed ? links.slice(1) : links) {
     const parsed = parseLink(link);
     if (parsed.problem) return null;
     if (!sameHost(parsed.host, host)) return `${which}_${linkHostRelation(parsed.host, host)}`;
@@ -592,16 +625,34 @@ function linkHostDetail(listed, host) {
 }
 
 /** What `on` would refuse one listed variant for, or null. Codes only. */
-function doorRefusal(listed, { host, currency, brand, sanitize }) {
-  if (listed.state === 'not_found') return 'variant_not_found';
-  if (listed.state !== 'listed') return 'variant_ambiguous';
-  if (!listed.product_id) return 'product_id_shape';
-  if (!capText(listed.title)) return 'title_missing';
-  // The page, and the checkout link too when the door gives one: either could be the one a buyer is handed.
-  for (const link of listed.checkout_url ? [listed.url, listed.checkout_url] : [listed.url]) {
-    const refused = linkRefusal(link, host, sanitize);
-    if (refused) return refused;
+function doorRefusal(listed, opts) {
+  return doorCheck(listed, opts).refused;
+}
+
+/**
+ * doorRefusal's verdict, { refused, pageByDomain }: `pageByDomain` when the page link passed only under the page-link
+ * rule (`pageRule` same_domain and `pair` proven or same). `pageRule` defaults to same_host, today's rule.
+ */
+function doorCheck(listed, { host, currency, brand, sanitize, pageRule = SAME_HOST, pair = null }) {
+  const refusal = (refused, pageByDomain = false) => ({ refused, pageByDomain });
+  if (listed.state === 'not_found') return refusal('variant_not_found');
+  if (listed.state !== 'listed') return refusal('variant_ambiguous');
+  if (!listed.product_id) return refusal('product_id_shape');
+  if (!capText(listed.title)) return refusal('title_missing');
+  // The page, and the checkout link too when the door gives one: either could be the one a buyer is handed. Only the
+  // page may pass on the door's registrable domain (THE PAGE-LINK RULE); the checkout link is always sameHost.
+  const domainOk = pageRule === SAME_DOMAIN && PAIRS_FOR_DOMAIN.has(pair);
+  let pageByDomain = false;
+  for (const [which, link] of listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]]) {
+    const r = linkCheck(link, host, sanitize, which === 'page' && domainOk);
+    if (r.refused) return refusal(r.refused, pageByDomain);
+    if (which === 'page') pageByDomain = r.byDomain;
   }
+  return refusal(afterLinks(listed, { currency, brand }), pageByDomain);
+}
+
+/** doorCheck's checks after the links, in order: a code or null. */
+function afterLinks(listed, { currency, brand }) {
   if (!capUrl(judgeUrl(listed.url))) return 'link_too_long';
   // A Shopify store's UCP product names no brand at all (read on staging 2026-12-08: no vendor, brand, brand_name or
   // manufacturer on a brand's own store, search or lookup). Such a listing is NOT refused here: it goes to the judge
@@ -675,6 +726,8 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
   const { fields, now } = run;
   const t0 = now();
   const accepted = [];
+  const pageRule = pageLinkRule(ctx.env()); // read once per run
+  fields.page_link_rule = pageRule;
   for (const store of storesOf(results, run)) {
     const outcome = await visitStore(ctx, run, store);
     if (run.eval) run.eval.store(store.domains, outcome, store.visited === true);
@@ -689,10 +742,12 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
     store.candidates.forEach((c, i) => {
       const listed = isObj(store.read.variants[i]) ? store.read.variants[i] : { state: 'not_found' };
       if (listed.state === 'listed') bump(fields.door_product_id_shapes, code(listed.product_id_shape));
-      const refused = listed.variant_id === c.variantId
-        ? doorRefusal(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize })
-        : 'variant_not_found';
-      const linkHost = refused === 'link_host' ? linkHostDetail(listed, store.read.host) : null;
+      const check = listed.variant_id === c.variantId
+        ? doorCheck(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize, pageRule, pair: store.read.pair })
+        : { refused: 'variant_not_found', pageByDomain: false };
+      const { refused } = check;
+      if (check.pageByDomain) bump(fields.door_link_host_passed, 'page_same_domain');
+      const linkHost = refused === 'link_host' ? linkHostDetail(listed, store.read.host, check.pageByDomain) : null;
       if (linkHost) bump(fields.door_link_host, linkHost);
       if (run.eval) run.eval.listing(store.domains, refused, linkHost, listed.variant_title);
       if (refused) run.refuse(refused);
@@ -997,10 +1052,13 @@ module.exports = {
   STOP_FLAG,
   EVAL_JUDGE_FLAG,
   evalJudgeOn,
+  PAGE_LINK_RULE_FLAG,
+  pageLinkRule,
   createDoorGate,
   processDoorGate,
   bounded,
   doorRefusal,
+  doorCheck,
   judgeListing,
   verdictsOf,
   anchorKeyOf,
