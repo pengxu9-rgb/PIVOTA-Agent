@@ -473,6 +473,8 @@ function createGetOffersLiveLane(options = {}) {
   const hasInvokeContextOf = typeof options.hasInvokeContext === 'function' ? options.hasInvokeContext : () => false;
   // The recall test's expected sellers for THIS call (./evalExpectScope.js), a Set or null; read once, in observe.
   const evalExpectOf = typeof options.evalExpect === 'function' ? options.evalExpect : () => null;
+  // ... and the shade it asks for (./evalExpect.js, THE SHADE), a string or null; read with the set, never without it.
+  const evalShadeOf = typeof options.evalShade === 'function' ? options.evalShade : () => null;
   const random = typeof options.random === 'function' ? options.random : Math.random;
   // Quiet refusals (the shared bucket's rate cap, the in-flight cap): counted, summarised at most once a minute.
   const quiet = { counts: {}, lastSummaryAtMs: null };
@@ -711,10 +713,14 @@ function createGetOffersLiveLane(options = {}) {
       if (!partnerLine && 'partnerText' in input) input = { ...input, partnerText: null };
       // The recall test's set reaches the five stages only, read now (inside the door call), never from the input.
       let evalExpect = null;
+      let evalShade = null;
       if (shadowStages(envOf()) === FULL_STAGES) {
         try { const e = evalExpectOf(); evalExpect = e instanceof Set && e.size ? e : null; } catch { evalExpect = null; }
+        if (evalExpect) {
+          try { const v = evalShadeOf(); evalShade = typeof v === 'string' && v ? v : null; } catch { evalShade = null; }
+        }
       }
-      input = { ...input, evalExpect };
+      input = { ...input, evalExpect, evalShade };
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }

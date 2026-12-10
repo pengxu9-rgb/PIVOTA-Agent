@@ -369,7 +369,7 @@ function newRun(ctx, input) {
     fields[`${stage}_done_from_call_ms`] = Math.max(0, now() - start);
   };
   const refuse = (reason) => bump(fields.refused, reason);
-  const tracker = createEvalTracker(input.evalExpect);
+  const tracker = createEvalTracker(input.evalExpect, { shade: typeof input.evalShade === 'string' ? input.evalShade : null });
   const end = (outcome, reason = null) => {
     fields.outcome = outcome;
     fields.reason = reason;
@@ -694,7 +694,7 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
         : 'variant_not_found';
       const linkHost = refused === 'link_host' ? linkHostDetail(listed, store.read.host) : null;
       if (linkHost) bump(fields.door_link_host, linkHost);
-      if (run.eval) run.eval.listing(store.domains, refused, linkHost);
+      if (run.eval) run.eval.listing(store.domains, refused, linkHost, listed.variant_title);
       if (refused) run.refuse(refused);
       else {
         if (!listed.brand) fields.door_brand_absent_passed += 1;

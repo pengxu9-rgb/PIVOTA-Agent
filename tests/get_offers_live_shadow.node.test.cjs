@@ -1782,3 +1782,114 @@ test('eval: observe reads the set from the injected getter, for the five stages 
   assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a getter that throws is no set');
   assert.equal(reads.n, 1);
 });
+
+// ── the shade (src/services/liveLane/evalExpect.js, THE SHADE; 2026-12-10) ──────────────────────────────────────
+// With a shade named, the line gains `shade` (the expected sellers' best listing relation) and two store counts. Without
+// one, the line is exactly as before (the tests above). The shade and the titles never leave the run.
+
+const { canonicalShade, shadeRelation } = require('../src/services/liveLane/evalExpect');
+
+test('shade: the relation of a variant title to a shade', () => {
+  const s = canonicalShade('Fenty Glow');
+  assert.equal(shadeRelation('Fenty Glow', s), 'exact');
+  assert.equal(shadeRelation('FENTY GLOW / 9 ml', s), 'exact');
+  assert.equal(shadeRelation('Fenty Glow™ / 9 ml', s), 'exact', 'a mark in the title is no letter');
+  assert.equal(shadeRelation('Fenty Glow® Shimmer', s), 'in_title');
+  assert.equal(shadeRelation('9 ml - Fenty Glow', s), 'exact');
+  assert.equal(shadeRelation('Fenty Glow Shimmer', s), 'in_title');
+  assert.equal(shadeRelation('Fenty Glowy', s), 'other', 'a word, not a prefix');
+  assert.equal(shadeRelation('Hot Chocolit', s), 'other');
+  assert.equal(shadeRelation('', s), 'variant_title_missing');
+  assert.equal(shadeRelation(null, s), 'variant_title_missing');
+  for (const bad of [null, '', ' ', 5, 'z'.repeat(65), 'https://zq.invalid/x', 'a<b', '-lead']) assert.equal(canonicalShade(bad), null, String(bad));
+  assert.equal(canonicalShade('No. 5 Rose & Gold'), 'no 5 rose gold');
+});
+
+test('shade: named and matched exactly at the expected seller; stores counted, any seller', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0,
+    matched_unexpected: 0, link_host: null, shade: 'exact', shade_read: 'exact', accepted_sellers: 2, accepted_sellers_shade: 2 });
+});
+
+test('shade: a reseller has it exactly, the expected seller only another shade -> other; the reseller is only counted', async () => {
+  // Alpha (not expected) lists 50 ml; beta (expected) lists 30 ml only.
+  const { fields } = await run({}, { evalExpect: expectOf(BETA), evalShade: canonicalShade('50 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'other');
+  assert.equal(fields.eval.accepted_sellers, 2);
+  assert.equal(fields.eval.accepted_sellers_shade, 1);
+});
+
+test('shade: in_title when its words stand in a longer variant title', async () => {
+  const { fields } = await run(alphaOnly([doorProduct(ALPHA, '7001', '1001', 'Zqshade Rose Matte / 30 ml', 2400)]),
+    { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('Rose Matte') });
+  assert.equal(fields.eval.shade, 'in_title');
+  assert.equal(fields.eval.accepted_sellers_shade, 1);
+});
+
+test('shade: a refused listing is no accepted store and sets no `shade`; shade_read still says it was there', async () => {
+  const { fields } = await run(alphaOnly(listed({ availability: { available: false } })),
+    { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'door_refused:not_in_stock');
+  assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, 'exact');
+  assert.equal(fields.eval.accepted_sellers, 0);
+  assert.equal(fields.eval.accepted_sellers_shade, 0);
+});
+
+test('shade: the expected store\'s exact listing refused, another shade of it accepted -> shade other, never exact', async () => {
+  // The line reaches accepted_not_judged on the 50 ml listing; the 30 ml one is out of stock. `shade` must not read exact.
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf([
+    doorProduct(ALPHA, '7001', '1001', '30 ml', 2400, { availability: { available: false } }),
+    doorProduct(ALPHA, '7001', '1002', '50 ml', 3900)])] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'exact');
+  assert.equal(fields.eval.accepted_sellers_shade, 1, 'beta has 30 ml and is counted; alpha is not');
+});
+
+test('shade: no expected seller read -> shade null, counts still kept', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid'), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'search_miss');
+  assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, null);
+  assert.equal(fields.eval.accepted_sellers, 2);
+});
+
+test('shade: a shade without a set is nothing (no `eval`)', async () => {
+  const { fields } = await run({}, { evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval, null);
+});
+
+test('shade: changes no call, body, hop or field but `eval`; the line never carries the shade or a title', async () => {
+  const strip = (f) => { const { eval: _e, total_ms: _t, ...rest } = f; return rest; };
+  const plain = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA) });
+  const SHADE = 'Zqshadeword Rosa';
+  const withShade = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade(SHADE) });
+  assert.deepEqual(withShade.backend.calls, plain.backend.calls);
+  assert.deepEqual(withShade.searches, plain.searches);
+  assert.deepEqual(strip(withShade.fields), strip(plain.fields));
+  // The shade is in nothing sent and nothing logged; a title is in nothing logged (the judge is sent titles, as before).
+  const sent = JSON.stringify([withShade.backend.calls, withShade.hops, withShade.searches]).toLowerCase();
+  assert.equal(sent.includes('zqshadeword'), false, 'no outbound call names the shade');
+  const line = JSON.stringify([withShade.fields, withShade.logger.lines]).toLowerCase();
+  for (const s of ['zqshadeword', '30 ml', '50 ml', 'hydra serum']) assert.equal(line.includes(s), false, s);
+});
+
+test('shade: observe reads the shade getter only with a set, in the five stages only', async () => {
+  const reads = { n: 0 };
+  const shadeGetter = () => { reads.n += 1; return 'zq rose'; };
+  const p1 = createGetOffersLiveLane({ env: { LIVE_LANE_SERVE: 'shadow' }, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => expectOf(ALPHA), evalShade: shadeGetter });
+  p1.observe({ anchor: ANCHOR, market: 'US' });
+  const noSet = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => null, evalShade: shadeGetter });
+  noSet.observe({ anchor: ANCHOR, market: 'US' });
+  assert.equal(reads.n, 0, 'P1 and a call with no set never read the shade');
+  const full = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => expectOf(ALPHA), evalShade: () => { reads.n += 1; throw new Error('x'); } });
+  assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a shade getter that throws is no shade');
+  assert.equal(reads.n, 1);
+});

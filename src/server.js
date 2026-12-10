@@ -32415,7 +32415,7 @@ function buildReadStorefrontHandoff(client) {
 function buildGetOffersLiveLane(log, deps = {}) {
   const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
   const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
-  const { currentEvalExpect } = require('./services/liveLane/evalExpectScope');
+  const { currentEvalExpect, currentEvalShade } = require('./services/liveLane/evalExpectScope');
   const hop = deps.privateBackendHop || privateBackendHop;
   const base = deps.baseUrl || PIVOTA_API_BASE;
   const allowedOrigins = () => {
@@ -32446,6 +32446,7 @@ function buildGetOffersLiveLane(log, deps = {}) {
     },
     doorCall: partnerDoorCall,
     evalExpect: currentEvalExpect,
+    evalShade: currentEvalShade,
     hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,
     logger: log,
@@ -35489,8 +35490,8 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       attachMcpLimitCaller(req);
       // The recall test's expected sellers (services/liveLane/evalExpectScope.js): honoured only behind its staging gate,
       // held in their own store for the live lane alone. The header itself was taken off the request at the top.
-      const liveLaneEvalSet = liveLaneEvalScope.evalExpectFor(liveLaneEvalHeader, { door, agentId: req?.invokeAuth?.agent_id, log: logger });
-      return liveLaneEvalScope.runWithEvalExpect(liveLaneEvalSet, () => INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
+      const liveLaneEval = liveLaneEvalScope.evalInputFor(liveLaneEvalHeader, { door, agentId: req?.invokeAuth?.agent_id, log: logger });
+      return liveLaneEvalScope.runWithEvalExpect(liveLaneEval.set, () => INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
         // The blocked-operation short-circuits run BEFORE the heartbeat exists. They decide purely from the
         // parsed body and two env flags — they never needed the adapter or the session context — so hoisting
         // them keeps a refused money op on the same instant, fully buffered path as the 404/401 refusals
@@ -35611,7 +35612,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         } finally {
           admission.release();
         }
-      }));
+      }), liveLaneEval.shade);
     };
 
     if (mcpOAuthOutcome.mode === 'oauth') {
