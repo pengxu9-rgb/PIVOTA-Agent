@@ -643,6 +643,7 @@ for (const [name, product, reason] of [
   ['a UPID for its product id', listed({}, { id: 'gid://shopify/p/ZqUpid1' }), 'product_id_shape'],
   ['a product id with a leading zero', listed({}, { id: 'gid://shopify/Product/07001' }), 'product_id_shape'],
   ['no title', listed({}, { title: '' }), 'title_missing'],
+  ['no title, and a checkout link on another host', listed({ checkout_url: 'https://shop.app/cart/1001:1' }, { title: '' }), 'title_missing'],
   ['no link', listed({ url: undefined }), 'link_missing'],
   ['a link on another host', listed({ url: 'https://zq-other.invalid/products/hydra-serum' }), 'link_host'],
   ['a link on a subdomain of the host', listed({ url: `https://m.${ALPHA}/products/hydra-serum` }), 'link_host'],
@@ -669,6 +670,8 @@ for (const [name, product, reason] of [
   test(`the door's listing refused and counted, nothing judged: ${name}`, async () => {
     const { fields, backend, logger } = await run(alphaOnly(product));
     assert.deepEqual(fields.refused, { [reason]: 1 });
+    // Every link_host refusal is counted again by its detail, and nothing else is.
+    assert.equal(Object.values(fields.door_link_host).reduce((a, b) => a + b, 0), reason === 'link_host' ? 1 : 0);
     assert.equal(fields.outcome, 'none_accepted');
     assert.equal(fields.door_visits, 1);
     assert.deepEqual(backend.calls.map((x) => x.kind), ['pointersReady', 'judgeReady']);
@@ -676,6 +679,66 @@ for (const [name, product, reason] of [
     for (const s of SENTINELS) assert.equal(text.includes(s), false, s);
   });
 }
+
+// WHICH link was on another host, and what that host is to the door's (recall run 1, 2026-12-10: four brands' own stores
+// refused link_host on every listing, unexplained). Counted as a code; the host itself never reaches the line.
+const PAGE = (host) => ({ url: `https://${host}/products/hydra-serum?variant=1001` });
+const CHECKOUT = (host) => ({ checkout_url: `https://${host}/cart/1001:1` });
+for (const [name, extra, detail] of [
+  ['the page on another domain', PAGE('zq-other.invalid'), 'page_other_domain'],
+  ['the page on a subdomain of the door host', PAGE(`m.${ALPHA}`), 'page_same_domain'],
+  ['the page on a myshopify name', PAGE('zq-alpha.myshopify.com'), 'page_myshopify'],
+  ['the page on shop.app', PAGE('shop.app'), 'page_shopify'],
+  ['the page on a host with no seller domain', PAGE('zq-alpha.local'), 'page_domain_unread'],
+  ['the checkout on another domain', CHECKOUT('zq-other.invalid'), 'checkout_other_domain'],
+  ['the checkout on a checkout subdomain', CHECKOUT(`checkout.${ALPHA}`), 'checkout_same_domain'],
+  ['the checkout on a myshopify name', CHECKOUT('zq-alpha.myshopify.com'), 'checkout_myshopify'],
+  ['the checkout on checkout.shopify.com', CHECKOUT('checkout.shopify.com'), 'checkout_shopify'],
+  ['the checkout on shop.app', CHECKOUT('shop.app'), 'checkout_shopify'],
+  ['both off, the page first', { ...PAGE(`m.${ALPHA}`), ...CHECKOUT('shop.app') }, 'page_same_domain'],
+]) {
+  test(`a link_host refusal is counted by its link and host kind, never the host: ${name}`, async () => {
+    const { fields, logger } = await run(alphaOnly(listed(extra)));
+    assert.deepEqual(fields.refused, { link_host: 1 });
+    assert.deepEqual(fields.door_link_host, { [detail]: 1 });
+    const text = JSON.stringify(logger.lines);
+    for (const s of [...SENTINELS, 'shop.app', 'checkout.', '.myshopify', '.local']) assert.equal(text.includes(s), false, s);
+    // The expected seller's recall line names the same detail.
+    const withSet = await run(alphaOnly(listed(extra)), { evalExpect: expectOf(ALPHA) });
+    assert.equal(withSet.fields.eval.stage, 'door_refused:link_host');
+    assert.equal(withSet.fields.eval.link_host, detail);
+  });
+}
+
+test('an expected seller with two link_host details: the eval line names the first, the line counts both', async () => {
+  const [first, second] = alphaListing();
+  const products = [{ ...first, variants: first.variants.map((v) => ({ ...v, ...CHECKOUT('shop.app') })) },
+    { ...second, variants: second.variants.map((v) => ({ ...v, ...PAGE(`m.${ALPHA}`) })) }];
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf(products)] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA) });
+  assert.deepEqual(fields.door_link_host, { checkout_shopify: 1, page_same_domain: 1 });
+  assert.equal(fields.eval.stage, 'door_refused:link_host');
+  assert.equal(fields.eval.link_host, 'checkout_shopify');
+});
+
+test('a link_host detail is only on an eval line whose stage is link_host: another expected seller got further', async () => {
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)],
+    lookup: [200, toolOf(alphaListing().map((p) => ({ ...p, variants: p.variants.map((v) => ({ ...v, ...CHECKOUT('shop.app') })) })))] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA, BETA) });
+  assert.equal(fields.door_link_host.checkout_shopify, 2);
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.link_host, null);
+  const alone = await run({ doors }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(alone.fields.eval.stage, 'door_refused:link_host');
+  assert.equal(alone.fields.eval.link_host, 'checkout_shopify');
+  const none = await run({ doors });
+  assert.equal(none.fields.eval, null);
+  assert.equal(none.fields.door_link_host.checkout_shopify, 2);
+  // The pass report sums the detail over lines, beside refused.
+  const text = passReport([none.fields, none.fields, fields]);
+  assert.match(text, /^door_link_host: checkout_shopify=6$/m);
+  assert.match(text, /^refused: link_host=6$/m);
+});
 
 for (const [name, extra, productExtra] of [
   ['the brand with a mark and another case', {}, { vendor: ' ZQBRAND™ ' }],
@@ -1620,7 +1683,7 @@ test('eval: by default (LIVE_LANE_EVAL_JUDGE unset or anything but on) the run e
     assert.equal(fields.outcome, 'measured', String(value));
     assert.equal(fields.reason, 'eval_judge_off');
     assert.deepEqual(backend.of('judge'), [], 'no judge pass');
-    assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0, matched_unexpected: 0 });
+    assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0, matched_unexpected: 0, link_host: null });
   }
   // A run with no set is not affected by the eval judge switch.
   const { fields } = await run({ env: ENV });
@@ -1630,7 +1693,7 @@ test('eval: by default (LIVE_LANE_EVAL_JUDGE unset or anything but on) the run e
 
 test('eval: judged likely, with the matches split expected / unexpected', async () => {
   const { fields } = await run({ env: EVAL_JUDGE, backend: likelyAll() }, { evalExpect: expectOf(BETA) });
-  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'likely', matched_expected: 1, matched_unexpected: 2 });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'likely', matched_expected: 1, matched_unexpected: 2, link_host: null });
 });
 
 test('eval: the recorded verdicts (two likely, one not shown on its size) read as the furthest seller\'s', async () => {
@@ -1649,7 +1712,7 @@ test('eval: judged not shown names the first reason\'s kind', async () => {
 
 test('eval: a seller the search never named is search_miss', async () => {
   const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid') });
-  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 0, stage: 'search_miss', matched_expected: 0, matched_unexpected: 0 });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 0, stage: 'search_miss', matched_expected: 0, matched_unexpected: 0, link_host: null });
 });
 
 test('eval: a seller the answer already served is already_served', async () => {
