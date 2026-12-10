@@ -66,3 +66,45 @@ test('the shadow asks it only for a link that is not sameHost (www. aside): such
   assert.equal(sameHost(`www.${DOOR}`, DOOR), true);
   assert.equal(sameHost(`checkout.${DOOR}`, DOOR), false);
 });
+
+// pageOnDoorDomain: may a door's PAGE link on another host pass under LIVE_LANE_PAGE_LINK_RULE=same_domain? Only on the
+// door's registrable domain AND with one side that domain itself (owner 2026-12-10, plan tightened with the controller).
+const { pageOnDoorDomain } = require('../src/services/liveLane/liveListingRules');
+
+for (const [link, door, want, why] of [
+  [`shop.${DOOR}`, DOOR, true, 'a subdomain page, the door on the domain'],
+  [DOOR, `shop.${DOOR}`, true, 'the page on the domain, the door on a subdomain'],
+  [`shop.${DOOR}`, `www.${DOOR}`, true, 'www. on the door side is the domain'],
+  [`www.${DOOR}`, `shop.${DOOR}`, true, 'www. on the page side is the domain'],
+  ['SHOP.ZQ-ALPHA.INVALID.', DOOR, true, 'case and a trailing dot aside'],
+  [`shop.${DOOR}`, 'ZQ-ALPHA.INVALID.', true, 'the door host in capitals with a trailing dot'],
+  ['m.zq-alpha.co.uk', 'zq-alpha.co.uk', true, 'a two-label suffix both rules know'],
+  [`a.b.${DOOR}`, DOOR, true, 'a deeper subdomain, the door on the domain'],
+  [`a.${DOOR}`, `b.${DOOR}`, false, 'two subdomains'],
+  [`a.b.${DOOR}`, `c.${DOOR}`, false, 'two subdomains, one deeper'],
+  ['zqb.pages.dev', 'zqa.pages.dev', false, 'two tenants of a shared host the suffix lists do not know (read as pages.dev)'],
+  ['zqb.blogspot.com', 'zqa.blogspot.com', false, 'two blogspot.com tenants (read as blogspot.com)'],
+  ['zqb.github.io', 'zqa.github.io', false, 'two github.io tenants (domain_unread)'],
+  ['zqb.co.uk', 'zqa.co.uk', false, 'two domains under a known suffix'],
+  ['zq-alpha.myshopify.com', DOOR, false, 'a myshopify name'],
+  ['b.zqa.myshopify.com', 'zqa.myshopify.com', false, 'a name under a myshopify store name'],
+  ['shop.app', DOOR, false, 'Shopify\'s own host'],
+  ['checkout.shopify.com', DOOR, false, 'Shopify\'s own host'],
+  ['zq-other.invalid', DOOR, false, 'another domain'],
+  [`shop.${DOOR}.zq-other.invalid`, DOOR, false, 'the domain inside another one'],
+  ['zq-alpha.local', 'shop.zq-alpha.local', false, 'an internal name (domain_unread)'],
+  ['', DOOR, false, 'no host'],
+  [undefined, DOOR, false, 'not a string'],
+  [`shop.${DOOR}`, undefined, false, 'no door host'],
+]) {
+  test(`pageOnDoorDomain(${JSON.stringify(link)}, ${JSON.stringify(door)}) is ${want}: ${why}`, () => {
+    assert.equal(pageOnDoorDomain(link, door), want);
+  });
+}
+
+test('pageOnDoorDomain passes only pairs linkHostRelation reads as same_domain', () => {
+  for (const [link, door] of [[`shop.${DOOR}`, DOOR], [DOOR, `shop.${DOOR}`]]) assert.equal(linkHostRelation(link, door), 'same_domain');
+  // The shared-host gap the second condition closes: the relation alone reads these tenants as one domain.
+  assert.equal(linkHostRelation('zqb.pages.dev', 'zqa.pages.dev'), 'same_domain');
+  assert.equal(linkHostRelation('zqb.blogspot.com', 'zqa.blogspot.com'), 'same_domain');
+});
