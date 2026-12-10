@@ -1808,12 +1808,15 @@ test('shade: the relation of a variant title to a shade', () => {
 test('shade: named and matched exactly at the expected seller; stores counted, any seller', async () => {
   const { fields } = await run({}, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
   assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0,
-    matched_unexpected: 0, link_host: null, shade: 'exact', accepted_sellers: 2, accepted_sellers_shade: 2 });
+    matched_unexpected: 0, link_host: null, shade: 'exact', shade_read: 'exact', accepted_sellers: 2, accepted_sellers_shade: 2 });
 });
 
-test('shade: the expected seller lists only another shade -> other; the store that has it is still counted', async () => {
+test('shade: a reseller has it exactly, the expected seller only another shade -> other; the reseller is only counted', async () => {
+  // Alpha (not expected) lists 50 ml; beta (expected) lists 30 ml only.
   const { fields } = await run({}, { evalExpect: expectOf(BETA), evalShade: canonicalShade('50 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
   assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'other');
   assert.equal(fields.eval.accepted_sellers, 2);
   assert.equal(fields.eval.accepted_sellers_shade, 1);
 });
@@ -1825,19 +1828,33 @@ test('shade: in_title when its words stand in a longer variant title', async () 
   assert.equal(fields.eval.accepted_sellers_shade, 1);
 });
 
-test('shade: a refused listing is no accepted store, but its relation is still read for the expected seller', async () => {
+test('shade: a refused listing is no accepted store and sets no `shade`; shade_read still says it was there', async () => {
   const { fields } = await run(alphaOnly(listed({ availability: { available: false } })),
     { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
   assert.equal(fields.eval.stage, 'door_refused:not_in_stock');
-  assert.equal(fields.eval.shade, 'exact');
+  assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, 'exact');
   assert.equal(fields.eval.accepted_sellers, 0);
   assert.equal(fields.eval.accepted_sellers_shade, 0);
+});
+
+test('shade: the expected store\'s exact listing refused, another shade of it accepted -> shade other, never exact', async () => {
+  // The line reaches accepted_not_judged on the 50 ml listing; the 30 ml one is out of stock. `shade` must not read exact.
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf([
+    doorProduct(ALPHA, '7001', '1001', '30 ml', 2400, { availability: { available: false } }),
+    doorProduct(ALPHA, '7001', '1002', '50 ml', 3900)])] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'exact');
+  assert.equal(fields.eval.accepted_sellers_shade, 1, 'beta has 30 ml and is counted; alpha is not');
 });
 
 test('shade: no expected seller read -> shade null, counts still kept', async () => {
   const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid'), evalShade: canonicalShade('30 ml') });
   assert.equal(fields.eval.stage, 'search_miss');
   assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, null);
   assert.equal(fields.eval.accepted_sellers, 2);
 });
 

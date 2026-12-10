@@ -35,13 +35,16 @@
  * THE SHADE (owner 2026-12-10: the developer Playground's demo must resolve one lipstick to its EXACT shade). The job may
  * name, beside the sellers, the shade the line asks for (canonicalShade: at most 64 characters, letters, digits and
  * a few marks). Then, and only then, the line gains three fields, each a code or a count:
- *   shade                    for the expected sellers' door listings, the best of: exact (a part of the variant title,
- *                            split at ` / `, `|`, `,` or ` - `, IS the shade) | in_title (the shade's words stand in it)
- *                            | other (a variant title, without the shade) | variant_title_missing; null when no expected
- *                            seller's listing was read
+ *   shade                    for the expected sellers' door listings the door ACCEPTED (never another seller's, never a
+ *                            refused one), the best of: exact (a part of the variant title, split at ` / `, `|`, `,` or
+ *                            ` - `, IS the shade) | in_title (the shade's words stand in it) | other (a variant title,
+ *                            without the shade) | variant_title_missing; null when none was accepted
+ *   shade_read               the same over every expected-seller listing READ, refused ones too (why a line with no
+ *                            accepted exact listing missed: the shade there but refused, or not there at all)
  *   accepted_sellers         stores, any seller, with a listing the door accepted
  *   accepted_sellers_shade   of those, the stores whose accepted listing is exact or in_title
- * The shade and the titles are compared here, in memory; neither is kept, logged or sent.
+ * The shade and the titles are compared here, in memory; neither is kept, logged or sent. Three counts make the line
+ * "this lipstick, this shade, here": the expected store's accepted listing is `exact`, at two or more stores.
  */
 
 const { catalogResultSnapshot } = require('./catalogResultMark');
@@ -155,7 +158,7 @@ function createEvalTracker(expect, { shade = null } = {}) {
   if (!(expect instanceof Set) || expect.size === 0) return null;
   const hits = (keys) => Array.isArray(keys) && keys.some((k) => expect.has(k));
   const state = { rank: 0, stage: null, inSearch: 0, matchedExpected: 0, matchedUnexpected: 0, linkHost: null,
-    shade: null, accepted: new Set(), acceptedShade: new Set() };
+    shade: null, shadeRead: null, accepted: new Set(), acceptedShade: new Set() };
   const storeKey = (domains) => (Array.isArray(domains) ? [...domains].map(String).sort().join(' ') : '');
   const note = (kind, sub) => {
     const rank = RANK[kind];
@@ -201,7 +204,10 @@ function createEvalTracker(expect, { shade = null } = {}) {
         if (relation === 'exact' || relation === 'in_title') state.acceptedShade.add(key);
       }
       if (!hits(domains)) return;
-      if (relation && SHADE_ORDER.indexOf(relation) > SHADE_ORDER.indexOf(state.shade)) state.shade = relation;
+      // Only the expected sellers' listings set the shade fields; only an ACCEPTED one sets `shade`.
+      const better = (current) => SHADE_ORDER.indexOf(relation) > SHADE_ORDER.indexOf(current);
+      if (relation && better(state.shadeRead)) state.shadeRead = relation;
+      if (relation && !refused && better(state.shade)) state.shade = relation;
       if (refused === 'link_host' && state.linkHost === null && linkHost) state.linkHost = code(linkHost);
       if (refused) note('door_refused', refused);
       else note('accepted_not_judged');
@@ -233,6 +239,7 @@ function createEvalTracker(expect, { shade = null } = {}) {
       // Only when the job named a shade (see THE SHADE above): a line without one is as it was.
       ...(typeof shade === 'string' ? {
         shade: state.shade,
+        shade_read: state.shadeRead,
         accepted_sellers: state.accepted.size,
         accepted_sellers_shade: state.acceptedShade.size,
       } : {}),
