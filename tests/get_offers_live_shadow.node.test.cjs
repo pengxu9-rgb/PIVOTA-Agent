@@ -1793,6 +1793,8 @@ test('shade: the relation of a variant title to a shade', () => {
   const s = canonicalShade('Fenty Glow');
   assert.equal(shadeRelation('Fenty Glow', s), 'exact');
   assert.equal(shadeRelation('FENTY GLOW / 9 ml', s), 'exact');
+  assert.equal(shadeRelation('Fenty Glow™ / 9 ml', s), 'exact', 'a mark in the title is no letter');
+  assert.equal(shadeRelation('Fenty Glow® Shimmer', s), 'in_title');
   assert.equal(shadeRelation('9 ml - Fenty Glow', s), 'exact');
   assert.equal(shadeRelation('Fenty Glow Shimmer', s), 'in_title');
   assert.equal(shadeRelation('Fenty Glowy', s), 'other', 'a word, not a prefix');
