@@ -292,6 +292,7 @@ function safeCode(v) {
 const REASON_TOKEN_RES = Object.freeze([
   /^(?:source_terms|deadline|partner_text_truncated)$/,
   /^rules:(?:gtin|text|unclear)$/, // the backend's RULES FIRST (identity_rules_first)
+  /^floor:(?:ungrounded|would_drop)$/, // the backend's GROUNDING FLOOR (IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR)
   /^veto:[a-z0-9_]{1,48}$/,
   /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^[a-z0-9_]{1,32}:(?:dropped|different)$/,

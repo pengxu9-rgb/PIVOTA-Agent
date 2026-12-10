@@ -1643,6 +1643,82 @@ test('judge: no rules_first in the answer (its switch off) logs null; an unknown
   }
 });
 
+// GROUNDING FLOOR (backend IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR): the backend's own answers under shadow and on. The
+// fixture is written by the backend's route test (tests/test_identity_request_judge_route.py,
+// test_the_floor_answers_and_the_gateway_contract_fixture) and copied here byte for byte; the backend test fails when its
+// answer drifts from the file, so a contract change re-pins both. Results: #0 grounded likely, #1 cores under half
+// (cause_text), #2 an agent left the line unknown (cause_agent), #3 the size veto.
+const FLOOR_FIXTURE = path.join(FIXTURES, 'identity_request_judge_grounding_floor.backend.json');
+const FLOOR_SHA256 = 'faa1681d7a049f4191c854f1fd1fe4c5b4338053ddbcd488dcf2bc55298c3cab';
+const FLOOR_BACKEND_COMMIT = '06ae6429d40a3467b492b20f705d1751e003c17d'; // pivota-backend, the commit that wrote it
+const FLOOR = JSON.parse(fs.readFileSync(FLOOR_FIXTURE, 'utf8'));
+/** The backend's answer for one mode, its results re-indexed onto the candidates sent: `pick(candidate)` -> result #. */
+const floorAnswer = (mode, pick) => (body) => ({ status: 200, body: { ...FLOOR[mode],
+  results: body.candidates.map((c, index) => ({ ...FLOOR[mode].results[pick(c, index)], index })) } });
+
+test('grounding floor: the fixture is the backend\'s, byte for byte', () => {
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(FLOOR_FIXTURE)).digest('hex'), FLOOR_SHA256);
+  assert.match(FLOOR_BACKEND_COMMIT, /^[0-9a-f]{40}$/);
+  assert.deepEqual(Object.keys(FLOOR).sort(), ['on', 'shadow']);
+});
+
+for (const [mode, token, verdict] of [['shadow', 'floor:would_drop', 'likely'], ['on', 'floor:ungrounded', 'not_shown']]) {
+  test(`grounding floor ${mode}: ${token} is counted by its own name and the summary is logged as the backend sent it`, async () => {
+    const backend = fakeBackend({ judge: floorAnswer(mode, (_c, i) => i) }); // the backend's first results, as answered
+    const { fields } = await run({ backend });
+    const sent = backend.of('judge')[0].candidates.length;
+    assert.ok(sent >= 3, 'the run sends at least the three judged pairs');
+    assert.equal(fields.verdict_reasons[token], 2);
+    assert.equal(fields.verdict_reasons.other, undefined, 'no floor token reads as other');
+    assert.equal(fields[`verdict_${verdict}`] >= 2, true);
+    assert.deepEqual(fields.grounding_floor, FLOOR[mode].grounding_floor);
+    assert.deepEqual(fields.grounding_floor, { mode, checked: 3, would_drop: mode === 'shadow' ? 2 : 0,
+      dropped: mode === 'on' ? 2 : 0, cause_text: 1, cause_agent: 1 });
+  });
+}
+
+test('grounding floor on: a floored expected seller reads not_shown:floor in the recall eval; shadow leaves it likely', async () => {
+  const floored = (c) => (c.host === ALPHA ? 1 : 0);
+  const on = await run({ env: EVAL_JUDGE, backend: fakeBackend({ judge: floorAnswer('on', floored) }) }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(on.fields.eval.stage, 'not_shown:floor');
+  assert.equal(on.fields.eval.matched_expected, 0);
+  const shadow = await run({ env: EVAL_JUDGE, backend: fakeBackend({ judge: floorAnswer('shadow', floored) }) }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(shadow.fields.eval.stage, 'likely');
+  const alphas = shadow.backend.of('judge')[0].candidates.filter((c) => c.host === ALPHA).length;
+  assert.ok(alphas >= 1);
+  assert.equal(shadow.fields.eval.matched_expected, alphas); // every ALPHA pair stays likely in shadow
+});
+
+test('grounding floor: absent (its switch off) logs null; an unknown mode or a bad count is never logged as given', async () => {
+  const body = (gf) => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons: ['floor:ungrounded', 'floor:would_drop', 'floor:', 'floor:other',
+      'floor:ungrounded:x', 'Floor:ungrounded'] }],
+    ...(gf === undefined ? {} : { grounding_floor: gf }) } });
+  const nulls = { checked: null, would_drop: null, dropped: null, cause_text: null, cause_agent: null };
+  for (const [gf, want] of [
+    [undefined, null],
+    [null, null],
+    ['on', null],
+    [{ mode: 'off', checked: 1 }, null],
+    [{ mode: 'On', checked: 1 }, null],
+    [{ mode: 'only', checked: 1 }, null],
+    [{ mode: 'on', checked: -1, would_drop: 1.5, dropped: 'x', cause_text: 1001, note: 'zq title' }, { mode: 'on', ...nulls }],
+    [{ mode: 'shadow', checked: 4, would_drop: 2, dropped: 0, cause_text: 1, cause_agent: 1, extra: 9 },
+      { mode: 'shadow', checked: 4, would_drop: 2, dropped: 0, cause_text: 1, cause_agent: 1 }],
+  ]) {
+    const backend = fakeBackend({ judge: () => body(gf) });
+    const { fields } = await run({ backend });
+    assert.deepEqual(fields.grounding_floor, want, JSON.stringify(gf));
+    assert.deepEqual(fields.verdict_reasons, { 'floor:ungrounded': 1, 'floor:would_drop': 1, other: 4 });
+  }
+});
+
+test('grounding floor: the recorded answers without it (the backend\'s switch off) log grounding_floor null', async () => {
+  const { fields } = await run();
+  assert.equal(fields.grounding_floor, null);
+  assert.equal(Object.keys(fields.verdict_reasons).some((k) => k.startsWith('floor:')), false);
+});
+
 // ── the recall test's expected sellers (Phase A; src/services/liveLane/evalExpect.js) ────────────────────────────
 // A run handed an eval set says, as ONE code, how far the furthest expected seller got, and four counts. The set changes
 // nothing else: the same calls, bodies and headers go out, and the line is the same but for `eval` (and, with the eval

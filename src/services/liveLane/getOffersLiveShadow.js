@@ -166,9 +166,12 @@ const ADMISSION_STOPS = Object.freeze(new Set(['excluded', 'held', 'withdrawn'])
 // `partner_text_truncated`: a partner field passed the backend's cap, so the model read it cut.
 // `rules:gtin` / `rules:text` / `rules:unclear`: the backend's RULES FIRST (identity_rules_first) settled the pair with
 // no model call, or (mode only) found it unclear and did not show it.
+// `floor:ungrounded` / `floor:would_drop`: the backend's GROUNDING FLOOR (IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR) turned
+// an agent likely whose line is not grounded into not_shown (on), or says it would have (shadow; the verdict stands).
 const JUDGE_REASON_RES = Object.freeze([
   /^(?:source_terms|deadline|budget|prompt_too_long|error|partner_text_truncated)$/,
   /^rules:(?:gtin|text|unclear)$/,
+  /^floor:(?:ungrounded|would_drop)$/,
   /^(?:veto|unknown):[a-z0-9_]{1,48}$/,
   /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^(?:matcher|sceptic):(?:dropped|different|no_answer)$/,
@@ -340,6 +343,7 @@ function newFields(input) {
     verdict_missing: 0,
     verdict_reasons: {},
     rules_first: null, // the backend's RULES FIRST counts, when its switch is not off (rulesFirstOf)
+    grounding_floor: null, // the backend's GROUNDING FLOOR counts, when its switch is not off (groundingFloorOf)
     admission_ms: null,
     admission_done_from_call_ms: null,
     admission_sellers: 0,
@@ -837,6 +841,19 @@ function rulesFirstOf(rf) {
   return out;
 }
 
+const GROUNDING_FLOOR_MODES = Object.freeze(['shadow', 'on']);
+// checked: agent likely verdicts the floor looked at; would_drop (shadow) / dropped (on): those whose line is not
+// grounded; cause_text: the title cores share under half their words; cause_agent: the text grounds it, an agent did not.
+const GROUNDING_FLOOR_COUNTS = Object.freeze(['checked', 'would_drop', 'dropped', 'cause_text', 'cause_agent']);
+
+/** The backend's grounding-floor counts as they may be logged: a known mode and bounded counts, else null. */
+function groundingFloorOf(gf) {
+  if (!isObj(gf) || !GROUNDING_FLOOR_MODES.includes(gf.mode)) return null;
+  const out = { mode: gf.mode };
+  for (const k of GROUNDING_FLOOR_COUNTS) out[k] = countOf(gf[k]);
+  return out;
+}
+
 /** The candidates the judge matched. Null: the run ended. */
 async function judgeStage(ctx, run, open, anchor) {
   const { fields } = run;
@@ -862,6 +879,7 @@ async function judgeStage(ctx, run, open, anchor) {
   fields.judge_mode = j.payload.mode === 'on' || j.payload.mode === 'shadow' ? j.payload.mode : 'other';
   fields.judge_deadline_hit = j.payload.deadline_hit === true;
   fields.rules_first = rulesFirstOf(j.payload.rules_first);
+  fields.grounding_floor = groundingFloorOf(j.payload.grounding_floor);
   const verdicts = verdictsOf(j.payload, open.length, fields);
   if (run.eval) run.eval.judged(open.map((o) => ({ domains: o.store.domains })), verdicts);
   open.forEach((o, i) => {
