@@ -1893,3 +1893,224 @@ test('shade: observe reads the shade getter only with a set, in the five stages 
   assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a shade getter that throws is no shade');
   assert.equal(reads.n, 1);
 });
+
+// ── the page-link rule (LIVE_LANE_PAGE_LINK_RULE; owner 2026-12-10, "go build the page-link rule") ─────────────────────
+// Recall run 3 refused four brands' own stores on every listing: the door's PAGE link on another host of the door's
+// registrable domain. `same_domain` lets such a page pass when one side IS the domain and the pair is proven or same;
+// the checkout link stays sameHost. Anything else is `same_host`, today's rule, every decision unchanged.
+
+const RULE_ON = Object.freeze({ ...ENV, LIVE_LANE_PAGE_LINK_RULE: 'same_domain' });
+
+for (const value of [undefined, '', 'same_host', 'SAME_HOST', 'same-domain', 'samedomain', 'domain', 'on', 'true', '1', 'same_domain_x', null, 7]) {
+  test(`page-link rule: ${JSON.stringify(value)} is same_host`, () => {
+    assert.equal(shadow.pageLinkRule({ LIVE_LANE_PAGE_LINK_RULE: value }), 'same_host');
+  });
+}
+for (const value of ['same_domain', 'SAME_DOMAIN', ' same_domain ', 'Same_Domain']) {
+  test(`page-link rule: ${JSON.stringify(value)} is same_domain`, () => {
+    assert.equal(shadow.pageLinkRule({ LIVE_LANE_PAGE_LINK_RULE: value }), 'same_domain');
+  });
+}
+test('page-link rule: its flag name, and unset is same_host', () => {
+  assert.equal(shadow.PAGE_LINK_RULE_FLAG, 'LIVE_LANE_PAGE_LINK_RULE');
+  assert.equal(shadow.pageLinkRule({}), 'same_host');
+  assert.equal(shadow.pageLinkRule(undefined), 'same_host');
+});
+
+// Every link case of today's tests, run with the switch unset and with values that are not same_domain: the lines are
+// identical, field for field, and say same_host; nothing passed by the rule.
+const LINK_CASES = [
+  ['a page on the door host', {}],
+  ['a page on a subdomain of the door host', PAGE(`shop.${ALPHA}`)],
+  ['a page on another domain', PAGE('zq-other.invalid')],
+  ['a page on a myshopify name', PAGE('zq-alpha.myshopify.com')],
+  ['a checkout on a subdomain', CHECKOUT(`checkout.${ALPHA}`)],
+  ['a page and a checkout on subdomains', { ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(`checkout.${ALPHA}`) }],
+  ['a page on a subdomain with a port', { url: `https://shop.${ALPHA}:8443/products/hydra-serum` }],
+];
+for (const [name, extra] of LINK_CASES) {
+  test(`page-link rule off is today's lane, field for field: ${name}`, async () => {
+    const base = await run({ ...alphaOnly(listed(extra)) });
+    assert.equal(base.fields.page_link_rule, 'same_host');
+    assert.deepEqual(base.fields.door_link_host_passed, {});
+    for (const value of ['', 'same_host', 'same-domain', 'on']) {
+      const other = await run({ ...alphaOnly(listed(extra)), env: { ...ENV, LIVE_LANE_PAGE_LINK_RULE: value } });
+      assert.deepEqual(other.fields, base.fields, value);
+      // The hops, but for each JSON-RPC body's random id.
+      const hops = (r) => r.hops.map((h) => [h.host, h.hop, h.tool, JSON.stringify(h.args)]);
+      assert.deepEqual(hops(other), hops(base));
+      assert.deepEqual(other.backend.calls, base.backend.calls);
+    }
+  });
+}
+
+test('page-link rule on: a page on a subdomain of the door domain passes (pair same), counted, never named', async () => {
+  const off = await run(alphaOnly(listed(PAGE(`shop.${ALPHA}`))));
+  assert.deepEqual(off.fields.refused, { link_host: 1 });
+  const { fields, logger } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON });
+  assert.equal(fields.page_link_rule, 'same_domain');
+  assert.deepEqual(fields.door_pairs, { same: 1 });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.candidates_accepted, 1);
+  const text = JSON.stringify(logger.lines);
+  for (const s of [...SENTINELS, 'shop.']) assert.equal(text.includes(s), false, s);
+  // The recall line for the expected seller moves past the door.
+  const withSet = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(withSet.fields.eval.stage, 'accepted_not_judged');
+  assert.equal(withSet.fields.eval.link_host, null);
+});
+
+test('page-link rule on: the judge is sent the door\'s own page link, on its own host', async () => {
+  const { backend } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: { ...RULE_ON, LIVE_LANE_EVAL_JUDGE: 'on' } },
+    { evalExpect: expectOf(ALPHA) });
+  const judged = backend.of('judge').flatMap((b) => b.candidates);
+  assert.equal(judged.length, 1);
+  assert.equal(judged[0].source, 'shopify_door');
+  assert.equal(new URL(judged[0].url).hostname, `shop.${ALPHA}`);
+  assert.equal(judged[0].host, ALPHA);
+});
+
+test('page-link rule on: a page on the domain with the door read at a subdomain passes too (either way round)', async () => {
+  const link = `shop.${ALPHA}`;
+  const products = [catalogProduct(link, ALPHA, ['1001'])];
+  const doors = doorsOf({ [link]: { profile: [200, profileOf(`https://${link}/api/ucp/mcp`)],
+    lookup: [200, toolOf([doorProduct(link, '7001', '1001', '30 ml', 2400, PAGE(ALPHA))])] } });
+  const off = await run({ products, doors });
+  assert.deepEqual(off.fields.door_link_host, { page_same_domain: 1 });
+  const { fields } = await run({ products, doors, env: RULE_ON });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+});
+
+test('page-link rule on: a pair that is not proven or same never passes (the door read itself is the real producer)', async () => {
+  for (const pair of ['zq_other', null, undefined, '']) {
+    const stage = { readDoorListing: async (request) => {
+      const out = await readSellerDoorListing(request, { env: RULE_ON, now: clock().now, relayFetchFromEnv: fakeRelay(alphaOnly(listed(PAGE(`shop.${ALPHA}`))).doors).relayFetchFromEnv });
+      return { ...out, pair };
+    } };
+    const { fields } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON, stage });
+    assert.deepEqual(fields.refused, { link_host: 1 }, String(pair));
+    assert.deepEqual(fields.door_link_host, { page_same_domain: 1 });
+    assert.deepEqual(fields.door_link_host_passed, {});
+  }
+});
+
+test('page-link rule on: a proven pair passes (the beta store, its endpoint on its myshopify name)', async () => {
+  const products = [catalogProduct(BETA, BETA_PLATFORM, ['2001'])];
+  const page = (host) => doorsOf({ [BETA_PLATFORM]: { lookup: [200, toolOf([doorProduct(BETA, '7002', '2001', '30 ml', 2600, PAGE(host))])] } });
+  const ok = await run({ products, doors: page(`shop.${BETA}`), env: RULE_ON });
+  assert.deepEqual(ok.fields.door_pairs, { proven: 1 });
+  assert.deepEqual(ok.fields.refused, {});
+  assert.deepEqual(ok.fields.door_link_host_passed, { page_same_domain: 1 });
+  // The page on the store's myshopify name (its own seller.domain) is still refused: never a domain pass.
+  const shared = await run({ products, doors: page(BETA_PLATFORM), env: RULE_ON });
+  assert.deepEqual(shared.fields.refused, { link_host: 1 });
+  assert.deepEqual(shared.fields.door_link_host, { page_myshopify: 1 });
+  assert.deepEqual(shared.fields.door_link_host_passed, {});
+});
+
+for (const [name, extra, detail] of [
+  ['a myshopify name', PAGE('zq-alpha.myshopify.com'), 'page_myshopify'],
+  ['Shopify\'s own host', PAGE('shop.app'), 'page_shopify'],
+  ['another domain', PAGE('zq-other.invalid'), 'page_other_domain'],
+  ['an unread host', PAGE('zq-alpha.local'), 'page_domain_unread'],
+]) {
+  test(`page-link rule on: a page on ${name} is still refused, by the same detail`, async () => {
+    const { fields } = await run({ ...alphaOnly(listed(extra)), env: RULE_ON });
+    assert.deepEqual(fields.refused, { link_host: 1 });
+    assert.deepEqual(fields.door_link_host, { [detail]: 1 });
+    assert.deepEqual(fields.door_link_host_passed, {});
+  });
+}
+
+test('page-link rule on: two subdomains, or two tenants of a shared host, never pass', async () => {
+  for (const [door, page] of [[`b.${ALPHA}`, `a.${ALPHA}`], ['zqa.pages.dev', 'zqb.pages.dev'], ['zqa.blogspot.com', 'zqb.blogspot.com']]) {
+    const products = [catalogProduct(door, door, ['1001'])];
+    const doors = doorsOf({ [door]: { profile: [200, profileOf(`https://${door}/api/ucp/mcp`)],
+      lookup: [200, toolOf([doorProduct(door, '7001', '1001', '30 ml', 2400, PAGE(page))])] } });
+    const { fields } = await run({ products, doors, env: RULE_ON });
+    assert.equal(fields.door_ok, 1, door);
+    assert.deepEqual(fields.refused, { link_host: 1 }, door);
+    assert.deepEqual(fields.door_link_host_passed, {}, door);
+  }
+});
+
+test('page-link rule on: the checkout link is never loosened; the line counts the page\'s pass and the checkout\'s refusal', async () => {
+  const extra = { ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(`checkout.${ALPHA}`) };
+  const { fields } = await run({ ...alphaOnly(listed(extra)), env: RULE_ON }, { evalExpect: expectOf(ALPHA) });
+  assert.deepEqual(fields.refused, { link_host: 1 });
+  assert.deepEqual(fields.door_link_host, { checkout_same_domain: 1 });
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.eval.link_host, 'checkout_same_domain');
+  // A page on the door host with the checkout on a subdomain: refused as before, nothing passed by the rule.
+  const alone = await run({ ...alphaOnly(listed(CHECKOUT(`checkout.${ALPHA}`))), env: RULE_ON });
+  assert.deepEqual(alone.fields.door_link_host, { checkout_same_domain: 1 });
+  assert.deepEqual(alone.fields.door_link_host_passed, {});
+});
+
+test('page-link rule on: every other link check still applies to a page on the door domain', async () => {
+  for (const [url, reason] of [
+    [`https://u:p@shop.${ALPHA}/products/hydra-serum`, 'link_user_info'],
+    [`https://shop.${ALPHA}:8443/products/hydra-serum`, 'link_port'],
+    [`http://shop.${ALPHA}/products/hydra-serum`, 'link_not_secure'],
+    [`https://shop.${ALPHA}/products/hydra-serum?code=SAVE10`, 'link_sanitized'],
+    [`https://shop.${ALPHA}/products/${'a'.repeat(1950)}`, 'link_too_long'],
+  ]) {
+    const { fields } = await run({ ...alphaOnly(listed({ url })), env: RULE_ON });
+    assert.deepEqual(fields.refused, { [reason]: 1 }, reason);
+    // link_too_long is checked after the links: the page had passed them.
+    assert.deepEqual(fields.door_link_host_passed, reason === 'link_too_long' ? { page_same_domain: 1 } : {}, reason);
+  }
+});
+
+test('page-link rule on: a page that passed is counted even when a later check refuses the listing', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({ ...PAGE(`shop.${ALPHA}`), price: undefined })), env: RULE_ON });
+  assert.deepEqual(fields.refused, { price_missing: 1 });
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  const early = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`), { title: '' })), env: RULE_ON });
+  assert.deepEqual(early.fields.refused, { title_missing: 1 });
+  assert.deepEqual(early.fields.door_link_host_passed, {});
+});
+
+test('page-link rule: read once per run, from the env each run is given', async () => {
+  const reads = [];
+  const env = new Proxy({ ...RULE_ON }, { get: (t, k) => { if (k === 'LIVE_LANE_PAGE_LINK_RULE') reads.push(k); return t[k]; } });
+  await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env });
+  assert.equal(reads.length, 1);
+});
+
+test('page-link rule: the pass report sums door_link_host_passed and tallies page_link_rule', async () => {
+  const on = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON });
+  const off = await run(alphaOnly(listed(PAGE(`shop.${ALPHA}`))));
+  const text = passReport([on.fields, on.fields, off.fields]);
+  assert.match(text, /^door_link_host_passed: page_same_domain=2$/m);
+  assert.match(text, /^door_link_host: page_same_domain=1$/m);
+  assert.match(text, /^page_link_rule: same_domain=2 same_host=1$/m);
+});
+
+test('doorCheck directly: defaults to same_host; doorRefusal is its refusal', async () => {
+  const sanitize = await shadow.loadSanitizer();
+  const base = { state: 'listed', product_id: '7001', title: 'Zq', url: `https://shop.${ALPHA}/products/x`, price: 1, currency: 'USD', in_stock: true };
+  const opts = { host: ALPHA, currency: 'USD', brand: 'Zq', sanitize };
+  assert.deepEqual(shadow.doorCheck(base, opts), { refused: 'link_host', pageByDomain: false });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain' }), { refused: 'link_host', pageByDomain: false }, 'no pair');
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain', pair: 'same' }), { refused: null, pageByDomain: true });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain', pair: 'proven' }), { refused: null, pageByDomain: true });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_host', pair: 'same' }), { refused: 'link_host', pageByDomain: false });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'SAME_DOMAIN', pair: 'same' }), { refused: 'link_host', pageByDomain: false },
+    'doorCheck takes the rule as pageLinkRule gives it');
+  const onHost = { ...base, url: `https://${ALPHA}/products/x` };
+  assert.deepEqual(shadow.doorCheck(onHost, { ...opts, pageRule: 'same_domain', pair: 'same' }), { refused: null, pageByDomain: false });
+  assert.equal(shadow.doorRefusal(base, opts), 'link_host');
+  assert.equal(shadow.doorRefusal(base, { ...opts, pageRule: 'same_domain', pair: 'same' }), null);
+});
+
+test('page-link rule on: a page that passed with a checkout link on the door host: accepted, the page\'s pass counted once', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({ ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(ALPHA) })), env: RULE_ON });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.candidates_accepted, 1);
+});
