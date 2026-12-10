@@ -31,12 +31,27 @@
  *   not_shown:<first reason>         judged not shown
  *   likely | confirmed               judged a match
  * With no set, or a run that ended before the search answered, `stage` is null and the line's own outcome says why.
+ *
+ * THE SHADE (owner 2026-12-10: the developer Playground's demo must resolve one lipstick to its EXACT shade). The job may
+ * name, beside the sellers, the shade the line asks for (canonicalShade: at most 64 characters, letters, digits and
+ * a few marks). Then, and only then, the line gains three fields, each a code or a count:
+ *   shade                    for the expected sellers' door listings, the best of: exact (a part of the variant title,
+ *                            split at ` / `, `|`, `,` or ` - `, IS the shade) | in_title (the shade's words stand in it)
+ *                            | other (a variant title, without the shade) | variant_title_missing; null when no expected
+ *                            seller's listing was read
+ *   accepted_sellers         stores, any seller, with a listing the door accepted
+ *   accepted_sellers_shade   of those, the stores whose accepted listing is exact or in_title
+ * The shade and the titles are compared here, in memory; neither is kept, logged or sent.
  */
 
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { parseLink, sellerDomainKey } = require('./liveListingRules');
 
 const MAX_EXPECTED = 10;
+const MAX_SHADE_LENGTH = 64;
+// Letters and digits of any script, spaces and the marks shade names use (No. 5, Rose & Gold, 01-Cherry, Hot#2).
+const SHADE_RE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} &'.#+/-]*$/u;
+const SHADE_ORDER = Object.freeze(['variant_title_missing', 'other', 'in_title', 'exact']);
 const MAX_DOMAIN_LENGTH = 253;
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
@@ -110,11 +125,38 @@ function resultKeys(result) {
   return [keyOf(snap.host), link && !link.problem ? keyOf(link.host) : null].filter(Boolean);
 }
 
-/** A tracker for one run, or null without a set. Every method is total: it never throws into the run. */
-function createEvalTracker(expect) {
+/** Text as a shade is compared: NFKC, lower case, marks off, every run of other characters one space. */
+const shadeText = (v) => (typeof v === 'string'
+  ? v.replace(/[®™]/gu, ' ').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  : '');
+
+/** The shade a job named, as compared here, or null when it is missing or not that shape. */
+function canonicalShade(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.replace(/[®™]/gu, ' ').normalize('NFKC').trim();
+  if (!s || s.length > MAX_SHADE_LENGTH || !SHADE_RE.test(s)) return null;
+  return shadeText(s) || null;
+}
+
+/** What a door listing's variant title is to the shade: exact | in_title | other | variant_title_missing. */
+function shadeRelation(variantTitle, shade) {
+  const whole = shadeText(variantTitle);
+  if (!whole) return 'variant_title_missing';
+  const parts = String(variantTitle).split(/\s+\/\s+|\||,|\s+-\s+/u).map(shadeText);
+  if (whole === shade || parts.includes(shade)) return 'exact';
+  return ` ${whole} `.includes(` ${shade} `) ? 'in_title' : 'other';
+}
+
+/**
+ * A tracker for one run, or null without a set. `shade`: canonicalShade's answer, or null. Every method is total: it
+ * never throws into the run.
+ */
+function createEvalTracker(expect, { shade = null } = {}) {
   if (!(expect instanceof Set) || expect.size === 0) return null;
   const hits = (keys) => Array.isArray(keys) && keys.some((k) => expect.has(k));
-  const state = { rank: 0, stage: null, inSearch: 0, matchedExpected: 0, matchedUnexpected: 0, linkHost: null };
+  const state = { rank: 0, stage: null, inSearch: 0, matchedExpected: 0, matchedUnexpected: 0, linkHost: null,
+    shade: null, accepted: new Set(), acceptedShade: new Set() };
+  const storeKey = (domains) => (Array.isArray(domains) ? [...domains].map(String).sort().join(' ') : '');
   const note = (kind, sub) => {
     const rank = RANK[kind];
     if (!rank || rank < state.rank) return;
@@ -147,9 +189,19 @@ function createEvalTracker(expect) {
       if (!hits(domains) || outcome === 'ok') return;
       note(visited ? 'door_unread' : 'door_not_visited', outcome);
     }),
-    /** One listing of a store: its refusal or null, and for `link_host` which link and what host (linkHostDetail). */
-    listing: safe((domains, refused, linkHost) => {
+    /**
+     * One listing of a store: its refusal or null, for `link_host` which link and what host (linkHostDetail), and its
+     * variant title (read for the shade only, when the job named one).
+     */
+    listing: safe((domains, refused, linkHost, variantTitle) => {
+      const relation = typeof shade === 'string' ? shadeRelation(variantTitle, shade) : null;
+      if (relation && !refused) {
+        const key = storeKey(domains);
+        state.accepted.add(key);
+        if (relation === 'exact' || relation === 'in_title') state.acceptedShade.add(key);
+      }
       if (!hits(domains)) return;
+      if (relation && SHADE_ORDER.indexOf(relation) > SHADE_ORDER.indexOf(state.shade)) state.shade = relation;
       if (refused === 'link_host' && state.linkHost === null && linkHost) state.linkHost = code(linkHost);
       if (refused) note('door_refused', refused);
       else note('accepted_not_judged');
@@ -178,8 +230,14 @@ function createEvalTracker(expect) {
       // When the stage is door_refused:link_host: the first such detail of an expected seller's listing
       // (page_same_domain, checkout_myshopify, ...). Null on every other stage.
       link_host: state.stage === 'door_refused:link_host' ? state.linkHost : null,
+      // Only when the job named a shade (see THE SHADE above): a line without one is as it was.
+      ...(typeof shade === 'string' ? {
+        shade: state.shade,
+        accepted_sellers: state.accepted.size,
+        accepted_sellers_shade: state.acceptedShade.size,
+      } : {}),
     }),
   };
 }
 
-module.exports = { canonicalExpect, createEvalTracker, MAX_EXPECTED, RANK };
+module.exports = { canonicalExpect, canonicalShade, shadeRelation, createEvalTracker, MAX_EXPECTED, MAX_SHADE_LENGTH, RANK };

@@ -4,7 +4,8 @@
  * THE RECALL TEST'S DOOR INPUT (Phase A, owner 2026-12-09: "Yes, two phases"). STAGING EVAL ONLY. Default OFF.
  *
  * The staging recall job names, per get_offers call, the sellers it already knows are correct (our own label checks),
- * in ONE request header, X-Pivota-Live-Eval: base64url of {"v":1,"sellers":[<at most 10 domains>]}. The live lane's
+ * in ONE request header, X-Pivota-Live-Eval: base64url of {"v":1,"sellers":[<at most 10 domains>]}, or of
+ * {"v":2,"sellers":[...],"shade":"<the shade the line asks for>"} (./evalExpect.js, THE SHADE; 2026-12-10). The live lane's
  * five-stage shadow compares its candidates with them in memory (./evalExpect.js) and logs one code. Nothing else
  * reads the set: it is held in its OWN store here (never the invoke context, never the tool's arguments) and the
  * lane reads it through the getter src/server.js injects.
@@ -24,7 +25,7 @@
  */
 
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { canonicalExpect } = require('./evalExpect');
+const { canonicalExpect, canonicalShade } = require('./evalExpect');
 
 const HEADER = 'x-pivota-live-eval';
 const SWITCH_FLAG = 'LIVE_LANE_EVAL_EXPECT';
@@ -82,8 +83,12 @@ function decode(raw) {
   if (!B64URL_RE.test(s)) return { refusal: 'not_base64url' };
   let doc;
   try { doc = JSON.parse(Buffer.from(s, 'base64url').toString('utf8')); } catch { return { refusal: 'not_json' }; }
-  if (!isObj(doc) || doc.v !== 1 || !Array.isArray(doc.sellers)) return { refusal: 'bad_shape' };
-  return { sellers: doc.sellers };
+  if (!isObj(doc) || !Array.isArray(doc.sellers)) return { refusal: 'bad_shape' };
+  if (doc.v === 1) return 'shade' in doc ? { refusal: 'bad_shape' } : { sellers: doc.sellers, shade: null };
+  if (doc.v !== 2) return { refusal: 'bad_shape' };
+  // v2 names a shade; one that is not that shape refuses the whole header (never a run with half its input).
+  const shade = canonicalShade(doc.shade);
+  return shade ? { sellers: doc.sellers, shade } : { refusal: 'bad_shade' };
 }
 
 /** Refusal counts, summarised at most once a minute through `log.info`. */
@@ -105,30 +110,48 @@ function createRefusalCounter({ now = Date.now } = {}) {
 }
 const processRefusals = createRefusalCounter();
 
+const NO_INPUT = Object.freeze({ set: null, shade: null });
+
 /**
- * The expected sellers for one call: a Set, or null. `raw` is takeEvalHeader's value. A call with no header is never
- * counted. Never throws.
+ * The eval input for one call: `{ set, shade }`, the expected sellers (a Set, or null) and the shade (a string, or
+ * null; never without a set). `raw` is takeEvalHeader's value. A call with no header is never counted. Never throws.
  */
-function evalExpectFor(raw, { env = process.env, door, agentId, log, noteRefusal = processRefusals } = {}) {
+function evalInputFor(raw, { env = process.env, door, agentId, log, noteRefusal = processRefusals } = {}) {
   try {
-    if (raw === null || raw === undefined) return null;
+    if (raw === null || raw === undefined) return NO_INPUT;
     const refused = gateRefusal({ env, door, agentId });
-    if (refused) { noteRefusal(refused, log); return null; }
+    if (refused) { noteRefusal(refused, log); return NO_INPUT; }
     const d = decode(raw);
-    if (d.refusal) { noteRefusal(d.refusal, log); return null; }
+    if (d.refusal) { noteRefusal(d.refusal, log); return NO_INPUT; }
     const { set, invalid } = canonicalExpect(d.sellers);
-    if (!set) { noteRefusal(invalid ? 'no_usable_seller' : 'empty', log); return null; }
+    if (!set) { noteRefusal(invalid ? 'no_usable_seller' : 'empty', log); return NO_INPUT; }
     if (invalid) noteRefusal('seller_dropped', log);
-    return set;
+    return { set, shade: d.shade };
   } catch {
     try { noteRefusal('error', log); } catch { /* nothing */ }
-    return null;
+    return NO_INPUT;
   }
 }
 
-/** Run `fn` with this call's set (or none). Returns what `fn` returns. */
-function runWithEvalExpect(set, fn) {
-  return scope.run(Object.freeze({ set: set instanceof Set && set.size ? new Set(set) : null }), fn);
+/** The expected sellers for one call: a Set, or null (evalInputFor's set). Never throws. */
+function evalExpectFor(raw, options = {}) {
+  return evalInputFor(raw, options).set;
+}
+
+/** Run `fn` with this call's set (or none) and shade (or none: a shade never stands without a set). */
+function runWithEvalExpect(set, fn, shade = null) {
+  const s = set instanceof Set && set.size ? new Set(set) : null;
+  return scope.run(Object.freeze({ set: s, shade: s && typeof shade === 'string' && shade ? shade : null }), fn);
+}
+
+/** The shade of the call being served, or null. */
+function currentEvalShade() {
+  try {
+    const s = scope.getStore();
+    return s && typeof s.shade === 'string' ? s.shade : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The set of the call being served, or null. A copy: no reader can change it for another. */
@@ -144,8 +167,10 @@ function currentEvalExpect() {
 module.exports = {
   takeEvalHeader,
   evalExpectFor,
+  evalInputFor,
   runWithEvalExpect,
   currentEvalExpect,
+  currentEvalShade,
   createRefusalCounter,
   gateRefusal,
   HEADER,

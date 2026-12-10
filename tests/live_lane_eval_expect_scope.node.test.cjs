@@ -7,6 +7,8 @@
 //     a listed agent); each leg alone refuses; a prod-shaped env refuses;
 //   - an oversized, undecodable or wrongly shaped header is ignored and counted, never a value;
 //   - the set is held in its own store, copied out, and nowhere else;
+//   - v2 adds a shade (2026-12-10): canonical, refused as `bad_shade` when not that shape, held with the set and never
+//     without it;
 //   - over the real /mcp door: nothing the gateway sends on (introspection, the backend) carries the header.
 // Every host is invented.
 
@@ -16,7 +18,7 @@ const supertest = require('supertest');
 const nock = require('nock');
 
 const scopeModule = require('../src/services/liveLane/evalExpectScope');
-const { takeEvalHeader, evalExpectFor, runWithEvalExpect, currentEvalExpect, createRefusalCounter, gateRefusal, HEADER } = scopeModule;
+const { takeEvalHeader, evalExpectFor, evalInputFor, runWithEvalExpect, currentEvalExpect, currentEvalShade, createRefusalCounter, gateRefusal, HEADER } = scopeModule;
 
 const ALPHA = 'zq-alpha.invalid';
 const AGENT = 'agent_zq_eval';
@@ -82,7 +84,13 @@ for (const [name, raw, reason] of [
   ['oversized', 'A'.repeat(2049), 'too_long'],
   ['not base64url', `${GOOD}==`, 'not_base64url'],
   ['not JSON', Buffer.from('not json').toString('base64url'), 'not_json'],
-  ['another version', headerOf({ v: 2, sellers: [ALPHA] }), 'bad_shape'],
+  ['another version', headerOf({ v: 3, sellers: [ALPHA], shade: 'Zq Rose' }), 'bad_shape'],
+  ['v1 naming a shade', headerOf({ v: 1, sellers: [ALPHA], shade: 'Zq Rose' }), 'bad_shape'],
+  ['v2 without a shade', headerOf({ v: 2, sellers: [ALPHA] }), 'bad_shade'],
+  ['v2 with an empty shade', headerOf({ v: 2, sellers: [ALPHA], shade: '  ' }), 'bad_shade'],
+  ['v2 with a shade too long', headerOf({ v: 2, sellers: [ALPHA], shade: 'z'.repeat(65) }), 'bad_shade'],
+  ['v2 with a shade holding a link', headerOf({ v: 2, sellers: [ALPHA], shade: 'https://zq-alpha.invalid/x' }), 'bad_shade'],
+  ['v2 with a shade not text', headerOf({ v: 2, sellers: [ALPHA], shade: 5 }), 'bad_shade'],
   ['sellers not a list', headerOf({ v: 1, sellers: ALPHA }), 'bad_shape'],
   ['a list', headerOf([ALPHA]), 'bad_shape'],
   ['no usable seller', headerOf({ v: 1, sellers: ['not a host', 42, 'localhost'] }), 'no_usable_seller'],
@@ -100,6 +108,39 @@ test('header: a usable list with a bad entry keeps the good ones and counts the 
   const { set, refusals } = forCall(headerOf({ v: 1, sellers: [ALPHA, 'not a host'] }));
   assert.deepEqual([...set], [ALPHA]);
   assert.deepEqual(refusals, ['seller_dropped']);
+});
+
+test('shade: v2 gives the set and the shade as compared (NFKC, lower case, marks to spaces); v1 gives no shade', () => {
+  const c = counted();
+  const two = evalInputFor(headerOf({ v: 2, sellers: [ALPHA], shade: ' Fenty  Glow™ ' }), { env: STAGING, door: 'mcp', agentId: AGENT, noteRefusal: c.note });
+  assert.deepEqual([...two.set], [ALPHA]);
+  assert.equal(two.shade, 'fenty glow');
+  const one = evalInputFor(GOOD, { env: STAGING, door: 'mcp', agentId: AGENT, noteRefusal: c.note });
+  assert.equal(one.shade, null);
+  assert.equal(one.set.size, 2);
+  assert.deepEqual(c.seen, []);
+  // evalExpectFor is evalInputFor's set, for both.
+  assert.deepEqual([...forCall(headerOf({ v: 2, sellers: [ALPHA], shade: 'Zq Rose' })).set], [ALPHA]);
+});
+
+test('shade: refused with the set when any gate leg fails, and never without a set', () => {
+  const raw = headerOf({ v: 2, sellers: [ALPHA], shade: 'Zq Rose' });
+  const c = counted();
+  assert.deepEqual(evalInputFor(raw, { env: { ...STAGING, PIVOTA_ENV: 'production' }, door: 'mcp', agentId: AGENT, noteRefusal: c.note }), { set: null, shade: null });
+  assert.deepEqual(evalInputFor(headerOf({ v: 2, sellers: ['not a host'], shade: 'Zq Rose' }), { env: STAGING, door: 'mcp', agentId: AGENT, noteRefusal: c.note }), { set: null, shade: null });
+  assert.deepEqual(c.seen, ['not_staging_env', 'no_usable_seller']);
+});
+
+test('shade scope: read inside its run only; no set, no shade', async () => {
+  assert.equal(currentEvalShade(), null);
+  await runWithEvalExpect(new Set([ALPHA]), async () => {
+    await new Promise((r) => setImmediate(r));
+    assert.equal(currentEvalShade(), 'zq rose');
+    assert.deepEqual([...currentEvalExpect()], [ALPHA]);
+  }, 'zq rose');
+  await runWithEvalExpect(null, async () => { assert.equal(currentEvalShade(), null); }, 'zq rose');
+  await runWithEvalExpect(new Set([ALPHA]), async () => { assert.equal(currentEvalShade(), null); });
+  assert.equal(currentEvalShade(), null);
 });
 
 test('no header: nothing counted, no set, whatever the gate', () => {
@@ -155,6 +196,7 @@ test('tree scan: only the MCP handler takes the header, and only the live lane r
   const namers = (re) => files.filter((f) => re.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
   assert.deepEqual(namers(/\btakeEvalHeader\b/), ['src/server.js', 'src/services/liveLane/evalExpectScope.js']);
   assert.deepEqual(namers(/\bcurrentEvalExpect\b/), ['src/server.js', 'src/services/liveLane/evalExpectScope.js']);
+  assert.deepEqual(namers(/\bcurrentEvalShade\b/), ['src/server.js', 'src/services/liveLane/evalExpectScope.js']);
   assert.deepEqual(namers(/x-pivota-live-eval/i), ['src/services/liveLane/evalExpectScope.js']);
   const src = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
   const start = src.indexOf('async function serveCommerceMcpJsonRpc(');
@@ -206,32 +248,46 @@ test('over the real /mcp door: get_offers runs the lane with the set; nothing se
   }
   // What the handler handed the scope, and what the lane's five stages were handed and logged.
   const handed = [];
+  const handedShades = [];
   const realRun = scopeModule.runWithEvalExpect;
-  scopeModule.runWithEvalExpect = (set, fn) => { handed.push(set ? [...set] : null); return realRun(set, fn); };
+  scopeModule.runWithEvalExpect = (set, fn, shade) => { handed.push(set ? [...set] : null); handedShades.push(shade === undefined ? null : shade); return realRun(set, fn, shade); };
   const shadow = require('../src/services/liveLane/getOffersLiveShadow');
   const realStages = shadow.runShadowStages;
   const lanes = [];
   shadow.runShadowStages = async (deps, input) => {
     const fields = await realStages(deps, input);
-    lanes.push({ expect: input && input.evalExpect ? [...input.evalExpect] : null, eval: fields.eval, outcome: fields.outcome });
+    lanes.push({ expect: input && input.evalExpect ? [...input.evalExpect] : null, shade: input ? input.evalShade : undefined, eval: fields.eval, outcome: fields.outcome });
     return fields;
   };
   t.after(() => { scopeModule.runWithEvalExpect = realRun; shadow.runShadowStages = realStages; });
 
   const app = require('../src/server');
-  const res = await supertest(app)
-    .post('/mcp')
-    .set('X-Agent-API-Key', KEY)
-    .set('X-Pivota-Live-Eval', GOOD)
-    .set('Accept', 'application/json, text/event-stream')
-    .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_offers', arguments: { merchant_id: 'ext_seed_us', product_id: 'p_zq_seed', market: 'US' } } });
-  assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 300));
-  assert.ok(res.body.result && !res.body.result.isError, JSON.stringify(res.body).slice(0, 400));
-  for (let i = 0; i < 200 && lanes.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+  // A v1 header (sellers only), then a v2 one (sellers and a shade, THE SHADE in evalExpect.js).
+  const SHADED = headerOf({ v: 2, sellers: [ALPHA, 'https://www.zq-beta.invalid/products/x'], shade: 'Zq Rose' });
+  const call = async (header, want) => {
+    const res = await supertest(app)
+      .post('/mcp')
+      .set('X-Agent-API-Key', KEY)
+      .set('X-Pivota-Live-Eval', header)
+      .set('Accept', 'application/json, text/event-stream')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_offers', arguments: { merchant_id: 'ext_seed_us', product_id: 'p_zq_seed', market: 'US' } } });
+    assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 300));
+    assert.ok(res.body.result && !res.body.result.isError, JSON.stringify(res.body).slice(0, 400));
+    for (let i = 0; i < 200 && lanes.length < want; i += 1) await new Promise((r) => setTimeout(r, 10));
+  };
+  await call(GOOD, 1);
+  await call(SHADED, 2);
 
-  assert.deepEqual(handed, [[ALPHA, 'zq-beta.invalid']], 'the gate honoured the header');
+  assert.deepEqual(handed, [[ALPHA, 'zq-beta.invalid'], [ALPHA, 'zq-beta.invalid']], 'the gate honoured both headers');
+  assert.deepEqual(handedShades, [null, 'zq rose'], 'the handler handed the scope the shade, canonical, from v2 only');
+  assert.equal(lanes.length, 2, 'the live lane ran once per call');
+  assert.equal(lanes[0].shade, null, 'v1: the five stages were handed no shade');
+  assert.equal(lanes[1].shade, 'zq rose', 'v2: the five stages were handed the shade');
+  assert.equal('shade' in (lanes[0].eval || {}), false, 'v1: the line is as before');
+  assert.ok(lanes[1].eval && 'shade' in lanes[1].eval && 'accepted_sellers' in lanes[1].eval, `v2: ${JSON.stringify(lanes[1])}`);
+  for (const s of sent) assert.equal(JSON.stringify(s.headers).includes(SHADED), false, `${s.to} was sent the v2 value`);
+  lanes.splice(1);
   assert.ok(sent.some((s) => s.to === 'backend:offers.resolve'), 'the call reached the backend');
-  assert.equal(lanes.length, 1, 'the live lane ran once');
   assert.deepEqual(lanes[0].expect.sort(), [ALPHA, 'zq-beta.invalid'], 'the lane was handed the set');
   assert.equal(lanes[0].eval && lanes[0].eval.expected, 2, `the eval code is on the shadow line: ${JSON.stringify(lanes[0])}`);
   for (const s of sent) {
