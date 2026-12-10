@@ -1,0 +1,20 @@
+[
+  {"name":"product_search","inputSchema":{"type":"object","properties":{"phrase":{"type":"string"}},"required":["phrase"],"additionalProperties":false}},
+  {"name":"product_data","inputSchema":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"],"additionalProperties":false}},
+  {"name":"product_variants","inputSchema":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"],"additionalProperties":false}},
+  {"name":"add_to_cart","inputSchema":{"type":"object","properties":{"sku":{"type":"string"},"quantity":{"type":"integer","minimum":1}},"required":["sku","quantity"],"additionalProperties":false}},
+  {"name":"get_cart","inputSchema":{"type":"object","properties":{"cartId":{"type":"string"}},"required":["cartId"],"additionalProperties":false}},
+  {"name":"remove_from_cart","inputSchema":{"type":"object","properties":{"cartId":{"type":"string"},"itemUid":{"type":"string"}},"required":["cartId","itemUid"],"additionalProperties":false}},
+  {"name":"get_available_shipping_methods","inputSchema":{"type":"object","properties":{"cartId":{"type":"string"}},"required":["cartId"]}},
+  {"name":"set_guest_email","inputSchema":{"type":"object"}},
+  {"name":"set_shipping_address","inputSchema":{"type":"object"}},
+  {"name":"set_shipping_method","inputSchema":{"type":"object"}},
+  {"name":"set_billing_address","inputSchema":{"type":"object"}},
+  {"name":"get_available_payment_methods","inputSchema":{"type":"object"}},
+  {"name":"place_order","inputSchema":{"type":"object"}},
+  {"name":"create_payment_order","inputSchema":{"type":"object"}},
+  {"name":"set_payment_method","inputSchema":{"type":"object"}},
+  {"name":"update_cart_items","inputSchema":{"type":"object"}},
+  {"name":"merge_guest_cart","inputSchema":{"type":"object"}},
+  {"name":"a_custom_tool","inputSchema":{"type":"object"}}
+]
