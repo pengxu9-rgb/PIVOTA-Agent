@@ -211,12 +211,22 @@ function runChild(address, outFile) {
 }
 
 // CLOCK AND RANDOM MEMBERS, the only things removed before two answers are compared:
-//   - a UUID anywhere in a string (request ids, kernel quote ids `q_<uuid>`);
+//   - a UUID anywhere in a string (request ids, kernel quote ids `q_<uuid>`), including one whose tail the
+//     kernel's audit redactor masked (see REDACTED_UUID_TAIL);
 //   - an ISO timestamp anywhere in a string;
 //   - a number under a member whose name says it is a duration (`*_ms`, `phases`, `*timings`);
 //   - a kernel audit record's `ts` (epoch milliseconds);
 //   - the port of this process's own loopback listener.
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+//
+// REDACTED_UUID_TAIL. The kernel's audit log redacts every string (safety-kernel/src/redact.js), and its PAN
+// pattern `\b(?:\d[ -]*?){13,19}\b` matches a v4 uuid whose last two groups are all decimal digits (4 + 12 =
+// 16 digits, starting after a `-`): `q_ffeef4bc-cef8-4984-9273-083905247962` is recorded as
+// `q_ffeef4bc-cef8-4984-[REDACTED_PAN]`. About 1 random uuid in 2,300 has that shape, so an audit's quote_id
+// was sometimes left un-normalised on one address only (CI 2026-11-18). No other shape reaches the redactor:
+// group 1 follows a word character (`q_`), and a run of digits from group 2 or 3 cannot end on a word
+// boundary within 19 digits. The masked form is still a uuid where the random value was; anything else that
+// carries [REDACTED_PAN] is compared as it is.
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-(?:[0-9a-f]{4}-[0-9a-f]{12}|\[REDACTED_PAN\])/gi;
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})/g;
 const DURATION_MEMBER = /(_ms$|^phases$|timings?$)/i;
 
@@ -273,6 +283,42 @@ function differences(shop, alias) {
 const comparable = (r) => ({ status: r.status, body: r.body, outbound: r.outbound, audits: r.audits });
 const pastAuth = (r) => r.outbound.filter((o) => o.path.split('?')[0] !== INTROSPECT_PATH);
 const errorCode = (r) => (r.body && typeof r.body === 'object' ? r.body.code || r.body.error : null);
+
+// The normaliser against what the kernel's audit log really records (the real AuditLog and redactor).
+const DIGIT_TAIL_QUOTE_ID = 'q_ffeef4bc-cef8-4984-9273-083905247962';
+const PLAIN_QUOTE_ID = 'q_43125094-2e7d-4878-a1b2-c3d4e5f60718';
+const auditOf = async (ctx) => {
+  const { AuditLog } = await import('../safety-kernel/src/audit.js');
+  return { ...new AuditLog({ now: () => 1 }).record('quote_issued', ctx) };
+};
+
+test('normaliser: a quote id whose all-digit tail the kernel audit redacted is still a <uuid>', async () => {
+  const masked = await auditOf({ quote_id: DIGIT_TAIL_QUOTE_ID });
+  const plain = await auditOf({ quote_id: PLAIN_QUOTE_ID });
+  // The producer really masks this shape (if it stops, this test must be revisited, not the comparison).
+  assert.equal(masked.quote_id, 'q_ffeef4bc-cef8-4984-[REDACTED_PAN]');
+  assert.equal(plain.quote_id, PLAIN_QUOTE_ID);
+  assert.equal(normalise(masked).quote_id, 'q_<uuid>');
+  assert.equal(normalise({ s: `id ${masked.quote_id} at 2026-11-18T00:00:00Z` }).s, 'id q_<uuid> at <timestamp>');
+  // One address masked, the other not; and both masked with different random prefixes: no difference.
+  assert.deepEqual(differences({ audits: [masked] }, { audits: [plain] }), []);
+  assert.deepEqual(differences({ audits: [masked] }, { audits: [await auditOf({ quote_id: 'q_cc76128a-c87e-4bdb-8123-456789012345' })] }), []);
+});
+
+test('normaliser: real differences beside a redacted uuid still fail', async () => {
+  const masked = await auditOf({ quote_id: DIGIT_TAIL_QUOTE_ID });
+  const differs = (shop, alias) => assert.equal(differences(shop, alias).length, 1, JSON.stringify([shop, alias]));
+  // A different id kind, a backend id, a missing id, a different event.
+  differs({ audits: [masked] }, { audits: [{ ...masked, quote_id: 'ord_ffeef4bc-cef8-4984-[REDACTED_PAN]' }] });
+  differs({ audits: [masked] }, { audits: [{ ...masked, quote_id: 'q_backend' }] });
+  differs({ audits: [masked] }, { audits: [{ ...masked, quote_id: undefined }] });
+  differs({ audits: [masked] }, { audits: [{ ...masked, event: 'order_created' }] });
+  // A masked card number that is no uuid tail is compared as it is.
+  differs({ detail: '[REDACTED_PAN]' }, { detail: 'card 4111' });
+  differs({ detail: 'ffeef4bc-cef8-[REDACTED_PAN]' }, { detail: 'ffeef4bc-cef8-4984-[REDACTED_PAN]' });
+  // A truncated uuid is no uuid.
+  differs({ id: 'q_ffeef4bc-cef8-4984-9273' }, { id: PLAIN_QUOTE_ID });
+});
 
 let runs = null;
 test.before(async () => {
