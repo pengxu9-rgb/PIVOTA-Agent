@@ -150,16 +150,7 @@
     return s;
   }
 
-  function money(minor, currency) {
-    if (typeof minor !== 'number' || !isFinite(minor) || !currency) return null;
-    try {
-      var nf = new Intl.NumberFormat(undefined, { style: 'currency', currency: currency });
-      var digits = nf.resolvedOptions().maximumFractionDigits;
-      return nf.format(minor / Math.pow(10, digits));
-    } catch (e) {
-      return null;
-    }
-  }
+  var money = window.agenpazFormatMoney;
 
   function merchantName(view) {
     return view.merchant_domain || 'the store';
@@ -211,8 +202,6 @@
     var items = typeof a.unit_price_minor === 'number' ? money(a.unit_price_minor * qty, view.currency) : null;
     var quoted = money(a.quoted_total_minor, view.currency);
 
-    // The agent's name, only when the backend names one it checked (the view has no member otherwise).
-    if (view.agent_display_name) append(card, el('p', 'hero-agent', 'Requested by ' + view.agent_display_name));
     if (open && quoted) {
       append(card, el('p', 'hero-cap', (view.state === 'placing' ? 'You approved up to ' : "You'll approve up to ") + quoted));
     }
@@ -1501,6 +1490,14 @@
     }
   }
 
+  function setCheckoutAssistant(name) {
+    var suffix = document.getElementById('checkout-assistant');
+    var label = document.getElementById('checkout-assistant-name');
+    if (!suffix || !label) return; // An older cached shell has no context line.
+    label.textContent = name || '';
+    suffix.hidden = !name;
+  }
+
   function render() {
     var view = ui.view;
     if (!view) return;
@@ -1509,6 +1506,7 @@
       ui.lastScreen = view.screen;
     }
     reconcilePopups(view);
+    setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.shipToDrawn = null;
     append(app, summaryCard(view), stepCard(view), noticeEl());
@@ -1531,6 +1529,7 @@
   }
 
   function renderMessage(title, body) {
+    setCheckoutAssistant(null);
     clear(app);
     var card = el('section', 'card');
     append(card, el('h1', null, title), el('p', null, body));

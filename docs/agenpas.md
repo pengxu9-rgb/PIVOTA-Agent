@@ -23,7 +23,7 @@ All read per request; no restart needed.
 | `AGENPAS_ENABLED` | off | Off: every `/agenpas` path falls through to the app's normal not-found (byte-identical to before), and `start_purchase`, `get_order` and both tool descriptions are exactly as before. |
 | `AGENPAS_LINK_SECRET` | none | HMAC-SHA256 key for link tokens, at least 32 characters. Missing or short: no link is minted and every link is refused (the page says AgenPaz is unavailable). |
 | `AGENPAS_LINK_TTL_SECONDS` | 1800 | Link lifetime. Clamped to 60..1800 (30 min is a hard maximum, also enforced on verify). |
-| `AGENPAS_PUBLIC_BASE_URL` | none | The https origin minted links point at, and the ONLY host the AgenPaz routes answer on. None: no link is minted and no route is served. It is also the token's audience (`aud`). `http://localhost` is accepted only while the dev fixtures are actually enabled. **The host is exclusive** (while `AGENPAS_ENABLED` is on): on it (matched by host NAME, so any port, a trailing dot and any case count; only the `Host` header decides, `X-Forwarded-Host` is ignored), every request answers 404 (`X-Agenpas-Guard: front`) unless it is a GET/HEAD of exactly one AgenPaz route shape (or, only while `AGENPAS_CONSENT_ENABLED` is on, a POST of exactly `/agenpas/api/p/<id>/consent`; OPTIONS is always refused, so no preflight is ever answered): `/agenpas/p/<id>` (any id of plain characters `[A-Za-z0-9_-]`, so a malformed one gets the friendly "isn't valid" page), `/agenpas/api/p/<id>`, `/agenpas/assets/app.js|app.css` (and `/agenpas/dev/start` with the fixtures armed on a loopback Host). The shape is matched on the RAW request path, and any path containing `%`, `..`, `\` or `//` is refused, so no decoder downstream can resolve it elsewhere. This runs ahead of every other gateway middleware and route (the internal UI, `/health`, the APIs, `/mcp`); the internal UI's static handler also skips the host, and an admitted path the AgenPaz router does not serve gets `X-Agenpas-Guard: back`. The routes themselves answer only on the exact origin (its port included). So no other gateway page shares the origin where the buyer's link token is kept. Give it a host name of its own (a dedicated origin): a host that also serves other gateway traffic would lose that traffic. Other hosts are unaffected. |
+| `AGENPAS_PUBLIC_BASE_URL` | none | The https origin minted links point at, and the ONLY host the AgenPaz routes answer on. None: no link is minted and no route is served. It is also the token's audience (`aud`). `http://localhost` is accepted only while the dev fixtures are actually enabled. **The host is exclusive** (while `AGENPAS_ENABLED` is on): on it (matched by host NAME, so any port, a trailing dot and any case count; only the `Host` header decides, `X-Forwarded-Host` is ignored), every request answers 404 (`X-Agenpas-Guard: front`) unless it is a GET/HEAD of exactly one AgenPaz route shape (or, only while `AGENPAS_CONSENT_ENABLED` is on, a POST of exactly `/agenpas/api/p/<id>/consent`; OPTIONS is always refused, so no preflight is ever answered): `/agenpas/p/<id>` (any id of plain characters `[A-Za-z0-9_-]`, so a malformed one gets the friendly "isn't valid" page), `/agenpas/api/p/<id>`, the exact checkout assets registered in `src/agenpas/router.js` (and `/agenpas/dev/start` with the fixtures armed on a loopback Host). The shape is matched on the RAW request path, and any path containing `%`, `..`, `\` or `//` is refused, so no decoder downstream can resolve it elsewhere. This runs ahead of every other gateway middleware and route (the internal UI, `/health`, the APIs, `/mcp`); the internal UI's static handler also skips the host, and an admitted path the AgenPaz router does not serve gets `X-Agenpas-Guard: back`. The routes themselves answer only on the exact origin (its port included). So no other gateway page shares the origin where the buyer's link token is kept. Give it a host name of its own (a dedicated origin): a host that also serves other gateway traffic would lose that traffic. Other hosts are unaffected. |
 | `AGENPAS_INTERNAL_READ_KEY` | none | The dedicated key the gateway presents (`X-Internal-Key`) on the backend's internal buyer read. None: every read is unavailable. |
 | `AGENPAS_HOSTED_HOSTS` | empty | Comma-separated exact host names the payment partner serves its hosted pages from. Empty refuses every hosted URL (the page shows no button, only "Getting the secure page ready"). |
 | `AGENPAS_EMBED_HOSTED_PAGES` | off | Off: hosted pages open in a popup or a new tab. On: the page frames them (see below). |
@@ -61,10 +61,10 @@ Process-local, like the public read tier's limiter:
 
 | Route | What |
 |---|---|
-| `GET /agenpas/p/:purchaseId#t=<token>` | The page (HTML shell). The token is in the fragment, which the server never receives: the shell is the same for every well-formed id, and the page shows the expired / invalid screen from the API's 410 / 404. A malformed id: friendly 404 page. No secret configured: friendly 503 page. |
+| `GET /agenpas/p/:purchaseId?preview=<preview>#t=<token>` | The checkout page. The optional preview supplies a limited summary in the initial HTML for chat apps. The buyer token stays in the fragment. The page shows the expired / invalid screen from the authenticated API's 410 / 404. A malformed id: friendly 404 page. No secret configured: friendly 503 page. |
 | `GET /agenpas/api/p/:purchaseId` | JSON for the page. Token ONLY in the `X-Agenpas-Link` header (a `?t=` query is ignored). 200 view, 404 `link_invalid` / `not_found`, 410 `link_expired`, 503 `unavailable` with `Retry-After`. |
 | `GET /agenpas/api/p/:purchaseId/image` | The purchase's product image (see "The product image" under "Backend contract"). Token ONLY in `X-Agenpas-Link`. 200 the image bytes (JPEG, PNG or WebP), 404 `no_image` / `link_invalid`, 410 `link_expired`, 429, 503. |
-| `GET /agenpas/assets/app.js`, `app.css` | The page's script and style, same origin. |
+| `GET /agenpas/assets/:name` | Exact filenames from the asset registry. The checkout script, style, logo variants and font are same-origin. The public preview PNG permits cross-origin display. |
 | `GET /agenpas/dev/start?scenario=<name>` | Dev fixtures only: mints a fixture link and redirects to it. |
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
 | `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, 429, 404, 410, 503. |
@@ -78,7 +78,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 
 1. The agent calls `start_purchase`. With AgenPaz on, the answer for a purchase on a rail AgenPaz serves (`AGENPAS_RAILS`:
    A2A by default; Reap only with consent on) carries an additive `agenpas_url`
-   (`<base>/agenpas/p/<order_id>#t=<token>`), minted for the purchase it answers and for the verified caller (agent
+   (`<base>/agenpas/p/<order_id>[?preview=<preview>]#t=<token>`), minted for the purchase it answers and for the verified caller (agent
    id and user ref from the server-side request context, never from tool arguments). The agent gives the link to the
    buyer. Every native `get_order` of an A2A-rail purchase (an `ap_` rail id) also carries a FRESHLY minted
    `agenpas_url`, the same way, so a buyer whose link expired can be given a new one. While links are minted (flag,
@@ -270,7 +270,7 @@ ceiling is enforced depends on the rail. On the Reap rail it rests on the paymen
 own comparison of the charged total with the quoted one runs after the charge there (`charged_total_differs`,
 pivota-backend `services/reap_agentic_purchase.py`), so it reports a difference and does not prevent one.
 
-The stylesheet uses system fonts and pure-CSS marks: it fetches nothing.
+The checkout header uses same-origin light and dark logo artwork and the bundled Hanken Grotesk font.
 
 ## Card choice
 
@@ -599,6 +599,12 @@ kind for the state and unexpired. The page itself opens only `https:` URLs.
   The page clears the fragment from the address bar and history. Our request log records `req.path`; AgenPaz logs
   carry outcome codes only. `Referrer-Policy: no-referrer` stops the page URL leaking to the hosted page.
 
+## Chat link previews
+
+The purchase tools share the complete `agenpas_url`, including its fragment. The initial HTML supplies the title “Review your purchase on AgenPaz” and the same 1200 × 630 branded image for every purchase. A valid optional `preview` adds the merchant and item count, with the currency-formatted total when verified. For example, a store still pricing an order appears as “Example Store · 2 items”. A buyer spending limit never supplies the price. Old links and links with an invalid or expired preview still open the branded checkout.
+
+The preview is a snapshot issued with the buyer link. It is encrypted and authenticated under a separate key derived from the link secret, bound to the purchase and origin, and expires with the link. On each fetch, the page checks the quote deadline. From that instant it shows only the merchant and item count. A completed purchase keeps its verified final total through link expiry. Anyone with the preview URL can see the summary, and chat apps can retain a previously fetched copy. The checkout shows current purchase details from the authenticated API. The preview reference cannot authorize an API read or an approval.
+
 ## Backend contract
 
 The existing purchase read authenticates the CALLER's agent key and buyer token, which the gateway never stores and
@@ -664,8 +670,8 @@ letters; only letters of allowed scripts; no Latin mixed with Cyrillic or Greek;
 until checked again). The rules live in the backend (pivota-backend docs/agent_purchases_routes.md); the gateway does
 not repeat them. The view passes it on every screen, from the top level only, after the same shape check the backend
 makes (1-64 characters, NFC, no surrounding or doubled space, no control, format, bidi or zero-width character, at least
-one letter or digit); a name that fails is dropped whole, never repaired. The page shows "Requested by <name>" at the
-top of the summary panel, as text. No name: no line. The page still never shows the agent id.
+one letter or digit); a name that fails is dropped whole, never repaired. The header reads "Started in your chat" until the
+authenticated view provides a name, then adds " with <name>" using plain text and bidirectional isolation.
 
 ## Trying it locally
 
