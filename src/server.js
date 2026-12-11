@@ -32515,6 +32515,21 @@ function ucpLiveReaderDeps(maxConcurrent, { maxPerHost, readClass } = {}) {
   };
 }
 
+// start_purchase's live door read of the chosen variant (src/services/startPurchaseDoorRead.js). Used only while
+// START_PURCHASE_DOOR_READ_ENABLED is on (mcp-server/src/orchestratedPurchaseTool.js asks the flag first); built on
+// its first read. Its own lookup pool (4), at most ONE lookup per store in flight, and the host budget's reserved
+// `cart` class: a purchase's read is not queued behind browsing reads.
+let _startPurchaseDoorReader;
+function getStartPurchaseDoorReader() {
+  if (_startPurchaseDoorReader) return _startPurchaseDoorReader;
+  const { createStartPurchaseDoorReader } = require('./services/startPurchaseDoorRead');
+  _startPurchaseDoorReader = createStartPurchaseDoorReader({
+    core: ucpLiveReaderDeps(4, { maxPerHost: 1, readClass: 'cart' }).core,
+    log: (event, fields) => logger.info({ event, ...fields }, event),
+  });
+  return _startPurchaseDoorReader;
+}
+
 // UCP live search-card read (search_catalog). Same lazy, off-by-default construction; its own flag.
 let _ucpLiveSearchReader;
 function getUcpLiveSearchReader() {
@@ -34767,6 +34782,11 @@ async function getCommerceRemoteMcpAdapter() {
         orchestratedPurchase: {
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
+          // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
+          // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
+          // Built on its first read (getStartPurchaseDoorReader), never at startup: off, nothing is constructed.
+          doorReader: { readVariant: (input) => getStartPurchaseDoorReader().readVariant(input) },
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
           agenpasLink: require('./agenpas/link').createAgenpasLinkMinter(),
         },
