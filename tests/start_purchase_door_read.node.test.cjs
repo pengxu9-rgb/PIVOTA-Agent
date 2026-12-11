@@ -352,3 +352,18 @@ test('contract: the real reader writes exactly the not_found block the backend r
   const out = await reader(store).readVariant({ host: 'store.example', variantId: VID, country: 'US' });
   assert.equal(`${JSON.stringify(out)}\n`, contractBytes('not_found.json'));
 });
+
+// ---- server.js wiring ---------------------------------------------------------------------------------------
+// The reader's construction lives in src/server.js (too large to boot here); its source is the contract: built
+// lazily (never at startup), its own pool, ONE lookup per store in flight, the host budget's reserved `cart` class,
+// and handed to start_purchase only through orchestratedPurchase.doorReader.
+
+test('server.js builds the door reader lazily, one lookup per store, in the reserved cart class', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function getStartPurchaseDoorReader()'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.match(body, /if \(_startPurchaseDoorReader\) return _startPurchaseDoorReader;/);
+  assert.match(body, /ucpLiveReaderDeps\(4, \{ maxPerHost: 1, readClass: 'cart' \}\)\.core/);
+  assert.equal((src.match(/getStartPurchaseDoorReader\(\)/g) || []).length, 2, 'defined once, called only by the read');
+  assert.match(src, /doorReader: \{ readVariant: \(input\) => getStartPurchaseDoorReader\(\)\.readVariant\(input\) \}/);
+});
