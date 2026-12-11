@@ -101,6 +101,8 @@ const ASSETS = Object.freeze({
   'agenpaz-mark-light.svg': 'image/svg+xml',
   'agenpaz-mark-dark.svg': 'image/svg+xml',
   'agenpaz-link-preview-1200x630.png': 'image/png',
+  // The Shop sign-in's callback page (the Shop Pay rail, ADR-036): its own small script, never the page app.
+  'shop-callback.js': 'text/javascript; charset=utf-8',
 });
 const ASSET_PATHS = new Set(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
 const LINK_HEADER = 'x-agenpas-link';
@@ -130,12 +132,142 @@ const ADDRESS_BODY_MAX_BYTES = 4096;
 const IMAGE_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 1 / 5 });
 // An image answer is the image alone: nothing in it may run, load or be framed.
 const IMAGE_CSP = "default-src 'none'; sandbox";
-const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}\/shipping-address$/;
-const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}\/card-choice$/;
+const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
+const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
+
+// ---- the Shop Pay rail's page steps (pivota-backend ADR-036; config.shopPay) ---------------------------------------
+// The sign-in start and the Pay tap carry the buyer's link like every write; the review is a read with the link; the
+// callback is reached from Shop's redirect, in a popup that holds no link: its scope is the backend's SIGNED state,
+// bound to THIS browser by a `__Host-` cookie set with the start (design D7). Every one exists only while the flag is on.
+const SHOP_LOGIN_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|sp)_[0-9a-f]{24}\/shop-login$/;
+const SHOP_REVIEW_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|sp)_[0-9a-f]{24}\/shop-review$/;
+const SHOP_PAY_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|sp)_[0-9a-f]{24}\/shop-pay$/;
+const SHOP_CALLBACK_PAGE_PATH = '/agenpas/oauth/shop/callback';
+const SHOP_CALLBACK_API_PATH = '/agenpas/api/oauth/shop/callback';
+const SHOP_BINDING_COOKIE = '__Host-agenpas_shop';
+const SHOP_BINDING_RE = /^[A-Za-z0-9_-]{43}$/;
+// The backend's state lives 10 minutes; the cookie no longer.
+const SHOP_BINDING_MAX_AGE_SECONDS = 600;
+const SHOP_STATE_RE = /^[A-Za-z0-9_.-]{1,1024}$/;
+const SHOP_CODE_RE = /^[A-Za-z0-9._~+/=-]{1,2048}$/;
+const SHOP_OAUTH_ERROR_RE = /^[a-z_]{1,64}$/;
+const SHOP_AUTHORIZE_HOSTS = Object.freeze(['accounts.shop.app']);
+const SHOP_FINGERPRINT_RE = /^[0-9a-f]{64}$/;
+const SHOP_TERMS_VERSION_RE = /^[\x21-\x7e](?:[\x20-\x7e]{0,30}[\x21-\x7e])?$/;
+const SHOP_LABEL_MAX_CHARS = 128;
+// Each tap, review or sign-in costs a live store or Shop call: fewer than a page read.
+const SHOP_PAY_LIMIT = Object.freeze({ capacity: 6, refillPerSecond: 6 / 60 });
+// The callback's per-binding bucket: a code is used once; a few tries cover a double click.
+const SHOP_CALLBACK_LIMIT = Object.freeze({ capacity: 4, refillPerSecond: 4 / 600 });
+// The review's ship_to: the wallet's address as the backend reads it through (pivota-backend shop_pay_complete
+// _DESTINATION_KEYS). Shown to the link's holder on this page only; never logged, never kept here.
+const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_address', 'extended_address',
+  'address_locality', 'address_region', 'postal_code', 'address_country']);
 // The card choice, per link token: one Approve is up to 3 POSTs (the page retries a stale answer twice), and a buyer may
 // press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
+
+/** The authorize URL the backend minted: https, default port, no credentials, Shop's accounts host only. */
+function shopAuthorizeUrlAllowed(url) {
+  if (typeof url !== 'string' || url.length > 4096) return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === 'https:' && !u.username && !u.password && (u.port === '' || u.port === '443')
+    && SHOP_AUTHORIZE_HOSTS.includes(u.hostname.toLowerCase());
+}
+
+/** The binding this browser holds (its `__Host-` cookie), or null. Only the first one of that name counts. */
+function shopBindingOf(req) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== SHOP_BINDING_COOKIE) continue;
+    const value = part.slice(eq + 1).trim();
+    return SHOP_BINDING_RE.test(value) ? value : null;
+  }
+  return null;
+}
+
+function setShopBindingCookie(res, binding) {
+  res.append('Set-Cookie', `${SHOP_BINDING_COOKIE}=${binding}; Path=/; Max-Age=${SHOP_BINDING_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=Lax`);
+}
+
+function clearShopBindingCookie(res) {
+  res.append('Set-Cookie', `${SHOP_BINDING_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
+}
+
+const minorOrNull = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+
+/**
+ * The review the page may show, or null when it cannot be trusted whole: the store's money in one ISO currency, the
+ * total present, the instrument's label, the fingerprint and terms version the tap must echo, the tap's deadline.
+ */
+function shopReviewFor(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const currency = typeof body.currency === 'string' && /^[A-Z]{3}$/.test(body.currency) ? body.currency : null;
+  const total = minorOrNull(body.total_minor);
+  const label = typeof body.pay_with === 'string' && body.pay_with.length <= SHOP_LABEL_MAX_CHARS
+    && /^[^\u0000-\u001f\u007f]+$/.test(body.pay_with) ? body.pay_with : null;
+  const fingerprint = typeof body.checkout_fingerprint === 'string' && SHOP_FINGERPRINT_RE.test(body.checkout_fingerprint)
+    ? body.checkout_fingerprint : null;
+  const terms = typeof body.terms_version === 'string' && SHOP_TERMS_VERSION_RE.test(body.terms_version) ? body.terms_version : null;
+  const payBy = typeof body.pay_by === 'string' && Number.isFinite(Date.parse(body.pay_by)) ? new Date(Date.parse(body.pay_by)).toISOString() : null;
+  if (!currency || total === null || !label || !fingerprint || !terms) return null;
+  const src = body.ship_to && typeof body.ship_to === 'object' && !Array.isArray(body.ship_to) ? body.ship_to : {};
+  const shipTo = {};
+  for (const key of SHOP_SHIP_TO_KEYS) {
+    const v = src[key];
+    if (typeof v === 'string' && v.trim() !== '' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v)) shipTo[key] = v.trim();
+  }
+  const item = body.item && typeof body.item === 'object' && !Array.isArray(body.item) ? body.item : {};
+  const text = (v) => (typeof v === 'string' && v.trim() !== '' && v.length <= 300 && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim() : null);
+  return {
+    currency,
+    total_minor: total,
+    subtotal_minor: minorOrNull(body.subtotal_minor),
+    shipping_minor: minorOrNull(body.shipping_minor),
+    tax_minor: minorOrNull(body.tax_minor),
+    item: { name: text(item.name), variant: text(item.variant), quantity: Number.isSafeInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99 ? item.quantity : null },
+    ship_to: shipTo,
+    pay_with: label,
+    checkout_fingerprint: fingerprint,
+    terms_version: terms,
+    pay_by: payBy,
+  };
+}
+
+/** The Pay tap exactly as the page showed it, or null. */
+function shopTapOf(sent) {
+  if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return null;
+  const keys = Object.keys(sent).sort().join(',');
+  if (keys !== 'checkout_fingerprint,currency,instrument_label,terms_version,total_minor') return null;
+  if (!Number.isSafeInteger(sent.total_minor) || sent.total_minor < 0) return null;
+  if (typeof sent.currency !== 'string' || !/^[A-Z]{3}$/.test(sent.currency)) return null;
+  if (typeof sent.instrument_label !== 'string' || sent.instrument_label === '' || sent.instrument_label.length > SHOP_LABEL_MAX_CHARS) return null;
+  if (typeof sent.checkout_fingerprint !== 'string' || !SHOP_FINGERPRINT_RE.test(sent.checkout_fingerprint)) return null;
+  if (typeof sent.terms_version !== 'string' || !SHOP_TERMS_VERSION_RE.test(sent.terms_version)) return null;
+  return {
+    total_minor: sent.total_minor, currency: sent.currency, instrument_label: sent.instrument_label,
+    checkout_fingerprint: sent.checkout_fingerprint, terms_version: sent.terms_version,
+  };
+}
+
+/** The Shop Pay rail's POSTs (only while AGENPAS_SHOP_PAY_ENABLED is on). Raw path, exact shapes. */
+function isShopPayPost(req, path, env) {
+  return req.method === 'POST' && config.shopPay(env) && (SHOP_LOGIN_PATH_RE.test(path) || SHOP_PAY_PATH_RE.test(path)
+    || path === SHOP_CALLBACK_API_PATH);
+}
+
+/** The Shop Pay rail's GETs (only while AGENPAS_SHOP_PAY_ENABLED is on). */
+function isShopPayGet(path, env) {
+  return config.shopPay(env) && (SHOP_REVIEW_PATH_RE.test(path) || path === SHOP_CALLBACK_PAGE_PATH);
+}
 
 function isJsonContentType(req) {
   return String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() === 'application/json';
@@ -201,7 +333,7 @@ const RATE_LIMIT_RETRY_AFTER_SECONDS = 2;
 const LOG_SAMPLE_PER_MINUTE = 5;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 // The consent POST: its raw path, its body members and their shapes (view.js accepts the same offer shapes).
-const CONSENT_POST_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}\/consent$/;
+const CONSENT_POST_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/consent$/;
 const CONSENT_BODY_KEYS = Object.freeze(['step', 'offer_id', 'issued_at']);
 // `shipping_address`: the A2A address form is consent-gated too (the owner's decision, 11-20; view.js).
 const CONSENT_STEPS = new Set(['card_binding', 'approval', 'shipping_address']);
@@ -349,6 +481,29 @@ ${checkoutHeader}
 `;
 }
 
+// The Shop sign-in's callback page: static, its own script (assets/shop-callback.js) reads the query and posts it.
+const SHOP_CALLBACK_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<title>Signing in to Shop · AgenPaz</title>
+<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
+<link rel="stylesheet" href="/agenpas/assets/app.css">
+<script src="/agenpas/assets/shop-callback.js" defer></script>
+</head>
+<body>
+<div class="shell">
+${checkoutHeader}
+<main id="app" aria-live="polite"><section class="card"><p class="muted">Finishing your Shop sign-in…</p></section></main>
+</div>
+</body>
+</html>
+`;
+
 // Static wording only: nothing from the request is ever interpolated into HTML.
 const PAGES = Object.freeze({
   invalid: messageHtml("This link isn't valid", 'Please open the link exactly as the chat gave it to you, or ask the chat for a new one.'),
@@ -432,6 +587,10 @@ function createAgenpasRouter(deps = {}) {
   const tokenBuckets = createTokenBucketLimiter({ ...TOKEN_LIMIT, ...(limits.token || {}), now });
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
+  const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
+  const shopCallbackBuckets = createTokenBucketLimiter({ ...SHOP_CALLBACK_LIMIT, ...(limits.shopCallback || {}), now });
+  // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
+  const shopPayClient = deps.shopPay && typeof deps.shopPay.pay === 'function' ? deps.shopPay : null;
   const ipBuckets = createTokenBucketLimiter({ ...IP_LIMIT, ...(limits.ip || {}), now });
   const imageBuckets = createTokenBucketLimiter({ ...IMAGE_LIMIT, ...(limits.image || {}), now });
   const imageFetcher = deps.imageFetcher && typeof deps.imageFetcher.get === 'function' ? deps.imageFetcher : null;
@@ -519,7 +678,8 @@ function createAgenpasRouter(deps = {}) {
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
     const cardChoicePost = req.method === 'POST' && CARD_CHOICE_PATH_RE.test(req.path) && config.cardPicker(env);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !isConsentPost(req, env)) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !isConsentPost(req, env)
+      && !isShopPayPost(req, req.path, env)) {
       return next('router');
     }
     if (!isAgenpasOrigin(req, env)) return next('router');
@@ -582,6 +742,7 @@ function createAgenpasRouter(deps = {}) {
       // Only while the flag is on: off, the projection is called exactly as before.
       ...(consentOn ? { consentEnabled: true, legalHosts: config.legalHosts(env) } : {}),
       ...(config.cardPicker(env) ? { cardPicker: true } : {}),
+      ...(config.shopPay(env) ? { shopPay: true } : {}),
       ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw) => sealShipTo(config.linkSecret(env), purchaseId, raw) } : {}),
     };
   }
@@ -889,6 +1050,285 @@ function createAgenpasRouter(deps = {}) {
     return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
   });
 
+  // ---- THE SHOP PAY RAIL'S PAGE STEPS (pivota-backend ADR-036, S1 PR 5; only while AGENPAS_SHOP_PAY_ENABLED is on) ----
+  //
+  // THE BUYER'S CONSENT TO PAY RESTS HERE. The backend's review and Pay routes are scoped by the agent id only (they
+  // ignore the user ref), so the buyer binding is the link: every one of these calls the backend ONLY for a request
+  // carrying a valid, unexpired link signed for THIS purchase, and the sign-in start and the Pay tap only while the
+  // page's own FRESH read offers that very step. The callback is the one route without a link (Shop's redirect lands in
+  // a popup): the backend's signed state names the purchase, and the `__Host-` cookie set with the start binds it to the
+  // browser that started it.
+
+  /** The common gate of a link-bearing Shop Pay route. Answers and returns null, or returns the verified claims. */
+  function shopLinkGate(req, res, surface, { write }) {
+    const env = envOf();
+    setCommonHeaders(res);
+    const purchaseId = req.params.purchaseId;
+    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) {
+      tooMany(res, surface, 'rate_limited_ip');
+      return null;
+    }
+    if (!PURCHASE_ID_RE.test(purchaseId)) {
+      res.status(404).json({ error: 'link_invalid' });
+      return null;
+    }
+    if (write) {
+      // The card choice's cross-site defence: the exact public Origin, Sec-Fetch-Site same-origin when sent, JSON.
+      if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) {
+        logRefusal({ surface, reason: 'origin' });
+        res.status(403).json({ error: 'forbidden' });
+        return null;
+      }
+      const fetchSite = req.headers['sec-fetch-site'];
+      if (fetchSite !== undefined && firstString(fetchSite) !== 'same-origin') {
+        logRefusal({ surface, reason: 'sec_fetch_site' });
+        res.status(403).json({ error: 'forbidden' });
+        return null;
+      }
+      if (!req._body && !isJsonContentType(req)) {
+        logRefusal({ surface, reason: 'unsupported_media_type' });
+        res.status(415).json({ error: 'unsupported_media_type' });
+        return null;
+      }
+    }
+    const token = firstString(req.headers[LINK_HEADER]);
+    const verdict = verify(token, purchaseId);
+    if (!verdict.ok) {
+      logRefusal({ surface, reason: verdict.reason });
+      if (verdict.reason === REASON.noSecret) res.status(503).json({ error: 'unavailable' });
+      else if (verdict.reason === REASON.expired) res.status(410).json({ error: 'link_expired', link_ttl_minutes: config.linkTtlMinutes(env) });
+      else res.status(404).json({ error: 'link_invalid' });
+      return null;
+    }
+    if (!shopPayBuckets.allow(`s:${digest(token)}`)) {
+      tooMany(res, surface, 'rate_limited_token');
+      return null;
+    }
+    return verdict.claims;
+  }
+
+  function shopUnavailable(res, surface, code) {
+    log('warn', { surface, outcome: 'unavailable', reason: code || 'unknown' });
+    res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+    return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
+  }
+
+  /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the 2 s cache. */
+  async function shopFreshView(req, res, claims, surface) {
+    const env = envOf();
+    forgetRead(claims, false);
+    const current = await readOnce(backendReader, claims, false, { wantsAddress: false, fresh: true });
+    if (current && current.kind === 'not_found') {
+      res.status(404).json({ error: 'not_found' });
+      return null;
+    }
+    if (!current || current.kind !== 'accepted') {
+      shopUnavailable(res, surface, current && current.code);
+      return null;
+    }
+    return projectPurchaseView(current.purchase, viewOptions(env, req.params.purchaseId, claims, req));
+  }
+
+  /** The step the fresh read offers, of that kind, or null. */
+  function offeredShopStep(view, kind) {
+    const screen = kind === 'wallet_sign_in' ? 'shop_sign_in' : 'shop_pay_review';
+    return view && view.screen === screen && view.shop_step && view.shop_step.kind === kind ? view.shop_step : null;
+  }
+
+  // THE SIGN-IN START: the body is exactly {}. The rail's terms must be on record (the page offers them with this step).
+  router.post('/agenpas/api/p/:purchaseId/shop-login', async (req, res) => {
+    const surface = 'shop_login';
+    const claims = shopLinkGate(req, res, surface, { write: true });
+    if (!claims) return undefined;
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
+    const sent = parsed.body;
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent) || Object.keys(sent).length !== 0) {
+      logRefusal({ surface, reason: 'invalid_body' });
+      return res.status(400).json({ error: 'invalid_request' });
+    }
+    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const view = await shopFreshView(req, res, claims, surface);
+    if (!view) return undefined;
+    const step = offeredShopStep(view, 'wallet_sign_in');
+    if (!step) {
+      logRefusal({ surface, reason: 'not_offered' });
+      return res.status(409).json({ error: 'sign_in_not_offered' });
+    }
+    if (step.consent_pending) {
+      logRefusal({ surface, reason: 'consent_required' });
+      return res.status(409).json({ error: 'consent_required' });
+    }
+    let answer;
+    try {
+      answer = await shopPayClient.startLogin(claims);
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    forgetRead(claims, false);
+    if (answer && answer.kind === 'ok') {
+      const { authorize_url: url, binding, expires_at: expiresAt } = answer.body;
+      // Never a URL of another host, never a binding of another shape: the page would open it, the cookie would carry it.
+      if (!shopAuthorizeUrlAllowed(url) || !SHOP_BINDING_RE.test(binding) || !Number.isFinite(Date.parse(expiresAt))) {
+        return shopUnavailable(res, surface, 'start_unusable');
+      }
+      setShopBindingCookie(res, binding);
+      log('info', { surface, outcome: 'started' });
+      return res.status(200).json({ authorize_url: new URL(url).href, expires_at: new Date(Date.parse(expiresAt)).toISOString() });
+    }
+    if (answer && answer.kind === 'refused' && (answer.code === 'login_closed' || answer.code === 'consent_required')) {
+      logRefusal({ surface, reason: answer.code });
+      return res.status(409).json({ error: answer.code === 'login_closed' ? 'sign_in_not_offered' : 'consent_required' });
+    }
+    if (answer && answer.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    return shopUnavailable(res, surface, answer && answer.code);
+  });
+
+  // THE CALLBACK PAGE: Shop's redirect lands here (in the popup). Static HTML; its script posts what Shop sent to the
+  // route below and says what happened. The query (Shop's code) is never logged, and the page drops it from history.
+  router.get(SHOP_CALLBACK_PAGE_PATH, (req, res, next) => {
+    const env = envOf();
+    if (!config.shopPay(env)) return next('router');
+    setPageHeaders(res, env);
+    // This page opens nothing: no popup handle is kept on it, whatever opened it.
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.type('html');
+    return res.status(200).send(SHOP_CALLBACK_HTML);
+  });
+
+  // THE CALLBACK: exactly {state, code} or {state, error}, with this browser's binding cookie. One answer, then the
+  // cookie goes (a code is used once), unless the backend could not be reached (the page may try again).
+  router.post(SHOP_CALLBACK_API_PATH, async (req, res) => {
+    const env = envOf();
+    const surface = 'shop_callback';
+    setCommonHeaders(res);
+    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
+    if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) {
+      logRefusal({ surface, reason: 'origin' });
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (fetchSite !== undefined && firstString(fetchSite) !== 'same-origin') {
+      logRefusal({ surface, reason: 'sec_fetch_site' });
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    if (!req._body && !isJsonContentType(req)) return res.status(415).json({ error: 'unsupported_media_type' });
+    const binding = shopBindingOf(req);
+    if (!binding) {
+      // Another browser, or a sign-in started more than 10 minutes ago: start it again from the page.
+      logRefusal({ surface, reason: 'no_binding' });
+      return res.status(409).json({ error: 'login_invalid' });
+    }
+    if (!shopCallbackBuckets.allow(`b:${digest(binding)}`)) return tooMany(res, surface, 'rate_limited_binding');
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
+    const sent = parsed.body;
+    const keys = sent && typeof sent === 'object' && !Array.isArray(sent) ? Object.keys(sent).sort().join(',') : '';
+    const state = sent && typeof sent.state === 'string' && SHOP_STATE_RE.test(sent.state) ? sent.state : null;
+    let call = null;
+    if (state && keys === 'code,state' && typeof sent.code === 'string' && SHOP_CODE_RE.test(sent.code)) {
+      call = { state, binding, code: sent.code };
+    } else if (state && keys === 'error,state' && typeof sent.error === 'string' && SHOP_OAUTH_ERROR_RE.test(sent.error)) {
+      call = { state, binding, error: sent.error };
+    }
+    if (!call) {
+      logRefusal({ surface, reason: 'invalid_body' });
+      return res.status(400).json({ error: 'login_invalid' });
+    }
+    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    let answer;
+    try {
+      answer = await shopPayClient.finishLogin(call);
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    if (answer && answer.kind === 'ok') {
+      clearShopBindingCookie(res);
+      log('info', { surface, outcome: 'signed_in' });
+      return res.status(200).json({ signed_in: true });
+    }
+    if (answer && answer.kind === 'refused') {
+      clearShopBindingCookie(res);
+      logRefusal({ surface, reason: answer.code });
+      const status = answer.status === 400 || answer.status === 404 || answer.status === 409 ? answer.status : 409;
+      return res.status(status).json({ error: answer.code });
+    }
+    return shopUnavailable(res, surface, answer && answer.code);
+  });
+
+  // THE REVIEW: the store's checkout as the buyer will pay it, read live by the backend with the buyer's Shop token.
+  router.get('/agenpas/api/p/:purchaseId/shop-review', async (req, res) => {
+    const surface = 'shop_review';
+    const claims = shopLinkGate(req, res, surface, { write: false });
+    if (!claims) return undefined;
+    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const view = await shopFreshView(req, res, claims, surface);
+    if (!view) return undefined;
+    if (!offeredShopStep(view, 'pay_confirm')) {
+      logRefusal({ surface, reason: 'not_offered' });
+      return res.status(409).json({ error: 'review_not_offered' });
+    }
+    let answer;
+    try {
+      answer = await shopPayClient.review(claims);
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    if (answer && answer.kind === 'ok') {
+      const review = shopReviewFor(answer.body);
+      if (!review) return shopUnavailable(res, surface, 'review_unusable');
+      log('info', { surface, outcome: 'served' });
+      return res.status(200).json(review);
+    }
+    if (answer && answer.kind === 'refused' && (answer.code === 'review_closed' || answer.code === 'checkout_changed')) {
+      logRefusal({ surface, reason: answer.code });
+      return res.status(409).json({ error: answer.code });
+    }
+    if (answer && answer.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    return shopUnavailable(res, surface, answer && answer.code);
+  });
+
+  // THE PAY TAP: exactly what the review showed. A valid, unexpired link for THIS purchase (shopLinkGate) and the fresh
+  // read offering the review, or nothing is sent. The backend records the tap; its sender re-reads the checkout and
+  // completes it only if it still matches this tap exactly.
+  router.post('/agenpas/api/p/:purchaseId/shop-pay', async (req, res) => {
+    const surface = 'shop_pay';
+    const claims = shopLinkGate(req, res, surface, { write: true });
+    if (!claims) return undefined;
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
+    const tap = shopTapOf(parsed.body);
+    if (!tap) {
+      logRefusal({ surface, reason: 'invalid_body' });
+      return res.status(400).json({ error: 'pay_invalid' });
+    }
+    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const view = await shopFreshView(req, res, claims, surface);
+    if (!view) return undefined;
+    if (!offeredShopStep(view, 'pay_confirm')) {
+      logRefusal({ surface, reason: 'not_offered' });
+      return res.status(409).json({ error: 'pay_not_offered' });
+    }
+    let answer;
+    try {
+      answer = await shopPayClient.pay(claims, tap);
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    forgetRead(claims, false);
+    if (answer && answer.kind === 'ok') {
+      log('info', { surface, outcome: 'accepted' });
+      return res.status(202).json({ accepted: true });
+    }
+    if (answer && answer.kind === 'refused' && (answer.code === 'pay_closed' || answer.code === 'pay_invalid')) {
+      // pay_invalid at the backend: most often the terms version moved on; the page reads the review again.
+      logRefusal({ surface, reason: answer.code });
+      return res.status(409).json({ error: answer.code === 'pay_closed' ? 'pay_not_offered' : 'review_changed' });
+    }
+    if (answer && answer.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    return shopUnavailable(res, surface, answer && answer.code);
+  });
+
   // THE CONSENT POST (only reached while AGENPAS_CONSENT_ENABLED is on: the gate above). Cross-site defence first, before
   // any token or body work: the exact public Origin, Sec-Fetch-Site same-origin and a JSON content type (a plain HTML
   // form can send none of these, and no CORS preflight is ever answered on this host). Then the link, the buckets,
@@ -1070,8 +1510,8 @@ function rawPathOf(req) {
 const ADMITTED_PATHS = [
   // Any id of plain characters: a well-formed one is the page, anything else the router's friendly "isn't valid" page.
   /^\/agenpas\/p\/[A-Za-z0-9_-]{1,64}$/,
-  /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}$/,
-  /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}\/image$/,
+  /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}$/,
+  /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/image$/,
 ];
 const DEV_PATHS = [/^\/agenpas\/dev\/start$/];
 const UNSAFE_PATH_RE = /[%\\]|\.\.|\/\/|\/\.(?:\/|$)/;
@@ -1087,10 +1527,12 @@ function admitted(req, env) {
   const raw = rawPathOf(req);
   if (UNSAFE_PATH_RE.test(raw)) return false;
   if (req.method === 'POST') {
-    return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw));
+    return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
+      || isShopPayPost(req, raw, env);
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (ASSET_PATHS.has(raw) || ADMITTED_PATHS.some((re) => re.test(raw))) return true;
+  if (isShopPayGet(raw, env)) return true;
   return config.devFixturesEnabled(env) && isLoopbackHost(req) && DEV_PATHS.some((re) => re.test(raw));
 }
 

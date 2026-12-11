@@ -32305,6 +32305,21 @@ function buildAgenpasPurchaseReader(log, deps = {}) {
   });
 }
 
+// The Shop Pay rail's page steps (pivota-backend ADR-036): the Shop sign-in, the review and the Pay tap, server to
+// server with their two DEDICATED keys (AGENPAS_SHOP_PAY_LOGIN_KEY, AGENPAS_SHOP_PAY_CHECKOUT_KEY, read per call).
+// Only reached while AGENPAS_SHOP_PAY_ENABLED is on (src/agenpas/router.js).
+function buildAgenpasShopPayClient(log, deps = {}) {
+  const { createBackendShopPayClient } = require('./agenpas/shopPay');
+  const agenpasConfig = require('./agenpas/config');
+  return createBackendShopPayClient({
+    baseUrl: deps.baseUrl || PIVOTA_API_BASE,
+    fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
+    loginKey: () => agenpasConfig.shopPayLoginKey(),
+    checkoutKey: () => agenpasConfig.shopPayCheckoutKey(),
+    logger: log,
+  });
+}
+
 // AgenPas consent (docs/agenpas.md, "Terms and privacy consent"): the buyer's acceptance of the terms, recorded
 // server-to-server with its OWN key (AGENPAS_INTERNAL_CONSENT_KEY, read per call; the read key stays read-only). Only
 // reached while AGENPAS_CONSENT_ENABLED is on.
@@ -39462,6 +39477,7 @@ app.use((req, res, next) => {
 app.use(require('./agenpas/router').createAgenpasRouter({
   reader: buildAgenpasPurchaseReader(logger),
   consentWriter: buildAgenpasConsentWriter(logger),
+  shopPay: buildAgenpasShopPayClient(logger),
   // The product image: fetched server-side from the URL the backend names, public addresses only (DNS pinned), no
   // redirects (src/agenpas/productImage.js). Never through privateBackendHop: this is a store's host, not ours.
   imageFetcher: require('./agenpas/productImage').createProductImageFetcher({ fetchImpl: createPublicNetworkFetch() }),

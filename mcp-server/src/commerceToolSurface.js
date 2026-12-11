@@ -385,13 +385,19 @@ function isConsentGatedAction(action) {
     && typeof action.action_url !== "string" && typeof action.url !== "string");
 }
 
+/** The steps the buyer takes ON the AgenPas page itself (no handoff URL of their own). */
+const AGENPAS_PAGE_ACTION_KINDS = new Set(["card_choice", "wallet_sign_in", "pay_confirm"]);
+
 /**
  * A next_action whose step is ON the AgenPas page itself, with no handoff URL of its own: the A2A rail's card choice
  * (pivota-backend docs/agent_purchases_routes.md, `kind: "card_choice"`): the worker waits for the buyer to confirm (or
- * add) the paying card before any token. The buyer's way there is THEIR AgenPas link, as for a consent-gated step.
+ * add) the paying card before any token; and the Shop Pay rail's two steps (ADR-036 D1): `wallet_sign_in` (the buyer
+ * signs in to Shop) and `pay_confirm` (the buyer confirms the store's total). The buyer's way there is THEIR AgenPas
+ * link, as for a consent-gated step.
  */
 function isAgenpasPageAction(action) {
-  return Boolean(action && typeof action === "object" && !Array.isArray(action) && action.kind === "card_choice"
+  return Boolean(action && typeof action === "object" && !Array.isArray(action)
+    && AGENPAS_PAGE_ACTION_KINDS.has(action.kind)
     && typeof action.action_url !== "string" && typeof action.url !== "string");
 }
 
@@ -2250,7 +2256,7 @@ export function toToolError(error) {
       body.message = "This idempotency_key already opened a purchase, for details that no longer match this call (the catalog may have changed since).";
       body.recovery = "the purchase for this key may exist: check it before starting another; use a new idempotency_key only for a different purchase the buyer asked for";
       // The backend names that purchase (the caller's own: its key lookup is scoped to the agent and the buyer).
-      if (typeof error.detail.purchase_id === "string" && /^(?:ap|rp)_[0-9a-f]{24}$/.test(error.detail.purchase_id)) {
+      if (typeof error.detail.purchase_id === "string" && /^(?:ap|rp|sp)_[0-9a-f]{24}$/.test(error.detail.purchase_id)) {
         body.detail.purchase_id = error.detail.purchase_id;
         body.recovery = "this key already opened the purchase in detail.purchase_id: read it with get_order before starting another; use a new idempotency_key only for a different purchase the buyer asked for";
       }

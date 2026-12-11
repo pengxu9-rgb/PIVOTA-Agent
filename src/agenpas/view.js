@@ -63,7 +63,22 @@ const CONSENT_STEP_FOR_STATE = Object.freeze({
 // `shipping_address`: the A2A rail's address form is a consent-gated step too (the owner's decision, 11-20): it has no
 // state of its own (`routing` while the rail waits for the buyer's contact) and no hosted page; what the gate holds
 // back is the form itself (docs/agenpas.md, "Shipping address").
-const GATED_KINDS = new Set(['card_binding', 'approval', 'shipping_address']);
+const GATED_KINDS = new Set(['card_binding', 'approval', 'shipping_address', 'wallet_sign_in']);
+
+// ---- the Shop Pay rail (pivota-backend ADR-036) --------------------------------------------------------------------
+// The buyer's steps on this rail, by state. `wallet_sign_in` (sign in to Shop) and `pay_confirm` (the store's total,
+// then Pay) are steps ON THIS PAGE: the backend's next_action for them carries no URL, by construction. `authenticate`
+// is the store's own escalation page, on the store, its www sibling or shop.app (the backend's sender vets it the same).
+const SHOP_PAY_KIND_FOR_STATE = Object.freeze({
+  needs_payment_method: 'wallet_sign_in',
+  awaiting_buyer_authorization: 'pay_confirm',
+  placing: 'authenticate',
+});
+const SHOP_PAY_PAGE_KINDS = new Set(['wallet_sign_in', 'pay_confirm']);
+// The sign-in is the rail's consent step (the backend refuses to start it without one). The Pay tap carries the terms
+// version itself, so no other step asks for a consent here.
+const SHOP_PAY_CONSENT_STEP_FOR_STATE = Object.freeze({ needs_payment_method: 'wallet_sign_in' });
+const SHOP_PAY_STEP_HOSTS = Object.freeze(['shop.app']);
 // The backend's consent block: versions are at most 32 printable characters (no space at either end); the offer id is
 // the backend's HMAC in hex or base64(url); issued_at is echoed back EXACTLY (it is an HMAC input), so only an
 // ISO-8601 UTC instant is accepted.
@@ -173,6 +188,21 @@ const POST_CHECKOUT_GENERIC_CODES = new Set(['checkout_failed', 'checkout_expire
   'vic_checkout_failed', 'checkout_create_failed']);
 const POST_CHECKOUT_CODES = new Set([...POST_CHECKOUT_GENERIC_CODES, 'approval_window_lapsed']);
 
+// The Shop Pay rail's codes (pivota-backend services/payment_orchestration/shop_pay_rail_worker.py, shop_pay_complete.py).
+// Held after its one complete was journalled (`completing`, unified `placing`): the order may exist. Its `held_read_*`
+// family (a read that failed) is unlisted on purpose: an unrecognised code from placing on is already read as held.
+const SHOP_PAY_HELD_CODES = [
+  'complete_outcome_unknown', 'complete_refused_unproven', 'held_complete_answer_unknown', 'held_waiting_on_store',
+  'held_buyer_step_unvetted', 'held_token_gone', 'held_settle_not_written', 'held_answer_other_checkout',
+];
+// Failed with NO complete ever sent (a store checkout charges nothing until it is completed; the worker ends these in
+// `building_checkout`): the create's outcome unknown, a cart link or checkout the rail could not use. NOT
+// `complete_declined`: it follows a SENT complete (and is never written while the backend's NOTHING_CHARGED_CODES is
+// empty), so "no order was sent" would be false; unlisted, a failed row with it reads "checking".
+const SHOP_PAY_FAILED_CODES = [
+  'create_outcome_unknown', 'cart_link_unreadable', 'checkout_unstorable', 'checkout_read_mismatch',
+];
+
 /** Terminal, nothing submitted to the store. */
 const FAILED_CODES = new Set([
   'checkout_contact_incomplete', 'checkout_relay_refused', 'checkout_lock_invalid', 'checkout_price_missing',
@@ -202,6 +232,7 @@ const FAILED_CODES = new Set([
   'operator_confirmed_declined',
   // REAP (pivota-backend services/reap_agentic_purchase.py): only the codes written BEFORE any Reap checkout exists.
   ...REAP_FAILED_CODES,
+  ...SHOP_PAY_FAILED_CODES,
 ]);
 
 /**
@@ -246,6 +277,7 @@ const HELD_CODES = new Set([
   'vic_held',
   // The Reap rail's (see above).
   ...REAP_HELD_CODES,
+  ...SHOP_PAY_HELD_CODES,
 ]);
 
 /** On a COMPLETED purchase: the order IS placed, but the merchant's order number was not kept (withheld because it
@@ -258,7 +290,9 @@ const COMPLETED_REFERENCE_CODES = new Set(['checkout_order_reference_withheld', 
  * They never override a HELD code (HELD is decided first). Anomalies (`transition_refused`, `rail_refused`,
  * `no_step_for_state`, `vic_order_step_disabled`, `checkout_answer_unrecognised`) are deliberately NOT here: from
  * placing on they keep the checking wording. */
-const PROGRESS_CODES = new Set(['checkout_placing', 'checkout_ready', 'checkout_read', 'await_read', 'reconciled']);
+// `waiting_on_buyer_step`: the Shop Pay rail's complete waits for the buyer on the store's page (its `authenticate`).
+const PROGRESS_CODES = new Set(['checkout_placing', 'checkout_ready', 'checkout_read', 'await_read', 'reconciled',
+  'waiting_on_buyer_step']);
 
 /** Paused before the checkout step; not terminal. */
 const PARKED_CODES = new Set(['checkout_step_disabled', 'checkout_schema_incomplete']);
@@ -943,12 +977,33 @@ function merchantOrderUrlAllowed(url, merchantDomain) {
   return host === merchantDomain || host.endsWith(`.${merchantDomain}`);
 }
 
-/** The rail a body is on: 'reap' when ANY of its fields says so (fail closed), 'a2a', or null. */
+/**
+ * The rail a body is on: 'reap' when ANY of its fields says so (fail closed), then 'shop_pay' (pivota-backend ADR-036)
+ * only when NO field says another rail, then 'a2a', or null.
+ */
 function railOf(src, detail, purchaseId) {
   const ids = [src.rail_purchase_id, detail.id, purchaseId].filter((v) => typeof v === 'string');
   if (src.rail === 'reap' || detail.rail === 'reap' || ids.some((v) => v.startsWith('rp_'))) return 'reap';
+  const saysShopPay = src.rail === 'shop_pay' || detail.rail === 'shop_pay' || ids.some((v) => v.startsWith('sp_'));
+  const saysA2aToo = src.rail === 'a2a' || detail.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'));
+  if (saysShopPay) return saysA2aToo ? null : 'shop_pay';
   if (src.rail === 'a2a' || ids.some((v) => v.startsWith('ap_'))) return 'a2a';
   return null;
+}
+
+/** The store's escalation page on the Shop Pay rail: https, default port, no credentials, on the store, www or shop.app. */
+function shopPayStepUrlAllowed(url, merchantDomain) {
+  if (typeof url !== 'string' || url.length > 4096 || !merchantDomain) return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port !== '' && u.port !== '443')) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  const apex = merchantDomain.startsWith('www.') ? merchantDomain.slice(4) : merchantDomain;
+  return host === apex || host === `www.${apex}` || SHOP_PAY_STEP_HOSTS.includes(host);
 }
 
 /** Any of its fields says A2A (whatever the others say). */
@@ -1046,6 +1101,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
+  shopPay = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1070,14 +1126,21 @@ function buildView(body, {
 
   // The buyer's action: the unified `next_action`, or a flatter `action` / `buyer_action`.
   const rawAction = [src.next_action, src.action, src.buyer_action].find(isPlainObject) || null;
+  const rail = railOf(src, detail, purchaseId);
+  const shopPayRail = rail === 'shop_pay';
   let action = null;
-  const expectedKind = ACTION_KIND_FOR_STATE[state] || null;
-  if (rawAction && expectedKind && rawAction.kind === expectedKind) {
+  const expectedKind = (shopPayRail ? SHOP_PAY_KIND_FOR_STATE : ACTION_KIND_FOR_STATE)[state] || null;
+  if (rawAction && expectedKind && rawAction.kind === expectedKind && !SHOP_PAY_PAGE_KINDS.has(expectedKind)) {
     const url = typeof rawAction.url === 'string' ? rawAction.url : rawAction.action_url;
-    const expires = isoOrNull(rawAction.expires_at, nowMs);
+    // The Shop Pay rail's escalation page has no deadline of the backend's (the store keeps its own): its host rule only.
+    const expires = shopPayRail ? { iso: null, past: false } : isoOrNull(rawAction.expires_at, nowMs);
     // A page with no readable deadline is not shown: the buyer could be sent to a page that has silently lapsed.
     // The URL goes out in its PARSED, re-serialized form (what the allowlist judged), never the raw string.
-    if (isAllowedHostedUrl(url, hostedHosts) && expires.iso && !expires.past) {
+    if (shopPayRail) {
+      if (shopPay && shopPayStepUrlAllowed(url, merchantDomain)) {
+        action = { kind: expectedKind, url: new URL(url).href, expires_at: null, open_mode: 'popup' };
+      }
+    } else if (isAllowedHostedUrl(url, hostedHosts) && expires.iso && !expires.past) {
       action = { kind: expectedKind, url: new URL(url).href, expires_at: expires.iso, open_mode: embed ? 'embed' : 'popup' };
     }
   }
@@ -1089,11 +1152,12 @@ function buildView(body, {
   const block = consentBlockOf(src.consent !== undefined ? src.consent : detail.consent, legalHosts);
   const buyerStep = [src.buyer_step, detail.buyer_step].find(isPlainObject) || null;
   const marked = Boolean((rawAction && rawAction.consent_required === true) || (buyerStep && buyerStep.consent_required === true));
-  const rail = railOf(src, detail, purchaseId);
-  const gated = GATED_KINDS.has(expectedKind) && (rail === 'reap' || marked || Boolean(block && block.required));
+  // The Shop Pay rail's sign-in is ALWAYS a consent step (the backend refuses to start it without one).
+  const gated = GATED_KINDS.has(expectedKind)
+    && (rail === 'reap' || shopPayRail || marked || Boolean(block && block.required));
   const satisfiedFor = (step) => Boolean(block && block.satisfied && block.step === step);
   if (gated && !satisfiedFor(expectedKind)) action = null;
-  const consentStep = CONSENT_STEP_FOR_STATE[state] || null;
+  const consentStep = (shopPayRail ? SHOP_PAY_CONSENT_STEP_FOR_STATE : CONSENT_STEP_FOR_STATE)[state] || null;
   const offerable = consentEnabled && consentStep && !satisfiedFor(consentStep) && isOfferable(block, consentStep);
   // Gated, unsatisfied and nothing the buyer can accept here (the flag off, an incomplete block, no block at all):
   // "not available right now". Never a dead approve screen.
@@ -1175,11 +1239,33 @@ function buildView(body, {
     }
   }
   if (cardChoice) screen = 'choose_card';
+  // THE SHOP PAY RAIL'S PAGE STEPS (ADR-036 D1): the sign-in and the review + Pay, each only while the backend offers it
+  // (a next_action of its kind, with no URL and a deadline ahead), never while held or final, and only with
+  // AGENPAS_SHOP_PAY_ENABLED on (off: "not available right now"). The sign-in needs the rail's consent: unaccepted, the
+  // terms are offered with it (`consent_pending`, one tap agrees and signs in), or, when they cannot be offered, the step
+  // is "not available right now". Without a step: the Pay tap is in (or the step lapsed and the purchase will end), so
+  // the page says the order is being placed; before the sign-in, that things are being got ready.
+  let shopStep = null;
+  if (shopPayRail && !terminal && !held && SHOP_PAY_PAGE_KINDS.has(expectedKind)) {
+    const raw = rawAction && rawAction.kind === expectedKind && typeof rawAction.url !== 'string'
+      && typeof rawAction.action_url !== 'string' ? rawAction : null;
+    const expires = raw ? isoOrNull(raw.expires_at, nowMs) : null;
+    const signIn = expectedKind === 'wallet_sign_in';
+    if (!shopPay) screen = 'unavailable';
+    else if (!raw || !expires.iso || expires.past) screen = signIn ? 'preparing' : 'placing';
+    else if (signIn && !satisfiedFor('wallet_sign_in') && !offerable) screen = 'unavailable';
+    else {
+      shopStep = { kind: expectedKind, expires_at: expires.iso };
+      if (signIn && !satisfiedFor('wallet_sign_in')) shopStep.consent_pending = true;
+      screen = signIn ? 'shop_sign_in' : 'shop_pay_review';
+    }
+  }
   // THE ADDRESS, BEFORE THE APPROVAL: with the flag on, an A2A buyer accepts the approval's terms and approves only beside the
   // address the checkout would be sent. No address: no terms, no card choice, no hosted page. (A choice already confirmed, or
   // a new card already asked for, asks nothing more here.) A rail no field names counts as A2A, and so does one the fields
   // disagree on: only a body that is the Reap rail's in every field is not asked.
-  const needsAddress = shipTo && (rail !== 'reap' || saysA2a(src, detail, purchaseId));
+  // The Shop Pay rail has no approval step here: the store's total is confirmed on its own review screen.
+  const needsAddress = shipTo && !shopPayRail && (rail !== 'reap' || saysA2a(src, detail, purchaseId));
   const address = needsAddress && pageShowsShipTo ? shipToFor(src.ship_to) : null;
   // What the page sends back with a write once it has DRAWN this address (router.js): of the values as they were sent here.
   const seal = address && typeof sealShipTo === 'function' ? sealShipTo(src.ship_to) : null;
@@ -1192,7 +1278,7 @@ function buildView(body, {
   }
   const shippingConsentScreen = shippingOfferable && screen === 'shipping_address';
   const consentScreen = screen === 'add_card' || screen === 'approve' || screen === 'confirming_total'
-    || screen === 'choose_card' || shippingConsentScreen;
+    || screen === 'choose_card' || screen === 'shop_sign_in' || shippingConsentScreen;
   const offeredStep = shippingConsentScreen ? SHIPPING_STEP : consentStep;
   let consent = null;
   let record = null;
@@ -1245,6 +1331,8 @@ function buildView(body, {
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).
   if (cardChoice) view.card_choice = cardChoice;
+  // Only on the Shop Pay rail's two page steps: otherwise no member at all (and never with its flag off).
+  if (shopStep) view.shop_step = shopStep;
   // Only where the buyer is asked to approve (or has just chosen the card): otherwise no member at all.
   if (address && (screen === 'approve' || screen === 'choose_card' || (screen === 'confirming_total' && consent))) {
     view.ship_to = address;
