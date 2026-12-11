@@ -36630,6 +36630,27 @@ function registerUcpBuyerAgentProfileRoute() {
     }
   });
 
+  // GET /.well-known/ucp-agent-shop-pay — the Shop Pay rail's SECOND profile (pivota-backend ADR-036 D5): it says Pivota
+  // completes a checkout with Shop Pay only, after the buyer's sign-in and confirmation. Served only while the buyer
+  // profile is on AND the rail's page flag (AGENPAS_SHOP_PAY_ENABLED, src/agenpas/config.js shopPay) is on: off, not
+  // this route at all (Express's own 404). Its self-reference comes ONLY from UCP_AGENT_SHOP_PAY_PROFILE_URL.
+  app.get('/.well-known/ucp-agent-shop-pay', async (req, res, next) => {
+    // eslint-disable-next-line global-require
+    if (!isUcpBuyerAgentProfileEnabled() || !require('./agenpas/config').shopPay()) return next();
+    try {
+      // eslint-disable-next-line global-require
+      const { buildUcpShopPayAgentProfile } = require('./services/ucpBuyerAgentProfile');
+      const profileUrl = firstNonEmptyString(process.env.UCP_AGENT_SHOP_PAY_PROFILE_URL);
+      const profile = buildUcpShopPayAgentProfile(profileUrl ? { profileUrl } : {});
+      res.setHeader('content-type', 'application/json');
+      res.setHeader('cache-control', 'public, max-age=300');
+      return res.status(200).json(profile);
+    } catch (err) {
+      logger.error({ err: err?.message || String(err), surface: 'ucp_buyer_agent' }, 'UCP Shop Pay agent profile route failed');
+      return res.status(503).json({ error: 'ucp_buyer_agent_profile_unavailable' });
+    }
+  });
+
   // GET /.well-known/ucp-agent-catalog-draft — the DRAFT-version profile used only for Shopify Global Catalog
   // lookups that carry Promoted Placements attribution (mcp-server/src/shopifyCatalogAttribution.js). Catalog
   // capabilities only: no cart, no checkout. Lit only while SHOPIFY_CATALOG_ATTRIBUTION is shadow or enforce, or the

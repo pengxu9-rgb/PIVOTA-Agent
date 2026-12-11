@@ -1333,6 +1333,9 @@ function buildView(body, {
   if (cardChoice) view.card_choice = cardChoice;
   // Only on the Shop Pay rail's two page steps: otherwise no member at all (and never with its flag off).
   if (shopStep) view.shop_step = shopStep;
+  // The Shop Pay rail, with its flag on: the page words its totals as exact (the store's, not a maximum) and its card
+  // note as Shop Pay's. Otherwise no member at all.
+  if (shopPayRail && shopPay) view.wallet = 'shop_pay';
   // Only where the buyer is asked to approve (or has just chosen the card): otherwise no member at all.
   if (address && (screen === 'approve' || screen === 'choose_card' || (screen === 'confirming_total' && consent))) {
     view.ship_to = address;

@@ -214,7 +214,8 @@
     var items = typeof a.unit_price_minor === 'number' ? money(a.unit_price_minor * qty, view.currency) : null;
     var quoted = money(a.quoted_total_minor, view.currency);
 
-    if (open && quoted) {
+    // Shop Pay: the store's own total, exactly what the buyer pays (never a maximum they approve).
+    if (open && quoted && view.wallet !== 'shop_pay') {
       append(card, el('p', 'hero-cap', (view.state === 'placing' ? 'You approved up to ' : "You'll approve up to ") + quoted));
     }
     if (view.merchant_domain) append(card, el('p', 'hero-store', view.merchant_domain));
@@ -1708,34 +1709,29 @@
       }
       return card;
     }
+    // The item and the store's breakdown are in the panel above: here only what the tap pays, where to and with what,
+    // all from the store's checkout read just now.
+    var total = money(review.total_minor, review.currency);
     var rows = el('dl', 'rows');
-    function row(label, value, strong) {
-      if (value === null || value === undefined || value === '') return;
-      var r = el('div', strong ? 'row total' : 'row');
-      append(r, el('dt', null, label), el('dd', null, value));
-      rows.appendChild(r);
-    }
-    var item = review.item || {};
-    row('Item', [item.name, item.variant].filter(Boolean).join(' · ') + (item.quantity > 1 ? ' × ' + item.quantity : ''));
-    row('Subtotal', money(review.subtotal_minor, review.currency));
-    row('Shipping', money(review.shipping_minor, review.currency));
-    row('Tax', money(review.tax_minor, review.currency));
-    row('Total', money(review.total_minor, review.currency), true);
-    card.appendChild(rows);
+    var totalRow = el('div', 'row');
+    append(totalRow, el('dt', null, 'Total'), el('dd', null, total));
+    rows.appendChild(totalRow);
     var lines = shipToLines(review.ship_to);
     if (lines.length) {
-      var ship = el('dl', 'rows');
       var shipRow = el('div', 'row');
-      var dd = el('dd');
-      lines.forEach(function (line) { append(dd, el('span', 'line', line)); });
+      var dd = el('dd', 'ship-to');
+      lines.forEach(function (line) { append(dd, append(el('span', 'ship-to-line'), el('bdi', 'ship-to-part', line))); });
       append(shipRow, el('dt', null, 'Ship to'), dd);
-      card.appendChild(append(ship, shipRow));
+      rows.appendChild(shipRow);
     }
-    var payRows = el('dl', 'rows');
     var payRow = el('div', 'row');
     append(payRow, el('dt', null, 'Pay with'), el('dd', null, review.pay_with));
-    card.appendChild(append(payRows, payRow));
-    var total = money(review.total_minor, review.currency);
+    rows.appendChild(payRow);
+    card.appendChild(rows);
+    var shownBefore = view.amounts && view.amounts.quoted_total_minor;
+    if (typeof shownBefore === 'number' && view.currency === review.currency && shownBefore !== review.total_minor) {
+      append(card, el('p', 'fine', "The store's total is now " + total + ". That's what you pay."));
+    }
     var button = el('button', 'btn btn-primary', ui.shopPaying ? 'Paying…' : 'Pay ' + total);
     button.type = 'button';
     button.disabled = ui.shopPaying;
@@ -1852,6 +1848,17 @@
     clear(app);
     ui.shipToDrawn = null;
     append(app, summaryCard(view), stepCard(view), noticeEl());
+    footFor(view);
+  }
+
+  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used.
+  var FOOT_SHOP_PAY = 'You pay with the card saved in your Shop Pay wallet. We never see or keep your card number.';
+  function footFor(view) {
+    var foot = document.querySelector ? document.querySelector('.foot') : null;
+    if (!foot) return;
+    if (ui.footDefault === undefined) ui.footDefault = foot.textContent;
+    var text = view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
+    if (foot.textContent !== text) foot.textContent = text;
   }
 
   // ONE notice element for the page's life, updated IN PLACE: showing or clearing "Reconnecting…" never rebuilds the

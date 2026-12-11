@@ -1058,10 +1058,18 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return out.rail === "reap" || rpId(out.rail_purchase_id) || rpId(out.order_id);
   }
 
+  /** A purchase answer on the Shop Pay rail (pivota-backend ADR-036): it says so, or its rail id / its own id is `sp_`. */
+  function isShopPayPurchaseAnswer(out) {
+    if (!isPlainObject(out)) return false;
+    const spId = (v) => typeof v === "string" && /^sp_[0-9a-f]{24}$/.test(v);
+    return out.rail === "shop_pay" || spId(out.rail_purchase_id) || spId(out.order_id);
+  }
+
   /**
    * A purchase on a rail AgenPas serves (AGENPAS_RAILS, read per call by the minter): A2A by default, exactly as
-   * before; Reap only while the minter says so (which needs AGENPAS_CONSENT_ENABLED). A minter that cannot say
-   * (no `servesRail`) serves A2A only.
+   * before; Reap only while the minter says so (which needs AGENPAS_CONSENT_ENABLED); Shop Pay only while the minter
+   * says so (which needs AGENPAS_SHOP_PAY_ENABLED and the consent flag). A minter that cannot say (no `servesRail`)
+   * serves A2A only.
    */
   function isAgenpasServedAnswer(out) {
     const link = orchestratedPurchase && orchestratedPurchase.agenpasLink;
@@ -1077,6 +1085,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // pending) or says the consent is satisfied. With the backend's gate still off, a Reap answer is today's answer
     // exactly (no link to a page that would say "not available right now"), so turning the gateway on first is safe.
     if (isReapPurchaseAnswer(out)) return serves("reap") && (isConsentGatedAction(out.next_action) || consentSatisfied(out));
+    // Every Shop Pay step the buyer takes is ON the AgenPas page (the sign-in, the review and Pay): always its link.
+    // A field that says another rail as well: no link (the page would not know which rail it shows).
+    if (isShopPayPurchaseAnswer(out)) return !isA2aPurchaseAnswer(out) && serves("shop_pay");
     return isA2aPurchaseAnswer(out) && serves("a2a");
   }
 

@@ -336,7 +336,9 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const CONSENT_POST_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/consent$/;
 const CONSENT_BODY_KEYS = Object.freeze(['step', 'offer_id', 'issued_at']);
 // `shipping_address`: the A2A address form is consent-gated too (the owner's decision, 11-20; view.js).
-const CONSENT_STEPS = new Set(['card_binding', 'approval', 'shipping_address']);
+// `wallet_sign_in`: the Shop Pay rail's sign-in (ADR-036). Recorded only when the gateway's own read offers it, which it
+// does only while AGENPAS_SHOP_PAY_ENABLED is on (view.js): off, a post naming it is `consent_stale`, nothing written.
+const CONSENT_STEPS = new Set(['card_binding', 'approval', 'shipping_address', 'wallet_sign_in']);
 const CONSENT_OFFER_ID_RE = /^[A-Za-z0-9+/=_-]{16,128}$/;
 const CONSENT_ISSUED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
 const CONSENT_BODY_LIMIT_BYTES = 1024;
@@ -566,6 +568,7 @@ function createAgenpasRouter(deps = {}) {
   const fixtures = createFixtures({ now });
   const fixtureReader = deps.fixtureReader || fixtures.reader;
   const fixtureConsentWriter = deps.fixtureConsentWriter || fixtures.consentWriter;
+  const fixtureShopPay = deps.fixtureShopPay || fixtures.shopPay;
   let assets = null;
 
   function log(level, fields) {
@@ -1113,11 +1116,17 @@ function createAgenpasRouter(deps = {}) {
     return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
   }
 
+  /** The Shop Pay client for this request: the dev fixtures' only on a dev machine and a loopback Host. */
+  function shopClientFor(req) {
+    return fixturesFor(req, envOf()) ? fixtureShopPay : shopPayClient;
+  }
+
   /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the 2 s cache. */
   async function shopFreshView(req, res, claims, surface) {
     const env = envOf();
-    forgetRead(claims, false);
-    const current = await readOnce(backendReader, claims, false, { wantsAddress: false, fresh: true });
+    const fixture = fixturesFor(req, env);
+    forgetRead(claims, fixture);
+    const current = await readOnce(fixture ? fixtureReader : backendReader, claims, fixture, { wantsAddress: false, fresh: true });
     if (current && current.kind === 'not_found') {
       res.status(404).json({ error: 'not_found' });
       return null;
@@ -1136,7 +1145,9 @@ function createAgenpasRouter(deps = {}) {
   }
 
   // THE SIGN-IN START: the body is exactly {}. The rail's terms must be on record (the page offers them with this step).
-  router.post('/agenpas/api/p/:purchaseId/shop-login', async (req, res) => {
+  router.post('/agenpas/api/p/:purchaseId/shop-login', async (req, res, next) => {
+    // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
+    if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_login';
     const claims = shopLinkGate(req, res, surface, { write: true });
     if (!claims) return undefined;
@@ -1147,7 +1158,8 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface, reason: 'invalid_body' });
       return res.status(400).json({ error: 'invalid_request' });
     }
-    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const shopPay = shopClientFor(req);
+    if (!shopPay) return shopUnavailable(res, surface, 'no_client');
     const view = await shopFreshView(req, res, claims, surface);
     if (!view) return undefined;
     const step = offeredShopStep(view, 'wallet_sign_in');
@@ -1161,11 +1173,11 @@ function createAgenpasRouter(deps = {}) {
     }
     let answer;
     try {
-      answer = await shopPayClient.startLogin(claims);
+      answer = await shopPay.startLogin(claims);
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
     }
-    forgetRead(claims, false);
+    forgetRead(claims, fixturesFor(req, envOf()));
     if (answer && answer.kind === 'ok') {
       const { authorize_url: url, binding, expires_at: expiresAt } = answer.body;
       // Never a URL of another host, never a binding of another shape: the page would open it, the cookie would carry it.
@@ -1198,8 +1210,9 @@ function createAgenpasRouter(deps = {}) {
 
   // THE CALLBACK: exactly {state, code} or {state, error}, with this browser's binding cookie. One answer, then the
   // cookie goes (a code is used once), unless the backend could not be reached (the page may try again).
-  router.post(SHOP_CALLBACK_API_PATH, async (req, res) => {
+  router.post(SHOP_CALLBACK_API_PATH, async (req, res, next) => {
     const env = envOf();
+    if (!config.shopPay(env)) return next('router');
     const surface = 'shop_callback';
     setCommonHeaders(res);
     if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
@@ -1235,10 +1248,11 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface, reason: 'invalid_body' });
       return res.status(400).json({ error: 'login_invalid' });
     }
-    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const shopPay = shopClientFor(req);
+    if (!shopPay) return shopUnavailable(res, surface, 'no_client');
     let answer;
     try {
-      answer = await shopPayClient.finishLogin(call);
+      answer = await shopPay.finishLogin(call);
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
     }
@@ -1257,11 +1271,14 @@ function createAgenpasRouter(deps = {}) {
   });
 
   // THE REVIEW: the store's checkout as the buyer will pay it, read live by the backend with the buyer's Shop token.
-  router.get('/agenpas/api/p/:purchaseId/shop-review', async (req, res) => {
+  router.get('/agenpas/api/p/:purchaseId/shop-review', async (req, res, next) => {
+    // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
+    if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_review';
     const claims = shopLinkGate(req, res, surface, { write: false });
     if (!claims) return undefined;
-    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const shopPay = shopClientFor(req);
+    if (!shopPay) return shopUnavailable(res, surface, 'no_client');
     const view = await shopFreshView(req, res, claims, surface);
     if (!view) return undefined;
     if (!offeredShopStep(view, 'pay_confirm')) {
@@ -1270,7 +1287,7 @@ function createAgenpasRouter(deps = {}) {
     }
     let answer;
     try {
-      answer = await shopPayClient.review(claims);
+      answer = await shopPay.review(claims);
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
     }
@@ -1291,7 +1308,9 @@ function createAgenpasRouter(deps = {}) {
   // THE PAY TAP: exactly what the review showed. A valid, unexpired link for THIS purchase (shopLinkGate) and the fresh
   // read offering the review, or nothing is sent. The backend records the tap; its sender re-reads the checkout and
   // completes it only if it still matches this tap exactly.
-  router.post('/agenpas/api/p/:purchaseId/shop-pay', async (req, res) => {
+  router.post('/agenpas/api/p/:purchaseId/shop-pay', async (req, res, next) => {
+    // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
+    if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_pay';
     const claims = shopLinkGate(req, res, surface, { write: true });
     if (!claims) return undefined;
@@ -1302,7 +1321,8 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface, reason: 'invalid_body' });
       return res.status(400).json({ error: 'pay_invalid' });
     }
-    if (!shopPayClient) return shopUnavailable(res, surface, 'no_client');
+    const shopPay = shopClientFor(req);
+    if (!shopPay) return shopUnavailable(res, surface, 'no_client');
     const view = await shopFreshView(req, res, claims, surface);
     if (!view) return undefined;
     if (!offeredShopStep(view, 'pay_confirm')) {
@@ -1311,11 +1331,11 @@ function createAgenpasRouter(deps = {}) {
     }
     let answer;
     try {
-      answer = await shopPayClient.pay(claims, tap);
+      answer = await shopPay.pay(claims, tap);
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
     }
-    forgetRead(claims, false);
+    forgetRead(claims, fixturesFor(req, envOf()));
     if (answer && answer.kind === 'ok') {
       log('info', { surface, outcome: 'accepted' });
       return res.status(202).json({ accepted: true });

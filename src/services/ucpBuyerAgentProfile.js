@@ -451,7 +451,54 @@ function buildUcpCatalogDraftProfile(config = {}) {
   };
 }
 
+// THE SHOP PAY PROFILE (pivota-backend ADR-036 D5). The profile above stays byte-identical: it never completes payment.
+// The Shop Pay rail uses this SECOND profile, served only while the rail's page flag is on, which says truthfully that
+// Pivota completes a checkout with Shop Pay ONLY, after the buyer signs in to Shop and confirms the store's total on
+// Pivota's page. It adds the identity-linking capability (the buyer's Shop sign-in) to the first profile's, and nothing
+// that pays: Pivota processes no payment (`is_payment_processor: false`); Shop Pay does.
+//
+// UNMEASURED until S2 (ADR-036 Q3): the identity-linking spec and schema URLs below are the spec's naming pattern, not yet
+// measured 200; and `payment_handlers` stays EMPTY until Shopify confirms whether, and in which shape, the
+// `dev.shopify.shop_pay` handler must be declared (only a plain object from config is ever placed there).
+const IDENTITY_LINKING_CAPABILITY = 'dev.ucp.common.identity_linking';
+
+function buildUcpShopPayAgentProfile(config = {}) {
+  const base = buildUcpBuyerAgentProfile(config);
+  const version = base.ucp.version;
+  const specBase = `${(config.specBase || DEFAULT_SPEC_BASE).replace(/\/+$/, '')}/`;
+  const schemaBase = `${(config.schemaBase || DEFAULT_SCHEMA_BASE).replace(/\/+$/, '')}/`;
+  const handlers = config.shopPayHandlers && typeof config.shopPayHandlers === 'object' && !Array.isArray(config.shopPayHandlers)
+    ? JSON.parse(JSON.stringify(config.shopPayHandlers)) : {};
+  const ucp = {
+    ...base.ucp,
+    capabilities: {
+      ...base.ucp.capabilities,
+      [IDENTITY_LINKING_CAPABILITY]: [{
+        version, spec: `${specBase}identity-linking`, schema: `${schemaBase}common/identity_linking.json`,
+      }],
+    },
+    payment_handlers: handlers,
+  };
+  return {
+    ...base,
+    ucp,
+    agent: {
+      ...base.agent,
+      description:
+        'Pivota is a shopping agent. It searches the catalog, builds a cart and creates a checkout on the '
+        + "shopper's behalf. On this profile it completes that checkout with Shop Pay only, after the shopper signs "
+        + "in to Shop and confirms the store's total on Pivota's page. Pivota never sees or stores card details.",
+      completes_payment: true,
+      completes_payment_with: ['shop_pay'],
+      is_payment_processor: false,
+      requested_scopes: [...base.agent.requested_scopes, IDENTITY_LINKING_CAPABILITY],
+    },
+  };
+}
+
 module.exports = {
+  IDENTITY_LINKING_CAPABILITY,
+  buildUcpShopPayAgentProfile,
   buildUcpBuyerAgentProfile,
   buildUcpCatalogDraftProfile,
   CATALOG_DRAFT_VERSION,
