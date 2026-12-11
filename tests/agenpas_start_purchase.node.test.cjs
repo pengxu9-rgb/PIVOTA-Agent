@@ -14,6 +14,7 @@ const { createAgentPurchaseReadClient } = require('../src/services/agentPurchase
 const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
 const { readPreviewDescription } = require('../src/agenpas/preview');
+const agenpasView = require('../src/agenpas/view');
 
 const SECRET = 'start-purchase-test-secret-0123456789abcdef';
 const AP = 'ap_283fba3ce85c4e59bb331e54';
@@ -352,15 +353,23 @@ test('start_purchase and get_order scope preview quotes to their earliest deadli
     [AP, 'completed', done, {}, charged],
     [RP, 'locking', quoted, {}, summary],
     [RP, 'placing', done, {}, summary],
-    [RP, approving, quoted, {}, quote(GATED_DEADLINE)],
-    [RP, approving, quoted, { approval_deadline: early }, quote(early)],
-    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: early }, quote(early)],
-    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, hosted_url_expires_at: early }, quote(early)],
-    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, buyer_step: approval(early) }, quote(early)],
-    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE }, quote(early), approval(early)],
+    // No quote expiry from Reap: the backend's approval_deadline and step deadlines are then the hosted page's
+    // lifetime (pivota-backend routes/agent_commerce_reap.py approval_deadline), which outlives the quote. No price.
+    [RP, approving, quoted, {}, summary],
+    [RP, approving, quoted, { approval_deadline: early }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: null, approval_deadline: GATED_DEADLINE, hosted_url_expires_at: GATED_DEADLINE }, summary],
+    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, hosted_url_expires_at: early }, summary],
     [RP, approving, quoted, { buyer_step: null, hosted_url_expires_at: early }, summary, approval(null)],
+    // With a quote expiry, the earliest of it and every other deadline.
+    [RP, approving, quoted, { reap_quote_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, approval_deadline: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, hosted_url_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, buyer_step: approval(early) }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE }, quote(early), approval(early)],
     [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: 'unreadable' }, summary],
-    [RP, approving, quoted, { approval_deadline: '2000-01-01T00:00:00Z' }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: '2000-01-01T00:00:00Z' }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, approval_deadline: '2000-01-01T00:00:00Z' }, summary],
     [RP, 'completed', done, { approval_deadline: early }, charged],
     [RP, 'failed', done, {}, summary],
     [RP, 'completed', done, { currency: 'JPY' }, summary],
@@ -399,6 +408,28 @@ test('start_purchase and get_order scope preview quotes to their earliest deadli
       }
     }
   }
+});
+
+test('a preview that cannot be built never blocks the buyer link: start_purchase and get_order answer with a plain link', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2099-01-01T00:00:00Z'));
+  const readBody = (id) => {
+    const body = gated(id);
+    body.next_action = { kind: 'approval', expires_at: GATED_DEADLINE, consent_required: true };
+    return { ...body, state: 'awaiting_buyer_authorization', totals: { currency: 'USD', our_price_minor: 1800, quoted_total_minor: 4600 },
+      detail: { ...body.detail, merchant_domain: 'checkout.example', quantity: 2, currency: 'USD', reap_quote_expires_at: GATED_DEADLINE,
+        buyer_step: { kind: 'approval', expires_at: GATED_DEADLINE, consent_required: true } } };
+  };
+  const surface = await build({ createRail: 'reap', orderRailId: RP, readBody });
+  t.mock.method(agenpasView, 'projectPurchaseView', () => { throw new Error('projector failed'); });
+  for (const [tool, params] of [['start_purchase', args()], ['get_order', { order_id: PP }]]) {
+    const result = await withEnv({ ...REAP_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => surface.callTool(tool, params, SESSION));
+    assert.ok(result.agenpas_url, tool);
+    const url = new URL(result.agenpas_url);
+    assert.equal(url.search, '', `${tool}: no preview`);
+    const token = new URLSearchParams(url.hash.slice(1)).get('t');
+    assert.equal(verifyLinkToken(token, { purchaseId: PP, aud: url.origin, secret: SECRET, now: Date.now() }).ok, true, tool);
+  }
+  assert.ok(agenpasView.projectPurchaseView.mock.calls.length >= 2, 'the throwing projector was reached');
 });
 
 test('AGENPAS_RAILS=a2a,reap WITHOUT AGENPAS_CONSENT_ENABLED: no Reap link (start_purchase and get_order byte-identical)', async () => {

@@ -330,16 +330,19 @@ export const AGENPAS_CONSENT_SENTENCE = "When `next_action.consent_required` is 
 
 // Native reads wrap the Reap detail and expose next_action. UCP consent reads carry the same detail alone.
 function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
+  // ONLY THE QUOTE'S OWN EXPIRY ESTABLISHES A LIVE QUOTE. Reap may omit it (its spec does not require `expiresAt`),
+  // and then the backend's `approval_deadline`, and every step deadline built from it, is the hosted page's lifetime
+  // (pivota-backend routes/agent_commerce_reap.py, approval_deadline): about 15 minutes, against a quote that fails
+  // about 5 minutes in. So no quote expiry, no price.
+  if (detail.reap_quote_expires_at == null) return NaN;
   const deadlines = [
     detail.reap_quote_expires_at,
     detail.approval_deadline,
     action?.kind === "approval" ? action.expires_at : null,
     detail.buyer_step?.kind === "approval" ? detail.buyer_step.expires_at : null,
+    detail.hosted_url_expires_at,
   ].filter((value) => value != null);
-  if (!deadlines.length) return NaN;
-  // The hosted page may expire earlier, but its lifetime alone does not establish a live quote.
-  if (detail.hosted_url_expires_at != null) deadlines.push(detail.hosted_url_expires_at);
-  // An unreadable deadline withholds the price even when another field names a future instant.
+  // The earliest wins. An unreadable deadline withholds the price even when another field names a future instant.
   return Math.min(...deadlines.map((value) => typeof value === "string" ? Date.parse(value) : NaN));
 }
 
@@ -347,8 +350,17 @@ function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
 // seller domain, quantity and currency, and distinguishes a seller quote from Pivota's approval allowance.
 function agenpasMintInput(purchaseId, ctx, purchase) {
   const input = { purchaseId, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref };
+  // The preview is optional: a purchase it cannot be built from still gets its buyer link, with no preview.
+  try {
+    return previewMintInput(input, purchase);
+  } catch {
+    return input;
+  }
+}
+
+function previewMintInput(input, purchase) {
   if (!purchase?.detail) return input;
-  const view = agenpasView.projectPurchaseView(purchase, { purchaseId });
+  const view = agenpasView.projectPurchaseView(purchase, { purchaseId: input.purchaseId });
   if (!view.merchant_domain) return input;
   const preview = { merchant: view.merchant_domain };
   if (view.quantity !== null) preview.quantity = view.quantity;
