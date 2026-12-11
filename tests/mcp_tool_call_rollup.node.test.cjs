@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const {
   createMcpToolCallRollup, utcHour, callerLabel, callBucketKey, latencyEdge, errorCodeLabel, isEnabled,
   recordMcpToolCall, setActiveMcpToolCallRollup, activeMcpToolCallRollup,
-  DEFAULT_NS, OVERFLOW_CALLER, OVERFLOW_AGENT_CALLER, MAX_CALLERS_PER_HOUR, MAX_AGENT_CALLERS_PER_HOUR, LATENCY_EDGES_MS,
+  DEFAULT_NS, OVERFLOW_CALLER, OVERFLOW_AGENT_CALLER, KNOWN_TIER_CALLERS, MAX_CALLERS_PER_HOUR, MAX_AGENT_CALLERS_PER_HOUR, LATENCY_EDGES_MS,
 } = require('../src/services/mcpToolCallRollup');
 
 const T = { timeout: 20_000 };
@@ -426,4 +426,29 @@ test('a timer tick skips while the last flush is still running, and the counts g
   await first;
   await r.tick();
   assert.deepEqual(inserts, [1, 1], 'the call recorded meanwhile went with the next flush');
+});
+
+test('no-key callers keep their tier key after an OAuth burst fills the cap; an unexpected tier still counts against it', T, () => {
+  const { mcpCallerTier } = require('../src/observability/mcpToolCallOutcome');
+  // Every tier the producer can return is a known one.
+  const produced = new Set([
+    mcpCallerTier({}, 'public_mcp'),
+    mcpCallerTier({}, 'mcp'),
+    mcpCallerTier({ invokeAuth: { introspect_auth_source: 'configured_service_key' } }, 'mcp'),
+    mcpCallerTier({ invokeAuth: {} }, 'mcp'),
+    mcpCallerTier({ get invokeAuth() { throw new Error('x'); } }, 'mcp'),
+  ]);
+  for (const t of produced) assert.ok(KNOWN_TIER_CALLERS.has(`tier:${t}`), t);
+  assert.equal(KNOWN_TIER_CALLERS.size, 5);
+
+  const r = rollup({ maxCallers: 2 });
+  for (let i = 0; i < 10; i += 1) r.record(line({ caller_agent_id: null, caller_oauth_client_id: `mcpc_burst_${i}` }));
+  r.record(line({ caller_agent_id: null, tier: 'unauthenticated' }));
+  r.record(line({ caller_agent_id: null, tier: 'public' }));
+  r.record(line({ caller_agent_id: null, tier: 'made_up_tier' }));
+  const b = r.snapshot()[HOUR].buckets;
+  assert.equal(b['c|search_catalog|mcp|ok|-|tier:unauthenticated'], 1);
+  assert.equal(b['c|search_catalog|mcp|ok|-|tier:public'], 1);
+  assert.equal(b['c|search_catalog|mcp|ok|-|tier:made_up_tier'], undefined, 'not a known tier: capped');
+  assert.equal(b[`c|search_catalog|mcp|ok|-|${OVERFLOW_CALLER}`], 9, '8 OAuth clients past the cap + the made-up tier');
 });

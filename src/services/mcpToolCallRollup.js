@@ -42,6 +42,11 @@ const MAX_CALLERS_PER_HOUR = 200;
 const MAX_AGENT_CALLERS_PER_HOUR = 1000;
 const OVERFLOW_CALLER = 'overflow';
 const OVERFLOW_AGENT_CALLER = 'overflow_agent';
+// The tiers mcpCallerTier (src/observability/mcpToolCallOutcome.js) can return, plus callerLabel's fallback.
+// A fixed set, so these callers need no cap; any other tier: value still counts against the 200.
+const KNOWN_TIER_CALLERS = new Set(
+  ['public', 'unauthenticated', 'first_party', 'authenticated', 'unknown'].map((t) => `tier:${t}`),
+);
 const PRUNE_AFTER_DAYS = 40;
 
 // The doors that call logMcpToolCallOnFinish (src/server.js): the public read tier, the commerce door's
@@ -141,7 +146,8 @@ function latencyBucketKey(tool, edge) {
  * `oauth:`/`tier:` callers (then 'overflow'), 1000 `agent:` callers (then 'overflow_agent'). A burst of
  * dynamically registered OAuth clients fills only its own cap, and a verified agent is still counted under
  * its own key. Both overflow labels are "over the caller cap", never "no key" (the backend reports them
- * apart).
+ * apart). The known `tier:` callers (no key: public, unauthenticated, first_party, authenticated, unknown)
+ * are a fixed set of five and take no cap, so an OAuth burst never moves a no-key call into 'overflow'.
  */
 
 /**
@@ -190,6 +196,7 @@ function createMcpToolCallRollup(deps = {}) {
       sets = { agent: new Set(), other: new Set() };
       callersByHour.set(hour, sets);
     }
+    if (KNOWN_TIER_CALLERS.has(caller)) return caller;
     const isAgent = caller.startsWith('agent:');
     const seen = isAgent ? sets.agent : sets.other;
     if (seen.has(caller)) return caller;
@@ -395,6 +402,7 @@ module.exports = {
   MAX_CALLERS_PER_HOUR,
   MAX_AGENT_CALLERS_PER_HOUR,
   OVERFLOW_AGENT_CALLER,
+  KNOWN_TIER_CALLERS,
   OVERFLOW_CALLER,
   PRUNE_AFTER_DAYS,
 };
