@@ -215,7 +215,7 @@ test('chat previews share only the purchase summary and tapping still opens the 
 
 test('the chat card head carries exactly the design kit\'s tags and its unchanged artwork', async () => {
   const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW,
-    preview: { merchant: 'maruceramics.com', quantity: 2, totalMinor: 8400, currency: 'USD' } });
+    preview: { merchant: 'shop.example', quantity: 2, totalMinor: 8400, currency: 'USD' } });
   const link = new URL(url);
   const a = app();
   const page = await request(a).get(link.pathname + link.search);
@@ -225,7 +225,7 @@ test('the chat card head carries exactly the design kit\'s tags and its unchange
     '<title>Review your purchase on AgenPaz</title>',
     '<meta property="og:site_name" content="AgenPaz">',
     '<meta property="og:title" content="Review your purchase on AgenPaz">',
-    '<meta property="og:description" content="maruceramics.com · 2 items · $84.00">',
+    '<meta property="og:description" content="shop.example · 2 items · $84.00">',
     `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630.png">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
@@ -240,6 +240,15 @@ test('the chat card head carries exactly the design kit\'s tags and its unchange
   assert.ok(Buffer.isBuffer(image.body));
   assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'),
     '1bcae3b391883ad9da49716380e4a388f29f0dc06fc026de50a4e56f12a7c91a');
+});
+
+test('the card description escapes a double quote and an ampersand in its attribute', async () => {
+  const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW, preview: { merchant: 'Shop "One" & Co', quantity: 2 } });
+  const link = new URL(url);
+  const page = await request(app()).get(link.pathname + link.search);
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes('<meta property="og:description" content="Shop &quot;One&quot; &amp; Co · 2 items">'));
+  assert.ok(!page.text.includes('"One"'));
 });
 
 test('a fresh fetch at the quote deadline drops the price while a tap still opens the buyer purchase', async () => {

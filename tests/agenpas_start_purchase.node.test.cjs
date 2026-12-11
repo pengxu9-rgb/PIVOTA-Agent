@@ -370,6 +370,11 @@ test('start_purchase and get_order scope preview quotes to their earliest deadli
     [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: 'unreadable' }, summary],
     [RP, approving, quoted, { reap_quote_expires_at: '2000-01-01T00:00:00Z' }, summary],
     [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, approval_deadline: '2000-01-01T00:00:00Z' }, summary],
+    // A live quote expiry never lets Pivota's spending allowance, or a state past approval, supply the price.
+    [RP, approving, allowance, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [AP, approving, allowance, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [RP, 'locking', quoted, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [RP, 'placing', quoted, { reap_quote_expires_at: GATED_DEADLINE }, summary],
     [RP, 'completed', done, { approval_deadline: early }, charged],
     [RP, 'failed', done, {}, summary],
     [RP, 'completed', done, { currency: 'JPY' }, summary],

@@ -144,7 +144,7 @@ describe('AgenPas routes in the gateway app', () => {
     }
     // A chat app fetches the link without its fragment: the query passes the guard and the card carries the summary.
     const { url } = mintAgenpasLink({ purchaseId: PID, agentId: 'agent_mount', userRef: 'usr_mount',
-      preview: { merchant: 'maruceramics.com', quantity: 2, totalMinor: 12345, currency: 'COP' } });
+      preview: { merchant: 'shop.example', quantity: 2, totalMinor: 12345, currency: 'COP' } });
     const link = new URL(url);
     expect(link.search).toMatch(/^\?preview=p2\./);
     for (const method of ['get', 'head']) {
@@ -152,7 +152,7 @@ describe('AgenPas routes in the gateway app', () => {
       expect([method, res.status, res.headers['x-agenpas-guard']]).toEqual([method, 200, undefined]);
       if (method === 'get') {
         // Intl puts a no-break space between the code and the amount.
-        expect(res.text).toMatch(/<meta property="og:description" content="maruceramics\.com · 2 items · COP\s123\.45">/);
+        expect(res.text).toMatch(/<meta property="og:description" content="shop\.example · 2 items · COP\s123\.45">/);
       }
     }
   });
