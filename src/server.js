@@ -62,6 +62,11 @@ const {
 const { callerLogFields, isLoopbackSelfCall } = require('./attribution/callerLogFields');
 const { createMcpToolCallRecorder, mcpCallerTier } = require('./observability/mcpToolCallOutcome');
 const {
+  createMcpToolCallRollup,
+  setActiveMcpToolCallRollup,
+  recordMcpToolCall,
+} = require('./services/mcpToolCallRollup');
+const {
   priceContextMiddleware,
   priceContextLogFields,
   priceContextHeaders,
@@ -35055,24 +35060,27 @@ function logMcpToolCallOnFinish(req, res, door) {
     const startedAtMs = Date.now();
     const recorder = createMcpToolCallRecorder();
     res.on('finish', () => {
+      let fields = null;
       try {
-        logger.info(
-          {
-            door,
-            // The caller chooses params.name; only a name a surface recognised is logged (else 'other').
-            tool: recorder.toolLabel(rawTool, KNOWN_MCP_TOOL_NAMES),
-            tier: mcpCallerTier(req, door),
-            status: res.statusCode,
-            latency_ms: Math.max(0, Date.now() - startedAtMs),
-            ...recorder.fields(res.statusCode),
-            ...callerLogFields(req),
-            ...syntheticLogFields(req),
-          },
-          'mcp tools/call complete',
-        );
+        fields = {
+          door,
+          // The caller chooses params.name; only a name a surface recognised is logged (else 'other').
+          tool: recorder.toolLabel(rawTool, KNOWN_MCP_TOOL_NAMES),
+          tier: mcpCallerTier(req, door),
+          status: res.statusCode,
+          latency_ms: Math.max(0, Date.now() - startedAtMs),
+          ...recorder.fields(res.statusCode),
+          ...callerLogFields(req),
+          ...syntheticLogFields(req),
+        };
+        logger.info(fields, 'mcp tools/call complete');
       } catch (_) {
         // Measurement must never break the surface it measures.
       }
+      // The durable hourly rollup (services/mcpToolCallRollup.js), counted from the SAME fields the line
+      // printed. In memory only, never throws, a no-op unless MCP_TOOL_CALL_ROLLUP_ENABLED=true; and a
+      // no-op until the wiring below sets the rollup, so this handler can never hit an uninitialised name.
+      if (fields) recordMcpToolCall(fields);
     });
     return recorder;
   } catch (_) {
@@ -39768,6 +39776,18 @@ const auroraAuthRollup = createAuroraAuthRollup({
   query: process.env.DATABASE_URL ? (sql, params) => require('./db').query(sql, params) : undefined,
 });
 auroraAuthRollup.start();
+
+// The durable hourly rollup of MCP tools/call completions (services/mcpToolCallRollup.js), read by the
+// backend's staff Rails page straight from commerce_kv (ns 'mcp_tool_call_rollup'); there is no read route.
+// Dark unless MCP_TOOL_CALL_ROLLUP_ENABLED=true: off, record() counts nothing and no timer starts. Same
+// canonical pool and the same 15s unref'd flush as the aurora rollup above. logMcpToolCallOnFinish reaches
+// it through the module's holder, so a call before this line runs is a no-op rather than a TDZ error.
+const mcpToolCallRollup = createMcpToolCallRollup({
+  logger,
+  query: process.env.DATABASE_URL ? (sql, params) => require('./db').query(sql, params) : undefined,
+});
+setActiveMcpToolCallRollup(mcpToolCallRollup);
+mcpToolCallRollup.start();
 
 // ---------------- Aurora BFF surface: caller authentication (OBSERVE by default) ----------------
 //
