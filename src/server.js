@@ -32287,8 +32287,22 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // Asked ONLY for a request carrying start_purchase's live door read; built on that first ask.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
+}
+
+// The gateway's own Cloud Run identity token, sent with start_purchase's live door read so the backend can tell the
+// read is the gateway's and not a caller's (pivota-backend services/a2a_door_live_proof.py `from_gateway`). Same
+// audience env as the ops purchasability read (PIVOTA_OPS_OIDC_AUDIENCE = the backend's OPS_GATEWAY_OIDC_AUDIENCE);
+// unset = no token = no read sent. Built on its first ask, never at startup.
+let _startPurchaseGatewayIdentity;
+function getStartPurchaseGatewayIdentity() {
+  if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' });
+  return _startPurchaseGatewayIdentity;
 }
 
 // AgenPas (docs/agenpas.md): the buyer's page reads a purchase server-to-server on the buyer's behalf, for the

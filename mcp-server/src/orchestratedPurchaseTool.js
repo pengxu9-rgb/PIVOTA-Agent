@@ -285,11 +285,12 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
   const doorRead = await doorReadFor({
     doorReader, host: resolved.merchantDomain, variantId: args.variant_id, country: body.buyer.shipping_address.country, env,
   });
-  if (doorRead) body.door_read = doorRead;
 
   let created;
   try {
-    created = await createClient.startPurchase(body);
+    // The read rides beside the body, never in it: the create client attaches it with the gateway's own identity
+    // (src/services/agentPurchaseCreateClient.js), and drops any `door_read` a body carries. Off: the call it was.
+    created = doorRead ? await createClient.startPurchase(body, { doorRead }) : await createClient.startPurchase(body);
   } catch {
     created = { kind: "unavailable", code: "threw" };
   }

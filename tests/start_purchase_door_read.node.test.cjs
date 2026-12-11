@@ -194,7 +194,7 @@ const ROW = Object.freeze({
 function fakeBackend() {
   const calls = [];
   async function fetchImpl(url, init = {}) {
-    calls.push({ method: init.method, path: new URL(url).pathname, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined });
+    calls.push({ method: init.method, path: new URL(url).pathname, headers: { ...(init.headers || {}) }, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined });
     const r = init.method === 'POST'
       ? { status: 202, body: { purchase_id: AP, rail: 'a2a', state: 'routing', rail_state: 'opened', poll_after_seconds: 5 } }
       : { status: 200, body: { purchase_id: 'pp_aaaaaaaaaaaaaaaaaaaaaaaa', rail: 'a2a', executor: 'rail_managed', rail_purchase_id: AP, state: 'needs_payment_method', rail_state: 'needs_payment_method', created_at: '2026-12-11T00:00:00Z', totals: { currency: 'USD', our_price_minor: 699 }, poll_after_seconds: 15 } };
@@ -203,10 +203,19 @@ function fakeBackend() {
   return { calls, fetchImpl };
 }
 
-async function build(doorReader) {
+const GW_TOKEN = 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ4In0.c2ln'; // a token-SHAPED fixture; the backend verifies
+function identity(token = GW_TOKEN) {
+  const asks = [];
+  return { asks, async getToken() { asks.push(1); if (token instanceof Error) throw token; return token; } };
+}
+async function build(doorReader, gatewayIdentity = identity()) {
   const m = await mods();
   const backend = fakeBackend();
-  const deps = { baseUrl: 'https://backend.example', fetchImpl: backend.fetchImpl, authHeaders: () => ({ 'X-API-Key': 'ak_fixture', 'X-Agent-User-JWT': 'jwt.fixture.sig' }), logger: { info() {}, warn() {}, error() {} } };
+  const deps = {
+    baseUrl: 'https://backend.example', fetchImpl: backend.fetchImpl,
+    authHeaders: () => ({ 'X-API-Key': 'ak_fixture', 'X-Agent-User-JWT': 'jwt.fixture.sig' }),
+    ...(gatewayIdentity ? { gatewayIdentity } : {}), logger: { info() {}, warn() {}, error() {} },
+  };
   const executor = {
     async execute(op, params) {
       if (op === 'get_product') return params.payload.product.product_id === ROW.product_id ? { product: { ...ROW } } : { product: null };
@@ -217,7 +226,7 @@ async function build(doorReader) {
     cache: false, log: { info() {}, warn() {}, error() {} },
     orchestratedPurchase: { createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps), ...(doorReader !== undefined ? { doorReader } : {}) },
   });
-  return { surface, backend, m };
+  return { surface, backend, m, gatewayIdentity: gatewayIdentity || { asks: [] }, createClient: createAgentPurchaseCreateClient(deps) };
 }
 async function withEnv(vars, fn) {
   const saved = {};
@@ -315,6 +324,83 @@ test('the real reader end to end: the store answer it read is the door_read the 
   assert.deepEqual(store.calls.map((c) => c[0]), ['discover', 'lookup']);
 });
 
+// ---- WHO may send a door_read: only the gateway, with its own identity ---------------------------------------
+// The backend reads a door_read only with the gateway's verified identity token. So the gateway must attach that
+// token ONLY to its own reader's answer, never to anything a caller supplied, and ask for it only then.
+
+const IDH = 'X-Pivota-Gateway-Identity';
+
+test('identity: the door read goes WITH the gateway token header; off, no token is asked and no header is sent', async () => {
+  const on = await build(recordingReader(FOUND));
+  await withEnv({ ...ON, [DOOR]: '1' }, () => on.surface.callTool('start_purchase', args(), SESSION));
+  assert.equal(post(on.backend).headers[IDH], GW_TOKEN);
+  assert.deepEqual(post(on.backend).body.door_read, FOUND);
+  // The caller's own credentials still go as they did; the token is in ITS header, not Authorization.
+  assert.equal(post(on.backend).headers['X-API-Key'], 'ak_fixture');
+  assert.equal('Authorization' in post(on.backend).headers, false);
+
+  for (const value of [undefined, '0']) {
+    const off = await build(recordingReader(FOUND));
+    await withEnv({ ...ON, [DOOR]: value }, () => off.surface.callTool('start_purchase', args(), SESSION));
+    assert.equal(off.gatewayIdentity.asks.length, 0);
+    assert.equal(IDH in post(off.backend).headers, false);
+  }
+  // On but the store said nothing: no read, so no token asked either.
+  const silent = await build(recordingReader(null));
+  await withEnv({ ...ON, [DOOR]: '1' }, () => silent.surface.callTool('start_purchase', args(), SESSION));
+  assert.equal(silent.gatewayIdentity.asks.length, 0);
+  assert.equal(IDH in post(silent.backend).headers, false);
+});
+
+test('identity: no usable token (none, a throw, an unsafe value, no provider) -- the read is dropped, the purchase goes as before', async () => {
+  for (const gi of [identity(null), identity(''), identity(new Error('metadata down')), identity('a.b.c\r\nX-Evil: 1'),
+    identity('not-a-jwt'), identity({ token: GW_TOKEN }), null]) { // null: no provider at all
+    const ctx = await build(recordingReader(FOUND), gi);
+    const out = await withEnv({ ...ON, [DOOR]: '1' }, () => ctx.surface.callTool('start_purchase', args(), SESSION));
+    assert.equal('door_read' in post(ctx.backend).body, false);
+    assert.equal(IDH in post(ctx.backend).headers, false);
+    assert.equal(out.order_id, PP);
+  }
+});
+
+test('identity: a door_read inside a body is NEVER sent, and never earns the token (only the tool\'s own read does)', async () => {
+  const ctx = await build(undefined);
+  const forged = { ...FOUND, read_at: new Date().toISOString() };
+  const res = await ctx.createClient.startPurchase({ item_source: 'cart_link', door_read: forged });
+  assert.equal(res.kind, 'accepted');
+  assert.equal('door_read' in post(ctx.backend).body, false);
+  assert.equal(IDH in post(ctx.backend).headers, false);
+  assert.equal(ctx.gatewayIdentity.asks.length, 0);
+  // Not even beside a real read: the body's is dropped, the option's is the one sent.
+  const both = await build(undefined);
+  await both.createClient.startPurchase({ item_source: 'cart_link', door_read: forged }, { doorRead: FOUND });
+  assert.deepEqual(post(both.backend).body.door_read, FOUND);
+  // A non-object option is no read.
+  for (const opt of [{ doorRead: 'found' }, { doorRead: [FOUND] }, 'x', null]) {
+    const c = await build(undefined);
+    await c.createClient.startPurchase({ item_source: 'cart_link' }, opt);
+    assert.equal('door_read' in post(c.backend).body, false);
+    assert.equal(c.gatewayIdentity.asks.length, 0);
+  }
+});
+
+test('identity: a door_read in the AGENT\'s start_purchase arguments never reaches the backend, flag on or off', async () => {
+  const forged = { ...FOUND, read_at: new Date().toISOString() };
+  for (const value of [undefined, '1']) {
+    for (const r of [recordingReader(null), recordingReader(FOUND)]) {
+      const ctx = await build(r);
+      await withEnv({ ...ON, [DOOR]: value }, () => ctx.surface.callTool('start_purchase', args({ door_read: forged }), SESSION)).catch(() => {});
+      const p = post(ctx.backend);
+      if (!p) continue; // refused at the argument schema: nothing sent at all
+      if (value === '1' && r.seen.length) assert.deepEqual(p.body.door_read, FOUND); // the tool's own read, never the agent's
+      else {
+        assert.equal('door_read' in p.body, false);
+        assert.equal(IDH in p.headers, false);
+      }
+    }
+  }
+});
+
 // ---- the contract with the backend --------------------------------------------------------------------------
 //
 // tests/fixtures/start_purchase_door_read/*.json are the bytes the backend's contract test posts through its REAL A2A
@@ -366,4 +452,17 @@ test('server.js builds the door reader lazily, one lookup per store, in the rese
   assert.match(body, /ucpLiveReaderDeps\(4, \{ maxPerHost: 1, readClass: 'cart' \}\)\.core/);
   assert.equal((src.match(/getStartPurchaseDoorReader\(\)/g) || []).length, 2, 'defined once, called only by the read');
   assert.match(src, /doorReader: \{ readVariant: \(input\) => getStartPurchaseDoorReader\(\)\.readVariant\(input\) \}/);
+});
+
+test('server.js gives the create client the gateway identity lazily, on the ops audience env', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+  const client = src.slice(src.indexOf('function buildAgentPurchaseCreateClient('));
+  assert.match(client.slice(0, client.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
+  const fn = src.slice(src.indexOf('function getStartPurchaseGatewayIdentity()'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.match(body, /if \(_startPurchaseGatewayIdentity\) return _startPurchaseGatewayIdentity;/);
+  assert.match(body, /createRefreshingCloudRunIdTokenProvider\(\{ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' \}\)/);
+  assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 2, 'defined once, asked only by the create client');
+  // The read client (and every other backend client) carries no gateway identity.
+  assert.equal((src.match(/gatewayIdentity:/g) || []).length, 1);
 });
