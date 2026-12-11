@@ -126,17 +126,41 @@ function app({ env = ENV_ON, reader = fakeReader(), shopPay = fakeShopPay(), now
 }
 
 const token = (over = {}) => mintLinkToken({ ...CLAIMS, secret: SECRET, now: NOW, ...over });
+// `cookie` left out: the buyer's session (SESSION, from the real sign-in below) goes with it; null: no cookie at all.
 function post(a, path, payload, { t = token(), origin = AUD, cookie } = {}) {
   const r = request(a).post(path).set('Content-Type', 'application/json');
   if (t) r.set('X-Agenpas-Link', t);
   if (origin) r.set('Origin', origin);
-  if (cookie) r.set('Cookie', cookie);
+  const jar = cookie === undefined ? SESSION : cookie;
+  if (jar) r.set('Cookie', jar);
   return r.send(JSON.stringify(payload));
 }
 const payPath = `/agenpas/api/p/${PID}/shop-pay`;
 const loginPath = `/agenpas/api/p/${PID}/shop-login`;
 const reviewPath = `/agenpas/api/p/${PID}/shop-review`;
 const callbackPath = '/agenpas/api/oauth/shop/callback';
+
+/** The cookies a response sets, as a browser would send them back (a cleared one is left out). */
+function cookiesFrom(res) {
+  return [].concat(res.headers['set-cookie'] || []).map((c) => c.split(';')[0]).filter((c) => !/=$/.test(c));
+}
+/** THE REAL PRODUCER: the sign-in start in this browser, for this purchase: its binding and which-purchase cookies. */
+async function startCookies(pid = PID, env = ENV_ON) {
+  const a = app({ env, reader: fakeReader({ read: body('needs_payment_method', { purchase_id: pid }) }) });
+  const res = await post(a, `/agenpas/api/p/${pid}/shop-login`, {}, { t: token({ purchaseId: pid, secret: env.AGENPAS_LINK_SECRET }), cookie: null });
+  assert.equal(res.status, 200);
+  return cookiesFrom(res).join('; ');
+}
+/** Shop's sign-in finished in this browser: the buyer's session cookie the callback sets (B1). */
+async function buyerSession(pid = PID, env = ENV_ON) {
+  const res = await post(app({ env }), callbackPath, { state: 'abc.def', code: 'code-1' }, { t: null, cookie: await startCookies(pid, env) });
+  assert.equal(res.status, 200);
+  const session = cookiesFrom(res).filter((c) => c.startsWith('__Host-agenpas_sp_'));
+  assert.equal(session.length, 1);
+  return session[0];
+}
+let SESSION = null;
+test.before(async () => { SESSION = await buyerSession(); });
 
 // ---- the view --------------------------------------------------------------------------------------------------
 
@@ -232,7 +256,7 @@ test('view: the address-before-approval flag never asks a Shop Pay purchase for 
 
 // ---- the Pay tap (the controller's carry: no valid, unexpired buyer link for THIS purchase, no /pay) ---------------
 
-test('pay: a valid link and the review offered: the exact tap goes to the backend, 202', async () => {
+test('pay: a valid link, the buyer\'s session and the review offered: the exact tap goes to the backend, 202', async () => {
   const shopPay = fakeShopPay();
   const res = await post(app({ shopPay }), payPath, TAP);
   assert.equal(res.status, 202);
@@ -328,8 +352,8 @@ test('pay / login / review / callback: with AGENPAS_SHOP_PAY_ENABLED off the rou
   const a = app({ env: ENV_OFF, shopPay });
   assert.equal((await post(a, payPath, TAP)).status, 404);
   assert.equal((await post(a, loginPath, {})).status, 404);
-  assert.equal((await post(a, callbackPath, { state: 's', code: 'c' }, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` })).status, 404);
-  assert.equal((await request(a).get(reviewPath).set('X-Agenpas-Link', token())).body.error, 'NOT_FOUND');
+  assert.equal((await post(a, callbackPath, { state: 's', code: 'c' }, { t: null, cookie: await startCookies() })).status, 404);
+  assert.equal((await request(a).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token())).body.error, 'NOT_FOUND');
   assert.equal((await request(a).get('/agenpas/oauth/shop/callback?code=c&state=s')).body.error, 'NOT_FOUND');
   assert.equal(shopPay.calls.length, 0);
 });
@@ -337,7 +361,7 @@ test('pay / login / review / callback: with AGENPAS_SHOP_PAY_ENABLED off the rou
 // ---- the review ------------------------------------------------------------------------------------------------
 
 test('review: a valid link and the review offered: the store\'s money, the address keys known, the label, fingerprint and terms', async () => {
-  const res = await request(app()).get(reviewPath).set('X-Agenpas-Link', token());
+  const res = await request(app()).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
   assert.equal(res.status, 200);
   assert.equal(res.headers['cache-control'], 'no-store');
   assert.equal(res.body.total_minor, 2349);
@@ -352,16 +376,16 @@ test('review: a valid link and the review offered: the store\'s money, the addre
 
 test('review: refused without a valid link, or when the fresh read does not offer it; a review that cannot be trusted whole is 503', async () => {
   const shopPay = fakeShopPay();
-  assert.equal((await request(app({ shopPay })).get(reviewPath)).status, 404);
-  assert.equal((await request(app({ shopPay })).get(reviewPath).set('X-Agenpas-Link', token({ purchaseId: OTHER }))).status, 404);
-  const notOffered = await request(app({ shopPay, reader: fakeReader({ read: body('needs_payment_method') }) })).get(reviewPath).set('X-Agenpas-Link', token());
+  assert.equal((await request(app({ shopPay })).get(reviewPath).set('Cookie', SESSION)).status, 404);
+  assert.equal((await request(app({ shopPay })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token({ purchaseId: OTHER }))).status, 404);
+  const notOffered = await request(app({ shopPay, reader: fakeReader({ read: body('needs_payment_method') }) })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
   assert.equal(notOffered.status, 409);
   assert.equal(shopPay.calls.length, 0);
   for (const bad of [{ ...REVIEW, currency: 'usd' }, { ...REVIEW, total_minor: null }, { ...REVIEW, checkout_fingerprint: 'x' }, { ...REVIEW, pay_with: 'a\nb' }]) {
-    const res = await request(app({ shopPay: fakeShopPay({ review: () => ({ kind: 'ok', body: bad }) }) })).get(reviewPath).set('X-Agenpas-Link', token());
+    const res = await request(app({ shopPay: fakeShopPay({ review: () => ({ kind: 'ok', body: bad }) }) })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
     assert.equal(res.status, 503);
   }
-  const changed = await request(app({ shopPay: fakeShopPay({ review: () => ({ kind: 'refused', code: 'checkout_changed', status: 409 }) }) })).get(reviewPath).set('X-Agenpas-Link', token());
+  const changed = await request(app({ shopPay: fakeShopPay({ review: () => ({ kind: 'refused', code: 'checkout_changed', status: 409 }) }) })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
   assert.deepEqual([changed.status, changed.body.error], [409, 'checkout_changed']);
 });
 
@@ -373,8 +397,12 @@ test('login: the start sets the __Host- binding cookie and answers the Shop URL 
   assert.equal(res.status, 200);
   assert.equal(res.body.authorize_url.startsWith('https://accounts.shop.app/'), true);
   assert.equal(JSON.stringify(res.body).includes(BINDING), false);
-  const cookie = [].concat(res.headers['set-cookie'] || []).join('\n');
-  assert.match(cookie, new RegExp(`^__Host-agenpas_shop=${BINDING}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$`));
+  const cookies = [].concat(res.headers['set-cookie'] || []);
+  assert.equal(cookies.length, 2);
+  assert.match(cookies[0], new RegExp(`^__Host-agenpas_shop=${BINDING}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$`));
+  // Which purchase this sign-in is for, MACed with the binding: never the binding itself.
+  assert.match(cookies[1], new RegExp(`^__Host-agenpas_shop_for=${PID}\\.[A-Za-z0-9_-]{43}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$`));
+  assert.equal(cookies[1].includes(BINDING), false);
 });
 
 test('login: refused without a link, with the terms pending, or with another step; a URL of another host is never passed on', async () => {
@@ -408,12 +436,12 @@ test('callback page: static HTML, its own script, no-store, nothing from the que
 
 test('callback: the browser\'s binding and exactly {state, code} or {state, error} go to the backend; the cookie goes after', async () => {
   const shopPay = fakeShopPay();
-  const ok = await post(app({ shopPay }), callbackPath, { state: 'abc.def', code: 'code-1' }, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` });
+  const ok = await post(app({ shopPay }), callbackPath, { state: 'abc.def', code: 'code-1' }, { t: null, cookie: await startCookies() });
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.body, { signed_in: true });
   assert.deepEqual(shopPay.calls[0].args[0], { state: 'abc.def', binding: BINDING, code: 'code-1' });
   assert.match([].concat(ok.headers['set-cookie']).join('\n'), /^__Host-agenpas_shop=; Path=\/; Max-Age=0/);
-  const declined = await post(app({ shopPay }), callbackPath, { state: 'abc.def', error: 'access_denied' }, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` });
+  const declined = await post(app({ shopPay }), callbackPath, { state: 'abc.def', error: 'access_denied' }, { t: null, cookie: await startCookies() });
   assert.equal(declined.status, 200);
   assert.deepEqual(shopPay.calls[1].args[0], { state: 'abc.def', binding: BINDING, error: 'access_denied' });
 });
@@ -425,21 +453,21 @@ test('callback: no binding cookie (another browser) or a cross-site post: refuse
   assert.deepEqual([none.status, none.body.error], [409, 'login_invalid']);
   const badCookie = await post(a, callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: '__Host-agenpas_shop=short' });
   assert.equal(badCookie.status, 409);
-  const cross = await post(a, callbackPath, { state: 'abc', code: 'c' }, { t: null, origin: 'https://accounts.shop.app', cookie: `__Host-agenpas_shop=${BINDING}` });
+  const cross = await post(a, callbackPath, { state: 'abc', code: 'c' }, { t: null, origin: 'https://accounts.shop.app', cookie: await startCookies() });
   assert.equal(cross.status, 403);
   for (const bad of [{ state: 'abc' }, { state: 'abc', code: 'c', error: 'e' }, { state: 'a b', code: 'c' }, { state: 'abc', code: 'c', extra: 1 }, { state: 'abc', error: 'Bad Error' }]) {
-    assert.equal((await post(a, callbackPath, bad, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` })).status, 400, JSON.stringify(bad));
+    assert.equal((await post(a, callbackPath, bad, { t: null, cookie: await startCookies() })).status, 400, JSON.stringify(bad));
   }
   assert.equal(shopPay.calls.length, 0);
 });
 
 test('callback: a refusal keeps its code and clears the cookie; the backend unreachable keeps the cookie (the page may retry)', async () => {
   const refused = await post(app({ shopPay: fakeShopPay({ finishLogin: () => ({ kind: 'refused', code: 'login_expired', status: 409 }) }) }),
-    callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` });
+    callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: await startCookies() });
   assert.deepEqual([refused.status, refused.body.error], [409, 'login_expired']);
   assert.match([].concat(refused.headers['set-cookie']).join('\n'), /Max-Age=0/);
   const down = await post(app({ shopPay: fakeShopPay({ finishLogin: () => ({ kind: 'unavailable', code: 'timeout' }) }) }),
-    callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: `__Host-agenpas_shop=${BINDING}` });
+    callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: await startCookies() });
   assert.equal(down.status, 503);
   assert.equal(down.headers['set-cookie'], undefined);
 });
@@ -575,4 +603,135 @@ test('consent: the sign-in\'s terms are recorded for wallet_sign_in only while t
   const off = await post(make(ENV_OFF), `/agenpas/api/p/${PID}/consent`, sent);
   assert.equal(off.status, 409);
   assert.equal(writes.length, 1, 'nothing written with the flag off');
+});
+
+
+// ---- the buyer's session (review blocker B1): the link alone is the agent's too --------------------------------------
+
+test('B1: the callback\'s 200 sets the buyer\'s session for the purchase the sign-in started for: __Host-, HttpOnly, Strict, 1 h', async () => {
+  const res = await post(app(), callbackPath, { state: 'abc.def', code: 'code-1' }, { t: null, cookie: await startCookies() });
+  assert.equal(res.status, 200);
+  const all = [].concat(res.headers['set-cookie']);
+  assert.ok(all.some((c) => /^__Host-agenpas_shop=; Path=\/; Max-Age=0/.test(c)));
+  assert.ok(all.some((c) => /^__Host-agenpas_shop_for=; Path=\/; Max-Age=0/.test(c)));
+  const session = all.filter((c) => c.startsWith('__Host-agenpas_sp_'));
+  assert.equal(session.length, 1);
+  assert.match(session[0], new RegExp(`^__Host-agenpas_sp_${PID}=\\d+\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Strict$`));
+  // A refusal or the backend down: no session.
+  for (const finishLogin of [() => ({ kind: 'refused', code: 'login_declined', status: 409 }), () => ({ kind: 'unavailable', code: 'timeout' })]) {
+    const r = await post(app({ shopPay: fakeShopPay({ finishLogin }) }), callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie: await startCookies() });
+    assert.equal([].concat(r.headers['set-cookie'] || []).some((c) => c.startsWith('__Host-agenpas_sp_')), false);
+  }
+});
+
+test('B1: the callback needs the which-purchase cookie minted with THIS binding; else refused, nothing sent', async () => {
+  const shopPay = fakeShopPay();
+  const a = app({ shopPay });
+  const [binding, forCookie] = (await startCookies()).split('; ');
+  const cases = [
+    ['binding only', binding],
+    ['for-cookie of another binding', `__Host-agenpas_shop=${'C'.repeat(43)}; ${forCookie}`],
+    ['for-cookie re-pointed at another purchase', `${binding}; ${forCookie.replace(PID, OTHER)}`],
+    ['for-cookie under another secret', `${binding}; ${(await startCookies(PID, { ...ENV_ON, AGENPAS_LINK_SECRET: 'z'.repeat(43) })).split('; ')[1]}`],
+  ];
+  for (const [name, cookie] of cases) {
+    const r = await post(a, callbackPath, { state: 'abc', code: 'c' }, { t: null, cookie });
+    assert.deepEqual([r.status, r.body.error], [409, 'login_invalid'], name);
+  }
+  assert.equal(shopPay.calls.length, 0);
+});
+
+test('B1: the AGENT (a valid link, Origin set, no Sec-Fetch-Site, no buyer session) can neither read the review nor press Pay', async () => {
+  const shopPay = fakeShopPay();
+  const a = app({ shopPay });
+  const pay = await post(a, payPath, TAP, { cookie: null });
+  assert.deepEqual([pay.status, pay.body.error], [403, 'buyer_session_required']);
+  const review = await request(a).get(reviewPath).set('X-Agenpas-Link', token());
+  assert.deepEqual([review.status, review.body.error], [403, 'buyer_session_required']);
+  assert.equal(JSON.stringify(review.body).includes('Placeholder'), false, 'no ship_to');
+  assert.equal(shopPay.calls.length, 0, 'nothing reaches the backend');
+});
+
+test('B1: refused with another purchase\'s session, a tampered, expired or other-secret one, or one of another name', async () => {
+  const shopPay = fakeShopPay();
+  const a = app({ shopPay });
+  const [name, value] = SESSION.split('=');
+  const [exp, nonce, mac] = value.split('.');
+  const flip = (x) => (x[0] === 'A' ? 'B' : 'A') + x.slice(1);
+  const cases = [
+    ['another purchase\'s session', await buyerSession(OTHER)],
+    ['another purchase\'s session renamed for this one', (await buyerSession(OTHER)).replace(OTHER, PID)],
+    ['tampered mac', `${name}=${exp}.${nonce}.${flip(mac)}`],
+    ['tampered nonce', `${name}=${exp}.${flip(nonce)}.${mac}`],
+    ['later expiry', `${name}=${Number(exp) + 3600}.${nonce}.${mac}`],
+    ['minted under another secret', await buyerSession(PID, { ...ENV_ON, AGENPAS_LINK_SECRET: 'z'.repeat(43) })],
+    ['the binding cookie', `__Host-agenpas_shop=${BINDING}`],
+  ];
+  for (const [label, cookie] of cases) {
+    const pay = await post(a, payPath, TAP, { cookie });
+    assert.deepEqual([pay.status, pay.body.error], [403, 'buyer_session_required'], label);
+    const review = await request(a).get(reviewPath).set('X-Agenpas-Link', token()).set('Cookie', cookie);
+    assert.equal(review.status, 403, label);
+  }
+  // An hour after the sign-in it lapses (a link minted then is still valid).
+  const later = NOW + 3600 * 1000;
+  const late = await post(app({ shopPay, now: later }), payPath, TAP, { t: token({ now: later }) });
+  assert.deepEqual([late.status, late.body.error], [403, 'buyer_session_required']);
+  assert.equal(shopPay.calls.length, 0);
+});
+
+// ---- L1-L3: the per-route flag checks, the token bucket, the fresh reads ---------------------------------------------
+
+test('L1: each Shop Pay POST checks the flag itself, even if the front gate let it through (the flag went off between)', async () => {
+  for (const path of [payPath, loginPath, callbackPath]) {
+    // The flag reads on for the front gate's one look, then off: what the route itself does.
+    let reads = 0;
+    const env = { ...ENV_ON };
+    Object.defineProperty(env, 'AGENPAS_SHOP_PAY_ENABLED', { enumerable: true, get() { reads += 1; return reads === 1 ? '1' : undefined; } });
+    const shopPay = fakeShopPay();
+    const reader = fakeReader();
+    const payload = path === callbackPath ? { state: 's', code: 'c' } : path === loginPath ? {} : TAP;
+    const res = await post(app({ env, shopPay, reader }), path, payload, path === callbackPath ? { t: null, cookie: await startCookies() } : {});
+    assert.deepEqual([res.status, res.body.error], [404, 'NOT_FOUND'], path);
+    assert.ok(reads >= 2, `${path}: the route looked at the flag itself`);
+    assert.equal(shopPay.calls.length + reader.calls.length, 0, path);
+  }
+});
+
+test('L2: the Shop Pay routes share one bucket per link token: the 7th call within a minute is 429, nothing sent', async () => {
+  const shopPay = fakeShopPay();
+  const a = express();
+  a.use(createAgenpasRouter({ reader: fakeReader(), env: ENV_ON, now: () => NOW, shopPay, limits: { ip: { capacity: 1000 }, shopCallback: { capacity: 1000 } } }));
+  const t = token();
+  const statuses = [];
+  for (let i = 0; i < 7; i += 1) statuses.push((await request(a).get(reviewPath).set('X-Agenpas-Link', t).set('Cookie', SESSION)).status);
+  assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 429]);
+  assert.equal((await post(a, payPath, TAP, { t })).status, 429);
+  assert.equal(shopPay.calls.filter((c) => c.op === 'pay').length, 0);
+  // Another link (another token) has its own bucket.
+  assert.equal((await request(a).get(reviewPath).set('X-Agenpas-Link', token()).set('Cookie', SESSION)).status, 200);
+});
+
+test('L3: the review and the tap judge a FRESH read, never the page\'s cached one; after the tap the next poll reads again', async () => {
+  const states = ['needs_payment_method', 'awaiting_buyer_authorization', 'awaiting_buyer_authorization', 'placing'];
+  let i = 0;
+  const reader = fakeReader({ read: () => body(states[Math.min(i++, states.length - 1)]) });
+  const a = app({ reader });
+  const page = await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.equal(page.status, 200);
+  assert.equal(page.body.screen, 'shop_sign_in');
+  // Within the page's 2 s cache: the review still sees the purchase as it is now.
+  const review = await request(a).get(reviewPath).set('X-Agenpas-Link', token()).set('Cookie', SESSION);
+  assert.equal(review.status, 200);
+  const pay = await post(a, payPath, TAP);
+  assert.equal(pay.status, 202);
+  const after = await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.equal(after.body.screen, 'placing');
+  assert.equal(reader.calls.length, 4);
+});
+
+test('L3: the escalation page opens only with the Shop Pay flag on', () => {
+  const b = body('placing', { next_action: { kind: 'authenticate', url: 'https://merchant.example/checkouts/c/1' } });
+  assert.equal(view(b).action.url, 'https://merchant.example/checkouts/c/1');
+  assert.equal(view(b, { shopPay: false }).action, null);
 });

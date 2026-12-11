@@ -1452,7 +1452,9 @@
   function openShopWindow() {
     var w = null;
     try {
-      w = window.open('', 'agenpas_shop', 'popup=yes,width=480,height=760');
+      // A name of its own each time (L6): never another tab's or an earlier sign-in's window, which a page of another
+      // origin may have named.
+      w = window.open('', 'agenpas_shop_' + Date.now().toString(36) + Math.random().toString(36).slice(2), 'popup=yes,width=480,height=760');
     } catch (e) {
       w = null;
     }
@@ -1590,6 +1592,8 @@
     return card;
   }
 
+  // The review and Pay work only in the browser where the buyer signed in to Shop (its session cookie).
+  var SHOP_OTHER_BROWSER = 'For your security, finish paying in the browser where you signed in to Shop.';
   function loadShopReview(note) {
     if (ui.shopReviewBusy) return;
     ui.shopReviewBusy = true;
@@ -1599,7 +1603,8 @@
       method: 'GET',
       headers: { Accept: 'application/json', 'X-Agenpas-Link': token },
       cache: 'no-store',
-      credentials: 'omit',
+      // The buyer's session cookie (set by Shop's sign-in in this browser) goes with it: the link alone is refused.
+      credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
     }).then(readJson).then(function (r) {
       ui.shopReviewBusy = false;
@@ -1608,6 +1613,9 @@
       } else if (r.status === 410) {
         showExpired(r.body && r.body.link_ttl_minutes);
         return;
+      } else if (r.status === 403 && r.body && r.body.error === 'buyer_session_required') {
+        ui.shopReviewFailed = true;
+        ui.shopMessage = SHOP_OTHER_BROWSER;
       } else if (r.status === 409 && r.body && r.body.error === 'checkout_changed') {
         ui.shopReviewFailed = true;
         ui.shopMessage = 'The store changed your checkout. Go back to the chat to start again.';
@@ -1640,7 +1648,7 @@
         checkout_fingerprint: review.checkout_fingerprint, terms_version: review.terms_version,
       }),
       cache: 'no-store',
-      credentials: 'omit',
+      credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
     }).then(readJson).then(function (r) {
       ui.shopPaying = false;
@@ -1652,6 +1660,11 @@
       }
       if (r.status === 410) {
         showExpired(r.body && r.body.link_ttl_minutes);
+        return;
+      }
+      if (r.status === 403 && r.body && r.body.error === 'buyer_session_required') {
+        ui.shopMessage = SHOP_OTHER_BROWSER;
+        render();
         return;
       }
       if (r.status === 409 && r.body && r.body.error === 'review_changed') {

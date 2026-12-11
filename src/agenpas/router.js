@@ -148,6 +148,17 @@ const SHOP_BINDING_COOKIE = '__Host-agenpas_shop';
 const SHOP_BINDING_RE = /^[A-Za-z0-9_-]{43}$/;
 // The backend's state lives 10 minutes; the cookie no longer.
 const SHOP_BINDING_MAX_AGE_SECONDS = 600;
+// Which purchase this browser's sign-in is for: set with the binding (the page's link id), MACed with it, read by the
+// callback only. Same lifetime and attributes as the binding.
+const SHOP_FOR_COOKIE = '__Host-agenpas_shop_for';
+// THE BUYER'S SESSION (review blocker B1): the agent holds the page link too, so the link alone never reads the review
+// (the wallet's address and card label) or presses Pay. Only the browser whose Shop sign-in just succeeded gets this
+// cookie (the callback's 200), one per purchase, MACed for that purchase with the link secret, HttpOnly, SameSite=Strict.
+// It lives as long as the Shop token can (the backend's TOKEN_LIFETIME_SECONDS, 3600): after that no Pay can work anyway.
+const SHOP_SESSION_COOKIE_PREFIX = '__Host-agenpas_sp_';
+const SHOP_SESSION_MAX_AGE_SECONDS = 3600;
+const SHOP_SESSION_VALUE_RE = /^(\d{1,12})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
+const SHOP_FOR_VALUE_RE = /^((?:pp|sp)_[0-9a-f]{24})\.([A-Za-z0-9_-]{43})$/;
 const SHOP_STATE_RE = /^[A-Za-z0-9_.-]{1,1024}$/;
 const SHOP_CODE_RE = /^[A-Za-z0-9._~+/=-]{1,2048}$/;
 const SHOP_OAUTH_ERROR_RE = /^[a-z_]{1,64}$/;
@@ -181,17 +192,78 @@ function shopAuthorizeUrlAllowed(url) {
     && SHOP_AUTHORIZE_HOSTS.includes(u.hostname.toLowerCase());
 }
 
-/** The binding this browser holds (its `__Host-` cookie), or null. Only the first one of that name counts. */
-function shopBindingOf(req) {
+/** The value of the first cookie of that name this request carries, or null. */
+function cookieOf(req, name) {
   const raw = String(req.headers.cookie || '');
   for (const part of raw.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() !== SHOP_BINDING_COOKIE) continue;
-    const value = part.slice(eq + 1).trim();
-    return SHOP_BINDING_RE.test(value) ? value : null;
+    if (part.slice(0, eq).trim() !== name) continue;
+    return part.slice(eq + 1).trim();
   }
   return null;
+}
+
+/** The binding this browser holds (its `__Host-` cookie), or null. Only the first one of that name counts. */
+function shopBindingOf(req) {
+  const value = cookieOf(req, SHOP_BINDING_COOKIE);
+  return value !== null && SHOP_BINDING_RE.test(value) ? value : null;
+}
+
+/** HMAC-SHA256 under the link secret, of a tagged, length-prefixed message (no part can run into the next). */
+function shopMac(secret, tag, parts) {
+  const h = crypto.createHmac('sha256', secret);
+  h.update(tag);
+  for (const part of parts) {
+    const b = Buffer.from(String(part), 'utf8');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(b.length);
+    h.update(len);
+    h.update(b);
+  }
+  return h.digest('base64url');
+}
+
+function macEqual(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function setShopForCookie(res, secret, purchaseId, binding) {
+  const value = `${purchaseId}.${shopMac(secret, 'agenpas-shop-for/v1', [purchaseId, binding])}`;
+  res.append('Set-Cookie', `${SHOP_FOR_COOKIE}=${value}; Path=/; Max-Age=${SHOP_BINDING_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=Lax`);
+}
+
+function clearShopForCookie(res) {
+  res.append('Set-Cookie', `${SHOP_FOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
+}
+
+/** The purchase this browser's sign-in was started for (the page's link id), if its cookie is the one minted with this
+ * binding under this secret; else null. */
+function shopForOf(req, secret, binding) {
+  const m = SHOP_FOR_VALUE_RE.exec(cookieOf(req, SHOP_FOR_COOKIE) || '');
+  if (!m || !secret || !binding) return null;
+  return macEqual(m[2], shopMac(secret, 'agenpas-shop-for/v1', [m[1], binding])) ? m[1] : null;
+}
+
+/** The buyer's session cookie for this purchase, minted now: `<expires epoch s>.<nonce>.<mac>`. */
+function setShopSessionCookie(res, secret, purchaseId, nowMs) {
+  const exp = Math.floor(nowMs / 1000) + SHOP_SESSION_MAX_AGE_SECONDS;
+  const nonce = crypto.randomBytes(16).toString('base64url');
+  const mac = shopMac(secret, 'agenpas-shop-session/v1', [purchaseId, exp, nonce]);
+  res.append('Set-Cookie', `${SHOP_SESSION_COOKIE_PREFIX}${purchaseId}=${exp}.${nonce}.${mac}; Path=/; Max-Age=${SHOP_SESSION_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=Strict`);
+}
+
+/** Whether this request carries the buyer's session for THIS purchase: its own cookie name, its MAC under this
+ * secret, not expired. */
+function shopSessionOk(req, secret, purchaseId, nowMs) {
+  if (!secret || !PURCHASE_ID_RE.test(String(purchaseId || ''))) return false;
+  const m = SHOP_SESSION_VALUE_RE.exec(cookieOf(req, `${SHOP_SESSION_COOKIE_PREFIX}${purchaseId}`) || '');
+  if (!m) return false;
+  const exp = Number(m[1]);
+  if (!Number.isSafeInteger(exp) || exp * 1000 <= nowMs) return false;
+  return macEqual(m[3], shopMac(secret, 'agenpas-shop-session/v1', [purchaseId, exp, m[2]]));
 }
 
 function setShopBindingCookie(res, binding) {
@@ -1110,6 +1182,15 @@ function createAgenpasRouter(deps = {}) {
     return verdict.claims;
   }
 
+  /** The review and the Pay tap: the buyer's session for this purchase (set by Shop's sign-in in this browser), or
+   * refused. The link alone is not enough: the agent holds it too (B1). */
+  function shopSessionGate(req, res, surface) {
+    if (shopSessionOk(req, config.linkSecret(envOf()), req.params.purchaseId, now())) return true;
+    logRefusal({ surface, reason: 'no_buyer_session' });
+    res.status(403).json({ error: 'buyer_session_required' });
+    return false;
+  }
+
   function shopUnavailable(res, surface, code) {
     log('warn', { surface, outcome: 'unavailable', reason: code || 'unknown' });
     res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
@@ -1185,6 +1266,7 @@ function createAgenpasRouter(deps = {}) {
         return shopUnavailable(res, surface, 'start_unusable');
       }
       setShopBindingCookie(res, binding);
+      setShopForCookie(res, config.linkSecret(envOf()), req.params.purchaseId, binding);
       log('info', { surface, outcome: 'started' });
       return res.status(200).json({ authorize_url: new URL(url).href, expires_at: new Date(Date.parse(expiresAt)).toISOString() });
     }
@@ -1232,6 +1314,13 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface, reason: 'no_binding' });
       return res.status(409).json({ error: 'login_invalid' });
     }
+    // The purchase this sign-in was started for in THIS browser (its MAC ties it to the binding): the buyer's session
+    // below is for that purchase only.
+    const forPurchase = shopForOf(req, config.linkSecret(env), binding);
+    if (!forPurchase) {
+      logRefusal({ surface, reason: 'no_for_cookie' });
+      return res.status(409).json({ error: 'login_invalid' });
+    }
     if (!shopCallbackBuckets.allow(`b:${digest(binding)}`)) return tooMany(res, surface, 'rate_limited_binding');
     const parsed = await readSmallJsonBody(req);
     if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
@@ -1258,11 +1347,15 @@ function createAgenpasRouter(deps = {}) {
     }
     if (answer && answer.kind === 'ok') {
       clearShopBindingCookie(res);
+      clearShopForCookie(res);
+      // Shop's sign-in finished in THIS browser: it alone may now read the review and press Pay (B1).
+      setShopSessionCookie(res, config.linkSecret(env), forPurchase, now());
       log('info', { surface, outcome: 'signed_in' });
       return res.status(200).json({ signed_in: true });
     }
     if (answer && answer.kind === 'refused') {
       clearShopBindingCookie(res);
+      clearShopForCookie(res);
       logRefusal({ surface, reason: answer.code });
       const status = answer.status === 400 || answer.status === 404 || answer.status === 409 ? answer.status : 409;
       return res.status(status).json({ error: answer.code });
@@ -1277,6 +1370,7 @@ function createAgenpasRouter(deps = {}) {
     const surface = 'shop_review';
     const claims = shopLinkGate(req, res, surface, { write: false });
     if (!claims) return undefined;
+    if (!shopSessionGate(req, res, surface)) return undefined;
     const shopPay = shopClientFor(req);
     if (!shopPay) return shopUnavailable(res, surface, 'no_client');
     const view = await shopFreshView(req, res, claims, surface);
@@ -1314,6 +1408,7 @@ function createAgenpasRouter(deps = {}) {
     const surface = 'shop_pay';
     const claims = shopLinkGate(req, res, surface, { write: true });
     if (!claims) return undefined;
+    if (!shopSessionGate(req, res, surface)) return undefined;
     const parsed = await readSmallJsonBody(req);
     if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
     const tap = shopTapOf(parsed.body);
@@ -1456,6 +1551,8 @@ function createAgenpasRouter(deps = {}) {
       ttlSeconds: config.linkTtlSeconds(env), now: now(),
     });
     setCommonHeaders(res);
+    // The fixture never opens Shop, so its review scenario starts with the session a real sign-in would have set.
+    if (scenario.id.startsWith('sp_')) setShopSessionCookie(res, secret, scenario.id, now());
     return res.redirect(302, `/agenpas/p/${scenario.id}#t=${token}`);
   });
 
