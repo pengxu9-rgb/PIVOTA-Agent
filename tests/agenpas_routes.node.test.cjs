@@ -6,13 +6,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
 const http = require('node:http');
+const path = require('node:path');
 const express = require('express');
 const supertest = require('supertest');
 
 const { createAgenpasRouter } = require('../src/agenpas/router');
 const { createBackendPurchaseReader, INTERNAL_PURCHASES_PATH } = require('../src/agenpas/purchaseReader');
 const { mintLinkToken } = require('../src/agenpas/linkToken');
+const { mintAgenpasLink } = require('../src/agenpas/link');
 const config = require('../src/agenpas/config');
 const { SCENARIOS } = require('../src/agenpas/devFixtures');
 
@@ -179,6 +183,117 @@ test('page: a ?t= query is not read (same shell, whatever it holds); bad id -> f
   assert.equal(noSecret.status, 503);
 });
 
+test('chat previews share only the purchase summary and tapping still opens the buyer checkout', async () => {
+  for (const [price, expected] of [
+    [{ totalMinor: 8400, currency: 'USD' }, 'Acme &amp; Co · 2 items · $84.00'],
+    [{}, 'Acme &amp; Co · 2 items'],
+  ]) {
+    const reader = recordingReader();
+    const a = app({ reader });
+    const preview = { merchant: 'Acme & Co', quantity: 2, ...price };
+    const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW, preview });
+    const link = new URL(url);
+    const path = link.pathname + link.search;
+    const card = await request(a).get(path);
+    assert.equal(card.status, 200);
+    assert.ok(card.text.includes('<meta property="og:title" content="Review your purchase on AgenPaz">'));
+    assert.ok(card.text.includes(`<meta property="og:description" content="${expected}">`));
+    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630.png">`));
+    assert.ok(card.text.includes('<meta name="twitter:card" content="summary_large_image">'));
+    assert.equal(card.headers['cache-control'], 'no-store');
+    for (const value of [CLAIMS.userRef, CLAIMS.agentId, PID, link.searchParams.get('preview')]) {
+      assert.ok(value && !card.text.includes(value));
+    }
+    const api = `/agenpas/api/p/${PID}`;
+    assert.notEqual((await request(a).get(api).set('X-Agenpas-Link', link.searchParams.get('preview'))).status, 200);
+    assert.equal(reader.calls.length, 0, 'previewing never reads or acts on the purchase');
+    const buyerToken = new URLSearchParams(link.hash.slice(1)).get('t');
+    assert.equal((await request(a).get(api).set('X-Agenpas-Link', buyerToken)).status, 200);
+    assert.equal(reader.calls.length, 1);
+  }
+});
+
+test('the chat card head carries exactly the design kit\'s tags and its unchanged artwork', async () => {
+  const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW,
+    preview: { merchant: 'shop.example', quantity: 2, totalMinor: 8400, currency: 'USD' } });
+  const link = new URL(url);
+  const a = app();
+  const page = await request(a).get(link.pathname + link.search);
+  assert.equal(page.status, 200);
+  // The design kit's LinkPreview component, tag for tag and in its order, plus the page title and the favicon.
+  assert.deepEqual(page.text.match(/<title>[^<]*<\/title>|<meta (?:property="og:|name="twitter:)[^>]*>|<link rel="icon"[^>]*>/g), [
+    '<title>Review your purchase on AgenPaz</title>',
+    '<meta property="og:site_name" content="AgenPaz">',
+    '<meta property="og:title" content="Review your purchase on AgenPaz">',
+    '<meta property="og:description" content="shop.example · 2 items · $84.00">',
+    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630.png">`,
+    '<meta property="og:image:width" content="1200">',
+    '<meta property="og:image:height" content="630">',
+    '<meta property="og:image:alt" content="AgenPaz. Secure checkout, started in chat.">',
+    '<meta name="twitter:card" content="summary_large_image">',
+    '<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">',
+  ]);
+  // The image is the design kit's file, unchanged (Previews/agenpaz-link-preview-1200x630.png). New artwork gets a
+  // new file name (the kit's rule), and this hash with it.
+  const image = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png');
+  assert.equal(image.status, 200);
+  assert.ok(Buffer.isBuffer(image.body));
+  assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'),
+    '1bcae3b391883ad9da49716380e4a388f29f0dc06fc026de50a4e56f12a7c91a');
+});
+
+test('the card description escapes a double quote and an ampersand in its attribute', async () => {
+  const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW, preview: { merchant: 'Shop "One" & Co', quantity: 2 } });
+  const link = new URL(url);
+  const page = await request(app()).get(link.pathname + link.search);
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes('<meta property="og:description" content="Shop &quot;One&quot; &amp; Co · 2 items">'));
+  assert.ok(!page.text.includes('"One"'));
+});
+
+test('a fresh fetch at the quote deadline drops the price while a tap still opens the buyer purchase', async () => {
+  const deadline = NOW + 5 * 60_000 + 123;
+  const { url, expiresAt } = mintAgenpasLink({
+    ...CLAIMS, env: ENV_ON, now: NOW,
+    preview: { merchant: 'Example Store', quantity: 2, totalMinor: 8400, currency: 'USD', quoteExpiresAtMs: deadline },
+  });
+  const link = new URL(url);
+  const path = link.pathname + link.search;
+  const reader = recordingReader();
+  let clock = deadline - 1;
+  const a = app({ reader, now: () => clock });
+  const description = async () => {
+    const response = await request(a).get(path);
+    assert.equal(response.status, 200);
+    return response.text.match(/<meta property="og:description" content="([^"]*)">/)?.[1];
+  };
+  assert.equal(await description(), 'Example Store · 2 items · $84.00');
+  clock = deadline;
+  assert.equal(await description(), 'Example Store · 2 items');
+  clock = expiresAt * 1000 - 1;
+  assert.equal(await description(), 'Example Store · 2 items');
+  assert.equal(reader.calls.length, 0);
+  const buyer = new URLSearchParams(link.hash.slice(1)).get('t');
+  assert.equal((await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', buyer)).status, 200);
+  clock = expiresAt * 1000;
+  assert.equal(await description(), undefined);
+});
+
+test('legacy, expired and invalid preview URLs still return the branded shell without a purchase summary', async () => {
+  const { url } = mintAgenpasLink({
+    ...CLAIMS, env: ENV_ON, now: NOW - 31 * 60_000, preview: { merchant: 'Expired Store', quantity: 2 },
+  });
+  const expired = new URL(url);
+  for (const query of ['', '?preview=invalid', expired.search]) {
+    const result = await request(app()).get(expired.pathname + query);
+    assert.equal(result.status, 200);
+    assert.ok(result.text.includes('property="og:title"'));
+    assert.ok(result.text.includes('property="og:image"'));
+    assert.ok(!result.text.includes('og:description'));
+    assert.ok(!result.text.includes('Expired Store'));
+  }
+});
+
 test('assets: served same-origin with nosniff; the script builds DOM without innerHTML and has no card fields', async () => {
   const js = await request(app()).get('/agenpas/assets/app.js');
   assert.equal(js.status, 200);
@@ -212,7 +327,43 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   const css = await request(app()).get('/agenpas/assets/app.css');
   assert.equal(css.status, 200);
   assert.match(css.headers['content-type'], /text\/css/);
-  assert.equal(/@import|url\(/.test(css.text), false);
+  assert.doesNotMatch(css.text, /@import/i);
+  assert.deepEqual(css.text.match(/url\([^)]*\)/gi), ['url("/agenpas/assets/HankenGrotesk-Variable.woff2")']);
+  // In the header, brand colour marks only the Secure label (design kit, CheckoutHeader): no decoration uses it.
+  const brandRules = [...css.text.matchAll(/([^{}]+)\{[^}]*var\(--header-brand\)/g)].map((m) => m[1].trim());
+  assert.deepEqual(brandRules, ['.checkout-secure']);
+});
+
+test('assets: the served app.js is the shared money formatter, then the page script', async () => {
+  // app.js reads its formatter from window.agenpazFormatMoney, which only money.js defines; the router serves the two
+  // as one script (loadAssets). The page tests run that same pair (agenpas_page_app.node.test.cjs, SRC), so this pins
+  // the served bytes to it: without money.js in front, every checkout fails on its first amount.
+  const dir = path.join(__dirname, '..', 'src', 'agenpas', 'assets');
+  const expected = Buffer.concat([fs.readFileSync(path.join(dir, 'money.js')), Buffer.from('\n'), fs.readFileSync(path.join(dir, 'app.js'))]);
+  const js = await request(app()).get('/agenpas/assets/app.js');
+  assert.equal(js.status, 200);
+  assert.ok(Buffer.from(js.text, 'utf8').equals(expected), 'served app.js = money.js + "\\n" + app.js');
+  assert.match(expected.toString('utf8'), /window\.agenpazFormatMoney = formatPurchaseMoney[\s\S]*var money = window\.agenpazFormatMoney;/);
+});
+
+test('checkout artwork uses its registered MIME type; only the share image allows cross-origin display', async () => {
+  const a = app();
+  for (const [name, mime] of [
+    ['agenpaz-lockup-light.svg', 'image/svg+xml'], ['agenpaz-lockup-dark.svg', 'image/svg+xml'],
+    ['agenpaz-mark-light.svg', 'image/svg+xml'], ['agenpaz-mark-dark.svg', 'image/svg+xml'],
+    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ['agenpaz-link-preview-1200x630.png', 'image/png'],
+  ]) {
+    const res = await request(a).get('/agenpas/assets/' + name);
+    assert.equal(res.status, 200, name);
+    assert.equal(res.headers['content-type'].split(';')[0], mime);
+    assert.equal(res.headers['cross-origin-resource-policy'], mime === 'image/png' ? 'cross-origin' : 'same-origin');
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+    if (mime === 'image/png') {
+      assert.equal(res.body.subarray(1, 4).toString(), 'PNG');
+      assert.equal(res.body.readUInt32BE(16), 1200);
+      assert.equal(res.body.readUInt32BE(20), 630);
+    }
+  }
 });
 
 // ---- the API ---------------------------------------------------------------------------------------------------

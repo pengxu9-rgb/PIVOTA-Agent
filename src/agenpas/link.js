@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Minting the buyer's AgenPas link, `<AGENPAS_PUBLIC_BASE_URL>/agenpas/p/<purchase id>#t=<link token>`.
+ * Minting the buyer's AgenPas link, `<base>/agenpas/p/<id>[?preview=<public preview>]#t=<buyer token>`.
  *
  * THE TOKEN IS IN THE FRAGMENT: a browser never sends `#…` to a server, so the token never reaches an access log,
  * an edge log or our request log. The page reads it from `location.hash`, clears the hash, and sends the token only
@@ -17,6 +17,7 @@
 
 const config = require('./config');
 const { PURCHASE_ID_RE, mintLinkToken } = require('./linkToken');
+const { mintPreviewToken } = require('./preview');
 
 const PAGE_PATH_PREFIX = '/agenpas/p/';
 
@@ -28,7 +29,7 @@ function nonEmpty(value) {
  * The link for one purchase and the instant it stops working: `{ url, expiresAt }` (expiresAt in unix seconds, the
  * token's own `exp`), or null when AgenPas is off or anything it needs is missing. Never throws.
  */
-function mintAgenpasLink({ purchaseId, agentId, userRef, env = process.env, now } = {}) {
+function mintAgenpasLink({ purchaseId, agentId, userRef, preview, env = process.env, now } = {}) {
   try {
     if (!config.isEnabled(env)) return null;
     const secret = config.linkSecret(env);
@@ -40,9 +41,11 @@ function mintAgenpasLink({ purchaseId, agentId, userRef, env = process.env, now 
       purchaseId, agentId: agentId.trim(), userRef: userRef.trim(), aud: base, secret, ttlSeconds: config.linkTtlSeconds(env), now,
     });
     // The token's own `exp`, read back from the payload just signed (never recomputed from a second clock read).
-    const { exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    const { iat, exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
     if (!Number.isSafeInteger(exp)) return null;
-    return { url: `${base}${PAGE_PATH_PREFIX}${purchaseId}#t=${token}`, expiresAt: exp };
+    const ref = mintPreviewToken({ preview, purchaseId, aud: base, secret, issuedAt: iat, expiresAt: exp });
+    const query = ref ? `?preview=${ref}` : '';
+    return { url: `${base}${PAGE_PATH_PREFIX}${purchaseId}${query}#t=${token}`, expiresAt: exp };
   } catch {
     return null;
   }

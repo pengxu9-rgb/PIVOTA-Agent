@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 
 const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
+const { readPreviewDescription } = require('../src/agenpas/preview');
 
 let modsPromise = null;
 function mods() {
@@ -49,7 +50,7 @@ function gatedView(state, deadline = inMinutes(10), extra = {}) {
   return view(state, { buyer_step: { kind, expires_at: deadline, consent_required: true }, ...(state === 'awaiting_approval' ? { approval_deadline: deadline } : {}), ...extra });
 }
 
-async function build(v, { withMinter = true } = {}) {
+async function build(v, { withMinter = true, minter = createAgenpasLinkMinter() } = {}) {
   const m = await mods();
   const client = {
     hasCallerCredentials: () => true,
@@ -59,7 +60,7 @@ async function build(v, { withMinter = true } = {}) {
   const native = m.surface.createCommerceToolSurface({ async execute() { throw new Error('no kernel call'); } }, {
     cache: false,
     reapAgentic: { client },
-    ...(withMinter ? { orchestratedPurchase: { agenpasLink: createAgenpasLinkMinter() } } : {}),
+    ...(withMinter ? { orchestratedPurchase: { agenpasLink: minter } } : {}),
   });
   return { ucp: m.surface.ucpDialectSurface(native), id: m.lane.encodeReapCheckoutId(SNAP) };
 }
@@ -85,6 +86,62 @@ async function withEnv(vars, fn) {
 // differ there and nowhere else, so comparisons drop it.
 const stable = (out) => JSON.stringify(out && out.status === 'incomplete' ? { ...out, expires_at: '<ttl>' } : out);
 const tokenExp = (url) => JSON.parse(Buffer.from(new URLSearchParams(new URL(url).hash.slice(1)).get('t').split('.')[1], 'base64url')).exp;
+
+test('UCP consent links use the owner view for the preview, including the confirmed approval quote', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-11T10:00:00Z'));
+  const deadline = '2026-12-11T10:05:00.750Z';
+  const realMinter = createAgenpasLinkMinter();
+  for (const state of ['needs_enrollment', 'awaiting_approval']) {
+    const calls = [];
+    const minter = { ...realMinter, mintLink(input) { calls.push(input); return realMinter.mintLink(input); } };
+    const quoted = state === 'awaiting_approval' ? { reap_quote_expires_at: deadline } : {};
+    const { ucp, id } = await build(gatedView(state, deadline, quoted), { minter });
+    const result = await withEnv(GATE_ON, () => ucp.callTool('get_checkout', { meta: META, id }, SESSION));
+    assert.ok(result.continue_url);
+    assert.deepEqual(calls, [{
+      purchaseId: RP, agentId: SESSION.agent_id, userRef: SESSION.user_ref,
+      preview: { merchant: 'merchant.example', quantity: 1,
+        ...(state === 'awaiting_approval' ? { totalMinor: 4600, currency: 'USD', quoteExpiresAtMs: Date.parse(deadline) } : {}) },
+    }]);
+  }
+});
+
+test('a UCP consent link shows no price when Reap gave the quote no expiry of its own', async (t) => {
+  // The backend's shape then: approval_deadline, the step's expires_at and the hosted page's expiry are all the page's
+  // lifetime (about 15 minutes), while the quote itself fails about 5 minutes in.
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-11T10:00:00Z'));
+  const pageExpiry = '2026-12-11T10:15:00.000Z';
+  const realMinter = createAgenpasLinkMinter();
+  const calls = [];
+  const minter = { ...realMinter, mintLink(input) { calls.push(input); return realMinter.mintLink(input); } };
+  const { ucp, id } = await build(gatedView('awaiting_approval', pageExpiry,
+    { reap_quote_expires_at: null, hosted_url_expires_at: pageExpiry }), { minter });
+  const out = await withEnv({ ...GATE_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => ucp.callTool('get_checkout', { meta: META, id }, SESSION));
+  assert.deepEqual(calls.map((c) => c.preview), [{ merchant: 'merchant.example', quantity: 1 }]);
+  const url = new URL(out.continue_url);
+  assert.equal(readPreviewDescription({ token: url.searchParams.get('preview'), purchaseId: RP, aud: url.origin, secret: SECRET,
+    now: Date.parse('2026-12-11T10:06:00Z') }), 'merchant.example · 1 item');
+});
+
+test('the same UCP buyer link drops the quoted price at the earliest quote or step deadline', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-11T10:00:00Z'));
+  const early = '2026-12-11T10:02:00.750Z';
+  const late = '2026-12-11T10:10:00.000Z';
+  const cutoff = Date.parse(early);
+  for (const [step, approval] of [[early, late], [late, early]]) {
+    const { ucp, id } = await build(gatedView('awaiting_approval', step, { approval_deadline: approval, reap_quote_expires_at: late }));
+    const out = await withEnv({ ...GATE_ON, AGENPAS_LINK_TTL_SECONDS: '1800' },
+      () => ucp.callTool('get_checkout', { meta: META, id }, SESSION));
+    const url = new URL(out.continue_url);
+    const context = { purchaseId: RP, aud: url.origin, secret: SECRET };
+    const preview = { ...context, token: url.searchParams.get('preview') };
+    assert.equal(readPreviewDescription({ ...preview, now: cutoff - 1 }), 'merchant.example · 1 item · $46.00');
+    assert.equal(readPreviewDescription({ ...preview, now: cutoff }), 'merchant.example · 1 item');
+    assert.equal(readPreviewDescription({ ...preview, now: cutoff + 1 }), 'merchant.example · 1 item');
+    const grant = new URLSearchParams(url.hash.slice(1)).get('t');
+    assert.equal(verifyLinkToken(grant, { ...context, now: cutoff + 1 }).ok, true);
+  }
+});
 
 test('gated + gate on: requires_escalation, continue_url = the buyer\'s AgenPas link for the rp_ id, expires_at = the earlier deadline', async () => {
   for (const state of ['needs_enrollment', 'awaiting_approval']) {
