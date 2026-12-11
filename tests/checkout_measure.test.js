@@ -125,6 +125,7 @@ describe('a run', () => {
     expect(r.websockets_closed).toBe(1);
     expect(log.sockets[0].close).toHaveBeenCalled();
     expect(r.popups_closed).toBe(1);
+    expect(log.popupsClosed).toBe(1);
     expect(log.contextOptions.acceptDownloads).toBe(false);
     expect(log.launchOptions.args).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
     expect(log.keys).toEqual([]);
@@ -306,6 +307,10 @@ describe('the request gate', () => {
     ['POST', 'https://s.example/api', JSON.stringify({ action: 'placeOrder' })],
     ['POST', 'https://s.example/' + 'seg/'.repeat(60) + 'checkout', null],
     ['POST', 'https://s.example/wp-json/wc/store/v1/batch', JSON.stringify({ requests: [{ method: 'POST', path: '/wc/store/v1/checkout' }] })],
+    ['POST', 'https://s.example/wp-json/wc/store/v1/checkout/123', '{}'],
+    ['POST', 'https://s.example/api/cart', JSON.stringify({ action: 'placeOrder', pad: 'x'.repeat(1024 * 1024) })],
+    ['POST', 'https://s.example/api/cart', '{"action":"placeOrder"'],
+    ['POST', 'https://s.example/' + 'seg/'.repeat(60) + 'x', null],
   ])('%s %s is a submit, refused in a dry run', (method, url, postData) => {
     const gate = m.createRequestGate({ mode: 'dry_run' });
     expect(gate.decide({ method, url, postData })).toBe('abort');
@@ -390,6 +395,8 @@ describe('the target link', () => {
     expect(m.sameStore('www.s.example', 's.example')).toBe(true);
     expect(m.sameStore('shop.app', 's.example')).toBe(false);
     expect(m.sameStore('s.example.evil.example', 's.example')).toBe(false);
+    expect(m.sameStore('evils.example', 's.example')).toBe(false);
+    expect(m.sameStore('www.evils.example', 's.example')).toBe(false);
   });
 });
 
