@@ -39,7 +39,9 @@ const SCHEMA_VERSION = 1;
 
 // Per process and per UTC hour, the number of distinct callers that get their own bucket key.
 const MAX_CALLERS_PER_HOUR = 200;
+const MAX_AGENT_CALLERS_PER_HOUR = 1000;
 const OVERFLOW_CALLER = 'overflow';
+const OVERFLOW_AGENT_CALLER = 'overflow_agent';
 const PRUNE_AFTER_DAYS = 40;
 
 // The doors that call logMcpToolCallOnFinish (src/server.js): the public read tier, the commerce door's
@@ -133,6 +135,13 @@ function latencyBucketKey(tool, edge) {
  *
  * `total` still counts every call: the cap changes only which key a call lands under, never whether it is
  * counted.
+ *
+ * TWO CAPS, so throwaway callers cannot push a real one out. `agent:` callers are agents with an API key we
+ * issued; `oauth:` and `tier:` callers may be minted by anyone. Each class has its own hourly set: 200
+ * `oauth:`/`tier:` callers (then 'overflow'), 1000 `agent:` callers (then 'overflow_agent'). A burst of
+ * dynamically registered OAuth clients fills only its own cap, and a verified agent is still counted under
+ * its own key. Both overflow labels are "over the caller cap", never "no key" (the backend reports them
+ * apart).
  */
 
 /**
@@ -142,7 +151,8 @@ function latencyBucketKey(tool, edge) {
  * @param {Function} [deps.enabled]    () => boolean; defaults to MCP_TOOL_CALL_ROLLUP_ENABLED === 'true'
  * @param {object}   [deps.logger]
  * @param {string}   [deps.ns]         commerce_kv namespace (default 'mcp_tool_call_rollup')
- * @param {number}   [deps.maxCallers] distinct callers per process per hour (default 200)
+ * @param {number}   [deps.maxCallers] distinct oauth:/tier: callers per process per hour (default 200)
+ * @param {number}   [deps.maxAgentCallers] distinct agent: callers per process per hour (default 1000)
  */
 function createMcpToolCallRollup(deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now : () => Date.now();
@@ -150,12 +160,15 @@ function createMcpToolCallRollup(deps = {}) {
   const logger = deps.logger || { warn() {}, info() {} };
   const ns = deps.ns || DEFAULT_NS;
   const maxCallers = Number.isInteger(deps.maxCallers) && deps.maxCallers > 0 ? deps.maxCallers : MAX_CALLERS_PER_HOUR;
+  const maxAgentCallers = Number.isInteger(deps.maxAgentCallers) && deps.maxAgentCallers > 0
+    ? deps.maxAgentCallers : MAX_AGENT_CALLERS_PER_HOUR;
 
   // hour -> { total, synthetic, buckets: Map, firstSeen, lastSeen }; cleared by flush.
   const pending = new Map();
-  // hour -> Set of callers that have a key this hour; NOT cleared by flush (see the comment above).
+  // hour -> { agent: Set, other: Set } of callers that have a key this hour; NOT cleared by flush (see above).
   const callersByHour = new Map();
   let timer = null;
+  let flushing = null;
   let consecutiveFailures = 0;
   let lastPruneHour = null;
   let consecutivePruneFailures = 0;
@@ -170,15 +183,17 @@ function createMcpToolCallRollup(deps = {}) {
   }
 
   function admitCaller(hour, caller) {
-    let seen = callersByHour.get(hour);
-    if (!seen) {
-      // record() only ever writes the current hour, so an earlier hour's set can never be needed again.
+    let sets = callersByHour.get(hour);
+    if (!sets) {
+      // record() only ever writes the current hour, so an earlier hour's sets can never be needed again.
       callersByHour.clear();
-      seen = new Set();
-      callersByHour.set(hour, seen);
+      sets = { agent: new Set(), other: new Set() };
+      callersByHour.set(hour, sets);
     }
+    const isAgent = caller.startsWith('agent:');
+    const seen = isAgent ? sets.agent : sets.other;
     if (seen.has(caller)) return caller;
-    if (seen.size >= maxCallers) return OVERFLOW_CALLER;
+    if (seen.size >= (isAgent ? maxAgentCallers : maxCallers)) return isAgent ? OVERFLOW_AGENT_CALLER : OVERFLOW_CALLER;
     seen.add(caller);
     return caller;
   }
@@ -190,11 +205,12 @@ function createMcpToolCallRollup(deps = {}) {
   /**
    * Count one finished tools/call, from the fields its completion log line carries (door, tool, tier,
    * latency_ms, outcome, error_code, caller_agent_id, caller_oauth_client_id, synthetic). Synchronous,
-   * in-memory, never throws, and a no-op unless the flag is on.
+   * in-memory, never throws, and a no-op unless the flag is on AND there is a database to flush to: with no
+   * query there would be no flush, and the hour state would only ever grow.
    */
   function record(fields) {
     try {
-      if (!enabled()) return;
+      if (!deps.query || !enabled()) return;
       const f = fields && typeof fields === 'object' ? fields : {};
       const t = now();
       const hour = utcHour(t);
@@ -315,9 +331,17 @@ function createMcpToolCallRollup(deps = {}) {
     return { flushed };
   }
 
+  /** One timer tick: a flush, unless the last one is still running (a slow database must not stack flushes on the
+   * shared pool; the skipped tick's counts stay pending and go with the next one). */
+  function tick() {
+    if (flushing) return flushing;
+    flushing = flush().catch(() => {}).finally(() => { flushing = null; });
+    return flushing;
+  }
+
   function start(intervalMs = DEFAULT_FLUSH_MS) {
     if (timer || !deps.query || !enabled()) return;
-    timer = setInterval(() => { flush().catch(() => {}); }, intervalMs);
+    timer = setInterval(() => { tick(); }, intervalMs);
     if (typeof timer.unref === 'function') timer.unref(); // never hold the process open
   }
 
@@ -326,7 +350,7 @@ function createMcpToolCallRollup(deps = {}) {
     timer = null;
   }
 
-  return { record, flush, snapshot, start, stop };
+  return { record, flush, tick, snapshot, start, stop };
 }
 
 // The process's rollup, set by the wiring in src/server.js. The completion handler reads it through
@@ -369,6 +393,8 @@ module.exports = {
   KNOWN_OUTCOMES,
   LATENCY_EDGES_MS,
   MAX_CALLERS_PER_HOUR,
+  MAX_AGENT_CALLERS_PER_HOUR,
+  OVERFLOW_AGENT_CALLER,
   OVERFLOW_CALLER,
   PRUNE_AFTER_DAYS,
 };

@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const {
   createMcpToolCallRollup, utcHour, callerLabel, callBucketKey, latencyEdge, errorCodeLabel, isEnabled,
   recordMcpToolCall, setActiveMcpToolCallRollup, activeMcpToolCallRollup,
-  DEFAULT_NS, OVERFLOW_CALLER, MAX_CALLERS_PER_HOUR, LATENCY_EDGES_MS,
+  DEFAULT_NS, OVERFLOW_CALLER, OVERFLOW_AGENT_CALLER, MAX_CALLERS_PER_HOUR, MAX_AGENT_CALLERS_PER_HOUR, LATENCY_EDGES_MS,
 } = require('../src/services/mcpToolCallRollup');
 
 const T = { timeout: 20_000 };
@@ -24,8 +24,10 @@ const AT = '2026-12-11T07:30:00.000Z';
 const HOUR = '2026-12-11T07';
 const on = () => true;
 
+// A database stub by default: with no query the rollup counts nothing (it could never flush).
+const noRows = async () => ({ rows: [] });
 function rollup(extra = {}) {
-  return createMcpToolCallRollup({ now: () => Date.parse(AT), enabled: on, ...extra });
+  return createMcpToolCallRollup({ now: () => Date.parse(AT), enabled: on, query: noRows, ...extra });
 }
 
 function line(extra = {}) {
@@ -161,14 +163,14 @@ test('the caller cap: after 200 distinct callers in an hour, new ones count as "
 
   // A new hour admits new callers again (one hour = one row).
   const r2Time = { t: Date.parse(AT) };
-  const r2 = rollup({ now: () => r2Time.t, maxCallers: 2 });
+  const r2 = rollup({ now: () => r2Time.t, maxAgentCallers: 2 });
   r2.record(line({ caller_agent_id: 'a1' }));
   r2.record(line({ caller_agent_id: 'a2' }));
   r2.record(line({ caller_agent_id: 'a3' }));
   r2Time.t = Date.parse('2026-12-11T08:00:00.000Z');
   r2.record(line({ caller_agent_id: 'a3' }));
   const snap = r2.snapshot();
-  assert.ok(snap[HOUR].buckets[`c|search_catalog|mcp|ok|-|${OVERFLOW_CALLER}`]);
+  assert.ok(snap[HOUR].buckets[`c|search_catalog|mcp|ok|-|${OVERFLOW_AGENT_CALLER}`]);
   assert.equal(snap['2026-12-11T08'].buckets['c|search_catalog|mcp|ok|-|agent:a3'], 1);
 });
 
@@ -211,7 +213,7 @@ test('the default flag is exactly MCP_TOOL_CALL_ROLLUP_ENABLED=true', T, () => {
   const saved = process.env.MCP_TOOL_CALL_ROLLUP_ENABLED;
   try {
     delete process.env.MCP_TOOL_CALL_ROLLUP_ENABLED;
-    const r = createMcpToolCallRollup({ now: () => Date.parse(AT) });
+    const r = createMcpToolCallRollup({ now: () => Date.parse(AT), query: noRows });
     r.record(line());
     assert.deepEqual(r.snapshot(), {});
     process.env.MCP_TOOL_CALL_ROLLUP_ENABLED = 'true';
@@ -356,7 +358,7 @@ test('the flush timer is unref\'d and stop() clears it', T, () => {
   const realSet = global.setInterval;
   global.setInterval = (...a) => { const h = realSet(...a); handles.push(h); return h; };
   try {
-    const noDb = rollup();
+    const noDb = rollup({ query: undefined });
     noDb.start(50);
     assert.equal(handles.length, 0, 'no timer without a database');
     const r = rollup({ query: fakeQuery() });
@@ -370,4 +372,58 @@ test('the flush timer is unref\'d and stop() clears it', T, () => {
     global.setInterval = realSet;
     for (const h of handles) clearInterval(h);
   }
+});
+
+
+test('throwaway OAuth clients fill only their own cap: a verified agent keeps its key, and agents have their own cap', T, () => {
+  assert.equal(MAX_AGENT_CALLERS_PER_HOUR, 1000);
+  const r = rollup();
+  for (let i = 0; i < 500; i += 1) r.record(line({ caller_agent_id: null, caller_oauth_client_id: `mcpc_dyn_${i}` }));
+  for (let i = 0; i < 36; i += 1) r.record(line({ caller_agent_id: 'agent_verified_a' }));
+  const row = r.snapshot()[HOUR];
+  assert.equal(row.buckets['c|search_catalog|mcp|ok|-|agent:agent_verified_a'], 36, 'all 36 under its own key');
+  assert.equal(row.buckets[`c|search_catalog|mcp|ok|-|${OVERFLOW_CALLER}`], 300);
+  assert.equal(row.buckets[`c|search_catalog|mcp|ok|-|${OVERFLOW_AGENT_CALLER}`], undefined);
+
+  const small = rollup({ maxCallers: 1, maxAgentCallers: 1 });
+  small.record(line({ caller_agent_id: 'a1' }));
+  small.record(line({ caller_agent_id: 'a2' }));
+  small.record(line({ caller_agent_id: null, caller_oauth_client_id: 'c1' }));
+  small.record(line({ caller_agent_id: null, caller_oauth_client_id: 'c2' }));
+  small.record(line({ caller_agent_id: null, caller_oauth_client_id: null, tier: 'anonymous' }));
+  const b = small.snapshot()[HOUR].buckets;
+  assert.equal(b['c|search_catalog|mcp|ok|-|agent:a1'], 1);
+  assert.equal(b[`c|search_catalog|mcp|ok|-|${OVERFLOW_AGENT_CALLER}`], 1, 'a2 over the agent cap');
+  assert.equal(b['c|search_catalog|mcp|ok|-|oauth:c1'], 1);
+  assert.equal(b[`c|search_catalog|mcp|ok|-|${OVERFLOW_CALLER}`], 2, 'c2 and the tier caller over the other cap');
+});
+
+test('no database: record counts nothing, so no hour state builds up that could never be flushed', T, () => {
+  const r = rollup({ query: undefined });
+  for (let i = 0; i < 50; i += 1) r.record(line({ caller_agent_id: `a${i}` }));
+  assert.deepEqual(r.snapshot(), {});
+});
+
+test('a timer tick skips while the last flush is still running, and the counts go with the next one', T, async () => {
+  let release;
+  const inserts = [];
+  const q = async (sql, p) => {
+    if (/INSERT/.test(sql)) {
+      inserts.push(JSON.parse(p[2]).total);
+      if (inserts.length === 1) await new Promise((res) => { release = res; });
+    }
+    return { rows: [] };
+  };
+  const r = rollup({ query: q });
+  r.record(line());
+  const first = r.tick();
+  await new Promise((res) => setImmediate(res));
+  r.record(line());
+  const second = r.tick();
+  assert.equal(second, first, 'the running flush is returned, no second one started');
+  assert.equal(inserts.length, 1);
+  release();
+  await first;
+  await r.tick();
+  assert.deepEqual(inserts, [1, 1], 'the call recorded meanwhile went with the next flush');
 });

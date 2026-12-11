@@ -5,7 +5,9 @@
 // Drives real MCP doors end to end (the harness of tests/mcp_tool_call_outcome_log.node.test.cjs: only the
 // loopback search hop and api-key introspection are stubbed), captures the completion line the real logger
 // was handed, and checks the process's rollup counted that call under the tool, door, outcome, error code
-// and caller the line names. No DATABASE_URL, so the rollup counts in memory only and nothing is flushed.
+// and caller the line names. No DATABASE_URL: the server's own rollup therefore counts nothing (with no database
+// it could never flush), so once the server has wired it, a rollup with a stub database that never flushes (no
+// timer) takes its place in the same holder the completion line feeds.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -57,7 +59,12 @@ for (const prefix of ['COMMERCE_MCP', 'PUBLIC_READ_MCP']) {
 
 const app = require('../src/server');
 const logger = require('../src/logger');
-const { activeMcpToolCallRollup, latencyEdge } = require('../src/services/mcpToolCallRollup');
+const {
+  activeMcpToolCallRollup, setActiveMcpToolCallRollup, createMcpToolCallRollup, latencyEdge,
+} = require('../src/services/mcpToolCallRollup');
+
+const serverRollup = activeMcpToolCallRollup();
+setActiveMcpToolCallRollup(createMcpToolCallRollup({ query: async () => ({ rows: [] }) }));
 
 const captured = [];
 const realInfo = logger.info.bind(logger);
@@ -139,8 +146,8 @@ function totals(snapshot) {
  * delta]. The delta is the difference between the rollup's in-memory snapshot before and after.
  */
 async function callAndDiff(send) {
+  assert.ok(serverRollup && typeof serverRollup.record === 'function', 'src/server.js wires the process rollup');
   const rollup = activeMcpToolCallRollup();
-  assert.ok(rollup, 'src/server.js wires the process rollup');
   const before = rollup.snapshot();
   captured.length = 0;
   const res = await send();
