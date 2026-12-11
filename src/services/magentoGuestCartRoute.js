@@ -20,7 +20,10 @@ function createMagentoGuestCartHandler({ env = process.env, createClient = creat
       if (matches.length !== 1) return { status: 403, body: { error: 'store_market_not_enabled' } };
       return { status: 200, body: await createClient(matches[0]).prepare(body) };
     } catch (error) {
-      if (error instanceof CartError) return { status: error.status, body: { error: error.message } };
+      if (error instanceof CartError) {
+        return { status: error.status, body: { error: error.message,
+          ...(error.merchantMessage ? { merchant_message: error.merchantMessage } : {}) } };
+      }
       return { status: 503, body: { error: 'magento_cart_unavailable' } };
     }
   };

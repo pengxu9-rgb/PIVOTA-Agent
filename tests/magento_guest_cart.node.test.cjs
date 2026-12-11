@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createMagentoGuestCart } = require('../src/services/magentoGuestCart');
+const { CartError, createMagentoGuestCart } = require('../src/services/magentoGuestCart');
 const { createMagentoGuestCartHandler } = require('../src/services/magentoGuestCartRoute');
 
 const binding = { store_id: 'store-fixture', store_url: 'https://shop.example/commerce',
@@ -129,4 +129,34 @@ test('internal route requires flag, key, authorized store and explicit market be
   assert.equal(used, 0);
   assert.equal((await handler(req)).status, 200);
   assert.equal(used, 1);
+});
+test('the store, not Pivota, decides which address fields a country needs', async () => {
+  // No postcode, phone, email or region: still sent to Magento as given.
+  const sparse = { firstname: 'Sample', lastname: 'Shopper', street: ['1 Queen Rd'], city: 'Central', country_id: 'US' };
+  const { calls, client } = fixture();
+  const result = await client.prepare({ ...input, shipping_address: sparse });
+  assert.equal(result.state, 'prepared');
+  assert.deepEqual(calls[5].body.addressInformation.shipping_address, sparse);
+  assert.deepEqual(calls[4].body.address, sparse);
+});
+test("Magento's own address rejection reaches the buyer, rendered and plain", async () => {
+  const rejection = new Response(JSON.stringify({ message: '"%fieldName" is required. Enter and try again.',
+    parameters: { fieldName: 'postcode' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+  const { client } = fixture([id, added, applied, choices, rejection]);
+  await assert.rejects(client.prepare({ ...input, shipping_address: { ...address, postcode: undefined } }),
+    error => error.message === 'address_rejected_by_store' && error.status === 422 &&
+      error.merchantMessage === '"postcode" is required. Enter and try again.');
+  const handler = createMagentoGuestCartHandler({
+    env: { MAGENTO_NATIVE_CART_ENABLED: 'true', MAGENTO_CART_INTERNAL_KEY: 'k', MAGENTO_CART_STORE_BINDINGS: JSON.stringify([binding]) },
+    createClient: () => ({ prepare: async () => { throw new CartError('address_rejected_by_store', 422, 'Region is required.'); } }),
+  });
+  assert.deepEqual(await handler({ headers: { 'x-internal-key': 'k' }, body: input }),
+    { status: 422, body: { error: 'address_rejected_by_store', merchant_message: 'Region is required.' } });
+});
+test('address fields may not carry structure or control characters', async () => {
+  for (const bad of [{ postcode: 12345 }, { city: 'Austin\n' }, { street: 'not a list' }, { firstname: { $gt: '' } }]) {
+    const { client, calls } = fixture([]);
+    await assert.rejects(client.prepare({ ...input, shipping_address: { ...address, ...bad } }), { message: 'invalid_address' });
+    assert.equal(calls.length, 0); // refused before Magento receives anything
+  }
 });

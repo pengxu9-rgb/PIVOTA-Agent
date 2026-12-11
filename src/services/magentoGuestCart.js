@@ -26,9 +26,10 @@ const APPLY_COUPON = `mutation PivotaGuestCoupon($input: ApplyCouponToCartInput!
 }`;
 
 class CartError extends Error {
-  constructor(code, status = 422) {
+  constructor(code, status = 422, merchantMessage) {
     super(code);
     this.status = status;
+    if (merchantMessage) this.merchantMessage = merchantMessage;
   }
 }
 
@@ -41,27 +42,43 @@ function nonempty(value, limit = 255) {
     value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
 }
 
+// Plain text only: a field may not smuggle structure or control characters.
+function addressText(value) {
+  return typeof value === 'string' && value.length <= 255 && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+// The store decides which address fields a country needs (no postcode, phone,
+// email or region rule of ours). We keep only the market match and pass the
+// buyer's fields through; Magento's own rejection is what the buyer sees.
 function addressForCountry(address, country) {
   requireValue(address && address.country_id === country, 'address_market_mismatch');
   const safe = { country_id: country };
-  for (const key of ['firstname', 'lastname', 'city', 'postcode', 'telephone', 'email']) {
-    requireValue(nonempty(address[key]), 'invalid_address');
+  for (const key of ['firstname', 'lastname', 'company', 'city', 'postcode', 'telephone', 'email', 'region', 'region_code']) {
+    if (address[key] === undefined) continue;
+    requireValue(addressText(address[key]), 'invalid_address');
     safe[key] = address[key];
   }
-  requireValue(Array.isArray(address.street) && address.street.length >= 1 && address.street.length <= 3 &&
-    address.street.every(line => nonempty(line)), 'invalid_address');
-  safe.street = address.street;
-  for (const key of ['region', 'region_code']) {
-    if (address[key] !== undefined) {
-      requireValue(nonempty(address[key]), 'invalid_region');
-      safe[key] = address[key];
-    }
+  if (address.street !== undefined) {
+    requireValue(Array.isArray(address.street) && address.street.length <= 4 &&
+      address.street.every(line => addressText(line)), 'invalid_address');
+    safe.street = address.street;
   }
   if (address.region_id !== undefined) {
-    requireValue(Number.isSafeInteger(address.region_id) && address.region_id > 0, 'invalid_region');
+    requireValue(Number.isSafeInteger(address.region_id), 'invalid_address');
     safe.region_id = address.region_id;
   }
   return safe;
+}
+
+// Magento REST errors are templates: {"message": "\"%fieldName\" is required.", "parameters": {...}}.
+function storeMessage(body) {
+  if (!body || typeof body.message !== 'string') return undefined;
+  const params = body.parameters;
+  const text = body.message.replace(/%(\w+)/g, (match, name) => {
+    const value = Array.isArray(params) ? params[Number(name) - 1] : params?.[name];
+    return typeof value === 'string' || typeof value === 'number' ? String(value) : match;
+  });
+  return text.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300) || undefined;
 }
 
 function cartItems(items) {
@@ -114,13 +131,17 @@ function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch()) 
   const originPath = base.href.replace(/\/$/, '');
   const rest = '/rest/' + store_view + '/V1/guest-carts';
 
-  async function call(method, path, body) {
+  async function call(method, path, body, { addressStep = false } = {}) {
     try {
       const response = await fetchImpl(originPath + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(15000),
         headers: { 'content-type': 'application/json', accept: 'application/json', Store: store_view },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (addressStep && response.status >= 400 && response.status < 500) {
+        const rejection = await response.json().catch(() => undefined);
+        throw new CartError('address_rejected_by_store', 422, storeMessage(rejection));
+      }
       if (!response.ok) throw new CartError('magento_request_declined', 502);
       return await response.json();
     } catch (error) {
@@ -178,7 +199,7 @@ function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch()) 
       requireValue(!applied?.errors?.length && updated?.id === id &&
         updated.applied_coupons?.some(entry => entry?.code === coupon), 'coupon_rejected', 409);
     }
-    const estimates = await call('POST', quote + '/estimate-shipping-methods', { address: shipping });
+    const estimates = await call('POST', quote + '/estimate-shipping-methods', { address: shipping }, { addressStep: true });
     requireValue(Array.isArray(estimates), 'invalid_shipping_methods', 502);
     const methods = estimates.filter(m => m?.available === true && nonempty(m.carrier_code) && nonempty(m.method_code))
       .map(m => ({ carrier_code: m.carrier_code, method_code: m.method_code, amount: money(m.amount) }));
@@ -188,7 +209,7 @@ function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch()) 
     const priced = await call('POST', quote + '/shipping-information', { addressInformation: {
       shipping_address: shipping, billing_address: billing,
       shipping_carrier_code: method.carrier_code, shipping_method_code: method.method_code,
-    } });
+    } }, { addressStep: true });
     const totals = priced?.totals;
     requireValue(totals?.quote_currency_code === currency, 'quote_currency_mismatch', 409);
     if (coupon) requireValue(totals.coupon_code === coupon, 'coupon_not_applied', 409);
