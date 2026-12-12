@@ -388,6 +388,32 @@ test('api: a valid link in the header reads for the token\'s owner and answers t
   assert.deepEqual(reader.calls.map((c) => [c.purchaseId, c.agentId, c.userRef]), [[PID, CLAIMS.agentId, CLAIMS.userRef]]);
 });
 
+test('api: the reconciliation hold applies only while the product-link path is on; off, a held body reads as before', async () => {
+  const URL_ON = { AGENT_PURCHASE_LINK_ENABLED: 'yes', ORCHESTRATED_PURCHASE_TOOL_ENABLED: 'true', AGENT_PURCHASE_ORDER_READ_ENABLED: 'on' };
+  for (const extra of [{ reconciliation_required: true }, { retry_allowed: false }, { detail: { ...body().detail, retry_allowed: false } }]) {
+    const held = body('needs_payment_method', extra);
+    const plain = (await request(app({ reader: recordingReader({ kind: 'accepted', purchase: body() }) }))
+      .get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token())).body;
+    // Off (unset, or only some of the three dials): byte-identical to the same body without the hold fields.
+    for (const env of [ENV_ON, { ...ENV_ON, AGENT_PURCHASE_LINK_ENABLED: '1' },
+      { ...ENV_ON, ...URL_ON, ORCHESTRATED_PURCHASE_TOOL_ENABLED: '0' }, { ...ENV_ON, ...URL_ON, AGENT_PURCHASE_LINK_ENABLED: 'off' }]) {
+      const off = await request(app({ env, reader: recordingReader({ kind: 'accepted', purchase: held }) }))
+        .get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+      assert.equal(off.status, 200);
+      assert.deepEqual(off.body, plain);
+      assert.equal(off.body.screen, 'add_card');
+    }
+    // On: poll only, no step.
+    const on = await request(app({ env: { ...ENV_ON, ...URL_ON }, reader: recordingReader({ kind: 'accepted', purchase: held }) }))
+      .get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+    assert.equal(on.body.screen, 'outcome_unknown');
+    assert.equal(on.body.action, null);
+    assert.equal(on.body.terminal, false);
+  }
+  assert.equal(config.urlPurchaseEnabled({}), false);
+  assert.equal(config.urlPurchaseEnabled(URL_ON), true);
+});
+
 test('api: refused links never reach the reader', async () => {
   const reader = recordingReader();
   const a = app({ reader });
