@@ -1250,6 +1250,30 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   };
 }
 
+// prepare_purchase's definite answers, by reason (purchaseLink.js preparePurchase). Read-only: none opened anything.
+const PREPARE_REFUSAL_COPY = Object.freeze({
+  agent_api_key_required: {
+    message: "This call carries no agent API key or no buyer token, so the selection was not checked.",
+    recovery: "call with the partner's agent API key and the signed-in buyer's token",
+  },
+  caller_credentials_rejected: {
+    message: "The caller's credentials were rejected, so the selection was not checked.",
+    recovery: "check the partner's agent API key and the buyer's token; retrying with the same credentials cannot work",
+  },
+  prepare_not_authorized: {
+    message: "This caller is not authorized to check product links, or the service is not configured for it.",
+    recovery: "do not retry; ask Pivota to enable product-link purchases for this partner",
+  },
+  seller_excluded: {
+    message: "This seller is not available through Pivota.",
+    recovery: "do not start a purchase from this seller; offer the buyer another seller",
+  },
+  default: {
+    message: "This selection could not be verified. Check the product link and variant.",
+    recovery: "do not start a purchase for an unverified selection",
+  },
+});
+
 const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
 const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
 
@@ -2324,8 +2348,10 @@ export function toToolError(error) {
   if (error instanceof PivotaCommerceError && error.detail?.op === PREPARE_PURCHASE
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
-    body.message = "This selection could not be verified. Check the product link and variant.";
-    body.recovery = "do not start a purchase for an unverified selection";
+    const answer = Object.hasOwn(PREPARE_REFUSAL_COPY, error.detail.reason)
+      ? PREPARE_REFUSAL_COPY[error.detail.reason] : PREPARE_REFUSAL_COPY.default;
+    body.message = answer.message;
+    body.recovery = answer.recovery;
   }
   // start_purchase (orchestratedPurchaseTool.js): reasons and the backend's refusal code are our own vocabulary
   // (snake_case, never a request value), so they are safe to surface and are what makes the answer actionable.
@@ -2369,6 +2395,18 @@ export function toToolError(error) {
         body.message = "This purchase can't ship to that country on this route, so this call opened nothing.";
       }
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country this route ships to (detail.markets, when given) and only if the buyer wants that, start again with a new idempotency_key";
+    }
+    // URL starts only (agentPurchaseCreateClient.js LINK_REFUSALS: verified raised before any write). seller_excluded
+    // comes AFTER the key lookup, but an earlier call still in flight with the same key may have passed that check
+    // first: the same "check first" hedge. attempt_retired IS the key lookup: the key's original attempt was retired
+    // by an operator, verified unopened.
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "seller_excluded") {
+      body.message = "This seller is not available through Pivota, so this call opened nothing.";
+      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; do not retry this seller, offer the buyer another seller";
+    }
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "attempt_retired") {
+      body.message = "This idempotency_key's original attempt was permanently closed without a purchase, so this call opened nothing.";
+      body.recovery = "the original attempt is permanently closed and opened nothing; start a new purchase with a fresh idempotency_key only if the buyer still wants it";
     }
     // shipping_market_unknown is raised BEFORE the key lookup: a retry of an earlier call whose outcome was unknown can
     // get it while that earlier purchase exists. So: check first, never "start again with a new key" outright.

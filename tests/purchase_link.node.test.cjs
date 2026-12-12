@@ -523,3 +523,72 @@ test('an unknown outcome is retried with the SAME arguments after any buyer-page
   assert.equal(state.calls.length, 0);
   assert.equal(state.reads, 0);
 });
+
+test('URL start: seller_excluded and attempt_retired (409) are definite refusals; elsewhere, and on a catalog create, they stay unknown', async t => {
+  const { state, error } = await fixture(t);
+  for (const [code, message] of [['seller_excluded', /seller is not available through Pivota/], ['attempt_retired', /permanently closed without a purchase/]]) {
+    for (const envelope of [{ detail: { error: code } }, { error: code }]) {
+      state.create = [409, envelope];
+      const refusal = await error('start_purchase', start);
+      assert.equal(refusal.code, 'OPERATION_NOT_ALLOWED', code);
+      assert.deepEqual(refusal.detail, { reason: 'purchase_refused', refusal_code: code });
+      assert.match(refusal.message, message);
+      assert.doesNotMatch(refusal.recovery, /same idempotency_key/);
+    }
+    // Any other status is not the documented refusal: the outcome stays unknown.
+    for (const status of [400, 403, 503]) {
+      state.create = [status, { detail: { error: code } }];
+      assert.equal((await error('start_purchase', start)).code, 'CHECKOUT_OUTCOME_UNKNOWN', `${code} ${status}`);
+    }
+  }
+  // seller_excluded keeps the "check first" hedge: a same-key call still in flight may have passed the check.
+  state.create = [409, { detail: { error: 'seller_excluded' } }];
+  assert.match((await error('start_purchase', start)).recovery, /check it with get_order before starting another/);
+  // The catalog create (no product_url) is not verified for every rail it may reach: unknown, as before.
+  const catalog = createAgentPurchaseCreateClient({
+    baseUrl, authHeaders: () => auth, fetchImpl: async () => ({ status: 409, text: async () => JSON.stringify({ detail: { error: 'seller_excluded' } }) }),
+  });
+  for (const code of ['seller_excluded', 'attempt_retired']) {
+    const client = createAgentPurchaseCreateClient({
+      baseUrl, authHeaders: () => auth, fetchImpl: async () => ({ status: 409, text: async () => JSON.stringify({ detail: { error: code } }) }),
+    });
+    assert.equal((await client.startPurchase({ item_source: 'cart_link', merchant_domain: 'shop.example', product_key: 'k' })).kind, 'unavailable', code);
+    assert.equal((await client.startPurchase({ item_source: 'cart_link', product_url: pdp })).kind, 'refused', code);
+  }
+  assert.equal((await catalog.preparePurchase({ ...prepare, item_source: 'cart_link' })).code, 'seller_excluded');
+});
+
+test('prepare: 401, 403 (or the private hop refusing), seller_excluded and a missing credential each read as what they are', async t => {
+  const { state, error } = await fixture(t);
+  const outage = 'The merchant is temporarily unreachable. Please try again shortly.';
+  const unverified = 'This selection could not be verified. Check the product link and variant.';
+  const cases = [
+    [[401, { detail: { error: 'invalid_api_key' } }], 'caller_credentials_rejected', /credentials were rejected/],
+    [[403, { detail: { error: 'forbidden' } }], 'prepare_not_authorized', /not authorized to check product links, or the service is not configured/],
+    [[403, {}], 'prepare_not_authorized', /not authorized/],
+    [Object.assign(new Error('backend_iam_rejected'), { code: 'backend_iam_rejected' }), 'prepare_not_authorized', /not authorized/],
+    [[409, { detail: { error: 'seller_excluded' } }], 'seller_excluded', /^This seller is not available through Pivota\.$/],
+    [[409, { error: 'seller_excluded' }], 'seller_excluded', /^This seller is not available through Pivota\.$/],
+  ];
+  for (const [answer, reason, message] of cases) {
+    state.prepare = answer;
+    const refusal = await error('prepare_purchase', prepare);
+    assert.equal(refusal.code, 'OPERATION_NOT_ALLOWED', reason);
+    assert.equal(refusal.detail.reason, reason);
+    assert.match(refusal.message, message);
+    assert.notEqual(refusal.message, outage);
+    assert.notEqual(refusal.message, unverified);
+    assert.equal(refusal.retriable, false);
+  }
+  state.auth = { 'X-API-Key': 'fixture' };
+  const missing = await error('prepare_purchase', prepare);
+  assert.equal(missing.detail.reason, 'agent_api_key_required');
+  assert.notEqual(missing.message, unverified);
+  state.auth = auth;
+  // A seller_excluded at another status, a 5xx or a plain transport fault is still an outage.
+  for (const answer of [[503, { detail: { error: 'seller_excluded' } }], [500, {}], new Error('offline')]) {
+    state.prepare = answer;
+    assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});

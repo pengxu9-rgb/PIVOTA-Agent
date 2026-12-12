@@ -73,6 +73,14 @@ const CREATE_REFUSALS = Object.freeze({
   amount_over_limit: 409,
 });
 
+// A PRODUCT-LINK request's further definite refusals (create and prepare), verified against pivota-backend
+// routes/agent_commerce_purchases.py (main and #3104): on the URL create both are raised BEFORE ANY WRITE --
+// `attempt_retired` by the idempotency-key lookup itself (a read: the key holds an operator's retirement marker for an
+// attempt verified unopened), `seller_excluded` after that lookup and the merchant gates, before the click row and the
+// purchase transaction (`_open_a2a_purchase`; the link policy pins the A2A rail, so the Reap route never opens one).
+// The catalog create keeps them unknown: not verified for every rail it may reach.
+const LINK_REFUSALS = Object.freeze({ product_ambiguous: 409, seller_excluded: 409, attempt_retired: 409 });
+
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -229,6 +237,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
       }
       parsed = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
     } catch (err) {
+      // The private hop (privateBackendHop.wrapFetch) throws on a 401/403 from the backend's Cloud Run edge or app. For
+      // the READ-ONLY prepare that is an authorization/configuration refusal, not an outage; a create stays unknown.
+      if (prepare && err && err.code === 'backend_iam_rejected') {
+        log('info', { outcome: 'forbidden', code: 'backend_iam_rejected' });
+        return { kind: 'forbidden', code: 'backend_iam_rejected' };
+      }
       const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
       log('warn', { outcome: KIND.unavailable, code });
       return { kind: KIND.unavailable, code };
@@ -258,12 +272,16 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('info', { outcome: 'rejected', http_status: status });
       return { kind: 'rejected' };
     }
+    if (prepare && status === 403) {
+      // Read-only: a 403 is this caller not being authorized (or the service not configured) for the prepare.
+      log('info', { outcome: 'forbidden', http_status: status });
+      return { kind: 'forbidden', code: 'http_403', http_status: status };
+    }
     if (status === 404 && (reason === 'not_available' || reason === 'not_available_on_this_rail')) {
       log('info', { outcome: 'not_available', code: reason, http_status: status });
       return { kind: 'not_available', code: reason, http_status: status };
     }
-    if ((reason && CREATE_REFUSALS[reason] === status)
-      || (linkRequest && reason === 'product_ambiguous' && status === 409)) {
+    if ((reason && CREATE_REFUSALS[reason] === status) || (linkRequest && reason && LINK_REFUSALS[reason] === status)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
@@ -291,6 +309,7 @@ module.exports = {
   AGENT_PURCHASES_PATH,
   GATEWAY_IDENTITY_HEADER,
   CREATE_REFUSALS,
+  LINK_REFUSALS,
   RAIL_MARKETS,
   RAIL_PURCHASE_ID_RE,
   createAgentPurchaseCreateClient,

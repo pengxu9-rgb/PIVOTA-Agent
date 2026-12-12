@@ -146,11 +146,14 @@ export async function preparePurchase(args, client) {
   const result = await client?.preparePurchase?.(body);
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
   if (result?.kind !== "accepted") {
-    if (["refused", "not_available", "unauthenticated", "rejected"].includes(result?.kind)) {
-      throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
-        op: PREPARE_PURCHASE, reason: result.code || (result.kind === "unauthenticated" ? "agent_api_key_required" : "caller_credentials_rejected"),
-      });
-    }
+    // Each definite answer keeps its own reason, so the agent is told what it is (commerceToolSurface.js toToolError):
+    // credentials missing or rejected, this caller not authorized for the prepare, the seller excluded, or the
+    // selection not verifiable. Anything else is an outage (MERCHANT_UNAVAILABLE).
+    const reason = result?.kind === "unauthenticated" ? "agent_api_key_required"
+      : result?.kind === "rejected" ? "caller_credentials_rejected"
+        : result?.kind === "forbidden" ? "prepare_not_authorized"
+          : ["refused", "not_available"].includes(result?.kind) ? result.code : null;
+    if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: PREPARE_PURCHASE, reason });
     throw unavailable();
   }
   if (result.execution_rail !== LINK_PILOT_RAIL || !result.selection) throw unavailable();
