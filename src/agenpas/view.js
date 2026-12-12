@@ -1046,6 +1046,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
+  reconciliationHold = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1055,9 +1056,13 @@ function buildView(body, {
 
   const rawState = typeof src.state === 'string' ? src.state : null;
   const state = KNOWN_STATES.includes(rawState) ? rawState : 'unknown';
-  // Keep polling on a contradictory failure or expiry. A completed order keeps its receipt.
-  const hold = src.reconciliation_required === true || detail.reconciliation_required === true;
-  const pollOnly = state !== 'completed' && (hold || src.retry_allowed === false || detail.retry_allowed === false);
+  // Keep polling on a contradictory failure or expiry. A completed order keeps its receipt. ONLY with
+  // `reconciliationHold` (config.js urlPurchaseEnabled, the product-link path on): off, these fields are not read and
+  // every view is exactly as before.
+  const hold = reconciliationHold === true
+    && (src.reconciliation_required === true || detail.reconciliation_required === true);
+  const pollOnly = reconciliationHold === true && state !== 'completed'
+    && (hold || src.retry_allowed === false || detail.retry_allowed === false);
   const terminal = TERMINAL_STATES.has(state) && !pollOnly;
 
   const domainRaw = typeof pick('merchant_domain') === 'string' ? pick('merchant_domain').trim().toLowerCase().replace(/\.$/, '') : '';

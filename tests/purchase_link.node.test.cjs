@@ -285,7 +285,7 @@ test('a held start or owner read exposes polling only, even with a stale actiona
 });
 
 test('an already open buyer page switches to checking while held and accepts a later confirmed order', () => {
-  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true };
+  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true, reconciliationHold: true };
   const stale = { ...purchase, state: 'awaiting_buyer_authorization',
     next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
   assert.equal(projectPurchaseView(stale, opts).action.kind, 'approval');
@@ -591,4 +591,41 @@ test('prepare: 401, 403 (or the private hop refusing), seller_excluded and a mis
     assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
   }
   assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('reconciliation hold OFF (the product-link path off): view and tool answers are exactly as before', async t => {
+  // The page: without reconciliationHold, a held body projects exactly like the same body without the hold fields.
+  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true };
+  const stale = { ...purchase, state: 'awaiting_buyer_authorization',
+    next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
+  for (const extra of [{ reconciliation_required: true }, { retry_allowed: false }, { detail: { id: ap, retry_allowed: false } }]) {
+    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'expired', 'failed', 'completed']) {
+      const base = { ...stale, state };
+      assert.deepEqual(projectPurchaseView({ ...base, ...extra }, opts), projectPurchaseView(base, opts), state);
+      assert.deepEqual(projectPurchaseView({ ...base, ...extra }, { ...opts, reconciliationHold: false }), projectPurchaseView(base, opts), state);
+    }
+  }
+  assert.equal(projectPurchaseView({ ...stale, reconciliation_required: true }, opts).action.kind, 'approval');
+
+  // The tools: link dial off (or the tool's read dial), get_order on a held read answers as it did before the hold.
+  const { state, call } = await fixture(t);
+  const held = { ...purchase, reconciliation_required: true, retry_allowed: false,
+    detail: { id: ap, retry_allowed: false, hosted_url: 'https://partner.example/approve' } };
+  const plainAnswer = async () => { state.read = [200, purchase]; return call('get_order', { order_id: pp }); };
+  for (const value of ['0', '', 'off']) {
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    state.read = [200, held];
+    const answer = await call('get_order', { order_id: pp });
+    assert.equal(answer.next_action.kind, 'card_binding', value);
+    assert.equal(answer.agenpas_url, answer.next_action.action_url);
+    assert.equal(answer.reconciliation_required, true); // passed through untouched, not acted on
+    assert.equal(answer.detail.hosted_url, 'https://partner.example/approve');
+    const plain = await plainAnswer();
+    assert.deepEqual(Object.keys(answer.next_action).sort(), Object.keys(plain.next_action).sort());
+  }
+  process.env.AGENT_PURCHASE_LINK_ENABLED = '1';
+  state.read = [200, held];
+  const on = await call('get_order', { order_id: pp });
+  assert.equal(on.next_action, undefined);
+  assert.equal(on.agenpas_url, undefined);
 });

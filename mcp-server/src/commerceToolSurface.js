@@ -892,7 +892,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // unchanged), so a buyer whose link ran out can be handed a new one. See withAgenpasUrl. Native door only, by
       // construction: the UCP vocabulary has no get_order (UCP_DIALECT_OPERATIONS), so `op.id === "get_order"` is a
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
-      if (purchaseHandoff && reconciliationHold(sanitized)) return sanitized;
+      if (purchaseHandoff && heldForReconciliation(sanitized)) return sanitized;
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }
@@ -1015,7 +1015,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });
-    if (reconciliationHold(out)) return out;
+    if (heldForReconciliation(out)) return out;
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
     return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx) : out;
@@ -1276,6 +1276,13 @@ const PREPARE_REFUSAL_COPY = Object.freeze({
 
 const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
 const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
+
+// The hold below, ONLY while the product-link path is on (productLinkPurchaseEnabled: AGENT_PURCHASE_LINK_ENABLED and
+// the orchestrated tool, read per call; src/agenpas/config.js urlPurchaseEnabled is the page's same rule). Off, a
+// start_purchase or get_order answer is exactly as before, whatever `reconciliation_required` / `retry_allowed` say.
+function heldForReconciliation(out) {
+  return productLinkPurchaseEnabled(process.env) && reconciliationHold(out);
+}
 
 // A held purchase can still settle. Preserve the purchase, totals and polling cadence, while
 // suppressing any stale action from either projection and never minting a new buyer link.
