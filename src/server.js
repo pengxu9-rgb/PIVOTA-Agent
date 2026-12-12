@@ -39206,6 +39206,14 @@ app.use((req, res, next) => {
 
 registerCommercePaymentWebhookRoute();
 
+// First-party server-to-server discovery. Authenticate and enforce its own small body cap
+// before the global JSON parser. It never enters a partner MCP or purchase route.
+require('./services/shoppingAgentDiscovery').mountShoppingAgentDiscovery(app, {
+  getDb: buildCommerceKernelDb,
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+  queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+});
+
 // Early hard body-size cap for the PUBLIC (auth:none) MCP paths — and the UCP order-webhook, which is
 // equally unauthenticated pre-signature. Registered BEFORE the global 10MB JSON parser so an
 // unauthenticated caller cannot force a large parse — including a CHUNKED request with no

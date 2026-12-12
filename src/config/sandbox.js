@@ -446,6 +446,8 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'CAFE24_CATALOG_SEARCH' },
   // Shopify Global Catalog shadow lane on the partner doors (src/services/shopifyGlobalCatalogLane.js readMode).
   { name: 'SHOPIFY_GLOBAL_CATALOG_LANE' },
+  // First-party US Shopping Agent catalog search.
+  { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },
   // The get_offers live lane's shadow (src/services/liveLane/getOffersLiveLane.js readMode): a catalog search + judge.
   { name: 'LIVE_LANE_SERVE' },
   // Its five-stage form (src/services/liveLane/getOffersLiveShadow.js): also visits stores through the relay. It does
