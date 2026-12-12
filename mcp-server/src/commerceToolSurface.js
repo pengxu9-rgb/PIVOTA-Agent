@@ -983,7 +983,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   async function callStartPurchase(toolArgs, sessionContext) {
     if (toolArgs === undefined) toolArgs = {};
     if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-    const schema = productLinkStartTool()?.inputSchema ?? START_PURCHASE_INPUT_SCHEMA;
+    const schema = startPurchaseCallSchema();
     const undeclared = findUndeclaredArguments(schema, toolArgs);
     if (undeclared.length > 0) {
       throw new ToolValidationError(
@@ -1185,6 +1185,19 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     } catch {
       return false;
     }
+  }
+
+  // ACCEPTING IS NOT LISTING. A URL-shaped start_purchase is accepted whenever the link dial and the orchestrated tool
+  // are on (productLinkPurchaseEnabled), and its `collect_shipping` whenever the gateway's hosted-shipping dial is on
+  // too, whatever the buyer page's checks (links minted, consent, the A2A rail served, the page configured, the page
+  // collecting the address) say NOW: an agent retrying an unknown outcome must reach the backend with the SAME
+  // arguments, and only the backend knows whether that key already opened a purchase (it replays before its own
+  // gates). A page check that flipped off since must not turn that retry into a local "unknown argument". The page
+  // checks decide only what tools/list shows (productLinkStartTool); a NEW attempt is still the backend's to admit.
+  function startPurchaseCallSchema() {
+    if (!productLinkPurchaseEnabled(process.env)) return START_PURCHASE_INPUT_SCHEMA;
+    return purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)
+      ? HOSTED_LINK_START_TOOL.inputSchema : LINK_START_TOOL.inputSchema;
   }
 
   function productLinkStartTool() {

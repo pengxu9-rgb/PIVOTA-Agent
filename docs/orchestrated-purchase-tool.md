@@ -72,7 +72,11 @@ Enable the backend preparation endpoint first (`AGENT_PURCHASE_LINK_PREPARE_ENAB
 purchase, pilot and worker gates). Set gateway `AGENT_PURCHASE_LINK_ENABLED=1` only for an
 environment with the two original purchase switches, working AgenPaz links, consent enabled
 and the pilot rail served. Otherwise `prepare_purchase` is absent and `start_purchase`
-keeps its original ID schema. Remove the gateway switch to stop URL starts. Leave reads and
+lists its original ID schema. Those page checks decide listing only: while the gateway switch
+and the orchestrated tool are on, a URL-shaped `start_purchase` (and its `collect_shipping`,
+while the hosted shipping switch is on) is still accepted and sent to the backend, so an
+identical retry of an unknown outcome is never refused locally because a page check flipped.
+Remove the gateway switch to stop URL starts. Leave reads and
 workers on for purchases in flight. Resolve uncertain attempts before changing the gateway
 switch or credential configuration, since a disabled URL tool cannot replay them.
 

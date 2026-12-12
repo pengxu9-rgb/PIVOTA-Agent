@@ -86,7 +86,7 @@ async function fixture(t, overrides = {}) {
   return { state, surface, call, error, m };
 }
 
-test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL support', async t => {
+test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL LISTING; only the gateway dials refuse a URL call', async t => {
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);
   assert.ok(offered('prepare_purchase').annotations.readOnlyHint);
@@ -95,6 +95,8 @@ test('default off, native only; both purchase flags, consent and usable A2A page
   assert.equal(surface.isCommerceTool('prepare_purchase', 'ucp'), false);
   assert.equal(m.ucpDialectSurface(surface).tools.some(o => o.name === 'prepare_purchase'), false);
   await assert.rejects(surface.callTool('prepare_purchase', prepare, session, { dialect: 'ucp' }), { name: 'UnknownToolError' });
+  const gatewayDials = ['AGENT_PURCHASE_LINK_ENABLED', 'ORCHESTRATED_PURCHASE_TOOL_ENABLED', 'AGENT_PURCHASE_ORDER_READ_ENABLED'];
+  const creates = () => state.calls.filter(c => c.route === 'create');
   for (const k of Object.keys(flags)) {
     if (k === 'AGENT_PURCHASE_LINK_ENABLED') delete process.env[k];
     else process.env[k] = k === 'AGENPAS_RAILS' ? 'reap' : '0';
@@ -102,13 +104,23 @@ test('default off, native only; both purchase flags, consent and usable A2A page
     assert.equal(offered('start_purchase')?.inputSchema.properties.product_url, undefined, k);
     assert.equal(surface.isCommerceTool('prepare_purchase'), false);
     await assert.rejects(surface.callTool('prepare_purchase', prepare, session), { name: 'UnknownToolError' });
-    await assert.rejects(surface.callTool('start_purchase', start, session));
+    const before = creates().length;
+    if (gatewayDials.includes(k)) {
+      await assert.rejects(surface.callTool('start_purchase', start, session));
+      assert.equal(creates().length, before, k);
+    } else {
+      // A page check is LISTING only: the same URL call still reaches the backend (a retry must; see
+      // commerceToolSurface.js startPurchaseCallSchema), and the backend alone admits a new attempt.
+      assert.equal((await surface.callTool('start_purchase', start, session)).order_id, pp, k);
+      assert.equal(creates().length, before + 1, k);
+    }
     process.env[k] = flags[k];
   }
-  assert.equal(state.calls.length, 0);
+  assert.equal(state.calls.filter(c => c.route === 'prepare').length, 0);
+  assert.ok(creates().every(c => JSON.stringify(c.body) === JSON.stringify(creates()[0].body)));
 });
 
-test('broken read or consent configuration fails closed even with minting enabled', async t => {
+test('broken read or consent configuration unlists URL purchases even with minting enabled; a URL call still reaches only the backend', async t => {
   const { surface, state } = await fixture(t);
   for (const [k, value] of [
     ['AGENPAS_INTERNAL_READ_KEY', ''], ['AGENPAS_INTERNAL_CONSENT_KEY', ''],
@@ -117,10 +129,12 @@ test('broken read or consent configuration fails closed even with minting enable
   ]) {
     process.env[k] = value;
     assert.equal(surface.isCommerceTool('prepare_purchase'), false);
-    await assert.rejects(surface.callTool('start_purchase', start, session));
+    assert.equal(surface.tools.find(tool => tool.name === 'start_purchase').inputSchema.properties.product_url, undefined);
+    const answer = await surface.callTool('start_purchase', start, session);
+    assert.equal(answer.order_id, pp);
     process.env[k] = flags[k];
   }
-  assert.equal(state.calls.length, 0);
+  assert.ok(state.calls.every(c => c.route !== 'prepare'));
   assert.equal(state.reads, 0);
 });
 
@@ -354,9 +368,17 @@ test('hosted contact is a separate live gate for URL purchases and preserves bot
   for (const flag of Object.keys(collectFlags)) {
     delete process.env[flag];
     assert.equal((await schema()).properties.collect_shipping, undefined);
-    assert.equal((await rpc('start_purchase', hostedStart)).error.code, 'INVALID_ARGUMENTS');
+    if (flag === 'AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED') {
+      // The gateway's own dial refuses the argument.
+      assert.equal((await rpc('start_purchase', hostedStart)).error.code, 'INVALID_ARGUMENTS');
+    } else {
+      // The page's collection is LISTING only: the call (a retry, perhaps) reaches the backend unchanged.
+      assert.equal((await rpc('start_purchase', hostedStart)).order_id, pp);
+    }
     process.env[flag] = '1';
   }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'read']);
+  state.calls.length = 0;
   const Ajv = require('ajv');
   const valid = new Ajv({ strict: false }).compile(await schema());
   const ids = { ...withoutContact, merchant_id: 'm', product_id: 'p' };
@@ -457,4 +479,47 @@ test('the two link dials read the same truthy spellings as the other purchase di
     assert.equal(listed(), false, value);
     assert.equal(productLinkPurchaseEnabled(process.env), false, value);
   }
+});
+
+test('an unknown outcome is retried with the SAME arguments after any buyer-page check flips off; only the gateway dials refuse it', async t => {
+  const { state, surface, call, error } = await fixture(t, collectFlags);
+  const all = { ...flags, ...collectFlags };
+  const opened = state.create;
+  const pageChecks = [['AGENPAS_ENABLED', '0'], ['AGENPAS_CONSENT_ENABLED', '0'], ['AGENPAS_RAILS', 'reap'],
+    ['AGENPAS_PUBLIC_BASE_URL', ''], ['AGENPAS_INTERNAL_READ_KEY', ''], ['AGENPAS_HOSTED_HOSTS', ''],
+    ['AGENPAS_LEGAL_HOSTS', '*.example'], ['AGENPAS_COLLECT_SHIPPING', '0']];
+  for (const args of [start, hostedStart]) {
+    for (const [k, value] of pageChecks) {
+      state.calls.length = 0;
+      state.create = new Error('response lost');
+      assert.equal((await error('start_purchase', args)).code, 'CHECKOUT_OUTCOME_UNKNOWN');
+      process.env[k] = value;
+      // Not listed any more (prepare_purchase or collect_shipping) ...
+      const listed = surface.tools.find(tool => tool.name === 'start_purchase').inputSchema.properties;
+      assert.ok(!listed.collect_shipping, k);
+      // ... but the identical retry is not refused locally: it reaches the backend, which replays the key.
+      state.create = opened;
+      const answer = await call('start_purchase', args);
+      assert.equal(answer.order_id, pp, k);
+      const creates = state.calls.filter(c => c.route === 'create');
+      assert.equal(creates.length, 2, k);
+      assert.deepEqual(creates[0].body, creates[1].body, k);
+      process.env[k] = all[k];
+    }
+  }
+  // The gateway's own dials still refuse, before any request: the link dial and the tool for a URL call, and the
+  // hosted-shipping dial for collect_shipping.
+  state.calls.length = 0;
+  for (const [k, args, code] of [['AGENT_PURCHASE_LINK_ENABLED', start, 'INVALID_ARGUMENTS'],
+    ['AGENT_PURCHASE_LINK_ENABLED', hostedStart, 'INVALID_ARGUMENTS'],
+    ['AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED', hostedStart, 'INVALID_ARGUMENTS']]) {
+    process.env[k] = '0';
+    assert.equal((await error('start_purchase', args)).code, code, k);
+    process.env[k] = all[k];
+  }
+  process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = '0';
+  await assert.rejects(surface.callTool('start_purchase', start, session), { name: 'UnknownToolError' });
+  process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = '1';
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.reads, 0);
 });
