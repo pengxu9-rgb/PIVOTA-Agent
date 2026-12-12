@@ -320,6 +320,8 @@ test('boot check: a refusal names the setting and never prints its value', () =>
 
 // The REAL readers, so "off" here is what each feature itself reads as off (not what this test thinks it is).
 const REAL_READERS = {
+  SHOPPING_AGENT_OFFER_TRACE_ENABLED: (env) => require('../src/services/shoppingOfferTrace').uiEnabled(env),
+  AGENT_PURCHASE_OFFER_TRACE_ENABLED: (env) => require('../src/services/shoppingOfferTrace').purchaseEnabled(env),
   SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED: (env) => require('../src/services/shoppingAgentDiscovery').enabled(env),
   UCP_LIVE_OFFER_READ: (env) => require('../src/services/ucpLiveOfferRead').readMode(env, 'UCP_LIVE_OFFER_READ') !== 'off',
   UCP_LIVE_SEARCH_READ: (env) => require('../src/services/ucpLiveOfferRead').readMode(env, 'UCP_LIVE_SEARCH_READ') !== 'off',

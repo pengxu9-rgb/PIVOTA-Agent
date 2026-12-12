@@ -34765,6 +34765,12 @@ async function getCommerceRemoteMcpAdapter() {
         // Its answer is read back through the same rail-neutral read get_order uses; polling that purchase with
         // get_order also needs AGENT_PURCHASE_ORDER_READ_ENABLED.
         orchestratedPurchase: {
+          traceOffer: require('./services/shoppingOfferTrace').createPurchaseOfferTrace({
+            baseUrl: PIVOTA_API_BASE,
+            fetchImpl: privateBackendHop.wrapFetch(),
+            authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+            logger,
+          }),
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
@@ -39205,6 +39211,13 @@ app.use((req, res, next) => {
 });
 
 registerCommercePaymentWebhookRoute();
+
+// The private UI trace never forwards caller headers or accepts purchase outcomes.
+require('./services/shoppingOfferTrace').mountShoppingOfferTrace(app, {
+  baseUrl: PIVOTA_API_BASE,
+  fetchImpl: privateBackendHop.wrapFetch(),
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+});
 
 // First-party server-to-server discovery. Authenticate and enforce its own small body cap
 // before the global JSON parser. It never enters a partner MCP or purchase route.
