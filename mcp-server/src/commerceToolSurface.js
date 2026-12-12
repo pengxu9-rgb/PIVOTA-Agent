@@ -1231,10 +1231,14 @@ function reconciliationHold(out) {
     // Both signals suppress actions, but only the backend can confirm a hold.
     if (held) part.reconciliation_required = true;
     part.retry_allowed = false;
-    for (const key of ["next_action", "buyer_step", "action_url", "continue_url", "agenpas_url", "hosted_url",
+    for (const key of ["next_action", "action", "buyer_action", "requires_action", "buyer_step", "action_url",
+      "continue_url", "agenpas_url", "hosted_url", "checkout_url", "redirect_url", "payment_url", "approval_url",
       "hosted_url_expires_at", "approval_deadline", "card_choice", "consent", "card_choice_required",
       "card_consent_required", "shipping_address_required"]) delete part[key];
     if (Object.hasOwn(part, "contact_reentry_required")) part.contact_reentry_required = false;
+    if (Object.hasOwn(part, "retry_hint")) part.retry_hint = false;
+    if (isPlainObject(part.outcome) && Object.hasOwn(part.outcome, "retry_hint")) part.outcome.retry_hint = false;
+    if (out.state !== "completed" && part.terminal === true) part.terminal = false;
   }
   return true;
 }

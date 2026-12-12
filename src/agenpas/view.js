@@ -1055,7 +1055,10 @@ function buildView(body, {
 
   const rawState = typeof src.state === 'string' ? src.state : null;
   const state = KNOWN_STATES.includes(rawState) ? rawState : 'unknown';
-  const terminal = TERMINAL_STATES.has(state);
+  // Keep polling on a contradictory failure or expiry. A completed order keeps its receipt.
+  const hold = src.reconciliation_required === true || detail.reconciliation_required === true;
+  const pollOnly = state !== 'completed' && (hold || src.retry_allowed === false || detail.retry_allowed === false);
+  const terminal = TERMINAL_STATES.has(state) && !pollOnly;
 
   const domainRaw = typeof pick('merchant_domain') === 'string' ? pick('merchant_domain').trim().toLowerCase().replace(/\.$/, '') : '';
   const merchantDomain = DOMAIN_RE.test(domainRaw) ? domainRaw : null;
@@ -1122,10 +1125,7 @@ function buildView(body, {
   let outcome = outcomeFor(state, codes);
   // A signed link may already be open when reconciliation begins. The owner read
   // can withhold the rail's private error code and still require polling only.
-  if (!terminal) {
-    if (src.reconciliation_required === true || detail.reconciliation_required === true) outcome = { ...HELD_COPY };
-    else if (src.retry_allowed === false || detail.retry_allowed === false) outcome = { ...OUTCOME_UNKNOWN_COPY };
-  }
+  if (pollOnly) outcome = hold ? { ...HELD_COPY } : { ...OUTCOME_UNKNOWN_COPY };
   // A held purchase offers the buyer NO step, whatever the rail still lists: approving or adding a card on an order
   // that may already be on its way to the store is exactly what "don't try again" forbids.
   if (outcome && outcome.outcome_unknown) action = null;

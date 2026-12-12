@@ -274,17 +274,42 @@ test('an already open buyer page switches to checking while held and accepts a l
     next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
   assert.equal(projectPurchaseView(stale, opts).action.kind, 'approval');
   for (const flags of [{ reconciliation_required: true }, { detail: { retry_allowed: false } }]) {
-    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'locking', 'placing']) {
+    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'locking', 'placing', 'expired', 'failed', 'refused']) {
       const body = { ...stale, ...flags, state };
       const view = projectPurchaseView(body, opts);
       assert.equal(view.screen, 'outcome_unknown');
       assert.equal(view.outcome.retry_hint, false);
       assert.equal(view.action, null);
       assert.equal(view.poll_after_seconds, 5);
+      assert.equal(view.terminal, false);
       assert.equal(consentToRecord(body, opts), null);
     }
   }
-  const done = projectPurchaseView({ ...purchase, state: 'completed', order_reference: '101' }, opts);
+  const done = projectPurchaseView({ ...purchase, state: 'completed', order_reference: '101', retry_allowed: false }, opts);
   assert.equal(done.screen, 'done');
+  assert.equal(done.terminal, true);
   assert.equal(done.order.reference, '101');
+});
+
+test('poll-only results suppress action aliases and retry hints without losing a completed receipt', async t => {
+  const { state, call } = await fixture(t);
+  const action = { action_url: 'https://stale.example/pay' };
+  const stale = { action, buyer_action: action, requires_action: action, checkout_url: action.action_url,
+    retry_hint: true, outcome: { retry_hint: true }, terminal: true };
+  for (const status of ['expired', 'failed', 'refused', 'completed']) {
+    state.read = [200, { ...purchase, ...stale, state: status, detail: { ...stale, retry_allowed: false },
+      ...(status === 'completed' && { order_reference: '101' }) }];
+    for (const answer of [await call('start_purchase', start), await call('get_order', { order_id: pp })]) {
+      assert.equal(answer.state, status);
+      assert.equal(answer.order_reference, status === 'completed' ? '101' : undefined);
+      assert.equal(answer.agenpas_url, undefined);
+      assert.ok(!JSON.stringify(answer).includes('stale.example'));
+      for (const part of [answer, answer.detail]) {
+        assert.equal(part.terminal, status === 'completed');
+        assert.equal(part.retry_hint, false);
+        assert.equal(part.outcome.retry_hint, false);
+        assert.equal(part.retry_allowed, false);
+      }
+    }
+  }
 });
