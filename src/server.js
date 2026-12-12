@@ -56446,6 +56446,12 @@ registerCommerceUcpMcpRoute();
 registerUcpOrderWebhookRoutes();
 registerUcpBuyerAgentProfileRoute();
 registerUcpWarmHandoffInternalRoute();
+const magentoGuestCartHandler = require('./services/magentoGuestCartRoute').createMagentoGuestCartHandler();
+app.post('/internal/magento/cart/prepare', async (req, res) => {
+  const result = await magentoGuestCartHandler({ headers: req.headers, body: req.body });
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(result.status).json(result.body);
+});
 registerUcpDiscountVerifyInternalRoute();
 registerInvokeRoutes();
 
