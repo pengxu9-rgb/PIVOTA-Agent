@@ -1009,7 +1009,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       ctx,
       attested: attestedBuyerFromSession(sessionContext),
       executor: memoizedProductReads(executor),
-      createClient: orchestratedPurchase && orchestratedPurchase.createClient,
+      createClient: orchestratedPurchase?.traceOffer
+        ? await orchestratedPurchase.traceOffer(orchestratedPurchase.createClient, toolArgs, ctx)
+        : orchestratedPurchase?.createClient,
       readClient: orchestratedPurchase && orchestratedPurchase.readClient,
       doorReader: orchestratedPurchase && orchestratedPurchase.doorReader,
       log: logger,
