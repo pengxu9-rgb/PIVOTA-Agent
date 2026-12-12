@@ -315,3 +315,121 @@ test('poll-only results suppress action aliases and retry hints without losing a
     }
   }
 });
+
+const collectFlags = { AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED: '1', AGENPAS_COLLECT_SHIPPING: '1' };
+const { shipping_address: address, customer_email: email, ...withoutContact } = start;
+const hostedStart = { ...withoutContact, collect_shipping: true };
+
+async function nativeAdapter(surface) {
+  const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
+  const { mcpStorefrontCartSurface } = await import('../mcp-server/src/mcpStorefrontCart.js');
+  const { getOffersEmptyReasonSurface } = await import('../mcp-server/src/getOffersEmptyReasonDoor.js');
+  const { partnerDoorSurface } = await import('../mcp-server/src/partnerDoorOneProductId.js');
+  const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+  const storefront = mcpStorefrontCartSurface(surface, { enabled: true });
+  const partner = partnerDoorSurface(getOffersEmptyReasonSurface(storefront, { enabled: true }), { enabled: true });
+  const adapter = createRemoteMcpAdapter(globalCatalogShadowSurface(partner), {
+    authenticate(req) {
+      if (req.authInfo?.invoke_authenticated !== true) throw new Error('authentication required');
+      return { sessionContext: req.authInfo.sessionContext };
+    },
+    resolveSessionContext: (_req, verified) => verified.sessionContext,
+  });
+  return async (name, args, context = session) => {
+    const reply = await adapter.handleJsonRpc({
+      authInfo: context && { invoke_authenticated: true, sessionContext: context },
+      body: { jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
+        ...(name && { params: { name, arguments: args } }) },
+    });
+    if (reply.body.error) return reply.body.error;
+    const result = reply.body.result;
+    return name ? JSON.parse(result.content[0].text) : result.tools;
+  };
+}
+
+test('hosted contact is a separate live gate for URL purchases and preserves both existing address contracts', async t => {
+  const { state, surface, error } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  const schema = async () => (await rpc()).find(item => item.name === 'start_purchase').inputSchema;
+  for (const flag of Object.keys(collectFlags)) {
+    delete process.env[flag];
+    assert.equal((await schema()).properties.collect_shipping, undefined);
+    assert.equal((await rpc('start_purchase', hostedStart)).error.code, 'INVALID_ARGUMENTS');
+    process.env[flag] = '1';
+  }
+  const Ajv = require('ajv');
+  const valid = new Ajv({ strict: false }).compile(await schema());
+  const ids = { ...withoutContact, merchant_id: 'm', product_id: 'p' };
+  delete ids.merchant_domain;
+  delete ids.product_url;
+  assert.ok(valid(start));
+  assert.ok(valid(hostedStart));
+  assert.ok(valid({ ...ids, shipping_address: address, customer_email: email }));
+  for (const bad of [withoutContact, { ...withoutContact, customer_email: email }, ids,
+    { ...ids, collect_shipping: true }, { ...ids, shipping_address: address, collect_shipping: true },
+    { ...hostedStart, customer_email: email }, { ...hostedStart, customer_email: null },
+    { ...hostedStart, shipping_address: null }, { ...hostedStart, shipping_address: address },
+    { ...hostedStart, payment_preference: { rail: 'a2a' } }, { ...hostedStart, expected_currency: 'CAD' },
+    { ...hostedStart, variant_id: undefined }, { ...hostedStart, consent_version: '' },
+    { ...hostedStart, expected_unit_price_minor: 0 }, { ...hostedStart, idempotency_key: undefined },
+    ...[false, null, 1, 'true'].map(collect_shipping => ({ ...start, collect_shipping }))]) {
+    assert.equal(valid(bad), false);
+    assert.equal((await error('start_purchase', bad)).code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(state.calls.length + state.reads, 0);
+  await rpc('start_purchase', start);
+  assert.equal(state.calls[0].body.buyer.email, email);
+  assert.equal(state.calls[0].body.buyer.shipping_address.country, 'US');
+});
+
+test('native hosted shipping requires verified identity, posts consent only and replays without contact or catalog reads', async t => {
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  assert.equal((await rpc('start_purchase', hostedStart, null)).code, -32001);
+  assert.equal((await rpc('start_purchase', hostedStart, { ...session, agent_id: '' })).error.code, 'USER_AUTH_REQUIRED');
+  state.auth = { 'X-API-Key': 'fixture' };
+  assert.equal((await rpc('start_purchase', hostedStart)).error.detail.reason, 'agent_api_key_required');
+  assert.equal(state.calls.length, 0);
+  state.auth = auth;
+  const action = { kind: 'shipping_address', consent_required: true, expires_at: '2999-01-01T00:00:00Z' };
+  state.read = [200, { ...purchase, state: 'routing', rail_state: 'opened', next_action: action,
+    detail: { id: ap, state: 'opened', buyer_step: action } }];
+  const good = state.create;
+  state.create = new Error('response lost');
+  const failed = await rpc('start_purchase', hostedStart, { ...session, claims: { email, email_verified: true } });
+  assert.equal(failed.error.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  assert.match(failed.error.recovery, /same idempotency_key/);
+  state.create = good;
+  const opened = await rpc('start_purchase', hostedStart);
+  const status = await rpc('get_order', { order_id: pp });
+  for (const result of [opened, status]) {
+    assert.equal(result.order_id, pp);
+    assert.equal(result.next_action.kind, 'shipping_address');
+    assert.equal(result.next_action.consent_required, true);
+    assert.equal(result.next_action.action_url, result.agenpas_url);
+    assert.ok(verifyLinkToken(new URL(result.agenpas_url).hash.slice(3),
+      { purchaseId: pp, aud: flags.AGENPAS_PUBLIC_BASE_URL, secret: flags.AGENPAS_LINK_SECRET }).ok);
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'create', 'read']);
+  const [first, replay] = state.calls;
+  assert.deepEqual(first.body, replay.body);
+  assert.deepEqual(first.body.buyer, { consent_version: start.consent_version });
+  assert.equal(first.body.collect_shipping, undefined);
+  assert.deepEqual(first.body.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  assert.equal(state.reads, 0);
+  assert.ok(!JSON.stringify([first.body, opened, status, state.logs]).includes(email));
+});
+
+test('backend rejection of hosted shipping never switches payment path or tries to fill in contact', async t => {
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  for (const [status, code] of [[400, 'invalid_request'], [404, 'not_available'], [409, 'idempotency_conflict']]) {
+    state.create = [status, { detail: { error: code } }];
+    const response = await rpc('start_purchase', hostedStart);
+    assert.equal(response.error.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(response.agenpas_url, undefined);
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'create', 'create']);
+  assert.equal(state.reads, 0);
+  assert.ok(state.calls.every(c => JSON.stringify(c.body) === JSON.stringify(state.calls[0].body)));
+});

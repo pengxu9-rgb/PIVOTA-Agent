@@ -16,7 +16,7 @@
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
 import {
-  LINK_PILOT_RAIL, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withProductLinks,
+  LINK_PILOT_RAIL, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
@@ -980,7 +980,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   async function callStartPurchase(toolArgs, sessionContext) {
     if (toolArgs === undefined) toolArgs = {};
     if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-    const schema = productLinksEnabled() ? LINK_START_TOOL.inputSchema : START_PURCHASE_INPUT_SCHEMA;
+    const schema = productLinkStartTool()?.inputSchema ?? START_PURCHASE_INPUT_SCHEMA;
     const undeclared = findUndeclaredArguments(schema, toolArgs);
     if (undeclared.length > 0) {
       throw new ToolValidationError(
@@ -1175,11 +1175,24 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (process.env.AGENT_PURCHASE_LINK_ENABLED !== "1" || !orchestratedPurchaseToolEnabled(process.env)) return false;
     const link = orchestratedPurchase?.agenpasLink;
     try {
-      return agenpasLinksAvailable() && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true
+      return agenpasLinksAvailable() && typeof link.mint === "function" && typeof link.mintLink === "function"
+        && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true
         && link.buyerPageConfigured?.() === true;
     } catch {
       return false;
     }
+  }
+
+  function productLinkStartTool() {
+    if (!productLinksEnabled()) return null;
+    if (process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED === "1") {
+      try {
+        if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return HOSTED_LINK_START_TOOL;
+      } catch {
+        // An unreadable collection flag must not change the existing full-address flow.
+      }
+    }
+    return LINK_START_TOOL;
   }
 
   function isCommerceTool(name, dialect) {
@@ -1198,7 +1211,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     get tools() {
       const ingredient = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
       const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
-      const purchases = productLinksEnabled() ? [PREPARE_TOOL, LINK_START_TOOL]
+      const linkStart = productLinkStartTool();
+      const purchases = linkStart ? [PREPARE_TOOL, linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
       const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
@@ -1220,6 +1234,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
 }
 
 const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
+const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
 
 // A held purchase can still settle. Preserve the purchase, totals and polling cadence, while
 // suppressing any stale action from either projection and never minting a new buyer link.

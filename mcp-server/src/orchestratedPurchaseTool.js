@@ -28,7 +28,7 @@
 // rail) and never starts another. A create the backend accepted but whose read-back failed still answers with the
 // purchase id (`read_pending`), never an error.
 
-import { LINK_PILOT_RAIL, linkProblems, purchaseLinkSelector, usesProductLink } from "./purchaseLink.js";
+import { LINK_PILOT_RAIL, linkProblems, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -133,6 +133,7 @@ export function startPurchaseArgumentProblems(args) {
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   // Presence only. How long a present key must be is the shared rule's (the door asks it before these checks).
   need("idempotency_key", nonEmpty(args.idempotency_key), "is required");
+  need("collect_shipping", !Object.hasOwn(args, "collect_shipping") || usesHostedShipping(args), "must be true and used with a product link only");
   if (usesProductLink(args)) {
     problems.push(...linkProblems(args));
   } else {
@@ -146,7 +147,7 @@ export function startPurchaseArgumentProblems(args) {
   need("expected_currency", typeof args.expected_currency === "string" && /^[A-Z]{3}$/.test(args.expected_currency), "must be a three-letter currency code");
   need("consent_version", nonEmpty(args.consent_version) && args.consent_version.trim().length <= CONSENT_MAX_CHARS, `is required (at most ${CONSENT_MAX_CHARS} characters)`);
   const address = args.shipping_address;
-  need("shipping_address", isPlainObject(address), "is required");
+  need("shipping_address", usesHostedShipping(args) || isPlainObject(address), "is required");
   if (isPlainObject(address)) {
     for (const field of PURCHASE_ADDRESS.required) {
       need(`shipping_address.${field}`, nonEmpty(address[field]), "is required");
@@ -220,7 +221,8 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
   }
   const email = (isPlainObject(attested) && nonEmpty(attested.attested_email) ? attested.attested_email : null)
     || normalizeEmail(args.customer_email) || null;
-  if (!email) {
+  const collectShipping = usesHostedShipping(args);
+  if (!collectShipping && !email) {
     throw intakeRefusal("QUOTE_REQUIRED", "purchase_buyer_email_required",
       "I need the buyer's email address to open this purchase.", { missing_fields: ["customer_email"] });
   }
@@ -229,7 +231,9 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
     item_source: "cart_link",
     ...selector,
     quantity: args.quantity,
-    buyer: {
+    // Collect both fields together on the buyer page. Never prefill with a session
+    // email there: a refreshed credential must not change the original request hash.
+    buyer: collectShipping ? { consent_version: args.consent_version.trim() } : {
       email,
       consent_version: args.consent_version.trim(),
       shipping_address: backendShippingAddress(args.shipping_address),

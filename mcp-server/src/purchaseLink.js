@@ -52,8 +52,42 @@ export function withProductLinks(tool) {
   };
 }
 
+// List contact collection only while the page and the purchase tool both support it.
+// Keep the full-address requirement on both original branches, including catalog IDs.
+export function withHostedShipping(tool) {
+  const schema = tool.inputSchema;
+  const [, link] = schema.oneOf;
+  return {
+    ...tool,
+    description: tool.description + " For a US product link only, the buyer can enter their own email and address on the signed AgenPaz page. Set collect_shipping to true and omit customer_email and shipping_address. Keep this choice on retries.",
+    inputSchema: {
+      ...schema,
+      required: schema.required.filter(k => k !== "shipping_address"),
+      properties: {
+        ...schema.properties,
+        collect_shipping: { type: "boolean", const: true, description: "Collect email and US shipping details on the buyer page." },
+        customer_email: { ...schema.properties.customer_email, description: "Omit with collect_shipping. Otherwise required unless the verified credential provides it." },
+      },
+      oneOf: [
+        ...schema.oneOf.map(branch => ({
+          required: [...branch.required, "shipping_address"],
+          properties: { ...branch.properties, collect_shipping: false },
+        })),
+        {
+          required: [...link.required, "collect_shipping"],
+          properties: { ...link.properties, customer_email: false, shipping_address: false },
+        },
+      ],
+    },
+  };
+}
+
 export function usesProductLink(args) {
   return Object.hasOwn(args, "product_url") || Object.hasOwn(args, "merchant_domain");
+}
+
+export function usesHostedShipping(args) {
+  return usesProductLink(args) && Object.hasOwn(args, "collect_shipping") && args.collect_shipping === true;
 }
 
 const hostKey = host => host.toLowerCase().replace(/^www\./, "");
@@ -88,7 +122,12 @@ export function linkProblems(args, prepare = false) {
     need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
   } else {
     need("product_url", !Object.hasOwn(args, "merchant_id") && !Object.hasOwn(args, "product_id"), "cannot be combined with catalog IDs");
-    need("shipping_address.country", args.shipping_address?.country === "US", "must be US for a product link");
+    if (usesHostedShipping(args)) {
+      need("shipping_address", !Object.hasOwn(args, "shipping_address"), "omit it with collect_shipping");
+      need("customer_email", !Object.hasOwn(args, "customer_email"), "omit it with collect_shipping");
+    } else {
+      need("shipping_address.country", args.shipping_address?.country === "US", "must be US for a product link");
+    }
     need("expected_currency", args.expected_currency === "USD", "must be USD for a product link");
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }

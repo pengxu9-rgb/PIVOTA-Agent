@@ -86,6 +86,7 @@ function createAgenpasLinkMinter({ env } = {}) {
     // The same link with its expiry (unix seconds), for an answer that states when the buyer's step closes.
     mintLink: (input) => mintAgenpasLink({ ...input, ...(env ? { env } : {}) }),
     available: () => agenpasLinksAvailable(envOf()),
+    shippingCollectionEnabled: () => config.collectShipping(envOf()),
     // The pilot requires the buyer page itself, including consent. A mintable link alone
     // cannot establish that configuration. Only a boolean crosses the MCP boundary.
     buyerPageConfigured: () => {
