@@ -79,7 +79,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -99,7 +99,8 @@ export function createHostShopifyCatalogClient({
     };
     try {
       const res = await fetchImpl(CATALOG_ENDPOINT, {
-        method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(8000),
+        method: "POST", redirect: "error", headers,
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       });
       if (res.status === 429) {
@@ -127,7 +128,10 @@ export function createHostShopifyCatalogClient({
       for (const p of products) {
         if (typeof p?.id !== "string" || !GID.test(p.id) || !Array.isArray(p.variants)) continue;
         const variants = p.variants.map(v => safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
-        if (variants.length) result.push({ id: p.id, title: text(p.title), handle: text(p.handle), variants });
+        if (variants.length) result.push({
+          id: p.id, title: text(p.title), handle: text(p.handle), variants,
+          ...(includeBrand ? { brand: text(p.brand) || text(p.vendor) } : {}),
+        });
       }
       return result;
     } catch (error) {
