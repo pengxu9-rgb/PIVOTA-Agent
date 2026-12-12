@@ -2292,7 +2292,7 @@ export function toToolError(error) {
   if (error instanceof PivotaCommerceError && error.detail?.op === PREPARE_PURCHASE
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
-    body.message = "This selection could not be prepared. No purchase was opened by this check.";
+    body.message = "This selection could not be verified. Check the product link and variant.";
     body.recovery = "do not start a purchase for an unverified selection";
   }
   // start_purchase (orchestratedPurchaseTool.js): reasons and the backend's refusal code are our own vocabulary

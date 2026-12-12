@@ -188,7 +188,9 @@ test('only a matching, priced selection succeeds; ambiguity and backend outages 
   }
   for (const [status, code] of [[404, 'not_available'], [409, 'row_not_found'], [409, 'product_ambiguous'], [400, 'invalid_request']]) {
     state.prepare = [status, { detail: { error: code } }];
-    assert.equal((await error('prepare_purchase', prepare)).detail.reason, code);
+    const failure = await error('prepare_purchase', prepare);
+    assert.equal(failure.detail.reason, code);
+    assert.equal(failure.message, 'This selection could not be verified. Check the product link and variant.');
   }
   for (const broken of [state.create, [503, {}], [200, { selection }], [200, { selection, execution_rail: 'shop_pay' }], [200, { selection, execution_rail: 'a2a', extra: true }], new Error('offline')]) {
     state.prepare = broken;
