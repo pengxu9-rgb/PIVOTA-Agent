@@ -88,6 +88,9 @@ import {
   START_PURCHASE_TOOL,
   START_PURCHASE_TOOL_DEFINITION,
   orchestratedPurchaseToolEnabled,
+  AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG,
+  productLinkPurchaseEnabled,
+  purchaseFlagOn,
   startOrchestratedPurchase,
   startPurchaseArgumentProblems,
 } from "./orchestratedPurchaseTool.js";
@@ -1173,7 +1176,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   // Never advertise the URL path without a usable, consent-enabled buyer page. The backend still
   // decides eligibility for this caller and seller. Existing catalog starts have their original gates.
   function productLinksEnabled() {
-    if (process.env.AGENT_PURCHASE_LINK_ENABLED !== "1" || !orchestratedPurchaseToolEnabled(process.env)) return false;
+    if (!productLinkPurchaseEnabled(process.env)) return false;
     const link = orchestratedPurchase?.agenpasLink;
     try {
       return agenpasLinksAvailable() && typeof link.mint === "function" && typeof link.mintLink === "function"
@@ -1186,7 +1189,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
 
   function productLinkStartTool() {
     if (!productLinksEnabled()) return null;
-    if (process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED === "1") {
+    if (purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)) {
       try {
         if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return HOSTED_LINK_START_TOOL;
       } catch {

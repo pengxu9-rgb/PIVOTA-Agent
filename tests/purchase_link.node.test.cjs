@@ -433,3 +433,28 @@ test('backend rejection of hosted shipping never switches payment path or tries 
   assert.equal(state.reads, 0);
   assert.ok(state.calls.every(c => JSON.stringify(c.body) === JSON.stringify(state.calls[0].body)));
 });
+
+test('the two link dials read the same truthy spellings as the other purchase dials (1/true/yes/on, any case)', async t => {
+  const { surface } = await fixture(t, collectFlags);
+  const { purchaseFlagOn, productLinkPurchaseEnabled, orchestratedPurchaseToolEnabled } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  const listed = () => surface.tools.some(tool => tool.name === 'prepare_purchase');
+  const hosted = () => Boolean(surface.tools.find(tool => tool.name === 'start_purchase')?.inputSchema.properties.collect_shipping);
+  for (const value of ['1', 'true', 'TRUE', 'yes', 'Yes', 'on', ' ON ']) {
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = value;
+    assert.equal(listed(), true, value);
+    assert.equal(hosted(), true, value);
+    assert.equal(productLinkPurchaseEnabled(process.env), true, value);
+    // The same reading as the orchestrated tool's own dial.
+    assert.equal(purchaseFlagOn('ORCHESTRATED_PURCHASE_TOOL_ENABLED', { ORCHESTRATED_PURCHASE_TOOL_ENABLED: value }),
+      orchestratedPurchaseToolEnabled({ ORCHESTRATED_PURCHASE_TOOL_ENABLED: value, AGENT_PURCHASE_ORDER_READ_ENABLED: '1' }));
+  }
+  for (const value of ['', '0', 'false', 'off', 'no', '2', 'enabled']) {
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = value;
+    process.env.AGENT_PURCHASE_LINK_ENABLED = '1';
+    assert.equal(hosted(), false, value);
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    assert.equal(listed(), false, value);
+    assert.equal(productLinkPurchaseEnabled(process.env), false, value);
+  }
+});

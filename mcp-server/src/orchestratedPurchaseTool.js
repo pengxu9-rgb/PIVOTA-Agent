@@ -58,16 +58,31 @@ const TRUTHY = new Set(["1", "true", "on", "yes"]);
 /** The get_order purchase read's dial (src/server.js `isAgentPurchaseOrderReadEnabled`): the tool needs it. */
 export const AGENT_PURCHASE_ORDER_READ_FLAG = "AGENT_PURCHASE_ORDER_READ_ENABLED";
 
+/** The purchase dials' one reading (read per call): 1 / true / on / yes, any case, surrounding space ignored. */
+export function purchaseFlagOn(name, env = process.env) {
+  return TRUTHY.has(String((env && env[name]) || "").trim().toLowerCase());
+}
+
 /** On only while BOTH its own dial and the get_order purchase read are on: a purchase this tool opens must be
  * one the agent can poll, or get_order would answer an existing purchase with "not found". */
 export function orchestratedPurchaseToolEnabled(env = process.env) {
-  const on = (name) => TRUTHY.has(String(env[name] || "").trim().toLowerCase());
-  return on(ORCHESTRATED_PURCHASE_TOOL_FLAG) && on(AGENT_PURCHASE_ORDER_READ_FLAG);
+  return purchaseFlagOn(ORCHESTRATED_PURCHASE_TOOL_FLAG, env) && purchaseFlagOn(AGENT_PURCHASE_ORDER_READ_FLAG, env);
 }
 
 /** The door read's dial, read per call. */
 export function startPurchaseDoorReadEnabled(env = process.env) {
-  return TRUTHY.has(String((env && env[START_PURCHASE_DOOR_READ_FLAG]) || "").trim().toLowerCase());
+  return purchaseFlagOn(START_PURCHASE_DOOR_READ_FLAG, env);
+}
+
+/** Product-link purchases (prepare_purchase + start_purchase's URL branch; mcp-server/src/purchaseLink.js): their
+ * own dial AND the orchestrated tool. The buyer page's checks decide only whether they are LISTED
+ * (commerceToolSurface.js `productLinksEnabled`), never whether a call is accepted. */
+export const AGENT_PURCHASE_LINK_FLAG = "AGENT_PURCHASE_LINK_ENABLED";
+/** The buyer page collects the contact for a URL purchase (`collect_shipping`): listed only with this dial on. */
+export const AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG = "AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED";
+
+export function productLinkPurchaseEnabled(env = process.env) {
+  return purchaseFlagOn(AGENT_PURCHASE_LINK_FLAG, env) && orchestratedPurchaseToolEnabled(env);
 }
 
 /** The store's answer about the chosen variant, or null. Never throws: a read that fails is a read not made. */
