@@ -32287,8 +32287,24 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
+}
+
+// The gateway's own Cloud Run identity token, sent on EVERY purchase POST (the rail-neutral create and prepare, and the
+// Reap rail's start, prepare, resume and recover; src/services/gatewayPurchaseIdentity.js) so the backend can tell
+// the gateway's purchase calls, and start_purchase's live door read, from a caller's (pivota-backend
+// services/a2a_door_live_proof.py `from_gateway`). The PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE =
+// the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE), never the ops read's: a token minted for one must not open the
+// other. Unset = no token = no header (and no door read sent). Built on its first ask, never at startup.
+let _startPurchaseGatewayIdentity;
+function getStartPurchaseGatewayIdentity() {
+  if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' });
+  return _startPurchaseGatewayIdentity;
 }
 
 // AgenPas (docs/agenpas.md): the buyer's page reads a purchase server-to-server on the buyer's behalf, for the
@@ -32480,6 +32496,8 @@ function buildReapAgenticPurchaseClient(log, deps = {}) {
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     requireAuthoritativeRefusal: (deps.privateBackendHop || privateBackendHop).enabled,
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // The same purchase identity on every Reap purchase POST (start, prepare, resume, recover); never on the GET read.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
 }
@@ -32528,6 +32546,21 @@ function ucpLiveReaderDeps(maxConcurrent, { maxPerHost, readClass } = {}) {
       ...(maxPerHost ? { maxPerHost } : {}),
     }),
   };
+}
+
+// start_purchase's live door read of the chosen variant (src/services/startPurchaseDoorRead.js). Used only while
+// START_PURCHASE_DOOR_READ_ENABLED is on (mcp-server/src/orchestratedPurchaseTool.js asks the flag first); built on
+// its first read. Its own lookup pool (4), at most ONE lookup per store in flight, and the host budget's reserved
+// `cart` class: a purchase's read is not queued behind browsing reads.
+let _startPurchaseDoorReader;
+function getStartPurchaseDoorReader() {
+  if (_startPurchaseDoorReader) return _startPurchaseDoorReader;
+  const { createStartPurchaseDoorReader } = require('./services/startPurchaseDoorRead');
+  _startPurchaseDoorReader = createStartPurchaseDoorReader({
+    core: ucpLiveReaderDeps(4, { maxPerHost: 1, readClass: 'cart' }).core,
+    log: (event, fields) => logger.info({ event, ...fields }, event),
+  });
+  return _startPurchaseDoorReader;
 }
 
 // UCP live search-card read (search_catalog). Same lazy, off-by-default construction; its own flag.
@@ -34780,8 +34813,19 @@ async function getCommerceRemoteMcpAdapter() {
         // Its answer is read back through the same rail-neutral read get_order uses; polling that purchase with
         // get_order also needs AGENT_PURCHASE_ORDER_READ_ENABLED.
         orchestratedPurchase: {
+          traceOffer: require('./services/shoppingOfferTrace').createPurchaseOfferTrace({
+            baseUrl: PIVOTA_API_BASE,
+            fetchImpl: privateBackendHop.wrapFetch(),
+            authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+            logger,
+          }),
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
+          // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
+          // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
+          // Built on its first read (getStartPurchaseDoorReader), never at startup: off, nothing is constructed.
+          doorReader: { readVariant: (input) => getStartPurchaseDoorReader().readVariant(input) },
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
           agenpasLink: require('./agenpas/link').createAgenpasLinkMinter(),
         },
@@ -39241,6 +39285,21 @@ app.use((req, res, next) => {
 });
 
 registerCommercePaymentWebhookRoute();
+
+// The private UI trace never forwards caller headers or accepts purchase outcomes.
+require('./services/shoppingOfferTrace').mountShoppingOfferTrace(app, {
+  baseUrl: PIVOTA_API_BASE,
+  fetchImpl: privateBackendHop.wrapFetch(),
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+});
+
+// First-party server-to-server discovery. Authenticate and enforce its own small body cap
+// before the global JSON parser. It never enters a partner MCP or purchase route.
+require('./services/shoppingAgentDiscovery').mountShoppingAgentDiscovery(app, {
+  getDb: buildCommerceKernelDb,
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+  queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+});
 
 // Early hard body-size cap for the PUBLIC (auth:none) MCP paths — and the UCP order-webhook, which is
 // equally unauthenticated pre-signature. Registered BEFORE the global 10MB JSON parser so an

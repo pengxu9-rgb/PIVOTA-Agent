@@ -133,6 +133,17 @@ function shipTo(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_SHIP_TO_ENABLED');
 }
 
+/**
+ * The product-link purchase path is on (the gateway's AGENT_PURCHASE_LINK_ENABLED with the orchestrated tool and its
+ * get_order read: the same rule as mcp-server/src/orchestratedPurchaseTool.js `productLinkPurchaseEnabled`). The
+ * page's reconciliation hold (view.js `reconciliationHold`: poll only on `reconciliation_required` or
+ * `retry_allowed: false`) is applied only while this is on; off, the page reads every purchase exactly as before.
+ */
+function urlPurchaseEnabled(env = process.env) {
+  return on(env, 'AGENT_PURCHASE_LINK_ENABLED') && on(env, 'ORCHESTRATED_PURCHASE_TOOL_ENABLED')
+    && on(env, 'AGENT_PURCHASE_ORDER_READ_ENABLED');
+}
+
 function embedHostedPages(env = process.env) {
   return on(env, 'AGENPAS_EMBED_HOSTED_PAGES');
 }
@@ -238,4 +249,5 @@ module.exports = {
   linkTtlSeconds,
   publicBaseUrl,
   rails,
+  urlPurchaseEnabled,
 };

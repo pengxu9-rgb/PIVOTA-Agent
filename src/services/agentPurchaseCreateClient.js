@@ -30,8 +30,21 @@
  */
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
+const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
+
+/*
+ * THE GATEWAY'S OWN IDENTITY on EVERY purchase POST (create and prepare): src/services/gatewayPurchaseIdentity.js, on
+ * the PURCHASE channel's own audience (src/server.js `getStartPurchaseGatewayIdentity`, PIVOTA_PURCHASE_OIDC_AUDIENCE).
+ * Asked once per POST, before the request's abort timer; no token = no header, and the request goes as before.
+ * The backend also reads a `door_read` ONLY when this header carries the gateway's Google-signed Cloud Run identity
+ * token (pivota-backend services/a2a_door_live_proof.py `from_gateway`): the agent's key and the buyer's token are the
+ * CALLER's, so a read sent with them alone could be anyone's. Hence:
+ *   - a `door_read` comes ONLY from `options.doorRead` (the tool's own reader); one inside `body` is always dropped;
+ *   - the read is sent only beside the header. No token (no metadata server, a timeout, an unsafe value): the read is
+ *     dropped and the purchase goes as before.
+ */
 // Longer than the read's 2 s: the backend create does more (eligibility, the catalog read, the click, one
 // transaction). Still well inside the edge's ~13 s first-byte limit, together with the 2 s read-back.
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -60,6 +73,14 @@ const CREATE_REFUSALS = Object.freeze({
   row_variant_ambiguous: 409, idempotency_conflict: 409, price_changed: 409,
   amount_over_limit: 409,
 });
+
+// A PRODUCT-LINK request's further definite refusals (create and prepare), verified against pivota-backend
+// routes/agent_commerce_purchases.py (main and #3104): on the URL create both are raised BEFORE ANY WRITE --
+// `attempt_retired` by the idempotency-key lookup itself (a read: the key holds an operator's retirement marker for an
+// attempt verified unopened), `seller_excluded` after that lookup and the merchant gates, before the click row and the
+// purchase transaction (`_open_a2a_purchase`; the link policy pins the A2A rail, so the Reap route never opens one).
+// The catalog create keeps them unknown: not verified for every rail it may reach.
+const LINK_REFUSALS = Object.freeze({ product_ambiguous: 409, seller_excluded: 409, attempt_retired: 409 });
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -103,6 +124,7 @@ function railOf(purchaseId) {
  * @param {{
  *   baseUrl: string,
  *   authHeaders: () => object,
+ *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
  *   logger?: { info?: Function, warn?: Function },
@@ -112,6 +134,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
   const baseUrl = String(deps.baseUrl || '').trim().replace(/\/+$/, '');
   const fetchImpl = typeof deps.fetchImpl === 'function' ? deps.fetchImpl : globalThis.fetch;
   const authHeaders = typeof deps.authHeaders === 'function' ? deps.authHeaders : () => ({});
+  const gatewayIdentity = gatewayIdentityProvider(deps);
   const timeoutMs = clampTimeout(deps.timeoutMs);
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
 
@@ -148,8 +171,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return requestHeaders() !== null;
   }
 
-  /** Open one purchase. Resolves a `{ kind, ... }`; never throws. */
-  async function startPurchase(body) {
+  /**
+   * Open one purchase. Resolves a `{ kind, ... }`; never throws. `options.doorRead`: the tool's own live read of
+   * the chosen variant, sent only beside the gateway's identity header (see the header note).
+   */
+  async function startPurchase(body, options) {
     if (!isPlainObject(body)) return { kind: KIND.unavailable, code: 'invalid_body' };
     const headers = requestHeaders();
     if (!headers) {
@@ -160,20 +186,47 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('warn', { outcome: KIND.unavailable, code: 'unconfigured' });
       return { kind: KIND.unavailable, code: 'unconfigured' };
     }
+    let sent = body;
+    if (Object.prototype.hasOwnProperty.call(body, 'door_read')) {
+      const { door_read: _callerRead, ...rest } = body; // never a caller's read
+      sent = rest;
+    }
+    const doorRead = isPlainObject(options) && isPlainObject(options.doorRead) ? options.doorRead : null;
+    return post(AGENT_PURCHASES_PATH, sent, headers, body.product_url !== undefined, doorRead);
+  }
+
+  /** The same authenticated private hop, with a fixed read-only route. No fallback to create. */
+  async function preparePurchase(body) {
+    const headers = requestHeaders();
+    if (!headers) return { kind: KIND.unauthenticated };
+    if (!baseUrl || typeof fetchImpl !== 'function') return { kind: KIND.unavailable, code: 'unconfigured' };
+    if (!isPlainObject(body)) return { kind: KIND.unavailable, code: 'invalid_body' };
+    return post(AGENT_PURCHASES_PATH + '/prepare', body, headers, true, null);
+  }
+
+  /** ONE bounded POST. The gateway's identity is asked first (its own budget, outside this request's timer). */
+  async function post(path, body, headers, linkRequest, doorRead) {
+    const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
+    const identity = await gatewayIdentityToken(gatewayIdentity);
+    let sent = body;
+    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    if (doorRead) {
+      if (identity) sent = { ...sent, door_read: doorRead };
+      else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
+    }
     let payload;
     try {
-      payload = JSON.stringify(body);
+      payload = JSON.stringify(sent);
     } catch {
       return { kind: KIND.unavailable, code: 'invalid_body' };
     }
-
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let status;
     let parsed;
     try {
-      const res = await fetchImpl(`${baseUrl}${AGENT_PURCHASES_PATH}`, {
+      const res = await fetchImpl(`${baseUrl}${path}`, {
         method: 'POST', headers, body: payload, signal: controller.signal, redirect: 'error',
       });
       status = Number(res && res.status);
@@ -185,6 +238,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
       }
       parsed = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
     } catch (err) {
+      // The private hop (privateBackendHop.wrapFetch) throws on a 401/403 from the backend's Cloud Run edge or app. For
+      // the READ-ONLY prepare that is an authorization/configuration refusal, not an outage; a create stays unknown.
+      if (prepare && err && err.code === 'backend_iam_rejected') {
+        log('info', { outcome: 'forbidden', code: 'backend_iam_rejected' });
+        return { kind: 'forbidden', code: 'backend_iam_rejected' };
+      }
       const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
       log('warn', { outcome: KIND.unavailable, code });
       return { kind: KIND.unavailable, code };
@@ -192,7 +251,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
-    if (status === 202) {
+    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
+      && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
+      return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail };
+    }
+    if (!prepare && status === 202) {
       const purchaseId = isPlainObject(parsed) ? parsed.purchase_id : undefined;
       const rail = railOf(purchaseId);
       // The A2A answer names its rail; Reap's own body does not (it has `status`). Either way the id decides.
@@ -210,11 +273,16 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('info', { outcome: 'rejected', http_status: status });
       return { kind: 'rejected' };
     }
+    if (prepare && status === 403) {
+      // Read-only: a 403 is this caller not being authorized (or the service not configured) for the prepare.
+      log('info', { outcome: 'forbidden', http_status: status });
+      return { kind: 'forbidden', code: 'http_403', http_status: status };
+    }
     if (status === 404 && (reason === 'not_available' || reason === 'not_available_on_this_rail')) {
       log('info', { outcome: 'not_available', code: reason, http_status: status });
       return { kind: 'not_available', code: reason, http_status: status };
     }
-    if (reason && CREATE_REFUSALS[reason] === status) {
+    if ((reason && CREATE_REFUSALS[reason] === status) || (linkRequest && reason && LINK_REFUSALS[reason] === status)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
@@ -235,12 +303,14 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return { kind: KIND.unavailable, code, http_status: status };
   }
 
-  return { startPurchase, hasCallerCredentials, timeoutMs };
+  return { startPurchase, preparePurchase, hasCallerCredentials, timeoutMs };
 }
 
 module.exports = {
   AGENT_PURCHASES_PATH,
+  GATEWAY_IDENTITY_HEADER,
   CREATE_REFUSALS,
+  LINK_REFUSALS,
   RAIL_MARKETS,
   RAIL_PURCHASE_ID_RE,
   createAgentPurchaseCreateClient,

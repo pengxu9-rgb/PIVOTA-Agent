@@ -821,6 +821,8 @@ function createAgenpasRouter(deps = {}) {
       ...(config.cardPicker(env) ? { cardPicker: true } : {}),
       ...(config.shopPay(env) ? { shopPay: true } : {}),
       ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw) => sealShipTo(config.linkSecret(env), purchaseId, raw) } : {}),
+      // The reconciliation hold, only while the product-link path is on (config.urlPurchaseEnabled); off, as before.
+      ...(config.urlPurchaseEnabled(env) ? { reconciliationHold: true } : {}),
     };
   }
 
@@ -953,11 +955,12 @@ function createAgenpasRouter(deps = {}) {
     if (current.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
     // The form is consent-gated and the buyer has not accepted yet (the gateway's own read says so): nothing is sent
     // on, and the page goes back to the terms. What the buyer typed stays on their page (app.js).
-    if (shippingConsentPending(current.purchase, { purchaseId, now: now(), collectShipping: true })) {
+    const hold = config.urlPurchaseEnabled(env) ? { reconciliationHold: true } : {};
+    if (shippingConsentPending(current.purchase, { purchaseId, now: now(), collectShipping: true, ...hold })) {
       logRefusal({ surface: 'address', reason: 'consent_required' });
       return res.status(409).json({ error: 'consent_required' });
     }
-    const projected = projectPurchaseView(current.purchase, { purchaseId, now: now(), collectShipping: true });
+    const projected = projectPurchaseView(current.purchase, { purchaseId, now: now(), collectShipping: true, ...hold });
     const request = projected.screen === 'shipping_address' && projected.address_request ? projected.address_request : null;
     if (!request) {
       // No form on the gateway's own read (held, placing or later, the rp_ rail, an unsatisfied shipping block, the
