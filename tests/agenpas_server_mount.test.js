@@ -130,7 +130,7 @@ describe('AgenPas routes in the gateway app', () => {
       ? listening(app).then((srv) => supertest(srv).head(p).set('Host', 'agenpas.example'))
       : request(app).get(p).set('Host', 'agenpas.example'));
     const ASSETS = ['app.js', 'app.css', 'HankenGrotesk-Variable.woff2', 'agenpaz-lockup-light.svg', 'agenpaz-lockup-dark.svg',
-      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-link-preview-1200x630.png'];
+      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-link-preview-1200x630-white.png'];
     for (const name of ASSETS) {
       for (const method of ['get', 'head']) {
         const res = await fetchAs(method, `/agenpas/assets/${name}`);
@@ -138,7 +138,7 @@ describe('AgenPas routes in the gateway app', () => {
       }
     }
     // Files in the folder that are not registered, and near-misses of registered names, stay at the front guard.
-    for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-link-preview-1200x630.PNG', 'agenpaz-link-preview.svg']) {
+    for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
       const res = await request(app).get(`/agenpas/assets/${name}`).set('Host', 'agenpas.example');
       expect([name, res.status, res.headers['x-agenpas-guard']]).toEqual([name, 404, 'front']);
     }

@@ -198,7 +198,7 @@ test('chat previews share only the purchase summary and tapping still opens the 
     assert.equal(card.status, 200);
     assert.ok(card.text.includes('<meta property="og:title" content="Review your purchase on AgenPaz">'));
     assert.ok(card.text.includes(`<meta property="og:description" content="${expected}">`));
-    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630.png">`));
+    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630-white.png">`));
     assert.ok(card.text.includes('<meta name="twitter:card" content="summary_large_image">'));
     assert.equal(card.headers['cache-control'], 'no-store');
     for (const value of [CLAIMS.userRef, CLAIMS.agentId, PID, link.searchParams.get('preview')]) {
@@ -226,20 +226,21 @@ test('the chat card head carries exactly the design kit\'s tags and its unchange
     '<meta property="og:site_name" content="AgenPaz">',
     '<meta property="og:title" content="Review your purchase on AgenPaz">',
     '<meta property="og:description" content="shop.example · 2 items · $84.00">',
-    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630.png">`,
+    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630-white.png">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
     '<meta property="og:image:alt" content="AgenPaz. Secure checkout, started in chat.">',
     '<meta name="twitter:card" content="summary_large_image">',
     '<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">',
   ]);
-  // The image is the design kit's file, unchanged (Previews/agenpaz-link-preview-1200x630.png). New artwork gets a
-  // new file name (the kit's rule), and this hash with it.
-  const image = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png');
+  // The image is the kit's artwork on a white background (the paper tone read as grey beside a chat app's caption
+  // bar). New artwork gets a new file name (the kit's rule), and this hash with it. The old name is gone.
+  const image = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630-white.png');
   assert.equal(image.status, 200);
   assert.ok(Buffer.isBuffer(image.body));
   assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'),
-    '1bcae3b391883ad9da49716380e4a388f29f0dc06fc026de50a4e56f12a7c91a');
+    '34fa59d2e9b2b7c20511882734bb7d62d21388426d45553883a4e83d506681ee');
+  assert.equal((await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png')).status, 404);
 });
 
 test('the card description escapes a double quote and an ampersand in its attribute', async () => {
@@ -351,7 +352,7 @@ test('checkout artwork uses its registered MIME type; only the share image allow
   for (const [name, mime] of [
     ['agenpaz-lockup-light.svg', 'image/svg+xml'], ['agenpaz-lockup-dark.svg', 'image/svg+xml'],
     ['agenpaz-mark-light.svg', 'image/svg+xml'], ['agenpaz-mark-dark.svg', 'image/svg+xml'],
-    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ['agenpaz-link-preview-1200x630.png', 'image/png'],
+    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ['agenpaz-link-preview-1200x630-white.png', 'image/png'],
   ]) {
     const res = await request(a).get('/agenpas/assets/' + name);
     assert.equal(res.status, 200, name);
