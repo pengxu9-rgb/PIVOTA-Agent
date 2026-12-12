@@ -97,23 +97,6 @@ async function doorReadFor({ doorReader, host, variantId, country, env }) {
   }
 }
 
-/** The door read's dial, read per call. */
-export function startPurchaseDoorReadEnabled(env = process.env) {
-  return TRUTHY.has(String((env && env[START_PURCHASE_DOOR_READ_FLAG]) || "").trim().toLowerCase());
-}
-
-/** The store's answer about the chosen variant, or null. Never throws: a read that fails is a read not made. */
-async function doorReadFor({ doorReader, host, variantId, country, env }) {
-  if (!startPurchaseDoorReadEnabled(env) || variantId === undefined) return null;
-  if (!doorReader || typeof doorReader.readVariant !== "function") return null;
-  try {
-    const read = await doorReader.readVariant({ host, variantId, country });
-    return isPlainObject(read) ? read : null;
-  } catch {
-    return null;
-  }
-}
-
 const PURCHASE_ADDRESS = {
   type: "object",
   required: ["name", "phone", "address_line1", "city", "country"],
