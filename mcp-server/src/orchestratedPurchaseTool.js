@@ -243,7 +243,8 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
     // No preflight here, even on a retry. Only the backend knows whether the key already opened a
     // purchase. No gateway catalog lookup, live seller read, alternative rail or second create.
     const body = makeBody(purchaseLinkSelector(args));
-    body.payment_preference = { rail: LINK_PILOT_RAIL };
+    // A server routing restriction, never a payment choice attributed to the buyer.
+    body.payment_preference = { rail: LINK_PILOT_RAIL, source: "link_policy" };
     let created;
     try {
       created = await createClient.startPurchase(body);

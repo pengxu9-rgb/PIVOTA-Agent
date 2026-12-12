@@ -76,6 +76,13 @@ keeps its original ID schema. Remove the gateway switch to stop URL starts. Leav
 workers on for purchases in flight. Resolve uncertain attempts before changing the gateway
 switch or credential configuration, since a disabled URL tool cannot replay them.
 
+The local buyer page must have distinct `AGENPAS_INTERNAL_READ_KEY` and
+`AGENPAS_INTERNAL_CONSENT_KEY` values of at least 32 characters, a nonempty
+`AGENPAS_HOSTED_HOSTS` allowlist and valid legal hosts. Disable development fixtures.
+Before enabling the pilot, check that the configured public origin serves the page,
+the backend accepts both dedicated keys, and the terms and payment pages use the
+allowed hosts. The tool checks local configuration and cannot verify remote readiness.
+
 The native `/mcp` tools use the existing authenticated partner key and signed buyer JWT.
 The partner's server keeps the key. Neither the public reader nor UCP lists this tool.
 
@@ -112,5 +119,7 @@ a product selector to the fixed private backend, which must resolve the merchant
 
 The pilot adapter checks the backend's internal `execution_rail` against its only current
 capability (A2A) and constrains the existing create endpoint to that same capability.
+It sends `source: "link_policy"` internally so the backend enforces the pilot gate
+and records the orchestrator's routing decision without attributing it to the buyer.
 There is no automatic fallback. Extending pilot coverage requires matching preparation
 and execution support. Catalog ID starts retain their existing payment preferences.

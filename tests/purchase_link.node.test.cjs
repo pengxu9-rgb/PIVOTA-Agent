@@ -12,6 +12,8 @@ const flags = {
   AGENT_PURCHASE_LINK_ENABLED: '1', AGENPAS_ENABLED: '1', AGENPAS_CONSENT_ENABLED: '1',
   AGENPAS_RAILS: 'a2a', AGENPAS_PUBLIC_BASE_URL: 'https://buyer.example',
   AGENPAS_LINK_SECRET: 'local-purchase-link-test-secret-123456789',
+  AGENPAS_INTERNAL_READ_KEY: 'r'.repeat(32), AGENPAS_INTERNAL_CONSENT_KEY: 'w'.repeat(32),
+  AGENPAS_HOSTED_HOSTS: 'pay.example', AGENPAS_LEGAL_HOSTS: 'legal.example',
 };
 const session = { user_ref: 'user_a', acp_session_id: 'session_a', agent_id: 'partner_a' };
 const auth = { 'X-API-Key': 'fixture', 'X-Agent-User-JWT': 'test-buyer' };
@@ -105,6 +107,22 @@ test('default off, native only; both purchase flags, consent and usable A2A page
   assert.equal(state.calls.length, 0);
 });
 
+test('broken read or consent configuration fails closed even with minting enabled', async t => {
+  const { surface, state } = await fixture(t);
+  for (const [k, value] of [
+    ['AGENPAS_INTERNAL_READ_KEY', ''], ['AGENPAS_INTERNAL_CONSENT_KEY', ''],
+    ['AGENPAS_INTERNAL_READ_KEY', flags.AGENPAS_INTERNAL_CONSENT_KEY],
+    ['AGENPAS_HOSTED_HOSTS', ''], ['AGENPAS_LEGAL_HOSTS', '*.example'],
+  ]) {
+    process.env[k] = value;
+    assert.equal(surface.isCommerceTool('prepare_purchase'), false);
+    await assert.rejects(surface.callTool('start_purchase', start, session));
+    process.env[k] = flags[k];
+  }
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.reads, 0);
+});
+
 test('prepare uses the private authenticated hop only; stored selection includes no URL or backend keys', async t => {
   const { state, call } = await fixture(t);
   const answer = await call('prepare_purchase', prepare);
@@ -192,7 +210,7 @@ test('one A2A create, original key on replay and a signed buyer page; never re-r
   const [first, retry] = state.calls;
   assert.deepEqual(first.body, retry.body);
   assert.equal(first.body.idempotency_key, purchaseIdempotencyKey(start.idempotency_key));
-  assert.deepEqual(first.body.payment_preference, { rail: 'a2a' });
+  assert.deepEqual(first.body.payment_preference, { rail: 'a2a', source: 'link_policy' });
   assert.equal(first.body.product_url, pdp);
   assert.equal(first.body.variant_id, '111');
   assert.equal(first.body.expected_unit_price_minor, 1234);
@@ -230,19 +248,21 @@ test('catalog IDs retain existing reads; a URL refusal or unreadable create cann
 
 test('a held start or owner read exposes polling only, even with a stale actionable reply', async t => {
   const { state, call } = await fixture(t);
-  for (const hold of [{ reconciliation_required: true }, { retry_allowed: false }, { detail: { retry_allowed: false } }]) {
+  for (const hold of [{ reconciliation_required: true }, { detail: { reconciliation_required: true } },
+    { retry_allowed: false }, { detail: { retry_allowed: false } }]) {
+    const confirmed = hold.reconciliation_required || hold.detail?.reconciliation_required;
     state.read = [200, { ...purchase, ...hold, detail: {
       ...hold.detail, hosted_url: 'https://partner.example/approve', buyer_step: 'card', approval_deadline: 'old',
       contact_reentry_required: true, shipping_address_required: true, card_choice_required: true,
     } }];
     for (const result of [await call('start_purchase', start), await call('get_order', { order_id: pp })]) {
-      assert.equal(result.reconciliation_required, true);
+      assert.equal(result.reconciliation_required, confirmed);
       assert.equal(result.retry_allowed, false);
       assert.equal(result.order_id, pp);
       assert.equal(result.poll_after_seconds, 5);
       assert.equal(result.next_action, undefined);
       assert.equal(result.agenpas_url, undefined);
-      assert.deepEqual(result.detail, { retry_allowed: false, reconciliation_required: true, contact_reentry_required: false });
+      assert.deepEqual(result.detail, { retry_allowed: false, ...(confirmed && { reconciliation_required: true }), contact_reentry_required: false });
     }
   }
 });

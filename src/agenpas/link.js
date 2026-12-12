@@ -86,6 +86,16 @@ function createAgenpasLinkMinter({ env } = {}) {
     // The same link with its expiry (unix seconds), for an answer that states when the buyer's step closes.
     mintLink: (input) => mintAgenpasLink({ ...input, ...(env ? { env } : {}) }),
     available: () => agenpasLinksAvailable(envOf()),
+    // The pilot requires the buyer page itself, including consent. A mintable link alone
+    // cannot establish that configuration. Only a boolean crosses the MCP boundary.
+    buyerPageConfigured: () => {
+      const e = envOf();
+      const reader = config.internalReadKey(e);
+      const writer = config.internalConsentKey(e);
+      return !config.devFixturesEnabled(e) && reader.length >= config.MIN_SECRET_CHARS
+        && Boolean(writer) && reader !== writer
+        && config.hostedHosts(e).length > 0 && config.legalHosts(e).length > 0;
+    },
     ttlMinutes: () => config.linkTtlMinutes(envOf()),
     servesRail: (rail) => servesRail(rail, envOf()),
     consentEnabled: () => {

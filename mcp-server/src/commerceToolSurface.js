@@ -1175,7 +1175,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (process.env.AGENT_PURCHASE_LINK_ENABLED !== "1" || !orchestratedPurchaseToolEnabled(process.env)) return false;
     const link = orchestratedPurchase?.agenpasLink;
     try {
-      return agenpasLinksAvailable() && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true;
+      return agenpasLinksAvailable() && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true
+        && link.buyerPageConfigured?.() === true;
     } catch {
       return false;
     }
@@ -1224,9 +1225,11 @@ const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
 // suppressing any stale action from either projection and never minting a new buyer link.
 function reconciliationHold(out) {
   const parts = [out, out?.detail].filter(isPlainObject);
-  if (!parts.some(p => p.reconciliation_required === true || p.retry_allowed === false)) return false;
+  const held = parts.some(p => p.reconciliation_required === true);
+  if (!held && !parts.some(p => p.retry_allowed === false)) return false;
   for (const part of parts) {
-    part.reconciliation_required = true;
+    // Both signals suppress actions, but only the backend can confirm a hold.
+    if (held) part.reconciliation_required = true;
     part.retry_allowed = false;
     for (const key of ["next_action", "buyer_step", "action_url", "continue_url", "agenpas_url", "hosted_url",
       "hosted_url_expires_at", "approval_deadline", "card_choice", "consent", "card_choice_required",
