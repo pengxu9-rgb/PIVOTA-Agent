@@ -14,10 +14,10 @@ The feature ships off. Enable it only for an approved first-party trial after ch
 
 ## Private contract
 
-The UI server sends `POST /shopping-agent/discovery/shopify` with `Content-Type: application/json` and `Authorization: Bearer <server secret>`, without browser cookies or an Origin header. The body must contain exactly these two fields, at most 1 KiB.
+The UI server sends `POST /shopping-agent/discovery/shopify` with `Content-Type: application/json` and `Authorization: Bearer <server secret>`, without browser cookies or an Origin header. The body is limited to 1 KiB. Only `query` and `market` are required. The only optional field is `requested_size`.
 
 ```json
-{"query":"Supergoop! Unseen Sunscreen SPF 50 1.7 fl oz","market":"US"}
+{"query":"Supergoop! Unseen Sunscreen SPF 50","market":"US","requested_size":"1.7 fl oz"}
 ```
 
 Provide a product query of 2–160 characters. The route declines queries with recognized contact details, credentials, addresses and links. These checks cannot identify every person's name or sensitive phrase. Never send a complete chat, address, link, payment instrument or buyer/session identifier.
@@ -27,6 +27,8 @@ One example response with synthetic values follows.
 ```json
 {"market":"US","products":[{"source":"shopify_global_catalog","product_id":"gid://shopify/p/Abc-12","variant_id":"gid://shopify/ProductVariant/42","source_variant_id":"gid://shopify/ProductVariant/42?shcgid=foo&shclid=bar","title":"Unseen Sunscreen SPF 50","brand":"Supergoop!","variant_title":"1.7 fl oz","options":[{"name":"Size","label":"1.7 fl oz"}],"seller_domain":"shop.example.org","seller_name":"Example Beauty","product_url":"https://shop.example.org/products/unseen?variant=42&_gsid=abc&utm_source=shopify&utm_medium=catalog","price":38,"currency":"USD","in_stock":true}]}
 ```
+
+The optional `requested_size` follows Shopping Agent's size grammar and is limited to 64 characters. The gateway keeps it local. It moves matching options to the front of each product's variants before the response limit applies. Explicit size, weight or volume labels take precedence over variant titles. The UI must still verify the selected option and seller.
 
 A search asks for ten products. Each returned row represents a distinct native variant. Up to twenty rows are interleaved by product. Brand, variant title, seller name, price in major USD units and stock are optional. An unknown value remains unknown. The price and stock describe a catalog observation only.
 

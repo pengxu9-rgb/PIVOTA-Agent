@@ -19,19 +19,27 @@ function authorized(req, secret) {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
+// Keep the size grammar in step with Shopping Agent's model.ts. The value is
+// only a local ordering hint. It is never appended to the external query.
+const SIZE = /^(?:(?:size\s+)?\d+(?:\.\d+)?\s*(?:fl(?:uid)?\.?\s*oz|oz|ml|milliliters?|liters?|kg|g|grams?|(?:fluid\s+)?ounces?)|(?:US\s+|UK\s+|EU\s+)?size\s+(?:(?:US|UK|EU)\s+)?(?:\d{1,3}(?:\.\d+)?|XX?S|S|M|L|X{1,3}L|small|medium|large))$/i;
+
 // Reject a sensitive or ambiguous request as a whole. Never turn a URL, phone number
 // or an address into a broader shopping query by deleting just the sensitive tokens.
 function searchText(body) {
-  if (!body || Object.keys(body).length !== 2 || body.market !== 'US' ||
-      typeof body.query !== 'string' || body.query.length > 160) return null;
+  if (!body || body.market !== 'US' || typeof body.query !== 'string' || body.query.length > 160 ||
+      Object.keys(body).some(k => !['market', 'query', 'requested_size'].includes(k))) return null;
+  const size = body.requested_size;
+  if (size !== undefined && (typeof size !== 'string' || size.length > 64 || /[\p{C}]/u.test(size) || !SIZE.test(size))) return null;
   const normalized = body.query.normalize('NFKC');
-  if (normalized.length > 160 || /[\p{C}@:/\\#?=<>]/u.test(normalized)) return null;
+  if (normalized.length > 160 || /[\p{C}@:/\\#?=<>]|%[0-9a-f]{2}/iu.test(normalized)) return null;
   const { text, redactions } = scrubQuery(normalized);
   if (redactions || !hasProductWords(text) || !/\p{L}/u.test(text)) return null;
   if (/\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu.test(text)) return null;
-  if (/\b(?:address|password|passcode|email|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return null;
-  if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token|order id)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return null;
-  if (/\b\d+\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|way|court|ct)\b/i.test(text)) return null;
+  if (/\b(?:address|password|passcode|e-?mail|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return null;
+  if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return null;
+  if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|security|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details)|(?:live|living) at)\b/i.test(text)) return null;
+  if (/\b(?:patient|date of birth|birth ?date|dob|born on|(?:order|tracking|customer)[ _-]?(?:id|number|no|ref(?:erence)?)|private input hidden)\b/i.test(text)) return null;
+  if (/\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text)) return null;
   return text;
 }
 
@@ -82,10 +90,36 @@ function productRow(product, variant) {
   };
 }
 
-function rowsOf(products) {
-  // One variant from every product first. A T-shirt with 70 sizes and colors
-  // should never consume the whole transport budget.
-  const groups = products.slice(0, 10).map(p => p.variants.map(v => productRow(p, v)).filter(Boolean));
+const MEASUREMENT = /\b(\d+(?:\.\d+)?)\s*(fl(?:uid)?\.?\s*(?:oz|ounces?)|oz|ml|milliliters?|liters?|l|kg|g|grams?|ounces?)\b/gi;
+function measurements(value) {
+  return Array.from(value.matchAll(MEASUREMENT), ([, quantity, raw]) => ({
+    count: Number(quantity),
+    unit: raw.toLowerCase().replace(/[.\s]/g, '').replace(/milliliters?/, 'ml')
+      .replace(/liters?/, 'l').replace(/grams?/, 'g').replace(/ounces?/, 'oz').replace('fluid', 'fl'),
+  }));
+}
+
+function prioritizeSize(rows, requestedSize) {
+  if (!requestedSize) return rows;
+  const [wanted] = measurements(requestedSize);
+  const simpleSize = s => s.toLowerCase().replace(/\bsize\s+/, '').replace(/\s+/g, ' ').trim();
+  const matches = [], others = [];
+  for (const row of rows) {
+    const evidence = row.options.find(o => /^(size|weight|volume)$/i.test(o.name))?.label || row.variant_title || '';
+    const seen = wanted && measurements(evidence).filter(m => m.unit === wanted.unit);
+    const matchesSize = wanted
+      ? seen.length > 0 && seen.every(m => m.count === wanted.count)
+      : simpleSize(requestedSize) === simpleSize(evidence);
+    (matchesSize ? matches : others).push(row);
+  }
+  return [...matches, ...others];
+}
+
+function rowsOf(products, requestedSize) {
+  // Preserve a requested size before interleaving products and enforcing the
+  // response limits. A T-shirt with many colors cannot fill the entire page.
+  const groups = products.slice(0, 10).map(p =>
+    prioritizeSize(p.variants.map(v => productRow(p, v)).filter(Boolean), requestedSize));
   const rows = [];
   let bytesLeft = 120 * 1024; // The UI accepts up to 128 KiB, including the response envelope.
   const seen = new Set();
@@ -191,7 +225,7 @@ function mountShoppingAgentDiscovery(app, {
         new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true })),
       ]);
       if (!products) return res.sendStatus(429);
-      return res.json({ market: 'US', products: rowsOf(products) });
+      return res.json({ market: 'US', products: rowsOf(products, req.body.requested_size) });
     } catch (err) {
       if (res.destroyed) return;
       if (err?.code === 'SHOPIFY_CATALOG_RATE_LIMITED') return res.sendStatus(429);

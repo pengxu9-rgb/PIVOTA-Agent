@@ -92,6 +92,70 @@ test('small US product queries only, no links, sensitive data, alternate RPC bod
   assert.equal(calls.length, 0);
 });
 
+test('private fragments and encoded checkout links never reach the provider or the shared quota', async () => {
+  let reservations = 0;
+  const { calls, post } = fixture({ reserve: async () => { reservations++; return true; } });
+  const suffixes = ['Place', 'Pl', 'Terrace', 'Ter', 'Pkwy', 'Parkway', 'Circle', 'Cir', 'Court', 'Ct', 'Square', 'Sq'];
+  for (const query of [
+    'face cream 1234 My Place',
+    'Find iPhone 17 with my shipping information 123 E. Lincoln Place, Austin TX 78701',
+    'Find sunscreen. My PIN is 1234', 'Find body wash. Use 123456 as verification code',
+    'Find shampoo. I live at 121 Main Place', 'https%3A%2F%2Fshop%2Ecom%2Fcheckouts%2Fabc',
+    'soap jane(at)example(dot)com', 'shoe jane [at] example [dot] com', 'find cream for a patient named Jane',
+    'shoe order ID AB123', 'body wash order_number 43219', 'cream Date of birth 20 June 1987', 'shoe DOB 13 March',
+    ...suffixes.map(suffix => 'Find cream 121 E. Lincoln ' + suffix),
+  ]) await post({ ...payload, query }).expect(400);
+  assert.equal(reservations, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('requested_size accepts only a single bounded Shopping Agent size, never arbitrary text or extra fields', async () => {
+  const { calls, post } = fixture();
+  for (const requested_size of [
+    '', null, [], {}, 2, '1.7 fl oz email', 'size 1.7 fl oz\n', 'size M XL', 'size 10\u0000',
+    '1'.repeat(64) + 'g', 'body 50ml', '1.7 fl oz and 12 oz',
+  ]) await post({ ...payload, requested_size }).expect(400);
+  await post({ ...payload, requested_size: 'size 10', extra: true }).expect(400);
+  assert.equal(calls.length, 0);
+  for (const requested_size of ['US size 10', 'size UK 10.5', 'size XL', 'size small', '50ml', '2.5 grams', '1 fluid ounce']) {
+    await post({ ...payload, requested_size }).expect(200);
+  }
+});
+
+test('a matching third option survives the 20-row cap across ten products and stays local', async () => {
+  const products = Array.from({ length: 10 }, (_, i) => ({
+    ...product, id: 'gid://shopify/p/item-' + i,
+    variants: ['0.5 fl oz', '11.7 fl oz', '1.7 FL. OZ'].map((label, j) => ({
+      ...variant, id: GID + i + j, url: PDP.split('?')[0], title: i === 0 ? label : 'Default Title',
+      options: i === 0 ? [] : [{ name: 'Size', label }],
+    })),
+  }));
+  const { post, calls } = fixture({ answer: () => ok(products) });
+  const query = { market: 'US', query: 'Supergoop! Unseen Sunscreen SPF 50' };
+  const baseline = await post(query).expect(200);
+  assert.ok(!baseline.body.products.some(row => row.variant_id === GID + '02'));
+  const response = await post({ ...query, requested_size: '1.7 fl oz' }).expect(200);
+  assert.equal(response.body.products.length, 20);
+  assert.deepEqual(response.body.products.slice(0, 10).map(row => row.variant_id), products.map(p => p.variants[2].id));
+  assert.deepEqual(response.body.products.slice(10).map(row => row.variant_id), products.map(p => p.variants[0].id));
+  assert.deepEqual(calls[1].body, calls[2].body);
+  assert.ok(!JSON.stringify(calls[2]).includes('1.7 fl oz'));
+});
+
+test('explicit size options override title and region or unit mismatches keep their original relative order', async () => {
+  for (const [requested_size, options] of [
+    ['US size 10', ['UK 10', '10', 'US 10']], ['size XL', ['L', 'XXL', 'XL']],
+    ['50 ml', ['50 g', '30 ml / 50 ml', '50 milliliters']],
+  ]) {
+    const variants = options.map((label, i) => ({
+      ...variant, id: GID + i, url: PDP.split('?')[0], title: requested_size, options: [{ name: 'Size', label }],
+    }));
+    const { post } = fixture({ answer: () => ok([{ ...product, variants }]) });
+    const result = await post({ ...payload, requested_size }).expect(200);
+    assert.deepEqual(result.body.products.map(r => r.variant_id), [GID + '2', GID + '0', GID + '1']);
+  }
+});
+
 test('one authenticated US search, product identity and seller, native attribution and explicit stock survive, no checkout leakage', async () => {
   const { calls, post } = fixture();
   const result = await post().expect(200).expect('Cache-Control', /no-store/);
