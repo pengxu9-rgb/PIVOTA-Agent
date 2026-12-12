@@ -102,17 +102,21 @@ function measurements(value) {
 function prioritizeSize(rows, requestedSize) {
   if (!requestedSize) return rows;
   const [wanted] = measurements(requestedSize);
-  const simpleSize = s => s.toLowerCase().replace(/\bsize\s+/, '').replace(/\s+/g, ' ').trim();
-  const matches = [], others = [];
+  // Mirror Shopping Agent's US default. Preserve explicit UK/EU systems.
+  const simpleSize = s => s.toLowerCase().replace(/\bsize\s+/, '').trim().replace(/^us\s*/, '');
+  const available = [], unknown = [], unavailable = [], others = [];
   for (const row of rows) {
-    const evidence = row.options.find(o => /^(size|weight|volume)$/i.test(o.name))?.label || row.variant_title || '';
+    const evidence = row.options.find(o => /^(?:size|weight|volume|shoe size|clothing size)$/i.test(o.name))?.label || row.variant_title || '';
     const seen = wanted && measurements(evidence).filter(m => m.unit === wanted.unit);
     const matchesSize = wanted
       ? seen.length > 0 && seen.every(m => m.count === wanted.count)
       : simpleSize(requestedSize) === simpleSize(evidence);
-    (matchesSize ? matches : others).push(row);
+    if (!matchesSize) others.push(row);
+    else if (row.in_stock === true) available.push(row);
+    else if (row.in_stock === false) unavailable.push(row);
+    else unknown.push(row);
   }
-  return [...matches, ...others];
+  return [...available, ...unknown, ...unavailable, ...others];
 }
 
 function rowsOf(products, requestedSize) {

@@ -142,9 +142,32 @@ test('a matching third option survives the 20-row cap across ten products and st
   assert.ok(!JSON.stringify(calls[2]).includes('1.7 fl oz'));
 });
 
+test('US size aliases, shoe and apparel options and available ties survive the 20-row limit', async () => {
+  for (const [requested_size, name, labels] of [
+    ['size 10', 'Size', ['US 8', 'US 9', 'US 10']],
+    ['US size 10', 'Size', ['8', '9', '10']],
+    ['US size 10', 'Shoe Size', ['UK 10', 'EU 10', '10']],
+    ['size XL', 'Clothing Size', ['S', 'M', 'XL']],
+    ['size 10', 'Shoe Size', ['US 10', '10', 'US 10']],
+  ]) {
+    const products = Array.from({ length: 10 }, (_, i) => ({
+      ...product, id: 'gid://shopify/p/item-' + i,
+      variants: labels.map((label, j) => ({
+        ...variant, id: GID + i + j, url: PDP.split('?')[0], title: 'Default Title',
+        options: [{ name, label }], availability: { available: j === 2 },
+      })),
+    }));
+    const { post } = fixture({ answer: () => ok(products) });
+    const response = await post({ market: 'US', query: 'Running gear', requested_size }).expect(200);
+    assert.equal(response.body.products.length, 20);
+    assert.deepEqual(response.body.products.slice(0, 10).map(row => row.variant_id), products.map(p => p.variants[2].id));
+    assert.deepEqual(response.body.products.slice(10).map(row => row.variant_id), products.map(p => p.variants[0].id));
+  }
+});
+
 test('explicit size options override title and region or unit mismatches keep their original relative order', async () => {
   for (const [requested_size, options] of [
-    ['US size 10', ['UK 10', '10', 'US 10']], ['size XL', ['L', 'XXL', 'XL']],
+    ['US size 10', ['UK 10', 'EU 10', 'US 10']], ['size XL', ['L', 'XXL', 'XL']],
     ['50 ml', ['50 g', '30 ml / 50 ml', '50 milliliters']],
   ]) {
     const variants = options.map((label, i) => ({
