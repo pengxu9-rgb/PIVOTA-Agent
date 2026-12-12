@@ -1,0 +1,631 @@
+'use strict';
+// Full native surface and real purchase clients, local synthetic input, no network.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { createAgentPurchaseCreateClient } = require('../src/services/agentPurchaseCreateClient');
+const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
+const { createAgenpasLinkMinter } = require('../src/agenpas/link');
+const { verifyLinkToken } = require('../src/agenpas/linkToken');
+const { projectPurchaseView, consentToRecord } = require('../src/agenpas/view');
+
+const flags = {
+  ORCHESTRATED_PURCHASE_TOOL_ENABLED: '1', AGENT_PURCHASE_ORDER_READ_ENABLED: '1',
+  AGENT_PURCHASE_LINK_ENABLED: '1', AGENPAS_ENABLED: '1', AGENPAS_CONSENT_ENABLED: '1',
+  AGENPAS_RAILS: 'a2a', AGENPAS_PUBLIC_BASE_URL: 'https://buyer.example',
+  AGENPAS_LINK_SECRET: 'local-purchase-link-test-secret-123456789',
+  AGENPAS_INTERNAL_READ_KEY: 'r'.repeat(32), AGENPAS_INTERNAL_CONSENT_KEY: 'w'.repeat(32),
+  AGENPAS_HOSTED_HOSTS: 'pay.example', AGENPAS_LEGAL_HOSTS: 'legal.example',
+};
+const session = { user_ref: 'user_a', acp_session_id: 'session_a', agent_id: 'partner_a' };
+const auth = { 'X-API-Key': 'fixture', 'X-Agent-User-JWT': 'test-buyer' };
+const ap = 'ap_' + '1'.repeat(24), pp = 'pp_' + '2'.repeat(24);
+const baseUrl = 'https://backend.example', create = baseUrl + '/agent/v2/commerce/purchases';
+const pdp = 'https://shop.example/products/item';
+const link = { merchant_domain: 'shop.example', product_url: pdp + '?utm_source=test&variant=111', variant_id: '111', quantity: 1 };
+const prepare = { ...link, market_country: 'US' };
+const start = {
+  ...link, idempotency_key: 'fixture-attempt-001', expected_unit_price_minor: 1234, expected_currency: 'USD',
+  customer_email: 'buyer@example.test', consent_version: 'fixture-1',
+  shipping_address: { name: 'Example Buyer', phone: '+15550100', address_line1: '1 Example St', city: 'Example', country: 'US' },
+};
+const selection = {
+  merchant_domain: link.merchant_domain, market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1,
+  product_key: 'private-product-key', variant_key: 'private-variant-key', variant_id: '111',
+  product_name: 'Sample', variant_title: 'Small', item_source: 'cart_link',
+};
+const purchase = {
+  purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'needs_payment_method', poll_after_seconds: 5,
+  next_action: { kind: 'card_binding', consent_required: true }, detail: { id: ap },
+};
+
+async function fixture(t, overrides = {}) {
+  const env = { ...flags, ...overrides };
+  const old = { ...process.env };
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const k of Object.keys(env)) {
+      if (old[k] === undefined) delete process.env[k];
+      else process.env[k] = old[k];
+    }
+  });
+  const m = await import('../mcp-server/src/commerceToolSurface.js');
+  const { agentPurchaseOrder } = await import('../safety-kernel/src/protocol/canonicalExecutor.js');
+  const state = {
+    auth, calls: [], reads: 0, logs: [],
+    prepare: [200, { selection, execution_rail: 'a2a' }], create: [202, { purchase_id: ap, rail: 'a2a', rail_state: 'opened' }], read: [200, purchase],
+  };
+  const capture = entry => state.logs.push(entry);
+  const deps = {
+    authHeaders: () => state.auth, baseUrl, logger: { warn: capture, info: capture },
+    fetchImpl: async (url, request) => {
+      const route = url === create + '/prepare' ? 'prepare' : url === create ? 'create' : url === create + '/' + ap ? 'read' : 'unexpected';
+      state.calls.push({ route, url, ...request, body: request.body && JSON.parse(request.body) });
+      if (state[route] instanceof Error) throw state[route];
+      const [status, result] = state[route];
+      return { status, text: async () => JSON.stringify(result) };
+    },
+  };
+  const surface = m.createCommerceToolSurface({
+    async execute(op) {
+      if (op === 'get_order') return agentPurchaseOrder(pp, { kind: 'accepted', purchase: state.read[1] });
+      state.reads++;
+      if (op === 'get_product') return { product: null };
+      throw new Error('unexpected operation');
+    },
+  }, {
+    cache: false, orchestratedPurchase: {
+      createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps),
+      agenpasLink: createAgenpasLinkMinter(), doorReader: { async readVariant() { state.reads++; } },
+    },
+  });
+  const call = (name, args, ctx = session) => surface.callTool(name, args, ctx);
+  async function error(name, args, ctx) {
+    try { await call(name, args, ctx); } catch (e) { return JSON.parse(m.toToolError(e).content[0].text).error; }
+    assert.fail('expected refusal');
+  }
+  return { state, surface, call, error, m };
+}
+
+test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL LISTING; only the gateway dials refuse a URL call', async t => {
+  const { surface, state, m } = await fixture(t);
+  const offered = name => surface.tools.find(tool => tool.name === name);
+  assert.ok(offered('prepare_purchase').annotations.readOnlyHint);
+  assert.ok(offered('start_purchase').inputSchema.properties.product_url);
+  assert.equal(surface.isCommerceTool('prepare_purchase'), true);
+  assert.equal(surface.isCommerceTool('prepare_purchase', 'ucp'), false);
+  assert.equal(m.ucpDialectSurface(surface).tools.some(o => o.name === 'prepare_purchase'), false);
+  await assert.rejects(surface.callTool('prepare_purchase', prepare, session, { dialect: 'ucp' }), { name: 'UnknownToolError' });
+  const gatewayDials = ['AGENT_PURCHASE_LINK_ENABLED', 'ORCHESTRATED_PURCHASE_TOOL_ENABLED', 'AGENT_PURCHASE_ORDER_READ_ENABLED'];
+  const creates = () => state.calls.filter(c => c.route === 'create');
+  for (const k of Object.keys(flags)) {
+    if (k === 'AGENT_PURCHASE_LINK_ENABLED') delete process.env[k];
+    else process.env[k] = k === 'AGENPAS_RAILS' ? 'reap' : '0';
+    assert.equal(offered('prepare_purchase'), undefined, k);
+    assert.equal(offered('start_purchase')?.inputSchema.properties.product_url, undefined, k);
+    assert.equal(surface.isCommerceTool('prepare_purchase'), false);
+    await assert.rejects(surface.callTool('prepare_purchase', prepare, session), { name: 'UnknownToolError' });
+    const before = creates().length;
+    if (gatewayDials.includes(k)) {
+      await assert.rejects(surface.callTool('start_purchase', start, session));
+      assert.equal(creates().length, before, k);
+    } else {
+      // A page check is LISTING only: the same URL call still reaches the backend (a retry must; see
+      // commerceToolSurface.js startPurchaseCallSchema), and the backend alone admits a new attempt.
+      assert.equal((await surface.callTool('start_purchase', start, session)).order_id, pp, k);
+      assert.equal(creates().length, before + 1, k);
+    }
+    process.env[k] = flags[k];
+  }
+  assert.equal(state.calls.filter(c => c.route === 'prepare').length, 0);
+  assert.ok(creates().every(c => JSON.stringify(c.body) === JSON.stringify(creates()[0].body)));
+});
+
+test('broken read or consent configuration unlists URL purchases even with minting enabled; a URL call still reaches only the backend', async t => {
+  const { surface, state } = await fixture(t);
+  for (const [k, value] of [
+    ['AGENPAS_INTERNAL_READ_KEY', ''], ['AGENPAS_INTERNAL_CONSENT_KEY', ''],
+    ['AGENPAS_INTERNAL_READ_KEY', flags.AGENPAS_INTERNAL_CONSENT_KEY],
+    ['AGENPAS_HOSTED_HOSTS', ''], ['AGENPAS_LEGAL_HOSTS', '*.example'],
+  ]) {
+    process.env[k] = value;
+    assert.equal(surface.isCommerceTool('prepare_purchase'), false);
+    assert.equal(surface.tools.find(tool => tool.name === 'start_purchase').inputSchema.properties.product_url, undefined);
+    const answer = await surface.callTool('start_purchase', start, session);
+    assert.equal(answer.order_id, pp);
+    process.env[k] = flags[k];
+  }
+  assert.ok(state.calls.every(c => c.route !== 'prepare'));
+  assert.equal(state.reads, 0);
+});
+
+test('prepare uses the private authenticated hop only; stored selection includes no URL or backend keys', async t => {
+  const { state, call } = await fixture(t);
+  const answer = await call('prepare_purchase', prepare);
+  const { product_key, variant_key, item_source, ...expected } = selection;
+  assert.deepEqual(answer, { selection: expected });
+  assert.equal(state.calls.length, 1);
+  const [req] = state.calls;
+  assert.equal(req.url, create + '/prepare');
+  assert.equal(req.method, 'POST');
+  assert.equal(req.redirect, 'error');
+  assert.equal(req.headers['X-API-Key'], auth['X-API-Key']);
+  assert.equal(req.headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
+  assert.deepEqual(req.body, { ...prepare, product_url: pdp, item_source: 'cart_link' });
+  assert.equal(state.reads, 0);
+});
+
+test('seller, product, variant and US scope are checked before any catalog or backend access', async t => {
+  const { state, error } = await fixture(t);
+  for (const bad of [
+    { merchant_domain: 'other.example' }, { merchant_domain: 'shop.example.' }, { variant_id: undefined },
+    { variant_id: '0111' }, { variant_id: 111 }, { variant_id: '112' }, { checkout_url: pdp },
+    { agent_id: 'forged' }, { quantity: 0 }, { quantity: 11 }, { merchant_id: 'mixed' }, { product_id: 'mixed' },
+    ...['http://shop.example/products/item', 'https://user@shop.example/products/item', 'https://shop.example:444/products/item',
+      'https://shop.example/checkouts/order', 'https://shop.example/cart/111:1', 'https://shop.example/',
+      pdp + '?variant=111&variant=112', pdp + '#variant=112', pdp + '?v%61riant=112', pdp + '?token=private',
+      pdp + '?variant=111;variant=112', pdp + '/..', pdp + ' ', pdp + 'x'.repeat(2049),
+    ].map(product_url => ({ product_url })),
+  ]) {
+    assert.equal((await error('prepare_purchase', { ...prepare, ...bad })).code, 'INVALID_ARGUMENTS');
+    assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
+  }
+  for (const bad of [{ expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } },
+    { payment_preference: { rail: 'reap' } }, { payment_preference: { rail: 'a2a' } }, { payment_preference: [] }, { expected_unit_price_minor: 0 },
+    { consent_version: '' }, { shipping_address: undefined }]) {
+    assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal((await error('prepare_purchase', { ...prepare, market_country: 'CA' })).code, 'INVALID_ARGUMENTS');
+  assert.equal(state.calls.length + state.reads, 0);
+});
+
+test('requires a verified agent, buyer, session and both caller credentials', async t => {
+  const { state, error } = await fixture(t);
+  for (const [name, body] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+    state.auth = auth;
+    for (const field of Object.keys(session)) {
+      assert.equal((await error(name, body, { ...session, [field]: '' })).code, 'USER_AUTH_REQUIRED');
+    }
+    for (const field of Object.keys(auth)) {
+      state.auth = { ...auth, [field]: '' };
+      assert.equal((await error(name, body)).detail.reason, 'agent_api_key_required');
+    }
+  }
+  assert.equal(state.calls.length + state.reads, 0);
+});
+
+test('only a matching, priced selection succeeds; ambiguity and backend outages do not become create calls', async t => {
+  const { state, error } = await fixture(t);
+  for (const change of [{ merchant_domain: 'else.example' }, { variant_id: '112' }, { market: 'CA' }, { currency: 'CAD' },
+    { unit_price_minor: 0 }, { quantity: 2 }, { product_name: pdp }, { hosted_url: pdp }, { variant_key: '' }]) {
+    state.prepare = [200, { selection: { ...selection, ...change }, execution_rail: 'a2a' }];
+    assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  }
+  for (const [status, code] of [[404, 'not_available'], [409, 'row_not_found'], [409, 'product_ambiguous'], [400, 'invalid_request']]) {
+    state.prepare = [status, { detail: { error: code } }];
+    const failure = await error('prepare_purchase', prepare);
+    assert.equal(failure.detail.reason, code);
+    assert.equal(failure.message, 'This selection could not be verified. Check the product link and variant.');
+  }
+  for (const broken of [state.create, [503, {}], [200, { selection }], [200, { selection, execution_rail: 'shop_pay' }], [200, { selection, execution_rail: 'a2a', extra: true }], new Error('offline')]) {
+    state.prepare = broken;
+    assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+  assert.equal(state.reads, 0);
+});
+
+test('one A2A create, original key on replay and a signed buyer page; never re-read the URL in the gateway', async t => {
+  const { state, call, error } = await fixture(t, { START_PURCHASE_DOOR_READ_ENABLED: '1' });
+  const { purchaseIdempotencyKey } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  const success = state.create;
+  state.create = new Error('simulated lost response');
+  assert.equal((await error('start_purchase', start)).code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  state.create = success;
+  const answer = await call('start_purchase', start);
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'create', 'read']);
+  assert.equal(state.reads, 0);
+  const [first, retry] = state.calls;
+  assert.deepEqual(first.body, retry.body);
+  assert.equal(first.body.idempotency_key, purchaseIdempotencyKey(start.idempotency_key));
+  assert.deepEqual(first.body.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  assert.equal(first.body.product_url, pdp);
+  assert.equal(first.body.variant_id, '111');
+  assert.equal(first.body.expected_unit_price_minor, 1234);
+  assert.equal(first.body.buyer.shipping_address.country, 'US');
+  assert.equal(first.body.buyer.consent_version, start.consent_version);
+  assert.equal(first.body.product_key, undefined);
+  assert.equal(answer.order_id, pp);
+  assert.equal(answer.agenpas_url, answer.next_action.action_url);
+  const url = new URL(answer.agenpas_url);
+  const verdict = verifyLinkToken(url.hash.slice(3), { purchaseId: pp, aud: url.origin, secret: flags.AGENPAS_LINK_SECRET });
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.claims.agentId, session.agent_id);
+  assert.equal(verdict.claims.userRef, session.user_ref);
+  assert.ok(!JSON.stringify([state.logs, answer]).includes(pdp));
+});
+
+test('catalog IDs retain existing reads; a URL refusal or unreadable create cannot switch selectors or rails', async t => {
+  const { state, error } = await fixture(t);
+  const { product_url, merchant_domain, ...base } = start;
+  await error('start_purchase', { ...base, product_id: 'missing', merchant_id: 'fixture' });
+  assert.equal(state.reads, 1);
+  for (const [response, code] of [
+    [[409, { error: 'price_changed' }], 'PRICE_CHANGED'],
+    [[409, { error: 'product_ambiguous' }], 'OPERATION_NOT_ALLOWED'],
+    [[409, { error: 'idempotency_conflict' }], 'OPERATION_NOT_ALLOWED'],
+    [[503, {}], 'CHECKOUT_OUTCOME_UNKNOWN'],
+    [state.prepare, 'CHECKOUT_OUTCOME_UNKNOWN'],
+  ]) {
+    state.create = response;
+    assert.equal((await error('start_purchase', start)).code, code);
+  }
+  assert.equal(state.reads, 1);
+  assert.deepEqual(state.calls.map(c => c.route), Array(5).fill('create'));
+});
+
+test('a held start or owner read exposes polling only, even with a stale actionable reply', async t => {
+  const { state, call } = await fixture(t);
+  for (const hold of [{ reconciliation_required: true }, { detail: { reconciliation_required: true } },
+    { retry_allowed: false }, { detail: { retry_allowed: false } }]) {
+    const confirmed = hold.reconciliation_required || hold.detail?.reconciliation_required;
+    state.read = [200, { ...purchase, ...hold, detail: {
+      ...hold.detail, hosted_url: 'https://partner.example/approve', buyer_step: 'card', approval_deadline: 'old',
+      contact_reentry_required: true, shipping_address_required: true, card_choice_required: true,
+    } }];
+    for (const result of [await call('start_purchase', start), await call('get_order', { order_id: pp })]) {
+      assert.equal(result.reconciliation_required, confirmed);
+      assert.equal(result.retry_allowed, false);
+      assert.equal(result.order_id, pp);
+      assert.equal(result.poll_after_seconds, 5);
+      assert.equal(result.next_action, undefined);
+      assert.equal(result.agenpas_url, undefined);
+      assert.deepEqual(result.detail, { retry_allowed: false, ...(confirmed && { reconciliation_required: true }), contact_reentry_required: false });
+    }
+  }
+});
+
+test('an already open buyer page switches to checking while held and accepts a later confirmed order', () => {
+  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true, reconciliationHold: true };
+  const stale = { ...purchase, state: 'awaiting_buyer_authorization',
+    next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
+  assert.equal(projectPurchaseView(stale, opts).action.kind, 'approval');
+  for (const flags of [{ reconciliation_required: true }, { detail: { retry_allowed: false } }]) {
+    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'locking', 'placing', 'expired', 'failed', 'refused']) {
+      const body = { ...stale, ...flags, state };
+      const view = projectPurchaseView(body, opts);
+      assert.equal(view.screen, 'outcome_unknown');
+      assert.equal(view.outcome.retry_hint, false);
+      assert.equal(view.action, null);
+      assert.equal(view.poll_after_seconds, 5);
+      assert.equal(view.terminal, false);
+      assert.equal(consentToRecord(body, opts), null);
+    }
+  }
+  const done = projectPurchaseView({ ...purchase, state: 'completed', order_reference: '101', retry_allowed: false }, opts);
+  assert.equal(done.screen, 'done');
+  assert.equal(done.terminal, true);
+  assert.equal(done.order.reference, '101');
+});
+
+test('poll-only results suppress action aliases and retry hints without losing a completed receipt', async t => {
+  const { state, call } = await fixture(t);
+  const action = { action_url: 'https://stale.example/pay' };
+  const stale = { action, buyer_action: action, requires_action: action, checkout_url: action.action_url,
+    retry_hint: true, outcome: { retry_hint: true }, terminal: true };
+  for (const status of ['expired', 'failed', 'refused', 'completed']) {
+    state.read = [200, { ...purchase, ...stale, state: status, detail: { ...stale, retry_allowed: false },
+      ...(status === 'completed' && { order_reference: '101' }) }];
+    for (const answer of [await call('start_purchase', start), await call('get_order', { order_id: pp })]) {
+      assert.equal(answer.state, status);
+      assert.equal(answer.order_reference, status === 'completed' ? '101' : undefined);
+      assert.equal(answer.agenpas_url, undefined);
+      assert.ok(!JSON.stringify(answer).includes('stale.example'));
+      for (const part of [answer, answer.detail]) {
+        assert.equal(part.terminal, status === 'completed');
+        assert.equal(part.retry_hint, false);
+        assert.equal(part.outcome.retry_hint, false);
+        assert.equal(part.retry_allowed, false);
+      }
+    }
+  }
+});
+
+const collectFlags = { AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED: '1', AGENPAS_COLLECT_SHIPPING: '1' };
+const { shipping_address: address, customer_email: email, ...withoutContact } = start;
+const hostedStart = { ...withoutContact, collect_shipping: true };
+
+async function nativeAdapter(surface) {
+  const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
+  const { mcpStorefrontCartSurface } = await import('../mcp-server/src/mcpStorefrontCart.js');
+  const { getOffersEmptyReasonSurface } = await import('../mcp-server/src/getOffersEmptyReasonDoor.js');
+  const { partnerDoorSurface } = await import('../mcp-server/src/partnerDoorOneProductId.js');
+  const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+  const storefront = mcpStorefrontCartSurface(surface, { enabled: true });
+  const partner = partnerDoorSurface(getOffersEmptyReasonSurface(storefront, { enabled: true }), { enabled: true });
+  const adapter = createRemoteMcpAdapter(globalCatalogShadowSurface(partner), {
+    authenticate(req) {
+      if (req.authInfo?.invoke_authenticated !== true) throw new Error('authentication required');
+      return { sessionContext: req.authInfo.sessionContext };
+    },
+    resolveSessionContext: (_req, verified) => verified.sessionContext,
+  });
+  return async (name, args, context = session) => {
+    const reply = await adapter.handleJsonRpc({
+      authInfo: context && { invoke_authenticated: true, sessionContext: context },
+      body: { jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
+        ...(name && { params: { name, arguments: args } }) },
+    });
+    if (reply.body.error) return reply.body.error;
+    const result = reply.body.result;
+    return name ? JSON.parse(result.content[0].text) : result.tools;
+  };
+}
+
+test('hosted contact is a separate live gate for URL purchases and preserves both existing address contracts', async t => {
+  const { state, surface, error } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  const schema = async () => (await rpc()).find(item => item.name === 'start_purchase').inputSchema;
+  for (const flag of Object.keys(collectFlags)) {
+    delete process.env[flag];
+    assert.equal((await schema()).properties.collect_shipping, undefined);
+    if (flag === 'AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED') {
+      // The gateway's own dial refuses the argument.
+      assert.equal((await rpc('start_purchase', hostedStart)).error.code, 'INVALID_ARGUMENTS');
+    } else {
+      // The page's collection is LISTING only: the call (a retry, perhaps) reaches the backend unchanged.
+      assert.equal((await rpc('start_purchase', hostedStart)).order_id, pp);
+    }
+    process.env[flag] = '1';
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'read']);
+  state.calls.length = 0;
+  const Ajv = require('ajv');
+  const valid = new Ajv({ strict: false }).compile(await schema());
+  const ids = { ...withoutContact, merchant_id: 'm', product_id: 'p' };
+  delete ids.merchant_domain;
+  delete ids.product_url;
+  assert.ok(valid(start));
+  assert.ok(valid(hostedStart));
+  assert.ok(valid({ ...ids, shipping_address: address, customer_email: email }));
+  for (const bad of [withoutContact, { ...withoutContact, customer_email: email }, ids,
+    { ...ids, collect_shipping: true }, { ...ids, shipping_address: address, collect_shipping: true },
+    { ...hostedStart, customer_email: email }, { ...hostedStart, customer_email: null },
+    { ...hostedStart, shipping_address: null }, { ...hostedStart, shipping_address: address },
+    { ...hostedStart, payment_preference: { rail: 'a2a' } }, { ...hostedStart, expected_currency: 'CAD' },
+    { ...hostedStart, variant_id: undefined }, { ...hostedStart, consent_version: '' },
+    { ...hostedStart, expected_unit_price_minor: 0 }, { ...hostedStart, idempotency_key: undefined },
+    ...[false, null, 1, 'true'].map(collect_shipping => ({ ...start, collect_shipping }))]) {
+    assert.equal(valid(bad), false);
+    assert.equal((await error('start_purchase', bad)).code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(state.calls.length + state.reads, 0);
+  await rpc('start_purchase', start);
+  assert.equal(state.calls[0].body.buyer.email, email);
+  assert.equal(state.calls[0].body.buyer.shipping_address.country, 'US');
+});
+
+test('native hosted shipping requires verified identity, posts consent only and replays without contact or catalog reads', async t => {
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  assert.equal((await rpc('start_purchase', hostedStart, null)).code, -32001);
+  assert.equal((await rpc('start_purchase', hostedStart, { ...session, agent_id: '' })).error.code, 'USER_AUTH_REQUIRED');
+  state.auth = { 'X-API-Key': 'fixture' };
+  assert.equal((await rpc('start_purchase', hostedStart)).error.detail.reason, 'agent_api_key_required');
+  assert.equal(state.calls.length, 0);
+  state.auth = auth;
+  const action = { kind: 'shipping_address', consent_required: true, expires_at: '2999-01-01T00:00:00Z' };
+  state.read = [200, { ...purchase, state: 'routing', rail_state: 'opened', next_action: action,
+    detail: { id: ap, state: 'opened', buyer_step: action } }];
+  const good = state.create;
+  state.create = new Error('response lost');
+  const failed = await rpc('start_purchase', hostedStart, { ...session, claims: { email, email_verified: true } });
+  assert.equal(failed.error.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  assert.match(failed.error.recovery, /same idempotency_key/);
+  state.create = good;
+  const opened = await rpc('start_purchase', hostedStart);
+  const status = await rpc('get_order', { order_id: pp });
+  for (const result of [opened, status]) {
+    assert.equal(result.order_id, pp);
+    assert.equal(result.next_action.kind, 'shipping_address');
+    assert.equal(result.next_action.consent_required, true);
+    assert.equal(result.next_action.action_url, result.agenpas_url);
+    assert.ok(verifyLinkToken(new URL(result.agenpas_url).hash.slice(3),
+      { purchaseId: pp, aud: flags.AGENPAS_PUBLIC_BASE_URL, secret: flags.AGENPAS_LINK_SECRET }).ok);
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'create', 'read']);
+  const [first, replay] = state.calls;
+  assert.deepEqual(first.body, replay.body);
+  assert.deepEqual(first.body.buyer, { consent_version: start.consent_version });
+  assert.equal(first.body.collect_shipping, undefined);
+  assert.deepEqual(first.body.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  assert.equal(state.reads, 0);
+  assert.ok(!JSON.stringify([first.body, opened, status, state.logs]).includes(email));
+});
+
+test('backend rejection of hosted shipping never switches payment path or tries to fill in contact', async t => {
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  for (const [status, code] of [[400, 'invalid_request'], [404, 'not_available'], [409, 'idempotency_conflict']]) {
+    state.create = [status, { detail: { error: code } }];
+    const response = await rpc('start_purchase', hostedStart);
+    assert.equal(response.error.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(response.agenpas_url, undefined);
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['create', 'create', 'create']);
+  assert.equal(state.reads, 0);
+  assert.ok(state.calls.every(c => JSON.stringify(c.body) === JSON.stringify(state.calls[0].body)));
+});
+
+test('the two link dials read the same truthy spellings as the other purchase dials (1/true/yes/on, any case)', async t => {
+  const { surface } = await fixture(t, collectFlags);
+  const { purchaseFlagOn, productLinkPurchaseEnabled, orchestratedPurchaseToolEnabled } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  const listed = () => surface.tools.some(tool => tool.name === 'prepare_purchase');
+  const hosted = () => Boolean(surface.tools.find(tool => tool.name === 'start_purchase')?.inputSchema.properties.collect_shipping);
+  for (const value of ['1', 'true', 'TRUE', 'yes', 'Yes', 'on', ' ON ']) {
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = value;
+    assert.equal(listed(), true, value);
+    assert.equal(hosted(), true, value);
+    assert.equal(productLinkPurchaseEnabled(process.env), true, value);
+    // The same reading as the orchestrated tool's own dial.
+    assert.equal(purchaseFlagOn('ORCHESTRATED_PURCHASE_TOOL_ENABLED', { ORCHESTRATED_PURCHASE_TOOL_ENABLED: value }),
+      orchestratedPurchaseToolEnabled({ ORCHESTRATED_PURCHASE_TOOL_ENABLED: value, AGENT_PURCHASE_ORDER_READ_ENABLED: '1' }));
+  }
+  for (const value of ['', '0', 'false', 'off', 'no', '2', 'enabled']) {
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = value;
+    process.env.AGENT_PURCHASE_LINK_ENABLED = '1';
+    assert.equal(hosted(), false, value);
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    assert.equal(listed(), false, value);
+    assert.equal(productLinkPurchaseEnabled(process.env), false, value);
+  }
+});
+
+test('an unknown outcome is retried with the SAME arguments after any buyer-page check flips off; only the gateway dials refuse it', async t => {
+  const { state, surface, call, error } = await fixture(t, collectFlags);
+  const all = { ...flags, ...collectFlags };
+  const opened = state.create;
+  const pageChecks = [['AGENPAS_ENABLED', '0'], ['AGENPAS_CONSENT_ENABLED', '0'], ['AGENPAS_RAILS', 'reap'],
+    ['AGENPAS_PUBLIC_BASE_URL', ''], ['AGENPAS_INTERNAL_READ_KEY', ''], ['AGENPAS_HOSTED_HOSTS', ''],
+    ['AGENPAS_LEGAL_HOSTS', '*.example'], ['AGENPAS_COLLECT_SHIPPING', '0']];
+  for (const args of [start, hostedStart]) {
+    for (const [k, value] of pageChecks) {
+      state.calls.length = 0;
+      state.create = new Error('response lost');
+      assert.equal((await error('start_purchase', args)).code, 'CHECKOUT_OUTCOME_UNKNOWN');
+      process.env[k] = value;
+      // Not listed any more (prepare_purchase or collect_shipping) ...
+      const listed = surface.tools.find(tool => tool.name === 'start_purchase').inputSchema.properties;
+      assert.ok(!listed.collect_shipping, k);
+      // ... but the identical retry is not refused locally: it reaches the backend, which replays the key.
+      state.create = opened;
+      const answer = await call('start_purchase', args);
+      assert.equal(answer.order_id, pp, k);
+      const creates = state.calls.filter(c => c.route === 'create');
+      assert.equal(creates.length, 2, k);
+      assert.deepEqual(creates[0].body, creates[1].body, k);
+      process.env[k] = all[k];
+    }
+  }
+  // The gateway's own dials still refuse, before any request: the link dial and the tool for a URL call, and the
+  // hosted-shipping dial for collect_shipping.
+  state.calls.length = 0;
+  for (const [k, args, code] of [['AGENT_PURCHASE_LINK_ENABLED', start, 'INVALID_ARGUMENTS'],
+    ['AGENT_PURCHASE_LINK_ENABLED', hostedStart, 'INVALID_ARGUMENTS'],
+    ['AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED', hostedStart, 'INVALID_ARGUMENTS']]) {
+    process.env[k] = '0';
+    assert.equal((await error('start_purchase', args)).code, code, k);
+    process.env[k] = all[k];
+  }
+  process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = '0';
+  await assert.rejects(surface.callTool('start_purchase', start, session), { name: 'UnknownToolError' });
+  process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = '1';
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.reads, 0);
+});
+
+test('URL start: seller_excluded and attempt_retired (409) are definite refusals; elsewhere, and on a catalog create, they stay unknown', async t => {
+  const { state, error } = await fixture(t);
+  for (const [code, message] of [['seller_excluded', /seller is not available through Pivota/], ['attempt_retired', /permanently closed without a purchase/]]) {
+    for (const envelope of [{ detail: { error: code } }, { error: code }]) {
+      state.create = [409, envelope];
+      const refusal = await error('start_purchase', start);
+      assert.equal(refusal.code, 'OPERATION_NOT_ALLOWED', code);
+      assert.deepEqual(refusal.detail, { reason: 'purchase_refused', refusal_code: code });
+      assert.match(refusal.message, message);
+      assert.doesNotMatch(refusal.recovery, /same idempotency_key/);
+    }
+    // Any other status is not the documented refusal: the outcome stays unknown.
+    for (const status of [400, 403, 503]) {
+      state.create = [status, { detail: { error: code } }];
+      assert.equal((await error('start_purchase', start)).code, 'CHECKOUT_OUTCOME_UNKNOWN', `${code} ${status}`);
+    }
+  }
+  // seller_excluded keeps the "check first" hedge: a same-key call still in flight may have passed the check.
+  state.create = [409, { detail: { error: 'seller_excluded' } }];
+  assert.match((await error('start_purchase', start)).recovery, /check it with get_order before starting another/);
+  // The catalog create (no product_url) is not verified for every rail it may reach: unknown, as before.
+  const catalog = createAgentPurchaseCreateClient({
+    baseUrl, authHeaders: () => auth, fetchImpl: async () => ({ status: 409, text: async () => JSON.stringify({ detail: { error: 'seller_excluded' } }) }),
+  });
+  for (const code of ['seller_excluded', 'attempt_retired']) {
+    const client = createAgentPurchaseCreateClient({
+      baseUrl, authHeaders: () => auth, fetchImpl: async () => ({ status: 409, text: async () => JSON.stringify({ detail: { error: code } }) }),
+    });
+    assert.equal((await client.startPurchase({ item_source: 'cart_link', merchant_domain: 'shop.example', product_key: 'k' })).kind, 'unavailable', code);
+    assert.equal((await client.startPurchase({ item_source: 'cart_link', product_url: pdp })).kind, 'refused', code);
+  }
+  assert.equal((await catalog.preparePurchase({ ...prepare, item_source: 'cart_link' })).code, 'seller_excluded');
+});
+
+test('prepare: 401, 403 (or the private hop refusing), seller_excluded and a missing credential each read as what they are', async t => {
+  const { state, error } = await fixture(t);
+  const outage = 'The merchant is temporarily unreachable. Please try again shortly.';
+  const unverified = 'This selection could not be verified. Check the product link and variant.';
+  const cases = [
+    [[401, { detail: { error: 'invalid_api_key' } }], 'caller_credentials_rejected', /credentials were rejected/],
+    [[403, { detail: { error: 'forbidden' } }], 'prepare_not_authorized', /not authorized to check product links, or the service is not configured/],
+    [[403, {}], 'prepare_not_authorized', /not authorized/],
+    [Object.assign(new Error('backend_iam_rejected'), { code: 'backend_iam_rejected' }), 'prepare_not_authorized', /not authorized/],
+    [[409, { detail: { error: 'seller_excluded' } }], 'seller_excluded', /^This seller is not available through Pivota\.$/],
+    [[409, { error: 'seller_excluded' }], 'seller_excluded', /^This seller is not available through Pivota\.$/],
+  ];
+  for (const [answer, reason, message] of cases) {
+    state.prepare = answer;
+    const refusal = await error('prepare_purchase', prepare);
+    assert.equal(refusal.code, 'OPERATION_NOT_ALLOWED', reason);
+    assert.equal(refusal.detail.reason, reason);
+    assert.match(refusal.message, message);
+    assert.notEqual(refusal.message, outage);
+    assert.notEqual(refusal.message, unverified);
+    assert.equal(refusal.retriable, false);
+  }
+  state.auth = { 'X-API-Key': 'fixture' };
+  const missing = await error('prepare_purchase', prepare);
+  assert.equal(missing.detail.reason, 'agent_api_key_required');
+  assert.notEqual(missing.message, unverified);
+  state.auth = auth;
+  // A seller_excluded at another status, a 5xx or a plain transport fault is still an outage.
+  for (const answer of [[503, { detail: { error: 'seller_excluded' } }], [500, {}], new Error('offline')]) {
+    state.prepare = answer;
+    assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('reconciliation hold OFF (the product-link path off): view and tool answers are exactly as before', async t => {
+  // The page: without reconciliationHold, a held body projects exactly like the same body without the hold fields.
+  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true };
+  const stale = { ...purchase, state: 'awaiting_buyer_authorization',
+    next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
+  for (const extra of [{ reconciliation_required: true }, { retry_allowed: false }, { detail: { id: ap, retry_allowed: false } }]) {
+    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'expired', 'failed', 'completed']) {
+      const base = { ...stale, state };
+      assert.deepEqual(projectPurchaseView({ ...base, ...extra }, opts), projectPurchaseView(base, opts), state);
+      assert.deepEqual(projectPurchaseView({ ...base, ...extra }, { ...opts, reconciliationHold: false }), projectPurchaseView(base, opts), state);
+    }
+  }
+  assert.equal(projectPurchaseView({ ...stale, reconciliation_required: true }, opts).action.kind, 'approval');
+
+  // The tools: link dial off (or the tool's read dial), get_order on a held read answers as it did before the hold.
+  const { state, call } = await fixture(t);
+  const held = { ...purchase, reconciliation_required: true, retry_allowed: false,
+    detail: { id: ap, retry_allowed: false, hosted_url: 'https://partner.example/approve' } };
+  const plainAnswer = async () => { state.read = [200, purchase]; return call('get_order', { order_id: pp }); };
+  for (const value of ['0', '', 'off']) {
+    process.env.AGENT_PURCHASE_LINK_ENABLED = value;
+    state.read = [200, held];
+    const answer = await call('get_order', { order_id: pp });
+    assert.equal(answer.next_action.kind, 'card_binding', value);
+    assert.equal(answer.agenpas_url, answer.next_action.action_url);
+    assert.equal(answer.reconciliation_required, true); // passed through untouched, not acted on
+    assert.equal(answer.detail.hosted_url, 'https://partner.example/approve');
+    const plain = await plainAnswer();
+    assert.deepEqual(Object.keys(answer.next_action).sort(), Object.keys(plain.next_action).sort());
+  }
+  process.env.AGENT_PURCHASE_LINK_ENABLED = '1';
+  state.read = [200, held];
+  const on = await call('get_order', { order_id: pp });
+  assert.equal(on.next_action, undefined);
+  assert.equal(on.agenpas_url, undefined);
+});

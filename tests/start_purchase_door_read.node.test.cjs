@@ -325,12 +325,13 @@ test('the real reader end to end: the store answer it read is the door_read the 
 });
 
 // ---- WHO may send a door_read: only the gateway, with its own identity ---------------------------------------
-// The backend reads a door_read only with the gateway's verified identity token. So the gateway must attach that
-// token ONLY to its own reader's answer, never to anything a caller supplied, and ask for it only then.
+// The backend reads a door_read only with the gateway's verified identity token. The token now goes on EVERY purchase
+// POST (src/services/gatewayPurchaseIdentity.js), so what earns a door_read is the gateway's OWN reader's answer: never
+// anything a caller supplied, and never without the token.
 
 const IDH = 'X-Pivota-Gateway-Identity';
 
-test('identity: the door read goes WITH the gateway token header; off, no token is asked and no header is sent', async () => {
+test('identity: the door read goes WITH the gateway token header; off, the header still goes but no read does', async () => {
   const on = await build(recordingReader(FOUND));
   await withEnv({ ...ON, [DOOR]: '1' }, () => on.surface.callTool('start_purchase', args(), SESSION));
   assert.equal(post(on.backend).headers[IDH], GW_TOKEN);
@@ -342,14 +343,16 @@ test('identity: the door read goes WITH the gateway token header; off, no token 
   for (const value of [undefined, '0']) {
     const off = await build(recordingReader(FOUND));
     await withEnv({ ...ON, [DOOR]: value }, () => off.surface.callTool('start_purchase', args(), SESSION));
-    assert.equal(off.gatewayIdentity.asks.length, 0);
-    assert.equal(IDH in post(off.backend).headers, false);
+    assert.equal(off.gatewayIdentity.asks.length, 1); // once per purchase POST, read or no read
+    assert.equal(post(off.backend).headers[IDH], GW_TOKEN);
+    assert.equal('door_read' in post(off.backend).body, false);
   }
-  // On but the store said nothing: no read, so no token asked either.
+  // On but the store said nothing: no read is sent; the purchase POST still carries the gateway's identity.
   const silent = await build(recordingReader(null));
   await withEnv({ ...ON, [DOOR]: '1' }, () => silent.surface.callTool('start_purchase', args(), SESSION));
-  assert.equal(silent.gatewayIdentity.asks.length, 0);
-  assert.equal(IDH in post(silent.backend).headers, false);
+  assert.equal(silent.gatewayIdentity.asks.length, 1);
+  assert.equal(post(silent.backend).headers[IDH], GW_TOKEN);
+  assert.equal('door_read' in post(silent.backend).body, false);
 });
 
 test('identity: no usable token (none, a throw, an unsafe value, no provider) -- the read is dropped, the purchase goes as before', async () => {
@@ -363,14 +366,15 @@ test('identity: no usable token (none, a throw, an unsafe value, no provider) --
   }
 });
 
-test('identity: a door_read inside a body is NEVER sent, and never earns the token (only the tool\'s own read does)', async () => {
+test('identity: a door_read inside a body is NEVER sent, token or no token (only the tool\'s own read is)', async () => {
   const ctx = await build(undefined);
   const forged = { ...FOUND, read_at: new Date().toISOString() };
   const res = await ctx.createClient.startPurchase({ item_source: 'cart_link', door_read: forged });
   assert.equal(res.kind, 'accepted');
   assert.equal('door_read' in post(ctx.backend).body, false);
-  assert.equal(IDH in post(ctx.backend).headers, false);
-  assert.equal(ctx.gatewayIdentity.asks.length, 0);
+  // The POST carries the gateway's identity (every purchase POST does); the forged read still never goes.
+  assert.equal(post(ctx.backend).headers[IDH], GW_TOKEN);
+  assert.equal(ctx.gatewayIdentity.asks.length, 1);
   // Not even beside a real read: the body's is dropped, the option's is the one sent.
   const both = await build(undefined);
   await both.createClient.startPurchase({ item_source: 'cart_link', door_read: forged }, { doorRead: FOUND });
@@ -380,7 +384,7 @@ test('identity: a door_read inside a body is NEVER sent, and never earns the tok
     const c = await build(undefined);
     await c.createClient.startPurchase({ item_source: 'cart_link' }, opt);
     assert.equal('door_read' in post(c.backend).body, false);
-    assert.equal(c.gatewayIdentity.asks.length, 0);
+    assert.equal(c.gatewayIdentity.asks.length, 1);
   }
 });
 
@@ -395,7 +399,7 @@ test('identity: a door_read in the AGENT\'s start_purchase arguments never reach
       if (value === '1' && r.seen.length) assert.deepEqual(p.body.door_read, FOUND); // the tool's own read, never the agent's
       else {
         assert.equal('door_read' in p.body, false);
-        assert.equal(IDH in p.headers, false);
+        assert.equal(p.headers[IDH], GW_TOKEN); // the purchase POST's identity, never an earned read
       }
     }
   }
@@ -454,7 +458,7 @@ test('server.js builds the door reader lazily, one lookup per store, in the rese
   assert.match(src, /doorReader: \{ readVariant: \(input\) => getStartPurchaseDoorReader\(\)\.readVariant\(input\) \}/);
 });
 
-test('server.js gives the create client the gateway identity lazily, on the PURCHASE audience env (never the ops one)', () => {
+test('server.js gives the purchase clients the gateway identity lazily, on the PURCHASE audience env (never the ops one)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const client = src.slice(src.indexOf('function buildAgentPurchaseCreateClient('));
   assert.match(client.slice(0, client.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
@@ -463,7 +467,9 @@ test('server.js gives the create client the gateway identity lazily, on the PURC
   assert.match(body, /if \(_startPurchaseGatewayIdentity\) return _startPurchaseGatewayIdentity;/);
   assert.match(body, /createRefreshingCloudRunIdTokenProvider\(\{ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' \}\)/);
   assert.doesNotMatch(body, /PIVOTA_OPS_OIDC_AUDIENCE/);
-  assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 2, 'defined once, asked only by the create client');
-  // The read client (and every other backend client) carries no gateway identity.
-  assert.equal((src.match(/gatewayIdentity:/g) || []).length, 1);
+  const reap = src.slice(src.indexOf('function buildReapAgenticPurchaseClient('));
+  assert.match(reap.slice(0, reap.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
+  assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 3, 'defined once, asked only by the two purchase clients');
+  // The read clients (and every other backend client) carry no gateway identity.
+  assert.equal((src.match(/gatewayIdentity:/g) || []).length, 2);
 });

@@ -32287,17 +32287,18 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
-    // Asked ONLY for a request carrying start_purchase's live door read; built on that first ask.
+    // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
 }
 
-// The gateway's own Cloud Run identity token, sent with start_purchase's live door read so the backend can tell the
-// read is the gateway's and not a caller's (pivota-backend services/a2a_door_live_proof.py `from_gateway`). The
-// PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE = the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE),
-// never the ops read's: a token minted for one must not open the other. Unset = no token = no read sent. Built on
-// its first ask, never at startup.
+// The gateway's own Cloud Run identity token, sent on EVERY purchase POST (the rail-neutral create and prepare, and the
+// Reap rail's start, prepare, resume and recover; src/services/gatewayPurchaseIdentity.js) so the backend can tell
+// the gateway's purchase calls, and start_purchase's live door read, from a caller's (pivota-backend
+// services/a2a_door_live_proof.py `from_gateway`). The PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE =
+// the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE), never the ops read's: a token minted for one must not open the
+// other. Unset = no token = no header (and no door read sent). Built on its first ask, never at startup.
 let _startPurchaseGatewayIdentity;
 function getStartPurchaseGatewayIdentity() {
   if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
@@ -32480,6 +32481,8 @@ function buildReapAgenticPurchaseClient(log, deps = {}) {
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     requireAuthoritativeRefusal: (deps.privateBackendHop || privateBackendHop).enabled,
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // The same purchase identity on every Reap purchase POST (start, prepare, resume, recover); never on the GET read.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
 }
