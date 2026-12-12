@@ -92,6 +92,8 @@ function shownAnother(req, seal) {
 const { productImageUrlFor } = require('./productImage');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
+// The chat card's image. New artwork gets a new file name, so chat apps that cache images by URL fetch the new one.
+const PREVIEW_IMAGE = 'agenpaz-link-preview-1200x630-white.png';
 const ASSETS = Object.freeze({
   'app.js': 'text/javascript; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
@@ -100,7 +102,7 @@ const ASSETS = Object.freeze({
   'agenpaz-lockup-dark.svg': 'image/svg+xml',
   'agenpaz-mark-light.svg': 'image/svg+xml',
   'agenpaz-mark-dark.svg': 'image/svg+xml',
-  'agenpaz-link-preview-1200x630.png': 'image/png',
+  [PREVIEW_IMAGE]: 'image/png',
   // The Shop sign-in's callback page (the Shop Pay rail, ADR-036): its own small script, never the page app.
   'shop-callback.js': 'text/javascript; charset=utf-8',
 });
@@ -496,7 +498,7 @@ function escapeAttribute(value) {
 // Chat clients read this initial HTML without running the buyer's checkout script.
 function checkoutHtml(origin, description) {
   const title = 'Review your purchase on AgenPaz';
-  const image = `${origin}/agenpas/assets/agenpaz-link-preview-1200x630.png`;
+  const image = `${origin}/agenpas/assets/${PREVIEW_IMAGE}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -773,7 +775,7 @@ function createAgenpasRouter(deps = {}) {
     if (!type) return next('router');
     if (!assets) assets = loadAssets();
     setCommonHeaders(res);
-    if (req.params.name === 'agenpaz-link-preview-1200x630.png') {
+    if (req.params.name === PREVIEW_IMAGE) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
     res.setHeader('Cache-Control', 'public, max-age=300');
