@@ -284,3 +284,93 @@ describe('the reviewer validator applies the fragrance rule to approvals', () =>
     expect(buildReviewPrompt(buildEvidence(e, new Map()))).toMatch(/Fragrance \(eau de parfum\/toilette, perfume, cologne, body mist\): a shared category is not a substitute/);
   });
 });
+
+// Review of gw#2522 (2026-10-31): the packaging guard stripped 'amber glass', 'rose gold', 'coconut oil'
+// from the QUOTE, so a quote that stopped just before the packaging noun ('in an amber' out of 'in an
+// amber glass bottle') kept the amber family and could approve two perfumes on packaging words. A quote
+// is now read where it stands in the product's own scent text.
+describe('a scent quote is read where it stands in the product text, not alone', () => {
+  const quotedScentFamilies = require('../src/auroraBff/relationshipFragranceProfile').quotedScentFamilies;
+  const sorted = (set) => [...set].sort();
+  const anchor = product('Fixture Brand A', 'Nocturne Eau de Parfum', 'fragrance', {
+    description: 'Opens with fig leaf and bergamot. Bottled in an amber glass bottle. Topped with a rose gold cap. Blended in fractionated coconut oil with a sweet almond oil base.',
+  });
+  const candidate = product('Fixture Brand B', 'Ember Eau de Parfum', 'fragrance', {
+    description: 'A warm amber and benzoin accord, a rose and jasmine heart, coconut and vanilla, almond and tonka.',
+  });
+  test.each([
+    ['amber glass bottle', 'Bottled in an amber', 'a warm amber'],
+    ['amber glass bottle, bare', 'an amber', 'a warm amber'],
+    ['rose gold cap', 'Topped with a rose', 'a rose and jasmine heart'],
+    ['coconut oil', 'Blended in fractionated coconut', 'coconut and vanilla'],
+    ['sweet almond oil', 'with a sweet almond', 'almond and tonka'],
+  ])('%s: a quote cut before the packaging noun grounds no family, and the pair is refused', (_shape, anchorQuote, candidateQuote) => {
+    expect(scentFamilies(anchorQuote).size).toBeGreaterThan(0); // alone, the quote names a note
+    expect(quotedFromScentText(anchor, anchorQuote)).toBe(true); // and it is the product's own text
+    // main: null (approved on the packaging words).
+    expect(fragranceAlternativeRejection(anchor, candidate, [{ anchor_fact: anchorQuote, candidate_fact: candidateQuote }]))
+      .toBe('fragrance_scent_profile_unmatched');
+    expect(sorted(quotedScentFamilies(anchor, anchorQuote))).toEqual([]);
+    // Either side: the same packaging quote on the candidate refuses too.
+    expect(fragranceAlternativeRejection(candidate, anchor, [{ anchor_fact: candidateQuote, candidate_fact: anchorQuote }]))
+      .toBe('fragrance_scent_profile_unmatched');
+  });
+  test('the same words where they ARE a note still ground it: a real amber accord passes', () => {
+    expect(sorted(quotedScentFamilies(candidate, 'a warm amber'))).toEqual(['amber']);
+    const withAccord = { ...anchor, description: `${anchor.description} Dries down to an amber accord.` };
+    // 'an amber' stands both before 'glass bottle' and before 'accord': the accord reading grounds it.
+    expect(sorted(quotedScentFamilies(withAccord, 'an amber'))).toEqual(['amber']);
+    expect(fragranceAlternativeRejection(withAccord, candidate, [{ anchor_fact: 'an amber', candidate_fact: 'a warm amber' }])).toBeNull();
+    expect(fragranceAlternativeRejection(anchor, candidate, [{ anchor_fact: 'fig leaf and bergamot', candidate_fact: 'a warm amber' }]))
+      .toBe('fragrance_scent_profile_unmatched');
+  });
+  test('a quote is never read as more than it names alone, and a quote not in the text grounds nothing', () => {
+    // In the text 'fig leaf and bergamot' sits next to nothing else; the quote 'and bergamot' is citrus only.
+    expect(sorted(quotedScentFamilies(anchor, 'and bergamot'))).toEqual(['citrus']);
+    expect(sorted(quotedScentFamilies(anchor, 'smoky oud'))).toEqual([]);
+    expect(sorted(quotedScentFamilies(anchor, ''))).toEqual([]);
+    // A packaging phrase broken by a line break is not masked in the text ('amber\nglass'), but the quote
+    // read alone is ('oud in amber glass' names woody only), so the text never adds amber to it.
+    const wrapped = { ...anchor, description: 'A smoky oud in amber\nglass. Notes of fig leaf.' };
+    expect(quotedFromScentText(wrapped, 'oud in amber glass')).toBe(true);
+    expect(sorted(quotedScentFamilies(wrapped, 'oud in amber glass'))).toEqual(['woody']);
+    expect(sorted(quotedScentFamilies(wrapped, 'amber glass'))).toEqual([]);
+  });
+  test('a quote is read in the shelf-tag text it stands in too ("floral" before "fragrance profiles")', () => {
+    const tagged = product('Fixture Brand C', 'Aria Eau de Parfum', 'fragrance', { best_for: ['floral fragrance profiles', 'a floral heart of iris'] });
+    expect(sorted(quotedScentFamilies({ ...tagged, best_for: ['floral fragrance profiles'] }, 'floral'))).toEqual([]);
+    expect(sorted(quotedScentFamilies(tagged, 'floral'))).toEqual(['floral']);
+  });
+
+  describe('through the reviewer validator, applied twice (idempotent)', () => {
+    const row = (a, b) => ({
+      id: 'rcl_fragrance_span', anchor_type: 'product', anchor_ref: 'product:a', candidate_product_ref: 'product:b',
+      anchor_snapshot: { product_ref: 'product:a', ...a }, candidate_snapshot: { product_ref: 'product:b', ...b },
+      relation_type: 'competitive_alternative', label_state: 'generated', score_total: 0.8, score_breakdown: {},
+      source_refs: [{ type: 'catalog_products' }], price_evidence: {},
+    });
+    const approve = (quotes) => ({ verdict: 'approve', confidence: 0.9, rationale: 'Both are eau de parfum with the quoted notes.',
+      relationship_kind: 'alternative', ...consumerCopyForKind('alternative'), shared_evidence: quotes });
+    // The merch-scope rule reads 'cap' as merchandise, so the validator fixture names the atomizer instead.
+    const validatorAnchor = { ...anchor, description: anchor.description.replace('Topped with a rose gold cap.', 'Sealed under a rose gold atomizer.') };
+    const twice = (r, decision) => {
+      const first = validateRecommendationDecision(r, decision);
+      return [first, validateRecommendationDecision(r, first)];
+    };
+    test.each([
+      ['Bottled in an amber', 'A warm amber and benzoin accord'],
+      ['Sealed under a rose', 'a rose and jasmine heart'],
+      ['Blended in fractionated coconut', 'coconut and vanilla'],
+    ])('packaging quote %j: refused on the first pass and again on its own output', (anchorQuote, candidateQuote) => {
+      const [first, second] = twice(row(validatorAnchor, candidate), approve([{ anchor_fact: anchorQuote, candidate_fact: candidateQuote }]));
+      expect(first).toMatchObject({ verdict: 'reject', utility_rejection: 'fragrance_scent_profile_unmatched' });
+      expect(second).toEqual(first);
+    });
+    test('a real shared note approves, and the approval validates to itself', () => {
+      const withAccord = { ...validatorAnchor, description: `${validatorAnchor.description} Dries down to a smoky amber accord.` };
+      const [first, second] = twice(row(withAccord, candidate), approve([{ anchor_fact: 'a smoky amber accord', candidate_fact: 'A warm amber and benzoin accord' }]));
+      expect(first.verdict).toBe('approve');
+      expect(second).toEqual(first);
+    });
+  });
+});
