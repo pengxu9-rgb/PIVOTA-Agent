@@ -65,3 +65,52 @@ did, the Reap client reads it as an unknown outcome, which never opens a second 
 
 Parity note: a Shopify row goes as `item_source: "cart_link"` (the backend's cart-link lane accepts Shopify and
 external-seed rows), while the UCP Reap lane sends a Shopify row through Reap's variant lane by default.
+
+## Native product-link pilot
+
+Enable the backend preparation endpoint first (`AGENT_PURCHASE_LINK_PREPARE_ENABLED` and its
+purchase, pilot and worker gates). Set gateway `AGENT_PURCHASE_LINK_ENABLED=1` only for an
+environment with the two original purchase switches, working AgenPaz links, consent enabled
+and the pilot rail served. Otherwise `prepare_purchase` is absent and `start_purchase`
+keeps its original ID schema. Remove the gateway switch to stop URL starts. Leave reads and
+workers on for purchases in flight. Resolve uncertain attempts before changing the gateway
+switch or credential configuration, since a disabled URL tool cannot replay them.
+
+The native `/mcp` tools use the existing authenticated partner key and signed buyer JWT.
+The partner's server keeps the key. Neither the public reader nor UCP lists this tool.
+
+1. Call `prepare_purchase` with the buyer's chosen item. For example
+
+   ```json
+   {"merchant_domain":"shop.example","product_url":"https://shop.example/products/item?variant=111","variant_id":"111","quantity":1,"market_country":"US"}
+   ```
+
+   The response's `selection` includes `merchant_domain`, `product_name`, `variant_title`,
+   `variant_id`, `quantity`, `market`, `currency` and `unit_price_minor`. The backend checks
+   existing product and variant evidence. No new product is imported. Price excludes tax
+   and shipping. This read creates no order and reserves neither stock nor price.
+
+2. Confirm the exact seller, product, variant, quantity and price with the buyer. For
+   `start_purchase`, replace **both** catalog IDs with the original `merchant_domain` and
+   `product_url`. Send the exact `variant_id` and `quantity`, `expected_unit_price_minor`
+   and `expected_currency` from the selection, consent version, email, complete US shipping
+   address, and one new idempotency key. Omit `market_country` and `payment_preference`.
+   The backend rechecks the selection on a new start. The preparation result grants no
+   authority. An unknown outcome requires the identical start request with its original key.
+   Never switch to catalog IDs, another payment method or a new key to recover it.
+
+3. Continue with the existing buyer page and `get_order`. Open the signed AgenPaz URL in
+   a system browser tab with its fragment intact. Treat the URL as a buyer credential.
+   If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
+   purchase and escalate unresolved cases. Never submit another purchase.
+
+Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
+Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
+query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
+Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
+a product selector to the fixed private backend, which must resolve the merchant itself.
+
+The pilot adapter checks the backend's internal `execution_rail` against its only current
+capability (A2A) and constrains the existing create endpoint to that same capability.
+There is no automatic fallback. Extending pilot coverage requires matching preparation
+and execution support. Catalog ID starts retain their existing payment preferences.

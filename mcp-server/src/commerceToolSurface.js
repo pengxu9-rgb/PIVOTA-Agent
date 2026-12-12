@@ -15,6 +15,9 @@
 //   - Results are sanitized: tokens / ap2_state / client secrets / PANs are scrubbed, while the data the
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
+import {
+  LINK_PILOT_RAIL, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withProductLinks,
+} from "./purchaseLink.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -544,6 +547,17 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       if (!ctx.user_ref || !ctx.acp_session_id) throw new IdentityRequiredError();
       return sanitizeResult(await previewMerchantQuote(toolArgs, ctx), { handoffAllowed: false });
     }
+    if (dialect === TOOL_DIALECTS.mcp && toolName === PREPARE_PURCHASE && productLinksEnabled()) {
+      if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
+      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, PREPARE_TOOL.inputSchema);
+      const problems = linkProblems(toolArgs, true);
+      if (problems.length) throw new ToolValidationError(
+        `${PREPARE_PURCHASE}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
+      );
+      const ctx = buildContext(sessionContext);
+      if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
+      return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient), { handoffAllowed: false });
+    }
     // `start_purchase` (native MCP only; dark unless ORCHESTRATED_PURCHASE_TOOL_ENABLED, read per call). Off, the
     // name falls through to the op lookup below and is an unknown tool, exactly as before it existed.
     if (dialect === TOOL_DIALECTS.mcp && toolName === START_PURCHASE_TOOL && orchestratedPurchaseToolEnabled(process.env)) {
@@ -875,6 +889,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // unchanged), so a buyer whose link ran out can be handed a new one. See withAgenpasUrl. Native door only, by
       // construction: the UCP vocabulary has no get_order (UCP_DIALECT_OPERATIONS), so `op.id === "get_order"` is a
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
+      if (purchaseHandoff && reconciliationHold(sanitized)) return sanitized;
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }
@@ -965,12 +980,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   async function callStartPurchase(toolArgs, sessionContext) {
     if (toolArgs === undefined) toolArgs = {};
     if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-    const undeclared = findUndeclaredArguments(START_PURCHASE_INPUT_SCHEMA, toolArgs);
+    const schema = productLinksEnabled() ? LINK_START_TOOL.inputSchema : START_PURCHASE_INPUT_SCHEMA;
+    const undeclared = findUndeclaredArguments(schema, toolArgs);
     if (undeclared.length > 0) {
       throw new ToolValidationError(
         `${START_PURCHASE_TOOL}: unknown argument${undeclared.length > 1 ? "s" : ""} ` +
           `${undeclared.map(({ path }) => `"${path}"`).join(", ")} — undeclared arguments are refused rather than ` +
-          `silently ignored. Accepted top-level arguments: ${Object.keys(START_PURCHASE_INPUT_SCHEMA.properties).join(", ")}.`,
+          `silently ignored. Accepted top-level arguments: ${Object.keys(schema.properties).join(", ")}.`,
       );
     }
     // The shared minimum for a key that is present (intakeBounds.cjs), with the named refusal every door gives. A
@@ -984,6 +1000,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     const ctx = buildContext(sessionContext);
     if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
+    if (usesProductLink(toolArgs) && !ctx.agent_id) throw new IdentityRequiredError();
     const result = await startOrchestratedPurchase({
       args: toolArgs,
       ctx,
@@ -994,6 +1011,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });
+    if (reconciliationHold(out)) return out;
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
     return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx) : out;
@@ -1151,7 +1169,20 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
   }
 
+  // Never advertise the URL path without a usable, consent-enabled buyer page. The backend still
+  // decides eligibility for this caller and seller. Existing catalog starts have their original gates.
+  function productLinksEnabled() {
+    if (process.env.AGENT_PURCHASE_LINK_ENABLED !== "1" || !orchestratedPurchaseToolEnabled(process.env)) return false;
+    const link = orchestratedPurchase?.agenpasLink;
+    try {
+      return agenpasLinksAvailable() && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true;
+    } catch {
+      return false;
+    }
+  }
+
   function isCommerceTool(name, dialect) {
+    if (name === PREPARE_PURCHASE) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productLinksEnabled();
     if (name === MERCHANT_QUOTE_TOOL) return merchantCheckoutQuoteDoorOpen();
     if (name === START_PURCHASE_TOOL && normalizeDialect(dialect) === TOOL_DIALECTS.mcp) {
       return orchestratedPurchaseToolEnabled(process.env);
@@ -1166,9 +1197,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     get tools() {
       const ingredient = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
       const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
-      const declared = withAgenpasDescriptions(
-        orchestratedPurchaseToolEnabled(process.env) ? [...listed, { ...START_PURCHASE_TOOL_DEFINITION }] : listed,
-      );
+      const purchases = productLinksEnabled() ? [PREPARE_TOOL, LINK_START_TOOL]
+        : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
+      const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
     },
     callTool,
@@ -1185,6 +1216,24 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       return session ? { session } : null;
     },
   };
+}
+
+const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
+
+// A held purchase can still settle. Preserve the purchase, totals and polling cadence, while
+// suppressing any stale action from either projection and never minting a new buyer link.
+function reconciliationHold(out) {
+  const parts = [out, out?.detail].filter(isPlainObject);
+  if (!parts.some(p => p.reconciliation_required === true || p.retry_allowed === false)) return false;
+  for (const part of parts) {
+    part.reconciliation_required = true;
+    part.retry_allowed = false;
+    for (const key of ["next_action", "buyer_step", "action_url", "continue_url", "agenpas_url", "hosted_url",
+      "hosted_url_expires_at", "approval_deadline", "card_choice", "consent", "card_choice_required",
+      "card_consent_required", "shipping_address_required"]) delete part[key];
+    if (Object.hasOwn(part, "contact_reentry_required")) part.contact_reentry_required = false;
+  }
+  return true;
 }
 
 // --- identity ---------------------------------------------------------------------------------------------
@@ -2232,6 +2281,12 @@ export function toToolError(error) {
       body.message = "A storefront hand-off's status is answered only to the partner it was issued to.";
       body.recovery = "call with the agent credentials the checkout was created with";
     }
+  }
+  if (error instanceof PivotaCommerceError && error.detail?.op === PREPARE_PURCHASE
+      && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
+    body.detail = { reason: error.detail.reason };
+    body.message = "This selection could not be prepared. No purchase was opened by this check.";
+    body.recovery = "do not start a purchase for an unverified selection";
   }
   // start_purchase (orchestratedPurchaseTool.js): reasons and the backend's refusal code are our own vocabulary
   // (snake_case, never a request value), so they are safe to surface and are what makes the answer actionable.

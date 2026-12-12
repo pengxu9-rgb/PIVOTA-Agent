@@ -13,7 +13,9 @@
 // DARK BY DEFAULT. `ORCHESTRATED_PURCHASE_TOOL_ENABLED` (read per call) off: the tool is not listed and a call to
 // it is an unknown tool, exactly as before it existed. Native MCP dialect only.
 //
-// WHAT IS NEVER THE CALLER'S. The merchant's storefront host and the catalog key are derived here from OUR catalog
+// PRODUCT LINKS: a separate, strictly gated selector goes to the backend as a lookup key. The backend checks
+// that seller and resolves a stored product after idempotency. The gateway never follows the caller's URL.
+// CATALOG IDS: the merchant's storefront host and the catalog key are derived here from OUR catalog
 // row (the same row rules as the Reap lane's cart-link create, `resolveCartLinkPurchaseRow`), which must also list
 // the selected variant; that variant goes to the backend as its storefront id, and the backend picks the sku; the
 // price is the buyer-shown money the caller binds (`expected_unit_price_minor`/`expected_currency`), checked by the
@@ -26,6 +28,7 @@
 // rail) and never starts another. A create the backend accepted but whose read-back failed still answers with the
 // purchase id (`read_pending`), never an error.
 
+import { LINK_PILOT_RAIL, linkProblems, purchaseLinkSelector, usesProductLink } from "./purchaseLink.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -130,8 +133,12 @@ export function startPurchaseArgumentProblems(args) {
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   // Presence only. How long a present key must be is the shared rule's (the door asks it before these checks).
   need("idempotency_key", nonEmpty(args.idempotency_key), "is required");
-  need("merchant_id", nonEmpty(args.merchant_id), "is required");
-  need("product_id", nonEmpty(args.product_id), "is required");
+  if (usesProductLink(args)) {
+    problems.push(...linkProblems(args));
+  } else {
+    need("merchant_id", nonEmpty(args.merchant_id), "is required");
+    need("product_id", nonEmpty(args.product_id), "is required");
+  }
   // The backend's own bound (StartPurchaseRequest.variant_id, 20 digits): a longer id is refused HERE, before the row read.
   need("variant_id", args.variant_id === undefined || (typeof args.variant_id === "string" && /^[1-9][0-9]{0,19}$/.test(args.variant_id)), "must be a storefront variant id (a string of digits)");
   need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= START_PURCHASE_MAX_QUANTITY, `must be an integer from 1 to ${START_PURCHASE_MAX_QUANTITY}`);
@@ -218,6 +225,34 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
       "I need the buyer's email address to open this purchase.", { missing_fields: ["customer_email"] });
   }
 
+  const makeBody = (selector) => ({
+    item_source: "cart_link",
+    ...selector,
+    quantity: args.quantity,
+    buyer: {
+      email,
+      consent_version: args.consent_version.trim(),
+      shipping_address: backendShippingAddress(args.shipping_address),
+    },
+    idempotency_key: purchaseIdempotencyKey(args.idempotency_key),
+    expected_unit_price_minor: args.expected_unit_price_minor,
+    expected_currency: args.expected_currency,
+  });
+
+  if (usesProductLink(args)) {
+    // No preflight here, even on a retry. Only the backend knows whether the key already opened a
+    // purchase. No gateway catalog lookup, live seller read, alternative rail or second create.
+    const body = makeBody(purchaseLinkSelector(args));
+    body.payment_preference = { rail: LINK_PILOT_RAIL };
+    let created;
+    try {
+      created = await createClient.startPurchase(body);
+    } catch {
+      created = { kind: "unavailable" };
+    }
+    return purchaseResult(created, readClient, log);
+  }
+
   const productId = args.product_id.trim();
   let row;
   try {
@@ -235,20 +270,7 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
   // moved since; only a NEW attempt is refused there (`409 price_changed`, definite, before any write). A refusal
   // here would answer that retry "price changed" without asking, and an agent would re-quote and buy twice.
 
-  const body = {
-    item_source: "cart_link",
-    merchant_domain: resolved.merchantDomain,
-    product_key: resolved.productKey,
-    quantity: args.quantity,
-    buyer: {
-      email,
-      consent_version: args.consent_version.trim(),
-      shipping_address: backendShippingAddress(args.shipping_address),
-    },
-    idempotency_key: purchaseIdempotencyKey(args.idempotency_key),
-    expected_unit_price_minor: args.expected_unit_price_minor,
-    expected_currency: args.expected_currency,
-  };
+  const body = makeBody({ merchant_domain: resolved.merchantDomain, product_key: resolved.productKey });
   // THE BUYER'S VARIANT AS THE STOREFRONT NUMBERS IT, never a sku key spelled here: the catalog spells one variant
   // several ways (`::sku_<hash>`, `::v:<n>`, `::v::<n>`, a seller-scoped `::v:retailer-<hash>`), and a key we
   // guessed that is not there is `row_not_found` (prod 2026-10-13: 878 of 6,336 variants on the Tier B domains).
@@ -264,6 +286,10 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
   } catch {
     created = { kind: "unavailable", code: "threw" };
   }
+  return purchaseResult(created, readClient, log);
+}
+
+async function purchaseResult(created, readClient, log) {
   switch (created && created.kind) {
     case "accepted": {
       let read;

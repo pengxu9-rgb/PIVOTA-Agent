@@ -166,13 +166,26 @@ function createAgentPurchaseCreateClient(deps = {}) {
       return { kind: KIND.unavailable, code: 'invalid_body' };
     }
 
+    return post(AGENT_PURCHASES_PATH, payload, headers, body.product_url !== undefined);
+  }
+
+  /** The same authenticated private hop, with a fixed read-only route. No fallback to create. */
+  async function preparePurchase(body) {
+    const headers = requestHeaders();
+    if (!headers) return { kind: KIND.unauthenticated };
+    if (!baseUrl || typeof fetchImpl !== 'function') return { kind: KIND.unavailable, code: 'unconfigured' };
+    return post(AGENT_PURCHASES_PATH + '/prepare', JSON.stringify(body), headers, true);
+  }
+
+  async function post(path, payload, headers, linkRequest) {
+    const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let status;
     let parsed;
     try {
-      const res = await fetchImpl(`${baseUrl}${AGENT_PURCHASES_PATH}`, {
+      const res = await fetchImpl(`${baseUrl}${path}`, {
         method: 'POST', headers, body: payload, signal: controller.signal, redirect: 'error',
       });
       status = Number(res && res.status);
@@ -191,7 +204,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
-    if (status === 202) {
+    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
+      && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
+      return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail };
+    }
+    if (!prepare && status === 202) {
       const purchaseId = isPlainObject(parsed) ? parsed.purchase_id : undefined;
       const rail = railOf(purchaseId);
       // The A2A answer names its rail; Reap's own body does not (it has `status`). Either way the id decides.
@@ -213,7 +230,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('info', { outcome: 'not_available', code: reason, http_status: status });
       return { kind: 'not_available', code: reason, http_status: status };
     }
-    if (reason && CREATE_REFUSALS[reason] === status) {
+    if ((reason && CREATE_REFUSALS[reason] === status)
+      || (linkRequest && reason === 'product_ambiguous' && status === 409)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
@@ -234,7 +252,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return { kind: KIND.unavailable, code, http_status: status };
   }
 
-  return { startPurchase, hasCallerCredentials, timeoutMs };
+  return { startPurchase, preparePurchase, hasCallerCredentials, timeoutMs };
 }
 
 module.exports = {

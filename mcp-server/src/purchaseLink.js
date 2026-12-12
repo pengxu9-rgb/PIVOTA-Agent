@@ -1,0 +1,129 @@
+// A product URL is a lookup key only. Neither the seller nor a payment provider is contacted here.
+// The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
+import witness from "../../src/services/reapSelectionWitness.js";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+
+// The only capability proven by this pilot. Never let implicit backend fallback choose an
+// unprepared rail. Changing this requires matching backend preparation and buyer-page support.
+export const LINK_PILOT_RAIL = "a2a";
+export const PREPARE_PURCHASE = "prepare_purchase";
+const LINK_FIELDS = {
+  merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
+  product_url: {
+    type: "string", maxLength: 2048,
+    description: "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link.",
+  },
+};
+export const PREPARE_TOOL = {
+  name: PREPARE_PURCHASE,
+  description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the stored item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
+    properties: {
+      ...LINK_FIELDS,
+      variant_id: { type: "string", pattern: "^[1-9][0-9]{0,19}$" },
+      quantity: { type: "integer", minimum: 1, maximum: 10 },
+      market_country: { type: "string", const: "US" },
+    },
+  },
+};
+
+export function withProductLinks(tool) {
+  const ids = ["merchant_id", "product_id"];
+  const schema = tool.inputSchema;
+  return {
+    ...tool,
+    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use US shipping and USD for the link option and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
+    inputSchema: {
+      ...schema,
+      properties: { ...schema.properties, ...LINK_FIELDS },
+      required: schema.required.filter(k => !ids.includes(k)),
+      oneOf: [
+        { required: ids, properties: { merchant_domain: false, product_url: false } },
+        { required: ["merchant_domain", "product_url", "variant_id"], properties: {
+          merchant_id: false, product_id: false, expected_currency: { const: "USD" },
+          payment_preference: false,
+          shipping_address: { properties: { country: { const: "US" } } },
+        } },
+      ],
+    },
+  };
+}
+
+export function usesProductLink(args) {
+  return Object.hasOwn(args, "product_url") || Object.hasOwn(args, "merchant_domain");
+}
+
+const hostKey = host => host.toLowerCase().replace(/^www\./, "");
+const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
+// Deliberately narrow first release. Only literal Shopify product paths and an optional same-variant
+// selector. Drop tracking params before transport. Reject unknown selectors, including encoded keys,
+// instead of silently removing a choice that could point at a different product.
+function linkSelector(args) {
+  const { merchant_domain: host, product_url: url, variant_id: id } = args;
+  if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
+      || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
+      || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
+  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
+  if (!match || !HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(match[1]) || hostKey(match[1]) !== hostKey(host)) return null;
+  for (const section of match.slice(3)) {
+    if (!section) continue;
+    for (const field of section.split("&")) {
+      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      return null;
+    }
+  }
+  return { merchant_domain: hostKey(host), product_url: "https://" + match[1].toLowerCase() + match[2], variant_id: id };
+}
+
+export function linkProblems(args, prepare = false) {
+  const problems = [];
+  const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
+  need("product_url", linkSelector(args), "requires the seller's HTTPS product page, matching merchant_domain and exact variant_id");
+  if (prepare) {
+    need("market_country", args.market_country === "US", "must be US");
+    need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
+  } else {
+    need("product_url", !Object.hasOwn(args, "merchant_id") && !Object.hasOwn(args, "product_id"), "cannot be combined with catalog IDs");
+    need("shipping_address.country", args.shipping_address?.country === "US", "must be US for a product link");
+    need("expected_currency", args.expected_currency === "USD", "must be USD for a product link");
+    need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
+  }
+  return problems;
+}
+
+export function purchaseLinkSelector(args) {
+  const selector = linkSelector(args);
+  if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
+  return selector;
+}
+
+export async function preparePurchase(args, client) {
+  const selector = purchaseLinkSelector(args);
+  const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
+  const result = await client?.preparePurchase?.(body);
+  const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
+  if (result?.kind !== "accepted") {
+    if (["refused", "not_available", "unauthenticated", "rejected"].includes(result?.kind)) {
+      throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
+        op: PREPARE_PURCHASE, reason: result.code || (result.kind === "unauthenticated" ? "agent_api_key_required" : "caller_credentials_rejected"),
+      });
+    }
+    throw unavailable();
+  }
+  if (result.execution_rail !== LINK_PILOT_RAIL || !result.selection) throw unavailable();
+  const { product_name, variant_title, ...core } = result.selection;
+  const selection = witness.readSelectionWitness(core);
+  const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
+  if (!selection || selection.merchant_domain !== selector.merchant_domain || selection.variant_id !== selector.variant_id
+      || selection.quantity !== body.quantity || selection.market !== body.market_country || selection.currency !== "USD"
+      || !name(product_name) || !name(variant_title)) throw unavailable();
+  // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
+  return { selection: {
+    merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
+    product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,
+  } };
+}
