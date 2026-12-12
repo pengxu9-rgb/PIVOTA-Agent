@@ -133,14 +133,14 @@ function recordingExecutor(rows) {
   };
 }
 
-async function build({ backend = fakeBackend(), logger = fakeLogger(), authHeaders = FULL_AUTH, rows = ROWS, timeoutMs } = {}) {
+async function build({ backend = fakeBackend(), logger = fakeLogger(), authHeaders = FULL_AUTH, rows = ROWS, timeoutMs, traceOffer } = {}) {
   const m = await mods();
   const executor = recordingExecutor(rows);
   const deps = { baseUrl: 'https://backend.example', fetchImpl: backend.fetchImpl, authHeaders, logger, ...(timeoutMs ? { timeoutMs } : {}) };
   const surface = m.surface.createCommerceToolSurface(executor, {
     cache: false,
     log: logger,
-    orchestratedPurchase: { createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps) },
+    orchestratedPurchase: { traceOffer, createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps) },
   });
   return { surface, executor, backend, logger, m };
 }
@@ -651,4 +651,55 @@ test('each layer vets a named purchase on its own: the client keeps only a rail 
   });
   const wire = JSON.parse(m.surface.toToolError(err).content[0].text).error;
   assert.deepEqual(wire.detail, { reason: 'purchase_idempotency_conflict' });
+});
+
+test('traced partner intent precedes resolution, uses server identity and preserves the effective purchase body', async () => {
+  const { createPurchaseOfferTrace } = require('../src/services/shoppingOfferTrace');
+  const intents = [];
+  const traceOffer = createPurchaseOfferTrace({
+    baseUrl: 'https://backend.example', authHeaders: FULL_AUTH,
+    env: { AGENT_PURCHASE_OFFER_TRACE_ENABLED: '1', AGENT_PURCHASE_OFFER_TRACE_HMAC_KEY: 'k'.repeat(48) },
+    fetchImpl: async (url, request) => {
+      intents.push({ url, body: JSON.parse(request.body) });
+      return { status: 202 };
+    },
+  });
+  const ctx = await build({ traceOffer });
+  const buyer = { ...SESSION, agent_id: 'partner_1' };
+  await withEnv({ ...ON, AGENT_PURCHASE_LINK_ENABLED: '1' }, async () => {
+    assert.ok((await call(ctx, args(), {})).err);
+    assert.ok((await call(ctx, args({ offer_trace: { actor_alias: 'spoof' } }), buyer)).err);
+    assert.equal(intents.length, 0);
+    assert.ok((await call(ctx, args({ product_id: 'missing', idempotency_key: 'missing-item-key' }), buyer)).err);
+    assert.equal(intents.length, 1);
+    assert.equal(posts(ctx.backend).length, 0);
+    const original = await build();
+    const control = await call(original, args(), buyer);
+    const actual = await call(ctx, args(), buyer);
+    assert.ok(actual.ok);
+    assert.deepEqual(actual.ok, control.ok);
+    const { offer_trace, ...rest } = posts(ctx.backend)[0].body;
+    assert.deepEqual(rest, posts(original.backend)[0].body);
+    assert.equal(intents[1].url, 'https://backend.example/agent/v2/commerce/offer-intents');
+    assert.deepEqual(offer_trace, intents[1].body);
+    assert.equal(offer_trace.entry_mode, 'recommendation');
+    assert.equal(JSON.stringify(actual.ok).includes(offer_trace.request_id), false);
+
+    // Also exercise the native external-link selector on branches that support it.
+    if (!ctx.m.tool.productLinkPurchaseEnabled) return;
+    const { merchant_id, product_id, ...shared } = args();
+    const link = {
+      ...shared, product_url: 'https://store.example/products/item', merchant_domain: 'store.example',
+      variant_id: '1234', idempotency_key: 'link-purchase-key-2',
+    };
+    const calls = ctx.executor.seen.length;
+    assert.ok((await call(ctx, link, buyer)).ok);
+    const linkBody = posts(ctx.backend)[1].body;
+    assert.deepEqual(linkBody.offer_trace, intents[2].body);
+    assert.equal(linkBody.offer_trace.entry_mode, 'external_link');
+    assert.equal(linkBody.product_url, link.product_url);
+    assert.equal(linkBody.item_source, 'cart_link');
+    assert.equal(ctx.executor.seen.length, calls);
+    assert.deepEqual(linkBody.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  });
 });

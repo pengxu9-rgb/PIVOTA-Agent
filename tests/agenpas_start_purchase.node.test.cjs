@@ -13,6 +13,8 @@ const { createAgentPurchaseCreateClient } = require('../src/services/agentPurcha
 const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
 const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
+const { readPreviewDescription } = require('../src/agenpas/preview');
+const agenpasView = require('../src/agenpas/view');
 
 const SECRET = 'start-purchase-test-secret-0123456789abcdef';
 const AP = 'ap_283fba3ce85c4e59bb331e54';
@@ -67,7 +69,7 @@ function fakeBackend(rail = 'a2a', readBody = unified) {
   };
 }
 
-async function build({ withMinter = true, orderRailId = AP, createRail = 'a2a', readBody = unified } = {}) {
+async function build({ withMinter = true, minter = createAgenpasLinkMinter(), orderRailId = AP, createRail = 'a2a', readBody = unified } = {}) {
   const m = await mods();
   const deps = { baseUrl: 'https://backend.example', fetchImpl: fakeBackend(createRail, readBody), authHeaders: AUTH };
   const executor = {
@@ -83,7 +85,7 @@ async function build({ withMinter = true, orderRailId = AP, createRail = 'a2a', 
     orchestratedPurchase: {
       createClient: createAgentPurchaseCreateClient(deps),
       readClient: createAgentPurchaseReadClient(deps),
-      ...(withMinter ? { agenpasLink: createAgenpasLinkMinter() } : {}),
+      ...(withMinter ? { agenpasLink: minter } : {}),
     },
   });
 }
@@ -324,6 +326,116 @@ function gated(railId) {
   return body;
 }
 const REAP_ON = { ...ON_ALL, AGENPAS_RAILS: 'a2a,reap', AGENPAS_CONSENT_ENABLED: '1' };
+
+test('start_purchase and get_order scope preview quotes to their earliest deadline and keep completed totals', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2099-01-01T00:00:00Z'));
+  const early = '2099-01-01T00:04:00.125Z';
+  const summary = { merchant: 'checkout.example', quantity: 2 };
+  const charged = { ...summary, totalMinor: 4123, currency: 'USD' };
+  const quote = (deadline) => ({ ...summary, totalMinor: 4600, currency: 'USD', quoteExpiresAtMs: Date.parse(deadline) });
+  const realMinter = createAgenpasLinkMinter();
+  const calls = [];
+  const minter = {
+    ...realMinter,
+    mint(input) { calls.push(input); return realMinter.mint(input); },
+    mintLink(input) { calls.push(input); return realMinter.mintLink(input); },
+  };
+  const approving = 'awaiting_buyer_authorization';
+  const noPrice = { our_price_minor: 1800 };
+  const quoted = { our_price_minor: 1800, quoted_total_minor: 4600 };
+  const done = { ...quoted, final_total_minor: 4123 };
+  const allowance = { ...quoted, ceiling_source: 'allowance_v1' };
+  const approval = (deadline) => ({ kind: 'approval', expires_at: deadline, consent_required: true });
+  for (const [railId, state, totals, detail, expected, nextAction] of [
+    [AP, 'routing', noPrice, {}, summary],
+    [AP, approving, allowance, {}, summary],
+    [AP, approving, quoted, {}, summary],
+    [AP, 'completed', done, {}, charged],
+    [RP, 'locking', quoted, {}, summary],
+    [RP, 'placing', done, {}, summary],
+    // No quote expiry from Reap: the backend's approval_deadline and step deadlines are then the hosted page's
+    // lifetime (pivota-backend routes/agent_commerce_reap.py approval_deadline), which outlives the quote. No price.
+    [RP, approving, quoted, {}, summary],
+    [RP, approving, quoted, { approval_deadline: early }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: null, approval_deadline: GATED_DEADLINE, hosted_url_expires_at: GATED_DEADLINE }, summary],
+    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, hosted_url_expires_at: early }, summary],
+    [RP, approving, quoted, { buyer_step: null, hosted_url_expires_at: early }, summary, approval(null)],
+    // With a quote expiry, the earliest of it and every other deadline.
+    [RP, approving, quoted, { reap_quote_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, approval_deadline: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, hosted_url_expires_at: early }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, buyer_step: approval(early) }, quote(early)],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE }, quote(early), approval(early)],
+    [RP, approving, quoted, { approval_deadline: GATED_DEADLINE, reap_quote_expires_at: 'unreadable' }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: '2000-01-01T00:00:00Z' }, summary],
+    [RP, approving, quoted, { reap_quote_expires_at: GATED_DEADLINE, approval_deadline: '2000-01-01T00:00:00Z' }, summary],
+    // A live quote expiry never lets Pivota's spending allowance, or a state past approval, supply the price.
+    [RP, approving, allowance, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [AP, approving, allowance, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [RP, 'locking', quoted, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [RP, 'placing', quoted, { reap_quote_expires_at: GATED_DEADLINE }, summary],
+    [RP, 'completed', done, { approval_deadline: early }, charged],
+    [RP, 'failed', done, {}, summary],
+    [RP, 'completed', done, { currency: 'JPY' }, summary],
+    [RP, 'completed', done, { merchant_domain: 'buyer@example.com' }, undefined],
+  ]) {
+    const readBody = (id) => {
+      const body = gated(id);
+      if (state === approving) {
+        body.next_action = nextAction || approval(GATED_DEADLINE);
+        body.detail.buyer_step = approval(GATED_DEADLINE);
+      }
+      return { ...body, state, totals: { currency: 'USD', ...totals }, detail: {
+        ...body.detail, merchant_domain: 'checkout.example', quantity: 2, currency: 'USD',
+        merchant_display_name: 'Unverified text', buyer_email: 'private@example.org', ...detail,
+      } };
+    };
+    const surface = await build({ minter, createRail: railId === AP ? 'a2a' : 'reap', orderRailId: railId, readBody });
+    for (const [tool, params] of [['start_purchase', args()], ['get_order', { order_id: PP }]]) {
+      calls.length = 0;
+      const result = await withEnv({ ...REAP_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => surface.callTool(tool, params, SESSION));
+      assert.ok(result.agenpas_url);
+      assert.deepEqual(calls, [{
+        purchaseId: PP, agentId: SESSION.agent_id, userRef: SESSION.user_ref,
+        ...(expected ? { preview: expected } : {}),
+      }], `${tool} ${railId} ${state}`);
+      const url = new URL(result.agenpas_url);
+      const token = url.searchParams.get('preview');
+      const read = (now) => readPreviewDescription({ token, purchaseId: PP, aud: url.origin, secret: SECRET, now });
+      if (expected?.quoteExpiresAtMs) {
+        assert.equal(read(expected.quoteExpiresAtMs - 1), 'checkout.example · 2 items · $46.00');
+        assert.equal(read(expected.quoteExpiresAtMs), 'checkout.example · 2 items');
+      } else if (expected === charged) {
+        assert.equal(read(Date.parse(early) + 1), 'checkout.example · 2 items · $41.23');
+      } else {
+        assert.equal(read(Date.now()), expected ? 'checkout.example · 2 items' : null);
+      }
+    }
+  }
+});
+
+test('a preview that cannot be built never blocks the buyer link: start_purchase and get_order answer with a plain link', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2099-01-01T00:00:00Z'));
+  const readBody = (id) => {
+    const body = gated(id);
+    body.next_action = { kind: 'approval', expires_at: GATED_DEADLINE, consent_required: true };
+    return { ...body, state: 'awaiting_buyer_authorization', totals: { currency: 'USD', our_price_minor: 1800, quoted_total_minor: 4600 },
+      detail: { ...body.detail, merchant_domain: 'checkout.example', quantity: 2, currency: 'USD', reap_quote_expires_at: GATED_DEADLINE,
+        buyer_step: { kind: 'approval', expires_at: GATED_DEADLINE, consent_required: true } } };
+  };
+  const surface = await build({ createRail: 'reap', orderRailId: RP, readBody });
+  t.mock.method(agenpasView, 'projectPurchaseView', () => { throw new Error('projector failed'); });
+  for (const [tool, params] of [['start_purchase', args()], ['get_order', { order_id: PP }]]) {
+    const result = await withEnv({ ...REAP_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => surface.callTool(tool, params, SESSION));
+    assert.ok(result.agenpas_url, tool);
+    const url = new URL(result.agenpas_url);
+    assert.equal(url.search, '', `${tool}: no preview`);
+    const token = new URLSearchParams(url.hash.slice(1)).get('t');
+    assert.equal(verifyLinkToken(token, { purchaseId: PP, aud: url.origin, secret: SECRET, now: Date.now() }).ok, true, tool);
+  }
+  assert.ok(agenpasView.projectPurchaseView.mock.calls.length >= 2, 'the throwing projector was reached');
+});
 
 test('AGENPAS_RAILS=a2a,reap WITHOUT AGENPAS_CONSENT_ENABLED: no Reap link (start_purchase and get_order byte-identical)', async () => {
   const reapCreate = await build({ createRail: 'reap' });
@@ -591,4 +703,53 @@ test('only an AgenPas-page step is handed our link: a card_choice with a URL of 
     const b = await (await build({ readBody: other })).callTool('get_order', { order_id: PP }, SESSION);
     assert.equal(Object.hasOwn(b.next_action, 'action_url'), false);
   });
+});
+
+// The Shop Pay rail (pivota-backend ADR-036): every buyer step is ON the AgenPas page (the Shop sign-in, the review and
+// Pay). The backend's view names them {kind: "wallet_sign_in" | "pay_confirm", expires_at} with no URL; the buyer's link is
+// the handoff, and only while AgenPas serves the rail (AGENPAS_RAILS with shop_pay, which needs AGENPAS_SHOP_PAY_ENABLED).
+const SP = 'sp_0123456789abcdef01234567';
+function shopPayStep(kind) {
+  return () => ({
+    purchase_id: PP, rail: 'shop_pay', executor: 'ucp_complete', rail_purchase_id: SP,
+    state: kind === 'wallet_sign_in' ? 'needs_payment_method' : 'awaiting_buyer_authorization',
+    rail_state: kind === 'wallet_sign_in' ? 'awaiting_shop_login' : 'awaiting_pay', created_at: '2026-12-11T00:00:00Z',
+    totals: { currency: 'USD', our_price_minor: 1800 }, poll_after_seconds: 5,
+    next_action: { kind, expires_at: GATED_DEADLINE },
+    detail: { id: SP, state: kind === 'wallet_sign_in' ? 'awaiting_shop_login' : 'awaiting_pay' },
+  });
+}
+const SHOP_PAY_ON = { ...ON_ALL, AGENPAS_RAILS: 'a2a,shop_pay', AGENPAS_CONSENT_ENABLED: '1', AGENPAS_SHOP_PAY_ENABLED: '1' };
+
+test('a Shop Pay step (sign-in or Pay) carries agenpas_url as its handoff while AgenPas serves the rail', async () => {
+  for (const kind of ['wallet_sign_in', 'pay_confirm']) {
+    const surface = await build({ readBody: shopPayStep(kind), orderRailId: SP });
+    await withEnv(SHOP_PAY_ON, async () => {
+      const o = await surface.callTool('get_order', { order_id: PP }, SESSION);
+      assert.equal(o.next_action.kind, kind);
+      assert.equal(typeof o.agenpas_url, 'string', kind);
+      assert.equal(o.next_action.action_url, o.agenpas_url, kind);
+    });
+  }
+});
+
+test('a Shop Pay step with the rail not served (its flag off, or not in AGENPAS_RAILS): no link at all, the answer as it was', async () => {
+  for (const env of [{ AGENPAS_SHOP_PAY_ENABLED: undefined }, { AGENPAS_RAILS: 'a2a' }]) {
+    const surface = await build({ readBody: shopPayStep('pay_confirm'), orderRailId: SP });
+    const without = await build({ readBody: shopPayStep('pay_confirm'), orderRailId: SP, withMinter: false });
+    await withEnv({ ...SHOP_PAY_ON, ...env }, async () => {
+      const o = await surface.callTool('get_order', { order_id: PP }, SESSION);
+      assert.equal(Object.hasOwn(o, 'agenpas_url'), false, JSON.stringify(env));
+      assert.deepEqual(o, await without.callTool('get_order', { order_id: PP }, SESSION));
+    });
+  }
+});
+
+test('start_purchase accepts payment_preference.rail shop_pay (the backend decides whether it opens), and still refuses others', async () => {
+  const { START_PURCHASE_INPUT_SCHEMA, startPurchaseArgumentProblems } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  assert.deepEqual(START_PURCHASE_INPUT_SCHEMA.properties.payment_preference.properties.rail.enum, ['reap', 'a2a', 'shop_pay']);
+  const ok = startPurchaseArgumentProblems({ ...args(), payment_preference: { rail: 'shop_pay' } });
+  assert.equal(ok.some((p) => p.field === 'payment_preference.rail'), false);
+  const bad = startPurchaseArgumentProblems({ ...args(), payment_preference: { rail: 'shoppay' } });
+  assert.equal(bad.some((p) => p.field === 'payment_preference.rail'), true);
 });

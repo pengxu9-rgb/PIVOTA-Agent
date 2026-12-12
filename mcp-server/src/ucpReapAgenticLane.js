@@ -956,7 +956,8 @@ function consentSwapFor({ view, state, now, env, agenpasConsent, purchaseId }) {
   }
   let minted = null;
   try {
-    minted = agenpasConsent.link(purchaseId);
+    // The owner-scoped Reap view has the same detail shape as the native purchase read.
+    minted = agenpasConsent.link(purchaseId, { rail: "reap", state: UNIFIED_STATE_FOR_REAP_STATE[state], detail: view });
   } catch {
     minted = null;
   }
