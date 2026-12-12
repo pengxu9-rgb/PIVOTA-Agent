@@ -30,21 +30,21 @@
  */
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
+const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 
 /*
- * THE GATEWAY'S OWN IDENTITY, for start_purchase's live door read only (src/services/startPurchaseDoorRead.js), on the
- * PURCHASE channel's own audience (src/server.js `getStartPurchaseGatewayIdentity`, PIVOTA_PURCHASE_OIDC_AUDIENCE).
- * The backend reads a `door_read` ONLY when this header carries the gateway's Google-signed Cloud Run identity token
- * (pivota-backend services/a2a_door_live_proof.py `from_gateway`): the agent's key and the buyer's token are the
- * CALLER's, so a read sent with them alone could be anyone's. Hence two rules here:
+ * THE GATEWAY'S OWN IDENTITY on EVERY purchase POST (create and prepare): src/services/gatewayPurchaseIdentity.js, on
+ * the PURCHASE channel's own audience (src/server.js `getStartPurchaseGatewayIdentity`, PIVOTA_PURCHASE_OIDC_AUDIENCE).
+ * Asked once per POST, before the request's abort timer; no token = no header, and the request goes as before.
+ * The backend also reads a `door_read` ONLY when this header carries the gateway's Google-signed Cloud Run identity
+ * token (pivota-backend services/a2a_door_live_proof.py `from_gateway`): the agent's key and the buyer's token are the
+ * CALLER's, so a read sent with them alone could be anyone's. Hence:
  *   - a `door_read` comes ONLY from `options.doorRead` (the tool's own reader); one inside `body` is always dropped;
- *   - the header is attached ONLY to a request that carries that read. No read, no token asked, no header.
- * No token (no metadata server, a timeout, an unsafe value): the read is dropped and the purchase goes as before.
+ *   - the read is sent only beside the header. No token (no metadata server, a timeout, an unsafe value): the read is
+ *     dropped and the purchase goes as before.
  */
-const GATEWAY_IDENTITY_HEADER = 'X-Pivota-Gateway-Identity';
-const IDENTITY_TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 // Longer than the read's 2 s: the backend create does more (eligibility, the catalog read, the click, one
 // transaction). Still well inside the edge's ~13 s first-byte limit, together with the 2 s read-back.
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -115,7 +115,7 @@ function railOf(purchaseId) {
  * @param {{
  *   baseUrl: string,
  *   authHeaders: () => object,
- *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // only for a live door read
+ *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
  *   logger?: { info?: Function, warn?: Function },
@@ -125,8 +125,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
   const baseUrl = String(deps.baseUrl || '').trim().replace(/\/+$/, '');
   const fetchImpl = typeof deps.fetchImpl === 'function' ? deps.fetchImpl : globalThis.fetch;
   const authHeaders = typeof deps.authHeaders === 'function' ? deps.authHeaders : () => ({});
-  const gatewayIdentity = deps.gatewayIdentity && typeof deps.gatewayIdentity.getToken === 'function'
-    ? deps.gatewayIdentity : null;
+  const gatewayIdentity = gatewayIdentityProvider(deps);
   const timeoutMs = clampTimeout(deps.timeoutMs);
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
 
@@ -163,21 +162,9 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return requestHeaders() !== null;
   }
 
-  /** The gateway's identity token, or null. Never throws; never logged. */
-  async function gatewayIdentityToken() {
-    if (!gatewayIdentity) return null;
-    let token;
-    try {
-      token = await gatewayIdentity.getToken();
-    } catch {
-      return null;
-    }
-    return typeof token === 'string' && token.length <= 8192 && IDENTITY_TOKEN_RE.test(token) ? token : null;
-  }
-
   /**
    * Open one purchase. Resolves a `{ kind, ... }`; never throws. `options.doorRead`: the tool's own live read of
-   * the chosen variant, sent (with the gateway's identity) only when an identity token is at hand.
+   * the chosen variant, sent only beside the gateway's identity header (see the header note).
    */
   async function startPurchase(body, options) {
     if (!isPlainObject(body)) return { kind: KIND.unavailable, code: 'invalid_body' };
@@ -196,23 +183,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
       sent = rest;
     }
     const doorRead = isPlainObject(options) && isPlainObject(options.doorRead) ? options.doorRead : null;
-    if (doorRead) {
-      const identity = await gatewayIdentityToken();
-      if (identity) {
-        sent = { ...sent, door_read: doorRead };
-        headers[GATEWAY_IDENTITY_HEADER] = identity;
-      } else {
-        log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
-      }
-    }
-    let payload;
-    try {
-      payload = JSON.stringify(sent);
-    } catch {
-      return { kind: KIND.unavailable, code: 'invalid_body' };
-    }
-
-    return post(AGENT_PURCHASES_PATH, payload, headers, body.product_url !== undefined);
+    return post(AGENT_PURCHASES_PATH, sent, headers, body.product_url !== undefined, doorRead);
   }
 
   /** The same authenticated private hop, with a fixed read-only route. No fallback to create. */
@@ -220,11 +191,26 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const headers = requestHeaders();
     if (!headers) return { kind: KIND.unauthenticated };
     if (!baseUrl || typeof fetchImpl !== 'function') return { kind: KIND.unavailable, code: 'unconfigured' };
-    return post(AGENT_PURCHASES_PATH + '/prepare', JSON.stringify(body), headers, true);
+    if (!isPlainObject(body)) return { kind: KIND.unavailable, code: 'invalid_body' };
+    return post(AGENT_PURCHASES_PATH + '/prepare', body, headers, true, null);
   }
 
-  async function post(path, payload, headers, linkRequest) {
+  /** ONE bounded POST. The gateway's identity is asked first (its own budget, outside this request's timer). */
+  async function post(path, body, headers, linkRequest, doorRead) {
     const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
+    const identity = await gatewayIdentityToken(gatewayIdentity);
+    let sent = body;
+    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    if (doorRead) {
+      if (identity) sent = { ...sent, door_read: doorRead };
+      else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
+    }
+    let payload;
+    try {
+      payload = JSON.stringify(sent);
+    } catch {
+      return { kind: KIND.unavailable, code: 'invalid_body' };
+    }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     const timer = setTimeout(() => controller.abort(), timeoutMs);
