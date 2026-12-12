@@ -30,6 +30,22 @@ const SCENARIOS = Object.freeze({
   // locked and waits; the approval terms first, then the buyer approves with the newest card or picks the other; then
   // the approval page, then the order.
   card_choice: { id: 'ap_000000000000000000000009' },
+  // The Shop Pay rail (AGENPAS_SHOP_PAY_ENABLED, with AGENPAS_CONSENT_ENABLED). shop_pay_sign_in: the sign-in step, its
+  // terms first (the fixture never opens Shop: its start answers "not available"). shop_pay: signed in, the review;
+  // the Pay tap is recorded, then the order is placed.
+  shop_pay_sign_in: { id: 'sp_000000000000000000000010' },
+  shop_pay: { id: 'sp_000000000000000000000011' },
+});
+
+// shop_pay: when each link tapped Pay (dev memory only).
+const shopPayTapped = new Map();
+const FIXTURE_SHOP_REVIEW = Object.freeze({
+  store_domain: 'merchant.example',
+  item: Object.freeze({ name: 'Sample Lip Gloss', variant: 'Rose 04', quantity: 1 }),
+  currency: 'USD', total_minor: 2349, subtotal_minor: 1800, shipping_minor: 399, tax_minor: 150,
+  ship_to: Object.freeze({ first_name: 'Sam', last_name: 'Placeholder', street_address: '1 Example Way', address_locality: 'Sample City',
+    address_region: 'CA', postal_code: '00000', address_country: 'US' }),
+  pay_with: 'Shop Pay · Visa •••• 4242', checkout_fingerprint: '0'.repeat(64), terms_version: 'fixture-terms-1',
 });
 
 // card_choice: which card each link confirmed, and when (dev memory only).
@@ -167,6 +183,29 @@ function consentPurchase(id, accepted, nowMs) {
   return body;
 }
 
+// The Shop Pay fixtures: the backend's unified body for its rail (page steps carry no URL).
+function shopPayPurchase(name, id, claims, accepted, nowMs) {
+  const shop = (state, extra) => ({ ...base(id, state, extra), rail: 'shop_pay', executor: 'ucp_complete', purchase_id: id, rail_purchase_id: id });
+  const deadline = new Date((claims.iat + 30 * 60) * 1000).toISOString();
+  if (name === 'shop_pay_sign_in') {
+    return shop('needs_payment_method', {
+      next_action: { kind: 'wallet_sign_in', expires_at: deadline },
+      consent: fixtureConsentBlock('wallet_sign_in', accepted.has('wallet_sign_in'), nowMs),
+    });
+  }
+  const tapped = shopPayTapped.get(addressKey(claims));
+  const signedIn = fixtureConsentBlock('wallet_sign_in', true, nowMs);
+  if (!tapped) return shop('awaiting_buyer_authorization', { next_action: { kind: 'pay_confirm', expires_at: deadline }, consent: signedIn });
+  const state = step(Math.max(0, nowMs / 1000 - tapped), [[0, 'awaiting_buyer_authorization'], [3, 'placing'], [8, 'completed']]);
+  if (state === 'completed') {
+    const body = shop(state, { order_reference: '#1011', poll_after_seconds: null, consent: signedIn });
+    // Shop Pay charges exactly the total the buyer tapped Pay on.
+    body.totals = { ...body.totals, final_total_minor: FIXTURE_SHOP_REVIEW.total_minor };
+    return body;
+  }
+  return shop(state, { consent: signedIn });
+}
+
 /** The fixture body for a verified link, or null for an id with no scenario. */
 function fixturePurchase(claims, { now, accepted } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
@@ -177,6 +216,9 @@ function fixturePurchase(claims, { now, accepted } = {}) {
   switch (name) {
     case 'consent':
       return consentPurchase(id, accepted instanceof Map ? accepted : new Map(), nowMs);
+    case 'shop_pay_sign_in':
+    case 'shop_pay':
+      return shopPayPurchase(name, id, claims, accepted instanceof Map ? accepted : new Map(), nowMs);
     case 'address_consent':
       return addressConsentPurchase(id, claims, accepted instanceof Map ? accepted : new Map(), nowMs);
     case 'happy': {
@@ -338,6 +380,27 @@ function createFixtures({ now } = {}) {
         if (given && given.cardId !== card.id) return { kind: 'closed', code: 'card_choice_closed' };
         if (!given) cardConfirmed.set(key, { cardId: card.id, at: clock() / 1000 });
         return { kind: 'accepted', purchase: fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }) };
+      },
+    }),
+    // The Shop Pay rail's backend calls, as the backend answers them (dev only). The sign-in never opens Shop here.
+    shopPay: Object.freeze({
+      async startLogin() { return { kind: 'unavailable', code: 'fixture_never_opens_shop' }; },
+      async finishLogin() { return { kind: 'refused', code: 'login_invalid', status: 400 }; },
+      async review(claims) {
+        if (scenarioForId(claims && claims.purchaseId) !== 'shop_pay' || shopPayTapped.has(addressKey(claims))) {
+          return { kind: 'refused', code: 'review_closed', status: 409 };
+        }
+        return { kind: 'ok', body: { ...FIXTURE_SHOP_REVIEW, purchase_id: claims.purchaseId, pay_by: new Date((claims.iat + 30 * 60) * 1000).toISOString() } };
+      },
+      async pay(claims, tap) {
+        if (scenarioForId(claims && claims.purchaseId) !== 'shop_pay' || shopPayTapped.has(addressKey(claims))) {
+          return { kind: 'refused', code: 'pay_closed', status: 409 };
+        }
+        if (tap.total_minor !== FIXTURE_SHOP_REVIEW.total_minor || tap.checkout_fingerprint !== FIXTURE_SHOP_REVIEW.checkout_fingerprint) {
+          return { kind: 'refused', code: 'pay_invalid', status: 400 };
+        }
+        shopPayTapped.set(addressKey(claims), clock() / 1000);
+        return { kind: 'ok', body: { accepted: true } };
       },
     }),
     consentWriter: Object.freeze({

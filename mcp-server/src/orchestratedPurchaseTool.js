@@ -146,7 +146,7 @@ export const START_PURCHASE_INPUT_SCHEMA = Object.freeze({
     shipping_address: PURCHASE_ADDRESS,
     payment_preference: {
       type: "object", additionalProperties: false,
-      properties: { rail: { type: "string", enum: ["reap", "a2a"], description: "Optional. Omitted, Pivota picks the rail." } },
+      properties: { rail: { type: "string", enum: ["reap", "a2a", "shop_pay"], description: "Optional. Omitted, Pivota picks the rail. shop_pay: the buyer pays with their Shop Pay wallet on Pivota's page, only where Pivota offers it (otherwise refused by name, nothing opened)." } },
     },
   },
 });
@@ -200,7 +200,8 @@ export function startPurchaseArgumentProblems(args) {
     need("shipping_address.country", !nonEmpty(address.country) || /^[A-Za-z]{2}$/.test(address.country.trim()), "must be two letters");
   }
   const rail = isPlainObject(args.payment_preference) ? args.payment_preference.rail : undefined;
-  need("payment_preference.rail", rail === undefined || rail === "reap" || rail === "a2a", "must be reap or a2a");
+  need("payment_preference.rail", rail === undefined || rail === "reap" || rail === "a2a" || rail === "shop_pay",
+    "must be reap, a2a or shop_pay");
   return problems;
 }
 

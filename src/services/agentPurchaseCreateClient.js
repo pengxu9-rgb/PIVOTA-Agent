@@ -51,9 +51,10 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 5000;
 const MIN_TIMEOUT_MS = 50;
 const MAX_BODY_CHARS = 64 * 1024;
-// A rail's own purchase id: the A2A rail's (`ap_`) or Reap's (`rp_`), each `<prefix><24 hex>`.
-const RAIL_PURCHASE_ID_RE = /^(?:ap|rp)_[0-9a-f]{24}$/;
-const RAIL_BY_PREFIX = Object.freeze({ ap_: 'a2a', rp_: 'reap' });
+// A rail's own purchase id: the A2A rail's (`ap_`), Reap's (`rp_`) or the Shop Pay rail's (`sp_`, ADR-036), each
+// `<prefix><24 hex>`.
+const RAIL_PURCHASE_ID_RE = /^(?:ap|rp|sp)_[0-9a-f]{24}$/;
+const RAIL_BY_PREFIX = Object.freeze({ ap_: 'a2a', rp_: 'reap', sp_: 'shop_pay' });
 const STATE_RE = /^[a-z_]{1,32}$/;
 
 // The backend's DEFINITE create refusals (routes/agent_commerce_reap.py `_REFUSAL_STATUS`, which the rail-neutral

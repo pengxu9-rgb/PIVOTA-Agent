@@ -704,3 +704,52 @@ test('only an AgenPas-page step is handed our link: a card_choice with a URL of 
     assert.equal(Object.hasOwn(b.next_action, 'action_url'), false);
   });
 });
+
+// The Shop Pay rail (pivota-backend ADR-036): every buyer step is ON the AgenPas page (the Shop sign-in, the review and
+// Pay). The backend's view names them {kind: "wallet_sign_in" | "pay_confirm", expires_at} with no URL; the buyer's link is
+// the handoff, and only while AgenPas serves the rail (AGENPAS_RAILS with shop_pay, which needs AGENPAS_SHOP_PAY_ENABLED).
+const SP = 'sp_0123456789abcdef01234567';
+function shopPayStep(kind) {
+  return () => ({
+    purchase_id: PP, rail: 'shop_pay', executor: 'ucp_complete', rail_purchase_id: SP,
+    state: kind === 'wallet_sign_in' ? 'needs_payment_method' : 'awaiting_buyer_authorization',
+    rail_state: kind === 'wallet_sign_in' ? 'awaiting_shop_login' : 'awaiting_pay', created_at: '2026-12-11T00:00:00Z',
+    totals: { currency: 'USD', our_price_minor: 1800 }, poll_after_seconds: 5,
+    next_action: { kind, expires_at: GATED_DEADLINE },
+    detail: { id: SP, state: kind === 'wallet_sign_in' ? 'awaiting_shop_login' : 'awaiting_pay' },
+  });
+}
+const SHOP_PAY_ON = { ...ON_ALL, AGENPAS_RAILS: 'a2a,shop_pay', AGENPAS_CONSENT_ENABLED: '1', AGENPAS_SHOP_PAY_ENABLED: '1' };
+
+test('a Shop Pay step (sign-in or Pay) carries agenpas_url as its handoff while AgenPas serves the rail', async () => {
+  for (const kind of ['wallet_sign_in', 'pay_confirm']) {
+    const surface = await build({ readBody: shopPayStep(kind), orderRailId: SP });
+    await withEnv(SHOP_PAY_ON, async () => {
+      const o = await surface.callTool('get_order', { order_id: PP }, SESSION);
+      assert.equal(o.next_action.kind, kind);
+      assert.equal(typeof o.agenpas_url, 'string', kind);
+      assert.equal(o.next_action.action_url, o.agenpas_url, kind);
+    });
+  }
+});
+
+test('a Shop Pay step with the rail not served (its flag off, or not in AGENPAS_RAILS): no link at all, the answer as it was', async () => {
+  for (const env of [{ AGENPAS_SHOP_PAY_ENABLED: undefined }, { AGENPAS_RAILS: 'a2a' }]) {
+    const surface = await build({ readBody: shopPayStep('pay_confirm'), orderRailId: SP });
+    const without = await build({ readBody: shopPayStep('pay_confirm'), orderRailId: SP, withMinter: false });
+    await withEnv({ ...SHOP_PAY_ON, ...env }, async () => {
+      const o = await surface.callTool('get_order', { order_id: PP }, SESSION);
+      assert.equal(Object.hasOwn(o, 'agenpas_url'), false, JSON.stringify(env));
+      assert.deepEqual(o, await without.callTool('get_order', { order_id: PP }, SESSION));
+    });
+  }
+});
+
+test('start_purchase accepts payment_preference.rail shop_pay (the backend decides whether it opens), and still refuses others', async () => {
+  const { START_PURCHASE_INPUT_SCHEMA, startPurchaseArgumentProblems } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  assert.deepEqual(START_PURCHASE_INPUT_SCHEMA.properties.payment_preference.properties.rail.enum, ['reap', 'a2a', 'shop_pay']);
+  const ok = startPurchaseArgumentProblems({ ...args(), payment_preference: { rail: 'shop_pay' } });
+  assert.equal(ok.some((p) => p.field === 'payment_preference.rail'), false);
+  const bad = startPurchaseArgumentProblems({ ...args(), payment_preference: { rail: 'shoppay' } });
+  assert.equal(bad.some((p) => p.field === 'payment_preference.rail'), true);
+});
