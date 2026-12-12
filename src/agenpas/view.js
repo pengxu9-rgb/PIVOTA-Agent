@@ -1120,6 +1120,12 @@ function buildView(body, {
   }
 
   let outcome = outcomeFor(state, codes);
+  // A signed link may already be open when reconciliation begins. The owner read
+  // can withhold the rail's private error code and still require polling only.
+  if (!terminal) {
+    if (src.reconciliation_required === true || detail.reconciliation_required === true) outcome = { ...HELD_COPY };
+    else if (src.retry_allowed === false || detail.retry_allowed === false) outcome = { ...OUTCOME_UNKNOWN_COPY };
+  }
   // A held purchase offers the buyer NO step, whatever the rail still lists: approving or adding a card on an order
   // that may already be on its way to the store is exactly what "don't try again" forbids.
   if (outcome && outcome.outcome_unknown) action = null;

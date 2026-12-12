@@ -6,6 +6,7 @@ const { createAgentPurchaseCreateClient } = require('../src/services/agentPurcha
 const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
 const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
+const { projectPurchaseView, consentToRecord } = require('../src/agenpas/view');
 
 const flags = {
   ORCHESTRATED_PURCHASE_TOOL_ENABLED: '1', AGENT_PURCHASE_ORDER_READ_ENABLED: '1',
@@ -265,4 +266,25 @@ test('a held start or owner read exposes polling only, even with a stale actiona
       assert.deepEqual(result.detail, { retry_allowed: false, ...(confirmed && { reconciliation_required: true }), contact_reentry_required: false });
     }
   }
+});
+
+test('an already open buyer page switches to checking while held and accepts a later confirmed order', () => {
+  const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true };
+  const stale = { ...purchase, state: 'awaiting_buyer_authorization',
+    next_action: { kind: 'approval', url: 'https://pay.example/approve', expires_at: '2999-01-01T00:00:00Z' } };
+  assert.equal(projectPurchaseView(stale, opts).action.kind, 'approval');
+  for (const flags of [{ reconciliation_required: true }, { detail: { retry_allowed: false } }]) {
+    for (const state of ['needs_payment_method', 'awaiting_buyer_authorization', 'locking', 'placing']) {
+      const body = { ...stale, ...flags, state };
+      const view = projectPurchaseView(body, opts);
+      assert.equal(view.screen, 'outcome_unknown');
+      assert.equal(view.outcome.retry_hint, false);
+      assert.equal(view.action, null);
+      assert.equal(view.poll_after_seconds, 5);
+      assert.equal(consentToRecord(body, opts), null);
+    }
+  }
+  const done = projectPurchaseView({ ...purchase, state: 'completed', order_reference: '101' }, opts);
+  assert.equal(done.screen, 'done');
+  assert.equal(done.order.reference, '101');
 });
