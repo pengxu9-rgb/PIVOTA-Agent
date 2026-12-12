@@ -119,6 +119,44 @@ describe('AgenPas routes in the gateway app', () => {
     }
   });
 
+  test('the AgenPas host admits exactly the registered assets and a chat preview link', async () => {
+    process.env.AGENPAS_ENABLED = '1';
+    process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+    process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    const app = require('../src/server');
+    const { mintAgenpasLink } = require('../src/agenpas/link');
+    // request() here has no HEAD; a chat app may send one before its GET.
+    const fetchAs = (method, p) => (method === 'head'
+      ? listening(app).then((srv) => supertest(srv).head(p).set('Host', 'agenpas.example'))
+      : request(app).get(p).set('Host', 'agenpas.example'));
+    const ASSETS = ['app.js', 'app.css', 'HankenGrotesk-Variable.woff2', 'agenpaz-lockup-light.svg', 'agenpaz-lockup-dark.svg',
+      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-link-preview-1200x630-white.png'];
+    for (const name of ASSETS) {
+      for (const method of ['get', 'head']) {
+        const res = await fetchAs(method, `/agenpas/assets/${name}`);
+        expect([name, method, res.status, res.headers['x-agenpas-guard']]).toEqual([name, method, 200, undefined]);
+      }
+    }
+    // Files in the folder that are not registered, and near-misses of registered names, stay at the front guard.
+    for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
+      const res = await request(app).get(`/agenpas/assets/${name}`).set('Host', 'agenpas.example');
+      expect([name, res.status, res.headers['x-agenpas-guard']]).toEqual([name, 404, 'front']);
+    }
+    // A chat app fetches the link without its fragment: the query passes the guard and the card carries the summary.
+    const { url } = mintAgenpasLink({ purchaseId: PID, agentId: 'agent_mount', userRef: 'usr_mount',
+      preview: { merchant: 'shop.example', quantity: 2, totalMinor: 12345, currency: 'COP' } });
+    const link = new URL(url);
+    expect(link.search).toMatch(/^\?preview=p2\./);
+    for (const method of ['get', 'head']) {
+      const res = await fetchAs(method, link.pathname + link.search);
+      expect([method, res.status, res.headers['x-agenpas-guard']]).toEqual([method, 200, undefined]);
+      if (method === 'get') {
+        // Intl puts a no-break space between the code and the amount.
+        expect(res.text).toMatch(/<meta property="og:description" content="shop\.example · 2 items · COP\s123\.45">/);
+      }
+    }
+  });
+
   test('the AgenPas host is exclusive: every non-AgenPas path is 404 there, and other hosts are unchanged', async () => {
     const app = require('../src/server');
     const OTHER_PATHS = ['/', '/index.html', '/health', '/api/merchant/disputes', '/mcp', '/agenpas/not-a-route'];

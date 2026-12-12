@@ -5,7 +5,7 @@
  *
  *   GET /agenpas/p/:purchaseId#t=<link token>      the buyer's page (HTML shell; the app is /agenpas/assets/app.js).
  *                                                  The token is in the FRAGMENT, which no browser sends: this route
- *                                                  never sees it, and serves the same shell for any well-formed id.
+ *                                                  sees only the optional read-only chat preview in the query string.
  *                                                  The page judges the link through the API (410 / 404 screens).
  *   GET /agenpas/api/p/:purchaseId                 JSON for the page: the SAFE projection (view.js). The token comes
  *                                                  ONLY in the `X-Agenpas-Link` header; a `?t=` query is ignored, so
@@ -15,7 +15,7 @@
  *                                                  side, never a URL from the browser. Token in `X-Agenpas-Link` only;
  *                                                  404 no_image when there is none or it cannot be fetched as a JPEG,
  *                                                  PNG or WebP. app.js turns the bytes into a data: URL.
- *   GET /agenpas/assets/app.js | app.css           the page's script and style (same origin: CSP 'self')
+ *   GET /agenpas/assets/:name                     exact ASSETS entries: script, style, header and preview art, font
  *   GET /agenpas/dev/start?scenario=<name>         LOCAL DEVELOPMENT ONLY (devFixtures.js): mints a fixture link
  *   POST /agenpas/api/p/:purchaseId/consent        ONLY while AGENPAS_CONSENT_ENABLED is on (off: not ours, and the
  *                                                  host guard refuses it): the buyer accepted the terms and privacy
@@ -56,7 +56,9 @@ const path = require('node:path');
 const express = require('express');
 
 const config = require('./config');
+const { checkoutHeader } = require('./checkoutHeader');
 const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./linkToken');
+const { readPreviewDescription } = require('./preview');
 const { hostedOrigins } = require('./hostedUrl');
 const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
 const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
@@ -90,10 +92,19 @@ function shownAnother(req, seal) {
 const { productImageUrlFor } = require('./productImage');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
+// The chat card's image. New artwork gets a new file name, so chat apps that cache images by URL fetch the new one.
+const PREVIEW_IMAGE = 'agenpaz-link-preview-1200x630-white.png';
 const ASSETS = Object.freeze({
   'app.js': 'text/javascript; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
+  'HankenGrotesk-Variable.woff2': 'font/woff2',
+  'agenpaz-lockup-light.svg': 'image/svg+xml',
+  'agenpaz-lockup-dark.svg': 'image/svg+xml',
+  'agenpaz-mark-light.svg': 'image/svg+xml',
+  'agenpaz-mark-dark.svg': 'image/svg+xml',
+  [PREVIEW_IMAGE]: 'image/png',
 });
+const ASSET_PATHS = new Set(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
 const LINK_HEADER = 'x-agenpas-link';
 const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 const READ_CACHE_MS = 2000;
@@ -223,6 +234,8 @@ function digest(value) {
 function loadAssets() {
   const out = {};
   for (const name of Object.keys(ASSETS)) out[name] = fs.readFileSync(path.join(ASSET_DIR, name));
+  // Keep the formatter and its caller in one cached script, including for already-open checkout pages.
+  out['app.js'] = Buffer.concat([fs.readFileSync(path.join(ASSET_DIR, 'money.js')), Buffer.from('\n'), out['app.js']]);
   return out;
 }
 
@@ -272,7 +285,15 @@ function setPageHeaders(res, env) {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 }
 
-const SHELL_HTML = `<!doctype html>
+function escapeAttribute(value) {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+// Chat clients read this initial HTML without running the buyer's checkout script.
+function checkoutHtml(origin, description) {
+  const title = 'Review your purchase on AgenPaz';
+  const image = `${origin}/agenpas/assets/${PREVIEW_IMAGE}`;
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -280,13 +301,22 @@ const SHELL_HTML = `<!doctype html>
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
-<title>AgenPaz</title>
+<title>${title}</title>
+<meta property="og:site_name" content="AgenPaz">
+<meta property="og:title" content="${title}">
+${description ? `<meta property="og:description" content="${escapeAttribute(description)}">` : ''}
+<meta property="og:image" content="${escapeAttribute(image)}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="AgenPaz. Secure checkout, started in chat.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
 <link rel="stylesheet" href="/agenpas/assets/app.css">
 <script src="/agenpas/assets/app.js" defer></script>
 </head>
 <body>
 <div class="shell">
-<header class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">AgenPaz</span><span class="brand-secure">Secure checkout</span></header>
+${checkoutHeader}
 <main id="app" aria-live="polite">
 <section class="card"><p class="muted">Loading your purchase…</p></section>
 </main>
@@ -296,6 +326,7 @@ const SHELL_HTML = `<!doctype html>
 </body>
 </html>
 `;
+}
 
 function messageHtml(title, body) {
   return `<!doctype html>
@@ -307,11 +338,12 @@ function messageHtml(title, body) {
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
 <title>AgenPaz</title>
+<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
 <link rel="stylesheet" href="/agenpas/assets/app.css">
 </head>
 <body>
 <div class="shell">
-<header class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">AgenPaz</span><span class="brand-secure">Secure checkout</span></header>
+${checkoutHeader}
 <main><section class="card"><h1>${title}</h1><p>${body}</p></section></main>
 </div>
 </body>
@@ -508,13 +540,17 @@ function createAgenpasRouter(deps = {}) {
     if (!type) return next('router');
     if (!assets) assets = loadAssets();
     setCommonHeaders(res);
+    if (req.params.name === PREVIEW_IMAGE) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('Content-Type', type);
     return res.status(200).send(assets[req.params.name]);
   });
 
   router.get('/agenpas/p/:purchaseId', (req, res) => {
-    setPageHeaders(res, envOf());
+    const env = envOf();
+    setPageHeaders(res, env);
     res.type('html');
     const purchaseId = req.params.purchaseId;
     if (!PURCHASE_ID_RE.test(purchaseId)) {
@@ -522,11 +558,14 @@ function createAgenpasRouter(deps = {}) {
       return res.status(404).send(PAGES.invalid);
     }
     // No secret: no link can be valid, so say so without loading the app.
-    if (!config.linkSecret(envOf())) {
+    const secret = config.linkSecret(env);
+    if (!secret) {
       logRefusal({ surface: 'page', reason: REASON.noSecret });
       return res.status(503).send(PAGES.unavailable);
     }
-    return res.status(200).send(SHELL_HTML);
+    const origin = config.publicBaseUrl(env);
+    const description = readPreviewDescription({ token: req.query.preview, purchaseId, aud: origin, secret, now: now() });
+    return res.status(200).send(checkoutHtml(origin, description));
   });
 
   const drawsShipTo = (req) => req.get(PAGE_SHOWS_HEADER) === 'ship-to';
@@ -1035,7 +1074,6 @@ const ADMITTED_PATHS = [
   /^\/agenpas\/p\/[A-Za-z0-9_-]{1,64}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp)_[0-9a-f]{24}\/image$/,
-  /^\/agenpas\/assets\/app\.(?:js|css)$/,
 ];
 const DEV_PATHS = [/^\/agenpas\/dev\/start$/];
 const UNSAFE_PATH_RE = /[%\\]|\.\.|\/\/|\/\.(?:\/|$)/;
@@ -1054,7 +1092,7 @@ function admitted(req, env) {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw));
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-  if (ADMITTED_PATHS.some((re) => re.test(raw))) return true;
+  if (ASSET_PATHS.has(raw) || ADMITTED_PATHS.some((re) => re.test(raw))) return true;
   return config.devFixturesEnabled(env) && isLoopbackHost(req) && DEV_PATHS.some((re) => re.test(raw));
 }
 

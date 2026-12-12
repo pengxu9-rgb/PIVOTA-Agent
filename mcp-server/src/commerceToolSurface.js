@@ -19,6 +19,7 @@ import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
 import { sanitizeResult } from "../../safety-kernel/src/protocol/resultSanitizer.js";
+import agenpasView from "../../src/agenpas/view.js";
 // The SHARED buyer/address/item intake — the SAME module the ACP REST door uses. See the BUYER INTAKE note
 // below the params mapping for what it fixes here and why it is imported rather than reimplemented.
 // (buyerIntake.js is jose-free by construction, so this import keeps mcp-server jose-free too.)
@@ -326,6 +327,54 @@ export function agenpasGetOrderSentence(minutes) {
 // AgenPas consent (docs/agenpas.md, "Terms and privacy consent"): one more sentence on start_purchase and get_order, ONLY
 // while AGENPAS_CONSENT_ENABLED is on and links are minted. Off, both descriptions are exactly as above.
 export const AGENPAS_CONSENT_SENTENCE = "When `next_action.consent_required` is true, the buyer first reads and accepts Pivota's Terms of Service and Privacy Policy on their AgenPaz page, which then opens the payment partner's page: give them `agenpas_url` (it is also `next_action.action_url`); there is no other link to that page. If the answer carries neither, the step is not available yet: poll again.";
+
+// Native reads wrap the Reap detail and expose next_action. UCP consent reads carry the same detail alone.
+function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
+  // ONLY THE QUOTE'S OWN EXPIRY ESTABLISHES A LIVE QUOTE. Reap may omit it (its spec does not require `expiresAt`),
+  // and then the backend's `approval_deadline`, and every step deadline built from it, is the hosted page's lifetime
+  // (pivota-backend routes/agent_commerce_reap.py, approval_deadline): about 15 minutes, against a quote that fails
+  // about 5 minutes in. So no quote expiry, no price.
+  if (detail.reap_quote_expires_at == null) return NaN;
+  const deadlines = [
+    detail.reap_quote_expires_at,
+    detail.approval_deadline,
+    action?.kind === "approval" ? action.expires_at : null,
+    detail.buyer_step?.kind === "approval" ? detail.buyer_step.expires_at : null,
+    detail.hosted_url_expires_at,
+  ].filter((value) => value != null);
+  // The earliest wins. An unreadable deadline withholds the price even when another field names a future instant.
+  return Math.min(...deadlines.map((value) => typeof value === "string" ? Date.parse(value) : NaN));
+}
+
+// Only the owner-scoped purchase read supplies public preview fields. The checkout projector validates the
+// seller domain, quantity and currency, and distinguishes a seller quote from Pivota's approval allowance.
+function agenpasMintInput(purchaseId, ctx, purchase) {
+  const input = { purchaseId, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref };
+  // The preview is optional: a purchase it cannot be built from still gets its buyer link, with no preview.
+  try {
+    return previewMintInput(input, purchase);
+  } catch {
+    return input;
+  }
+}
+
+function previewMintInput(input, purchase) {
+  if (!purchase?.detail) return input;
+  const view = agenpasView.projectPurchaseView(purchase, { purchaseId: input.purchaseId });
+  if (!view.merchant_domain) return input;
+  const preview = { merchant: view.merchant_domain };
+  if (view.quantity !== null) preview.quantity = view.quantity;
+  if (view.currency && view.state === "completed" && view.amounts.final_total_minor !== null) {
+    Object.assign(preview, { totalMinor: view.amounts.final_total_minor, currency: view.currency });
+  } else if (view.currency && view.state === "awaiting_buyer_authorization" && view.amounts.ceiling === "quote"
+      && view.amounts.quoted_total_minor !== null) {
+    const quoteExpiresAtMs = reapPreviewQuoteExpiryMs(purchase);
+    if (quoteExpiresAtMs > Date.now()) {
+      Object.assign(preview, { totalMinor: view.amounts.quoted_total_minor, currency: view.currency, quoteExpiresAtMs });
+    }
+  }
+  return { ...input, preview };
+}
 // The UCP create_checkout description gains this ONLY while the Reap lane creates AND AgenPas serves the Reap rail
 // (AGENPAS_CONSENT_ENABLED + AGENPAS_RAILS with reap + links minted). Off, tools/list is byte-identical.
 export const AGENPAS_UCP_REAP_CONSENT_SENTENCE = "On the Reap route, while Pivota's consent step is on, a requires_escalation checkout's continue_url is the buyer's own Pivota page (AgenPaz): the buyer reads and accepts Pivota's Terms of Service and Privacy Policy there, and that page opens the payment partner's card or approval page. Send the buyer to continue_url as usual; expires_at is the earlier of the step's deadline and that link's.";
@@ -960,7 +1009,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
    */
   function withAgenpasUrl(out, agenpasLink, ctx) {
     if (!agenpasLink || typeof agenpasLink.mint !== "function" || !isPlainObject(out)) return out;
-    const input = { purchaseId: out.order_id, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref };
+    const input = agenpasMintInput(out.order_id, ctx, out);
     // CONSENT GATED (AGENPAS_CONSENT_ENABLED on, and the backend withheld the partner's page until the buyer accepts
     // the terms: `next_action.consent_required` and no URL), or a step on the AgenPas page itself (the A2A card choice,
     // `kind: "card_choice"`; isAgenpasPageAction). The buyer's way on is THIS link, so it also goes in the action's
@@ -1081,9 +1130,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const link = orchestratedPurchase && orchestratedPurchase.agenpasLink;
     if (!agenpasReapConsentGateOn()) return null;
     return Object.freeze({
-      link: (purchaseId) => {
+      link: (purchaseId, purchase) => {
         try {
-          const minted = link.mintLink({ purchaseId, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref });
+          const minted = link.mintLink(agenpasMintInput(purchaseId, ctx, purchase));
           return minted && typeof minted.url === "string" && Number.isSafeInteger(minted.expiresAt) ? minted : null;
         } catch {
           return null;
