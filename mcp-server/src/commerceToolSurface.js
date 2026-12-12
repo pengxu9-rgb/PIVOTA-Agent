@@ -991,6 +991,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       executor: memoizedProductReads(executor),
       createClient: orchestratedPurchase && orchestratedPurchase.createClient,
       readClient: orchestratedPurchase && orchestratedPurchase.readClient,
+      doorReader: orchestratedPurchase && orchestratedPurchase.doorReader,
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });

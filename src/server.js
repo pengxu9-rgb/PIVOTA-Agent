@@ -32287,8 +32287,23 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // Asked ONLY for a request carrying start_purchase's live door read; built on that first ask.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
+}
+
+// The gateway's own Cloud Run identity token, sent with start_purchase's live door read so the backend can tell the
+// read is the gateway's and not a caller's (pivota-backend services/a2a_door_live_proof.py `from_gateway`). The
+// PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE = the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE),
+// never the ops read's: a token minted for one must not open the other. Unset = no token = no read sent. Built on
+// its first ask, never at startup.
+let _startPurchaseGatewayIdentity;
+function getStartPurchaseGatewayIdentity() {
+  if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' });
+  return _startPurchaseGatewayIdentity;
 }
 
 // AgenPas (docs/agenpas.md): the buyer's page reads a purchase server-to-server on the buyer's behalf, for the
@@ -32513,6 +32528,21 @@ function ucpLiveReaderDeps(maxConcurrent, { maxPerHost, readClass } = {}) {
       ...(maxPerHost ? { maxPerHost } : {}),
     }),
   };
+}
+
+// start_purchase's live door read of the chosen variant (src/services/startPurchaseDoorRead.js). Used only while
+// START_PURCHASE_DOOR_READ_ENABLED is on (mcp-server/src/orchestratedPurchaseTool.js asks the flag first); built on
+// its first read. Its own lookup pool (4), at most ONE lookup per store in flight, and the host budget's reserved
+// `cart` class: a purchase's read is not queued behind browsing reads.
+let _startPurchaseDoorReader;
+function getStartPurchaseDoorReader() {
+  if (_startPurchaseDoorReader) return _startPurchaseDoorReader;
+  const { createStartPurchaseDoorReader } = require('./services/startPurchaseDoorRead');
+  _startPurchaseDoorReader = createStartPurchaseDoorReader({
+    core: ucpLiveReaderDeps(4, { maxPerHost: 1, readClass: 'cart' }).core,
+    log: (event, fields) => logger.info({ event, ...fields }, event),
+  });
+  return _startPurchaseDoorReader;
 }
 
 // UCP live search-card read (search_catalog). Same lazy, off-by-default construction; its own flag.
@@ -34767,6 +34797,11 @@ async function getCommerceRemoteMcpAdapter() {
         orchestratedPurchase: {
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
+          // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
+          // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
+          // Built on its first read (getStartPurchaseDoorReader), never at startup: off, nothing is constructed.
+          doorReader: { readVariant: (input) => getStartPurchaseDoorReader().readVariant(input) },
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
           agenpasLink: require('./agenpas/link').createAgenpasLinkMinter(),
         },
