@@ -32294,14 +32294,15 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
 }
 
 // The gateway's own Cloud Run identity token, sent with start_purchase's live door read so the backend can tell the
-// read is the gateway's and not a caller's (pivota-backend services/a2a_door_live_proof.py `from_gateway`). Same
-// audience env as the ops purchasability read (PIVOTA_OPS_OIDC_AUDIENCE = the backend's OPS_GATEWAY_OIDC_AUDIENCE);
-// unset = no token = no read sent. Built on its first ask, never at startup.
+// read is the gateway's and not a caller's (pivota-backend services/a2a_door_live_proof.py `from_gateway`). The
+// PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE = the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE),
+// never the ops read's: a token minted for one must not open the other. Unset = no token = no read sent. Built on
+// its first ask, never at startup.
 let _startPurchaseGatewayIdentity;
 function getStartPurchaseGatewayIdentity() {
   if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
   const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
-  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' });
+  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' });
   return _startPurchaseGatewayIdentity;
 }
 

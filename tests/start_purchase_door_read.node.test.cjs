@@ -454,14 +454,15 @@ test('server.js builds the door reader lazily, one lookup per store, in the rese
   assert.match(src, /doorReader: \{ readVariant: \(input\) => getStartPurchaseDoorReader\(\)\.readVariant\(input\) \}/);
 });
 
-test('server.js gives the create client the gateway identity lazily, on the ops audience env', () => {
+test('server.js gives the create client the gateway identity lazily, on the PURCHASE audience env (never the ops one)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const client = src.slice(src.indexOf('function buildAgentPurchaseCreateClient('));
   assert.match(client.slice(0, client.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
   const fn = src.slice(src.indexOf('function getStartPurchaseGatewayIdentity()'));
   const body = fn.slice(0, fn.indexOf('\n}\n'));
   assert.match(body, /if \(_startPurchaseGatewayIdentity\) return _startPurchaseGatewayIdentity;/);
-  assert.match(body, /createRefreshingCloudRunIdTokenProvider\(\{ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' \}\)/);
+  assert.match(body, /createRefreshingCloudRunIdTokenProvider\(\{ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' \}\)/);
+  assert.doesNotMatch(body, /PIVOTA_OPS_OIDC_AUDIENCE/);
   assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 2, 'defined once, asked only by the create client');
   // The read client (and every other backend client) carries no gateway identity.
   assert.equal((src.match(/gatewayIdentity:/g) || []).length, 1);

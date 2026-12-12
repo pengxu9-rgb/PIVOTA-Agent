@@ -34,7 +34,8 @@ const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 
 /*
- * THE GATEWAY'S OWN IDENTITY, for start_purchase's live door read only (src/services/startPurchaseDoorRead.js).
+ * THE GATEWAY'S OWN IDENTITY, for start_purchase's live door read only (src/services/startPurchaseDoorRead.js), on the
+ * PURCHASE channel's own audience (src/server.js `getStartPurchaseGatewayIdentity`, PIVOTA_PURCHASE_OIDC_AUDIENCE).
  * The backend reads a `door_read` ONLY when this header carries the gateway's Google-signed Cloud Run identity token
  * (pivota-backend services/a2a_door_live_proof.py `from_gateway`): the agent's key and the buyer's token are the
  * CALLER's, so a read sent with them alone could be anyone's. Hence two rules here:
