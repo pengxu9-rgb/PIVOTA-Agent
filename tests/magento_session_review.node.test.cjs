@@ -58,10 +58,9 @@ test('same-session review in isolated Chromium', { skip: process.env.MAGENTO_SES
       assert(Object.isFrozen(quote));
       await change();
       return { status: 'approved', quote, page, expiresAt: Date.now() + 30000,
-        async prepareFields() {
+        async prepareFields(targets) {
           writes++;
-          for (const title of fields) await page.frameLocator(
-            'iframe[title="Secure Credit Card Frame - ' + title + '"]').getByLabel('nonpayment-marker').fill('fixture-only');
+          for (const key of ['number', 'expiry', 'securityCode']) await targets[key].fill('fixture-only');
           return 'prepared';
         }, ...patch };
     } };
@@ -126,6 +125,121 @@ test('same-session review in isolated Chromium', { skip: process.env.MAGENTO_SES
     const session = await pinSparkFunReview(page, item, { provider });
     await assert.rejects(session.handoff(), { message: 'provider_outcome_unknown' });
     await assert.rejects(session.handoff(), /review_closed/);
+  });
+  // The trusted adapter holds a single purchase and authorization. Its relay
+  // fixtures exchange only nonpayment markers with a mock checkout service.
+  function routes(events, { local = 'ready', proof = {}, terms = {}, onVerify, onWrite, onRelay } = {}) {
+    return { page, async authorize(quote) {
+      events.push('authorize');
+      const approval = { page, quote, status: 'approved', expiresAt: Date.now() + 30000,
+        async checkLocal() { events.push('preflight'); return local; },
+        async prepareFields(targets) {
+          events.push('local');
+          if (onWrite) return onWrite(targets);
+          for (const element of Object.values(targets)) await element.fill('local-marker');
+          return 'prepared';
+        },
+        agenzo: {
+          async verifyCart() {
+            events.push('recover');
+            if (onVerify) await onVerify();
+            return { status: 'verified', approval, terms: { ...quote, ...terms },
+              buyerAndDestinationMatch: true, expiresAt: Date.now() + 30000, ...proof };
+          },
+          async setup(verified) {
+            assert.equal(verified.approval, approval);
+            events.push('relay');
+            return onRelay ? onRelay(verified.terms) : 'confirmation_required';
+          },
+        },
+      };
+      return approval;
+    } };
+  }
+  async function attempt(route, options = {}, configure) {
+    await start();
+    const events = [];
+    if (configure) await configure();
+    const session = await pinSparkFunReview(page, item, { provider: routes(events, options), route });
+    let outcome;
+    try { outcome = await session.handoff(); } catch (error) { outcome = error.message; }
+    await assert.rejects(session.handoff(), /review_closed/);
+    assert.equal(await page.title(), '');
+    return [outcome, ...events];
+  }
+  await t.test('defaults to local and never calls the relay after a successful fill', async () => {
+    assert.deepEqual(await attempt(undefined), ['prepared_not_submitted', 'authorize', 'preflight', 'local']);
+    assert.deepEqual(await count(), fields.map(() => 'local-marker'));
+  });
+  await t.test('Agenzo only skips local; no change to the local inputs', async () => {
+    assert.deepEqual(await attempt('agenzo_only'), ['agenzo_confirmation_required', 'authorize', 'recover', 'relay']);
+    assert.deepEqual(await count(), ['', '', '']);
+  });
+  await t.test('unsupported local adapter switches exactly once under the same approval', async () => {
+    assert.deepEqual(await attempt('local_first', { local: 'unsupported' }),
+      ['agenzo_confirmation_required', 'authorize', 'preflight', 'recover', 'relay']);
+  });
+  await t.test('a read-only hosted input triggers fallback before any write', async () => {
+    const lock = () => page.frameLocator('iframe').last().getByLabel('nonpayment-marker')
+      .evaluate(input => { input.readOnly = true; });
+    assert.deepEqual(await attempt('local_first', {}, lock),
+      ['agenzo_confirmation_required', 'authorize', 'recover', 'relay']);
+    assert.deepEqual(await count(), ['', '', '']);
+  });
+  await t.test('local-only never forwards and inconclusive readiness stops', async () => {
+    assert.deepEqual(await attempt('local_only', { local: 'unsupported' }),
+      ['local_unavailable', 'authorize', 'preflight']);
+    assert.deepEqual(await attempt('local_first', { local: 'unknown' }),
+      ['local_check_inconclusive', 'authorize', 'preflight']);
+  });
+  for (const [name, config] of [
+    ['empty cart', { proof: { status: 'empty' } }], ['unbound approval', { proof: { approval: {} } }],
+    ['buyer mismatch', { proof: { buyerAndDestinationMatch: false } }], ['changed total', { terms: { total: 988 } }],
+    ['changed merchant', { terms: { merchant: 'other.example' } }], ['changed item', { terms: { item: 'Other' } }],
+  ]) {
+    await t.test('relay refuses ' + name, async () => {
+      assert.deepEqual(await attempt('local_first', { local: 'unsupported', ...config }),
+        ['agenzo_cart_unverified', 'authorize', 'preflight', 'recover']);
+    });
+  }
+  await t.test('expired recovery or a late change in the original page stops the relay', async () => {
+    assert.deepEqual(await attempt('agenzo_only', { proof: { expiresAt: 0 } }),
+      ['approval_expired', 'authorize', 'recover']);
+    assert.deepEqual(await attempt('agenzo_only', { onVerify: () => page.locator('.grand .amount')
+      .evaluate(el => { el.textContent = '$99.00'; }) }), ['review_invalidated', 'authorize', 'recover']);
+  });
+  await t.test('first write, partial fill, rejection and timeout never fall back', async () => {
+    for (const onWrite of [async () => 'unsupported', async () => 'declined',
+      async targets => { await targets.number.fill('partial'); throw Error('private'); }]) {
+      assert.deepEqual(await attempt('local_first', { onWrite }),
+        ['provider_outcome_unknown', 'authorize', 'preflight', 'local']);
+    }
+    assert.deepEqual(await count(), ['partial', '', '']);
+  });
+  await t.test('a relay error cannot loop back to local entry', async () => {
+    assert.deepEqual(await attempt('agenzo_only', { onRelay: () => { throw Error('private'); } }),
+      ['provider_outcome_unknown', 'authorize', 'recover', 'relay']);
+  });
+  await t.test('offline local fallback reaches the Python A2A checkout setup exactly once',
+    { skip: !process.env.MAGENTO_TEST_BACKEND }, async () => {
+      const { spawnSync } = require('node:child_process');
+      const path = require('node:path');
+      const onRelay = terms => {
+        const fixture = path.resolve(__dirname, '../integrations/magento-sandbox/relay_fixture.py');
+        const result = spawnSync(process.env.MAGENTO_TEST_PYTHON || 'python3', [fixture], {
+          cwd: process.env.MAGENTO_TEST_BACKEND, input: JSON.stringify(terms), timeout: 15000,
+          env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8',
+        });
+        if (result.status !== 0 || result.stdout.trim().split('\n').pop() !== 'confirmation_required')
+          throw new Error('offline_relay_failed');
+        return 'confirmation_required';
+      };
+      assert.deepEqual(await attempt('local_first', { local: 'unsupported', onRelay }),
+        ['agenzo_confirmation_required', 'authorize', 'preflight', 'recover', 'relay']);
+      assert.deepEqual(await count(), ['', '', '']);
+    });
+  await t.test('unknown policy fails before authorization', async () => {
+    await assert.rejects(pinSparkFunReview(page, item, { route: 'retry' }), /invalid_route/);
   });
   assert.equal(writes, 1);
   assert.deepEqual(await count(), ['', '', '']);

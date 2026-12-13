@@ -2,7 +2,8 @@
 
 // A local capability, never an HTTP endpoint. The owner retains its own Playwright
 // page from cart creation. No profile, browser handle or cookies cross the handoff.
-async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 300000 } = {}) {
+async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 300000, route = 'local_first' } = {}) {
+  if (!['local_first', 'local_only', 'agenzo_only'].includes(route)) throw new Error('invalid_route');
   const url = 'https://www.sparkfun.com/checkout/#payment';
   const processor = 'https://assets.braintreegateway.com';
   const titles = ['Credit Card Number', 'Expiration Date', 'CVV'];
@@ -11,6 +12,7 @@ async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 3000
   const context = page.context();
   const deadline = Date.now() + ttlMs;
   const anchors = [];
+  const disposables = [];
   let state = 'initial';
   let invalid = false;
 
@@ -89,7 +91,7 @@ async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 3000
 
   async function release() {
     page.off('framenavigated', boundary);
-    await Promise.allSettled(anchors.splice(0).map(anchor => anchor.dispose()));
+    await Promise.allSettled([...anchors.splice(0), ...disposables.splice(0)].map(anchor => anchor.dispose()));
   }
   async function validate(first = false) {
     try { await verify(first); }
@@ -100,6 +102,74 @@ async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 3000
         'price_format', 'totals_changed', 'payment_changed', 'untrusted_field', 'field_not_empty'];
       fail(safe.includes(err.message) ? err.message : 'review_unavailable');
     }
+  }
+
+  // Preflight is read-only. Only a known lack of support or a non-editable
+  // field permits switching routes. A changed frame or uncertain outcome stops.
+  async function localTargets() {
+    const inputs = [];
+    try {
+      for (const title of titles) {
+        const field = card.locator('iframe[title="Secure Credit Card Frame - ' + title + '"]:visible')
+          .contentFrame().locator('input:visible');
+        if (await field.count() !== 1) return null;
+        const input = await field.elementHandle(timeout);
+        inputs.push(input);
+        if (!await input.isEditable(timeout)) return null;
+      }
+      const [number, expiry, securityCode] = inputs;
+      return Object.freeze({ number, expiry, securityCode });
+    } finally {
+      // Keep the original element handles until release, even on partial resolution.
+      disposables.push(...inputs);
+    }
+  }
+
+  async function prepare(approval) {
+    const expiry = approval.expiresAt;
+    const fresh = () => {
+      checkPage();
+      requireMatch(state === 'authorizing' && provider.page === page && approval.page === page &&
+        approval.quote === quote && approval.status === 'approved' && expiry === approval.expiresAt,
+      'approval_mismatch');
+      return Date.now() < expiry;
+    };
+    if (!fresh()) return 'approval_expired';
+    if (route !== 'agenzo_only' && typeof approval.prepareFields === 'function') {
+      const targets = await localTargets();
+      if (targets) {
+        // This hook only checks local support. Neither a write nor a token
+        // handoff is permitted until prepareFields is called.
+        const readiness = approval.checkLocal ? await approval.checkLocal() : 'ready';
+        if (readiness === 'ready') {
+          await validate();
+          if (!fresh()) return 'approval_expired';
+          state = 'preparing';
+          // Irreversible boundary for routing: never try a second route beyond here.
+          const outcome = await approval.prepareFields(targets);
+          return outcome === 'prepared' ? 'prepared_not_submitted' : 'provider_outcome_unknown';
+        }
+        if (readiness !== 'unsupported') return 'local_check_inconclusive';
+      }
+    }
+    if (route === 'local_only') return 'local_unavailable';
+    const relay = approval.agenzo;
+    if (!relay || typeof relay.verifyCart !== 'function' || typeof relay.setup !== 'function')
+      return 'agenzo_unavailable';
+    await validate();
+    if (!fresh()) return 'approval_expired';
+    // A bare Magento checkout URL loses the cart. The trusted relay must
+    // independently recover and verify a checkout bound to this authorization.
+    const proof = await relay.verifyCart();
+    await validate();
+    if (!proof || proof.status !== 'verified' || proof.approval !== approval ||
+        proof.buyerAndDestinationMatch !== true || !proof.terms ||
+        !Object.keys(quote).every(key => proof.terms[key] === quote[key]) ||
+        !Number.isSafeInteger(proof.expiresAt) || approval.agenzo !== relay) return 'agenzo_cart_unverified';
+    if (!fresh() || proof.expiresAt <= Date.now()) return 'approval_expired';
+    state = 'relaying';
+    const outcome = await relay.setup(proof);
+    return outcome === 'confirmation_required' ? 'agenzo_confirmation_required' : 'provider_outcome_unknown';
   }
 
   page.on('framenavigated', boundary);
@@ -119,7 +189,7 @@ async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 3000
       state = 'closed';
       await release();
     },
-    // Only a provider already operating the same page can implement this contract.
+    // The trusted browser owner selects one route under a single approval.
     // No URL-only relay, raw token arguments, or order submission. Never retry an
     // uncertain handoff. A second attempt needs a new review and authorization.
     async handoff() {
@@ -134,17 +204,10 @@ async function pinSparkFunReview(page, expected, { provider = null, ttlMs = 3000
         const approval = await provider.authorize(quote);
         if (state !== 'authorizing') return 'review_closed';
         if (!approval || approval.status !== 'approved') return 'approval_not_granted';
-        if (approval.page !== page || approval.quote !== quote || typeof approval.prepareFields !== 'function' ||
+        if (approval.page !== page || approval.quote !== quote ||
             !Number.isSafeInteger(approval.expiresAt)) return 'approval_mismatch';
         await validate();
-        if (approval.expiresAt <= Date.now()) return 'approval_expired';
-        requireMatch(provider.page === page && approval.page === page, 'session_changed');
-        checkPage();
-        state = 'preparing';
-        // The trusted provider owns verification, single-use redemption and any
-        // field entry. This module neither takes credentials nor clicks Place Order.
-        const outcome = await approval.prepareFields();
-        return outcome === 'prepared' ? 'prepared_not_submitted' : 'provider_outcome_unknown';
+        return await prepare(approval);
       } catch (err) {
         if (!started && err.message === 'same_session_provider_required') fail(err.message);
         if (state === 'closed') fail('review_invalidated');
