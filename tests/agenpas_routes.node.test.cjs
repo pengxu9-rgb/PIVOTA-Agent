@@ -121,7 +121,7 @@ test('flag off (default): every /agenpas path answers byte-identically to an app
 
 test('on: paths that are not AgenPas routes, other methods, and another host still fall through', async () => {
   const a = app();
-  for (const p of ['/agenpas/anything', '/agenpas/assets/other.js', '/AGENPAS/p/x', '/other']) {
+  for (const p of ['/agenpas/anything', '/agenpas/assets/other.js', '/agenpas/assets/visa-review.js', '/AGENPAS/p/x', '/other']) {
     const res = await request(a).get(p);
     assert.equal(res.status, 404);
     assert.equal(res.body.error, 'NOT_FOUND', p);
