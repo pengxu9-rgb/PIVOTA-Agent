@@ -6,10 +6,17 @@ const PORTAL_ORIGINS = new Set(['https://developer.pivota.cc', 'https://agents.p
 const HEADERS = ['content-type', 'x-agent-api-key'];
 
 // The portal runs on two branded hosts. Neither belongs in the gateway-wide,
-// credentialed allowlist. Only the sandbox's branded MCP endpoint opts in.
+// credentialed allowlist. Each sandbox path enforces its own methods and headers.
+function brandedSandbox(req) {
+  return /^sandbox\.mcp\.pivota\.cc(?::443)?$/i.test(req.headers.host || '') && isSandbox();
+}
+
+function portalOrigin(origin) {
+  return PORTAL_ORIGINS.has(origin);
+}
+
 function matches(req) {
-  return PORTAL_ORIGINS.has(req.headers.origin) && req.path === '/mcp' &&
-    /^sandbox\.mcp\.pivota\.cc(?::443)?$/i.test(req.headers.host || '') && isSandbox();
+  return portalOrigin(req.headers.origin) && req.path === '/mcp' && brandedSandbox(req);
 }
 
 // Called before the general CORS policy. POST gets no browser access until
@@ -40,4 +47,4 @@ function searchOnly(req, res, next) {
   return next();
 }
 
-module.exports = { matches, preflight, searchOnly };
+module.exports = { matches, preflight, searchOnly, brandedSandbox, portalOrigin };

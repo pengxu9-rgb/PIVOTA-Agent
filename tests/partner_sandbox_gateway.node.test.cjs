@@ -186,16 +186,45 @@ const SAFE_SANDBOX = {
 };
 
 /** Require src/server.js in a child with exactly `extra` over a scrubbed env; it never listens (require.main). */
-function loadServerWith(extra) {
+function loadServerWith(extra, probe = "require('./src/server'); process.exit(0)") {
   const env = {};
   for (const key of ['PATH', 'HOME', 'TMPDIR', 'NODE_OPTIONS', 'LOWGUARD_LOG', 'LOWGUARD_TAG']) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   Object.assign(env, extra);
-  return spawnSync(process.execPath, ['-e', "require('./src/server'); process.exit(0)"], {
+  return spawnSync(process.execPath, ['-e', probe], {
     cwd: REPO, env, encoding: 'utf8', timeout: 90_000,
   });
 }
+
+test('sandbox example GET is reachable through the real server before general CORS', () => {
+  const result = loadServerWith({
+    ...SAFE_SANDBOX, AGENT_CHECKOUT_STRICT: '1', ORCHESTRATED_PURCHASE_TOOL_ENABLED: '1',
+  }, `
+    const assert = require('node:assert/strict');
+    const request = require('supertest');
+    const key = 'ak_test_' + 'a'.repeat(64);
+    const origin = 'https://developer.pivota.cc';
+    let checked = false;
+    global.fetch = async (url, init) => {
+      assert.equal(url, process.env.PIVOTA_API_BASE + '/agent/v2/commerce/purchases/sandbox/examples');
+      assert.equal(init.headers['X-API-Key'], key);
+      checked = true;
+      return { status: 200, json: async () => ({ sandbox: true, examples: [], reason: 'no_verified_examples' }) };
+    };
+    const app = require('./src/server');
+    (async () => {
+      const res = await request(app).get('/sandbox/checkout-examples')
+        .set('Host', 'sandbox.mcp.pivota.cc').set('Origin', origin).set('X-Agent-API-Key', key).expect(200);
+      assert.equal(res.headers['access-control-allow-origin'], origin);
+      assert.equal(res.headers['x-pivota-env'], 'sandbox');
+      assert.equal(res.body.reason, 'no_verified_examples');
+      assert.ok(checked);
+      process.exit(0);
+    })().catch(error => { console.error(error.message); process.exit(1); });
+  `);
+  assert.equal(result.status, 0, result.stderr.slice(-2000));
+});
 
 test('boot: src/server.js refuses to load an unsafe sandbox config, naming the settings, never the values', () => {
   const SECRET = 'S3CRETbootvalue';

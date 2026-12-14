@@ -39214,6 +39214,15 @@ const AURORA_CHATBOX_ORIGINS = new Set([
 const agenpasHostGuard = require('./agenpas/router').createAgenpasHostGuard();
 app.use(agenpasHostGuard.front);
 
+// Give this one read the portal's narrow, non-credentialed CORS rules before general CORS.
+if (require('./config/sandbox').isSandbox()) {
+  require('./services/sandboxCheckoutExamples').mountSandboxCheckoutExamples(app, {
+    baseUrl: PIVOTA_API_BASE,
+    fetchImpl: privateBackendHop.wrapFetch(),
+    enabled: () => isAgentCheckoutStrictEnabled() && process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED === '1',
+  });
+}
+
 // CORS configuration - allow UI to call Gateway
 // NOTE: Must run BEFORE body parsing so browser clients still receive CORS headers
 // even when JSON parsing fails (otherwise Aurora Chatbox sees "No Access-Control-Allow-Origin").
