@@ -1,7 +1,8 @@
-# Build and push gateway:<sha> on every push to main. BUILD ONLY: it deploys nothing.
+# Image builds remain independent. Production is restricted to a separate marker-only
+# PR, exact merge tests, protected environment and dedicated keyless deploy identity.
+# See docs/runbooks/gateway_release_pr.md. Both gates are disabled by default.
 #
-# The gateway service still never deploys on merge (pivota-backend infra/gcp/deploy_gateway.sh is
-# the deploy). What this removes is the hand BUILD: every Cloud Run Job on the gateway image
+# The build identity only publishes an image. Every Cloud Run Job on the gateway image
 # (relgraph-sync, relgraph-health, the seed sentinel, ...) is re-imaged with
 # `pivota-backend infra/gcp/reimage_jobs.sh prod gateway <sha>`, which refuses a sha with no image,
 # and until now that image existed only if someone had run
@@ -28,7 +29,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write   # mints the OIDC token Workload Identity Federation exchanges
 
 # One build per commit; a newer push does not cancel an older one (each sha needs its own image).
 concurrency:
@@ -41,15 +41,21 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      id-token: write
     if: ${{ vars.GATEWAY_IMAGE_BUILD_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       # Actions pinned to commit SHAs (the tag they were resolved from is in the comment): this job
       # holds a registry-write token, so its dependencies must not move under it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # The provider's attribute condition already pins refs/heads/main; this check is the
       # readable error for a workflow_dispatch from another branch, not the security boundary.
@@ -68,11 +74,85 @@ jobs:
       # A sha is a commit: an image already pushed for it (a re-run) is kept as-is. The repository's
       # immutable tags would refuse an overwrite anyway; this makes a re-run green instead of red.
       - name: Build and push
+        id: publish
         run: |
           if gcloud artifacts docker images describe "${IMAGE}:${GITHUB_SHA}" >/dev/null 2>&1; then
-            echo "${IMAGE}:${GITHUB_SHA} already exists; keeping it"; exit 0
+            echo "${IMAGE}:${GITHUB_SHA} already exists; keeping it"
+            # A release must publish its own image in this exact push run.
+            exit 0
           fi
           gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
           docker build --build-arg "COMMIT_SHA=${GITHUB_SHA}" -t "${IMAGE}:${GITHUB_SHA}" .
           docker push "${IMAGE}:${GITHUB_SHA}"
           echo "pushed ${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          digest=$(gcloud artifacts docker images describe "${IMAGE}:${GITHUB_SHA}" --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  release-source:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'pengxu9-rgb/PIVOTA-Agent' &&
+      vars.GATEWAY_PRODUCTION_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      approved: ${{ steps.marker.outputs.approved }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: marker
+        name: Verify a separate release PR on the current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I infra/gcp/gateway_release.py verify
+
+  release-tests:
+    needs: release-source
+    if: needs.release-source.outputs.approved == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-full-jest.yml
+
+  release:
+    needs: [build, release-source, release-tests]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && needs.release-source.outputs.approved == 'true' &&
+      needs.build.result == 'success' && needs.release-tests.result == 'success'
+    environment: gateway-production
+    concurrency:
+      group: gateway-production
+      cancel-in-progress: false
+    runs-on:
+      group: gateway-production
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            infra/gcp
+      - name: Recheck after environment approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I infra/gcp/gateway_release.py require
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: projects/371394967380/locations/global/workloadIdentityPools/gateway-release/providers/merged-release
+          service_account: sa-gateway-release@pivota-shared.iam.gserviceaccount.com
+      - name: Check the private candidate and promote the verified revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: python3 -I infra/gcp/gateway_release.py release

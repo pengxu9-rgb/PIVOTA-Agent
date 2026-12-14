@@ -17,6 +17,7 @@ on:
       - "src/**"
       - "tests/**"
       - "scripts/**"
+      - "infra/gcp/*gateway_release.py"
       # The two ESM packages the node:test suites reach into — the safety kernel and the MCP
       # commerce surface, i.e. the money path. Without these a PR that touched ONLY them ran NO gate at all:
       # #2018 (mcp-server/src/ucpArgumentAdapter.js + its test, the "file that matters most" per the note
@@ -39,10 +40,11 @@ on:
       # exact change class it exists to police. That is how the backend's twin
       # gate shipped unable to run; do not narrow this back.
       - ".github/workflows/**"
+  workflow_call: {}
   workflow_dispatch: {}
 
 concurrency:
-  group: pr-full-jest-${{ github.ref }}
+  group: pr-full-jest-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -217,6 +219,8 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
+      - name: Exercise the gateway release logic without network or credentials
+        run: python3 -I -m unittest discover -s infra/gcp -p test_gateway_release.py
       - name: Check cross-agent relgraph review races and serving
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
