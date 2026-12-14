@@ -46,8 +46,8 @@ const { createDoorGate, doorPerHostMin, doorPerMin, STOPPED_MS } = shadow;
 const FIXTURES = path.join(__dirname, 'fixtures', 'liveLane');
 // The sha256 of each fixture file. A regenerated fixture is a change of the backend's contract: update these on purpose.
 const SHA256 = {
-  'judge_requests.json': '30534aa6a57426f1c58438e7f8c93569e57e2717677d357b4323f58c850e51bd',
-  'judge_answers.json': '4d8d5abb3eb2c7bbe38fe92135fec3a6a756c6413526aba1848a15b6b6565053',
+  'judge_requests.json': '0e8b73ac664915ee58b45e92062b2210bc5e26a422184c0e2bd6f251267b994d',
+  'judge_answers.json': '74c4883b54f6e6628bc2cd97e95e7194540cd145652832305abdbcd24ff65856',
   'admission_requests.json': 'bc314ccd79473c5eb5aa5bd213bd4a387160c264aeaa674ba1fd84a676d304ff',
   'admission_answers.json': 'd6133c7573c7cf0d4f34327c32c34f265b9733398ee12085aa07d182f16f9e9d',
   'admission_mode_answers.json': 'adfa62e973074f096cf091bc764ebe9644621d3b8d6f62ed269174cd8140c6fc',
@@ -75,7 +75,7 @@ function fakeBackend(over = {}) {
     pointersReady: () => caseOf('pointers_answers.json', 'on, preflight'),
     pointers: () => caseOf('pointers_answers.json', 'on, nothing kept'),
     judgeReady: () => caseOf('judge_answers.json', 'the preflight in shadow'),
-    // A partner line's anchor is answered from ITS recorded case: the real route, a28cf53fb's, took it (200).
+    // A partner line's anchor is answered from ITS recorded case: the real route took it (200).
     judge: (body) => caseOf('judge_answers.json', body.anchor && body.anchor.source === 'partner_input' ? PARTNER_JUDGED : JUDGED),
     admission: () => caseOf('admission_answers.json', UNKNOWN_SELLER),
     mode: () => caseOf('admission_mode_answers.json', 'mode report'),
@@ -185,7 +185,7 @@ function captureLogger() {
 }
 
 /** The whole lane, real but for the transports. `over` replaces any of its parts. */
-function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = doorsOf(), onHop, backend = fakeBackend(), gate, stage = {}, logger = captureLogger() } = {}) {
+function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = doorsOf(), onHop, backend = fakeBackend(), gate, stage = {}, logger = captureLogger(), wrapJudge = (j) => j } = {}) {
   const searches = [];
   const catalogLane = catalog.createShopifyGlobalCatalogLane({
     startJitter: () => 0, env: { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' }, logger: captureLogger(), now: c.now, random: () => 0.99,
@@ -202,7 +202,7 @@ function build({ c = clock(), env = ENV, products = PRODUCTS(), search, doors = 
   const lane = createGetOffersLiveLane({
     catalogLane, env, now: c.now, logger, schedule: (fn) => fn(), random: () => 0, randomId: () => 'rid-random',
     hasInvokeContext: () => true, doorCall: partnerDoorCall,
-    judge: createLiveLaneJudgeClient(common),
+    judge: wrapJudge(createLiveLaneJudgeClient(common)),
     stageClients: () => ({
       pointers: createIdentityLaneClient(common),
       admission: createSellerAdmissionClient({ ...common, timeoutMs: shadow.ADMISSION_CLIENT_MS }),
@@ -643,6 +643,7 @@ for (const [name, product, reason] of [
   ['a UPID for its product id', listed({}, { id: 'gid://shopify/p/ZqUpid1' }), 'product_id_shape'],
   ['a product id with a leading zero', listed({}, { id: 'gid://shopify/Product/07001' }), 'product_id_shape'],
   ['no title', listed({}, { title: '' }), 'title_missing'],
+  ['no title, and a checkout link on another host', listed({ checkout_url: 'https://shop.app/cart/1001:1' }, { title: '' }), 'title_missing'],
   ['no link', listed({ url: undefined }), 'link_missing'],
   ['a link on another host', listed({ url: 'https://zq-other.invalid/products/hydra-serum' }), 'link_host'],
   ['a link on a subdomain of the host', listed({ url: `https://m.${ALPHA}/products/hydra-serum` }), 'link_host'],
@@ -655,8 +656,10 @@ for (const [name, product, reason] of [
   ['a checkout link on another host', listed({ checkout_url: 'https://zq-other.invalid/cart/1001:1' }), 'link_host'],
   ['a checkout link the sanitizer would change', listed({ checkout_url: `https://${ALPHA}/cart/1001:1?key=abc` }), 'link_sanitized'],
   ['a link too long for the judge', listed({ url: `https://${ALPHA}/products/${'a'.repeat(1950)}` }), 'link_too_long'],
-  ['no brand', listed({}, { vendor: undefined }), 'brand_unknown'],
-  ['another brand', listed({}, { vendor: 'Zqbrand Two' }), 'brand_unknown'],
+  ['another brand', listed({}, { vendor: 'Zqbrand Two' }), 'brand_mismatch'],
+  ['another brand under brand', listed({}, { vendor: undefined, brand: 'Zqbrand Two' }), 'brand_mismatch'],
+  ['another brand under brand.name', listed({}, { vendor: undefined, brand: { name: 'Zqbrand Two' } }), 'brand_mismatch'],
+  ['a brand of marks only', listed({}, { vendor: '™' }), 'brand_mismatch'],
   ['no price', listed({ price: undefined }), 'price_missing'],
   ['a zero price', listed({ price: { amount: 0, currency: 'USD' } }), 'price_missing'],
   ['a price in words', listed({ price: { amount: 'twenty', currency: 'USD' } }), 'price_missing'],
@@ -667,6 +670,8 @@ for (const [name, product, reason] of [
   test(`the door's listing refused and counted, nothing judged: ${name}`, async () => {
     const { fields, backend, logger } = await run(alphaOnly(product));
     assert.deepEqual(fields.refused, { [reason]: 1 });
+    // Every link_host refusal is counted again by its detail, and nothing else is.
+    assert.equal(Object.values(fields.door_link_host).reduce((a, b) => a + b, 0), reason === 'link_host' ? 1 : 0);
     assert.equal(fields.outcome, 'none_accepted');
     assert.equal(fields.door_visits, 1);
     assert.deepEqual(backend.calls.map((x) => x.kind), ['pointersReady', 'judgeReady']);
@@ -675,8 +680,70 @@ for (const [name, product, reason] of [
   });
 }
 
+// WHICH link was on another host, and what that host is to the door's (recall run 1, 2026-12-10: four brands' own stores
+// refused link_host on every listing, unexplained). Counted as a code; the host itself never reaches the line.
+const PAGE = (host) => ({ url: `https://${host}/products/hydra-serum?variant=1001` });
+const CHECKOUT = (host) => ({ checkout_url: `https://${host}/cart/1001:1` });
+for (const [name, extra, detail] of [
+  ['the page on another domain', PAGE('zq-other.invalid'), 'page_other_domain'],
+  ['the page on a subdomain of the door host', PAGE(`m.${ALPHA}`), 'page_same_domain'],
+  ['the page on a myshopify name', PAGE('zq-alpha.myshopify.com'), 'page_myshopify'],
+  ['the page on shop.app', PAGE('shop.app'), 'page_shopify'],
+  ['the page on a host with no seller domain', PAGE('zq-alpha.local'), 'page_domain_unread'],
+  ['the checkout on another domain', CHECKOUT('zq-other.invalid'), 'checkout_other_domain'],
+  ['the checkout on a checkout subdomain', CHECKOUT(`checkout.${ALPHA}`), 'checkout_same_domain'],
+  ['the checkout on a myshopify name', CHECKOUT('zq-alpha.myshopify.com'), 'checkout_myshopify'],
+  ['the checkout on checkout.shopify.com', CHECKOUT('checkout.shopify.com'), 'checkout_shopify'],
+  ['the checkout on shop.app', CHECKOUT('shop.app'), 'checkout_shopify'],
+  ['both off, the page first', { ...PAGE(`m.${ALPHA}`), ...CHECKOUT('shop.app') }, 'page_same_domain'],
+]) {
+  test(`a link_host refusal is counted by its link and host kind, never the host: ${name}`, async () => {
+    const { fields, logger } = await run(alphaOnly(listed(extra)));
+    assert.deepEqual(fields.refused, { link_host: 1 });
+    assert.deepEqual(fields.door_link_host, { [detail]: 1 });
+    const text = JSON.stringify(logger.lines);
+    for (const s of [...SENTINELS, 'shop.app', 'checkout.', '.myshopify', '.local']) assert.equal(text.includes(s), false, s);
+    // The expected seller's recall line names the same detail.
+    const withSet = await run(alphaOnly(listed(extra)), { evalExpect: expectOf(ALPHA) });
+    assert.equal(withSet.fields.eval.stage, 'door_refused:link_host');
+    assert.equal(withSet.fields.eval.link_host, detail);
+  });
+}
+
+test('an expected seller with two link_host details: the eval line names the first, the line counts both', async () => {
+  const [first, second] = alphaListing();
+  const products = [{ ...first, variants: first.variants.map((v) => ({ ...v, ...CHECKOUT('shop.app') })) },
+    { ...second, variants: second.variants.map((v) => ({ ...v, ...PAGE(`m.${ALPHA}`) })) }];
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf(products)] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA) });
+  assert.deepEqual(fields.door_link_host, { checkout_shopify: 1, page_same_domain: 1 });
+  assert.equal(fields.eval.stage, 'door_refused:link_host');
+  assert.equal(fields.eval.link_host, 'checkout_shopify');
+});
+
+test('a link_host detail is only on an eval line whose stage is link_host: another expected seller got further', async () => {
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)],
+    lookup: [200, toolOf(alphaListing().map((p) => ({ ...p, variants: p.variants.map((v) => ({ ...v, ...CHECKOUT('shop.app') })) })))] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA, BETA) });
+  assert.equal(fields.door_link_host.checkout_shopify, 2);
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.link_host, null);
+  const alone = await run({ doors }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(alone.fields.eval.stage, 'door_refused:link_host');
+  assert.equal(alone.fields.eval.link_host, 'checkout_shopify');
+  const none = await run({ doors });
+  assert.equal(none.fields.eval, null);
+  assert.equal(none.fields.door_link_host.checkout_shopify, 2);
+  // The pass report sums the detail over lines, beside refused.
+  const text = passReport([none.fields, none.fields, fields]);
+  assert.match(text, /^door_link_host: checkout_shopify=6$/m);
+  assert.match(text, /^refused: link_host=6$/m);
+});
+
 for (const [name, extra, productExtra] of [
   ['the brand with a mark and another case', {}, { vendor: ' ZQBRAND™ ' }],
+  ['the brand under brand, no vendor', {}, { vendor: undefined, brand: 'Zqbrand' }],
+  ['the brand under brand.name, no vendor', {}, { vendor: undefined, brand: { name: 'Zqbrand' } }],
   ['the link on www.', { url: `https://www.${ALPHA}/products/hydra-serum?variant=1001` }, {}],
   ['a checkout link on the host', { checkout_url: `https://${ALPHA}/cart/1001:1` }, {}],
   ['no image', {}, { image_url: undefined }],
@@ -687,6 +754,77 @@ for (const [name, extra, productExtra] of [
     assert.equal(fields.candidates_accepted, 1);
   });
 }
+
+// ── a door product that names no brand (owner 2026-12-08: "(d) Judge decides") ─────────────────────────────────
+// Shopify UCP stores name no brand on a product (staging read, 2026-12-08). Such a listing is not refused: it goes to
+// the judge with brand null, never the anchor's, and the real judge answers it (recorded: 200, likely, unknown:brand).
+
+const NO_BRAND_JUDGED = 'a door candidate that names no brand: both agents say same';
+const noBrandBackend = () => fakeBackend({ judge: () => caseOf('judge_answers.json', NO_BRAND_JUDGED) });
+
+for (const [name, productExtra] of [
+  ['no vendor and no brand', { vendor: undefined }],
+  ['a vendor of blanks only', { vendor: '   ' }],
+  ['a brand object with no name', { vendor: undefined, brand: { id: 'zq-1' } }],
+]) {
+  test(`a door product that names no brand goes to the judge with brand null, counted: ${name}`, async () => {
+    const backend = noBrandBackend();
+    const { fields, logger } = await run({ ...alphaOnly(listed({}, productExtra)), backend });
+    assert.deepEqual(fields.refused, {});
+    assert.equal(fields.candidates_accepted, 1);
+    assert.equal(fields.door_brand_absent_passed, 1);
+    const sent = backend.of('judge')[0];
+    assert.equal(sent.candidates.length, 1);
+    assert.equal(sent.candidates[0].brand, null, 'never the anchor\'s brand');
+    assert.equal(sent.candidates[0].source, 'shopify_door');
+    // The body is the one the real judge was recorded taking, member for member.
+    assert.deepEqual(sent, caseOf('judge_answers.json', NO_BRAND_JUDGED).request);
+    assert.equal(fields.verdict_likely, 1);
+    assert.deepEqual(fields.verdicts_brand_absent, { likely: 1 });
+    assert.equal(fields.verdict_reasons['unknown:brand'], 1);
+    const text = JSON.stringify(logger.lines);
+    for (const s of SENTINELS) assert.equal(text.includes(s), false, s);
+  });
+}
+
+test('the real judge took the gateway\'s body with a brand-less door candidate beside a stated one (recorded 200)', async () => {
+  const products = [catalogProduct(ALPHA, ALPHA, ['1001']), catalogProduct(BETA, BETA_PLATFORM, ['2001'])];
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)],
+    lookup: [200, toolOf([doorProduct(ALPHA, '7001', '1001', '30 ml', 2400, {}, { vendor: undefined })])] } });
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { mode: 'shadow', results: [
+    { index: 0, verdict: 'not_shown', reasons: [] }, { index: 1, verdict: 'likely', reasons: [] }] } }) });
+  const { fields } = await run({ products, doors, backend });
+  const recorded = caseOf('judge_requests.json', 'a door candidate that names no brand (brand null)');
+  assert.equal(recorded.status, 200);
+  assert.deepEqual(backend.of('judge')[0], recorded.request);
+  // Only the brand-less candidate is in the brand-less counts; the totals hold both.
+  assert.equal(fields.door_brand_absent_passed, 1);
+  assert.deepEqual(fields.verdicts_brand_absent, { not_shown: 1 });
+  assert.equal(fields.verdict_likely, 1);
+  assert.equal(fields.verdict_not_shown, 1);
+});
+
+test('a brand-less candidate the judge gives no verdict for is counted missing', async () => {
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { mode: 'shadow', results: [] } }) });
+  const { fields } = await run({ ...alphaOnly(listed({}, { vendor: undefined })), backend });
+  assert.equal(fields.door_brand_absent_passed, 1);
+  assert.deepEqual(fields.verdicts_brand_absent, { missing: 1 });
+  assert.equal(fields.verdict_missing, 1);
+});
+
+test('a candidate whose door names our brand is not in the brand-less counts', async () => {
+  const { fields } = await run(alphaOnly(listed()));
+  assert.equal(fields.candidates_accepted, 1);
+  assert.equal(fields.door_brand_absent_passed, 0);
+  assert.deepEqual(fields.verdicts_brand_absent, {});
+});
+
+test('the pass report carries the brand-less counts', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({}, { vendor: undefined })), backend: noBrandBackend() });
+  const text = passReport([fields, fields]);
+  assert.match(text, /^door_brand_absent_passed: 2$/m);
+  assert.match(text, /^verdicts_brand_absent: likely=2$/m);
+});
 
 test('the brand sent to the admission is the STORED one, whatever spelling the door uses (H1, H2)', async () => {
   const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf(listed({}, { vendor: 'ZQBRAND™' }))] } });
@@ -941,6 +1079,37 @@ for (const [name, reasons] of [
   });
 }
 
+// Staging pass 3 (2026-12-08) counted 64 `veto:conflict:<word>` reasons as `other`: the backend's own recorded answer
+// for a conflict word in one title, and for a partner title past its cap, are counted by their own names.
+test('judge: a conflict-word veto is counted by its own name (veto:conflict:refill), never as other', async () => {
+  const recorded = caseOf('judge_answers.json', 'a door candidate whose title says refill: vetoed on the conflict word');
+  assert.deepEqual(recorded.body.results.map((r) => r.reasons), [['veto:conflict:refill'], ['unknown:image']]);
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, { 'veto:conflict:refill': 1, 'unknown:image': 1 });
+});
+
+test('judge: a partner title past the backend cap is counted as partner_text_truncated, never as other', async () => {
+  const recorded = caseOf('judge_answers.json', 'a partner line whose title passes the cap: both agents say same');
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend }, { partnerAnchor: true, anchor: null, productKey: null, partnerText: PARTNER_TEXT });
+  assert.deepEqual(fields.verdict_reasons, {
+    partner_text_truncated: 1, 'unknown:image': 1, 'unknown:line': 1, 'unknown:price': 1, 'unknown:size': 1,
+  });
+});
+
+test('judge: only the conflict veto takes a second segment; any other shape is still other', async () => {
+  const reasons = ['veto:conflict:market_us', 'veto:conflict:limited_edition', 'veto:conflict:', 'veto:conflict:Refill',
+    'veto:conflict:refill:x', 'veto:size:30ml', 'unknown:conflict:refill', 'veto:conflict:zq serum', 'partner_text_truncated',
+    'partner_text_truncated:x'];
+  const backend = fakeBackend({ judge: () => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons }] } }) });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, {
+    'veto:conflict:market_us': 1, 'veto:conflict:limited_edition': 1, partner_text_truncated: 1, other: 7,
+  });
+});
+
 for (const [name, answer, reason] of [
   ['off', () => caseOf('judge_answers.json', 'off'), 'judge_off'],
   ['a 500', () => ({ status: 500, body: {} }), 'judge_http_5xx'],
@@ -1064,6 +1233,64 @@ test('admission: its client waits longer than the backend\'s 500 ms lock wait, a
   assert.ok(shadow.CAP_MS.admission_call > shadow.ADMISSION_CLIENT_MS);
   assert.ok(shadow.CAP_MS.judge > shadow.JUDGE_CLIENT_MS && shadow.JUDGE_CLIENT_MS > shadow.JUDGE_BACKEND_MS);
   assert.ok(shadow.CAP_MS.search > 1500);
+});
+
+// ── the judge's deadline (LIVE_LANE_SHADOW_JUDGE_MS) ─────────────────────────────────────────────────────────
+// Staging pass 4 (2026-12-08): with real model calls the backend's 2500 ms ran out on 51 of 57 runs.
+
+test('judge deadline: unset, the judge is told 2500 ms, its client waits 2800 and its stage 3000, as before', () => {
+  assert.deepEqual(shadow.judgeTimes({}), { backend: 2500, client: 2800, stage: 3000 });
+  assert.deepEqual([shadow.JUDGE_BACKEND_MS, shadow.JUDGE_CLIENT_MS, shadow.CAP_MS.judge], [2500, 2800, 3000]);
+  assert.equal(shadow.JUDGE_MS_FLAG, 'LIVE_LANE_SHADOW_JUDGE_MS');
+  assert.equal(shadow.JUDGE_MS_CEILING, 12000);
+});
+
+for (const [raw, want] of [[undefined, 2500], ['', 2500], ['abc', 2500], ['-1', 2500], ['2.5', 2500], ['1e4', 2500],
+  ['0', 500], ['499', 500], ['500', 500], ['10000', 10000], [' 10000 ', 10000], ['12000', 12000], ['12001', 12000],
+  ['999999', 12000]]) {
+  test(`judge deadline: LIVE_LANE_SHADOW_JUDGE_MS=${JSON.stringify(raw)} tells the judge ${want} ms`, () => {
+    assert.deepEqual(shadow.judgeTimes({ LIVE_LANE_SHADOW_JUDGE_MS: raw }), { backend: want, client: want + 300, stage: want + 500 });
+  });
+}
+
+test('judge deadline: the setting is what the backend is told, and it is on the line', async () => {
+  const { fields, backend } = await run({ env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual(backend.of('judge').map((b) => b.deadline_ms), [10000]);
+  assert.equal(fields.judge_backend_ms, 10000);
+  const unset = await run();
+  assert.deepEqual(unset.backend.of('judge').map((b) => b.deadline_ms), [2500]);
+  assert.equal(unset.fields.judge_backend_ms, 2500);
+});
+
+test('judge deadline: the judge client\'s timer is the setting + 300 (preflight unchanged)', async () => {
+  const timers = [];
+  const wrapJudge = (j) => ({ ...j, judge: (body, opts) => { timers.push([Object.keys(body).length ? 'judge' : 'preflight', opts.deadlineMs]); return j.judge(body, opts); } });
+  await run({ wrapJudge, env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual(timers, [['preflight', 700], ['judge', 10300]]);
+  timers.length = 0;
+  await run({ wrapJudge });
+  assert.deepEqual(timers, [['preflight', 700], ['judge', 2800]]);
+});
+
+test('judge deadline: the stage gives up at the setting + 500 when the judge never answers (real time)', async () => {
+  const wrapJudge = (j) => ({ ...j, judge: (body, opts) => (Object.keys(body).length ? new Promise(() => {}) : j.judge(body, opts)) });
+  const t0 = Date.now();
+  const { fields } = await run({ wrapJudge, env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '500' } });
+  const ms = Date.now() - t0;
+  assert.deepEqual([fields.outcome, fields.judge_reason], ['judge_failed', 'judge_timeout']);
+  assert.ok(ms >= 950 && ms < 2500, `stage bound ~1000 ms, took ${ms}`); // not the default stage's 3000
+});
+
+test('judge deadline: a run without the setting\'s stage time left ends budget_spent at the judge; the default still runs', async () => {
+  const left = 9000; // less than 10000 + 500, more than the default's 3000
+  const at = (c) => fakeBackend({ pointers: () => { c.advance(shadow.TOTAL_BOUND_MS - left); return caseOf('pointers_answers.json', 'on, nothing kept'); } });
+  const c1 = clock();
+  const long = await run({ c: c1, backend: at(c1), env: { ...ENV, LIVE_LANE_SHADOW_JUDGE_MS: '10000' } });
+  assert.deepEqual([long.fields.outcome, long.fields.reason], ['budget_spent', 'judge']);
+  assert.deepEqual(long.backend.of('judge'), []);
+  const c2 = clock();
+  const short = await run({ c: c2, backend: at(c2) });
+  assert.deepEqual(short.backend.of('judge').map((b) => b.deadline_ms), [2500]);
 });
 
 // ── bounded, detached, unchanged answers ───────────────────────────────────────────────────────────────────
@@ -1368,4 +1595,598 @@ test('nothing in the five-stage modules writes or opens a transport of its own',
     assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO)/i.test(src), false, rel);
     assert.equal(/lane-intake|full-checks|fullChecks\(/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), false, rel);
   }
+});
+
+// RULES FIRST (backend services/identity_rules_first.py): the backend's own recorded answers in modes only and shadow.
+test('judge: rules first only: rules:text and rules:unclear are counted by their own names, and its counts are logged', async () => {
+  const recorded = caseOf('judge_answers.json', 'rules first only: the brand\'s own domain settles, the other is unclear, no model call');
+  assert.deepEqual(recorded.body.results.map((r) => r.reasons), [['rules:text', 'unknown:image'], ['rules:unclear']]);
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.verdict_reasons, { 'rules:text': 1, 'unknown:image': 1, 'rules:unclear': 1 });
+  assert.deepEqual(fields.rules_first, { mode: 'only', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0 });
+});
+
+test('judge: rules first shadow: the agents\' verdicts on the settled pairs are logged beside the counts', async () => {
+  const recorded = caseOf('judge_answers.json', 'rules first shadow: every pair still goes to the agents, the sceptic says different');
+  const backend = fakeBackend({ judge: () => recorded });
+  const { fields } = await run({ backend });
+  assert.deepEqual(fields.rules_first, { mode: 'shadow', settled_gtin: 0, settled_text: 1, unclear: 1,
+    settled_text_own_domain: 1, settled_text_stated_brand: 0, settled_gtin_cores_differ: 0,
+    agents_on_settled: { confirmed: 0, likely: 0, not_shown: 1, missing: 0 } });
+});
+
+test('judge: no rules_first in the answer (its switch off) logs null; an unknown mode or a bad count is never logged as given', async () => {
+  const body = (rf) => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons: ['rules:gtin', 'rules:other', 'rules:', 'rules:text:x'] }],
+    ...(rf === undefined ? {} : { rules_first: rf }) } });
+  for (const [rf, want] of [
+    [undefined, null],
+    [{ mode: 'off', settled_gtin: 1, settled_text: 0, unclear: 0 }, null],
+    [{ mode: 'Only', settled_gtin: 1 }, null],
+    ['only', null],
+    [{ mode: 'on', settled_gtin: -1, settled_text: 1.5, unclear: 'x' }, { mode: 'on', settled_gtin: null, settled_text: null, unclear: null, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
+    [{ mode: 'on', settled_gtin: 2, settled_text: 1001, unclear: 3, note: 'zq title' }, { mode: 'on', settled_gtin: 2, settled_text: null, unclear: 3, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null }],
+    [{ mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, agents_on_settled: { likely: 2, other: 5, confirmed: 'x' } },
+      { mode: 'shadow', settled_gtin: 0, settled_text: 0, unclear: 0, settled_text_own_domain: null, settled_text_stated_brand: null, settled_gtin_cores_differ: null,
+        agents_on_settled: { confirmed: 0, likely: 2, not_shown: 0, missing: 0 } }],
+    [{ mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: 1001 },
+    { mode: 'only', settled_gtin: 1, settled_text: 2, unclear: 0, settled_text_own_domain: 1, settled_text_stated_brand: 1,
+      settled_gtin_cores_differ: null }],
+  ]) {
+    const backend = fakeBackend({ judge: () => body(rf) });
+    const { fields } = await run({ backend });
+    assert.deepEqual(fields.rules_first, want, JSON.stringify(rf));
+    assert.deepEqual(fields.verdict_reasons, { 'rules:gtin': 1, other: 3 });
+  }
+});
+
+// GROUNDING FLOOR (backend IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR): the backend's own answers under shadow and on. The
+// fixture is written by the backend's route test (tests/test_identity_request_judge_route.py,
+// test_the_floor_answers_and_the_gateway_contract_fixture) and copied here byte for byte; the backend test fails when its
+// answer drifts from the file, so a contract change re-pins both. Results: #0 grounded likely, #1 cores under half
+// (cause_text), #2 an agent left the line unknown (cause_agent), #3 the size veto.
+const FLOOR_FIXTURE = path.join(FIXTURES, 'identity_request_judge_grounding_floor.backend.json');
+const FLOOR_SHA256 = 'faa1681d7a049f4191c854f1fd1fe4c5b4338053ddbcd488dcf2bc55298c3cab';
+const FLOOR_BACKEND_COMMIT = '06ae6429d40a3467b492b20f705d1751e003c17d'; // pivota-backend, the commit that wrote it
+const FLOOR = JSON.parse(fs.readFileSync(FLOOR_FIXTURE, 'utf8'));
+/** The backend's answer for one mode, its results re-indexed onto the candidates sent: `pick(candidate)` -> result #. */
+const floorAnswer = (mode, pick) => (body) => ({ status: 200, body: { ...FLOOR[mode],
+  results: body.candidates.map((c, index) => ({ ...FLOOR[mode].results[pick(c, index)], index })) } });
+
+test('grounding floor: the fixture is the backend\'s, byte for byte', () => {
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(FLOOR_FIXTURE)).digest('hex'), FLOOR_SHA256);
+  assert.match(FLOOR_BACKEND_COMMIT, /^[0-9a-f]{40}$/);
+  assert.deepEqual(Object.keys(FLOOR).sort(), ['on', 'shadow']);
+});
+
+for (const [mode, token, verdict] of [['shadow', 'floor:would_drop', 'likely'], ['on', 'floor:ungrounded', 'not_shown']]) {
+  test(`grounding floor ${mode}: ${token} is counted by its own name and the summary is logged as the backend sent it`, async () => {
+    const backend = fakeBackend({ judge: floorAnswer(mode, (_c, i) => i) }); // the backend's first results, as answered
+    const { fields } = await run({ backend });
+    const sent = backend.of('judge')[0].candidates.length;
+    assert.ok(sent >= 3, 'the run sends at least the three judged pairs');
+    assert.equal(fields.verdict_reasons[token], 2);
+    assert.equal(fields.verdict_reasons.other, undefined, 'no floor token reads as other');
+    assert.equal(fields[`verdict_${verdict}`] >= 2, true);
+    assert.deepEqual(fields.grounding_floor, FLOOR[mode].grounding_floor);
+    assert.deepEqual(fields.grounding_floor, { mode, checked: 3, would_drop: mode === 'shadow' ? 2 : 0,
+      dropped: mode === 'on' ? 2 : 0, cause_text: 1, cause_agent: 1 });
+  });
+}
+
+test('grounding floor on: a floored expected seller reads not_shown:floor in the recall eval; shadow leaves it likely', async () => {
+  const floored = (c) => (c.host === ALPHA ? 1 : 0);
+  const on = await run({ env: EVAL_JUDGE, backend: fakeBackend({ judge: floorAnswer('on', floored) }) }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(on.fields.eval.stage, 'not_shown:floor');
+  assert.equal(on.fields.eval.matched_expected, 0);
+  const shadow = await run({ env: EVAL_JUDGE, backend: fakeBackend({ judge: floorAnswer('shadow', floored) }) }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(shadow.fields.eval.stage, 'likely');
+  const alphas = shadow.backend.of('judge')[0].candidates.filter((c) => c.host === ALPHA).length;
+  assert.ok(alphas >= 1);
+  assert.equal(shadow.fields.eval.matched_expected, alphas); // every ALPHA pair stays likely in shadow
+});
+
+test('grounding floor: absent (its switch off) logs null; an unknown mode or a bad count is never logged as given', async () => {
+  const body = (gf) => ({ status: 200, body: { judge_version: 'v1', mode: 'shadow', deadline_hit: false,
+    results: [{ index: 0, verdict: 'not_shown', reasons: ['floor:ungrounded', 'floor:would_drop', 'floor:', 'floor:other',
+      'floor:ungrounded:x', 'Floor:ungrounded'] }],
+    ...(gf === undefined ? {} : { grounding_floor: gf }) } });
+  const nulls = { checked: null, would_drop: null, dropped: null, cause_text: null, cause_agent: null };
+  for (const [gf, want] of [
+    [undefined, null],
+    [null, null],
+    ['on', null],
+    [{ mode: 'off', checked: 1 }, null],
+    [{ mode: 'On', checked: 1 }, null],
+    [{ mode: 'only', checked: 1 }, null],
+    [{ mode: 'on', checked: -1, would_drop: 1.5, dropped: 'x', cause_text: 1001, note: 'zq title' }, { mode: 'on', ...nulls }],
+    [{ mode: 'shadow', checked: 4, would_drop: 2, dropped: 0, cause_text: 1, cause_agent: 1, extra: 9 },
+      { mode: 'shadow', checked: 4, would_drop: 2, dropped: 0, cause_text: 1, cause_agent: 1 }],
+  ]) {
+    const backend = fakeBackend({ judge: () => body(gf) });
+    const { fields } = await run({ backend });
+    assert.deepEqual(fields.grounding_floor, want, JSON.stringify(gf));
+    assert.deepEqual(fields.verdict_reasons, { 'floor:ungrounded': 1, 'floor:would_drop': 1, other: 4 });
+  }
+});
+
+test('grounding floor: the recorded answers without it (the backend\'s switch off) log grounding_floor null', async () => {
+  const { fields } = await run();
+  assert.equal(fields.grounding_floor, null);
+  assert.equal(Object.keys(fields.verdict_reasons).some((k) => k.startsWith('floor:')), false);
+});
+
+// ── the recall test's expected sellers (Phase A; src/services/liveLane/evalExpect.js) ────────────────────────────
+// A run handed an eval set says, as ONE code, how far the furthest expected seller got, and four counts. The set changes
+// nothing else: the same calls, bodies and headers go out, and the line is the same but for `eval` (and, with the eval
+// judge off, the run ends before the judge). The line names no host.
+
+const { canonicalExpect } = require('../src/services/liveLane/evalExpect');
+const expectOf = (...domains) => canonicalExpect(domains).set;
+const EVAL_JUDGE = Object.freeze({ ...ENV, LIVE_LANE_EVAL_JUDGE: 'on' });
+const likelyAll = () => fakeBackend({
+  judge: (body) => ({ status: 200, body: { mode: 'shadow', results: body.candidates.map((_, index) => ({ index, verdict: 'likely', reasons: [] })) } }) });
+
+test('eval: no set, no `eval` (null) and nothing changes', async () => {
+  const { fields } = await run();
+  assert.equal(fields.eval, null);
+  assert.equal(fields.outcome, 'measured');
+});
+
+test('eval: with the eval judge on, the set changes no call, body, header, store hop or field but `eval`', async () => {
+  const strip = (f) => { const { eval: _e, total_ms: _t, ...rest } = f; return rest; };
+  const plain = await run({ env: EVAL_JUDGE });
+  const withSet = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA, BETA) });
+  assert.deepEqual(withSet.backend.calls, plain.backend.calls);
+  // Each store hop as sent, its JSON-RPC id aside (a fresh uuid per call).
+  const hopOf = (h) => { const o = JSON.parse(h.raw); const b = o.body_b64 ? JSON.parse(Buffer.from(o.body_b64, 'base64').toString('utf8')) : null;
+    if (b) delete b.id; return { ...o, body_b64: b }; };
+  assert.deepEqual(withSet.hops.map(hopOf), plain.hops.map(hopOf));
+  assert.deepEqual(withSet.searches, plain.searches);
+  assert.deepEqual(strip(withSet.fields), strip(plain.fields));
+  assert.notEqual(withSet.fields.eval, null);
+  const text = JSON.stringify([withSet.backend.calls, withSet.hops, withSet.searches]);
+  assert.equal(/eval|expect/i.test(text.replace(/"evaluat/gi, '')), false, 'no outbound call names the set');
+});
+
+test('eval: by default (LIVE_LANE_EVAL_JUDGE unset or anything but on) the run ends before the judge', async () => {
+  for (const value of [undefined, '', 'yes', 'true', 'off']) {
+    const env = value === undefined ? ENV : { ...ENV, LIVE_LANE_EVAL_JUDGE: value };
+    const { fields, backend } = await run({ env }, { evalExpect: expectOf(ALPHA) });
+    assert.equal(fields.outcome, 'measured', String(value));
+    assert.equal(fields.reason, 'eval_judge_off');
+    assert.deepEqual(backend.of('judge'), [], 'no judge pass');
+    assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0, matched_unexpected: 0, link_host: null });
+  }
+  // A run with no set is not affected by the eval judge switch.
+  const { fields } = await run({ env: ENV });
+  assert.equal(fields.reason, null);
+  assert.equal(fields.judge_reason, 'ok');
+});
+
+test('eval: judged likely, with the matches split expected / unexpected', async () => {
+  const { fields } = await run({ env: EVAL_JUDGE, backend: likelyAll() }, { evalExpect: expectOf(BETA) });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'likely', matched_expected: 1, matched_unexpected: 2, link_host: null });
+});
+
+test('eval: the recorded verdicts (two likely, one not shown on its size) read as the furthest seller\'s', async () => {
+  const { fields } = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'likely');
+  assert.equal(fields.eval.matched_expected + fields.eval.matched_unexpected, 2);
+});
+
+test('eval: judged not shown names the first reason\'s kind', async () => {
+  const backend = fakeBackend({
+    judge: (body) => ({ status: 200, body: { mode: 'shadow', results: body.candidates.map((_, index) => ({ index, verdict: 'not_shown', reasons: ['veto:size'] })) } }) });
+  const { fields } = await run({ env: EVAL_JUDGE, backend }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'not_shown:veto');
+  assert.equal(fields.eval.matched_expected, 0);
+});
+
+test('eval: a seller the search never named is search_miss', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid') });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 0, stage: 'search_miss', matched_expected: 0, matched_unexpected: 0, link_host: null });
+});
+
+test('eval: a seller the answer already served is already_served', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(ALPHA), servedOffers: [{ url: `https://${ALPHA}/products/x` }] });
+  assert.equal(fields.eval.stage, 'already_served');
+  assert.equal(fields.eval.expected_in_search, 1);
+});
+
+test('eval: a seller past the store cap is cut_before_door', async () => {
+  const names = ['zq-a1.invalid', 'zq-a2.invalid', 'zq-a3.invalid', 'zq-a4.invalid'];
+  const products = names.map((h, i) => catalogProduct(h, h, [String(4000 + i)]));
+  const doors = Object.fromEntries(names.map((h) => [h, { profile: [404, {}] }]));
+  const { fields } = await run({ products, doors }, { evalExpect: expectOf('zq-a4.invalid') });
+  assert.equal(fields.eval.stage, 'cut_before_door');
+  const first = await run({ products, doors }, { evalExpect: expectOf('zq-a1.invalid') });
+  assert.match(first.fields.eval.stage, /^door_unread:[a-z0-9_]+$/);
+});
+
+test('eval: a store that answered 429 is door_unread with its skip code; stopped later, door_not_visited', async () => {
+  const doors = doorsOf({ [BETA]: { profile: [429, {}] } });
+  const gate = createDoorGate({ env: () => ENV, now: clock().now });
+  const { fields } = await run({ doors, gate }, { evalExpect: expectOf(BETA) });
+  assert.equal(fields.eval.stage, 'door_unread:door_stopped_429_403');
+  const again = await run({ doors, gate }, { evalExpect: expectOf(BETA) });
+  assert.match(again.fields.eval.stage, /^door_not_visited:[a-z0-9_]+$/);
+});
+
+test('eval: a listing refused at the door is door_refused with its code', async () => {
+  const { fields } = await run(alphaOnly(listed({ availability: { available: false } })), { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'door_refused:not_in_stock');
+});
+
+test('eval: a candidate blocked by lane-pointers is pointers_blocked', async () => {
+  const backend = fakeBackend({ pointers: (body) => ({ status: 200, body: { mode: 'on', pointers: [], blocked: body.candidates } }) });
+  const { fields } = await run({ backend }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(fields.eval.stage, 'pointers_blocked');
+});
+
+test('eval: the furthest of several expected sellers is the one reported', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid', ALPHA) });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.expected, 2);
+  assert.equal(fields.eval.expected_in_search, 1);
+});
+
+test('eval: a seller known by its platform host matches the store read there', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(BETA_PLATFORM) });
+  assert.equal(fields.eval.expected_in_search, 1);
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+});
+
+test('eval: the line carries no host, domain, title or price of an expected seller', async () => {
+  const { fields, logger } = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA, BETA, BETA_PLATFORM) });
+  const text = JSON.stringify([fields, logger.lines]);
+  for (const s of [ALPHA, BETA, BETA_PLATFORM, 'zq-alpha', 'zq-beta', ...SENTINELS]) assert.equal(text.includes(s), false, s);
+});
+
+test('eval: observe reads the set from the injected getter, for the five stages only', async () => {
+  // The getter is read inside observe; P1 (stages not full) never reads it.
+  const reads = { n: 0 };
+  const lane = createGetOffersLiveLane({ env: { LIVE_LANE_SERVE: 'shadow' }, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => { reads.n += 1; return expectOf(ALPHA); } });
+  lane.observe({ anchor: ANCHOR, market: 'US' });
+  assert.equal(reads.n, 0, 'P1 never reads the set');
+  const full = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => { reads.n += 1; throw new Error('x'); } });
+  assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a getter that throws is no set');
+  assert.equal(reads.n, 1);
+});
+
+// ── the shade (src/services/liveLane/evalExpect.js, THE SHADE; 2026-12-10) ──────────────────────────────────────
+// With a shade named, the line gains `shade` (the expected sellers' best listing relation) and two store counts. Without
+// one, the line is exactly as before (the tests above). The shade and the titles never leave the run.
+
+const { canonicalShade, shadeRelation } = require('../src/services/liveLane/evalExpect');
+
+test('shade: the relation of a variant title to a shade', () => {
+  const s = canonicalShade('Fenty Glow');
+  assert.equal(shadeRelation('Fenty Glow', s), 'exact');
+  assert.equal(shadeRelation('FENTY GLOW / 9 ml', s), 'exact');
+  assert.equal(shadeRelation('Fenty Glow™ / 9 ml', s), 'exact', 'a mark in the title is no letter');
+  assert.equal(shadeRelation('Fenty Glow® Shimmer', s), 'in_title');
+  assert.equal(shadeRelation('9 ml - Fenty Glow', s), 'exact');
+  assert.equal(shadeRelation('Fenty Glow Shimmer', s), 'in_title');
+  assert.equal(shadeRelation('Fenty Glowy', s), 'other', 'a word, not a prefix');
+  assert.equal(shadeRelation('Hot Chocolit', s), 'other');
+  assert.equal(shadeRelation('', s), 'variant_title_missing');
+  assert.equal(shadeRelation(null, s), 'variant_title_missing');
+  for (const bad of [null, '', ' ', 5, 'z'.repeat(65), 'https://zq.invalid/x', 'a<b', '-lead']) assert.equal(canonicalShade(bad), null, String(bad));
+  assert.equal(canonicalShade('No. 5 Rose & Gold'), 'no 5 rose gold');
+});
+
+test('shade: named and matched exactly at the expected seller; stores counted, any seller', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.deepEqual(fields.eval, { expected: 1, expected_in_search: 1, stage: 'accepted_not_judged', matched_expected: 0,
+    matched_unexpected: 0, link_host: null, shade: 'exact', shade_read: 'exact', accepted_sellers: 2, accepted_sellers_shade: 2 });
+});
+
+test('shade: a reseller has it exactly, the expected seller only another shade -> other; the reseller is only counted', async () => {
+  // Alpha (not expected) lists 50 ml; beta (expected) lists 30 ml only.
+  const { fields } = await run({}, { evalExpect: expectOf(BETA), evalShade: canonicalShade('50 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'other');
+  assert.equal(fields.eval.accepted_sellers, 2);
+  assert.equal(fields.eval.accepted_sellers_shade, 1);
+});
+
+test('shade: in_title when its words stand in a longer variant title', async () => {
+  const { fields } = await run(alphaOnly([doorProduct(ALPHA, '7001', '1001', 'Zqshade Rose Matte / 30 ml', 2400)]),
+    { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('Rose Matte') });
+  assert.equal(fields.eval.shade, 'in_title');
+  assert.equal(fields.eval.accepted_sellers_shade, 1);
+});
+
+test('shade: a refused listing is no accepted store and sets no `shade`; shade_read still says it was there', async () => {
+  const { fields } = await run(alphaOnly(listed({ availability: { available: false } })),
+    { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'door_refused:not_in_stock');
+  assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, 'exact');
+  assert.equal(fields.eval.accepted_sellers, 0);
+  assert.equal(fields.eval.accepted_sellers_shade, 0);
+});
+
+test('shade: the expected store\'s exact listing refused, another shade of it accepted -> shade other, never exact', async () => {
+  // The line reaches accepted_not_judged on the 50 ml listing; the 30 ml one is out of stock. `shade` must not read exact.
+  const doors = doorsOf({ [ALPHA]: { profile: [200, profileOf(`https://${ALPHA}/api/ucp/mcp`)], lookup: [200, toolOf([
+    doorProduct(ALPHA, '7001', '1001', '30 ml', 2400, { availability: { available: false } }),
+    doorProduct(ALPHA, '7001', '1002', '50 ml', 3900)])] } });
+  const { fields } = await run({ doors }, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'accepted_not_judged');
+  assert.equal(fields.eval.shade, 'other');
+  assert.equal(fields.eval.shade_read, 'exact');
+  assert.equal(fields.eval.accepted_sellers_shade, 1, 'beta has 30 ml and is counted; alpha is not');
+});
+
+test('shade: no expected seller read -> shade null, counts still kept', async () => {
+  const { fields } = await run({}, { evalExpect: expectOf('zq-gamma.invalid'), evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval.stage, 'search_miss');
+  assert.equal(fields.eval.shade, null);
+  assert.equal(fields.eval.shade_read, null);
+  assert.equal(fields.eval.accepted_sellers, 2);
+});
+
+test('shade: a shade without a set is nothing (no `eval`)', async () => {
+  const { fields } = await run({}, { evalShade: canonicalShade('30 ml') });
+  assert.equal(fields.eval, null);
+});
+
+test('shade: changes no call, body, hop or field but `eval`; the line never carries the shade or a title', async () => {
+  const strip = (f) => { const { eval: _e, total_ms: _t, ...rest } = f; return rest; };
+  const plain = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA) });
+  const SHADE = 'Zqshadeword Rosa';
+  const withShade = await run({ env: EVAL_JUDGE }, { evalExpect: expectOf(ALPHA), evalShade: canonicalShade(SHADE) });
+  assert.deepEqual(withShade.backend.calls, plain.backend.calls);
+  assert.deepEqual(withShade.searches, plain.searches);
+  assert.deepEqual(strip(withShade.fields), strip(plain.fields));
+  // The shade is in nothing sent and nothing logged; a title is in nothing logged (the judge is sent titles, as before).
+  const sent = JSON.stringify([withShade.backend.calls, withShade.hops, withShade.searches]).toLowerCase();
+  assert.equal(sent.includes('zqshadeword'), false, 'no outbound call names the shade');
+  const line = JSON.stringify([withShade.fields, withShade.logger.lines]).toLowerCase();
+  for (const s of ['zqshadeword', '30 ml', '50 ml', 'hydra serum']) assert.equal(line.includes(s), false, s);
+});
+
+test('shade: observe reads the shade getter only with a set, in the five stages only', async () => {
+  const reads = { n: 0 };
+  const shadeGetter = () => { reads.n += 1; return 'zq rose'; };
+  const p1 = createGetOffersLiveLane({ env: { LIVE_LANE_SERVE: 'shadow' }, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => expectOf(ALPHA), evalShade: shadeGetter });
+  p1.observe({ anchor: ANCHOR, market: 'US' });
+  const noSet = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => null, evalShade: shadeGetter });
+  noSet.observe({ anchor: ANCHOR, market: 'US' });
+  assert.equal(reads.n, 0, 'P1 and a call with no set never read the shade');
+  const full = createGetOffersLiveLane({ env: ENV, now: () => START, schedule: () => {}, random: () => 0,
+    hasInvokeContext: () => true, doorCall: () => null, evalExpect: () => expectOf(ALPHA), evalShade: () => { reads.n += 1; throw new Error('x'); } });
+  assert.equal(full.observe({ anchor: ANCHOR, market: 'US' }).reason, 'scheduled', 'a shade getter that throws is no shade');
+  assert.equal(reads.n, 1);
+});
+
+// ── the page-link rule (LIVE_LANE_PAGE_LINK_RULE; owner 2026-12-10, "go build the page-link rule") ─────────────────────
+// Recall run 3 refused four brands' own stores on every listing: the door's PAGE link on another host of the door's
+// registrable domain. `same_domain` lets such a page pass when one side IS the domain and the pair is proven or same;
+// the checkout link stays sameHost. Anything else is `same_host`, today's rule, every decision unchanged.
+
+const RULE_ON = Object.freeze({ ...ENV, LIVE_LANE_PAGE_LINK_RULE: 'same_domain' });
+
+for (const value of [undefined, '', 'same_host', 'SAME_HOST', 'same-domain', 'samedomain', 'domain', 'on', 'true', '1', 'same_domain_x', null, 7]) {
+  test(`page-link rule: ${JSON.stringify(value)} is same_host`, () => {
+    assert.equal(shadow.pageLinkRule({ LIVE_LANE_PAGE_LINK_RULE: value }), 'same_host');
+  });
+}
+for (const value of ['same_domain', 'SAME_DOMAIN', ' same_domain ', 'Same_Domain']) {
+  test(`page-link rule: ${JSON.stringify(value)} is same_domain`, () => {
+    assert.equal(shadow.pageLinkRule({ LIVE_LANE_PAGE_LINK_RULE: value }), 'same_domain');
+  });
+}
+test('page-link rule: its flag name, and unset is same_host', () => {
+  assert.equal(shadow.PAGE_LINK_RULE_FLAG, 'LIVE_LANE_PAGE_LINK_RULE');
+  assert.equal(shadow.pageLinkRule({}), 'same_host');
+  assert.equal(shadow.pageLinkRule(undefined), 'same_host');
+});
+
+// Every link case of today's tests, run with the switch unset and with values that are not same_domain: the lines are
+// identical, field for field, and say same_host; nothing passed by the rule.
+const LINK_CASES = [
+  ['a page on the door host', {}],
+  ['a page on a subdomain of the door host', PAGE(`shop.${ALPHA}`)],
+  ['a page on another domain', PAGE('zq-other.invalid')],
+  ['a page on a myshopify name', PAGE('zq-alpha.myshopify.com')],
+  ['a checkout on a subdomain', CHECKOUT(`checkout.${ALPHA}`)],
+  ['a page and a checkout on subdomains', { ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(`checkout.${ALPHA}`) }],
+  ['a page on a subdomain with a port', { url: `https://shop.${ALPHA}:8443/products/hydra-serum` }],
+];
+for (const [name, extra] of LINK_CASES) {
+  test(`page-link rule off is today's lane, field for field: ${name}`, async () => {
+    const base = await run({ ...alphaOnly(listed(extra)) });
+    assert.equal(base.fields.page_link_rule, 'same_host');
+    assert.deepEqual(base.fields.door_link_host_passed, {});
+    for (const value of ['', 'same_host', 'same-domain', 'on']) {
+      const other = await run({ ...alphaOnly(listed(extra)), env: { ...ENV, LIVE_LANE_PAGE_LINK_RULE: value } });
+      assert.deepEqual(other.fields, base.fields, value);
+      // The hops, but for each JSON-RPC body's random id.
+      const hops = (r) => r.hops.map((h) => [h.host, h.hop, h.tool, JSON.stringify(h.args)]);
+      assert.deepEqual(hops(other), hops(base));
+      assert.deepEqual(other.backend.calls, base.backend.calls);
+    }
+  });
+}
+
+test('page-link rule on: a page on a subdomain of the door domain passes (pair same), counted, never named', async () => {
+  const off = await run(alphaOnly(listed(PAGE(`shop.${ALPHA}`))));
+  assert.deepEqual(off.fields.refused, { link_host: 1 });
+  const { fields, logger } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON });
+  assert.equal(fields.page_link_rule, 'same_domain');
+  assert.deepEqual(fields.door_pairs, { same: 1 });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.candidates_accepted, 1);
+  const text = JSON.stringify(logger.lines);
+  for (const s of [...SENTINELS, 'shop.']) assert.equal(text.includes(s), false, s);
+  // The recall line for the expected seller moves past the door.
+  const withSet = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON }, { evalExpect: expectOf(ALPHA) });
+  assert.equal(withSet.fields.eval.stage, 'accepted_not_judged');
+  assert.equal(withSet.fields.eval.link_host, null);
+});
+
+test('page-link rule on: the judge is sent the door\'s own page link, on its own host', async () => {
+  const { backend } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: { ...RULE_ON, LIVE_LANE_EVAL_JUDGE: 'on' } },
+    { evalExpect: expectOf(ALPHA) });
+  const judged = backend.of('judge').flatMap((b) => b.candidates);
+  assert.equal(judged.length, 1);
+  assert.equal(judged[0].source, 'shopify_door');
+  assert.equal(new URL(judged[0].url).hostname, `shop.${ALPHA}`);
+  assert.equal(judged[0].host, ALPHA);
+});
+
+test('page-link rule on: a page on the domain with the door read at a subdomain passes too (either way round)', async () => {
+  const link = `shop.${ALPHA}`;
+  const products = [catalogProduct(link, ALPHA, ['1001'])];
+  const doors = doorsOf({ [link]: { profile: [200, profileOf(`https://${link}/api/ucp/mcp`)],
+    lookup: [200, toolOf([doorProduct(link, '7001', '1001', '30 ml', 2400, PAGE(ALPHA))])] } });
+  const off = await run({ products, doors });
+  assert.deepEqual(off.fields.door_link_host, { page_same_domain: 1 });
+  const { fields } = await run({ products, doors, env: RULE_ON });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+});
+
+test('page-link rule on: a pair that is not proven or same never passes (the door read itself is the real producer)', async () => {
+  for (const pair of ['zq_other', null, undefined, '']) {
+    const stage = { readDoorListing: async (request) => {
+      const out = await readSellerDoorListing(request, { env: RULE_ON, now: clock().now, relayFetchFromEnv: fakeRelay(alphaOnly(listed(PAGE(`shop.${ALPHA}`))).doors).relayFetchFromEnv });
+      return { ...out, pair };
+    } };
+    const { fields } = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON, stage });
+    assert.deepEqual(fields.refused, { link_host: 1 }, String(pair));
+    assert.deepEqual(fields.door_link_host, { page_same_domain: 1 });
+    assert.deepEqual(fields.door_link_host_passed, {});
+  }
+});
+
+test('page-link rule on: a proven pair passes (the beta store, its endpoint on its myshopify name)', async () => {
+  const products = [catalogProduct(BETA, BETA_PLATFORM, ['2001'])];
+  const page = (host) => doorsOf({ [BETA_PLATFORM]: { lookup: [200, toolOf([doorProduct(BETA, '7002', '2001', '30 ml', 2600, PAGE(host))])] } });
+  const ok = await run({ products, doors: page(`shop.${BETA}`), env: RULE_ON });
+  assert.deepEqual(ok.fields.door_pairs, { proven: 1 });
+  assert.deepEqual(ok.fields.refused, {});
+  assert.deepEqual(ok.fields.door_link_host_passed, { page_same_domain: 1 });
+  // The page on the store's myshopify name (its own seller.domain) is still refused: never a domain pass.
+  const shared = await run({ products, doors: page(BETA_PLATFORM), env: RULE_ON });
+  assert.deepEqual(shared.fields.refused, { link_host: 1 });
+  assert.deepEqual(shared.fields.door_link_host, { page_myshopify: 1 });
+  assert.deepEqual(shared.fields.door_link_host_passed, {});
+});
+
+for (const [name, extra, detail] of [
+  ['a myshopify name', PAGE('zq-alpha.myshopify.com'), 'page_myshopify'],
+  ['Shopify\'s own host', PAGE('shop.app'), 'page_shopify'],
+  ['another domain', PAGE('zq-other.invalid'), 'page_other_domain'],
+  ['an unread host', PAGE('zq-alpha.local'), 'page_domain_unread'],
+]) {
+  test(`page-link rule on: a page on ${name} is still refused, by the same detail`, async () => {
+    const { fields } = await run({ ...alphaOnly(listed(extra)), env: RULE_ON });
+    assert.deepEqual(fields.refused, { link_host: 1 });
+    assert.deepEqual(fields.door_link_host, { [detail]: 1 });
+    assert.deepEqual(fields.door_link_host_passed, {});
+  });
+}
+
+test('page-link rule on: two subdomains, or two tenants of a shared host, never pass', async () => {
+  for (const [door, page] of [[`b.${ALPHA}`, `a.${ALPHA}`], ['zqa.pages.dev', 'zqb.pages.dev'], ['zqa.blogspot.com', 'zqb.blogspot.com']]) {
+    const products = [catalogProduct(door, door, ['1001'])];
+    const doors = doorsOf({ [door]: { profile: [200, profileOf(`https://${door}/api/ucp/mcp`)],
+      lookup: [200, toolOf([doorProduct(door, '7001', '1001', '30 ml', 2400, PAGE(page))])] } });
+    const { fields } = await run({ products, doors, env: RULE_ON });
+    assert.equal(fields.door_ok, 1, door);
+    assert.deepEqual(fields.refused, { link_host: 1 }, door);
+    assert.deepEqual(fields.door_link_host_passed, {}, door);
+  }
+});
+
+test('page-link rule on: the checkout link is never loosened; the line counts the page\'s pass and the checkout\'s refusal', async () => {
+  const extra = { ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(`checkout.${ALPHA}`) };
+  const { fields } = await run({ ...alphaOnly(listed(extra)), env: RULE_ON }, { evalExpect: expectOf(ALPHA) });
+  assert.deepEqual(fields.refused, { link_host: 1 });
+  assert.deepEqual(fields.door_link_host, { checkout_same_domain: 1 });
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.eval.link_host, 'checkout_same_domain');
+  // A page on the door host with the checkout on a subdomain: refused as before, nothing passed by the rule.
+  const alone = await run({ ...alphaOnly(listed(CHECKOUT(`checkout.${ALPHA}`))), env: RULE_ON });
+  assert.deepEqual(alone.fields.door_link_host, { checkout_same_domain: 1 });
+  assert.deepEqual(alone.fields.door_link_host_passed, {});
+});
+
+test('page-link rule on: every other link check still applies to a page on the door domain', async () => {
+  for (const [url, reason] of [
+    [`https://u:p@shop.${ALPHA}/products/hydra-serum`, 'link_user_info'],
+    [`https://shop.${ALPHA}:8443/products/hydra-serum`, 'link_port'],
+    [`http://shop.${ALPHA}/products/hydra-serum`, 'link_not_secure'],
+    [`https://shop.${ALPHA}/products/hydra-serum?code=SAVE10`, 'link_sanitized'],
+    [`https://shop.${ALPHA}/products/${'a'.repeat(1950)}`, 'link_too_long'],
+  ]) {
+    const { fields } = await run({ ...alphaOnly(listed({ url })), env: RULE_ON });
+    assert.deepEqual(fields.refused, { [reason]: 1 }, reason);
+    // link_too_long is checked after the links: the page had passed them.
+    assert.deepEqual(fields.door_link_host_passed, reason === 'link_too_long' ? { page_same_domain: 1 } : {}, reason);
+  }
+});
+
+test('page-link rule on: a page that passed is counted even when a later check refuses the listing', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({ ...PAGE(`shop.${ALPHA}`), price: undefined })), env: RULE_ON });
+  assert.deepEqual(fields.refused, { price_missing: 1 });
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  const early = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`), { title: '' })), env: RULE_ON });
+  assert.deepEqual(early.fields.refused, { title_missing: 1 });
+  assert.deepEqual(early.fields.door_link_host_passed, {});
+});
+
+test('page-link rule: read once per run, from the env each run is given', async () => {
+  const reads = [];
+  const env = new Proxy({ ...RULE_ON }, { get: (t, k) => { if (k === 'LIVE_LANE_PAGE_LINK_RULE') reads.push(k); return t[k]; } });
+  await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env });
+  assert.equal(reads.length, 1);
+});
+
+test('page-link rule: the pass report sums door_link_host_passed and tallies page_link_rule', async () => {
+  const on = await run({ ...alphaOnly(listed(PAGE(`shop.${ALPHA}`))), env: RULE_ON });
+  const off = await run(alphaOnly(listed(PAGE(`shop.${ALPHA}`))));
+  const text = passReport([on.fields, on.fields, off.fields]);
+  assert.match(text, /^door_link_host_passed: page_same_domain=2$/m);
+  assert.match(text, /^door_link_host: page_same_domain=1$/m);
+  assert.match(text, /^page_link_rule: same_domain=2 same_host=1$/m);
+});
+
+test('doorCheck directly: defaults to same_host; doorRefusal is its refusal', async () => {
+  const sanitize = await shadow.loadSanitizer();
+  const base = { state: 'listed', product_id: '7001', title: 'Zq', url: `https://shop.${ALPHA}/products/x`, price: 1, currency: 'USD', in_stock: true };
+  const opts = { host: ALPHA, currency: 'USD', brand: 'Zq', sanitize };
+  assert.deepEqual(shadow.doorCheck(base, opts), { refused: 'link_host', pageByDomain: false });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain' }), { refused: 'link_host', pageByDomain: false }, 'no pair');
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain', pair: 'same' }), { refused: null, pageByDomain: true });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_domain', pair: 'proven' }), { refused: null, pageByDomain: true });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'same_host', pair: 'same' }), { refused: 'link_host', pageByDomain: false });
+  assert.deepEqual(shadow.doorCheck(base, { ...opts, pageRule: 'SAME_DOMAIN', pair: 'same' }), { refused: 'link_host', pageByDomain: false },
+    'doorCheck takes the rule as pageLinkRule gives it');
+  const onHost = { ...base, url: `https://${ALPHA}/products/x` };
+  assert.deepEqual(shadow.doorCheck(onHost, { ...opts, pageRule: 'same_domain', pair: 'same' }), { refused: null, pageByDomain: false });
+  assert.equal(shadow.doorRefusal(base, opts), 'link_host');
+  assert.equal(shadow.doorRefusal(base, { ...opts, pageRule: 'same_domain', pair: 'same' }), null);
+});
+
+test('page-link rule on: a page that passed with a checkout link on the door host: accepted, the page\'s pass counted once', async () => {
+  const { fields } = await run({ ...alphaOnly(listed({ ...PAGE(`shop.${ALPHA}`), ...CHECKOUT(ALPHA) })), env: RULE_ON });
+  assert.deepEqual(fields.refused, {});
+  assert.deepEqual(fields.door_link_host, {});
+  assert.deepEqual(fields.door_link_host_passed, { page_same_domain: 1 });
+  assert.equal(fields.candidates_accepted, 1);
 });

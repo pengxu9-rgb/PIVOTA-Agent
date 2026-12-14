@@ -107,7 +107,7 @@ test('projection: exactly the allowlisted fields; no rail, executor, other ids, 
   assert.equal(view.variant_title, 'Rose 04');
   assert.equal(view.quantity, 2);
   assert.equal(view.currency, 'USD');
-  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150, ceiling: 'unknown' });
+  assert.deepEqual(view.amounts, { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150, ceiling: 'unknown', ceiling_parts: null });
   assert.deepEqual(view.action, { kind: 'card_binding', url: CARD_PAGE, expires_at: '2026-11-17T12:15:00.000Z', open_mode: 'popup' });
   assert.equal(view.poll_after_seconds, 15);
   assert.equal(view.link_expires_at, new Date(NOW + 600_000).toISOString());
@@ -411,7 +411,7 @@ test('two currencies that disagree: no amount at all, and a completed order says
     { currency: 'EUR' });
   const view = project(body);
   assert.equal(view.currency, null);
-  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null, ceiling: 'unknown' });
+  assert.deepEqual(view.amounts, { unit_price_minor: null, quoted_total_minor: null, final_total_minor: null, shipping_minor: null, tax_minor: null, ceiling: 'unknown', ceiling_parts: null });
   const done = project({ ...body, state: 'completed', order_reference: '#1001' });
   assert.equal(done.order.total_unparsed, true);
   assert.equal(done.amounts.final_total_minor, null);
@@ -507,6 +507,19 @@ test('HELD beats FAILED in either field and inside one compound code', () => {
   assert.equal(compound.screen, 'outcome_unknown');
   assert.equal(isOutcomeUnknownCode(['checkout_relay_refused', 'checkout_total_unverified']), true);
 });
+
+for (const [field, code, state] of [['last_error_code', 'vic_quote_over_limit', 'failed'],
+  ['refusal_reason', 'amount_over_limit', 'refused']]) {
+  test(`${code}: the total couldn't be approved here, never a limit of ours`, () => {
+    const view = project(unified(state, { poll_after_seconds: null }, { [field]: code }));
+    assert.equal(view.outcome.kind, 'over_approved_amount');
+    assert.equal(view.outcome.title, "This total couldn't be approved here");
+    assert.equal(view.outcome.message,
+      "The store's total couldn't be approved through this checkout, so the order wasn't placed. Go back to the chat for other options.");
+    assert.doesNotMatch(`${view.outcome.title} ${view.outcome.message}`, /allowed|limit|higher than/i);
+    assert.equal(view.outcome.retry_hint, false);
+  });
+}
 
 for (const code of ['checkout_currency_unsupported', 'checkout_ceiling_over_cap', 'checkout_ceiling_over_rail_limit']) {
   test(`REFUSED ${code}: plain refusal wording`, () => {
@@ -712,10 +725,13 @@ test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a
     'vic_status_inconsistent', 'vic_order_mismatch', 'checkout_outcome_unknown', 'charge_pending', 'money_result_parked', 'vic_held'];
   // The Reap rail's (pivota-backend services/reap_agentic_purchase.py; tests/agenpas_reap_consent.node.test.cjs).
   const REAP_HOLD = ['checkout_unresolvable', 'checkout_read_permanent', 'checkout_dispatch_unresolved', 'checkout_created_hosted_url_refused'];
+  // The Shop Pay rail's (pivota-backend shop_pay_complete.py: every hold after its one complete was journalled).
+  const SHOP_PAY_HOLD = ['complete_outcome_unknown', 'complete_refused_unproven', 'held_complete_answer_unknown',
+    'held_waiting_on_store', 'held_buyer_step_unvetted', 'held_token_gone', 'held_settle_not_written', 'held_answer_other_checkout'];
   assert.equal(BACKEND_CHECKOUT_HOLD.length, 25);
   assert.equal(BACKEND_VIC_HOLD.length, 7);
   // Membership in the EXPLICIT list, not the outcome: the shape regex alone must not be able to satisfy this.
-  assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD].sort());
+  assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD, ...SHOP_PAY_HOLD].sort());
   for (const code of HELD_CODES) assert.equal(FAILED_CODES.has(code), false, `${code} is on both lists`);
   // And each is decisive against a FAILED code on the same purchase (precedence, not the shape).
   for (const code of [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD]) {
@@ -806,7 +822,9 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',
-    'quote_id_missing', 'quote_failed'];
+    'quote_id_missing', 'quote_failed',
+    // The Shop Pay rail's, all written in building_checkout, before its one complete (shop_pay_rail_worker.py).
+    'create_outcome_unknown', 'cart_link_unreadable', 'checkout_unstorable', 'checkout_read_mismatch'];
   assert.deepEqual([...FAILED_CODES].sort(), [...EXPECTED_FAILED].sort());
 });
 
@@ -1176,4 +1194,29 @@ test('a card step whose terms are not accepted yet and that has no page (A2A): a
   assert.equal(view.action, null);
   assert.equal(view.outcome, null);
   assert.equal(view.consent.step, 'card_binding');
+});
+
+
+// ---- a built maximum's parts (amounts.ceiling_parts): kept only when they add up to it ------------------------------
+
+const partsFor = (totals) => {
+  const body = unified('awaiting_buyer_authorization', {});
+  return projectPurchaseView({ ...body, totals: { ...body.totals, ...totals } }, { purchaseId: PP, hostedHosts: HOSTS, now: NOW }).amounts.ceiling_parts;
+};
+const PARTS = { items_minor: 1199, tax_allowance_minor: 180, shipping_allowance_minor: 1000 };
+
+test('ceiling_parts: kept for allowance_v1 when items + tax + shipping allowances equal the maximum', () => {
+  assert.deepEqual(partsFor({ quoted_total_minor: 2379, ceiling_source: 'allowance_v1', ceiling_parts: PARTS }), PARTS);
+});
+
+test('ceiling_parts: null when they do not add up, a part is not a whole amount, or the maximum is not ours', () => {
+  const base = { quoted_total_minor: 2379, ceiling_source: 'allowance_v1' };
+  for (const parts of [undefined, null, [], 'x', { ...PARTS, tax_allowance_minor: 181 }, { ...PARTS, items_minor: 11.99 },
+    { ...PARTS, shipping_allowance_minor: '1000' }, { ...PARTS, tax_allowance_minor: -1, items_minor: 1200 },
+    { items_minor: 1199, tax_allowance_minor: 180 }]) {
+    assert.equal(partsFor({ ...base, ceiling_parts: parts }), null, JSON.stringify(parts));
+  }
+  assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_source: 'quote_v1', ceiling_parts: PARTS }), null);
+  assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_parts: PARTS }), null);
+  assert.equal(partsFor({ quoted_total_minor: 2380, ceiling_source: 'allowance_v1', ceiling_parts: PARTS }), null);
 });

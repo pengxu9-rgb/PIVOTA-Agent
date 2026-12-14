@@ -17,6 +17,7 @@ const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 // Is a Bearer value an agent API key (and so NOT an OAuth token)? The format is the one src/server.js's invoke auth
 // accepts, from ONE place: src/config/sandbox.js (ak_test_ only in the sandbox; today's pattern everywhere else).
 const { agentApiKeyFormatOk } = require('./config/sandbox');
+const hostCommerce = require('./hostCommerceAccess');
 const PRIMITIVES = '../safety-kernel/src/identity/mcpOAuthResourceServer.js';
 
 function mcpOAuthEnabled() {
@@ -45,7 +46,7 @@ function firstEnv(...names) {
 // token for; a lenient one mints for `/mcp` and works by luck.
 const NATIVE_DOOR_PATH = '/mcp';
 const UCP_DOOR_PATH = '/ucp/mcp';
-const DOOR_PATHS = [UCP_DOOR_PATH, NATIVE_DOOR_PATH]; // longest first: /ucp/mcp before /mcp
+const DOOR_PATHS = [hostCommerce.path, UCP_DOOR_PATH, NATIVE_DOOR_PATH]; // longest first: /ucp/mcp before /mcp
 
 /**
  * Which door is this request about, as a canonical path — for a door request (`POST /ucp/mcp`) and for
@@ -103,9 +104,9 @@ function resourceFor(req) {
   try {
     origin = new URL(native).origin;
   } catch {
-    return native; // malformed config: keep today's single-identifier behaviour rather than invent one
+    return doorPathFor(req) === hostCommerce.path ? undefined : native; // malformed config: keep today's single-identifier behaviour rather than invent one
   }
-  return `${origin}${UCP_DOOR_PATH}`;
+  return `${origin}${doorPathFor(req)}`;
 }
 
 /**
@@ -117,6 +118,7 @@ function resourceFor(req) {
 function acceptedResourcesFor(req) {
   const primary = resourceFor(req);
   if (!primary) return [];
+  if (doorPathFor(req) === hostCommerce.path) return [primary];
   const native = nativeResource(req);
   return native && native !== primary ? [primary, native] : [primary];
 }
@@ -259,13 +261,14 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
   const suppressForRequest = typeof opts.suppressForRequest === 'function' ? opts.suppressForRequest : null;
   const handler = async (req, res) => {
     if (!mcpOAuthEnabled()) return res.status(404).json({ error: 'not_found' });
+    if (doorPathFor(req) === hostCommerce.path && (!hostCommerce.enabled() || process.env.AGENT_CHECKOUT_STRICT !== '1')) return res.status(404).json({ error: 'not_found' });
     if (suppressForRequest && suppressForRequest(req)) return res.status(404).json({ error: 'not_found' });
     try {
       const { buildProtectedResourceMetadata } = await import(PRIMITIVES);
       const doc = buildProtectedResourceMetadata({
         resource: resourceFor(req),
         authorizationServers: authorizationServers(),
-        scopesSupported: scopesSupported(),
+        scopesSupported: doorPathFor(req) === hostCommerce.path ? [hostCommerce.scope] : scopesSupported(),
         resourceName: firstEnv('MCP_OAUTH_RESOURCE_NAME') || 'Pivota Commerce MCP',
       });
       res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -286,6 +289,7 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
   // discovered before this change, and re-pointing it would break them to fix nothing.
   app.get(`${RESOURCE_METADATA_PATH}${NATIVE_DOOR_PATH}`, handler);
   app.get(`${RESOURCE_METADATA_PATH}${UCP_DOOR_PATH}`, handler);
+  app.get(`${RESOURCE_METADATA_PATH}${hostCommerce.path}`, handler);
 }
 
 /**

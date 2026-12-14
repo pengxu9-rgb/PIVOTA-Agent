@@ -62,6 +62,11 @@ const {
 const { callerLogFields, isLoopbackSelfCall } = require('./attribution/callerLogFields');
 const { createMcpToolCallRecorder, mcpCallerTier } = require('./observability/mcpToolCallOutcome');
 const {
+  createMcpToolCallRollup,
+  setActiveMcpToolCallRollup,
+  recordMcpToolCall,
+} = require('./services/mcpToolCallRollup');
+const {
   priceContextMiddleware,
   priceContextLogFields,
   priceContextHeaders,
@@ -102,6 +107,7 @@ function requestSourceLogFields(req) {
 }
 const { isExternalSeedRow } = require('./externalSeedIdentity');
 const commerceMcpOAuth = require('./commerceMcpOAuth');
+const hostCommerce = require('./hostCommerceAccess');
 const {
   commitSha: platformCommitSha,
   deploymentId: platformDeploymentId,
@@ -684,6 +690,7 @@ const {
   sharedCacheWritesAllowed,
   syntheticLiveReadsAllowed,
 } = require('./guardrails/syntheticContext');
+const liveLaneEvalScope = require('./services/liveLane/evalExpectScope');
 // One `synthetic_hop` line per outgoing HTTP request a synthetic call makes, from Node's own client-request
 // channels, so no helper's hop escapes it (src/guardrails/syntheticHops.js). Outside a synthetic call, nothing.
 require('./guardrails/syntheticHops').installSyntheticHopLog({ log: logger });
@@ -32280,8 +32287,24 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
+}
+
+// The gateway's own Cloud Run identity token, sent on EVERY purchase POST (the rail-neutral create and prepare, and the
+// Reap rail's start, prepare, resume and recover; src/services/gatewayPurchaseIdentity.js) so the backend can tell
+// the gateway's purchase calls, and start_purchase's live door read, from a caller's (pivota-backend
+// services/a2a_door_live_proof.py `from_gateway`). The PURCHASE channel's own audience (PIVOTA_PURCHASE_OIDC_AUDIENCE =
+// the backend's AGENT_PURCHASE_GATEWAY_OIDC_AUDIENCE), never the ops read's: a token minted for one must not open the
+// other. Unset = no token = no header (and no door read sent). Built on its first ask, never at startup.
+let _startPurchaseGatewayIdentity;
+function getStartPurchaseGatewayIdentity() {
+  if (_startPurchaseGatewayIdentity) return _startPurchaseGatewayIdentity;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _startPurchaseGatewayIdentity = createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_PURCHASE_OIDC_AUDIENCE' });
+  return _startPurchaseGatewayIdentity;
 }
 
 // AgenPas (docs/agenpas.md): the buyer's page reads a purchase server-to-server on the buyer's behalf, for the
@@ -32294,6 +32317,21 @@ function buildAgenpasPurchaseReader(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     internalKey: () => agenpasConfig.internalReadKey(),
+    logger: log,
+  });
+}
+
+// The Shop Pay rail's page steps (pivota-backend ADR-036): the Shop sign-in, the review and the Pay tap, server to
+// server with their two DEDICATED keys (AGENPAS_SHOP_PAY_LOGIN_KEY, AGENPAS_SHOP_PAY_CHECKOUT_KEY, read per call).
+// Only reached while AGENPAS_SHOP_PAY_ENABLED is on (src/agenpas/router.js).
+function buildAgenpasShopPayClient(log, deps = {}) {
+  const { createBackendShopPayClient } = require('./agenpas/shopPay');
+  const agenpasConfig = require('./agenpas/config');
+  return createBackendShopPayClient({
+    baseUrl: deps.baseUrl || PIVOTA_API_BASE,
+    fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
+    loginKey: () => agenpasConfig.shopPayLoginKey(),
+    checkoutKey: () => agenpasConfig.shopPayCheckoutKey(),
     logger: log,
   });
 }
@@ -32413,6 +32451,7 @@ function buildReadStorefrontHandoff(client) {
 function buildGetOffersLiveLane(log, deps = {}) {
   const { createGetOffersLiveLane, createLiveLaneJudgeClient } = require('./services/liveLane/getOffersLiveLane');
   const { partnerDoorCall } = require('./services/liveLane/partnerDoorScope');
+  const { currentEvalExpect, currentEvalShade } = require('./services/liveLane/evalExpectScope');
   const hop = deps.privateBackendHop || privateBackendHop;
   const base = deps.baseUrl || PIVOTA_API_BASE;
   const allowedOrigins = () => {
@@ -32442,6 +32481,8 @@ function buildGetOffersLiveLane(log, deps = {}) {
       };
     },
     doorCall: partnerDoorCall,
+    evalExpect: currentEvalExpect,
+    evalShade: currentEvalShade,
     hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,
     logger: log,
@@ -32455,6 +32496,8 @@ function buildReapAgenticPurchaseClient(log, deps = {}) {
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     requireAuthoritativeRefusal: (deps.privateBackendHop || privateBackendHop).enabled,
     authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    // The same purchase identity on every Reap purchase POST (start, prepare, resume, recover); never on the GET read.
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
 }
@@ -32503,6 +32546,21 @@ function ucpLiveReaderDeps(maxConcurrent, { maxPerHost, readClass } = {}) {
       ...(maxPerHost ? { maxPerHost } : {}),
     }),
   };
+}
+
+// start_purchase's live door read of the chosen variant (src/services/startPurchaseDoorRead.js). Used only while
+// START_PURCHASE_DOOR_READ_ENABLED is on (mcp-server/src/orchestratedPurchaseTool.js asks the flag first); built on
+// its first read. Its own lookup pool (4), at most ONE lookup per store in flight, and the host budget's reserved
+// `cart` class: a purchase's read is not queued behind browsing reads.
+let _startPurchaseDoorReader;
+function getStartPurchaseDoorReader() {
+  if (_startPurchaseDoorReader) return _startPurchaseDoorReader;
+  const { createStartPurchaseDoorReader } = require('./services/startPurchaseDoorRead');
+  _startPurchaseDoorReader = createStartPurchaseDoorReader({
+    core: ucpLiveReaderDeps(4, { maxPerHost: 1, readClass: 'cart' }).core,
+    log: (event, fields) => logger.info({ event, ...fields }, event),
+  });
+  return _startPurchaseDoorReader;
 }
 
 // UCP live search-card read (search_catalog). Same lazy, off-by-default construction; its own flag.
@@ -33977,7 +34035,7 @@ function buildStrictSessionAuthInfo(req, sessionContext = deriveStrictCommerceCt
 // `surface === 'mcp'` is what arms maybeApplyStrictMcpHostedPaymentDefaults. Leaving the UCP door off this
 // list would hand its charges different hosted-payment defaults (no return_url, no payment_method_hint)
 // than /mcp gets: a money-path fork created by a missing string.
-const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp']);
+const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp', hostCommerce.path]);
 
 // Does this request's path speak commerce MCP JSON-RPC? Normalized, not compared raw.
 //
@@ -34755,8 +34813,19 @@ async function getCommerceRemoteMcpAdapter() {
         // Its answer is read back through the same rail-neutral read get_order uses; polling that purchase with
         // get_order also needs AGENT_PURCHASE_ORDER_READ_ENABLED.
         orchestratedPurchase: {
+          traceOffer: require('./services/shoppingOfferTrace').createPurchaseOfferTrace({
+            baseUrl: PIVOTA_API_BASE,
+            fetchImpl: privateBackendHop.wrapFetch(),
+            authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+            logger,
+          }),
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
+          // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
+          // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
+          // Built on its first read (getStartPurchaseDoorReader), never at startup: off, nothing is constructed.
+          doorReader: { readVariant: (input) => getStartPurchaseDoorReader().readVariant(input) },
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
           agenpasLink: require('./agenpas/link').createAgenpasLinkMinter(),
         },
@@ -35050,24 +35119,27 @@ function logMcpToolCallOnFinish(req, res, door) {
     const startedAtMs = Date.now();
     const recorder = createMcpToolCallRecorder();
     res.on('finish', () => {
+      let fields = null;
       try {
-        logger.info(
-          {
-            door,
-            // The caller chooses params.name; only a name a surface recognised is logged (else 'other').
-            tool: recorder.toolLabel(rawTool, KNOWN_MCP_TOOL_NAMES),
-            tier: mcpCallerTier(req, door),
-            status: res.statusCode,
-            latency_ms: Math.max(0, Date.now() - startedAtMs),
-            ...recorder.fields(res.statusCode),
-            ...callerLogFields(req),
-            ...syntheticLogFields(req),
-          },
-          'mcp tools/call complete',
-        );
+        fields = {
+          door,
+          // The caller chooses params.name; only a name a surface recognised is logged (else 'other').
+          tool: recorder.toolLabel(rawTool, KNOWN_MCP_TOOL_NAMES),
+          tier: mcpCallerTier(req, door),
+          status: res.statusCode,
+          latency_ms: Math.max(0, Date.now() - startedAtMs),
+          ...recorder.fields(res.statusCode),
+          ...callerLogFields(req),
+          ...syntheticLogFields(req),
+        };
+        logger.info(fields, 'mcp tools/call complete');
       } catch (_) {
         // Measurement must never break the surface it measures.
       }
+      // The durable hourly rollup (services/mcpToolCallRollup.js), counted from the SAME fields the line
+      // printed. In memory only, never throws, a no-op unless MCP_TOOL_CALL_ROLLUP_ENABLED=true; and a
+      // no-op until the wiring below sets the rollup, so this handler can never hit an uninitialised name.
+      if (fields) recordMcpToolCall(fields);
     });
     return recorder;
   } catch (_) {
@@ -35317,6 +35389,63 @@ function registerPublicReadMcpRoute() {
   app.post('/public/mcp', handlePublicReadMcp);
 }
 
+let hostCommerceTransportPromise;
+
+async function getHostCommerceTransport() {
+  if (!hostCommerceTransportPromise) {
+    hostCommerceTransportPromise = (async () => {
+      const [{ createHostCommerceTransport }, { createHostCatalog, hostCatalogTools }, { createHostCheckout, hostCheckoutTools }] = await Promise.all([
+        import('../mcp-server/src/hostCommerceTransport.js'),
+        import('../mcp-server/src/hostCatalog.js'),
+        import('../mcp-server/src/hostCheckout.js'),
+      ]);
+      const surface = await getCommerceToolSurface();
+      const commerce = await getCommerceMount();
+      const store = commerce.durable ? commerce.stateStore('host_commerce_checkouts') : null;
+      const { createHostShopifyCatalogClient } = await import('../mcp-server/src/hostShopifyCatalogClient.js');
+      const shopifyCatalog = createHostShopifyCatalogClient({
+        profileUrl: process.env.UCP_AGENT_PROFILE_URL || process.env.SHOPIFY_CATALOG_DRAFT_PROFILE_URL || 'https://ucp.pivota.cc/.well-known/ucp-agent',
+      });
+      const catalog = createHostCatalog({ surface, shopifyCatalog });
+      const checkout = createHostCheckout({ surface, catalog, store });
+      const tools = [...hostCatalogTools, ...hostCheckoutTools];
+      rememberMcpToolNames({ tools });
+      return createHostCommerceTransport({ tools, handlers: { ...catalog, ...checkout } });
+    })().catch(error => {
+      hostCommerceTransportPromise = undefined;
+      throw error;
+    });
+  }
+  return hostCommerceTransportPromise;
+}
+
+function registerHostCommerceRoute() {
+  app.all(hostCommerce.path, async (req, res) => {
+    if (!hostCommerce.enabled() || !isAgentCheckoutStrictEnabled() || !commerceMcpOAuth.mcpOAuthEnabled() || isPublicReadMcpHostRequest(req)) {
+      return res.sendStatus(404);
+    }
+    if (!hostCommerce.originAllowed(req.headers.origin, commerceMcpOAuth.resourceFor(req))) return res.sendStatus(403);
+    if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+    // One JSON-RPC message per request. Batches left MCP in 2025-06-18; accepting one here would put N tool calls
+    // under one caller-limit slot, one signature route group (a batched prepare_checkout read as a merchant-door
+    // call) and no tool-call completion line.
+    if (Array.isArray(req.body)) return res.status(400).json({ error: 'batch_not_supported' });
+    // The OAuth access token is the sole credential on this connector. In particular, a caller
+    // cannot attach a different buyer to a downstream loopback or substitute a partner API key.
+    if (['x-agent-user-jwt', 'x-buyer-ref', 'x-agent-api-key'].some(key => req.headers[key] !== undefined)) return res.sendStatus(403);
+    try {
+      return await serveCommerceMcpJsonRpc(req, res, {
+        handlerEnteredAtMs: Date.now(), door: 'host_commerce_mcp',
+        resolveBlockedOperation: resolveBlockedCommerceMcpOperation,
+        failureLabel: 'Host commerce MCP unavailable',
+        getSdkTransport: getHostCommerceTransport,
+      });
+    } catch {
+      if (!res.headersSent) return res.status(503).json({ error: 'mcp_unavailable' });
+    }
+  });
+}
+
 function registerCommerceRemoteMcpRoute() {
   app.post('/mcp', async (req, res) => {
     // Handler entry, not heartbeat construction: the auth channel below (token introspection, remote-JWKS
@@ -35357,9 +35486,11 @@ function registerCommerceRemoteMcpRoute() {
  * The caller owns whatever must happen BEFORE this (public-read host dispatch, per-door enable flags), so
  * nothing here can accidentally re-open a door its own route decided to keep shut.
  */
-async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath }) {
+async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath, getSdkTransport }) {
     // One id for this call on every hop (the outcome line, the loopback, the backend assertion).
     req.mcpGatewayRequestId = randomUUID();
+    // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.
+    const liveLaneEvalHeader = liveLaneEvalScope.takeEvalHeader(req);
     const toolCallRecorder = logMcpToolCallOnFinish(req, res, door || 'commerce_mcp');
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP
     // client (Claude/ChatGPT/Gemini) connect with an OAuth access token instead of a commerce
@@ -35382,6 +35513,14 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       );
     }
 
+    const hostContext = getSdkTransport && hostCommerce.contextFor(mcpOAuthOutcome);
+    if (getSdkTransport && !hostContext) {
+      const insufficient = mcpOAuthOutcome.mode === 'oauth';
+      const metadata = commerceMcpOAuth.resourceMetadataUrlFor(req);
+      res.setHeader('WWW-Authenticate', `Bearer scope="${hostCommerce.scope}"${insufficient ? ', error="insufficient_scope"' : ''}${metadata ? ', resource_metadata="' + metadata + '"' : ''}`);
+      return res.status(insufficient ? 403 : 401).json({ error: insufficient ? 'insufficient_scope_or_client' : 'unauthorized' });
+    }
+
     const runMcp = async () => {
       // A LISTED synthetic caller (src/guardrails/syntheticCallers.js) is restricted in every mode, before
       // any resolver, adapter or name-routed handler reads the body: handshake methods and the five read
@@ -35390,7 +35529,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       // SELF_INVOKE_BASE that is not this host's loopback (the loopback hop would drop the marker).
       if (req.syntheticCaller) {
         const refusal = syntheticRequestRefusal(req.body, {
-          dialect: door === 'ucp_mcp' ? 'ucp' : 'mcp',
+          dialect: getSdkTransport ? 'host_commerce' : (door === 'ucp_mcp' ? 'ucp' : 'mcp'),
           classification: req.syntheticCaller,
         }) || (req.syntheticCaller.synthetic === true
           && (!syntheticCarrierReady() || !loopbackAssertionStatus(selfInvokeBase(), { expectedPort: process.env.PORT }).active)
@@ -35416,7 +35555,10 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       // Identity is known only now, after the auth channel. Resolved BEFORE the invoke context is built so
       // the context (and through it every loopback call) carries it; admission happens below.
       attachMcpLimitCaller(req);
-      return INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
+      // The recall test's expected sellers (services/liveLane/evalExpectScope.js): honoured only behind its staging gate,
+      // held in their own store for the live lane alone. The header itself was taken off the request at the top.
+      const liveLaneEval = liveLaneEvalScope.evalInputFor(liveLaneEvalHeader, { door, agentId: req?.invokeAuth?.agent_id, log: logger });
+      return liveLaneEvalScope.runWithEvalExpect(liveLaneEval.set, () => INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
         // The blocked-operation short-circuits run BEFORE the heartbeat exists. They decide purely from the
         // parsed body and two env flags — they never needed the adapter or the session context — so hoisting
         // them keeps a refused money op on the same instant, fully buffered path as the 404/401 refusals
@@ -35472,6 +35614,18 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         if (admission.gone) return res.end();
 
         try {
+          if (getSdkTransport) {
+            const serve = await getSdkTransport();
+            const allowMerchant = merchantId => {
+              const mode = agentSignatureMode();
+              if (mode !== 'enforce') return true;
+              return decideAgentSignatureEnforcement({
+                mode, config: agentSignatureEnforcementConfig(), routeGroup: AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT,
+                merchantId, result: req.agentSignature, tapClaimed: claimsTapTag(req.headers),
+              }).action === 'pass';
+            };
+            return await serve(req, res, { ...hostContext, allowMerchant }, toolCallRecorder);
+          }
           // Same Railway edge first-body-byte deadline as the public tier (services/publicReadMcpHeartbeat):
           // a commerce tools/call that outlives ~13s (cold search, slow checkout upstream) gets its connection
           // reset while the server completes uselessly. Two things make committing 200 here safe. First,
@@ -35525,7 +35679,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         } finally {
           admission.release();
         }
-      });
+      }), liveLaneEval.shade);
     };
 
     if (mcpOAuthOutcome.mode === 'oauth') {
@@ -36516,6 +36670,27 @@ function registerUcpBuyerAgentProfileRoute() {
       return res.status(200).json(profile);
     } catch (err) {
       logger.error({ err: err?.message || String(err), surface: 'ucp_buyer_agent' }, 'UCP buyer-agent profile route failed');
+      return res.status(503).json({ error: 'ucp_buyer_agent_profile_unavailable' });
+    }
+  });
+
+  // GET /.well-known/ucp-agent-shop-pay — the Shop Pay rail's SECOND profile (pivota-backend ADR-036 D5): it says Pivota
+  // completes a checkout with Shop Pay only, after the buyer's sign-in and confirmation. Served only while the buyer
+  // profile is on AND the rail's page flag (AGENPAS_SHOP_PAY_ENABLED, src/agenpas/config.js shopPay) is on: off, not
+  // this route at all (Express's own 404). Its self-reference comes ONLY from UCP_AGENT_SHOP_PAY_PROFILE_URL.
+  app.get('/.well-known/ucp-agent-shop-pay', async (req, res, next) => {
+    // eslint-disable-next-line global-require
+    if (!isUcpBuyerAgentProfileEnabled() || !require('./agenpas/config').shopPay()) return next();
+    try {
+      // eslint-disable-next-line global-require
+      const { buildUcpShopPayAgentProfile } = require('./services/ucpBuyerAgentProfile');
+      const profileUrl = firstNonEmptyString(process.env.UCP_AGENT_SHOP_PAY_PROFILE_URL);
+      const profile = buildUcpShopPayAgentProfile(profileUrl ? { profileUrl } : {});
+      res.setHeader('content-type', 'application/json');
+      res.setHeader('cache-control', 'public, max-age=300');
+      return res.status(200).json(profile);
+    } catch (err) {
+      logger.error({ err: err?.message || String(err), surface: 'ucp_buyer_agent' }, 'UCP Shop Pay agent profile route failed');
       return res.status(503).json({ error: 'ucp_buyer_agent_profile_unavailable' });
     }
   });
@@ -39111,6 +39286,21 @@ app.use((req, res, next) => {
 
 registerCommercePaymentWebhookRoute();
 
+// The private UI trace never forwards caller headers or accepts purchase outcomes.
+require('./services/shoppingOfferTrace').mountShoppingOfferTrace(app, {
+  baseUrl: PIVOTA_API_BASE,
+  fetchImpl: privateBackendHop.wrapFetch(),
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+});
+
+// First-party server-to-server discovery. Authenticate and enforce its own small body cap
+// before the global JSON parser. It never enters a partner MCP or purchase route.
+require('./services/shoppingAgentDiscovery').mountShoppingAgentDiscovery(app, {
+  getDb: buildCommerceKernelDb,
+  blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
+  queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+});
+
 // Early hard body-size cap for the PUBLIC (auth:none) MCP paths — and the UCP order-webhook, which is
 // equally unauthenticated pre-signature. Registered BEFORE the global 10MB JSON parser so an
 // unauthenticated caller cannot force a large parse — including a CHUNKED request with no
@@ -39126,7 +39316,7 @@ app.use((req, res, next) => {
   // request, which is exactly what this middleware exists to stop.
   const pNorm = p.toLowerCase().replace(/\/+$/, '');
   const isPublicPath =
-    pNorm === '/public/mcp' ||
+    pNorm === '/public/mcp' || pNorm === hostCommerce.path ||
     pNorm === '/ucp/order-webhook' ||
     (pNorm === '/mcp' && isPublicReadMcpEnabled() && isPublicReadMcpHostRequest(req));
   if (!isPublicPath) return next();
@@ -39367,6 +39557,7 @@ app.use((req, res, next) => {
 app.use(require('./agenpas/router').createAgenpasRouter({
   reader: buildAgenpasPurchaseReader(logger),
   consentWriter: buildAgenpasConsentWriter(logger),
+  shopPay: buildAgenpasShopPayClient(logger),
   // The product image: fetched server-side from the URL the backend names, public addresses only (DNS pinned), no
   // redirects (src/agenpas/productImage.js). Never through privateBackendHop: this is a store's host, not ours.
   imageFetcher: require('./agenpas/productImage').createProductImageFetcher({ fetchImpl: createPublicNetworkFetch() }),
@@ -39403,7 +39594,7 @@ function isAgentSignatureDoorPath(req) {
   // parser does, so no spelling of that path is inspected here either.
   if (isAcpDelegatePaymentRequest(req)) return false;
   const p = String(req.path || '').toLowerCase().replace(/\/+$/, '') || '/';
-  if (p === '/mcp' || p === '/ucp/mcp' || p.startsWith('/ucp/')) return true;
+  if (isCommerceMcpJsonRpcPath(p) || p.startsWith('/ucp/')) return true;
   return p === COMMERCE_ACP_BASE_PATH || p.startsWith(`${COMMERCE_ACP_BASE_PATH}/`);
 }
 function agentSignatureBudgetMs() {
@@ -39417,6 +39608,10 @@ async function agentSignatureRouteGroup(req) {
   const p = String(req.path || '').toLowerCase().replace(/\/+$/, '') || '/';
   if (p === `${COMMERCE_ACP_BASE_PATH}/checkout_sessions` || p.startsWith(`${COMMERCE_ACP_BASE_PATH}/checkout_sessions/`)) {
     return AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT;
+  }
+  if (p === hostCommerce.path) {
+    return mcpToolNameFromRpcBody(req.body) === 'prepare_checkout'
+      ? AGENT_SIGNATURE_ROUTE_GROUP.CHECKOUT : AGENT_SIGNATURE_ROUTE_GROUP.MERCHANT_DOORS;
   }
   if (p === '/mcp' || p === '/ucp/mcp') {
     const calls = Array.isArray(req.body) ? req.body : [req.body];
@@ -39677,6 +39872,18 @@ const auroraAuthRollup = createAuroraAuthRollup({
   query: process.env.DATABASE_URL ? (sql, params) => require('./db').query(sql, params) : undefined,
 });
 auroraAuthRollup.start();
+
+// The durable hourly rollup of MCP tools/call completions (services/mcpToolCallRollup.js), read by the
+// backend's staff Rails page straight from commerce_kv (ns 'mcp_tool_call_rollup'); there is no read route.
+// Dark unless MCP_TOOL_CALL_ROLLUP_ENABLED=true: off, record() counts nothing and no timer starts. Same
+// canonical pool and the same 15s unref'd flush as the aurora rollup above. logMcpToolCallOnFinish reaches
+// it through the module's holder, so a call before this line runs is a no-op rather than a TDZ error.
+const mcpToolCallRollup = createMcpToolCallRollup({
+  logger,
+  query: process.env.DATABASE_URL ? (sql, params) => require('./db').query(sql, params) : undefined,
+});
+setActiveMcpToolCallRollup(mcpToolCallRollup);
+mcpToolCallRollup.start();
 
 // ---------------- Aurora BFF surface: caller authentication (OBSERVE by default) ----------------
 //
@@ -56310,12 +56517,14 @@ function registerInvokeRoutes() {
 }
 
 registerCommerceRemoteMcpRoute();
+registerHostCommerceRoute();
 registerPublicReadMcpRoute();
 commerceMcpOAuth.registerMcpOAuthDiscoveryRoutes(app, {
   logger,
   // Mirrors the /mcp dispatch above: on a public-read host, /mcp is the anonymous read tier,
   // so RFC 9728 metadata claiming OAuth protection there would misdescribe the auth model.
-  suppressForRequest: (req) => isPublicReadMcpEnabled() && isPublicReadMcpHostRequest(req),
+  suppressForRequest: (req) => isPublicReadMcpHostRequest(req) &&
+    (isPublicReadMcpEnabled() || commerceMcpOAuth.doorPathFor(req) === hostCommerce.path),
 });
 registerCommerceConfirmationActionRoute();
 registerCommerceDelegatePaymentRefusalRoute();
@@ -56325,6 +56534,13 @@ registerCommerceUcpMcpRoute();
 registerUcpOrderWebhookRoutes();
 registerUcpBuyerAgentProfileRoute();
 registerUcpWarmHandoffInternalRoute();
+require('./services/magentoShopperRoute').registerMagentoShopperRoutes(app);
+const magentoGuestCartHandler = require('./services/magentoGuestCartRoute').createMagentoGuestCartHandler();
+app.post('/internal/magento/cart/prepare', async (req, res) => {
+  const result = await magentoGuestCartHandler({ headers: req.headers, body: req.body });
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(result.status).json(result.body);
+});
 registerUcpDiscountVerifyInternalRoute();
 registerInvokeRoutes();
 

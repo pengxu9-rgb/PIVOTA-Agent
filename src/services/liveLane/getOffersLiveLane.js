@@ -286,12 +286,15 @@ function safeCode(v) {
   return /^[a-z][a-z0-9_]{0,63}$/.test(c) ? c : 'other';
 }
 
-// THE JUDGE'S REASON TOKENS (contract): `veto:<rule>`, `source_terms`, `deadline`, `<role>:dropped`,
-// `<role>:error:<Class>`, `<role>:different`. A reason in exactly one of these shapes is logged as it is; anything
-// else is `other` (a free-text reason could echo a title or a URL back).
+// THE JUDGE'S REASON TOKENS (contract): `veto:<rule>`, `veto:conflict:<word>`, `source_terms`, `deadline`,
+// `partner_text_truncated`, `<role>:dropped`, `<role>:error:<Class>`, `<role>:different`. A reason in exactly one of
+// these shapes is logged as it is; anything else is `other` (a free-text reason could echo a title or a URL back).
 const REASON_TOKEN_RES = Object.freeze([
-  /^(?:source_terms|deadline)$/,
+  /^(?:source_terms|deadline|partner_text_truncated)$/,
+  /^rules:(?:gtin|text|unclear)$/, // the backend's RULES FIRST (identity_rules_first)
+  /^floor:(?:ungrounded|would_drop)$/, // the backend's GROUNDING FLOOR (IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR)
   /^veto:[a-z0-9_]{1,48}$/,
+  /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^[a-z0-9_]{1,32}:(?:dropped|different)$/,
   /^[a-z0-9_]{1,32}:error:[A-Za-z][A-Za-z0-9_]{0,63}$/,
 ]);
@@ -469,6 +472,10 @@ function createGetOffersLiveLane(options = {}) {
   const doorCallOf = typeof options.doorCall === 'function' ? options.doorCall : () => null;
   const requestIdOf = typeof options.requestId === 'function' ? options.requestId : () => null;
   const hasInvokeContextOf = typeof options.hasInvokeContext === 'function' ? options.hasInvokeContext : () => false;
+  // The recall test's expected sellers for THIS call (./evalExpectScope.js), a Set or null; read once, in observe.
+  const evalExpectOf = typeof options.evalExpect === 'function' ? options.evalExpect : () => null;
+  // ... and the shade it asks for (./evalExpect.js, THE SHADE), a string or null; read with the set, never without it.
+  const evalShadeOf = typeof options.evalShade === 'function' ? options.evalShade : () => null;
   const random = typeof options.random === 'function' ? options.random : Math.random;
   // Quiet refusals (the shared bucket's rate cap, the in-flight cap): counted, summarised at most once a minute.
   const quiet = { counts: {}, lastSummaryAtMs: null };
@@ -705,6 +712,16 @@ function createGetOffersLiveLane(options = {}) {
       }
       // P1's search and judge never see the partner's text: it is handed on to the five stages only.
       if (!partnerLine && 'partnerText' in input) input = { ...input, partnerText: null };
+      // The recall test's set reaches the five stages only, read now (inside the door call), never from the input.
+      let evalExpect = null;
+      let evalShade = null;
+      if (shadowStages(envOf()) === FULL_STAGES) {
+        try { const e = evalExpectOf(); evalExpect = e instanceof Set && e.size ? e : null; } catch { evalExpect = null; }
+        if (evalExpect) {
+          try { const v = evalShadeOf(); evalShade = typeof v === 'string' && v ? v : null; } catch { evalShade = null; }
+        }
+      }
+      input = { ...input, evalExpect, evalShade };
       const done = new Promise((resolve) => {
         const go = () => run({ ...input, requestId: input.requestId || requestId() }).then(resolve, () => resolve(null));
         try { schedule(go); } catch { go(); }

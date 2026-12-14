@@ -7,6 +7,9 @@
  *   parseLink(raw)        a product link the lane may use: https, no user info, no port, not an IP literal, a dotted host
  *   judgeUrl(raw)         that link as the judge is sent it: no query but one `variant=<digits>`, no fragment
  *   sameHost(a, b)        one host, a leading `www.` aside
+ *   linkHostRelation(l, d) for a door link on ANOTHER host than the one the door was read at (`link_host`), what that
+ *                         other host is to it, as one fixed code: same_domain | myshopify | shopify | other_domain |
+ *                         domain_unread. Counted only; it refuses nothing and is never logged as a host
  *   storeId(raw, kind)    a Shopify id's bare number and the SHAPE it came in. A UPID (`gid://shopify/p/...`, what the
  *                         Global Catalog names a product by) clusters several sellers and is never a store's product id
  *   sellerDomainKey(host) the seller's registrable domain, only when BOTH backend rules read it the same way: the
@@ -115,4 +118,44 @@ function sellerDomainKey(host) {
   return pointersRegistrable(domain) ? domain : null;
 }
 
-module.exports = { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, HOST_RE, POINTERS_SUFFIXES };
+/*
+ * WHAT A DOOR LINK'S OTHER HOST IS (recall run 1, 2026-12-10: four brands' own stores were refused `link_host` on every
+ * listing, and the line could not say which link or why). `linkHost` is the link's host, `doorHost` the host the door
+ * was read at; called only when they are not sameHost. In this order:
+ *   myshopify      the link is on a *.myshopify.com store name
+ *   shopify        the link is on Shopify's own hosts (shopify.com, shop.app, or a name under them)
+ *   same_domain    both read as ONE seller domain (a subdomain either way: checkout.<d>, shop.<d>, en-us.<d>)
+ *   domain_unread  either host has no seller domain both backend rules agree on (sellerDomainKey)
+ *   other_domain   two seller domains
+ */
+const LINK_HOST_RELATIONS = Object.freeze(['same_domain', 'myshopify', 'shopify', 'other_domain', 'domain_unread']);
+const SHOPIFY_OWN = Object.freeze(['shopify.com', 'shop.app']);
+
+function linkHostRelation(linkHost, doorHost) {
+  const link = bareHost(linkHost);
+  if (link.endsWith('.myshopify.com')) return 'myshopify';
+  if (SHOPIFY_OWN.some((d) => link === d || link.endsWith(`.${d}`))) return 'shopify';
+  const linkDomain = sellerDomainKey(link);
+  const doorDomain = sellerDomainKey(doorHost);
+  if (!linkDomain || !doorDomain) return 'domain_unread';
+  return linkDomain === doorDomain ? 'same_domain' : 'other_domain';
+}
+
+/*
+ * MAY A DOOR'S PAGE LINK ON ANOTHER HOST PASS (getOffersLiveShadow's page-link rule, LIVE_LANE_PAGE_LINK_RULE=same_domain;
+ * owner 2026-12-10)? Only when linkHostRelation is `same_domain` AND one of the two hosts IS that registrable domain
+ * (www. aside): shop.<d> with <d>, either way round. Two subdomains never pass. The suffix lists behind sellerDomainKey
+ * do not know every PRIVATE (shared-host) suffix: zqa.pages.dev and zqb.pages.dev, or two blogspot.com names, read as
+ * one domain (`pages.dev`), so two TENANTS of a shared host would read as one seller. Neither tenant is ever the
+ * registrable domain itself, so this refuses them.
+ */
+function pageOnDoorDomain(linkHost, doorHost) {
+  if (linkHostRelation(linkHost, doorHost) !== 'same_domain') return false;
+  const domain = sellerDomainKey(doorHost);
+  return bareHost(linkHost) === domain || bareHost(doorHost) === domain;
+}
+
+module.exports = {
+  parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, pageOnDoorDomain, HOST_RE, POINTERS_SUFFIXES,
+  LINK_HOST_RELATIONS,
+};

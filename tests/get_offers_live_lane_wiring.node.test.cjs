@@ -435,6 +435,7 @@ test('flag manifest: the five-stage settings are recorded, with their defaults a
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /A PARTNER'S OWN LINE .* never its gtin or link: .* no store is sent any of it, nor the seller admission .* before this switch goes on\./);
   assert.match(row('LIVE_LANE_DOOR_PER_HOST_MIN'), /default 2, clamped 1\.\.30/);
   assert.match(row('LIVE_LANE_DOOR_PER_MIN'), /default 10, clamped 1\.\.60/);
+  assert.match(row('LIVE_LANE_SHADOW_JUDGE_MS'), /^\| `LIVE_LANE_SHADOW_JUDGE_MS` \| absent \(2500\) \|.*default 2500, clamped 500\.\.12000.*IDENTITY_REQUEST_JUDGE_MAX_DEADLINE_MS/);
   assert.match(row('LIVE_LANE_STOP'), /before EVERY outbound call \(the preflight, the catalog search, each store visit, lane-pointers, the judge, the mode read, each admission call\): any value but unset or empty \(a typo too\) stops/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /nor the seller admission \(its stage is skipped: `admission_skipped_partner_anchor`\)/);
   assert.match(row('LIVE_LANE_SHADOW_STAGES'), /429, 430 or 403 .* a 5xx twice within that hour .* `require_mode: report`/);

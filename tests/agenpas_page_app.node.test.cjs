@@ -10,8 +10,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { formatPurchaseMoney } = require('../src/agenpas/assets/money');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', 'app.js'), 'utf8');
+const SRC = ['money.js', 'app.js'].map((name) =>
+  fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', name), 'utf8')).join('\n');
 const PID = 'ap_0123456789abcdef01234567';
 const TOKEN = 'v1.cGF5bG9hZA.c2lnbmF0dXJl';
 const T0 = Date.UTC(2026, 10, 17, 12, 0, 0);
@@ -58,7 +60,7 @@ class El {
   }
 }
 
-function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null } = {}) {
+function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl } = {}) {
   const clock = { t: T0 };
   const timers = [];
   let nextId = 1;
@@ -77,6 +79,10 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   const replaced = [];
   const listeners = {};
   const app = new El('main');
+  const assistant = new El('span');
+  assistant.hidden = true;
+  const assistantName = new El('bdi');
+  const pageElements = { app, 'checkout-assistant': assistant, 'checkout-assistant-name': assistantName };
   const location = { pathname: `/agenpas/p/${PID}`, search: '', hash, assign(u) { location.assigned = u; } };
   const window = {
     location,
@@ -93,7 +99,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   };
   const document = {
     visibilityState: 'visible',
-    getElementById: (id) => (id === 'app' ? app : null),
+    getElementById: (id) => pageElements[id] || null,
     createElement: (tag) => new El(tag),
     createTextNode: (text) => { const n = new El('#text'); n.textContent = text; return n; },
     addEventListener(name, fn) { listeners[name] = fn; },
@@ -139,9 +145,10 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     window, document, fetch, URL, URLSearchParams, Date: FakeDate, Blob, FileReader,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: removeTimer,
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: removeTimer,
+    ...(intl ? { Intl: intl } : {}),
   });
   return {
-    app, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
+    app, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
@@ -1204,6 +1211,24 @@ test('panel: amounts are drawn in the purchase\'s own currency and its own minor
   assert.deepEqual(byClass(h2, 'hero-label').map((n) => n.textContent), ['Price for 2 items']);
   assert.match(byClass(h2, 'hero-item-meta')[0].textContent, /^Qty 2 · [^0-9]*1,800 each$/);
   assert.doesNotMatch(h2.text(), /\$|18\.00|36\.00/);
+
+  const cop = view({ currency: 'COP', quantity: 1, amounts: { unit_price_minor: 12345 } });
+  const pesos = harness({ answers: [{ status: 200, body: cop }] });
+  pesos.start();
+  await settle();
+  assert.match(byClass(pesos, 'hero-amount')[0].textContent, /123\.45/);
+
+  // A browser whose default locale is German still shows the chat card's format: the page never reads it.
+  const RealNumberFormat = Intl.NumberFormat;
+  function GermanDefault(locale, options) { return new RealNumberFormat(locale === undefined ? 'de-DE' : locale, options); }
+  GermanDefault.prototype = RealNumberFormat.prototype;
+  const german = harness({ answers: [{ status: 200, body: cop }], intl: Object.assign(Object.create(Intl), { NumberFormat: GermanDefault }) });
+  german.start();
+  await settle();
+  const shown = byClass(german, 'hero-amount')[0].textContent;
+  assert.ok(shown.includes(formatPurchaseMoney(12345, 'COP')), shown);
+  assert.match(shown, /COP\s123\.45/);
+  assert.doesNotMatch(shown, /123,45/);
 });
 
 test('panel: a HELD purchase that is not final ("checking with the store") shows no "you\'ll approve" and a dimmed amount', async () => {
@@ -1402,30 +1427,33 @@ test('card: no card line without one, or with a malformed one', async () => {
   }
 });
 
-test('agent name: "Requested by <name>" in the summary when the view names one, and no line otherwise', async () => {
-  const named = view({ agent_display_name: 'Example Assistant' });
-  const h = harness({ answers: [{ status: 200, body: named }] });
+test('checkout header names the assistant only while the authenticated view supplies a name', async () => {
+  const h = harness({ answers: [
+    { status: 200, body: view({ agent_display_name: 'Example Assistant' }) },
+    { status: 200, body: view() },
+  ] });
   h.start();
+  assert.equal(h.assistant.hidden, true);
   await settle();
-  assert.match(h.text(), /Requested by Example Assistant/);
-  assert.equal(byClass(h, 'hero-agent').length, 1);
-
-  const plain = view({});
-  const h2 = harness({ answers: [{ status: 200, body: plain }] });
-  h2.start();
+  assert.equal(h.assistant.hidden, false);
+  assert.equal(h.assistantName.textContent, 'Example Assistant');
+  h.runNext();
   await settle();
-  assert.doesNotMatch(h2.text(), /Requested by/);
-  assert.equal(byClass(h2, 'hero-agent').length, 0);
+  assert.equal(h.assistant.hidden, true);
+  assert.equal(h.assistantName.textContent, '');
 });
 
-test('agent name: drawn as text, never as markup', async () => {
-  const named = view({ agent_display_name: '<img src=x onerror=alert(1)>' });
-  const h = harness({ answers: [{ status: 200, body: named }] });
+test('checkout header draws a named assistant as text and clears it on an expired link', async () => {
+  const name = '<img src=x onerror=alert(1)>';
+  const h = harness({ answers: [{ status: 200, body: view({ agent_display_name: name }) }, { status: 410, body: {} }] });
   h.start();
   await settle();
-  const [line] = byClass(h, 'hero-agent');
-  assert.equal(line.textContent, 'Requested by <img src=x onerror=alert(1)>');
-  assert.equal((line.children || []).length, 0);
+  assert.equal(h.assistantName.textContent, name);
+  assert.equal(h.assistantName.children.length, 0);
+  h.runNext();
+  await settle();
+  assert.equal(h.assistant.hidden, true);
+  assert.equal(h.assistantName.textContent, '');
 });
 
 // ---- the product image ---------------------------------------------------------------------------------------
@@ -1668,18 +1696,28 @@ function approvalView(over = {}) {
   });
 }
 
+// As a browser does: window.open('', name) hands back the window of that name while it is open, without loading
+// anything in it. `opened`: the new windows only; `calls`: every call. Each window records EVERY load (`replaces`; `replaced`
+// is the last) and each focus.
 function popupRecorder() {
   const opened = [];
+  const calls = [];
+  const named = new Map();
   const open = (url, name, features) => {
+    calls.push({ url, name, features });
+    const live = name ? named.get(name) : null;
+    if (live && !live.closed) return live;
     const w = {
-      closed: false, opener: { page: true }, document: { title: '', body: { textContent: '' } },
-      location: { replaced: null, replace(u) { this.replaced = u; } },
+      closed: false, opener: { page: true }, document: { title: '', body: { textContent: '' } }, focused: 0,
+      location: { replaced: null, replaces: [], replace(u) { this.replaced = u; this.replaces.push(u); } },
       close() { w.closed = true; },
+      focus() { w.focused += 1; },
     };
+    if (name) named.set(name, w);
     opened.push({ url, name, features, w });
     return w;
   };
-  return { opened, open };
+  return { opened, calls, open };
 }
 
 const confirmedChoice = () => choiceView({ card_choice: { ...choiceView().card_choice, confirmed: true } });
@@ -1814,6 +1852,206 @@ test('hosted popups: the card page closes once the card is in; never on "not ava
   h.runNext();
   await settle();
   assert.equal(pop.opened[0].w.closed, true, 'closed: the card is in, the choice is on screen');
+});
+
+// ---- the card page after its terms (Peng 12-07) ---------------------------------------------------------------------
+//
+// Desktop: "Agree and continue" on "Add a card" opens the popup inside that tap, and the card page is loaded into it as
+// soon as a read carries it: no "Add a card securely" tap. Mobile, a blocked popup and embed mode keep the button.
+
+const BIND_URL = 'https://pay.partner.example/bind?s=1';
+
+function agreeToCardTerms(h) {
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  click(agree(h));
+}
+
+test('card terms: Agree and continue opens the popup in the tap, the card page fills it with no second tap, and it closes once the card is in', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  const before = h.fetches.length;
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() }, { status: 200, body: choiceView() });
+  agreeToCardTerms(h);
+  // Inside the tap: one popup, ours, blank, saying it is getting ready, opener cut; only the consent POST has started.
+  assert.equal(pop.opened.length, 1);
+  assert.equal(pop.opened[0].url, '');
+  assert.equal(pop.opened[0].name, 'agenpas_hosted');
+  assert.equal(pop.opened[0].w.opener, null);
+  assert.match(pop.opened[0].w.document.body.textContent, /Getting the secure page ready/);
+  assert.equal(h.fetches.length - before, 1);
+  assert.equal(pop.opened[0].w.location.replaced, null, 'nothing loaded before the card page exists');
+  await settle();  // the terms are recorded, and the read at once carries the card page
+  assert.equal(pop.opened[0].w.location.replaced, BIND_URL, 'loaded into the same popup, no second tap');
+  assert.equal(pop.opened.length, 1, 'never a second window');
+  assert.match(h.text(), /Waiting for your card/);
+  assert.equal(buttons(h, 'Add a card securely').length + hostedLinks(h).filter((a) => a.textContent === 'Add a card securely').length, 0);
+  h.runNext();  // the card is in: the choice is on screen
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true, 'the card page is closed for the buyer');
+});
+
+test('card terms: "Open the secure page again" while the card page is open brings it forward and never loads it again', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
+  agreeToCardTerms(h);
+  await settle();
+  const w = pop.opened[0].w;
+  assert.deepEqual(w.location.replaces, [BIND_URL]);
+  assert.equal(w.focused, 1, 'brought forward when it is filled');
+  const again = hostedLinks(h).filter((a) => a.textContent === 'Open the secure page again')[0];
+  assert.ok(again, h.text());
+  click(again);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Open the secure page again')[0]);
+  assert.deepEqual(w.location.replaces, [BIND_URL], 'the single-use card session is loaded once');
+  assert.equal(w.focused, 3);
+  assert.equal(pop.opened.length, 1);
+  assert.match(h.text(), /Waiting for your card/);
+  // Closed by the buyer: the button opens a fresh window and loads the page there (the backend decides if it is still good).
+  w.closed = true;
+  click(hostedLinks(h).filter((a) => a.textContent === 'Open the secure page again')[0]);
+  assert.equal(pop.opened.length, 2);
+  assert.deepEqual(pop.opened[1].w.location.replaces, [BIND_URL]);
+});
+
+test('a re-issued session (same kind, new URL) is loaded into the open window by its button; the same URL only brought forward', async () => {
+  const pop = popupRecorder();
+  const BIND_B = 'https://pay.partner.example/bind?s=2';
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() },
+    { status: 200, body: view({ action: { ...view().action, url: BIND_B } }) }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  const w = pop.opened[0].w;
+  assert.deepEqual(w.location.replaces, [BIND_URL]);
+  h.runNext();  // the first session expired: the next read carries a new one of the same kind
+  await settle();
+  const again = () => hostedLinks(h).filter((a) => a.href === BIND_B)[0];
+  assert.ok(again(), h.text());
+  click(again());
+  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'the new session is loaded');
+  assert.equal(pop.opened.length, 1, 'into the same window');
+  click(again());
+  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'and then only brought forward');
+});
+
+test('card terms shown again over a live card page: the tap opens nothing, and a refusal leaves the buyer\'s page open', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  const w = pop.opened[0].w;
+  assert.deepEqual(w.location.replaces, [BIND_URL]);
+  h.runNext();  // the terms again, no action
+  await settle();
+  h.answer({ status: 500, body: { error: 'internal' } });
+  agreeToCardTerms(h);
+  await settle();
+  assert.equal(pop.calls.length, 1, 'no window.open in the tap');
+  assert.equal(w.closed, false, "the buyer's card page is not closed");
+  assert.deepEqual(w.location.replaces, [BIND_URL]);
+});
+
+test('approval popup: the 3-minute cutoff wins over an approval page that arrives just after it', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: choiceView() }, { status: 200, body: confirmedChoice() }, { status: 200, body: approvalView() }] });
+  h.start();
+  await settle();
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  h.clock.t += 181000;
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true);
+  assert.deepEqual(pop.opened[0].w.location.replaces, [], 'never loaded on its own after the cutoff');
+  assert.ok(h.app.all((n) => n.tagName === 'A' && n.href === APPROVE_URL).length === 1, 'the button is the way there');
+});
+
+test('card terms: the popup waits through a read with no card page yet, and is filled by the one that has it', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: null }) }, { status: 200, body: view() });
+  agreeToCardTerms(h);
+  await settle();
+  assert.equal(pop.opened[0].w.closed, false);
+  assert.equal(pop.opened[0].w.location.replaced, null);
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.location.replaced, BIND_URL);
+});
+
+test('card terms: not recorded, an ended purchase, embed mode or the wait running out closes the popup opened in the tap', async () => {
+  const cases = [
+    { name: 'not recorded', after: [{ status: 500, body: { error: 'internal' } }] },
+    { name: 'failed', after: [{ status: 200, body: { recorded: true } }, { status: 200, body: view({ state: 'failed', screen: 'failed', terminal: true, action: null }) }] },
+    { name: 'embed', after: [{ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: { ...view().action, open_mode: 'embed' } }) }] },
+  ];
+  for (const c of cases) {
+    const pop = popupRecorder();
+    const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+    h.start();
+    await settle();
+    h.answer(...c.after);
+    agreeToCardTerms(h);
+    await settle();
+    assert.equal(pop.opened.length, 1, c.name);
+    assert.equal(pop.opened[0].w.closed, true, c.name);
+    assert.equal(pop.opened[0].w.location.replaced, null, c.name);
+  }
+  // 3 minutes with no card page: closed, and a later card page is offered by its button, never loaded on its own.
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: null }) }, { status: 200, body: view() });
+  agreeToCardTerms(h);
+  await settle();
+  h.clock.t += 181000;
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.location.replaced, null);
+  assert.equal(hostedLinks(h).length, 1, 'the button is the way there again');
+  assert.equal(hostedLinks(h)[0].href, BIND_URL);
+});
+
+test('card terms: mobile and a blocked popup keep "Add a card securely"', async () => {
+  const mobile = popupRecorder();
+  const m = harness({ open: mobile.open, answers: [{ status: 200, body: consentView() }] });
+  m.start();
+  await settle();
+  m.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
+  agreeToCardTerms(m);
+  await settle();
+  assert.equal(mobile.opened.length, 0);
+  assert.match(m.text(), /Add a card securely/);
+  const b = harness({ desktop: true, open: () => null, answers: [{ status: 200, body: consentView() }] });
+  b.start();
+  await settle();
+  b.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
+  agreeToCardTerms(b);
+  await settle();
+  assert.match(b.text(), /Add a card securely/);
+});
+
+test('card terms: the approval terms on the approve screen open nothing in the tap (unchanged)', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: approvalView({ action: null,
+    consent: { step: 'approval', terms_url: 'https://legal.example/terms', privacy_url: 'https://legal.example/privacy', offer: { ...OFFER } } }) }] });
+  h.start();
+  await settle();
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: approvalView() });
+  agreeToCardTerms(h);
+  await settle();
+  assert.equal(pop.opened.length, 0);
 });
 
 // ---- one tap: agree AND approve on the card choice (staging run-through 11-27) --------------------------------------
@@ -2536,4 +2774,55 @@ test('the address that counts is the one on the page now: gone from the page, it
   click(buttons(h, 'Approve $23.49')[0]);
   await settle();
   assert.deepEqual(posted(h), [['card-choice', undefined]]);
+});
+
+
+// ---- the breakdown: a built maximum's parts before paying, the store's shipping and tax after ----------------------
+
+const BUILT = { unit_price_minor: 1199, quoted_total_minor: 2379, final_total_minor: null, shipping_minor: null, tax_minor: null,
+  ceiling: 'allowance', ceiling_parts: { items_minor: 1199, tax_allowance_minor: 180, shipping_allowance_minor: 1000 } };
+
+test('panel: a maximum we built lists the item, the tax allowance and the shipping allowance under it', async () => {
+  const approve = view({
+    state: 'awaiting_buyer_authorization', screen: 'approve', amounts: BUILT,
+    action: { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' },
+  });
+  const h = harness({ answers: [{ status: 200, body: approve }] });
+  h.start();
+  await settle();
+  assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$23.79']);
+  assert.deepEqual(byClass(h, 'hero-part').map((n) => n.textContent), ['Item $11.99', 'Tax allowance $1.80', 'Shipping allowance $10.00']);
+  assert.equal(byClass(h, 'hero-sub').length, 0);
+  assert.match(h.text(), /including an allowance for shipping and tax/);
+});
+
+test('panel: a built maximum without its parts shows the maximum alone', async () => {
+  const approve = view({
+    state: 'awaiting_buyer_authorization', screen: 'approve', amounts: { ...BUILT, ceiling_parts: null },
+    action: { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' },
+  });
+  const h = harness({ answers: [{ status: 200, body: approve }] });
+  h.start();
+  await settle();
+  assert.equal(byClass(h, 'hero-part').length, 0);
+  assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$23.79']);
+});
+
+test('done: the store\'s shipping and tax are listed on an A2A order, and never split from a store quote', async () => {
+  const order = { reference: '129217', status_url: null, total_unparsed: false, reference_withheld: false };
+  const paid = { ...BUILT, final_total_minor: 2198, shipping_minor: 999, tax_minor: 0 };
+  const h = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null,
+    poll_after_seconds: null, amounts: paid, order }) }] });
+  h.start();
+  await settle();
+  const rows = byClass(h, 'row').map((n) => n.textContent);
+  assert.deepEqual(rows.slice(0, 5), ['Order number 129217', 'Items $11.99', 'Shipping $9.99', 'Tax $0.00', 'Total charged $21.98']);
+  assert.equal(byClass(h, 'hero-part').length, 0);
+
+  const reap = { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: 2297, shipping_minor: 399, tax_minor: 150, ceiling: 'quote' };
+  const h2 = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null,
+    poll_after_seconds: null, amounts: reap, order }) }] });
+  h2.start();
+  await settle();
+  assert.equal(byClass(h2, 'row').some((n) => /^(Items|Shipping|Tax)/.test(n.textContent)), false);
 });

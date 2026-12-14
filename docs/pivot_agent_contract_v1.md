@@ -197,7 +197,7 @@ Required product-intel fields for strict travel/local ranking:
 - `authority_source` and `authority_confidence` so PDP extraction, merchant config, external seed, and manual override can be distinguished;
 - beauty fit fields such as `spf_rating`, `pa_rating`, `texture`, `finish`, `fragrance_free`, `alcohol_denat`, `non_comedogenic`, `travel_size`, and `sensitive_safe`.
 
-External seed products carry the travel/local fields through `seed_data.locality_facts_v1` and `seed_data.snapshot.locality_facts_v1`. Runtime responses may also expose convenience fields such as `brand_origin`, `brand_origin_country`, `brand_home_market`, `market_availability`, `available_markets`, `local_purchase_markets`, `local_retail_channels`, `local_retail_channel`, `travel_size`, and `creator_local_reason`.
+External seed products carry the travel/local fields through `seed_data.locality_facts_v1` and `seed_data.snapshot.locality_facts_v1`. That is storage and in-process input only: `seed_data` leaves `/agent/shop/v1/invoke` reduced to an allowlist of image, card-text and variant-identity fields (`src/services/seedDataEgressProjection.js`), so a caller never reads locality facts from it. Runtime responses may also expose convenience fields such as `brand_origin`, `brand_origin_country`, `brand_home_market`, `market_availability`, `available_markets`, `local_purchase_markets`, `local_retail_channels`, `local_retail_channel`, `travel_size`, and `creator_local_reason`.
 
 Backfill must be reviewable and evidence-based:
 

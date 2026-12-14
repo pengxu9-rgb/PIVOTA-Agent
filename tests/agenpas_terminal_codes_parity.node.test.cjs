@@ -42,6 +42,7 @@ const COPY = Object.freeze({
   card_not_added: { kind: 'card_not_added', title: "Your card couldn't be used", message: "The card couldn't be set up for this purchase, so the order wasn't placed.", retry_hint: true, outcome_unknown: false },
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
+  card_step_ended: { kind: 'card_step_ended', title: 'The card step ended', message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.', retry_hint: true, outcome_unknown: false },
   not_asked: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.", retry_hint: false, outcome_unknown: false },
   post_checkout_failed: { kind: 'failed', title: "This purchase didn't complete", message: 'Go back to the chat for the latest on this purchase.', retry_hint: false, outcome_unknown: false },
   payment_declined: { kind: 'payment_declined', title: 'Your payment was declined', message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
@@ -93,6 +94,7 @@ const PINNED = [
   ...['pilot_scope_invalid', 'pilot_scope_refused'].map((code) => ['reap', 'refused', code, 'not_purchasable']),
   ...['invalid_request', 'resolve_failed', 'cart_link_quote_unbuildable'].map((code) => ['reap', 'refused', code, 'refused_before_order']),
   ['reap', 'failed', 'quote_failed', 'not_submitted'],
+  ['reap', 'failed', 'enrollment_dead', 'card_step_ended'],
   ['reap', 'failed', 'checkout_create_failed', 'post_checkout_failed'],
 ];
 

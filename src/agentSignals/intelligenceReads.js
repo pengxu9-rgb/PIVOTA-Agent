@@ -705,7 +705,7 @@ function makeGetOffers(deps = {}) {
     }
   }
 
-  return async function getOffers(params = {}) {
+  return async function getOffers(params = {}, ctx = {}) {
     const liveLaneCall = liveLaneCallOf();
     const p = (params && params.payload) || params || {};
     // THE PRODUCT ASKED ABOUT. offers.resolve takes a product id only (the fetch below never forwards
@@ -887,7 +887,7 @@ function makeGetOffers(deps = {}) {
     let liveReadThrew = false;
     if (market && typeof readOffersLive === 'function' && cut.length) {
       try {
-        const res = await readOffersLive(cut, { market, currency: marketCurrency });
+        const res = await readOffersLive(cut, { market, currency: marketCurrency, ...(ctx.freshMerchantRead === true ? { freshMerchantRead: true } : {}) });
         if (res && Array.isArray(res.offers) && res.offers.length === cut.length) offers = res.offers;
         liveRead = (res && res.stats) || null;
       } catch {

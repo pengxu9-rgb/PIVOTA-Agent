@@ -211,6 +211,42 @@ async def test_node_frontend_fetch_can_register_without_browser_credentials(env)
 
 
 @pytest.mark.asyncio
+async def test_chatgpt_source_tag_returns_paired_buyer_to_canonical_consent_page(env):
+    nav = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Site': 'cross-site'}
+    async with browser() as buyer, browser() as agent:
+        assert (await register(agent, env.key, await pair(buyer))).status_code == 201
+        reads = env.reads
+        redirect = await buyer.get(URL + '?utm_source=chatgpt.com', headers=nav)
+        assert redirect.status_code == 303 and redirect.headers['location'] == URL
+        assert 'no-store' in redirect.headers['cache-control'] and redirect.headers['referrer-policy'] == 'no-referrer'
+        assert not redirect.content and 'set-cookie' not in redirect.headers and env.reads == reads
+        assert EMAIL in html.unescape((await buyer.get(redirect.headers['location'])).text)
+        assert not env.calls and len(env.objects) == 1
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_tag_is_only_accepted_for_exact_active_top_level_get(env, monkeypatch):
+    nav = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+    tag = '?utm_source=chatgpt.com'
+    async with browser() as client:
+        for method, url, headers in (
+                ('GET', URL + tag + '&utm_source=chatgpt.com', nav),
+                ('GET', URL + tag + '&other=1', nav),
+                ('GET', URL + '?utm_source=other', nav),
+                ('POST', URL + tag, nav),
+                ('GET', URL + tag, {}),
+                ('GET', URL + tag, {**nav, 'Sec-Fetch-Dest': 'iframe'}),
+                ('GET', URL + tag, {**nav, 'Sec-Fetch-Mode': 'cors'}),
+                ('GET', URL + tag, {**nav, 'Host': 'other.invalid'}),
+                ('GET', URL + '/extra' + tag, nav)):
+            response = await client.request(method, url, headers=headers)
+            assert response.status_code == 404 and 'location' not in response.headers
+        monkeypatch.setenv('BUYER_CARD_ENROLLMENT_ENABLED', 'false')
+        assert (await client.get(URL + tag, headers=nav)).status_code == 404
+    assert not env.reads and not env.objects and not env.calls
+
+
+@pytest.mark.asyncio
 async def test_exact_url_cookie_and_environment(env, monkeypatch):
     async with browser() as client:
         seen = await client.get(URL)

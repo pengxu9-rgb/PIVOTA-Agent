@@ -133,14 +133,14 @@ function recordingExecutor(rows) {
   };
 }
 
-async function build({ backend = fakeBackend(), logger = fakeLogger(), authHeaders = FULL_AUTH, rows = ROWS, timeoutMs } = {}) {
+async function build({ backend = fakeBackend(), logger = fakeLogger(), authHeaders = FULL_AUTH, rows = ROWS, timeoutMs, traceOffer } = {}) {
   const m = await mods();
   const executor = recordingExecutor(rows);
   const deps = { baseUrl: 'https://backend.example', fetchImpl: backend.fetchImpl, authHeaders, logger, ...(timeoutMs ? { timeoutMs } : {}) };
   const surface = m.surface.createCommerceToolSurface(executor, {
     cache: false,
     log: logger,
-    orchestratedPurchase: { createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps) },
+    orchestratedPurchase: { traceOffer, createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps) },
   });
   return { surface, executor, backend, logger, m };
 }
@@ -417,8 +417,9 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
     // This call opened nothing, but a concurrent call with the same key may have opened a purchase (the backend's
     // key-replay read is unlocked): check first; a new key only if the buyer wants that.
     shipping_country_unsupported: {
-      message: 'This purchase can only ship to the United States on this route, so this call opened nothing.',
-      recovery: 'nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a US shipping address and only if the buyer wants that, start again with a new idempotency_key',
+      // The backend named no markets (an older backend): the answer names no country.
+      message: "This purchase can't ship to that country on this route, so this call opened nothing.",
+      recovery: 'nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country this route ships to (detail.markets, when given) and only if the buyer wants that, start again with a new idempotency_key',
     },
     // Raised BEFORE the key lookup: a purchase from an earlier unknown-outcome call may exist, so check it first.
     shipping_market_unknown: {
@@ -445,6 +446,48 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
   backend.state.post = { status: 409, body: houseError('shipping_country_unsupported', 409) };
   const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
   assert.equal(err.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+});
+
+test('the country refusal names the countries the backend says the route ships to, and only those', async () => {
+  const countryRefusal = (markets, where = 'detail') => {
+    const body = houseError('shipping_country_unsupported', 400);
+    if (where === 'detail') body.detail.markets = markets;
+    else body.markets = markets;
+    return body;
+  };
+  for (const [markets, where, named] of [
+    [['US'], 'detail', ['US']],
+    [['AU', 'CA', 'US'], 'detail', ['AU', 'CA', 'US']],
+    [['US', 'HK'], 'top', ['US', 'HK']],
+    // Not exactly a list of the rail's market codes: nothing is named, never part of it.
+    [['US', 'GB'], 'detail', null], [['us'], 'detail', null], [['US', 'US'], 'detail', null], [[], 'detail', null],
+    ['US', 'detail', null], [[{ code: 'US' }], 'detail', null],
+    [['US', 'CA', 'AU', 'NZ', 'SG', 'JP', 'KR', 'TW', 'HK', 'US'], 'detail', null],
+  ]) {
+    const backend = fakeBackend();
+    backend.state.post = { status: 400, body: countryRefusal(markets, where) };
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    const label = JSON.stringify([markets, where]);
+    assert.equal(err.code, 'OPERATION_NOT_ALLOWED', label);
+    assert.equal(err.detail.refusal_code, 'shipping_country_unsupported', label);
+    if (named) {
+      assert.deepEqual(err.detail.markets, named, label);
+      assert.equal(err.message, `This purchase can't ship to that country on this route (it ships only to ${named.join(', ')}), so this call opened nothing.`, label);
+    } else {
+      assert.equal(err.detail.markets, undefined, label);
+      assert.equal(err.message, "This purchase can't ship to that country on this route, so this call opened nothing.", label);
+    }
+    assert.match(err.recovery, /a shipping address in a country this route ships to \(detail\.markets, when given\)/, label);
+    assert.doesNotMatch(err.message, /United States/, label);
+  }
+  // Another refusal never carries markets, even when the backend's body has them.
+  const backend = fakeBackend();
+  const body = houseError('merchant_not_eligible', 409);
+  body.detail.markets = ['US'];
+  backend.state.post = { status: 409, body };
+  const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+  assert.equal(err.detail.refusal_code, 'merchant_not_eligible');
+  assert.equal(err.detail.markets, undefined);
 });
 
 test('every other answer is an UNKNOWN outcome: retry the same call, never start another', async () => {
@@ -608,4 +651,55 @@ test('each layer vets a named purchase on its own: the client keeps only a rail 
   });
   const wire = JSON.parse(m.surface.toToolError(err).content[0].text).error;
   assert.deepEqual(wire.detail, { reason: 'purchase_idempotency_conflict' });
+});
+
+test('traced partner intent precedes resolution, uses server identity and preserves the effective purchase body', async () => {
+  const { createPurchaseOfferTrace } = require('../src/services/shoppingOfferTrace');
+  const intents = [];
+  const traceOffer = createPurchaseOfferTrace({
+    baseUrl: 'https://backend.example', authHeaders: FULL_AUTH,
+    env: { AGENT_PURCHASE_OFFER_TRACE_ENABLED: '1', AGENT_PURCHASE_OFFER_TRACE_HMAC_KEY: 'k'.repeat(48) },
+    fetchImpl: async (url, request) => {
+      intents.push({ url, body: JSON.parse(request.body) });
+      return { status: 202 };
+    },
+  });
+  const ctx = await build({ traceOffer });
+  const buyer = { ...SESSION, agent_id: 'partner_1' };
+  await withEnv({ ...ON, AGENT_PURCHASE_LINK_ENABLED: '1' }, async () => {
+    assert.ok((await call(ctx, args(), {})).err);
+    assert.ok((await call(ctx, args({ offer_trace: { actor_alias: 'spoof' } }), buyer)).err);
+    assert.equal(intents.length, 0);
+    assert.ok((await call(ctx, args({ product_id: 'missing', idempotency_key: 'missing-item-key' }), buyer)).err);
+    assert.equal(intents.length, 1);
+    assert.equal(posts(ctx.backend).length, 0);
+    const original = await build();
+    const control = await call(original, args(), buyer);
+    const actual = await call(ctx, args(), buyer);
+    assert.ok(actual.ok);
+    assert.deepEqual(actual.ok, control.ok);
+    const { offer_trace, ...rest } = posts(ctx.backend)[0].body;
+    assert.deepEqual(rest, posts(original.backend)[0].body);
+    assert.equal(intents[1].url, 'https://backend.example/agent/v2/commerce/offer-intents');
+    assert.deepEqual(offer_trace, intents[1].body);
+    assert.equal(offer_trace.entry_mode, 'recommendation');
+    assert.equal(JSON.stringify(actual.ok).includes(offer_trace.request_id), false);
+
+    // Also exercise the native external-link selector on branches that support it.
+    if (!ctx.m.tool.productLinkPurchaseEnabled) return;
+    const { merchant_id, product_id, ...shared } = args();
+    const link = {
+      ...shared, product_url: 'https://store.example/products/item', merchant_domain: 'store.example',
+      variant_id: '1234', idempotency_key: 'link-purchase-key-2',
+    };
+    const calls = ctx.executor.seen.length;
+    assert.ok((await call(ctx, link, buyer)).ok);
+    const linkBody = posts(ctx.backend)[1].body;
+    assert.deepEqual(linkBody.offer_trace, intents[2].body);
+    assert.equal(linkBody.offer_trace.entry_mode, 'external_link');
+    assert.equal(linkBody.product_url, link.product_url);
+    assert.equal(linkBody.item_source, 'cart_link');
+    assert.equal(ctx.executor.seen.length, calls);
+    assert.deepEqual(linkBody.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  });
 });

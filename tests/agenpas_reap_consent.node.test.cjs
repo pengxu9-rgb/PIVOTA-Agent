@@ -298,7 +298,7 @@ test('Reap FAILED codes (written before any Reap checkout exists): "no order was
   for (const [state, code] of rows) {
     const view = project(reap(state, {}, { last_error_code: code }));
     assert.equal(view.screen, 'failed', code);
-    assert.equal(view.outcome.kind, 'not_submitted', code);
+    assert.equal(view.outcome.kind, code === 'enrollment_dead' ? 'card_step_ended' : 'not_submitted', code);
     assert.match(view.outcome.message, NOT_SENT, code);
     assert.equal(CARD.test(view.outcome.message), false, code);
     assert.equal(FAILED_CODES.has(code), true, code);
@@ -376,12 +376,14 @@ test('known rp_-rail codes keep their wording under the unrecognised-code rule; 
   for (const code of ['checkout_failed', 'checkout_expired']) assert.equal(POST_CHECKOUT_GENERIC_CODES.has(code), true, code);
   const failed = (code) => project(reap('failed', {}, { last_error_code: code }));
   // Pre-checkout FAILED codes: "no order was sent".
-  for (const code of ['enrollment_dead', 'no_active_enrollment', 'quote_id_missing', 'enrollment_not_active']) {
+  for (const code of ['no_active_enrollment', 'quote_id_missing', 'enrollment_not_active']) {
     assert.equal(failed(code).screen, 'failed', code);
     assert.deepEqual(failed(code).outcome, NOT_SUBMITTED, code);
   }
-  // Every other pre-checkout FAILED code too (the whole list).
-  for (const code of REAP_FAILED_CODES) assert.deepEqual(failed(code).outcome, NOT_SUBMITTED, code);
+  // Every other pre-checkout FAILED code too (the whole list), except the card step that ran out (its own test below).
+  for (const code of REAP_FAILED_CODES.filter((c) => c !== 'enrollment_dead')) assert.deepEqual(failed(code).outcome, NOT_SUBMITTED, code);
+  assert.equal(failed('enrollment_dead').screen, 'failed');
+  assert.equal(failed('enrollment_dead').outcome.kind, 'card_step_ended');
   // Post-checkout codes: their own wording, never "no order was sent", never "checking".
   for (const code of ['checkout_failed', 'checkout_expired']) {
     assert.equal(failed(code).screen, 'failed', code);
@@ -510,4 +512,33 @@ test('an unlisted reap_* code in placing (and once final) reads "checking"; befo
     assert.equal(placing.screen, 'placing', code);
     assert.equal(placing.outcome, null, code);
   }
+});
+
+// Peng 2026-12-07, sandbox pp_67481528…: the card page expired unused, Reap read the enrollment dead, and the page said
+// "The store's checkout couldn't be completed" although no checkout was ever created. The card step gets its own words.
+test('Reap enrollment_dead (the card step ran out): "The card step ended", no order sent, start again from the chat', () => {
+  const failed = (fields) => project(reap('failed', {}, fields));
+  const view = failed({ last_error_code: 'enrollment_dead' });
+  assert.equal(view.screen, 'failed');
+  assert.equal(view.terminal, true);
+  assert.deepEqual(view.outcome, {
+    kind: 'card_step_ended', title: 'The card step ended',
+    message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.',
+    retry_hint: true, outcome_unknown: false,
+  });
+  assert.match(view.outcome.message, NOT_SENT);
+  assert.equal(/store's checkout/.test(view.outcome.message), false);
+  // Beside another FAILED code: that code's general wording (the card step is not the whole story).
+  for (const other of ['quote_failed', 'no_active_enrollment', 'enrollment_create_failed']) {
+    assert.equal(failed({ refusal_reason: other, last_error_code: 'enrollment_dead' }).outcome.kind, 'not_submitted', other);
+    assert.equal(failed({ refusal_reason: 'enrollment_dead', last_error_code: other }).outcome.kind, 'not_submitted', other);
+  }
+  // Beside a HELD code: the checking wording wins, as for every FAILED code.
+  const held = failed({ refusal_reason: 'checkout_dispatch_unresolved', last_error_code: 'enrollment_dead' });
+  assert.equal(held.screen, 'outcome_unknown');
+  assert.equal(held.outcome.outcome_unknown, true);
+  // A post-checkout code beside it: never the card-step words.
+  assert.notEqual(failed({ refusal_reason: 'checkout_failed', last_error_code: 'enrollment_dead' }).outcome.kind, 'card_step_ended');
+  // Not final yet (needs_payment_method on the card page): no outcome at all.
+  assert.equal(project(reap('needs_payment_method', {}, { last_error_code: 'enrollment_dead' })).outcome, null);
 });

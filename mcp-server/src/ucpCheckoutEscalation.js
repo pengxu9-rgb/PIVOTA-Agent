@@ -577,7 +577,7 @@ function cartMerchantId(items, rows) {
  * The id to hand out for a storefront checkout. `encode(recordId?)` builds it. Without the record switches or a
  * recorder, or on any write that is not confirmed, the id WITHOUT a record (what the door always handed out).
  */
-async function recordedEscalationId({ encode, quoteSource, totals, currency, sellerHost, catalogLink, buyerMarket, items, rows, priceAsOf, env, handoffRecorder, log, mintedClickId, catalogAttributed }) {
+async function recordedEscalationId({ encode, quoteSource, totals, currency, sellerHost, catalogLink, buyerMarket, items, rows, priceAsOf, env, handoffRecorder, log, mintedClickId, catalogAttributed, paymentHandlers }) {
   const plain = encode(undefined);
   if (!storefrontHandoffRecordModule.storefrontHandoffRecordEnabled(env)) return plain;
   if (!handoffRecorder || typeof handoffRecorder.record !== "function") return plain;
@@ -608,6 +608,10 @@ async function recordedEscalationId({ encode, quoteSource, totals, currency, sel
     catalog_attributed: catalogAttributed === true ? true : undefined,
     price_as_of: priceAsOf,
     merchant_id: cartMerchantId(items, rows),
+    // The store's advertised payment handler namespaces, read off its cart answer (ucpMerchantDoorPricing
+    // advertisedPaymentHandlers; set only while UCP_HANDOFF_PAYMENT_HANDLERS_ENABLED is on). Both or neither.
+    payment_handlers: Array.isArray(paymentHandlers) && paymentHandlers.length ? paymentHandlers : undefined,
+    payment_handlers_source: Array.isArray(paymentHandlers) && paymentHandlers.length ? "cart" : undefined,
   });
   let answered;
   try { answered = await handoffRecorder.record(fields); } catch { answered = null; }
@@ -1210,6 +1214,9 @@ export async function tryEscalateUcpCheckout({ op, params, ctx, executor, ucpArg
       const priced = notInMarketCurrency ? null : await priceOnMerchantDoor({
         items: normalized, rows, sellerHost, discoveryHost: sellerHostnameOf(continueUrl), catalogLink: continueUrl,
         expectedSeller, market: buyerMarket, discountCode, env, merchantDoor, log, signals: doorSignals,
+        // This host may dispatch only one cart for its durable operation, including when the
+        // first tracked cart received an ambiguous error or did not match its requested lines.
+        allowBareRetry: idempotencyDoor !== "host-commerce",
         ...(marketCurrency ? { marketCurrency, rowsInMarketCurrency: currencyRule.confirmed, storeAnswer } : {}),
         // A STORE REMEMBERED AS ANSWERING THIS MARKET IN ANOTHER CURRENCY (storeCartCurrencyMismatchMemo.js; own switch,
         // default OFF) is not asked again while that is remembered, when its answer could only be refused. The
@@ -1257,6 +1264,7 @@ export async function tryEscalateUcpCheckout({ op, params, ctx, executor, ucpArg
             items: normalized, rows, priceAsOf: new Date(now).toISOString(), env, handoffRecorder, log,
             mintedClickId: minted ? minted.clickId : undefined,
             catalogAttributed: catalogTracked,
+            paymentHandlers: priced.paymentHandlers,
           });
           return withAssumedMarket(buildSellerPricedCheckout({
             id, priced, sellerHost, buyerEmail, now, env, ...(marketCurrency ? { marketCurrency } : {}),
@@ -1940,7 +1948,7 @@ function goneRefusal(productIds, hosts) {
 // (`https://api.pivota.cc/r?token=…`, see pivotaHopDestination), whose host names Pivota, not the seller. The hop's
 // `dest` is where the buyer lands, so that host is named; a hop that cannot be read, or any other Pivota host, names
 // nobody rather than naming Pivota as the seller. The link handed out stays the row's own (attribution intact).
-function sellerHostOf(url) {
+export function sellerHostOf(url) {
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   const hop = pivotaHopDestination(parsed);

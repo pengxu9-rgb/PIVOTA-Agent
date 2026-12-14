@@ -362,12 +362,19 @@ async def _confirm(cfg, request):
 @app.api_route(PATH, methods=['GET', 'POST'])
 async def card_setup(request: Request):
     try:
-        if (request.headers.getlist('host') != [HOST] or request.scope.get('raw_path') != PATH.encode()
-                or request.scope.get('query_string')):
+        if request.headers.getlist('host') != [HOST] or request.scope.get('raw_path') != PATH.encode():
+            return _page(404, 'Page unavailable.')
+        query = request.scope.get('query_string')
+        if query and (request.method != 'GET' or query != b'utm_source=chatgpt.com'
+                      or request.headers.getlist('sec-fetch-mode') != ['navigate']
+                      or request.headers.getlist('sec-fetch-dest') != ['document']):
             return _page(404, 'Page unavailable.')
         cfg = _config()
         if not cfg:
             return _page(404, 'Page unavailable.')
+        if query:
+            # ChatGPT adds a source tag when a buyer follows the review link.
+            return RedirectResponse(URL, status_code=303, headers=HEADERS)
         if request.method == 'GET':
             return await _show(cfg, request)
         media = request.headers.getlist('content-type')

@@ -27,7 +27,7 @@
   // An offer is kept while THIS PAGE first saw it less than this long ago (the backend accepts up to 30 minutes). Measured
   // on the page's own clock from when it saw the offer, never from the offer's `issued_at`: a phone's clock can be off.
   var CONSENT_OFFER_MAX_AGE_MS = 25 * 60 * 1000;
-  var PATH_RE = /^\/agenpas\/p\/((?:pp|ap|rp)_[0-9a-f]{24})\/?$/;
+  var PATH_RE = /^\/agenpas\/p\/((?:pp|ap|rp|sp)_[0-9a-f]{24})\/?$/;
 
   var app = document.getElementById('app');
   var match = PATH_RE.exec(window.location.pathname);
@@ -71,6 +71,8 @@
     popupTimer: null,
     // The step the open hosted popup is for (its `action.kind`): the page closes the popup once that step is over.
     popupKind: null,
+    // The URL loaded into that popup: a re-issued session (same kind, new URL) is loaded, the same one only focused.
+    popupUrl: null,
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
@@ -120,6 +122,18 @@
     // When the last card-choice POST was sent (ms): a poll that started before it answers with an older view, which is
     // dropped (it would show the unconfirmed choice again after the confirmation).
     cardPostAt: 0,
+    // The Shop Pay rail: the Shop window this page opened, a sign-in start in flight, its link when no window could be
+    // opened, waiting for the sign-in; the review (memory only, never stored), its load, the Pay tap in flight / sent.
+    shopWin: null,
+    shopBusy: false,
+    shopLink: null,
+    shopWaiting: false,
+    shopMessage: null,
+    shopReview: null,
+    shopReviewBusy: false,
+    shopReviewFailed: false,
+    shopPaying: false,
+    shopPaid: false,
   };
 
   // ---- tiny DOM helpers ----------------------------------------------------------------------------------------
@@ -148,16 +162,7 @@
     return s;
   }
 
-  function money(minor, currency) {
-    if (typeof minor !== 'number' || !isFinite(minor) || !currency) return null;
-    try {
-      var nf = new Intl.NumberFormat(undefined, { style: 'currency', currency: currency });
-      var digits = nf.resolvedOptions().maximumFractionDigits;
-      return nf.format(minor / Math.pow(10, digits));
-    } catch (e) {
-      return null;
-    }
-  }
+  var money = window.agenpazFormatMoney;
 
   function merchantName(view) {
     return view.merchant_domain || 'the store';
@@ -184,6 +189,18 @@
 
   // The dark panel: the store, ONE amount, and the item. The amount is the quoted total once the store has priced the
   // cart (the most the buyer approves), the item price before that, and the total charged once the order is placed.
+  // Label / amount lines under the hero amount (which is their sum). A line with no amount is left out.
+  function breakdown(lines) {
+    var list = el('dl', 'hero-parts');
+    lines.forEach(function (line) {
+      if (!line[1]) return;
+      var wrap = el('div', 'hero-part');
+      append(wrap, el('dt', null, line[0]), el('dd', null, line[1]));
+      list.appendChild(wrap);
+    });
+    return list;
+  }
+
   function summaryCard(view) {
     // The address form is long: on a phone the panel above it is drawn small (`summary-compact`).
     var card = el('section', view.screen === 'shipping_address' ? 'card summary summary-compact' : 'card summary');
@@ -197,9 +214,8 @@
     var items = typeof a.unit_price_minor === 'number' ? money(a.unit_price_minor * qty, view.currency) : null;
     var quoted = money(a.quoted_total_minor, view.currency);
 
-    // The agent's name, only when the backend names one it checked (the view has no member otherwise).
-    if (view.agent_display_name) append(card, el('p', 'hero-agent', 'Requested by ' + view.agent_display_name));
-    if (open && quoted) {
+    // Shop Pay: the store's own total, exactly what the buyer pays (never a maximum they approve).
+    if (open && quoted && view.wallet !== 'shop_pay') {
       append(card, el('p', 'hero-cap', (view.state === 'placing' ? 'You approved up to ' : "You'll approve up to ") + quoted));
     }
     if (view.merchant_domain) append(card, el('p', 'hero-store', view.merchant_domain));
@@ -216,7 +232,16 @@
       append(card, el('p', open || done ? 'hero-amount' : 'hero-amount hero-amount-off', amount));
     }
     if (!done) {
-      if (quoted) {
+      var cp = a.ceiling_parts;
+      if (quoted && cp) {
+        // A maximum we built: what it holds, one line each, adding up to it (the view keeps them only then). The
+        // allowances are not the store's shipping and tax: those are in the final total, which may be lower.
+        append(card, breakdown([
+          [qty > 1 ? 'Items' : 'Item', money(cp.items_minor, view.currency)],
+          ['Tax allowance', money(cp.tax_allowance_minor, view.currency)],
+          ['Shipping allowance', money(cp.shipping_allowance_minor, view.currency)],
+        ]));
+      } else if (quoted) {
         // The parts as the store gave them, side by side: no sum is implied (a discount may sit between them).
         var parts = [];
         var shipping = money(a.shipping_minor, view.currency);
@@ -497,6 +522,8 @@
     if (c && c.accepted) {
       append(box, spinner(), el('p', 'waiting-text', offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
+        : offered.step === 'wallet_sign_in'
+          ? 'Thanks. Opening Shop…'
         : offered.step === 'shipping_address'
           ? 'Thanks. Getting the address form ready…'
           : "Thanks. You'll approve on our payment partner's secure page as soon as it's ready…"));
@@ -506,6 +533,7 @@
     // What the documents are called: the Reap rail keeps the words it has until the owner decides (2026-12-01).
     var named = storeQuoted(view);
     append(intro, el('span', null, (offered.step === 'card_binding' ? 'Before you add your card, read '
+      : offered.step === 'wallet_sign_in' ? 'Before you sign in to Shop, read '
       : offered.step === 'shipping_address' ? 'Before you give your shipping address, read ' : 'Before you approve, read ')
       + (named ? "Pivota's " : 'the ')));
     // The versions are the ones the acceptance records (the same read's values): the buyer sees what is recorded.
@@ -608,6 +636,7 @@
       // Not recorded: whatever the tap opened for the approval goes, and the card is not sent.
       c.then = null;
       closePendingPopup();
+      closeShopWindow();
       if (r.status === 410) {
         showExpired(r.body && r.body.link_ttl_minutes);
         return;
@@ -662,6 +691,7 @@
       if (ui.consent === c) {
         c.then = null;
         closePendingPopup();
+        closeShopWindow();
         consentError("We couldn't save that just now. Please try again.");
       }
     });
@@ -743,9 +773,11 @@
       append(card, append(pay, payRow));
     }
     if (opts.showCard) append(card, shipToBlock(view));
-    // The terms first: no hosted page button exists until a later read carries its URL.
+    // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
+    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add a card securely" tap.
     if (view.consent && !view.action) {
-      card.appendChild(consentBlock(view));
+      card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
+        ? { onTap: function () { preOpenHosted('card_binding', null); } } : undefined));
       return card;
     }
     if (!view.action) {
@@ -915,7 +947,7 @@
       if (view.consent) {
         card.appendChild(consentBlock(view, {
           label: 'Agree and ' + (wantsNew ? 'add card and approve' : 'approve') + (quoted ? ' ' + quoted : ''),
-          onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenApproval(shown); },
+          onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
@@ -928,7 +960,7 @@
       // Inside the buyer's own tap (a popup opened later, without one, is blocked): a saved card's approval page is
       // the next step, so its popup is opened now and filled when the page exists.
       var shown = ui.shipToDrawn;
-      if (!wantsNew && !ui.cardBusy) preOpenApproval(shown);
+      if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
     card.appendChild(approve);
@@ -1047,6 +1079,16 @@
       list.appendChild(wrap);
     }
     row('Order number', order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
+    // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
+    // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
+    var am = view.amounts || {};
+    if (!order.total_unparsed && am.ceiling === 'allowance' && typeof am.final_total_minor === 'number'
+      && typeof am.shipping_minor === 'number'
+      && typeof am.tax_minor === 'number' && am.final_total_minor - am.shipping_minor - am.tax_minor >= 0) {
+      row('Items', money(am.final_total_minor - am.shipping_minor - am.tax_minor, view.currency));
+      row('Shipping', money(am.shipping_minor, view.currency));
+      row('Tax', money(am.tax_minor, view.currency));
+    }
     row('Total charged', order.total_unparsed
       ? 'See your email receipt'
       : money(view.amounts && view.amounts.final_total_minor, view.currency));
@@ -1395,6 +1437,328 @@
     });
   }
 
+  // ---- the Shop Pay rail (pivota-backend ADR-036): sign in to Shop, then review the store's total and Pay -------------
+
+  function isShopAuthorizeUrl(url) {
+    if (!isHttps(url)) return false;
+    try {
+      return new URL(url).hostname === 'accounts.shop.app';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Opened inside the buyer's own tap (a window opened later, without one, is blocked), filled when the start answers.
+  function openShopWindow() {
+    var w = null;
+    try {
+      // A name of its own each time (L6): never another tab's or an earlier sign-in's window, which a page of another
+      // origin may have named.
+      w = window.open('', 'agenpas_shop_' + Date.now().toString(36) + Math.random().toString(36).slice(2), 'popup=yes,width=480,height=760');
+    } catch (e) {
+      w = null;
+    }
+    if (!w) return;
+    try { w.opener = null; } catch (e) { /* ignore */ }
+    try {
+      w.document.title = 'Shop';
+      w.document.body.textContent = 'Opening Shop…';
+    } catch (e) { /* a window of another origin under that name: it is replaced when the start answers */ }
+    ui.shopWin = w;
+  }
+
+  function closeShopWindow() {
+    var w = ui.shopWin;
+    ui.shopWin = null;
+    if (w && !windowClosed(w)) {
+      try { w.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function readJson(res) {
+    return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
+  }
+
+  function startShopLogin() {
+    if (ui.shopBusy) return;
+    ui.shopBusy = true;
+    ui.shopMessage = null;
+    ui.shopLink = null;
+    render();
+    fetch('/agenpas/api/p/' + match[1] + '/shop-login', {
+      method: 'POST',
+      headers: writeHeaders(null),
+      body: '{}',
+      cache: 'no-store',
+      // The answer sets this browser's sign-in cookie (the callback page sends it back): never omitted here.
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+    }).then(readJson).then(function (r) {
+      ui.shopBusy = false;
+      if (r.status === 200 && r.body && isShopAuthorizeUrl(r.body.authorize_url)) {
+        var w = ui.shopWin;
+        if (w && !windowClosed(w)) {
+          try {
+            w.location.replace(r.body.authorize_url);
+          } catch (e) {
+            w.location.href = r.body.authorize_url;
+          }
+          try { w.focus(); } catch (e) { /* ignore */ }
+          ui.shopWaiting = true;
+        } else {
+          // No window (blocked): the buyer's next tap opens Shop.
+          ui.shopLink = r.body.authorize_url;
+        }
+        render();
+        schedule(POLL_MIN);
+        return;
+      }
+      closeShopWindow();
+      if (r.status === 410) {
+        showExpired(r.body && r.body.link_ttl_minutes);
+        return;
+      }
+      if (r.status === 409 && r.body && r.body.error === 'consent_required') {
+        // The terms are not on record (yet, or any more): read again, and the page offers them first.
+        pollNow();
+        render();
+        return;
+      }
+      ui.shopMessage = r.status === 409
+        ? 'This step has moved on. This page updates on its own.'
+        : "We couldn't open Shop just now. Please try again in a moment.";
+      render();
+      if (r.status === 409) pollNow();
+    }).catch(function () {
+      ui.shopBusy = false;
+      closeShopWindow();
+      ui.shopMessage = "We couldn't open Shop just now. Please try again in a moment.";
+      render();
+    });
+  }
+
+  function shopSignInCard(view) {
+    var card = el('section', 'card step');
+    append(card, el('h1', null, 'Pay with Shop Pay'));
+    append(card, el('p', 'muted', 'Sign in to Shop to pay with the card and address in your Shop Pay wallet. You see the total before you pay.'));
+    if (view.consent && view.shop_step && view.shop_step.consent_pending) {
+      card.appendChild(consentBlock(view, {
+        label: 'Agree and sign in to Shop',
+        onTap: function () { openShopWindow(); },
+        then: function () { startShopLogin(); },
+      }));
+      return card;
+    }
+    if (ui.shopLink) {
+      var a = el('a', 'btn btn-primary', 'Continue to Shop');
+      a.href = ui.shopLink;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.setAttribute('referrerpolicy', 'no-referrer');
+      a.addEventListener('click', function () {
+        ui.shopLink = null;
+        ui.shopWaiting = true;
+        schedule(POLL_MIN);
+        setTimeout(render, 0);
+      });
+      card.appendChild(a);
+    } else if (ui.shopWaiting) {
+      var box = el('div', 'waiting');
+      append(box, spinner(), el('p', 'waiting-text', 'Waiting for your Shop sign-in…'));
+      var again = el('button', 'btn btn-ghost', 'Open Shop again');
+      again.type = 'button';
+      again.addEventListener('click', function () {
+        ui.shopWaiting = false;
+        openShopWindow();
+        startShopLogin();
+      });
+      box.appendChild(again);
+      card.appendChild(box);
+    } else {
+      var button = el('button', 'btn btn-primary', ui.shopBusy ? 'Opening Shop…' : 'Sign in to Shop');
+      button.type = 'button';
+      button.disabled = ui.shopBusy;
+      button.addEventListener('click', function () {
+        openShopWindow();
+        startShopLogin();
+      });
+      card.appendChild(button);
+    }
+    if (ui.shopMessage) {
+      var note = el('p', 'fine', ui.shopMessage);
+      note.setAttribute('role', 'status');
+      card.appendChild(note);
+    }
+    return card;
+  }
+
+  // The review and Pay work only in the browser where the buyer signed in to Shop (its session cookie).
+  var SHOP_OTHER_BROWSER = 'For your security, finish paying in the browser where you signed in to Shop.';
+  function loadShopReview(note) {
+    if (ui.shopReviewBusy) return;
+    ui.shopReviewBusy = true;
+    ui.shopReview = null;
+    ui.shopMessage = note || null;
+    fetch('/agenpas/api/p/' + match[1] + '/shop-review', {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'X-Agenpas-Link': token },
+      cache: 'no-store',
+      // The buyer's session cookie (set by Shop's sign-in in this browser) goes with it: the link alone is refused.
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+    }).then(readJson).then(function (r) {
+      ui.shopReviewBusy = false;
+      if (r.status === 200 && r.body && Number.isSafeInteger(r.body.total_minor) && typeof r.body.currency === 'string') {
+        ui.shopReview = r.body;
+      } else if (r.status === 410) {
+        showExpired(r.body && r.body.link_ttl_minutes);
+        return;
+      } else if (r.status === 403 && r.body && r.body.error === 'buyer_session_required') {
+        ui.shopReviewFailed = true;
+        ui.shopMessage = SHOP_OTHER_BROWSER;
+      } else if (r.status === 409 && r.body && r.body.error === 'checkout_changed') {
+        ui.shopReviewFailed = true;
+        ui.shopMessage = 'The store changed your checkout. Go back to the chat to start again.';
+      } else if (r.status === 409) {
+        ui.shopReviewFailed = true;
+        pollNow();
+      } else {
+        ui.shopReviewFailed = true;
+        ui.shopMessage = "We couldn't get your total from the store just now.";
+      }
+      render();
+    }).catch(function () {
+      ui.shopReviewBusy = false;
+      ui.shopReviewFailed = true;
+      ui.shopMessage = "We couldn't get your total from the store just now.";
+      render();
+    });
+  }
+
+  function submitShopPay(review) {
+    if (ui.shopPaying) return;
+    ui.shopPaying = true;
+    ui.shopMessage = null;
+    render();
+    fetch('/agenpas/api/p/' + match[1] + '/shop-pay', {
+      method: 'POST',
+      headers: writeHeaders(null),
+      body: JSON.stringify({
+        total_minor: review.total_minor, currency: review.currency, instrument_label: review.pay_with,
+        checkout_fingerprint: review.checkout_fingerprint, terms_version: review.terms_version,
+      }),
+      cache: 'no-store',
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+    }).then(readJson).then(function (r) {
+      ui.shopPaying = false;
+      if (r.status === 202) {
+        ui.shopPaid = true;
+        render();
+        pollNow();
+        return;
+      }
+      if (r.status === 410) {
+        showExpired(r.body && r.body.link_ttl_minutes);
+        return;
+      }
+      if (r.status === 403 && r.body && r.body.error === 'buyer_session_required') {
+        ui.shopMessage = SHOP_OTHER_BROWSER;
+        render();
+        return;
+      }
+      if (r.status === 409 && r.body && r.body.error === 'review_changed') {
+        loadShopReview('Something changed. Check your total, then pay again.');
+        render();
+        return;
+      }
+      if (r.status === 409) {
+        pollNow();
+        render();
+        return;
+      }
+      ui.shopMessage = r.status === 429
+        ? 'Too many tries just now. Please wait a moment, then try again.'
+        : "We couldn't send your payment just now. Nothing was charged. Please try again.";
+      render();
+    }).catch(function () {
+      ui.shopPaying = false;
+      // The tap may or may not have been recorded: the next read says which.
+      ui.shopMessage = "We couldn't confirm your tap just now. This page updates on its own.";
+      render();
+      pollNow();
+    });
+  }
+
+  function shipToLines(shipTo) {
+    var s = shipTo || {};
+    var name = [s.first_name, s.last_name].filter(Boolean).join(' ');
+    var city = [s.address_locality, s.address_region, s.postal_code].filter(Boolean).join(', ');
+    return [name, s.street_address, s.extended_address, city, s.address_country].filter(Boolean);
+  }
+
+  function shopReviewCard(view) {
+    var card = el('section', 'card step');
+    append(card, el('h1', null, 'Review and pay'));
+    var review = ui.shopReview;
+    if (ui.shopPaid) {
+      var sent = el('div', 'waiting');
+      append(sent, spinner(), el('p', 'waiting-text', 'Placing your order with Shop Pay…'));
+      card.appendChild(sent);
+      return card;
+    }
+    if (!review) {
+      if (!ui.shopReviewBusy && !ui.shopReviewFailed) loadShopReview();
+      if (ui.shopReviewFailed) {
+        if (ui.shopMessage) append(card, el('p', 'muted', ui.shopMessage));
+        var retry = el('button', 'btn btn-ghost', 'Check again');
+        retry.type = 'button';
+        retry.addEventListener('click', function () { ui.shopReviewFailed = false; loadShopReview(); render(); });
+        card.appendChild(retry);
+      } else {
+        var wait = el('div', 'waiting');
+        append(wait, spinner(), el('p', 'waiting-text', 'Getting your total from ' + merchantName(view) + '…'));
+        card.appendChild(wait);
+      }
+      return card;
+    }
+    // The item and the store's breakdown are in the panel above: here only what the tap pays, where to and with what,
+    // all from the store's checkout read just now.
+    var total = money(review.total_minor, review.currency);
+    var rows = el('dl', 'rows');
+    var totalRow = el('div', 'row');
+    append(totalRow, el('dt', null, 'Total'), el('dd', null, total));
+    rows.appendChild(totalRow);
+    var lines = shipToLines(review.ship_to);
+    if (lines.length) {
+      var shipRow = el('div', 'row');
+      var dd = el('dd', 'ship-to');
+      lines.forEach(function (line) { append(dd, append(el('span', 'ship-to-line'), el('bdi', 'ship-to-part', line))); });
+      append(shipRow, el('dt', null, 'Ship to'), dd);
+      rows.appendChild(shipRow);
+    }
+    var payRow = el('div', 'row');
+    append(payRow, el('dt', null, 'Pay with'), el('dd', null, review.pay_with));
+    rows.appendChild(payRow);
+    card.appendChild(rows);
+    var shownBefore = view.amounts && view.amounts.quoted_total_minor;
+    if (typeof shownBefore === 'number' && view.currency === review.currency && shownBefore !== review.total_minor) {
+      append(card, el('p', 'fine', "The store's total is now " + total + ". That's what you pay."));
+    }
+    var button = el('button', 'btn btn-primary', ui.shopPaying ? 'Paying…' : 'Pay ' + total);
+    button.type = 'button';
+    button.disabled = ui.shopPaying;
+    button.addEventListener('click', function () { submitShopPay(review); });
+    card.appendChild(button);
+    append(card, el('p', 'fine', 'Tapping Pay places your order at ' + merchantName(view) + ' with Shop Pay for exactly this total. Your card details stay with Shop.'));
+    if (ui.shopMessage) {
+      var note = el('p', 'fine', ui.shopMessage);
+      note.setAttribute('role', 'status');
+      card.appendChild(note);
+    }
+    return card;
+  }
+
   function stepCard(view) {
     var m = merchantName(view);
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
@@ -1413,6 +1777,10 @@
         }));
       case 'choose_card':
         return assurance(view, chooseCardCard(view));
+      case 'shop_sign_in':
+        return shopSignInCard(view);
+      case 'shop_pay_review':
+        return shopReviewCard(view);
       case 'confirming_total': {
         // The same: on the A2A rail no store total is asked for, the maximum is ours.
         var confirming = storeQuoted(view)
@@ -1466,17 +1834,44 @@
     }
   }
 
+  function setCheckoutAssistant(name) {
+    var suffix = document.getElementById('checkout-assistant');
+    var label = document.getElementById('checkout-assistant-name');
+    if (!suffix || !label) return; // An older cached shell has no context line.
+    label.textContent = name || '';
+    suffix.hidden = !name;
+  }
+
   function render() {
     var view = ui.view;
     if (!view) return;
     if (view.screen !== ui.lastScreen) {
       ui.waitingKind = null;
       ui.lastScreen = view.screen;
+      // A Shop Pay step left behind: nothing of it is kept (a review is read again whenever it is offered again).
+      ui.shopLink = null;
+      ui.shopWaiting = false;
+      ui.shopMessage = null;
+      ui.shopReview = null;
+      ui.shopReviewFailed = false;
+      ui.shopPaid = false;
     }
     reconcilePopups(view);
+    setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.shipToDrawn = null;
     append(app, summaryCard(view), stepCard(view), noticeEl());
+    footFor(view);
+  }
+
+  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used.
+  var FOOT_SHOP_PAY = 'You pay with the card saved in your Shop Pay wallet. We never see or keep your card number.';
+  function footFor(view) {
+    var foot = document.querySelector ? document.querySelector('.foot') : null;
+    if (!foot) return;
+    if (ui.footDefault === undefined) ui.footDefault = foot.textContent;
+    var text = view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
+    if (foot.textContent !== text) foot.textContent = text;
   }
 
   // ONE notice element for the page's life, updated IN PLACE: showing or clearing "Reconnecting…" never rebuilds the
@@ -1496,6 +1891,7 @@
   }
 
   function renderMessage(title, body) {
+    setCheckoutAssistant(null);
     clear(app);
     var card = el('section', 'card');
     append(card, el('h1', null, title), el('p', null, body));
@@ -1525,6 +1921,7 @@
         clearInterval(ui.popupTimer);
         ui.popupTimer = null;
         ui.popup = null;
+        ui.popupUrl = null;
         pollNow();
       }
     }, 1000);
@@ -1542,8 +1939,17 @@
   // CLOSING. A hosted popup this page opened is closed once its step is over (the partner's page may stay on "safe to
   // close now"): the approval once the order is being placed (or ended), the card page once the card is in. Never on a
   // screen that does not say the step moved on ("not available right now", a read error): the buyer may still be there.
+  //
+  // THE CARD PAGE AFTER ITS TERMS (Peng 12-07: after "Agree and continue" on "Add a card", open the partner's card page
+  // directly). The same, for the card step: the tap that agrees opens the popup, and the card page is loaded into it as
+  // soon as a read carries it, with no "Add a card securely" tap. Given up the same way.
   var PENDING_POPUP_MS = 180000;
-  var PENDING_POPUP_SCREENS = { choose_card: true, confirming_total: true, approve: true };
+  // Per kind: the screens the popup may wait through, and the one whose page fills it.
+  var PENDING_POPUP_SCREENS = {
+    approval: { choose_card: true, confirming_total: true, approve: true },
+    card_binding: { add_card: true },
+  };
+  var PENDING_POPUP_FILLS = { approval: 'approve', card_binding: 'add_card' };
   var STEP_OVER = {
     approval: { placing: true, authenticate: true, done: true, failed: true, refused: true, expired: true, outcome_unknown: true },
     card_binding: { choose_card: true, confirming_total: true, approve: true, placing: true, done: true, failed: true, refused: true,
@@ -1559,9 +1965,15 @@
     }
   }
 
-  /** `shown`: the address on the page at this press. The passkey page is loaded only beside that same one (reconcilePopups). */
-  function preOpenApproval(shown) {
+  /**
+   * `kind`: the step whose page will fill it ('approval' or 'card_binding'). `shown`: the address on the page at this
+   * press. The passkey page is loaded only beside that same one (reconcilePopups).
+   */
+  function preOpenHosted(kind, shown) {
     if (!isDesktop()) return;
+    // A partner page is open in our window already (the terms shown again over a live card page): the named open would
+    // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
+    if (ui.popup && !windowClosed(ui.popup)) return;
     closePendingPopup();
     var w = null;
     try {
@@ -1576,7 +1988,7 @@
       w.document.title = 'Secure page';
       w.document.body.textContent = 'Getting the secure page ready…';
     } catch (e) { /* a window of another origin under that name: it is replaced when the page is ready */ }
-    ui.pendingPopup = { win: w, until: Date.now() + PENDING_POPUP_MS, shown: shown || null };
+    ui.pendingPopup = { kind: kind, win: w, until: Date.now() + PENDING_POPUP_MS, shown: shown || null };
   }
 
   function closePendingPopup() {
@@ -1595,6 +2007,8 @@
     }
     ui.popup = w;
     ui.popupKind = action.kind;
+    ui.popupUrl = action.url;
+    try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
   }
 
@@ -1604,16 +2018,19 @@
       var a = view.action;
       if (windowClosed(p.win)) {
         ui.pendingPopup = null;
-      } else if (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve') {
+      } else if (Date.now() > p.until) {
+        // Given up: a page that comes later is offered by its button, never loaded on its own.
+        closePendingPopup();
+      } else if (p.kind === 'approval' && (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve')) {
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
-      } else if (view.screen === 'approve' && a && a.kind === 'approval' && a.open_mode !== 'embed' && isHttps(a.url)) {
+      } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);
         ui.waitingKind = a.kind;
         schedule(POLL_MIN);
-      } else if (Date.now() > p.until || !PENDING_POPUP_SCREENS[view.screen] || (a && a.open_mode === 'embed') || view.terminal) {
+      } else if (!PENDING_POPUP_SCREENS[p.kind][view.screen] || (a && a.open_mode === 'embed') || view.terminal) {
         closePendingPopup();
       }
     }
@@ -1622,6 +2039,7 @@
       var w = ui.popup;
       ui.popup = null;
       ui.popupKind = null;
+      ui.popupUrl = null;
       if (ui.popupTimer) clearInterval(ui.popupTimer);
       ui.popupTimer = null;
       if (!windowClosed(w)) {
@@ -1637,6 +2055,16 @@
     }
     if (isDesktop()) {
       ev.preventDefault();
+      // The partner's page for this step is already open: bring it forward, never load it again. A card session is
+      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). A session
+      // re-issued with a new URL (an expired one) is loaded into the open window below.
+      if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
+        try { ui.popup.focus(); } catch (e) { /* ignore */ }
+        ui.waitingKind = action.kind;
+        render();
+        schedule(POLL_MIN);
+        return;
+      }
       var w = null;
       try {
         w = window.open('', 'agenpas_hosted', 'popup=yes,width=480,height=760');

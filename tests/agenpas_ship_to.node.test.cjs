@@ -908,7 +908,9 @@ test('cache: in production it empties itself 2 s after the answer, with nobody a
 test('the page sends the header on every read and write it makes', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'agenpas', 'assets', 'app.js'), 'utf8');
   const json = src.match(/Accept: 'application\/json'/g).length;
-  assert.equal(json, 3, 'the read, the address write, and writeHeaders (the consent and the card)');
-  assert.equal(src.match(/'X-Agenpas-Shows': 'ship-to'/g).length, json);
+  assert.equal(json, 4, 'the read, the address write, writeHeaders (the consent, the card, the Shop sign-in and Pay), and the Shop review');
+  // The Shop Pay review read is the one without it: it is not the purchase read and draws no projected address.
+  assert.equal(src.match(/'X-Agenpas-Shows': 'ship-to'/g).length, json - 1);
+  assert.equal(src.match(/headers: \{ Accept: 'application\/json', 'X-Agenpas-Link': token \},/g).length, 1);
   assert.equal(src.match(/headers: writeHeaders\(shown\),/g).length, 2);
 });

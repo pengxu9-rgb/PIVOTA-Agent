@@ -590,7 +590,7 @@ export function createCanonicalExecutor({
             : null;
           if (liveRead && result && typeof result === 'object') {
             const market = typeof _liveReadMarket === 'string' ? _liveReadMarket : undefined;
-            const served = await liveRead(result, { market });
+            const served = await liveRead(result, { market, ...(ctx.freshMerchantRead === true ? { freshMerchantRead: true } : {}) });
             if (served && typeof served === 'object') result = served;
           }
         } catch {
@@ -735,7 +735,11 @@ export function createCanonicalExecutor({
         // buyer identity those routes read (a GET carries no body, so the `user_ref` below never leaves this
         // process). The backend's own check there, order.agent_id == the calling key's agent, therefore proves
         // only that the order is one this gateway placed; it cannot tell one partner or buyer from another.
-        await requireOwnedOrder(kernel, orderId, ctx);
+        const owned = await requireOwnedOrder(kernel, orderId, ctx);
+        if (params.require_bound_order === true && (!ctx.acp_session_id || owned.acp_session_id !== ctx.acp_session_id
+            || !owned.merchant_of_record || (typeof ctx.allowMerchant === 'function' && !await ctx.allowMerchant(owned.merchant_of_record)))) {
+          throw new PivotaCommerceError('QUOTE_NOT_FOUND', { reason: 'order_not_found' });
+        }
         return read('get_order_status', { status: { order_id: orderId, user_ref: ctx.user_ref } });
       }
 

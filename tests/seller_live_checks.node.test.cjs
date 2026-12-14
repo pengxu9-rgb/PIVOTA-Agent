@@ -1031,7 +1031,9 @@ test('no file of the live lane loads a module by a computed name (the scan could
 // WHO USES THE LIVE LANE'S MODULES, all of it. The live checks (sellerDoorFacts, sellerAdmissionClient) are reached only
 // through the five-stage shadow (getOffersLiveShadow, LIVE_LANE_SHADOW_STAGES=full), which serves nothing and writes
 // nothing: it reads doors with readSellerDoorListing and asks the live admission in the backend's `report`. sellerFullChecks
-// is used by nothing. Only the catalog lane marks a catalog result.
+// is used by nothing. Only the catalog lane marks a catalog result. The recall test (evalExpect, evalExpectScope; staging
+// only): the /mcp door in server.js opens the scope, the shadow compares in memory; evalExpect reads the catalog mark's
+// snapshot (never claims it) and the listing rules' link and seller-domain parsing.
 test('wiring: every user of a live-lane module, in-folder and ESM included, and the marker is claimed by the catalog lane only', () => {
   const importers = {};
   for (const root of ['src', 'mcp-server/src', 'safety-kernel/src', 'connectors', 'scripts', 'jobs']) {
@@ -1047,10 +1049,12 @@ test('wiring: every user of a live-lane module, in-folder and ESM included, and 
   for (const list of Object.values(importers)) list.sort();
   assert.deepEqual(importers, {
     catalogResultMark: [
-      'src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerDoorFacts.js',
-      'src/services/shopifyGlobalCatalogLane.js',
+      'src/services/liveLane/evalExpect.js', 'src/services/liveLane/getOffersLiveShadow.js',
+      'src/services/liveLane/sellerDoorFacts.js', 'src/services/shopifyGlobalCatalogLane.js',
     ],
     claimers: ['src/services/shopifyGlobalCatalogLane.js'],
+    evalExpect: ['src/services/liveLane/evalExpectScope.js', 'src/services/liveLane/getOffersLiveShadow.js'],
+    evalExpectScope: ['src/server.js'],
     getOffersAnchor: [
       'src/agentSignals/intelligenceReads.js', 'src/services/liveLane/getOffersLiveLane.js',
       'src/services/liveLane/getOffersLiveShadow.js',
@@ -1060,7 +1064,10 @@ test('wiring: every user of a live-lane module, in-folder and ESM included, and 
       'src/server.js', 'src/services/liveLane/getOffersLiveLane.js', 'src/services/liveLane/liveShadowReport.js',
     ],
     identityLaneClient: ['src/server.js', 'src/services/liveLane/getOffersLiveShadow.js'],
-    liveListingRules: ['src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerDoorFacts.js'],
+    liveListingRules: [
+      'src/services/liveLane/evalExpect.js', 'src/services/liveLane/getOffersLiveShadow.js',
+      'src/services/liveLane/sellerDoorFacts.js',
+    ],
     partnerDoorScope: ['mcp-server/src/globalCatalogShadowDoor.js', 'src/server.js'],
     sellerAdmissionClient: ['src/server.js'],
     sellerDoorFacts: ['src/services/liveLane/getOffersLiveShadow.js', 'src/services/liveLane/sellerAdmissionClient.js'],
@@ -1077,7 +1084,8 @@ test('the five-stage shadow uses the listing read only: no brand search, no full
 
 test('the live lane modules open no transport of their own: no fetch, http(s), net, dns or axios', () => {
   for (const name of ['sellerDoorFacts.js', 'sellerFullChecks.js', 'sellerAdmissionClient.js', 'catalogResultMark.js',
-    'getOffersLiveShadow.js', 'identityLaneClient.js', 'liveListingRules.js', 'liveShadowReport.js']) {
+    'getOffersLiveShadow.js', 'identityLaneClient.js', 'liveListingRules.js', 'liveShadowReport.js', 'evalExpect.js',
+    'evalExpectScope.js']) {
     const src = fs.readFileSync(path.join(ROOT, 'src/services/liveLane', name), 'utf8');
     assert.equal(/require\(\s*['"](node:)?(https?|net|tls|dns|axios|undici)['"]\s*\)/.test(src), false, name);
     assert.equal(/globalThis\.fetch|\bfetch\(/.test(src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), false, name);

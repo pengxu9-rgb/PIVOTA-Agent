@@ -255,6 +255,8 @@ describe('payment partners never use the relay', () => {
     'mcp-server/src/shopifyCatalogAttribution.js',
     // Merchant-facing reads moved onto createMerchantDoorFetch (G1). Each is pinned by count in the inventory below.
     'src/server.js', // shop.json currency read only
+    'src/services/magentoShopper.js', // Same-origin storefront URL and guest quote reads. No payment partner calls.
+    'src/services/magentoGuestCart.js', // Guest cart preparation on the authorized merchant's own REST and GraphQL endpoints.
     'src/services/cafe24GlobalCatalog.js',
     'src/services/liveMerchantSearchPrice.js',
     'src/services/shopifyVariantResolver.js',
@@ -273,6 +275,14 @@ describe('payment partners never use the relay', () => {
     'tests/door_relay_fetch.node.test.cjs',
     'tests/door_relay_wiring.node.test.cjs',
     'tests/door_relay_signed_roundtrip.node.test.cjs',
+    // Pins that the catalog client's requests leave the relay with its User-Agent (the relay's transport adds none).
+    // Real relay client and handler on 127.0.0.1 with a fake outbound transport; it makes no network call.
+    'mcp-server/test/shopifyCatalogUserAgent.test.js',
+    // The manual, read-only Cafe24 store UCP probe (a staging job, not CI) reads one store's door through
+    // createMerchantDoorFetch, so MERCHANT_DOOR_RELAY=on sends it via the relay. It reads the relay env only to
+    // refuse an on-without-URL start and to label its transport.
+    'scripts/probe-cafe24-store-ucp.cjs',
+    'tests/probe_cafe24_store_ucp.node.test.cjs',
   ]);
   const PAYMENT_RE = /reap|evonet|visa|agenpa[sz]|a2a|card|payment|psp|stripe|adyen|checkout_pay/i;
   // Skipped anywhere: dependencies and git. Skipped at the top only: folders that hold no gateway code.
@@ -386,6 +396,8 @@ describe('merchant-facing outbound tripwire', () => {
     // merchant_fetch: the Gemini OpenAI-compatible client's fetch(url) (not a merchant). http_module_binding: the
     // http/https keep-alive agents.
     'src/server.js': { direct_transport: 1, door_fetch: 1, axios: 16, merchant_fetch: 1, http_module_binding: 2 },
+    'src/services/magentoGuestCart.js': { door_fetch: 1 },
+    'src/services/magentoShopper.js': { door_fetch: 1 },
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },

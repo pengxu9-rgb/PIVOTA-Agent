@@ -9,9 +9,12 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "adobe:shopper": "node bin/adobe-shopper-sandbox.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0"
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ajv": "^8.18.0",
+    "ajv-formats": "^3.0.1"
   }
 }

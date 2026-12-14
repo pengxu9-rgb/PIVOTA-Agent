@@ -26,9 +26,9 @@ const cfg = (argv, env = {}) => resolveConfig(argv, env);
 
 // Pure classifier tests: no request is ever made here. Production-looking names appear ONLY in this form.
 const BYPASSES_SEEN_2026_10_20 = [
-  'https://gateway-gpx4jyrubq-uw.a.run.app',
-  'https://gateway-184498324954.us-west1.run.app',
-  'https://tag-abc---gateway-gpx4jyrubq-uw.a.run.app',
+  'https://gateway-abc123def4-uw.a.run.app',
+  'https://gateway-987654321098.us-west1.run.app',
+  'https://tag-abc---gateway-abc123def4-uw.a.run.app',
   'https://pivota-agent-production.up.railway.app',
   'http://34.110.1.2',
   'http://0x226e0102',

@@ -49,6 +49,9 @@
  * or 403 once, or a 5xx twice within STOPPED_MS, is not visited again for STOPPED_MS. It holds hashes of store domains,
  * never a name.
  *
+ * THE JUDGE'S DEADLINE. LIVE_LANE_SHADOW_JUDGE_MS (default 2500, clamped 500..12000), read per run, is what the backend
+ * is told; the client waits it + 300 and the stage it + 500 (judgeTimes). The backend caps it at its own setting.
+ *
  * THE STOP DIAL. LIVE_LANE_STOP, read before a run starts and before EVERY outbound call (the preflight, the search, each
  * store visit, lane-pointers, the judge, the mode read, each admission call): any value but unset or empty stops it. A run
  * that meets it makes no further call and ends (`stopped`, `stop_dial`), so a pass can be ended mid-run.
@@ -60,6 +63,21 @@
  * skips it. Each call then requires `report` (require_mode), so a switch moved between the read and the call is answered
  * 409 and ends the stage.
  *
+ * THE RECALL TEST (./evalExpect.js, ./evalExpectScope.js; staging only, LIVE_LANE_EVAL_EXPECT). A run the /mcp door
+ * handed a set of expected sellers adds `eval` to its line: how far the furthest of them got, as one code, and counts.
+ * The set changes no call, body or header. Such a run ends after lane-pointers (`measured`, `eval_judge_off`) unless
+ * LIVE_LANE_EVAL_JUDGE is exactly `on`: every judge pass is its own go.
+ *
+ * THE PAGE-LINK RULE (LIVE_LANE_PAGE_LINK_RULE, read per run; owner 2026-12-10, "go build the page-link rule"). The
+ * door is read at the link's host, and a link the buyer could be handed must be on that host (sameHost). Recall run 3
+ * (2026-12-10) refused four brands' own stores on every listing (26) because the door's PAGE link sat on another host of
+ * the same registrable domain. Exactly `same_domain` lets a page link pass when ALL of: (a) its host is on the door's
+ * registrable domain by both rules AND one of the two hosts IS that domain (liveListingRules.pageOnDoorDomain: shop.<d>
+ * with <d>; a myshopify name, Shopify's own hosts, two subdomains, or two tenants of a shared host such as pages.dev
+ * never are), (b) the door's pair is `proven` or `same`, (c) every other link check passes as before. The checkout
+ * link stays sameHost. Each page that passed only so is counted (`door_link_host_passed.page_same_domain`), and the line
+ * names the rule it ran under (`page_link_rule`). Anything else, unset included, is `same_host`: today's rule.
+ *
  * ONE LINE per run, counts and codes only: no query, title, URL, host, seller, id, price or brand.
  */
 
@@ -69,14 +87,24 @@ const { createHostReadBudget } = require('../hostReadBudget');
 const { currencyForBuyerRegion } = require('../../auroraBff/buyerRegion');
 const { catalogResultSnapshot } = require('./catalogResultMark');
 const { capText, capUrl } = require('./getOffersAnchor');
-const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, HOST_RE } = require('./liveListingRules');
+const { parseLink, judgeUrl, sameHost, storeId, sellerDomainKey, linkHostRelation, pageOnDoorDomain, HOST_RE } = require('./liveListingRules');
 const { readSellerDoorListing, listingAdmissionReads, doorReadsReady, SKIP } = require('./sellerDoorFacts');
 const { keyOf } = require('./identityLaneClient');
+const { createEvalTracker } = require('./evalExpect');
 
 const FULL = 'full'; // LIVE_LANE_SHADOW_STAGES's one value, read by ./getOffersLiveLane.js shadowStages
 const DOOR_PER_HOST_FLAG = 'LIVE_LANE_DOOR_PER_HOST_MIN';
 const DOOR_PER_MIN_FLAG = 'LIVE_LANE_DOOR_PER_MIN';
 const STOP_FLAG = 'LIVE_LANE_STOP';
+/** A recall-test (eval) run reaches the judge only when this is exactly `on` (default: it ends before the judge). */
+const EVAL_JUDGE_FLAG = 'LIVE_LANE_EVAL_JUDGE';
+/** The judge's deadline (what the backend is told), ms: default JUDGE_BACKEND_MS, clamped 500..JUDGE_MS_CEILING. */
+const JUDGE_MS_FLAG = 'LIVE_LANE_SHADOW_JUDGE_MS';
+const PAGE_LINK_RULE_FLAG = 'LIVE_LANE_PAGE_LINK_RULE';
+const SAME_HOST = 'same_host';
+const SAME_DOMAIN = 'same_domain';
+// The door pairs a page link on the door's registrable domain may pass under `same_domain` (sellerDoorFacts pairStated).
+const PAIRS_FOR_DOMAIN = Object.freeze(new Set(['proven', 'same']));
 /** Two 5xx answers from one store within STOPPED_MS stop it. */
 const SERVER_ERRORS_TO_STOP = 2;
 const EVENT = 'get_offers_live_lane_shadow_full';
@@ -96,9 +124,16 @@ const CAP_MS = Object.freeze({
 });
 const PREFLIGHT_CALL_MS = 700;
 const POINTERS_CALL_MS = 1300;
-/** The judge client's timer, and what the backend is told (its own cap). */
-const JUDGE_CLIENT_MS = 2800;
+/** The judge client's timer, and what the backend is told (its own cap), by default. LIVE_LANE_SHADOW_JUDGE_MS sets
+ * what the backend is told; the client's timer is it + JUDGE_CLIENT_SLACK_MS and the stage's bound it +
+ * JUDGE_STAGE_SLACK_MS (by default 2800 and CAP_MS.judge, 3000). The ceiling keeps the judge inside TOTAL_BOUND_MS
+ * after the stages before it; a run without that much time left ends `budget_spent` at the judge, as before. */
 const JUDGE_BACKEND_MS = 2500;
+const JUDGE_CLIENT_SLACK_MS = 300;
+const JUDGE_STAGE_SLACK_MS = 500;
+const JUDGE_CLIENT_MS = JUDGE_BACKEND_MS + JUDGE_CLIENT_SLACK_MS;
+const JUDGE_MS_FLOOR = 500;
+const JUDGE_MS_CEILING = 12_000;
 /** The admission client is built with this timeout (src/server.js): over the backend's 500 ms lock wait. */
 const ADMISSION_CLIENT_MS = 1500;
 const MIN_DOOR_MS = 500;
@@ -126,9 +161,19 @@ const ADMISSION_REASONS = Object.freeze(new Set([
 /** What refuses a seller whichever of its keys it is recorded under. */
 const ADMISSION_STOPS = Object.freeze(new Set(['excluded', 'held', 'withdrawn']));
 // The judge's reason tokens; a reason in any other shape could carry text and is `other`.
+// `veto:conflict:<word>`: a conflict word (refill, tester, mini, edp...) in one title only; the backend's words are a
+// closed set of [a-z0-9_] tokens (staging pass 3, 2026-12-08: 64 of them were counted as `other`).
+// `partner_text_truncated`: a partner field passed the backend's cap, so the model read it cut.
+// `rules:gtin` / `rules:text` / `rules:unclear`: the backend's RULES FIRST (identity_rules_first) settled the pair with
+// no model call, or (mode only) found it unclear and did not show it.
+// `floor:ungrounded` / `floor:would_drop`: the backend's GROUNDING FLOOR (IDENTITY_REQUEST_JUDGE_GROUNDING_FLOOR) turned
+// an agent likely whose line is not grounded into not_shown (on), or says it would have (shadow; the verdict stands).
 const JUDGE_REASON_RES = Object.freeze([
-  /^(?:source_terms|deadline|budget|prompt_too_long|error)$/,
+  /^(?:source_terms|deadline|budget|prompt_too_long|error|partner_text_truncated)$/,
+  /^rules:(?:gtin|text|unclear)$/,
+  /^floor:(?:ungrounded|would_drop)$/,
   /^(?:veto|unknown):[a-z0-9_]{1,48}$/,
+  /^veto:conflict:[a-z0-9_]{1,48}$/,
   /^(?:matcher|sceptic):(?:dropped|different|no_answer)$/,
   /^(?:matcher|sceptic):differ:[a-z_]{1,16}$/,
   /^(?:matcher|sceptic):error:[A-Za-z][A-Za-z0-9_]{0,63}$/,
@@ -151,6 +196,15 @@ const doorPerHostMin = (env = process.env) => clampedInt(env && env[DOOR_PER_HOS
 const doorPerMin = (env = process.env) => clampedInt(env && env[DOOR_PER_MIN_FLAG], 10, 1, 60);
 /** The stop dial: any value but unset or empty stops (a typo stops too). */
 const stopDialOn = (env = process.env) => str(env && env[STOP_FLAG]) !== '';
+/** May an eval run call the judge? Only `on` (case-insensitive): anything else, unset included, ends it before. */
+const evalJudgeOn = (env = process.env) => str(env && env[EVAL_JUDGE_FLAG]).toLowerCase() === 'on';
+/** The page-link rule a run checks under: `same_domain` (case-insensitive) only; anything else, unset included, is `same_host`. */
+const pageLinkRule = (env = process.env) => (str(env && env[PAGE_LINK_RULE_FLAG]).toLowerCase() === SAME_DOMAIN ? SAME_DOMAIN : SAME_HOST);
+/** { backend, client, stage } ms for one judge call, from LIVE_LANE_SHADOW_JUDGE_MS (read per run). */
+function judgeTimes(env = process.env) {
+  const backend = clampedInt(env && env[JUDGE_MS_FLAG], JUDGE_BACKEND_MS, JUDGE_MS_FLOOR, JUDGE_MS_CEILING);
+  return { backend, client: backend + JUDGE_CLIENT_SLACK_MS, stage: backend + JUDGE_STAGE_SLACK_MS };
+}
 
 // --- the gate -----------------------------------------------------------------------------------------------------
 
@@ -274,6 +328,7 @@ function newFields(input) {
     partner_tokens_dropped: 0,
     pointers_blocked: 0,
     judge_ms: null,
+    judge_backend_ms: null,
     judge_done_from_call_ms: null,
     judge_reason: null,
     judge_http_status: null,
@@ -287,6 +342,8 @@ function newFields(input) {
     verdict_invalid: 0,
     verdict_missing: 0,
     verdict_reasons: {},
+    rules_first: null, // the backend's RULES FIRST counts, when its switch is not off (rulesFirstOf)
+    grounding_floor: null, // the backend's GROUNDING FLOOR counts, when its switch is not off (groundingFloorOf)
     admission_ms: null,
     admission_done_from_call_ms: null,
     admission_sellers: 0,
@@ -300,13 +357,30 @@ function newFields(input) {
     admission_sellers_would_show: 0,
     candidates_found: 0,
     candidates_accepted: 0,
+    // Accepted candidates whose door product names no brand, and the judge's verdict for each of them that was sent
+    // (confirmed / likely / not_shown, or missing when it gave none): how brand-less listings fared.
+    door_brand_absent_passed: 0,
+    verdicts_brand_absent: {},
     refused: {},
+    // Each `link_host` refusal again, by WHICH door link was on another host (the page, or the checkout link when the
+    // page's was not) and what that host is to the door's (liveListingRules.linkHostRelation): page_same_domain,
+    // checkout_myshopify, ... Codes only, never a host. Sums to refused.link_host.
+    door_link_host: {},
+    // Page links that passed ONLY under LIVE_LANE_PAGE_LINK_RULE=same_domain (on the door's registrable domain, pair
+    // proven or same), by the same code: `page_same_domain`. A later check may still refuse the listing (counted in
+    // `refused`). Empty under `same_host`.
+    door_link_host_passed: {},
+    // The page-link rule this run checked under: `same_host` (today's, the default) or `same_domain`. Null until the
+    // door stage.
+    page_link_rule: null,
     catalog_product_id_shapes: {},
     catalog_variant_id_shapes: {},
     door_product_id_shapes: {},
     would_add_ms: null,
     would_add_parallel_ms: null,
     total_ms: null,
+    // The recall test (./evalExpect.js): null on every run without an eval set. Codes and counts only.
+    eval: null,
   };
 }
 
@@ -323,9 +397,11 @@ function newRun(ctx, input) {
     fields[`${stage}_done_from_call_ms`] = Math.max(0, now() - start);
   };
   const refuse = (reason) => bump(fields.refused, reason);
+  const tracker = createEvalTracker(input.evalExpect, { shade: typeof input.evalShade === 'string' ? input.evalShade : null });
   const end = (outcome, reason = null) => {
     fields.outcome = outcome;
     fields.reason = reason;
+    fields.eval = tracker ? tracker.fields() : null;
     // What the stages that ran would have added, one after another: no stage is credited for running beside another.
     const ran = STAGES.map((s) => fields[`${s}_ms`]).filter((ms) => ms !== null);
     fields.would_add_ms = ran.length ? ran.reduce((a, b) => a + b, 0) : null;
@@ -335,7 +411,7 @@ function newRun(ctx, input) {
     fields.total_ms = Math.max(0, now() - t0);
     return null; // a stage that ended the run answers this
   };
-  return { fields, now, left, stageDone, refuse, end, bounded: (ms, fn) => bounded(now, Math.min(ms, left()), fn) };
+  return { fields, now, left, stageDone, refuse, end, eval: tracker, bounded: (ms, fn) => bounded(now, Math.min(ms, left()), fn) };
 }
 
 // --- before anything is spent -----------------------------------------------------------------------------------------
@@ -470,25 +546,27 @@ async function searchStage(ctx, input, run, queryFrom) {
   });
   Object.assign(fields, counts);
   fields.candidates_found = results.length;
+  if (run.eval) run.eval.search(found.products, ctx.servedHosts(input), results);
   return results;
 }
 
 /** One candidate as the door stage asks for it, or null (counted) when its ids, link or domains cannot be used. */
 function foundCandidate(result, run, seenVariants) {
   const { fields } = run;
+  const refuse = (reason) => { run.refuse(reason); if (run.eval) run.eval.candidateRefused(result, reason); return null; };
   const snap = catalogResultSnapshot(result);
-  if (!snap) { run.refuse('not_a_catalog_result'); return null; }
+  if (!snap) return refuse('not_a_catalog_result');
   bump(fields.catalog_product_id_shapes, storeId(snap.product_id, 'Product').shape); // counted; never a key
   const variant = storeId(snap.variant_id, 'ProductVariant');
   bump(fields.catalog_variant_id_shapes, variant.shape);
-  if (!variant.id) { run.refuse('variant_id_shape'); return null; }
+  if (!variant.id) return refuse('variant_id_shape');
   const link = parseLink(snap.url);
-  if (link.problem) { run.refuse(link.problem); return null; }
-  if (!HOST_RE.test(snap.host)) { run.refuse('no_seller_host'); return null; }
+  if (link.problem) return refuse(link.problem);
+  if (!HOST_RE.test(snap.host)) return refuse('no_seller_host');
   const linkDomain = sellerDomainKey(link.host);
   const sellerDomain = sellerDomainKey(snap.host);
-  if (!linkDomain || !sellerDomain) { run.refuse('domain_not_canonical'); return null; }
-  if (seenVariants.has(variant.id)) { run.refuse('duplicate_variant'); return null; }
+  if (!linkDomain || !sellerDomain) return refuse('domain_not_canonical');
+  if (seenVariants.has(variant.id)) return refuse('duplicate_variant');
   seenVariants.add(variant.id);
   return { result, variantId: variant.id, linkDomain, sellerDomain, sellerHost: snap.host };
 }
@@ -501,7 +579,11 @@ function storesOf(results, run) {
     const c = foundCandidate(result, run, seenVariants);
     if (!c) continue;
     const key = `${c.linkDomain}\u0000${c.sellerHost}`;
-    if (!stores.has(key) && stores.size >= MAX_STORES) { run.refuse('store_cap'); continue; }
+    if (!stores.has(key) && stores.size >= MAX_STORES) {
+      run.refuse('store_cap');
+      if (run.eval) run.eval.storeCapped(c.result);
+      continue;
+    }
     if (!stores.has(key)) stores.set(key, { domains: [...new Set([c.linkDomain, c.sellerDomain])], candidates: [], read: null });
     stores.get(key).candidates.push(c);
   }
@@ -514,29 +596,74 @@ const MARKS_RE = /[®™]|\((?:r|tm)\)/giu;
 /** A brand as two spellings of it are compared here. Never sent: the backend computes the brand key. */
 const normalBrand = (v) => str(v).replace(MARKS_RE, '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 
-/** A link rule's refusal for one of the door's links, or null. */
-function linkRefusal(link, host, sanitize) {
+/**
+ * A link rule's verdict on one of the door's links: { refused } (a code, or null), and `byDomain` when it passed only
+ * because `domainOk` let a link on the door's registrable domain through (see THE PAGE-LINK RULE).
+ */
+function linkCheck(link, host, sanitize, domainOk) {
   const parsed = parseLink(link);
-  if (parsed.problem) return parsed.problem;
-  if (!sameHost(parsed.host, host)) return 'link_host';
+  if (parsed.problem) return { refused: parsed.problem, byDomain: false };
+  let byDomain = false;
+  if (!sameHost(parsed.host, host)) {
+    if (!(domainOk && pageOnDoorDomain(parsed.host, host))) return { refused: 'link_host', byDomain: false };
+    byDomain = true;
+  }
   let same = false;
   try { same = sanitize({ url: link }).url === link; } catch { same = false; }
-  return same ? null : 'link_sanitized';
+  return same ? { refused: null, byDomain } : { refused: 'link_sanitized', byDomain: false };
+}
+
+/**
+ * For a listing refused `link_host`: which link (the first that refused, in doorRefusal's order) and what its host is
+ * to the door's, as `<page|checkout>_<relation>`. Null when no link is on another host. `pagePassed`: the page passed
+ * under the page-link rule, so the refusal is the checkout link's.
+ */
+function linkHostDetail(listed, host, pagePassed = false) {
+  const links = listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]];
+  for (const [which, link] of pagePassed ? links.slice(1) : links) {
+    const parsed = parseLink(link);
+    if (parsed.problem) return null;
+    if (!sameHost(parsed.host, host)) return `${which}_${linkHostRelation(parsed.host, host)}`;
+  }
+  return null;
 }
 
 /** What `on` would refuse one listed variant for, or null. Codes only. */
-function doorRefusal(listed, { host, currency, brand, sanitize }) {
-  if (listed.state === 'not_found') return 'variant_not_found';
-  if (listed.state !== 'listed') return 'variant_ambiguous';
-  if (!listed.product_id) return 'product_id_shape';
-  if (!capText(listed.title)) return 'title_missing';
-  // The page, and the checkout link too when the door gives one: either could be the one a buyer is handed.
-  for (const link of listed.checkout_url ? [listed.url, listed.checkout_url] : [listed.url]) {
-    const refused = linkRefusal(link, host, sanitize);
-    if (refused) return refused;
+function doorRefusal(listed, opts) {
+  return doorCheck(listed, opts).refused;
+}
+
+/**
+ * doorRefusal's verdict, { refused, pageByDomain }: `pageByDomain` when the page link passed only under the page-link
+ * rule (`pageRule` same_domain and `pair` proven or same). `pageRule` defaults to same_host, today's rule.
+ */
+function doorCheck(listed, { host, currency, brand, sanitize, pageRule = SAME_HOST, pair = null }) {
+  const refusal = (refused, pageByDomain = false) => ({ refused, pageByDomain });
+  if (listed.state === 'not_found') return refusal('variant_not_found');
+  if (listed.state !== 'listed') return refusal('variant_ambiguous');
+  if (!listed.product_id) return refusal('product_id_shape');
+  if (!capText(listed.title)) return refusal('title_missing');
+  // The page, and the checkout link too when the door gives one: either could be the one a buyer is handed. Only the
+  // page may pass on the door's registrable domain (THE PAGE-LINK RULE); the checkout link is always sameHost.
+  const domainOk = pageRule === SAME_DOMAIN && PAIRS_FOR_DOMAIN.has(pair);
+  let pageByDomain = false;
+  for (const [which, link] of listed.checkout_url ? [['page', listed.url], ['checkout', listed.checkout_url]] : [['page', listed.url]]) {
+    const r = linkCheck(link, host, sanitize, which === 'page' && domainOk);
+    if (r.refused) return refusal(r.refused, pageByDomain);
+    if (which === 'page') pageByDomain = r.byDomain;
   }
+  return refusal(afterLinks(listed, { currency, brand }), pageByDomain);
+}
+
+/** doorCheck's checks after the links, in order: a code or null. */
+function afterLinks(listed, { currency, brand }) {
   if (!capUrl(judgeUrl(listed.url))) return 'link_too_long';
-  if (!listed.brand || normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_unknown';
+  // A Shopify store's UCP product names no brand at all (read on staging 2026-12-08: no vendor, brand, brand_name or
+  // manufacturer on a brand's own store, search or lookup). Such a listing is NOT refused here: it goes to the judge
+  // with brand null (judgeListing; the anchor's brand is never copied into it), where a missing brand reads as unknown,
+  // caps the verdict at likely and vetoes nothing (owner 2026-12-08: "(d) Judge decides"). It is counted
+  // (door_brand_absent_passed, verdicts_brand_absent). A brand the door DOES state must be ours.
+  if (listed.brand && normalBrand(listed.brand) !== normalBrand(brand)) return 'brand_mismatch';
   if (listed.price === null) return 'price_missing';
   if (listed.currency !== currency) return 'currency_wrong';
   if (listed.in_stock === false) return 'not_in_stock';
@@ -570,6 +697,7 @@ async function visitStore(ctx, run, store) {
   const taken = ctx.doorGate.take(store.domains);
   if (taken !== 'ok') { bump(fields.door_not_visited, taken); return taken; }
   fields.door_visits += 1;
+  store.visited = true;
   const r = await run.bounded(budget + DOOR_SLACK_MS, () => ctx.readDoorListing({
     results: store.candidates.map((c) => c.result), market: fields.market, budgetMs: budget,
   }));
@@ -602,8 +730,11 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
   const { fields, now } = run;
   const t0 = now();
   const accepted = [];
+  const pageRule = pageLinkRule(ctx.env()); // read once per run
+  fields.page_link_rule = pageRule;
   for (const store of storesOf(results, run)) {
     const outcome = await visitStore(ctx, run, store);
+    if (run.eval) run.eval.store(store.domains, outcome, store.visited === true);
     if (outcome === 'stop_dial') {
       run.stageDone('door', Math.max(0, now() - t0));
       return run.end('stopped', 'stop_dial');
@@ -615,11 +746,19 @@ async function doorStage(ctx, run, results, { brand, sanitize }) {
     store.candidates.forEach((c, i) => {
       const listed = isObj(store.read.variants[i]) ? store.read.variants[i] : { state: 'not_found' };
       if (listed.state === 'listed') bump(fields.door_product_id_shapes, code(listed.product_id_shape));
-      const refused = listed.variant_id === c.variantId
-        ? doorRefusal(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize })
-        : 'variant_not_found';
+      const check = listed.variant_id === c.variantId
+        ? doorCheck(listed, { host: store.read.host, currency: ctx.marketCurrency(fields.market), brand, sanitize, pageRule, pair: store.read.pair })
+        : { refused: 'variant_not_found', pageByDomain: false };
+      const { refused } = check;
+      if (check.pageByDomain) bump(fields.door_link_host_passed, 'page_same_domain');
+      const linkHost = refused === 'link_host' ? linkHostDetail(listed, store.read.host, check.pageByDomain) : null;
+      if (linkHost) bump(fields.door_link_host, linkHost);
+      if (run.eval) run.eval.listing(store.domains, refused, linkHost, listed.variant_title);
       if (refused) run.refuse(refused);
-      else accepted.push({ store, candidate: c, listed });
+      else {
+        if (!listed.brand) fields.door_brand_absent_passed += 1;
+        accepted.push({ store, candidate: c, listed });
+      }
     });
   }
   run.stageDone('door', Math.max(0, now() - t0));
@@ -651,6 +790,7 @@ async function pointersStage(ctx, run, accepted, anchorKey) {
   fields.pointers_reason = r.timeout ? 'pointers_timeout' : (p.ok === true ? 'ok' : code(p.reason));
   if (p.ok !== true || !(p.blocked instanceof Set)) return run.end('pointers_failed', fields.pointers_reason);
   const open = accepted.filter((a) => !pointerKeysOf(a).some((k) => p.blocked.has(keyOf(k))));
+  if (run.eval) for (const a of accepted) if (!open.includes(a)) run.eval.blocked(a.store.domains);
   fields.pointers_blocked = accepted.length - open.length;
   return open.length ? open : run.end('all_blocked');
 }
@@ -681,20 +821,55 @@ function verdictsOf(payload, n, fields) {
   return verdicts;
 }
 
+const RULES_FIRST_MODES = Object.freeze(['shadow', 'on', 'only']);
+// settled_text_own_domain / _stated_brand: which reading settled a text pair; settled_gtin_cores_differ: barcode
+// settles whose title cores differ (a mistyped barcode would show there).
+const RULES_FIRST_COUNTS = Object.freeze(['settled_gtin', 'settled_text', 'unclear', 'settled_text_own_domain',
+  'settled_text_stated_brand', 'settled_gtin_cores_differ']);
+const RULES_FIRST_SAID = Object.freeze(['confirmed', 'likely', 'not_shown', 'missing']);
+const countOf = (v) => (Number.isInteger(v) && v >= 0 && v <= 1000 ? v : null);
+
+/** The backend's rules-first counts as they may be logged: a known mode and bounded counts, else null. */
+function rulesFirstOf(rf) {
+  if (!isObj(rf) || !RULES_FIRST_MODES.includes(rf.mode)) return null;
+  const out = { mode: rf.mode };
+  for (const k of RULES_FIRST_COUNTS) out[k] = countOf(rf[k]);
+  if (isObj(rf.agents_on_settled)) {
+    out.agents_on_settled = {};
+    for (const k of RULES_FIRST_SAID) out.agents_on_settled[k] = countOf(rf.agents_on_settled[k]) ?? 0;
+  }
+  return out;
+}
+
+const GROUNDING_FLOOR_MODES = Object.freeze(['shadow', 'on']);
+// checked: agent likely verdicts the floor looked at; would_drop (shadow) / dropped (on): those whose line is not
+// grounded; cause_text: the title cores share under half their words; cause_agent: the text grounds it, an agent did not.
+const GROUNDING_FLOOR_COUNTS = Object.freeze(['checked', 'would_drop', 'dropped', 'cause_text', 'cause_agent']);
+
+/** The backend's grounding-floor counts as they may be logged: a known mode and bounded counts, else null. */
+function groundingFloorOf(gf) {
+  if (!isObj(gf) || !GROUNDING_FLOOR_MODES.includes(gf.mode)) return null;
+  const out = { mode: gf.mode };
+  for (const k of GROUNDING_FLOOR_COUNTS) out[k] = countOf(gf[k]);
+  return out;
+}
+
 /** The candidates the judge matched. Null: the run ended. */
 async function judgeStage(ctx, run, open, anchor) {
   const { fields } = run;
-  if (run.left() < CAP_MS.judge) return run.end('budget_spent', 'judge');
+  const times = judgeTimes(ctx.env());
+  fields.judge_backend_ms = times.backend;
+  if (run.left() < times.stage) return run.end('budget_spent', 'judge');
   fields.judge_sent = open.length;
-  const r = await run.bounded(CAP_MS.judge, () => ctx.judge.judge({
+  const r = await run.bounded(times.stage, () => ctx.judge.judge({
     request_id: fields.request_id || ctx.randomId(),
     market: fields.market,
-    deadline_ms: JUDGE_BACKEND_MS,
+    deadline_ms: times.backend,
     anchor: anchor.source === 'partner_input'
       ? partnerListing(anchor) // brand, title and variant title: nothing else of the line goes to the judge
       : { ...anchor, url: capUrl(judgeUrl(anchor.url)), image_url: capUrl(judgeUrl(anchor.image_url)) },
     candidates: open.map((o) => judgeListing(o.listed, o.store.read.host)),
-  }, { deadlineMs: JUDGE_CLIENT_MS }));
+  }, { deadlineMs: times.client }));
   run.stageDone('judge', r.ms);
   const j = isObj(r.value) ? r.value : {};
   fields.judge_reason = r.timeout ? 'judge_timeout' : (r.error ? 'judge_network' : code(j.reason));
@@ -703,7 +878,13 @@ async function judgeStage(ctx, run, open, anchor) {
   if (fields.judge_reason !== 'ok' || !isObj(j.payload)) return run.end('judge_failed', fields.judge_reason);
   fields.judge_mode = j.payload.mode === 'on' || j.payload.mode === 'shadow' ? j.payload.mode : 'other';
   fields.judge_deadline_hit = j.payload.deadline_hit === true;
+  fields.rules_first = rulesFirstOf(j.payload.rules_first);
+  fields.grounding_floor = groundingFloorOf(j.payload.grounding_floor);
   const verdicts = verdictsOf(j.payload, open.length, fields);
+  if (run.eval) run.eval.judged(open.map((o) => ({ domains: o.store.domains })), verdicts);
+  open.forEach((o, i) => {
+    if (!o.listed.brand) bump(fields.verdicts_brand_absent, verdicts.has(i) ? verdicts.get(i).verdict : 'missing');
+  });
   const matched = open.filter((_o, i) => verdicts.has(i) && MATCHED.includes(verdicts.get(i).verdict));
   return matched.length ? matched : run.end('no_match');
 }
@@ -824,6 +1005,8 @@ async function allStages(ctx, input, run) {
     open = await pointersStage(ctx, run, accepted, anchorKey);
   }
   if (!open) return null;
+  // A recall-test run sends nothing to the judge unless LIVE_LANE_EVAL_JUDGE=on (every judge pass is its own go).
+  if (run.eval && !evalJudgeOn(ctx.env())) return run.end('measured', 'eval_judge_off');
   if (dialed(ctx, run)) return null;
   const matched = await judgeStage(ctx, run, open, anchor);
   if (!matched) return null;
@@ -885,10 +1068,15 @@ module.exports = {
   doorPerMin,
   stopDialOn,
   STOP_FLAG,
+  EVAL_JUDGE_FLAG,
+  evalJudgeOn,
+  PAGE_LINK_RULE_FLAG,
+  pageLinkRule,
   createDoorGate,
   processDoorGate,
   bounded,
   doorRefusal,
+  doorCheck,
   judgeListing,
   verdictsOf,
   anchorKeyOf,
@@ -907,6 +1095,9 @@ module.exports = {
   CAP_MS,
   JUDGE_CLIENT_MS,
   JUDGE_BACKEND_MS,
+  JUDGE_MS_FLAG,
+  JUDGE_MS_CEILING,
+  judgeTimes,
   ADMISSION_CLIENT_MS,
   MAX_STORES,
   STOPPED_MS,

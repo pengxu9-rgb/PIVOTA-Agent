@@ -133,7 +133,7 @@ function carriesAnotherUrl(parsed) {
 const SINGLE_TENANT_DOOR_HOST_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 
 /** An https URL exactly on the answering UCP door's host (no subdomain widening), with the same refusals. */
-function onDoorHost(url, doorHost) {
+export function onDoorHost(url, doorHost) {
   if (!doorHost) return null;
   const door = String(doorHost).toLowerCase();
   if (!SINGLE_TENANT_DOOR_HOST_RE.test(door) || SELF_HOST_RE.test(door)) return null;
@@ -143,7 +143,7 @@ function onDoorHost(url, doorHost) {
   return parsed.hostname.toLowerCase() === door ? parsed : null;
 }
 
-function onSellerHost(url, sellerHost) {
+export function onSellerHost(url, sellerHost) {
   let parsed;
   try { parsed = new URL(url); } catch { return null; }
   if (parsed.protocol !== "https:") return null;
@@ -592,6 +592,32 @@ function carryTrackingPairs(cartUrl, tracking) {
 // the protocol defines, on create_cart, as `cart.attribution`: the SAME tracking members, never anything new, never
 // buyer data. A re-read (`get_cart`) sends nothing. Off, the cart is byte-identical to before.
 export const CART_ATTRIBUTION_FLAG = "AGENT_CHECKOUT_UCP_CART_ATTRIBUTION_ENABLED";
+
+// THE STORE'S ADVERTISED PAYMENT HANDLERS, for the hand-off record (UCP_HANDOFF_PAYMENT_HANDLERS_ENABLED, default
+// OFF, read per call). A UCP answer names the payment handlers the store takes in `ucp.payment_handlers`, a map keyed
+// by the handler's reverse-domain namespace (`dev.shopify.shop_pay`, `com.google.pay`, `dev.shopify.card`). Only
+// those KEYS are read: each entry's `config` holds the store's merchant ids and auth tokens, and is never read, kept
+// or logged. A key that is not a namespace, longer than 64, or past the 10th is left out. Advertised is not offered:
+// every Shopify store repeats `dev.shopify.card`, whatever its checkout shows (docs/merchant-purchasability-gate.md).
+export const HANDOFF_PAYMENT_HANDLERS_FLAG = "UCP_HANDOFF_PAYMENT_HANDLERS_ENABLED";
+const PAYMENT_HANDLER_NAMESPACE_RE = /^[a-z0-9-]+(\.[a-z0-9_-]+)+$/;
+const PAYMENT_HANDLERS_MAX = 10;
+
+export function handoffPaymentHandlersEnabled(env = process.env) {
+  return /^(1|true|yes|on|enabled)$/i.test(String((env && env[HANDOFF_PAYMENT_HANDLERS_FLAG]) || "").trim());
+}
+
+export function advertisedPaymentHandlers(payload) {
+  const ucp = isPlainObject(payload) ? own(payload, "ucp") : undefined;
+  const handlers = isPlainObject(ucp) ? own(ucp, "payment_handlers") : undefined;
+  if (!isPlainObject(handlers)) return [];
+  const out = [];
+  for (const key of Object.keys(handlers)) {
+    if (out.length >= PAYMENT_HANDLERS_MAX) break;
+    if (key.length <= 64 && PAYMENT_HANDLER_NAMESPACE_RE.test(key) && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
 export function cartAttributionEnabled(env = process.env) {
   return /^(1|true|yes|on|enabled)$/i.test(String((env && env[CART_ATTRIBUTION_FLAG]) || "").trim());
 }
@@ -1131,6 +1157,10 @@ async function priceOnMerchantDoorOnce({ items, rows, sellerHost, discoveryHost,
     if (cartId === undefined) read.referral = referral;
   }
   if (sendTracked) read.catalogTracked = true;
+  if (handoffPaymentHandlersEnabled(env)) {
+    const paymentHandlers = advertisedPaymentHandlers(payload);
+    if (paymentHandlers.length) read.paymentHandlers = paymentHandlers;
+  }
   if (cartId !== undefined && read.cartId !== cartId) { emit(log, "info", { outcome: "fallback", reason: "cart_id_mismatch", seller_host: sellerHost }); return null; }
   emit(log, "info", { outcome: "priced", seller_host: sellerHost, lines: wanted.length, source: sources.sort().join(",") });
   return read;
@@ -1180,10 +1210,12 @@ export async function priceOnMerchantDoor(args) {
     return out;
   }
   const remaining = typeof attempt.left === "function" ? attempt.left() : 0;
-  if (!attempt.retryable || !(remaining >= BARE_RETRY_MIN_MS)) {
+  const retryBlock = args.allowBareRetry === false ? "single_cart_required"
+    : !attempt.retryable ? "not_retryable" : remaining < BARE_RETRY_MIN_MS ? "no_budget" : null;
+  if (retryBlock) {
     emitAttribution(args.log, {
       mode: attempt.attributionMode, seller_host: args.sellerHost, outcome: "sent_fallback", retried: false,
-      why: !attempt.retryable ? "not_retryable" : "no_budget", answer: attempt.answer || null,
+      why: retryBlock, answer: attempt.answer || null,
     });
     return null;
   }
