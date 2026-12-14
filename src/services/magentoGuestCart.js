@@ -114,9 +114,10 @@ function money(value, signed = false) {
   return String(value);
 }
 
-// Construct only from an enrollment loaded by the caller, never from an inbound URL.
+// The connected path uses its enrollment. The shopper path supplies a verified storefront
+// and option UIDs from a fresh same-origin route read. Never accept UIDs from a request body.
 // The sandbox uses a fixed synthetic HTTPS origin mapped to loopback by its test transport.
-function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch()) {
+function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch(), routeOptions) {
   const { store_url, store_view, country, currency } = binding;
   let base;
   try {
@@ -166,23 +167,28 @@ function createMagentoGuestCart(binding, fetchImpl = createMerchantDoorFetch()) 
     // standalone SimpleCartItem. Resolve Magento's own selected_options UIDs
     // and then check the resulting configurable line and child SKU.
     const parents = [...new Set(items.map(item => item.parent_sku).filter(Boolean))];
-    let selections = items;
-    if (parents.length) {
+    let products;
+    if (parents.length && !routeOptions) {
       const catalog = await call('POST', '/graphql', { query: VARIANT_OPTIONS, variables: { parents } });
-      const products = catalog?.data?.products?.items;
+      products = catalog?.data?.products?.items;
       requireValue(!catalog?.errors?.length && Array.isArray(products), 'magento_variant_query_failed', 502);
-      selections = items.map(item => {
-        if (!item.parent_sku) return item;
+    }
+    const selections = items.map(item => {
+      if (!item.parent_sku) return item;
+      let selected;
+      if (routeOptions) {
+        selected = routeOptions.get(item.sku);
+      } else {
         const product = products.find(p => p?.sku === item.parent_sku);
         const matches = product?.variants?.filter(v => v?.product?.sku === item.sku);
         requireValue(matches?.length === 1 && matches[0].product.stock_status === 'IN_STOCK',
           'magento_item_rejected', 409);
-        const selected = matches[0].attributes?.map(attr => attr?.uid);
-        requireValue(selected?.length && selected.every(uid => nonempty(uid)) &&
-          new Set(selected).size === selected.length, 'invalid_variant_options', 409);
-        return { sku: item.parent_sku, quantity: item.quantity, selected_options: selected };
-      });
-    }
+        selected = matches[0].attributes?.map(attr => attr?.uid);
+      }
+      requireValue(selected?.length && selected.every(uid => nonempty(uid)) &&
+        new Set(selected).size === selected.length, 'invalid_variant_options', 409);
+      return { sku: item.parent_sku, quantity: item.quantity, selected_options: selected };
+    });
     const id = await call('POST', rest);
     requireValue(typeof id === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(id), 'invalid_cart_id', 502);
     const quote = rest + '/' + id;

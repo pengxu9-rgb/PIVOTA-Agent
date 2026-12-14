@@ -27,7 +27,11 @@ async function run() {
     return fetch(loopback + parsed.pathname, init);
   });
   const items = [{ parent_sku: 'WS12', sku: 'WS12-M-Orange', quantity: 1 }, { sku: '24-MB01', quantity: 1 }];
-  const result = await cart.prepare({
+  const fromUrl = process.argv.includes('--from-url');
+  const result = fromUrl ? await require('./shopper.cjs').guestQuote({
+    address, coupon: 'PIVOTA-SANDBOX',
+    shipping_method: { carrier_code: 'flatrate', method_code: 'flatrate' },
+  }) : await cart.prepare({
     country: 'US', currency: 'USD', items, shipping_address: address, coupon: 'PIVOTA-SANDBOX',
     shipping_method: { carrier_code: 'flatrate', method_code: 'flatrate' },
   });
@@ -61,7 +65,7 @@ async function run() {
     country: 'US', currency: 'USD', items: [{ parent_sku: 'WS12', sku: '24-MB01', quantity: 1 }],
     shipping_address: address,
   }), /magento_item_rejected|cart_variant_mismatch/);
-  console.log(JSON.stringify({ environment: 'local_magento_open_source', order, totals: result.totals,
+  console.log(JSON.stringify({ environment: 'local_magento_open_source', fromUrl, order, totals: result.totals,
     after_cancellation: cancelled.status, mismatched_variant_rejected: true }, null, 2));
 }
 run().catch(error => { console.error(error.message); process.exitCode = 1; });
