@@ -255,6 +255,7 @@ describe('payment partners never use the relay', () => {
     'mcp-server/src/shopifyCatalogAttribution.js',
     // Merchant-facing reads moved onto createMerchantDoorFetch (G1). Each is pinned by count in the inventory below.
     'src/server.js', // shop.json currency read only
+    'src/services/magentoGuestCart.js', // Guest cart preparation on the authorized merchant's own REST and GraphQL endpoints.
     'src/services/cafe24GlobalCatalog.js',
     'src/services/liveMerchantSearchPrice.js',
     'src/services/shopifyVariantResolver.js',
@@ -394,6 +395,7 @@ describe('merchant-facing outbound tripwire', () => {
     // merchant_fetch: the Gemini OpenAI-compatible client's fetch(url) (not a merchant). http_module_binding: the
     // http/https keep-alive agents.
     'src/server.js': { direct_transport: 1, door_fetch: 1, axios: 16, merchant_fetch: 1, http_module_binding: 2 },
+    'src/services/magentoGuestCart.js': { door_fetch: 1 },
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },

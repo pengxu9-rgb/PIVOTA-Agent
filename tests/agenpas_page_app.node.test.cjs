@@ -10,8 +10,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { formatPurchaseMoney } = require('../src/agenpas/assets/money');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', 'app.js'), 'utf8');
+const SRC = ['money.js', 'app.js'].map((name) =>
+  fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', name), 'utf8')).join('\n');
 const PID = 'ap_0123456789abcdef01234567';
 const TOKEN = 'v1.cGF5bG9hZA.c2lnbmF0dXJl';
 const T0 = Date.UTC(2026, 10, 17, 12, 0, 0);
@@ -58,7 +60,7 @@ class El {
   }
 }
 
-function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null } = {}) {
+function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl } = {}) {
   const clock = { t: T0 };
   const timers = [];
   let nextId = 1;
@@ -77,6 +79,10 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   const replaced = [];
   const listeners = {};
   const app = new El('main');
+  const assistant = new El('span');
+  assistant.hidden = true;
+  const assistantName = new El('bdi');
+  const pageElements = { app, 'checkout-assistant': assistant, 'checkout-assistant-name': assistantName };
   const location = { pathname: `/agenpas/p/${PID}`, search: '', hash, assign(u) { location.assigned = u; } };
   const window = {
     location,
@@ -93,7 +99,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   };
   const document = {
     visibilityState: 'visible',
-    getElementById: (id) => (id === 'app' ? app : null),
+    getElementById: (id) => pageElements[id] || null,
     createElement: (tag) => new El(tag),
     createTextNode: (text) => { const n = new El('#text'); n.textContent = text; return n; },
     addEventListener(name, fn) { listeners[name] = fn; },
@@ -139,9 +145,10 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     window, document, fetch, URL, URLSearchParams, Date: FakeDate, Blob, FileReader,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: removeTimer,
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: removeTimer,
+    ...(intl ? { Intl: intl } : {}),
   });
   return {
-    app, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
+    app, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
@@ -1204,6 +1211,24 @@ test('panel: amounts are drawn in the purchase\'s own currency and its own minor
   assert.deepEqual(byClass(h2, 'hero-label').map((n) => n.textContent), ['Price for 2 items']);
   assert.match(byClass(h2, 'hero-item-meta')[0].textContent, /^Qty 2 · [^0-9]*1,800 each$/);
   assert.doesNotMatch(h2.text(), /\$|18\.00|36\.00/);
+
+  const cop = view({ currency: 'COP', quantity: 1, amounts: { unit_price_minor: 12345 } });
+  const pesos = harness({ answers: [{ status: 200, body: cop }] });
+  pesos.start();
+  await settle();
+  assert.match(byClass(pesos, 'hero-amount')[0].textContent, /123\.45/);
+
+  // A browser whose default locale is German still shows the chat card's format: the page never reads it.
+  const RealNumberFormat = Intl.NumberFormat;
+  function GermanDefault(locale, options) { return new RealNumberFormat(locale === undefined ? 'de-DE' : locale, options); }
+  GermanDefault.prototype = RealNumberFormat.prototype;
+  const german = harness({ answers: [{ status: 200, body: cop }], intl: Object.assign(Object.create(Intl), { NumberFormat: GermanDefault }) });
+  german.start();
+  await settle();
+  const shown = byClass(german, 'hero-amount')[0].textContent;
+  assert.ok(shown.includes(formatPurchaseMoney(12345, 'COP')), shown);
+  assert.match(shown, /COP\s123\.45/);
+  assert.doesNotMatch(shown, /123,45/);
 });
 
 test('panel: a HELD purchase that is not final ("checking with the store") shows no "you\'ll approve" and a dimmed amount', async () => {
@@ -1402,30 +1427,33 @@ test('card: no card line without one, or with a malformed one', async () => {
   }
 });
 
-test('agent name: "Requested by <name>" in the summary when the view names one, and no line otherwise', async () => {
-  const named = view({ agent_display_name: 'Example Assistant' });
-  const h = harness({ answers: [{ status: 200, body: named }] });
+test('checkout header names the assistant only while the authenticated view supplies a name', async () => {
+  const h = harness({ answers: [
+    { status: 200, body: view({ agent_display_name: 'Example Assistant' }) },
+    { status: 200, body: view() },
+  ] });
   h.start();
+  assert.equal(h.assistant.hidden, true);
   await settle();
-  assert.match(h.text(), /Requested by Example Assistant/);
-  assert.equal(byClass(h, 'hero-agent').length, 1);
-
-  const plain = view({});
-  const h2 = harness({ answers: [{ status: 200, body: plain }] });
-  h2.start();
+  assert.equal(h.assistant.hidden, false);
+  assert.equal(h.assistantName.textContent, 'Example Assistant');
+  h.runNext();
   await settle();
-  assert.doesNotMatch(h2.text(), /Requested by/);
-  assert.equal(byClass(h2, 'hero-agent').length, 0);
+  assert.equal(h.assistant.hidden, true);
+  assert.equal(h.assistantName.textContent, '');
 });
 
-test('agent name: drawn as text, never as markup', async () => {
-  const named = view({ agent_display_name: '<img src=x onerror=alert(1)>' });
-  const h = harness({ answers: [{ status: 200, body: named }] });
+test('checkout header draws a named assistant as text and clears it on an expired link', async () => {
+  const name = '<img src=x onerror=alert(1)>';
+  const h = harness({ answers: [{ status: 200, body: view({ agent_display_name: name }) }, { status: 410, body: {} }] });
   h.start();
   await settle();
-  const [line] = byClass(h, 'hero-agent');
-  assert.equal(line.textContent, 'Requested by <img src=x onerror=alert(1)>');
-  assert.equal((line.children || []).length, 0);
+  assert.equal(h.assistantName.textContent, name);
+  assert.equal(h.assistantName.children.length, 0);
+  h.runNext();
+  await settle();
+  assert.equal(h.assistant.hidden, true);
+  assert.equal(h.assistantName.textContent, '');
 });
 
 // ---- the product image ---------------------------------------------------------------------------------------

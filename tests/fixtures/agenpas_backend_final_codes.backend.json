@@ -214,5 +214,15 @@
     "KR",
     "TW",
     "HK"
+  ],
+  "reap_zero_decimal_currencies": [
+    "CLP",
+    "ISK",
+    "JPY",
+    "KMF",
+    "KRW",
+    "VND",
+    "XAF",
+    "XOF"
   ]
 }

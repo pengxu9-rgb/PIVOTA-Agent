@@ -37,6 +37,9 @@
  * `allowInternalFallback: false`. That flag is load-bearing: the internal key would open the purchase under
  * Pivota's own agent id, i.e. for a buyer the calling agent could then never read back, and under an identity
  * the buyer never consented to. So a context with no caller key is `unauthenticated`, not a fallback.
+ * Beside the caller's credentials, every POST (start, prepare, resume, recover) carries the GATEWAY's own identity
+ * (`X-Pivota-Gateway-Identity`, src/services/gatewayPurchaseIdentity.js) when a token is at hand: asked before the
+ * request's timer, no token = no header. The GET read carries none.
  *
  * BUDGET. The edge resets a response whose first byte is later than ~13 s, and this runs INSIDE a checkout
  * tools/call. One attempt, `timeoutMs` (default 2000, clamped to [50, 2000]) covering connect + headers +
@@ -50,6 +53,7 @@
  */
 
 const { readSelectionWitness } = require('./reapSelectionWitness');
+const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const PURCHASES_PATH = '/agent/v2/commerce/reap/purchases';
 const DEFAULT_TIMEOUT_MS = 2000;
 const MAX_TIMEOUT_MS = 2000;
@@ -151,6 +155,7 @@ function parseJson(text) {
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
  *   requireAuthoritativeRefusal?: boolean, // private Cloud Run platform errors are not backend refusals
+ *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   logger?: { info?: Function, warn?: Function },
  * }} deps
  */
@@ -160,6 +165,7 @@ function createReapAgenticPurchaseClient(deps = {}) {
   const authHeaders = typeof deps.authHeaders === 'function' ? deps.authHeaders : () => ({});
   const timeoutMs = clampTimeout(deps.timeoutMs);
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
+  const gatewayIdentity = gatewayIdentityProvider(deps);
 
   function log(level, fields) {
     if (!logger) return;
@@ -193,6 +199,11 @@ function createReapAgenticPurchaseClient(deps = {}) {
   /** ONE bounded request. Resolves `{ status, body }` or `{ error: 'timeout'|'transport' }`; never throws. */
   async function send(route, url, init) {
     if (!baseUrl || typeof fetchImpl !== 'function') return { error: 'unconfigured' };
+    if (init.method === 'POST') {
+      // The gateway's own identity, before this request's timer (its own budget). None: no header.
+      const identity = await gatewayIdentityToken(gatewayIdentity);
+      if (identity) init = { ...init, headers: { ...init.headers, [GATEWAY_IDENTITY_HEADER]: identity } };
+    }
     const controller = new AbortController();
     // NOT unref()'d — see the header note. Cleared on every exit below.
     const timer = setTimeout(() => controller.abort(), timeoutMs);

@@ -1,17 +1,22 @@
 /*
  * AgenPaz buyer page. One decision per screen: the amount on a dark panel, then one sheet with one heading and one
  * button. Mobile-first (works from 320 px): the panel sits above the sheet. From 900 px the two sit side by side.
- * Light and dark via prefers-color-scheme. System fonts and pure-CSS marks only: the page's CSP allows no outside
- * font and this file never fetches anything (no at-import, no fetched images).
+ * The branded header uses same-origin logo artwork and a local font. Both themes follow prefers-color-scheme.
  */
 
 :root {
+  --header-paper: #f6f4ee;
+  --header-surface: #fff;
+  --header-line: #d6d2c5;
+  --header-ink: #0f2226;
+  --header-muted: #4a5d60;
+  --header-brand: #0a5b6b;
+  --header-tint: #d9ecee;
   --hero: #0d0f12;
   --hero-text: #ffffff;
   --hero-muted: rgba(255, 255, 255, 0.72);
   --hero-chip: rgba(255, 255, 255, 0.1);
   --hero-card: rgba(255, 255, 255, 0.08);
-  --mint: #6fe3a5;
   --surface: #ffffff;
   --text: #0d0f12;
   --muted: #5b616b;
@@ -32,6 +37,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --header-paper: #0c1719;
+    --header-surface: #14262a;
+    --header-line: #24393d;
+    --header-ink: #eef3f1;
+    --header-muted: #a3b5b6;
+    --header-brand: #62d0d8;
+    --header-tint: #17424a;
     --hero: #050607;
     --surface: #17191d;
     --text: #ffffff;
@@ -73,23 +85,61 @@ html, body {
 }
 
 /* Below 900 px everything shares one centred column, at most 480 px wide. */
-.brand, .card, .notice, .foot {
+.card, .notice, .foot {
   padding-left: max(24px, calc(50% - 240px));
   padding-right: max(24px, calc(50% - 240px));
 }
 
-.brand {
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("/agenpas/assets/HankenGrotesk-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+html { scroll-padding-top: calc(64px + env(safe-area-inset-top, 0px)); }
+.checkout-bar, .checkout-context {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+  border-bottom: 1px solid var(--header-line);
+  font: 500 13px/18px "Hanken Grotesk", system-ui, sans-serif;
+}
+.checkout-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-top: max(20px, env(safe-area-inset-top));
-  color: var(--hero-text);
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  justify-content: space-between;
+  flex: none;
+  height: calc(56px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top);
+  background: var(--header-surface);
 }
-.brand-mark { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--mint); }
-.brand-name { font-size: 17px; }
-.brand-secure { margin-left: auto; font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--hero-muted); }
+.checkout-logo { display: block; }
+@media (max-width: 359.98px) {
+  .checkout-logo { width: 28px; }
+}
+.checkout-secure {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--header-brand);
+  background: var(--header-tint);
+}
+.checkout-context {
+  margin: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  background: var(--header-paper);
+  color: var(--header-muted);
+  overflow-wrap: anywhere;
+}
+.checkout-context bdi { font-weight: 600; color: var(--header-ink); }
 
 main { flex: 1; display: flex; flex-direction: column; }
 
@@ -126,14 +176,6 @@ main { flex: 1; display: flex; flex-direction: column; }
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-.hero-agent {
-  align-self: flex-start;
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--hero-muted);
-  overflow-wrap: anywhere;
 }
 .hero-store { margin: 0 0 6px; font-size: 15px; color: var(--hero-muted); overflow-wrap: anywhere; }
 .hero-label { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--hero-muted); }
@@ -378,17 +420,12 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     background: linear-gradient(90deg, var(--hero) 0, var(--hero) 50%, var(--surface) 50%, var(--surface) 100%);
   }
   .shell { position: relative; display: block; }
-  .brand { position: absolute; top: 36px; left: 56px; padding: 0; }
-  .brand-mark { width: 12px; height: 12px; }
-  .brand-name { font-size: 20px; }
-  .brand-secure { margin-left: 16px; }
-
   main {
     display: grid;
     grid-template-columns: 1fr 1fr;
     grid-template-rows: 1fr auto;
     align-items: center;
-    min-height: 100vh;
+    min-height: calc(100vh - 95px - env(safe-area-inset-top, 0px));
   }
   .card, .card:first-child {
     grid-column: 2;

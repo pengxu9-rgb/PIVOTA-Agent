@@ -725,10 +725,13 @@ test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a
     'vic_status_inconsistent', 'vic_order_mismatch', 'checkout_outcome_unknown', 'charge_pending', 'money_result_parked', 'vic_held'];
   // The Reap rail's (pivota-backend services/reap_agentic_purchase.py; tests/agenpas_reap_consent.node.test.cjs).
   const REAP_HOLD = ['checkout_unresolvable', 'checkout_read_permanent', 'checkout_dispatch_unresolved', 'checkout_created_hosted_url_refused'];
+  // The Shop Pay rail's (pivota-backend shop_pay_complete.py: every hold after its one complete was journalled).
+  const SHOP_PAY_HOLD = ['complete_outcome_unknown', 'complete_refused_unproven', 'held_complete_answer_unknown',
+    'held_waiting_on_store', 'held_buyer_step_unvetted', 'held_token_gone', 'held_settle_not_written', 'held_answer_other_checkout'];
   assert.equal(BACKEND_CHECKOUT_HOLD.length, 25);
   assert.equal(BACKEND_VIC_HOLD.length, 7);
   // Membership in the EXPLICIT list, not the outcome: the shape regex alone must not be able to satisfy this.
-  assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD].sort());
+  assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD, ...SHOP_PAY_HOLD].sort());
   for (const code of HELD_CODES) assert.equal(FAILED_CODES.has(code), false, `${code} is on both lists`);
   // And each is decisive against a FAILED code on the same purchase (precedence, not the shape).
   for (const code of [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD]) {
@@ -819,7 +822,9 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',
-    'quote_id_missing', 'quote_failed'];
+    'quote_id_missing', 'quote_failed',
+    // The Shop Pay rail's, all written in building_checkout, before its one complete (shop_pay_rail_worker.py).
+    'create_outcome_unknown', 'cart_link_unreadable', 'checkout_unstorable', 'checkout_read_mismatch'];
   assert.deepEqual([...FAILED_CODES].sort(), [...EXPECTED_FAILED].sort());
 });
 

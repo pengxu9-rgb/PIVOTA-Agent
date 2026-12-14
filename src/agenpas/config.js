@@ -120,9 +120,28 @@ function cardPicker(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_CARD_PICKER_ENABLED') && consentEnabled(env);
 }
 
+/**
+ * The Shop Pay rail's page steps (ADR-036 D1): the Shop sign-in, the review and the Pay tap. Needs the consent page
+ * too (the sign-in is a consent step). Off: no route, no screen, no link minted for an `sp_` purchase.
+ */
+function shopPay(env = process.env) {
+  return isEnabled(env) && on(env, 'AGENPAS_SHOP_PAY_ENABLED') && consentEnabled(env);
+}
+
 /** The address before the approval (docs/agenpas.md, "Ship to"). */
 function shipTo(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_SHIP_TO_ENABLED');
+}
+
+/**
+ * The product-link purchase path is on (the gateway's AGENT_PURCHASE_LINK_ENABLED with the orchestrated tool and its
+ * get_order read: the same rule as mcp-server/src/orchestratedPurchaseTool.js `productLinkPurchaseEnabled`). The
+ * page's reconciliation hold (view.js `reconciliationHold`: poll only on `reconciliation_required` or
+ * `retry_allowed: false`) is applied only while this is on; off, the page reads every purchase exactly as before.
+ */
+function urlPurchaseEnabled(env = process.env) {
+  return on(env, 'AGENT_PURCHASE_LINK_ENABLED') && on(env, 'ORCHESTRATED_PURCHASE_TOOL_ENABLED')
+    && on(env, 'AGENT_PURCHASE_ORDER_READ_ENABLED');
 }
 
 function embedHostedPages(env = process.env) {
@@ -147,6 +166,18 @@ function consentEnabled(env = process.env) {
   return on(env, 'AGENPAS_CONSENT_ENABLED');
 }
 
+/** The Shop Pay rail's sign-in key (its two backend routes only), or '' when absent or too short (never logged). */
+function shopPayLoginKey(env = process.env) {
+  const raw = String(env.AGENPAS_SHOP_PAY_LOGIN_KEY || '').trim();
+  return raw.length >= MIN_SECRET_CHARS ? raw : '';
+}
+
+/** The Shop Pay rail's review + Pay key (its two backend routes only), or '' when absent or too short (never logged). */
+function shopPayCheckoutKey(env = process.env) {
+  const raw = String(env.AGENPAS_SHOP_PAY_CHECKOUT_KEY || '').trim();
+  return raw.length >= MIN_SECRET_CHARS ? raw : '';
+}
+
 /** The dedicated backend key for the internal consent write, or '' when absent or too short (never logged). */
 function internalConsentKey(env = process.env) {
   const raw = String(env.AGENPAS_INTERNAL_CONSENT_KEY || '').trim();
@@ -162,7 +193,7 @@ function legalHosts(env = process.env) {
   return raw.split(',').map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter((h) => HOST_RE.test(h));
 }
 
-const KNOWN_RAILS = Object.freeze(['a2a', 'reap']);
+const KNOWN_RAILS = Object.freeze(['a2a', 'reap', 'shop_pay']);
 
 // One warning per distinct unusable AGENPAS_RAILS value per process (the value is a flag, never a secret).
 const railsWarned = new Set();
@@ -188,7 +219,8 @@ function rails(env = process.env, warn = warnRailsOnce) {
   const raw = String(env.AGENPAS_RAILS || '').trim().toLowerCase();
   if (!raw) return ['a2a'];
   const listed = [...new Set(raw.split(',').map((r) => r.trim()).filter((r) => KNOWN_RAILS.includes(r)))];
-  const out = consentEnabled(env) ? listed : listed.filter((r) => r !== 'reap');
+  // `shop_pay` (ADR-036) only with its own page flag on (shopPay: which needs the consent page too).
+  const out = listed.filter((r) => (r !== 'reap' || consentEnabled(env)) && (r !== 'shop_pay' || shopPay(env)));
   if (out.length > 0) return out;
   if (typeof warn === 'function') warn(raw);
   return ['a2a'];
@@ -197,6 +229,9 @@ function rails(env = process.env, warn = warnRailsOnce) {
 module.exports = {
   MAX_TTL_SECONDS,
   cardPicker,
+  shopPay,
+  shopPayCheckoutKey,
+  shopPayLoginKey,
   shipTo,
   collectShipping,
   MIN_SECRET_CHARS,
@@ -214,4 +249,5 @@ module.exports = {
   linkTtlSeconds,
   publicBaseUrl,
   rails,
+  urlPurchaseEnabled,
 };

@@ -65,3 +65,109 @@ did, the Reap client reads it as an unknown outcome, which never opens a second 
 
 Parity note: a Shopify row goes as `item_source: "cart_link"` (the backend's cart-link lane accepts Shopify and
 external-seed rows), while the UCP Reap lane sends a Shopify row through Reap's variant lane by default.
+
+## Native product-link pilot
+
+Enable the backend preparation endpoint first (`AGENT_PURCHASE_LINK_PREPARE_ENABLED` and its
+purchase, pilot and worker gates). Set gateway `AGENT_PURCHASE_LINK_ENABLED=1` only for an
+environment with the two original purchase switches, working AgenPaz links, consent enabled
+and the pilot rail served. Otherwise `prepare_purchase` is absent and `start_purchase`
+lists its original ID schema. Those page checks decide listing only: while the gateway switch
+and the orchestrated tool are on, a URL-shaped `start_purchase` (and its `collect_shipping`,
+while the hosted shipping switch is on) is still accepted and sent to the backend, so an
+identical retry of an unknown outcome is never refused locally because a page check flipped.
+Remove the gateway switch to stop URL starts. Leave reads and
+workers on for purchases in flight. Resolve uncertain attempts before changing the gateway
+switch or credential configuration, since a disabled URL tool cannot replay them.
+
+The local buyer page must have distinct `AGENPAS_INTERNAL_READ_KEY` and
+`AGENPAS_INTERNAL_CONSENT_KEY` values of at least 32 characters, a nonempty
+`AGENPAS_HOSTED_HOSTS` allowlist and valid legal hosts. Disable development fixtures.
+Before enabling the pilot, check that the configured public origin serves the page,
+the backend accepts both dedicated keys, and the terms and payment pages use the
+allowed hosts. The tool checks local configuration and cannot verify remote readiness.
+
+The native `/mcp` tools use the existing authenticated partner key and signed buyer JWT.
+The partner's server keeps the key. Neither the public reader nor UCP lists this tool.
+
+1. Call `prepare_purchase` with the buyer's chosen item. For example
+
+   ```json
+   {"merchant_domain":"shop.example","product_url":"https://shop.example/products/item?variant=111","variant_id":"111","quantity":1,"market_country":"US"}
+   ```
+
+   The response's `selection` includes `merchant_domain`, `product_name`, `variant_title`,
+   `variant_id`, `quantity`, `market`, `currency` and `unit_price_minor`. The backend checks
+   existing product and variant evidence. No new product is imported. Price excludes tax
+   and shipping. This read creates no order and reserves neither stock nor price.
+
+2. Confirm the exact seller, product, variant, quantity and price with the buyer. For
+   `start_purchase`, replace **both** catalog IDs with the original `merchant_domain` and
+   `product_url`. Send the exact `variant_id` and `quantity`, `expected_unit_price_minor`
+   and `expected_currency` from the selection, consent version and one new idempotency key.
+   Supply the buyer's email and complete US shipping address or use the hosted shipping
+   option below when listed. Omit `market_country` and `payment_preference`.
+   The backend rechecks the selection on a new start. The preparation result grants no
+   authority. An unknown outcome requires the identical start request with its original key.
+   Never switch to catalog IDs, another payment method or a new key to recover it.
+
+3. Continue with the existing buyer page and `get_order`. Open the signed AgenPaz URL in
+   a system browser tab with its fragment intact. Treat the URL as a buyer credential.
+   If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
+   purchase and escalate unresolved cases. Never submit another purchase.
+
+Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
+Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
+query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
+Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
+a product selector to the fixed private backend, which must resolve the merchant itself.
+
+The pilot adapter checks the backend's internal `execution_rail` against its only current
+capability (A2A) and constrains the existing create endpoint to that same capability.
+It sends `source: "link_policy"` internally so the backend enforces the pilot gate
+and records the orchestrator's routing decision without attributing it to the buyer.
+There is no automatic fallback. Extending pilot coverage requires matching preparation
+and execution support. Catalog ID starts retain their existing payment preferences.
+
+### Optional hosted shipping
+
+If the authenticated app does not have the buyer's contact details, confirm US delivery
+with the buyer. When `tools/list` advertises `collect_shipping`, send `true` on a
+product-link start and omit both `customer_email` and `shipping_address`. For example,
+after the buyer confirms a selection priced at USD 12.34 and accepts the purchase terms
+
+```json
+{
+  "merchant_domain": "shop.example",
+  "product_url": "https://shop.example/products/item?variant=111",
+  "variant_id": "111",
+  "quantity": 1,
+  "expected_unit_price_minor": 1234,
+  "expected_currency": "USD",
+  "consent_version": "example-v1",
+  "idempotency_key": "replace-with-unique-attempt-key",
+  "collect_shipping": true
+}
+```
+
+The same agent and verified buyer are required. The tool sends the consent version
+alone in `buyer`, even when the verified credential contains an email. The backend
+infers the market from USD and checks the address against that market. Send the buyer
+to the signed page. They accept the shipping step's terms there before they provide
+contact details. Poll the same purchase for progress. Keep the original request and
+key on retries. Never resend with a different contact mode or payment method.
+
+This option defaults off. Enable backend shipping capture first, including
+`A2A_SHIPPING_CAPTURE_ENABLED`, internal reads, the checkout and token steps, and a
+working consent gate and writer. Check that the buyer page can read, record consent
+and submit a US shipping address. In addition to the product-link requirements,
+the gateway requires `AGENPAS_COLLECT_SHIPPING=1` and
+`AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED=1`. All other starts still require
+the usual shipping address.
+
+To stop new attempts, pause app submissions and keep capture, page, consent and
+polling available while previously opened purchases finish. Resolve unknown results
+with identical retries before removing the hosted shipping switch. When that switch
+is off, the gateway rejects `collect_shipping` even on retries. If the backend stops
+accepting new attempts first, keep the gateway switches on for same-key recovery.
+Do not disable the shipping form or backend capture for in-flight buyers.
