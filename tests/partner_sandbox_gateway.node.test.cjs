@@ -197,7 +197,7 @@ function loadServerWith(extra, probe = "require('./src/server'); process.exit(0)
   });
 }
 
-test('sandbox example GET is reachable through the real server before general CORS', () => {
+test('sandbox example GET uses the native purchase and order-read gates on every request', () => {
   const result = loadServerWith({
     ...SAFE_SANDBOX, AGENT_CHECKOUT_STRICT: '1', ORCHESTRATED_PURCHASE_TOOL_ENABLED: '1',
   }, `
@@ -205,21 +205,40 @@ test('sandbox example GET is reachable through the real server before general CO
     const request = require('supertest');
     const key = 'ak_test_' + 'a'.repeat(64);
     const origin = 'https://developer.pivota.cc';
-    let checked = false;
+    let calls = 0;
     global.fetch = async (url, init) => {
       assert.equal(url, process.env.PIVOTA_API_BASE + '/agent/v2/commerce/purchases/sandbox/examples');
       assert.equal(init.headers['X-API-Key'], key);
-      checked = true;
+      calls++;
       return { status: 200, json: async () => ({ sandbox: true, examples: [], reason: 'no_verified_examples' }) };
     };
     const app = require('./src/server');
     (async () => {
-      const res = await request(app).get('/sandbox/checkout-examples')
-        .set('Host', 'sandbox.mcp.pivota.cc').set('Origin', origin).set('X-Agent-API-Key', key).expect(200);
+      const read = () => request(app).get('/sandbox/checkout-examples')
+        .set('Host', 'sandbox.mcp.pivota.cc').set('Origin', origin).set('X-Agent-API-Key', key);
+      // No order-read flag. A caller must be able to retrieve what it starts.
+      await read().expect(404);
+      process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = '1';
+      const res = await read().expect(200);
       assert.equal(res.headers['access-control-allow-origin'], origin);
       assert.equal(res.headers['x-pivota-env'], 'sandbox');
       assert.equal(res.body.reason, 'no_verified_examples');
-      assert.ok(checked);
+      assert.equal(calls, 1);
+      for (const [start, get] of [['true', 'ON'], [' YeS ', ' true '], ['on', 'yes']]) {
+        process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = start;
+        process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = get;
+        await read().expect(200);
+      }
+      for (const [start, get] of [['0', '1'], ['1', 'false'], ['ture', 'yes'], ['true', '']]) {
+        process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = start;
+        process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = get;
+        await read().expect(404);
+      }
+      process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED = '1';
+      process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = '1';
+      process.env.AGENT_CHECKOUT_STRICT = '0';
+      await read().expect(404);
+      assert.equal(calls, 4);
       process.exit(0);
     })().catch(error => { console.error(error.message); process.exit(1); });
   `);

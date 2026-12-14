@@ -39219,7 +39219,12 @@ if (require('./config/sandbox').isSandbox()) {
   require('./services/sandboxCheckoutExamples').mountSandboxCheckoutExamples(app, {
     baseUrl: PIVOTA_API_BASE,
     fetchImpl: privateBackendHop.wrapFetch(),
-    enabled: () => isAgentCheckoutStrictEnabled() && process.env.ORCHESTRATED_PURCHASE_TOOL_ENABLED === '1',
+    enabled: async () => {
+      if (!isAgentCheckoutStrictEnabled()) return false;
+      // A starter variant is only useful if the caller can start and read the purchase.
+      const { orchestratedPurchaseToolEnabled } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+      return orchestratedPurchaseToolEnabled();
+    },
   });
 }
 

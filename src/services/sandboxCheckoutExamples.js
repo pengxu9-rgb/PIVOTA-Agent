@@ -28,7 +28,12 @@ function mountSandboxCheckoutExamples(app, { baseUrl, fetchImpl, enabled }) {
   app.all(PATH, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.set('Vary', 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method');
-    if (!brandedSandbox(req) || !enabled() || req.originalUrl !== PATH) return res.sendStatus(404);
+    if (!brandedSandbox(req) || req.originalUrl !== PATH) return res.sendStatus(404);
+    try {
+      if (!(await enabled())) return res.sendStatus(404);
+    } catch {
+      return res.status(503).json({ sandbox: true, error: 'examples_unavailable' });
+    }
     const origin = req.headers.origin;
     if (origin !== undefined && !portalOrigin(origin)) return res.sendStatus(403);
     if (req.method === 'OPTIONS') {
