@@ -35446,8 +35446,10 @@ function registerHostCommerceRoute() {
   });
 }
 
+const sandboxPortalCors = require('./config/sandboxPortalCors');
+
 function registerCommerceRemoteMcpRoute() {
-  app.post('/mcp', async (req, res) => {
+  app.post('/mcp', sandboxPortalCors.searchOnly, async (req, res) => {
     // Handler entry, not heartbeat construction: the auth channel below (token introspection, remote-JWKS
     // identity verification) can burn seconds of the edge's first-body-byte budget before the guard exists.
     const handlerEnteredAtMs = Date.now();
@@ -39238,6 +39240,8 @@ app.use((req, res, next) => {
   // Prevent CDN/proxy caching from mixing preflight responses across different
   // requested headers/methods.
   res.header('Vary', 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method');
+
+  if (sandboxPortalCors.matches(req)) return sandboxPortalCors.preflight(req, res, next);
 
   const isAllowedOrigin = origin && origin !== 'null' && allowedOrigins.has(origin);
   if (isAllowedOrigin) {
