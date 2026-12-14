@@ -68,17 +68,42 @@
     });
   }
 
+  // The shared formatter can return null on unsupported browsers. Check all
+  // amounts before rendering anything and reuse identical text for consent.
+  function amountLabels(v) {
+    try {
+      const format = window.agenpazFormatMoney;
+      const labels = new Map();
+      const amounts = {
+        total: v.total_minor, items: v.unit_minor * v.quantity, unit: v.unit_minor,
+        shipping: v.shipping_minor, tax: v.tax_minor, limit: v.limit_minor,
+        remaining: v.remaining_minor, after: v.remaining_minor - v.total_minor,
+      };
+      for (const [key, cents] of Object.entries(amounts)) {
+        if (!labels.has(cents)) {
+          const label = format(cents, v.currency);
+          if (typeof label !== 'string' || !label.trim()) return null;
+          labels.set(cents, label);
+        }
+        amounts[key] = labels.get(cents);
+      }
+      return amounts;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function summary(root, v, money) {
     const card = add(root, 'section', 'card summary');
     add(card, 'p', 'hero-cap', 'Test mode · No charges');
     add(card, 'p', 'hero-store', v.merchant);
     add(card, 'p', 'hero-label', 'Order total (USD)');
-    add(card, 'p', 'hero-amount', money(v.total_minor));
-    add(card, 'p', 'hero-sub', 'Items ' + money(v.unit_minor * v.quantity) +
-      ' · Shipping ' + money(v.shipping_minor) + ' · Tax ' + money(v.tax_minor));
+    add(card, 'p', 'hero-amount', money.total);
+    add(card, 'p', 'hero-sub', 'Items ' + money.items +
+      ' · Shipping ' + money.shipping + ' · Tax ' + money.tax);
     const item = add(add(card, 'div', 'hero-item'), 'div', 'hero-item-text');
     add(item, 'p', 'hero-item-name product', v.product_name);
-    add(item, 'p', 'hero-item-meta', v.variant_title + ' · Qty ' + v.quantity + ' · ' + money(v.unit_minor) + ' each');
+    add(item, 'p', 'hero-item-meta', v.variant_title + ' · Qty ' + v.quantity + ' · ' + money.unit + ' each');
   }
 
   function privatePage() {
@@ -101,12 +126,12 @@
     active.set(root, unmount);
 
     const v = snapshot(input);
-    if (!v || typeof onDecision !== 'function' || used.has(v.review_id) || !privatePage()) {
+    const money = v && amountLabels(v);
+    if (!money || typeof onDecision !== 'function' || used.has(v.review_id) || !privatePage()) {
       closed = true;
       add(add(root, 'section', 'card step'), 'h1', '', 'This review is unavailable');
       return unmount;
     }
-    const money = cents => window.agenpazFormatMoney(cents, v.currency);
     const first = v.operation === 'create';
     const deadline = Math.min(v.expires_at, v.quote_expires_at, v.grant_expires_at);
 
@@ -138,14 +163,14 @@
     card = add(root, 'section', 'card step');
     add(card, 'h1', '', first ? 'Set a Visa spending limit' : 'Confirm this order');
     add(card, 'p', 'muted', first
-      ? 'Use your passkey to set a limit at ' + v.merchant + '. This order counts toward it. You’ll confirm each future order.'
+      ? 'Use your passkey to set a limit at ' + v.merchant + '. Future orders you confirm here may use this limit without another passkey. Visa can still ask you to verify.'
       : 'Use your existing approval at ' + v.merchant + '. Visa may ask you to verify again.');
     const rows = add(card, 'dl', 'rows');
     row(rows, 'Card', 'Visa ending ' + v.last4);
     row(rows, 'Ship to', v.ship_to);
-    row(rows, 'Total limit', money(v.limit_minor));
-    if (!first) row(rows, 'Available now', money(v.remaining_minor));
-    row(rows, 'After this order', money(v.remaining_minor - v.total_minor));
+    row(rows, 'Total limit', money.limit);
+    if (!first) row(rows, 'Available now', money.remaining);
+    row(rows, 'After this order', money.after);
     row(rows, 'Limit expires', when(v.grant_expires_at));
     row(rows, 'Review by', when(deadline));
     let check;
@@ -155,9 +180,9 @@
       check.type = 'checkbox';
       check.checked = false;
       check.autocomplete = 'off';
-      add(label, 'span', '', 'I agree to the ' + money(v.limit_minor) + ' limit including this ' + money(v.total_minor) + ' order.');
+      add(label, 'span', '', 'I agree to the ' + money.limit + ' limit including this ' + money.total + ' order.');
     }
-    const approve = add(card, 'button', 'btn btn-primary', first ? 'Continue with passkey' : 'Confirm ' + money(v.total_minor));
+    const approve = add(card, 'button', 'btn btn-primary', first ? 'Continue with passkey' : 'Confirm ' + money.total);
     const cancel = add(card, 'button', 'btn btn-ghost', 'Cancel');
     approve.type = cancel.type = 'button';
     approve.disabled = first;

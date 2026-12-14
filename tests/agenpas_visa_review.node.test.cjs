@@ -61,6 +61,8 @@ test('first purchase needs separate unchecked approval of the cumulative limit a
     assert.ok(h.root.textContent.includes(text), text);
   }
   assert.ok(!h.root.textContent.includes(h.input.review_id));
+  assert.match(h.root.textContent, /Future orders you confirm here may use this limit without another passkey/);
+  assert.match(h.root.textContent, /Visa can still ask you to verify/);
   const [check] = h.root.all('input');
   const [primary] = h.root.all('button');
   assert.equal(check.type, 'checkbox');
@@ -138,6 +140,48 @@ test('cancel is separate and ambiguous results never expose data or retry', asyn
     assert.doesNotMatch(h.root.textContent, /private|paid/);
     assert.equal(h.root.all('button').length, 0);
     assert.equal(h.calls.length, 1);
+  }
+});
+
+test('money labels are prepared once per amount before consent, including the unit price and available balance', () => {
+  for (const operation of ['create', 'draw']) {
+    const h = harness(operation);
+    const seen = [];
+    const format = h.page.agenpazFormatMoney;
+    h.page.agenpazFormatMoney = (cents, currency) => {
+      seen.push(cents);
+      return format(cents, currency);
+    };
+    h.mount();
+    const expected = [9600, 9000, 4500, 500, 100, 20000, 10400];
+    if (operation === 'draw') expected.push(800);
+    assert.deepEqual(seen.sort(), expected.sort());
+    assert.equal(h.root.all('button').length, 2);
+    for (const bad of expected) {
+      h.page.agenpazFormatMoney = (cents, currency) => cents === bad ? null : format(cents, currency);
+      h.mount();
+      assert.match(h.root.textContent, /review is unavailable/);
+      assert.equal(h.root.all('button').length, 0);
+      assert.equal(h.root.all('input').length, 0);
+    }
+  }
+});
+
+test('both actions fail closed when Intl, the shared money formatter or its output is unavailable', () => {
+  for (const operation of ['create', 'draw']) {
+    const h = harness(operation);
+    vm.runInContext('Intl.NumberFormat = function () { throw Error("broken formatter"); }', h.context);
+    const original = h.page.agenpazFormatMoney;
+    assert.equal(original(9600, 'USD'), null);
+    for (const format of [original, undefined, () => { throw Error('private'); }, () => '', () => '   ', () => 9600, () => ({})]) {
+      h.page.agenpazFormatMoney = format;
+      h.mount();
+      assert.match(h.root.textContent, /review is unavailable/);
+      assert.doesNotMatch(h.root.textContent, /null|undefined|private/);
+      assert.equal(h.root.all('input').length, 0);
+      assert.equal(h.root.all('button').length, 0);
+      assert.deepEqual(h.calls, []);
+    }
   }
 });
 
