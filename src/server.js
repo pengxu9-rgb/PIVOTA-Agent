@@ -56538,6 +56538,7 @@ registerCommerceUcpMcpRoute();
 registerUcpOrderWebhookRoutes();
 registerUcpBuyerAgentProfileRoute();
 registerUcpWarmHandoffInternalRoute();
+require('./services/magentoShopperRoute').registerMagentoShopperRoutes(app);
 const magentoGuestCartHandler = require('./services/magentoGuestCartRoute').createMagentoGuestCartHandler();
 app.post('/internal/magento/cart/prepare', async (req, res) => {
   const result = await magentoGuestCartHandler({ headers: req.headers, body: req.body });

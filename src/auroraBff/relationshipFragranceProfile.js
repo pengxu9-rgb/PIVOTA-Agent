@@ -151,11 +151,50 @@ function scentTexts(product = {}) {
   ].filter((value) => value.trim());
 }
 
-function quotedFromScentText(product, quote) {
+function quotePattern(quote, flags = '') {
   const needle = text(quote).replace(/\s+/g, ' ').trim();
-  if (!needle) return false;
-  const pattern = new RegExp(`(?:^|[^${LETTER}0-9])${escapeRegExp(needle).replace(/ /g, '\\s+')}(?![${LETTER}0-9])`);
-  return scentTexts(product).some((value) => pattern.test(value));
+  if (!needle) return null;
+  // The lead group is captured so a match's span can be told from the boundary character before it.
+  return new RegExp(`(^|[^${LETTER}0-9])${escapeRegExp(needle).replace(/ /g, '\\s+')}(?![${LETTER}0-9])`, flags);
+}
+
+function quotedFromScentText(product, quote) {
+  const pattern = quotePattern(quote);
+  return Boolean(pattern) && scentTexts(product).some((value) => pattern.test(value));
+}
+
+// The families a quote grounds IN the product's own scent text. A quote is read where it stands: the
+// words around its span decide whether a note word is a note. 'an amber' quoted out of 'in an amber glass
+// bottle' names no scent, although 'an amber' alone would (review of gw#2522: the packaging guard saw
+// only the quote, so a quote stopping before the packaging noun kept the amber family). Each source
+// text is masked first - shelf tags and packaging / carrier-oil phrases blanked to spaces, so offsets
+// hold - and the quote's span is read from the masked text. A quote standing in several places grounds
+// what any one of them names, and never more than the quote names alone, so this rule only refuses what
+// reading the quote in isolation allowed. An empty set: not quoted from scent text, or no scent there.
+function maskNonScent(value) {
+  const blank = (match) => ' '.repeat(match.length);
+  return value.replace(SHELF_PROFILE_TAG, blank).replace(NON_SCENT_PHRASE, blank);
+}
+
+function quotedScentFamilies(product, quote) {
+  const families = new Set();
+  const pattern = quotePattern(quote, 'g');
+  if (!pattern) return families;
+  const alone = scentFamilies(quote);
+  if (!alone.size) return families;
+  for (const value of scentTexts(product)) {
+    const masked = maskNonScent(value);
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(value); match; match = pattern.exec(value)) {
+      const start = match.index + match[1].length;
+      for (const family of scentFamilies(masked.slice(start, match.index + match[0].length))) {
+        if (alone.has(family)) families.add(family);
+      }
+      // Overlapping occurrences ('rose rose'): step past the boundary character, not the whole match.
+      pattern.lastIndex = start + 1;
+    }
+  }
+  return families;
 }
 
 // A side that is not RECOGNISED as a perfume is not thereby something else: a perfume listed as
@@ -177,8 +216,8 @@ function positivelyNotPerfume(snapshot = {}) {
 // used when no evidence is supplied.
 //   null                                  -> not a fragrance question; other rules decide
 //   'fragrance_category_mismatch'         -> one side is a fragrance, the other is not
-//   'fragrance_scent_profile_unmatched'   -> no quoted pair, from both products' own scent text,
-//                                            names a common scent family
+//   'fragrance_scent_profile_unmatched'   -> no quoted pair, read where it stands in both products'
+//                                            own scent text, names a common scent family
 function fragranceAlternativeRejection(anchor = {}, candidate = {}, quotes = [], facts = {}) {
   const anchorFragrance = isFragranceProduct(anchor);
   const candidateFragrance = isFragranceProduct(candidate);
@@ -189,10 +228,10 @@ function fragranceAlternativeRejection(anchor = {}, candidate = {}, quotes = [],
   const anchorFacts = facts.anchor || anchor;
   const candidateFacts = facts.candidate || candidate;
   const matched = (Array.isArray(quotes) ? quotes : []).some((quote) => {
-    if (!quotedFromScentText(anchorFacts, quote && quote.anchor_fact)) return false;
-    if (!quotedFromScentText(candidateFacts, quote && quote.candidate_fact)) return false;
-    const anchorFamilies = scentFamilies(quote.anchor_fact);
-    return [...scentFamilies(quote.candidate_fact)].some((family) => anchorFamilies.has(family));
+    if (!quote) return false;
+    const anchorFamilies = quotedScentFamilies(anchorFacts, quote.anchor_fact);
+    if (!anchorFamilies.size) return false;
+    return [...quotedScentFamilies(candidateFacts, quote.candidate_fact)].some((family) => anchorFamilies.has(family));
   });
   return matched ? null : 'fragrance_scent_profile_unmatched';
 }
@@ -224,6 +263,7 @@ module.exports = {
   isFragranceProduct,
   scentFamilies,
   quotedFromScentText,
+  quotedScentFamilies,
   fragranceAlternativeRejection,
   SCENT_FAMILIES,
 };
