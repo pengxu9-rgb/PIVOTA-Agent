@@ -156,14 +156,37 @@ def healthy(url, sha, name):
     raise RuntimeError("health did not verify the intended revision")
 
 
-def candidate(s, prior, tag, name):
+def settled(s, latest):
     st = s["status"]
+    generation = s["metadata"]["generation"]
     need(
-        active(s) == prior
+        type(generation) is int
+        and generation > 0
+        and st["observedGeneration"] == generation
         and ready(s)
-        and st["latestCreatedRevisionName"] == st["latestReadyRevisionName"] == name,
-        "traffic or candidate changed",
+        and st["latestCreatedRevisionName"] == st["latestReadyRevisionName"] == latest,
+        "service has an unobserved update or a different latest revision",
     )
+    return generation
+
+
+def tags(s):
+    pairs = [(t["tag"], t["revisionName"]) for t in s["status"]["traffic"] if t.get("tag")]
+    need(len(dict(pairs)) == len(pairs), "ambiguous traffic tags")
+    return dict(pairs)
+
+
+def baseline(s, prior, previous_tag):
+    generation = settled(s, prior)
+    old_tags = tags(s)
+    need(active(s) == prior and old_tags in ({}, {previous_tag: prior}), "unexpected baseline or tags")
+    return generation, old_tags
+
+
+def candidate(s, prior, tag, name, expected_tags):
+    st = s["status"]
+    generation = settled(s, name)
+    need(active(s) == prior and tags(s) == expected_tags, "traffic or tags changed")
     targets = [t for t in st["traffic"] if t.get("tag") == tag]
     need(
         len(targets) == 1 and targets[0]["revisionName"] == name and not targets[0].get("percent"),
@@ -171,7 +194,7 @@ def candidate(s, prior, tag, name):
     )
     url = targets[0]["url"]
     need(re.fullmatch("https://" + tag + r"---gateway-[a-z0-9-]+\.a\.run\.app", url), "unexpected probe host")
-    return url
+    return url, generation
 
 
 def release(sha, live, digest):
@@ -181,21 +204,12 @@ def release(sha, live, digest):
     old = service()
     prior = active(old)
     previous_tag = "c-" + live[-12:]
-    need(
-        ready(old) and old["status"]["latestCreatedRevisionName"] == old["status"]["latestReadyRevisionName"],
-        "unresolved rollout",
-    )
-    # The existing service carries the old deployment script's tag on the live revision.
-    need(
-        all(
-            not t.get("tag") or (t["tag"] == previous_tag and t["revisionName"] == prior)
-            for t in old["status"]["traffic"]
-        ),
-        "unexpected traffic tag",
-    )
+    before = baseline(old, prior, previous_tag)
+    expected_tags = {**before[1], tag: name}
     revision(prior, live)
     healthy("https://gateway.pivota.cc", live, prior)
     current(sha)
+    need(baseline(service(), prior, previous_tag) == before, "baseline changed during checks")
     # Update the existing service only. Do not change scaling, IAM, ingress, secret mounts or jobs.
     try:
         cloud(
@@ -208,13 +222,15 @@ def release(sha, live, digest):
             "--revision-suffix=" + tag,
             "--update-env-vars=PIVOTA_COMMIT_SHA=" + sha,
         )
-        url = candidate(service(), prior, tag, name)
+        url, generation = candidate(service(), prior, tag, name, expected_tags)
         revision(name, sha, image)
         healthy(url, sha, name)
         current(sha)
-        need(candidate(service(), prior, tag, name) == url, "candidate URL changed")
+        need(candidate(service(), prior, tag, name, expected_tags) == (url, generation), "candidate changed")
         cloud("services", "update-traffic", "gateway", "--to-revisions=" + name + "=100")
-        need(active(service()) == name, "traffic verification failed")
+        promoted = service()
+        settled(promoted, name)
+        need(active(promoted) == name and tags(promoted) == expected_tags, "traffic verification failed")
         healthy("https://gateway.pivota.cc", sha, name)
         # Retire the previous recorded deployment tag only after the new public revision is healthy.
         if any(
@@ -226,7 +242,9 @@ def release(sha, live, digest):
         # Never remove another rollout's tag or change traffic on failure.
         if any(t.get("tag") == tag and t.get("revisionName") == name for t in service()["status"]["traffic"]):
             cloud("services", "update-traffic", "gateway", "--remove-tags=" + tag)
-    need(active(service()) == name, "final traffic verification failed")
+    final = service()
+    settled(final, name)
+    need(active(final) == name and not tags(final), "final traffic or tag verification failed")
     print("Verified gateway release", sha, name)
 
 

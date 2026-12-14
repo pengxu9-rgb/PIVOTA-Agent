@@ -112,6 +112,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I infra/gcp/gateway_release.py verify
 
+  release-image:
+    needs: [build, release-source]
+    if: ${{ !cancelled() && needs.release-source.outputs.approved == 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Reject a disabled builder or reused image before requesting production access
+        env:
+          RESULT: ${{ needs.build.result }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          [[ "$RESULT" == success && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::This release merge did not publish a fresh image digest"
+            exit 1
+          }
+
   release-tests:
     needs: release-source
     if: needs.release-source.outputs.approved == 'true'
@@ -120,11 +137,12 @@ jobs:
     uses: ./.github/workflows/pr-full-jest.yml
 
   release:
-    needs: [build, release-source, release-tests]
+    needs: [build, release-source, release-tests, release-image]
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && needs.release-source.outputs.approved == 'true' &&
-      needs.build.result == 'success' && needs.release-tests.result == 'success'
+      needs.build.result == 'success' && needs.release-tests.result == 'success' &&
+      needs.release-image.result == 'success'
     environment: gateway-production
     concurrency:
       group: gateway-production

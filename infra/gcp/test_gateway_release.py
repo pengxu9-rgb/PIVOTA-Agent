@@ -164,15 +164,22 @@ class Rollout(unittest.TestCase):
                 traffic.append({"tag": tag, "revisionName": rev, "url": f"https://{tag}---gateway-xyz.a.run.app"})
             if self.bad == "split":
                 traffic.append({"revisionName": "other", "percent": 10})
+            if self.bad == "foreign" and self.latest == REV and self.calls >= 2:
+                traffic.append({"tag": "another", "revisionName": "gateway-other"})
+            if self.bad == "late" and self.live == REV and TAG not in self.tags:
+                traffic.append({"tag": "another", "revisionName": "gateway-other"})
+            generation = 12 if self.bad == "change" and self.calls else 11
             latest = "gateway-other" if self.bad == "raced" and self.latest == REV else self.latest
             return json.dumps(
                 {
+                    "metadata": {"generation": generation},
                     "status": {
+                        "observedGeneration": 10 if self.bad == "unobserved" else generation,
                         "traffic": traffic,
                         "conditions": READY,
                         "latestCreatedRevisionName": latest,
                         "latestReadyRevisionName": latest,
-                    }
+                    },
                 }
             )
         self.ops.append((verb, flags))
@@ -203,6 +210,25 @@ class Rollout(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             g.release(HEAD, LIVE, DIGEST)
         self.assertEqual(self.ops, [])
+
+    def test_rollback_or_unobserved_state_blocks_before_update(self):
+        for bad in ("rollback", "unobserved", "change"):
+            self.calls = 0
+            self.bad = bad
+            self.latest = "gateway-other" if bad == "rollback" else OLD
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                g.release(HEAD, LIVE, DIGEST)
+            self.assertEqual(self.ops, [])
+
+    def test_foreign_tags_block_without_deleting_them(self):
+        for bad in ("foreign", "late"):
+            self.latest = OLD
+            self.calls = 0
+            self.bad = bad
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                g.release(HEAD, LIVE, DIGEST)
+            self.assertEqual(self.live, OLD if bad == "foreign" else REV)
+            self.assertNotIn("another", str(self.ops))
 
     def test_ambiguous_candidate_never_promotes(self):
         for bad in ("moved", "wrong", "redirect", "unhealthy", "digest", "raced"):
