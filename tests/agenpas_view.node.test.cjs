@@ -459,7 +459,7 @@ const FAILED = [
   'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
   'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused',
   'checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported',
-  'token_request_unresolved', 'pay_step_unavailable',
+  'token_currency_unmeasured', 'token_request_unresolved', 'pay_step_unavailable',
 ];
 for (const code of FAILED) {
   test(`FAILED ${code}: terminal not_submitted wording, no retry, never outcome_unknown`, () => {
@@ -812,7 +812,8 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
   const EXPECTED_FAILED = ['checkout_contact_incomplete', 'checkout_relay_refused', 'checkout_lock_invalid', 'checkout_price_missing',
     'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
     'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused', 'checkout_captcha_failed',
-    'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported', 'token_request_unresolved', 'pay_step_unavailable',
+    'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported', 'token_currency_unmeasured',
+    'token_request_unresolved', 'pay_step_unavailable',
     'binding_answer_unrecognised', 'approval_answer_unrecognised', 'token_answer_unrecognised', 'token_mismatch',
     'vic_quote_unrecognised', 'vic_quote_currency_mismatch', 'vic_order_unresolved', 'operator_confirmed_not_charged',
     'operator_confirmed_declined',

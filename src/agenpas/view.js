@@ -209,6 +209,9 @@ const FAILED_CODES = new Set([
   'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
   'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused',
   'checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported',
+  // The token step refuses a currency whose market is on but whose `currency` field was never measured on the rail
+  // (pivota-backend a2a_rail.TOKEN_CURRENCY_FIELD), before any token request: nothing was sent.
+  'token_currency_unmeasured',
   'token_request_unresolved', 'pay_step_unavailable',
   // Pre-store terminal failures whose names have the shape of a hold (the backend ends each before anything reaches
   // the store; `vic_order_unresolved`: "the submit made nothing"). Listed so the shape never words them as unknown.
