@@ -225,6 +225,8 @@
     const decide = host && host.decide;
     let busy = false;
     let reviewing = false;
+    let suspended = false;
+    let generation = 0;
     let timer;
     let deadline = Date.now() + 15 * 60 * 1000;
     let polls = 0;
@@ -274,13 +276,18 @@
     function suspend() {
       // Another tab can finish this review while we're away. Drop the
       // old buttons and consent before accepting any further input.
-      if (!live() || busy || !reviewing) return;
+      if (!live()) return;
+      suspended = true;
+      generation++;
+      clearTimeout(timer);
+      if (busy || !reviewing) return;
       if (active.has(root)) active.get(root)();
       reviewing = false;
       message('Checking your request', 'Please wait.');
     }
     function wake() {
       if (document.hidden) return suspend();
+      suspended = false;
       if (!reviewing && !busy && live()) check();
     }
     function present(view) {
@@ -314,24 +321,27 @@
       clearTimeout(timer);
       if (!samePage()) return unavailable();
       if (Date.now() >= deadline) return expired();
-      if (document.hidden) return;
+      if (suspended || document.hidden) return;
+      const started = generation;
       busy = true;
       polls++;
       let state;
-      try {
-        state = await read();
-      } catch (_) {
-        if (!live()) return;
-        failures++;
-        message('Checking your request', 'Connection interrupted. Checking the same order again.');
-        return schedule();
-      } finally {
-        busy = false;
-      }
+      let failed = false;
+      try { state = await read(); }
+      catch (_) { failed = true; }
+      busy = false;
       if (!live()) return;
       if (!samePage()) return unavailable();
       if (Date.now() >= deadline) return expired();
-      if (document.hidden) return;
+      if (suspended || document.hidden) return;
+      // A read spanning a tab switch may be older than a decision made
+      // elsewhere. Resolve it first, discard it and read again serially.
+      if (started !== generation) return polls < 90 ? check() : unavailable();
+      if (failed) {
+        failures++;
+        message('Checking your request', 'Connection interrupted. Checking the same order again.');
+        return schedule();
+      }
       failures = 0;
       if (!state || typeof state !== 'object' || Array.isArray(state)) return unavailable();
       const shape = Object.keys(state).sort().join(',');

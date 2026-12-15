@@ -442,3 +442,29 @@ test('a fresh draw proposal cannot extend a pending session past the earliest de
   assert.match(h.page.root.textContent, /expired/);
   assert.ok(h.calls.every(call => call.method === 'GET'));
 });
+
+test('a slow read spanning a tab switch cannot restore old controls', async () => {
+  for (const operation of ['create', 'draw']) {
+    for (const regainEarly of [false, true]) {
+      let resolve;
+      const h = session(new Promise(done => { resolve = done; }));
+      const p = h.page;
+      await flush();
+      p.window.dispatchEvent(new Event('blur'));
+      if (regainEarly) p.wake();
+      assert.equal(h.calls.length, 1);
+      h.state = { status: 'issued' };
+      resolve(proposal(operation));
+      await flush();
+      assert.equal(p.buttons().length, 0);
+      if (!regainEarly) {
+        assert.equal(h.calls.length, 1);
+        p.wake();
+        await flush();
+      }
+      assert.deepEqual(h.calls.map(c => c.method), ['GET', 'GET']);
+      assert.match(p.root.textContent, /Authorization ready/);
+      assert.equal(h.tabs.length, 0);
+    }
+  }
+});
