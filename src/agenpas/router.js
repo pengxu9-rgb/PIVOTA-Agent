@@ -101,8 +101,8 @@ const ASSETS = Object.freeze({
   'agenpaz-lockup-dark.svg': 'image/svg+xml',
   'agenpaz-mark-light.svg': 'image/svg+xml',
   'agenpaz-mark-dark.svg': 'image/svg+xml',
-  // The chat cards' pictures (cards.js), one per step.
-  ...Object.fromEntries(cards.CARD_FILES.map((file) => [file, 'image/png'])),
+  // The chat cards' pictures (cards.js), one per step, and the earlier one posted cards still name.
+  ...Object.fromEntries(cards.SERVED_FILES.map((file) => [file, 'image/png'])),
   // The Shop sign-in's callback page (the Shop Pay rail, ADR-036): its own small script, never the page app.
   'shop-callback.js': 'text/javascript; charset=utf-8',
 });
@@ -783,7 +783,7 @@ function createAgenpasRouter(deps = {}) {
     if (!type) return next('router');
     if (!assets) assets = loadAssets();
     setCommonHeaders(res);
-    if (cards.CARD_FILES.includes(req.params.name)) {
+    if (cards.SERVED_FILES.includes(req.params.name)) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
     res.setHeader('Cache-Control', 'public, max-age=300');

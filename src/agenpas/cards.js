@@ -64,4 +64,14 @@ function cardStepForPurchase(purchase, { purchaseId, env = process.env } = {}) {
 
 const CARD_FILES = Object.freeze(Object.values(CARDS).map((card) => card.file));
 
-module.exports = { CARDS, CARD_FILES, DEFAULT_STEP, SCREEN_CARDS, cardFor, cardStepForPurchase, cardStepForScreen, isCardStep };
+/**
+ * Pictures no new link names, still served byte for byte: a chat app keeps a posted card's HTML, and may fetch its
+ * picture again long after the link itself has expired. The single card picture used from 12-12 until the step
+ * cards. Retire it in its own change, once cards posted before then no longer matter.
+ */
+const LEGACY_FILES = Object.freeze(['agenpaz-link-preview-1200x630-white.png']);
+
+/** Every chat-card picture the AgenPaz host serves (PNG, displayable cross-origin). */
+const SERVED_FILES = Object.freeze([...CARD_FILES, ...LEGACY_FILES]);
+
+module.exports = { CARDS, CARD_FILES, LEGACY_FILES, SERVED_FILES, DEFAULT_STEP, SCREEN_CARDS, cardFor, cardStepForPurchase, cardStepForScreen, isCardStep };

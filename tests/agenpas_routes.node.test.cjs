@@ -17,7 +17,7 @@ const { createAgenpasRouter } = require('../src/agenpas/router');
 const { createBackendPurchaseReader, INTERNAL_PURCHASES_PATH } = require('../src/agenpas/purchaseReader');
 const { mintLinkToken } = require('../src/agenpas/linkToken');
 const { mintAgenpasLink } = require('../src/agenpas/link');
-const { CARD_FILES } = require('../src/agenpas/cards');
+const { CARD_FILES, LEGACY_FILES, SERVED_FILES } = require('../src/agenpas/cards');
 const config = require('../src/agenpas/config');
 const { SCENARIOS } = require('../src/agenpas/devFixtures');
 
@@ -253,9 +253,14 @@ test('the chat card head carries exactly the design kit\'s tags and the step\'s 
     assert.ok(Buffer.isBuffer(image.body));
     assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'), sha256, name);
   }
-  for (const gone of ['agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview-1200x630-white.png']) {
-    assert.equal((await request(a).get('/agenpas/assets/' + gone)).status, 404, gone);
-  }
+  // The 12-12 picture stays, byte for byte, for cards already posted (no new link names it); the paper one is gone.
+  assert.deepEqual([...LEGACY_FILES], ['agenpaz-link-preview-1200x630-white.png']);
+  const legacy = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630-white.png');
+  assert.equal(legacy.status, 200);
+  assert.equal(crypto.createHash('sha256').update(legacy.body).digest('hex'),
+    '34fa59d2e9b2b7c20511882734bb7d62d21388426d45553883a4e83d506681ee');
+  assert.ok(!page.text.includes('agenpaz-link-preview'));
+  assert.equal((await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png')).status, 404);
 });
 
 test('each step gets its own picture and words; an unknown step, or no preview, the general card', async () => {
@@ -405,7 +410,7 @@ test('checkout artwork uses its registered MIME type; only the share image allow
   for (const [name, mime] of [
     ['agenpaz-lockup-light.svg', 'image/svg+xml'], ['agenpaz-lockup-dark.svg', 'image/svg+xml'],
     ['agenpaz-mark-light.svg', 'image/svg+xml'], ['agenpaz-mark-dark.svg', 'image/svg+xml'],
-    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ...CARD_FILES.map((file) => [file, 'image/png']),
+    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ...SERVED_FILES.map((file) => [file, 'image/png']),
   ]) {
     const res = await request(a).get('/agenpas/assets/' + name);
     assert.equal(res.status, 200, name);
