@@ -418,7 +418,7 @@ test('fixture address_consent: the terms, then the form, then the card step; an 
   const start = await request(a, host).get('/agenpas/dev/start?scenario=address_consent');
   const loc = new URL(start.headers.location, 'http://localhost');
   const id = SCENARIOS.address_consent.id;
-  assert.equal(loc.pathname, `/agenpas/p/${id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${id}`);
   const t = new URLSearchParams(loc.hash.slice(1)).get('t');
   const get = () => request(a, host).get(`/agenpas/api/p/${id}`).set('X-Agenpas-Link', t);
   const send = () => request(a, host).post(`/agenpas/api/p/${id}/shipping-address`).set('X-Agenpas-Link', t)

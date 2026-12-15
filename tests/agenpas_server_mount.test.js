@@ -110,7 +110,7 @@ describe('AgenPas routes in the gateway app', () => {
   test('dark by default: each AgenPas path answers like a path that never existed', async () => {
     const app = require('../src/server');
     const baseline = await request(app).get('/agenpas-path-that-never-existed');
-    for (const p of [`/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start']) {
+    for (const p of [`/agenpaz/p/${PID}`, `/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start']) {
       const resp = await request(app).get(p);
       expect(resp.status).toBe(baseline.status);
       expect(resp.headers['content-type']).toBe(baseline.headers['content-type']);
@@ -291,13 +291,31 @@ describe('AgenPas routes in the gateway app', () => {
     });
   });
 
+  test('the buyer\'s page answers under /agenpaz/p/ (links from 12-15 on) and /agenpas/p/ (links sent before) alike', async () => {
+    process.env.AGENPAS_ENABLED = '1';
+    process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+    process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    const app = require('../src/server');
+    const now = await rawGet(app, `/agenpaz/p/${PID}`, 'agenpas.example');
+    const before = await rawGet(app, `/agenpas/p/${PID}`, 'agenpas.example');
+    expect([now.status, before.status]).toEqual([200, 200]);
+    expect(now.body).toBe(before.body);
+    expect(now.headers['content-security-policy']).toBe(before.headers['content-security-policy']);
+    // Only the page has the new spelling; its traversal spellings are refused at the front like the old one's.
+    for (const p of [`/agenpaz/api/p/${PID}`, '/agenpaz/assets/app.js', '/agenpaz/p/..%2f..%2findex.html', '/agenpaz/p/.',
+      `/agenpaz/p/${PID}/`, '/agenpaz', '/agenpaz/']) {
+      const res = await rawGet(app, p, 'agenpas.example');
+      expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+    }
+  });
+
   test('a malformed purchase id on the AgenPas host gets the friendly "isn\'t valid" page', async () => {
     process.env.AGENPAS_ENABLED = '1';
     process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
     process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
     const app = require('../src/server');
-    for (const id of ['not_an_id', 'ap_123', 'AP_000000000000000000000001']) {
-      const res = await rawGet(app, `/agenpas/p/${id}`, 'agenpas.example');
+    for (const [prefix, id] of ['/agenpaz/p/', '/agenpas/p/'].flatMap((x) => ['not_an_id', 'ap_123', 'AP_000000000000000000000001'].map((i) => [x, i]))) {
+      const res = await rawGet(app, `${prefix}${id}`, 'agenpas.example');
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toMatch(/text\/html/);
       expect(res.body).toMatch(/isn&#39;t valid|isn't valid/);

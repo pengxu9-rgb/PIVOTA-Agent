@@ -108,7 +108,9 @@
 
   function privatePage() {
     const location = window.location;
-    return !location.hash && !location.search && !location.pathname.startsWith('/agenpas/');
+    // Never on a buyer's AgenPas page, under either spelling of its path.
+    const path = location.pathname;
+    return !location.hash && !location.search && !path.startsWith('/agenpas/') && !path.startsWith('/agenpaz/');
   }
 
   function render(root, input, onDecision) {

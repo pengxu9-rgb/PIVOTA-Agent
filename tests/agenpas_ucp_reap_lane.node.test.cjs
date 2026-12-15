@@ -152,7 +152,7 @@ test('gated + gate on: requires_escalation, continue_url = the buyer\'s AgenPas 
     assert.equal(out.status, 'requires_escalation', state);
     const u = new URL(out.continue_url);
     assert.equal(u.origin, 'https://agenpas.example');
-    assert.equal(u.pathname, `/agenpas/p/${RP}`);
+    assert.equal(u.pathname, `/agenpaz/p/${RP}`);
     const verdict = verifyLinkToken(new URLSearchParams(u.hash.slice(1)).get('t'), { purchaseId: RP, aud: 'https://agenpas.example', secret: SECRET });
     assert.equal(verdict.ok, true, 'the fragment survived the money filter intact');
     assert.equal(verdict.claims.agentId, SESSION.agent_id);

@@ -149,6 +149,20 @@ test('on, but no AGENPAS_PUBLIC_BASE_URL (or an unusable one): no route is serve
 
 // ---- the page --------------------------------------------------------------------------------------------------
 
+test('page: /agenpaz/p/ (links from 12-15 on) and /agenpas/p/ (links sent before) serve the same shell', async () => {
+  const a = app();
+  const now = await request(a).get(`/agenpaz/p/${PID}`);
+  const before = await request(a).get(`/agenpas/p/${PID}`);
+  assert.equal(now.status, 200);
+  assert.equal(before.status, 200);
+  assert.equal(now.text, before.text);
+  assert.equal(now.headers['content-security-policy'], before.headers['content-security-policy']);
+  // Only the page moved: the API and the assets keep their one path, and nothing else under /agenpaz/ is this router's.
+  for (const p of [`/agenpaz/api/p/${PID}`, '/agenpaz/assets/app.js', '/agenpaz/p/not_an_id', '/agenpaz/dev/start']) {
+    assert.equal((await request(a).get(p)).status, 404, p);
+  }
+});
+
 test('page: the shell is served for any well-formed id under a strict CSP; the server never sees the token', async () => {
   const res = await request(app()).get(`/agenpas/p/${PID}`);
   assert.equal(res.status, 200);
@@ -380,9 +394,10 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   const fieldBlock = /var ADDRESS_ORDER = \[([^\]]+)\]/.exec(src);
   assert.deepEqual(fieldBlock[1].split(',').map((x) => x.trim().replace(/'/g, '')),
     ['email', 'firstName', 'lastName', 'phone', 'addressLine1', 'addressLine2', 'city', 'region', 'postalCode', 'country']);
-  // Three inputs: the address field, the consent checkbox (gw#2605), and the card choice's radio, whose value is a
-  // card's per-purchase handle (never card data).
-  assert.equal((src.match(/el\('input'/g) || []).length, 3);
+  // Four inputs: the address field, the consent checkbox (gw#2605), the card choice's radio, whose value is a card's
+  // per-purchase handle (never card data), and the in-app sheet's READ-ONLY link field (this page's own link, to copy).
+  assert.equal((src.match(/el\('input'/g) || []).length, 4);
+  assert.match(src, /var input = el\('input'\);\s*input\.type = 'text';\s*input\.readOnly = true;/);
   assert.match(src, /input\.type = 'checkbox'/);
   assert.match(src, /radio\.type = 'radio';\s*radio\.name = 'card';\s*radio\.value = c\.handle;/);
   assert.equal(/textarea/.test(src), false);
@@ -393,6 +408,11 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   assert.match(src, /history\.replaceState/);
   assert.match(src, /'X-Agenpas-Link': token/);
   assert.equal(/location\.search\)\.get|searchParams\.get\('t'\)/.test(src), false);
+  // The one query value the page reads is the agent's in-app marker (display only), never a token.
+  assert.deepEqual(src.match(/location\.search[^;]*/g), [
+    'location.search)', // kept in the address bar when the fragment is cleared (history.replaceState)
+    "location.search || '')).get('in_app') === '1'",
+  ]);
   assert.equal(/'\/agenpas\/api\/p\/' \+ match\[1\] \+ '\?/.test(src), false);
   assert.match(src, /r\.status === 410/);
   assert.match(src, /r\.status === 404/);
@@ -545,7 +565,7 @@ test('dev fixtures: /agenpas/dev/start mints a fixture link locally and is a pla
   const start = await lo(request(a).get('/agenpas/dev/start?scenario=happy'));
   assert.equal(start.status, 302);
   const loc = new URL(start.headers.location, 'http://localhost');
-  assert.equal(loc.pathname, `/agenpas/p/${SCENARIOS.happy.id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${SCENARIOS.happy.id}`);
   assert.equal(loc.search, '');
   const api = await lo(request(a).get(`/agenpas/api/p/${SCENARIOS.happy.id}`)).set('X-Agenpas-Link', new URLSearchParams(loc.hash.slice(1)).get('t'));
   assert.equal(api.status, 200);

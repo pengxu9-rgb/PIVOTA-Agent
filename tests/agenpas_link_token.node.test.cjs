@@ -148,7 +148,7 @@ test('mintAgenpasUrl: on with everything configured, a link to the page whose to
   const url = mintAgenpasUrl({ ...CLAIMS, env: ENV_ON, now: T0 });
   const u = new URL(url);
   assert.equal(u.origin, 'https://agenpas.example');
-  assert.equal(u.pathname, `/agenpas/p/${PID}`);
+  assert.equal(u.pathname, `/agenpaz/p/${PID}`);
   // The token is in the FRAGMENT (never sent to a server), never in the query.
   assert.equal(u.search, '');
   assert.match(u.hash, /^#t=v1\./);
@@ -176,7 +176,7 @@ test('mintAgenpasUrl: null whenever anything is missing (flag off is the default
 
 test('mintAgenpasUrl: http://localhost is a base URL only with the dev fixtures on (and never on a managed platform)', () => {
   const local = { ...ENV_ON, AGENPAS_PUBLIC_BASE_URL: 'http://localhost:4000' };
-  assert.match(mintAgenpasUrl({ ...CLAIMS, env: { ...local, AGENPAS_DEV_FIXTURES: '1' }, now: T0 }), /^http:\/\/localhost:4000\/agenpas\/p\//);
+  assert.match(mintAgenpasUrl({ ...CLAIMS, env: { ...local, AGENPAS_DEV_FIXTURES: '1' }, now: T0 }), /^http:\/\/localhost:4000\/agenpaz\/p\//);
   assert.equal(mintAgenpasUrl({ ...CLAIMS, env: { ...local, AGENPAS_DEV_FIXTURES: '1', K_SERVICE: 'gateway' }, now: T0 }), null);
 });
 
@@ -187,5 +187,5 @@ test('createAgenpasLinkMinter reads the env it was given (or process.env) per ca
   assert.equal(createAgenpasLinkMinter({ env: ENV_ON }).available(), true);
   assert.equal(createAgenpasLinkMinter({ env: ENV_ON }).ttlMinutes(), 30);
   assert.equal(createAgenpasLinkMinter({ env: { ...ENV_ON, AGENPAS_LINK_TTL_SECONDS: '600' } }).ttlMinutes(), 10);
-  assert.match(createAgenpasLinkMinter({ env: ENV_ON }).mint(CLAIMS), /^https:\/\/agenpas\.example\/agenpas\/p\/ap_/);
+  assert.match(createAgenpasLinkMinter({ env: ENV_ON }).mint(CLAIMS), /^https:\/\/agenpas\.example\/agenpaz\/p\/ap_/);
 });
