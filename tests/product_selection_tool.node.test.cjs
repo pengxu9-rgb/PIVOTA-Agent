@@ -93,7 +93,7 @@ test('a new selection: canonical URL and the verified buyer ref go to the backen
   assert.equal(out.status, 'awaiting_buyer');
   assert.equal(out.selection_id, SEL);
   const [path, token] = out.buyer_url.split('#s=');
-  assert.equal(path, `${ORIGIN}/agenpas/s/${SEL}`);
+  assert.equal(path, `${ORIGIN}/agenpaz/s/${SEL}`);
   const v = verifySelectionToken(token, { kind: KIND.launch, selectionId: SEL, aud: ORIGIN, secret: SECRET });
   assert.equal(v.ok, true);
   assert.deepEqual([v.claims.agentId, v.claims.userRef], ['partner_a', USER]);

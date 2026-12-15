@@ -115,7 +115,7 @@ function fixture({ quoteUnit, approveLost = false } = {}) {
   const a = app();
   const b = app();
   const post = (server, body, session) => {
-    let r = request(server).post(`/agenpas/api/s/${SEL}`).set('Host', 'buyer.example').set('Origin', ORIGIN)
+    let r = request(server).post(`/agenpaz/api/s/${SEL}`).set('Host', 'buyer.example').set('Origin', ORIGIN)
       .set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/json');
     if (session) r = r.set(SESSION_HEADER, session);
     return r.send(body);
@@ -131,10 +131,10 @@ test('dark unless configured, on the AgenPas host only; exact Origin; no cookie 
   assert.equal((await f.post(off, { action: 'open', token: f.launch() })).status, 404);
   const sameKeyAsAgenpas = f.app({ ...ENV, AGENT_SELECTION_LINK_SECRET: ENV.AGENPAS_LINK_SECRET });
   assert.equal((await f.post(sameKeyAsAgenpas, { action: 'open', token: f.launch() })).status, 404);
-  const otherHost = await request(f.a).post(`/agenpas/api/s/${SEL}`).set('Host', 'api.example').set('Origin', ORIGIN)
+  const otherHost = await request(f.a).post(`/agenpaz/api/s/${SEL}`).set('Host', 'api.example').set('Origin', ORIGIN)
     .set('Content-Type', 'application/json').send({ action: 'open', token: f.launch() });
   assert.equal(otherHost.status, 404);
-  const crossSite = await request(f.a).post(`/agenpas/api/s/${SEL}`).set('Host', 'buyer.example').set('Origin', 'https://evil.example')
+  const crossSite = await request(f.a).post(`/agenpaz/api/s/${SEL}`).set('Host', 'buyer.example').set('Origin', 'https://evil.example')
     .set('Content-Type', 'application/json').send({ action: 'open', token: f.launch() });
   assert.equal(crossSite.status, 403);
   const opened = await f.post(f.a, { action: 'open', token: f.launch() });
@@ -222,7 +222,7 @@ test('transfer ("Open in browser") answers a 5-minute launch link for the same s
   const moved = await f.post(f.a, { action: 'transfer' }, opened.body.session);
   assert.equal(moved.body.state, 'transfer');
   const [path, frag] = moved.body.url.split('#s=');
-  assert.equal(path, `${ORIGIN}/agenpas/s/${SEL}`);
+  assert.equal(path, `${ORIGIN}/agenpaz/s/${SEL}`);
   const claims = JSON.parse(Buffer.from(frag.split('.')[1], 'base64url').toString());
   assert.equal(claims.exp - claims.iat, 300);
   assert.equal((await f.post(f.b, { action: 'open', token: frag })).status, 200);

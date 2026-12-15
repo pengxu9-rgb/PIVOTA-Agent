@@ -476,7 +476,7 @@ describe('AgenPas routes in the gateway app', () => {
   });
 
   describe('the product picker API on the real server (AGENT_PRODUCT_SELECTION_ENABLED)', () => {
-    const API = '/agenpas/api/s/sel_000000000000000000000001';
+    const API = '/agenpaz/api/s/sel_000000000000000000000001';
     const ORIGIN_HEADER = 'Origin: https://agenpas.example\r\n';
     const rawPost = (app, path, bodyText, type = 'application/json') => rawRequest(app,
       `POST ${path} HTTP/1.1\r\nHost: agenpas.example\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(bodyText)}\r\n${ORIGIN_HEADER}Connection: close\r\n\r\n${bodyText}`);
@@ -509,8 +509,10 @@ describe('AgenPas routes in the gateway app', () => {
       expect(routed.headers['x-agenpas-guard']).toBeUndefined();
       expect(routed.headers['set-cookie']).toBeUndefined();
       expect(JSON.parse(routed.body)).toEqual({ error: 'link_invalid', reason: 'invalid' });
-      for (const p of [`${API}/`, `${API}%2f`, '/agenpas/api/s/sel_00000000000000000000000G', '/agenpas/api/s/SEL_000000000000000000000001',
-        `${API}/approve`, '/agenpas/api/s/', '/agenpas/s/sel_000000000000000000000001']) {
+      for (const p of [`${API}/`, `${API}%2f`, '/agenpaz/api/s/sel_00000000000000000000000G', '/agenpaz/api/s/SEL_000000000000000000000001',
+        `${API}/approve`, '/agenpaz/api/s/', '/agenpaz/s/sel_000000000000000000000001',
+        // The internal module name is not a buyer-facing path: the old spelling is refused like any other.
+        '/agenpas/api/s/sel_000000000000000000000001']) {
         const res = await rawPost(app, p, '{}');
         expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
       }

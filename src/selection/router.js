@@ -1,9 +1,9 @@
 'use strict';
 
 /*
- * The picker's API on the AgenPas host (Chance fix plan step 5a). The page itself (GET /agenpas/s/<id>) is step 5b.
+ * The picker's API on the AgenPas host (Chance fix plan step 5a). The page itself (GET /agenpaz/s/<id>) is step 5b.
  *
- *   POST /agenpas/api/s/:selectionId   JSON {action, ...}. Exact Origin (the AgenPas public origin), Sec-Fetch-Site
+ *   POST /agenpaz/api/s/:selectionId   JSON {action, ...}. Exact Origin (the AgenPas public origin), Sec-Fetch-Site
  *                                      same-origin when sent, JSON only (the host guard reads it, at most 4 KB).
  *     open      {token}                the launch token from the link's fragment -> a session token
  *     read      {}                     the current view
@@ -38,7 +38,7 @@ const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
 
-const API_PATH_RE = /^\/agenpas\/api\/s\/(sel_[0-9a-f]{24})$/;
+const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
 const SESSION_HEADER = 'x-selection-session';
 const STORE_CACHE_MS = 30 * 1000;
 const VARIANT_RE = /^[1-9][0-9]{0,19}$/;
@@ -360,7 +360,7 @@ function createSelectionRouter(deps = {}) {
           kind: KIND.launch, selectionId: id, agentId: claims.agentId, userRef: claims.userRef, aud, secret,
           ttlSeconds: TRANSFER_SECONDS, notAfter: row.expires_at, now: now(),
         });
-        result = { state: 'transfer', url: `${aud}/agenpas/s/${id}#s=${token}` };
+        result = { state: 'transfer', url: `${aud}/agenpaz/s/${id}#s=${token}` };
         break;
       }
       default:
