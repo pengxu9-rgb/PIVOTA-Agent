@@ -137,8 +137,8 @@ const IMAGE_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 1 / 5 });
 const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
-const SELECTION_API_PATH_RE = /^\/agenpas\/api\/s\/sel_[0-9a-f]{24}$/;
-const SELECTION_PAGE_PATH_RE = /^\/agenpas\/s\/sel_[0-9a-f]{24}$/;
+const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
+const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_ASSET_PATHS = new Set(['/agenpas/assets/select.js', '/agenpas/assets/select.css']);
 
 // ---- the Shop Pay rail's page steps (pivota-backend ADR-036; config.shopPay) ---------------------------------------

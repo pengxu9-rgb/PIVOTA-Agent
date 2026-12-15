@@ -1,7 +1,7 @@
 // The AgenPaz product picker (Chance fix plan step 5b), on the 5a API (src/selection/router.js). Ported from the
 // reviewed prototype's select.html; served from /agenpas/assets/select.js under the AgenPas CSP (script-src 'self').
 //
-// THE LINK. /agenpas/s/<sel_id>#s=<launch token>. The token is in the fragment (never sent to a server). The page
+// THE LINK. /agenpaz/s/<sel_id>#s=<launch token>. The token is in the fragment (never sent to a server). The page
 // trades it for a session token (`open`), then sends the session in X-Selection-Session on every call: no cookie, so
 // an embedded WebView that drops cookies still works. Both are kept in sessionStorage so a reload resumes; when
 // sessionStorage is unavailable the fragment is left in place instead, so a reload can open again.
@@ -21,8 +21,8 @@
     new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount / 100)
   const label = (value) => (value === 'Default Title' ? 'Standard option' : value)
 
-  const SEL = (/^\/agenpas\/s\/(sel_[0-9a-f]{24})$/.exec(location.pathname) || [])[1]
-  const API = '/agenpas/api/s/' + SEL
+  const SEL = (/^\/agenpaz\/s\/(sel_[0-9a-f]{24})$/.exec(location.pathname) || [])[1]
+  const API = '/agenpaz/api/s/' + SEL
   const KEY = 'agenpaz.selection.' + SEL
   const store = (() => {
     try {

@@ -3,9 +3,9 @@
 /*
  * The picker on the AgenPas host (Chance fix plan steps 5a and 5b).
  *
- *   GET  /agenpas/s/:selectionId       the page (a static shell; assets/select.js reads the token from the fragment)
+ *   GET  /agenpaz/s/:selectionId       the page (a static shell; assets/select.js reads the token from the fragment)
  *   GET  /agenpas/assets/select.js|css its script and style (the AgenPas CSP: 'self' only, nothing inline)
- *   POST /agenpas/api/s/:selectionId   JSON {action, ...}. Exact Origin (the AgenPas public origin), Sec-Fetch-Site
+ *   POST /agenpaz/api/s/:selectionId   JSON {action, ...}. Exact Origin (the AgenPas public origin), Sec-Fetch-Site
  *                                      same-origin when sent, JSON only (the host guard reads it, at most 4 KB).
  *     open      {token}                the launch token from the link's fragment -> a session token
  *     read      {}                     the current view
@@ -45,8 +45,8 @@ const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
 
-const API_PATH_RE = /^\/agenpas\/api\/s\/(sel_[0-9a-f]{24})$/;
-const PAGE_PATH_RE = /^\/agenpas\/s\/(sel_[0-9a-f]{24})$/;
+const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
+const PAGE_PATH_RE = /^\/agenpaz\/s\/(sel_[0-9a-f]{24})$/;
 const ASSET_DIR = path.join(__dirname, 'assets');
 const ASSETS = Object.freeze({
   'select.js': 'text/javascript; charset=utf-8',
@@ -502,7 +502,7 @@ function createSelectionRouter(deps = {}) {
           kind: KIND.launch, selectionId: id, agentId: claims.agentId, userRef: claims.userRef, aud, secret,
           ttlSeconds: TRANSFER_SECONDS, notAfter: row.expires_at, now: now(),
         });
-        result = { state: 'transfer', url: `${aud}/agenpas/s/${id}#s=${token}` };
+        result = { state: 'transfer', url: `${aud}/agenpaz/s/${id}#s=${token}` };
         break;
       }
       default:

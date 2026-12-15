@@ -10,7 +10,8 @@
 // dropped, anything else refused by name (`unsupported_url`) before the backend is called. The backend runs the
 // product-link lane's own gates on a NEW row only; a replay answers whatever they say today.
 //
-// THE LINK. `<AgenPas origin>/agenpas/s/<selection id>#s=<launch token>`: the token in the FRAGMENT (never sent to a
+// THE LINK. `<AgenPas origin>/agenpaz/s/<selection id>#s=<launch token>` (buyer-facing paths say "agenpaz", the brand
+// buyers see; Peng 12-15): the token in the FRAGMENT (never sent to a
 // server, never in a log), signed for one selection, this agent and this buyer ref, at most 24 h and never past the
 // selection's expiry (src/selection/token.js). Minted by the gateway from the VERIFIED caller identity only.
 import selectionConfig from "../../src/selection/config.js";
@@ -19,7 +20,7 @@ import productUrl from "../../src/selection/productUrl.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 
 export const CREATE_PRODUCT_SELECTION = "create_product_selection";
-export const PICKER_PATH_PREFIX = "/agenpas/s/";
+export const PICKER_PATH_PREFIX = "/agenpaz/s/";
 const CLIENT_REFERENCE_RE = /^[A-Za-z0-9_.:\/-]{1,128}$/;
 // The backend's partner statuses (routes/agent_product_selections.py _PARTNER_STATUS), passed through as they are.
 const STATUS = Object.freeze({ awaiting_buyer: "awaiting_buyer", starting: "starting", started: "started", closed: "closed" });
