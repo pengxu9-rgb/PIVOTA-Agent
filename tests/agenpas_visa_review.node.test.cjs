@@ -222,6 +222,8 @@ test('invalid, expired or ambiguous proposals never get controls', () => {
     // A currency outside the rail's markets, or one whose market is not where the order ships.
     { currency: 'EUR' }, { currency: 'usd' }, { currency: 'constructor' }, { currency: ['USD'] },
     { currency: 'EUR', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, undefined' },
+    { currency: 'EUR', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, 10115, DE' },
+    { currency: 'GBP', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, AA1 1AA, GB' },
     { currency: 'CAD', ship_to: 'Ana Brown, 1 Main St, Austin, TX 78701, US' },
     { currency: 'USD', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, ON A1A 1A1, CA' },
     { currency: 'CAD', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, CA, US' },
