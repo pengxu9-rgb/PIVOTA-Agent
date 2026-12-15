@@ -117,7 +117,7 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
       if (passkeys.down) return { kind: 'unavailable', code: 'http_5xx', http_status: 503 };
       const ref = `vpk_fixture_${String(++passkeys.n).padStart(4, '0')}`;
       passkeys.started[ref] = JSON.stringify(['basket', body.limits, body.line_set_digest, body.display_hash]);
-      return { kind: 'ok', status: 200, body: { presence_ref: ref, kind: 'vic_passkey', step: { challenge: 'fixture' } } };
+      return { kind: 'ok', status: 200, body: { presence_ref: ref, kind: 'card_passkey', step: { challenge: 'fixture' } } };
     },
     async storePresence(id, agentId, storeNo, body) {
       calls.push(['store_presence', storeNo, body]);
@@ -126,7 +126,7 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
       if (passkeys.down) return { kind: 'unavailable', code: 'http_5xx', http_status: 503 };
       const ref = `vpk_fixture_${String(++passkeys.n).padStart(4, '0')}`;
       passkeys.started[ref] = JSON.stringify(['store', storeNo, body.limit_minor]);
-      return { kind: 'ok', status: 200, body: { presence_ref: ref, kind: 'vic_passkey', step: { challenge: 'fixture' } } };
+      return { kind: 'ok', status: 200, body: { presence_ref: ref, kind: 'card_passkey', step: { challenge: 'fixture' } } };
     },
     async approve(id, agentId, body) {
       calls.push(['approve', body]);
@@ -405,7 +405,7 @@ test('placing: each store’s state is shown, a paused store asks the buyer, and
   assert.equal((await f.post(f.a, ask({ confirmed: false }), r.body.session)).status, 400);
   const started = await f.post(f.a, ask(), r.body.session);
   assert.equal(started.status, 200, JSON.stringify(started.body));
-  assert.deepEqual(started.body.presence, { store_no: 2, presence_ref: 'vpk_fixture_0002', kind: 'vic_passkey', step: { challenge: 'fixture' } });
+  assert.deepEqual(started.body.presence, { store_no: 2, presence_ref: 'vpk_fixture_0002', kind: 'card_passkey', step: { challenge: 'fixture' } });
   assert.deepEqual(f.calls.find((c) => c[0] === 'store_presence'), ['store_presence', 2, { store_version: paused.version, limit_minor: 4110 }]);
   const reapprove = (over) => ({ action: 'reapprove_store', store_no: 2, store_version: paused.version, confirmed: true,
     presence_ref: 'vpk_fixture_0002', ...over });

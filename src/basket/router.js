@@ -105,7 +105,7 @@ const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 // The backend's proof reference shape (db/agent_product_baskets._PRESENCE_REF) and the kinds it admits.
 const PRESENCE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,63}$/;
-const PRESENCE_KINDS = new Set(['vic_passkey', 'wallet_sign_in']);
+const PRESENCE_KINDS = new Set(['card_passkey', 'wallet_sign_in']);
 
 /** An opaque key for a photo URL: the page groups options that share a picture, and never sees the URL. */
 function photoKey(url) {
