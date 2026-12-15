@@ -130,7 +130,9 @@ describe('AgenPas routes in the gateway app', () => {
       ? listening(app).then((srv) => supertest(srv).head(p).set('Host', 'agenpas.example'))
       : request(app).get(p).set('Host', 'agenpas.example'));
     const ASSETS = ['app.js', 'app.css', 'HankenGrotesk-Variable.woff2', 'agenpaz-lockup-light.svg', 'agenpaz-lockup-dark.svg',
-      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-link-preview-1200x630-white.png'];
+      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-card-review-1200x630.png', 'agenpaz-card-approve-1200x630.png',
+      'agenpaz-card-add-card-1200x630.png', 'agenpaz-card-address-1200x630.png', 'agenpaz-card-bank-1200x630.png',
+      'agenpaz-card-pay-1200x630.png', 'agenpaz-card-done-1200x630.png', 'agenpaz-link-preview-1200x630-white.png'];
     for (const name of ASSETS) {
       for (const method of ['get', 'head']) {
         const res = await fetchAs(method, `/agenpas/assets/${name}`);
@@ -138,13 +140,14 @@ describe('AgenPas routes in the gateway app', () => {
       }
     }
     // Files in the folder that are not registered, and near-misses of registered names, stay at the front guard.
-    for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
+    for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-card-approve-1200x630.PNG', 'agenpaz-card-approve.png',
+      'agenpaz-card-unknown-1200x630.png', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
       const res = await request(app).get(`/agenpas/assets/${name}`).set('Host', 'agenpas.example');
       expect([name, res.status, res.headers['x-agenpas-guard']]).toEqual([name, 404, 'front']);
     }
     // A chat app fetches the link without its fragment: the query passes the guard and the card carries the summary.
     const { url } = mintAgenpasLink({ purchaseId: PID, agentId: 'agent_mount', userRef: 'usr_mount',
-      preview: { merchant: 'shop.example', quantity: 2, totalMinor: 12345, currency: 'COP' } });
+      preview: { merchant: 'shop.example', quantity: 2, totalMinor: 12345, currency: 'COP', step: 'approve' } });
     const link = new URL(url);
     expect(link.search).toMatch(/^\?preview=p2\./);
     for (const method of ['get', 'head']) {
@@ -152,7 +155,8 @@ describe('AgenPas routes in the gateway app', () => {
       expect([method, res.status, res.headers['x-agenpas-guard']]).toEqual([method, 200, undefined]);
       if (method === 'get') {
         // Intl puts a no-break space between the code and the amount.
-        expect(res.text).toMatch(/<meta property="og:description" content="shop\.example · 2 items · COP\s123\.45">/);
+        expect(res.text).toMatch(/<meta property="og:title" content="shop\.example · 2 items · COP\s123\.45">/);
+        expect(res.text).toContain('<meta property="og:image" content="https://agenpas.example/agenpas/assets/agenpaz-card-approve-1200x630.png">');
       }
     }
   });

@@ -13,7 +13,7 @@ const { createAgentPurchaseCreateClient } = require('../src/services/agentPurcha
 const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
 const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
-const { readPreviewDescription } = require('../src/agenpas/preview');
+const { readPreviewCard, readPreviewDescription } = require('../src/agenpas/preview');
 const agenpasView = require('../src/agenpas/view');
 
 const SECRET = 'start-purchase-test-secret-0123456789abcdef';
@@ -396,9 +396,12 @@ test('start_purchase and get_order scope preview quotes to their earliest deadli
       calls.length = 0;
       const result = await withEnv({ ...REAP_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => surface.callTool(tool, params, SESSION));
       assert.ok(result.agenpas_url);
+      // The card's step is the screen the page draws. These approval bodies carry the consent marker and no consent
+      // block, so the page says "not available right now": the general card (agenpas_cards covers every card).
+      const step = state === 'completed' ? 'done' : 'review';
       assert.deepEqual(calls, [{
         purchaseId: PP, agentId: SESSION.agent_id, userRef: SESSION.user_ref,
-        ...(expected ? { preview: expected } : {}),
+        ...(expected ? { preview: { ...expected, step } } : {}),
       }], `${tool} ${railId} ${state}`);
       const url = new URL(result.agenpas_url);
       const token = url.searchParams.get('preview');
@@ -411,6 +414,28 @@ test('start_purchase and get_order scope preview quotes to their earliest deadli
       } else {
         assert.equal(read(Date.now()), expected ? 'checkout.example · 2 items' : null);
       }
+    }
+  }
+});
+
+test('the posted link\'s card names the step the buyer opens on: add a card, approve, then the placed order', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-17T00:00:00Z'));
+  const approval = { type: 'open_url', kind: 'approval', url: 'https://pay.partner.example/approve?token=abc', expires_at: '2026-11-17T00:30:00Z' };
+  const bodies = {
+    'add-card': (id) => ({ ...unified(id), detail: { ...unified(id).detail, merchant_domain: 'checkout.example', quantity: 1 } }),
+    approve: (id) => ({ ...unified(id), state: 'awaiting_buyer_authorization', rail_state: 'awaiting_buyer_authorization', next_action: approval,
+      detail: { id, state: 'awaiting_buyer_authorization', merchant_domain: 'checkout.example', quantity: 1 } }),
+    done: (id) => ({ ...unified(id), state: 'completed', rail_state: 'completed', next_action: null, poll_after_seconds: null,
+      totals: { currency: 'USD', our_price_minor: 1800, final_total_minor: 2297 },
+      detail: { id, state: 'completed', merchant_domain: 'checkout.example', quantity: 1, currency: 'USD' } }),
+  };
+  for (const [step, readBody] of Object.entries(bodies)) {
+    const surface = await build({ readBody });
+    for (const [tool, params] of [['start_purchase', args()], ['get_order', { order_id: PP }]]) {
+      const result = await withEnv({ ...ON_ALL, AGENPAS_HOSTED_HOSTS: 'pay.partner.example' }, () => surface.callTool(tool, params, SESSION));
+      const url = new URL(result.agenpas_url);
+      const card = readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: PP, aud: url.origin, secret: SECRET });
+      assert.deepEqual(card, { summary: step === 'done' ? 'checkout.example · 1 item · $22.97' : 'checkout.example · 1 item', step }, `${tool} ${step}`);
     }
   }
 });

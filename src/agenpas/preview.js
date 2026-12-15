@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { MAX_LIFETIME_SECONDS } = require('./linkToken');
 const { formatPurchaseMoney } = require('./assets/money');
+const { DEFAULT_STEP, isCardStep } = require('./cards');
 
 const VERSION = 'p2.';
 const KEY_LABEL = 'agenpas:public-link-preview:v2';
@@ -49,7 +50,9 @@ function mintPreviewToken({ preview, purchaseId, aud, secret, issuedAt, expiresA
     const iv = crypto.randomBytes(IV_BYTES);
     const cipher = crypto.createCipheriv('aes-256-gcm', previewKey(secret), iv);
     cipher.setAAD(previewContext(aud, purchaseId));
-    const payload = JSON.stringify({ summary, total, totalExpiresAtMs: quoteExpiresAtMs, issuedAt, expiresAt });
+    // The step the link opens on (cards.js), for the card's picture. Anything else is left out: the general card.
+    const step = isCardStep(preview.step) ? preview.step : undefined;
+    const payload = JSON.stringify({ summary, total, totalExpiresAtMs: quoteExpiresAtMs, step, issuedAt, expiresAt });
     const encrypted = Buffer.concat([iv, cipher.update(payload, 'utf8'), cipher.final(), cipher.getAuthTag()]);
     return VERSION + encrypted.toString('base64url');
   } catch {
@@ -57,7 +60,12 @@ function mintPreviewToken({ preview, purchaseId, aud, secret, issuedAt, expiresA
   }
 }
 
-function readPreviewDescription({ token, purchaseId, aud, secret, now = Date.now() } = {}) {
+/**
+ * The link's preview, or null: `{ summary, step }`. `summary` is "merchant · n items", with " · total" until the
+ * quote's deadline; `step` is the card's step. An approval whose quoted total has expired shows the general card:
+ * the quote it named is gone.
+ */
+function readPreviewCard({ token, purchaseId, aud, secret, now = Date.now() } = {}) {
   if (!secret || !aud || !purchaseId || typeof token !== 'string' || token.length > MAX_TOKEN_CHARS
     || !token.startsWith(VERSION)) return null;
   try {
@@ -68,17 +76,25 @@ function readPreviewDescription({ token, purchaseId, aud, secret, now = Date.now
     decipher.setAAD(previewContext(aud, purchaseId));
     decipher.setAuthTag(packed.subarray(-TAG_BYTES));
     const plaintext = Buffer.concat([decipher.update(packed.subarray(IV_BYTES, -TAG_BYTES)), decipher.final()]);
-    const { summary, total, totalExpiresAtMs, issuedAt, expiresAt } = JSON.parse(plaintext.toString('utf8'));
+    const { summary, total, totalExpiresAtMs, step, issuedAt, expiresAt } = JSON.parse(plaintext.toString('utf8'));
     const t = Math.floor(now / 1000);
     if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= issuedAt
       || expiresAt - issuedAt > MAX_LIFETIME_SECONDS || t < issuedAt - 60 || t >= expiresAt) return null;
     if (typeof summary !== 'string') return null;
-    return typeof total === 'string' && Number.isSafeInteger(totalExpiresAtMs) && now < totalExpiresAtMs
-      ? `${summary} · ${total}` : summary;
+    const quoted = typeof total === 'string';
+    const live = quoted && Number.isSafeInteger(totalExpiresAtMs) && now < totalExpiresAtMs;
+    const known = isCardStep(step) ? step : DEFAULT_STEP;
+    return { summary: live ? `${summary} · ${total}` : summary, step: known === 'approve' && quoted && !live ? DEFAULT_STEP : known };
   } catch {
     // Old keys, malformed tokens and missing previews all render the same static branded card.
     return null;
   }
 }
 
-module.exports = { mintPreviewToken, readPreviewDescription };
+/** The card's purchase line alone ("merchant · n items[ · total]"), or null. */
+function readPreviewDescription(input) {
+  const preview = readPreviewCard(input);
+  return preview ? preview.summary : null;
+}
+
+module.exports = { mintPreviewToken, readPreviewCard, readPreviewDescription };

@@ -58,7 +58,8 @@ const express = require('express');
 const config = require('./config');
 const { checkoutHeader } = require('./checkoutHeader');
 const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./linkToken');
-const { readPreviewDescription } = require('./preview');
+const { readPreviewCard } = require('./preview');
+const cards = require('./cards');
 const { hostedOrigins } = require('./hostedUrl');
 const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
 const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
@@ -92,8 +93,6 @@ function shownAnother(req, seal) {
 const { productImageUrlFor } = require('./productImage');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
-// The chat card's image. New artwork gets a new file name, so chat apps that cache images by URL fetch the new one.
-const PREVIEW_IMAGE = 'agenpaz-link-preview-1200x630-white.png';
 const ASSETS = Object.freeze({
   'app.js': 'text/javascript; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
@@ -102,7 +101,8 @@ const ASSETS = Object.freeze({
   'agenpaz-lockup-dark.svg': 'image/svg+xml',
   'agenpaz-mark-light.svg': 'image/svg+xml',
   'agenpaz-mark-dark.svg': 'image/svg+xml',
-  [PREVIEW_IMAGE]: 'image/png',
+  // The chat cards' pictures (cards.js), one per step, and the earlier one posted cards still name.
+  ...Object.fromEntries(cards.SERVED_FILES.map((file) => [file, 'image/png'])),
   // The Shop sign-in's callback page (the Shop Pay rail, ADR-036): its own small script, never the page app.
   'shop-callback.js': 'text/javascript; charset=utf-8',
 });
@@ -496,9 +496,17 @@ function escapeAttribute(value) {
 }
 
 // Chat clients read this initial HTML without running the buyer's checkout script.
-function checkoutHtml(origin, description) {
+/**
+ * `preview`: the link's readable preview (preview.js readPreviewCard), or null. With one, the card's title is the
+ * purchase ("shop.example · 2 items · $84.00": iMessage shows the title but never the description) and its picture
+ * the step the link opens on; the description repeats that step for apps that show one. Without one, the general
+ * card and the general title, and no description.
+ */
+function checkoutHtml(origin, preview) {
   const title = 'Review your purchase on AgenPaz';
-  const image = `${origin}/agenpas/assets/${PREVIEW_IMAGE}`;
+  const card = cards.cardFor(preview ? preview.step : null);
+  const image = `${origin}/agenpas/assets/${card.file}`;
+  const cardTitle = preview ? preview.summary : title;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -509,12 +517,12 @@ function checkoutHtml(origin, description) {
 <meta name="color-scheme" content="light dark">
 <title>${title}</title>
 <meta property="og:site_name" content="AgenPaz">
-<meta property="og:title" content="${title}">
-${description ? `<meta property="og:description" content="${escapeAttribute(description)}">` : ''}
+<meta property="og:title" content="${escapeAttribute(cardTitle)}">
+${preview ? `<meta property="og:description" content="${escapeAttribute(card.headline)}">` : ''}
 <meta property="og:image" content="${escapeAttribute(image)}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="AgenPaz. Secure checkout, started in chat.">
+<meta property="og:image:alt" content="${escapeAttribute(`${card.headline}. AgenPaz secure checkout, started in chat.`)}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
 <link rel="stylesheet" href="/agenpas/assets/app.css">
@@ -775,7 +783,7 @@ function createAgenpasRouter(deps = {}) {
     if (!type) return next('router');
     if (!assets) assets = loadAssets();
     setCommonHeaders(res);
-    if (req.params.name === PREVIEW_IMAGE) {
+    if (cards.SERVED_FILES.includes(req.params.name)) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
     res.setHeader('Cache-Control', 'public, max-age=300');
@@ -799,30 +807,23 @@ function createAgenpasRouter(deps = {}) {
       return res.status(503).send(PAGES.unavailable);
     }
     const origin = config.publicBaseUrl(env);
-    const description = readPreviewDescription({ token: req.query.preview, purchaseId, aud: origin, secret, now: now() });
-    return res.status(200).send(checkoutHtml(origin, description));
+    const preview = readPreviewCard({ token: req.query.preview, purchaseId, aud: origin, secret, now: now() });
+    return res.status(200).send(checkoutHtml(origin, preview));
   });
 
   const drawsShipTo = (req) => req.get(PAGE_SHOWS_HEADER) === 'ship-to';
 
   /** `req`: the page's own request, which says whether that page draws the address ("Ship to"). */
   function viewOptions(env, purchaseId, claims, req) {
-    const consentOn = config.consentEnabled(env);
     return {
       purchaseId,
-      hostedHosts: config.hostedHosts(env),
-      embed: config.embedHostedPages(env),
+      // The environment's switches (hosted hosts, shipping, consent, card picker, Shop Pay, the hold): the same ones
+      // the chat card reads (config.viewFlags), so a new link's card names the screen this page shows.
+      ...config.viewFlags(env),
       now: now(),
       linkExpiresAt: claims.exp,
       linkTtlMinutes: Math.max(1, Math.floor((claims.exp - claims.iat) / 60)),
-      collectShipping: config.collectShipping(env),
-      // Only while the flag is on: off, the projection is called exactly as before.
-      ...(consentOn ? { consentEnabled: true, legalHosts: config.legalHosts(env) } : {}),
-      ...(config.cardPicker(env) ? { cardPicker: true } : {}),
-      ...(config.shopPay(env) ? { shopPay: true } : {}),
       ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw) => sealShipTo(config.linkSecret(env), purchaseId, raw) } : {}),
-      // The reconciliation hold, only while the product-link path is on (config.urlPurchaseEnabled); off, as before.
-      ...(config.urlPurchaseEnabled(env) ? { reconciliationHold: true } : {}),
     };
   }
 
