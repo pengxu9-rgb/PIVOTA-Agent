@@ -32,7 +32,9 @@ const PURCHASE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // The backend's partner statuses (routes/agent_product_baskets.py _PARTNER_STATUS) and store states, passed through.
 const STATUS = Object.freeze(new Set(["awaiting_buyer", "placing", "finished", "closed"]));
 const STORE_STATES = Object.freeze(new Set(["pending", "approved", "placing", "placed", "paused", "failed", "skipped"]));
-const LINKED = Object.freeze(new Set(["awaiting_buyer", "placing"]));
+// Only a basket still awaiting the buyer gets a new link. Placing or later: none (a fresh link to a basket whose
+// stores may be charging invites a page the buyer did not open from their own approval; they keep the one they used).
+const LINKED = Object.freeze(new Set(["awaiting_buyer"]));
 
 export const BASKET_TOOL = {
   name: CREATE_BASKET,
@@ -171,8 +173,8 @@ export async function createBasket(args, ctx, client) {
 }
 
 /**
- * Add the buyer's link while the basket is open (awaiting the buyer, or placing: the page then shows each store's
- * progress). Identity from the verified context only. No link when anything it needs is missing.
+ * Add the buyer's link while the basket awaits the buyer (choosing or ready to confirm). Never once it is placing or
+ * later. Identity from the verified context only. No link when anything it needs is missing.
  */
 export function withBasketUrl(out, ctx, { env = process.env, now, inApp = false } = {}) {
   if (!out || !LINKED.has(out.status)) return out;

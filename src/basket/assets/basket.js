@@ -29,7 +29,12 @@
     approval_expired: 'Not placed: the approval ran out. Nothing was charged.',
     buyer_skipped: 'Skipped. Nothing was charged.',
     not_available: '{store} can’t sell this item through checkout. Choose another option or remove the store.',
+    buyer_presence_unavailable: 'Confirming with a passkey isn’t available yet. Nothing was approved or charged.',
+    buyer_presence_refused: 'Your passkey couldn’t be set up. Nothing was approved or charged.',
+    buyer_presence_required: 'Your passkey wasn’t confirmed. Nothing was approved or charged. Try again.',
+    presence_missing: 'Not placed: the approval couldn’t be confirmed. Nothing was charged.',
   };
+  var passkey = null; // {presence_ref, store_no?}: the step the buyer is finishing, as the server answered it
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -74,17 +79,27 @@
       if (answer.ok) {
         view = answer.data;
         syncPicks();
+        passkey = answer.data.presence && typeof answer.data.presence.presence_ref === 'string' ? answer.data.presence : null;
         render();
         if (answer.data.refused) notice(words(answer.data.refused.reason, (storeOf(answer.data.refused.store_no) || {}).merchant));
         return;
       }
-      if (answer.status === 401) return finish('This link has expired', 'Ask in your chat for a new link. No order was placed.');
+      if (answer.status === 401) return timedOut();
       if (answer.status === 409) return call({ action: 'read' }).then(function (fresh) {
         if (fresh.ok) { view = fresh.data; syncPicks(); render(); notice('This basket changed. Here it is as it is now.'); }
       });
       render();
       notice('Something went wrong. Try again in a moment.');
     });
+  }
+
+  /** A 401: the page can't tell what happened since, so it claims nothing about orders. */
+  function timedOut() {
+    if (poll) { clearTimeout(poll); poll = null; }
+    var placing = view && (view.state === 'placing' || view.state === 'done');
+    return finish('This page has timed out', placing
+      ? 'Each store emails you about its own order. Your chat has the latest.'
+      : 'Ask in your chat for a new link.');
   }
 
   function syncPicks() {
@@ -262,9 +277,15 @@
       box.appendChild(el('h2', 'paused-title', store.merchant + ' costs more than you approved'));
       box.appendChild(el('p', 'reason', 'Its total is ' + money(store.asked_minor) + ', over your ' + money(store.limit_minor)
         + ' limit for this store. Nothing was charged at ' + store.merchant + '.'));
-      var yes = el('button', 'action', 'Approve ' + money(store.asked_minor) + ' for ' + store.merchant);
+      var waiting = passkey && passkey.store_no === store.store_no;
+      var yes = el('button', 'action', waiting ? 'I’ve confirmed with my passkey'
+        : 'Confirm ' + money(store.asked_minor) + ' for ' + store.merchant + ' with passkey');
       yes.disabled = busy;
-      yes.addEventListener('click', function () { act({ action: 'reapprove_store', store_no: store.store_no, store_version: store.version }); });
+      yes.addEventListener('click', function () {
+        if (waiting) act({ action: 'reapprove_store', store_no: store.store_no, store_version: store.version, confirmed: true, presence_ref: passkey.presence_ref });
+        else act({ action: 'store_presence', store_no: store.store_no, store_version: store.version, confirmed: true });
+      });
+      if (waiting) box.appendChild(el('p', 'detail', 'Finish on your passkey screen for ' + money(store.asked_minor) + ' at ' + store.merchant + ', then come back here.'));
       var skip = el('button', 'aux', 'Skip ' + store.merchant);
       skip.disabled = busy;
       skip.addEventListener('click', function () { act({ action: 'skip_store', store_no: store.store_no, store_version: store.version }); });
@@ -306,7 +327,10 @@
     if (poll) clearTimeout(poll);
     poll = done ? null : setTimeout(function () {
       poll = null;
-      if (!busy) call({ action: 'read' }).then(function (answer) { if (answer.ok) { view = answer.data; render(); } });
+      if (!busy) call({ action: 'read' }).then(function (answer) {
+        if (answer.ok) { view = answer.data; render(); } else if (answer.status === 401) timedOut();
+        else if (!poll) poll = setTimeout(function () { poll = null; render(); }, POLL_MS);
+      });
     }, POLL_MS);
   }
 
@@ -314,6 +338,7 @@
     if (!view) return;
     if (view.state === 'placing' || view.state === 'done') return renderPlacing();
     if (view.state === 'closed') return finish('This basket is closed', 'No order was placed.');
+    // The server read the basket and it was never approved: only then may the page say nothing was placed.
     if (view.state === 'expired') return finish('This link has expired', 'Ask in your chat for a new link. No order was placed.');
     $('loading').hidden = true;
     $('screen').hidden = false;
@@ -328,8 +353,11 @@
     if (view.state === 'approve') {
       $('status').textContent = 'You’ll approve up to';
       $('amount').textContent = money(view.total_limit_minor);
-      $('detail').textContent = 'One approval. Each store charges your card separately, and never more than its limit.';
-      primary.textContent = open.length > 1 ? 'Approve up to ' + money(view.total_limit_minor) : 'Approve this order';
+      var waiting = passkey && passkey.store_no === undefined;
+      $('detail').textContent = waiting
+        ? 'Finish on your passkey screen, then come back here. Nothing is approved until your passkey confirms it.'
+        : 'One approval, confirmed with your passkey. Each store charges your card separately, and never more than its limit.';
+      primary.textContent = waiting ? 'I’ve confirmed with my passkey' : 'Confirm with passkey';
       primary.disabled = busy;
     } else {
       $('status').textContent = complete ? 'Every option chosen' : 'Choose an option for every item';
@@ -347,7 +375,9 @@
   function primaryClick() {
     if (!view) return;
     notice('');
-    if (view.state === 'approve') act({ action: 'approve', version: view.version, confirmed: true });
+    if (view.state === 'approve' && passkey && passkey.store_no === undefined) {
+      act({ action: 'approve', version: view.version, confirmed: true, presence_ref: passkey.presence_ref });
+    } else if (view.state === 'approve') act({ action: 'presence', version: view.version, confirmed: true });
     else act({ action: 'check', version: view.version });
   }
 
@@ -385,7 +415,7 @@
       if (navigator.clipboard) navigator.clipboard.writeText(input.value).catch(function () {});
     });
     call({ action: 'open', token: token[1] }).then(function (answer) {
-      if (answer.status === 401) return finish('This link has expired', 'Ask in your chat for a new link. No order was placed.');
+      if (answer.status === 401) return timedOut();
       if (!answer.ok) return finish('This basket can’t be shown right now', 'Try the link again in a moment.');
       view = answer.data;
       syncPicks();

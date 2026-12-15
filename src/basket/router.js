@@ -16,11 +16,20 @@
  *                                                    the backend's check, exact agreement per line -> `approve`
  *     remove_store  {version, store_no}              that store leaves the basket (never the last one)
  *     cancel        {version}                        closed
- *     approve       {version, confirmed: true}       every line re-read, exact agreement with its check, the
- *                                                    backend's approve -> `approved`
+ *     presence      {version, confirmed: true}       "Confirm with passkey": every line re-read, exact agreement
+ *                                                    with its check, then the backend starts the buyer's passkey
+ *                                                    for EXACTLY the approval screen's terms -> the view plus
+ *                                                    `presence: {presence_ref, kind, step}`
+ *     approve       {version, confirmed: true, presence_ref}
+ *                                                    the same re-read and agreement, then the backend's approve
+ *                                                    under that passkey -> `placing`
  *     transfer      {}                               "Open in your browser": a 5-minute launch link
- *     reapprove_store {store_no, store_version}      a paused store (its checkout asked more than its limit, M4):
- *                                                    the buyer approves exactly what it asked, for that store alone
+ *     store_presence {store_no, store_version, confirmed: true}
+ *                                                    a paused store (its checkout asked more than its limit, M4):
+ *                                                    the buyer's own passkey for exactly what it asked
+ *     reapprove_store {store_no, store_version, confirmed: true, presence_ref}
+ *                                                    the buyer approves exactly what it asked, for that store alone,
+ *                                                    under that passkey
  *     skip_store    {store_no, store_version}        a paused store leaves the basket, uncharged
  *     photo         {line_no, variant_id | "product"} that line's (or option's) photo, fetched server-side through
  *                                                    the AgenPas image fetcher (public hosts only, sniffed JPEG/PNG/
@@ -30,10 +39,23 @@
  *                                                    the buyer it belongs to; limited per basket.
  *   After the approval the view is `placing` (each store's state, read again by the page every few seconds) and,
  *   once every store ended and the authorization was released, `done`.
- *   Every action but `open` carries `X-Basket-Session` (no cookie). Every answer renews it, never past the basket.
+ *   Every action but `open` carries `X-Basket-Session` (no cookie). Every answer renews it, never past the basket's
+ *   own horizon, and never on a closed or expired one.
  *
- * EXPIRY. Once now >= the basket's expires_at every action is refused 401 {error: link_invalid, reason: expired}.
+ * THE BUYER IS PRESENT AT THE MONEY STEP (ADR-035 D7.1). The link is a bearer link the agent also holds, and an
+ *   Origin header proves nothing to a server-to-server caller. So approve and reapprove_store carry a presence_ref
+ *   the backend's own verifier must confirm (the buyer's passkey, or a wallet sign-in, for exactly those terms); the
+ *   backend refuses anything else (buyer_presence_required) and writes nothing. This page only starts the step and
+ *   carries its reference back; it never decides that the buyer was present.
+ *
+ * EXPIRY. Before the approval: past the basket's expires_at the view is `expired` (nothing was approved, so nothing
+ *   was placed) and no session is renewed. After it, reads and the paused-store actions go on until the basket's
+ *   own horizon (its last approval window plus AFTER_APPROVAL_SECONDS), so a buyer watching their orders is never
+ *   told an order was not placed when it may have been. A token past its own expiry is 401 link_invalid.
  * STATE. None here but a 30 s cache of each line's store read. The basket is the backend's.
+ * RATES. Store reads per merchant host are limited here (HOST_READ_LIMIT) and separately by the product picker
+ *   (src/selection/router.js, the same numbers): a host read by both pages at once can see twice the one page's rate.
+ *   Each limiter still caps a page at a read every 2 s per host after its burst.
  * BINDING. A token names one basket, its agent and the buyer's gateway ref; the backend read is scoped by the agent
  *   and the basket's own `gateway_user_ref` must equal the token's. Anything else is the same 404.
  * DARK. Unless src/basket/config.available() (read per request) and the request is on the AgenPas public origin,
@@ -73,8 +95,17 @@ const OPEN_PHASES = new Set(['choosing', 'ready']);
 // one a second, only ever stops a script. Each is a server-side fetch from the store's CDN.
 const PHOTO_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 1 });
 const PHOTO_KEEP_MS = 15 * 60 * 1000;
+// How long a photo entry is trusted before the basket's phase is read again: a basket closed elsewhere (another tab,
+// the agent) stops serving photos within this.
+const PHOTO_RECHECK_MS = 30 * 1000;
+// After the approval, how long past the last approval window the buyer can still watch the orders on this page.
+const AFTER_APPROVAL_SECONDS = 2 * 3600;
+const APPROVAL_WINDOW_SECONDS = 30 * 60; // db/agent_product_baskets.APPROVAL_SECONDS
 const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+// The backend's proof reference shape (db/agent_product_baskets._PRESENCE_REF) and the kinds it admits.
+const PRESENCE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,63}$/;
+const PRESENCE_KINDS = new Set(['vic_passkey', 'wallet_sign_in']);
 
 /** An opaque key for a photo URL: the page groups options that share a picture, and never sees the URL. */
 function photoKey(url) {
@@ -279,10 +310,23 @@ function createBasketRouter(deps = {}) {
     return b;
   }
 
-  function live(b) {
-    if (!Number.isSafeInteger(b.expires_at) || seconds() >= b.expires_at) {
-      throw new Refusal(401, 'link_invalid', { reason: 'expired' });
+  /** The last second this basket's page is served: its expiry while open; after the approval, its last approval
+   *  window plus AFTER_APPROVAL_SECONDS (each paused store re-approved restarts its own window). */
+  function horizon(b) {
+    if (!Number.isSafeInteger(b.expires_at)) return 0;
+    if (OPEN_PHASES.has(b.phase) || b.phase === 'closed') return b.expires_at;
+    let last = isPlainObject(b.approval) && Number.isSafeInteger(b.approval.approval_expires_at) ? b.approval.approval_expires_at : 0;
+    for (const s of b.stores) {
+      if (Number.isSafeInteger(s.limit_approved_at)) last = Math.max(last, s.limit_approved_at + APPROVAL_WINDOW_SECONDS);
     }
+    return Math.max(b.expires_at, last + AFTER_APPROVAL_SECONDS);
+  }
+
+  /** Whether the basket still takes this page's actions. Open past expiry: no (the view says `expired`). */
+  const expiredOpen = (b) => OPEN_PHASES.has(b.phase) && (!Number.isSafeInteger(b.expires_at) || seconds() >= b.expires_at);
+
+  function live(b) {
+    if (seconds() >= horizon(b)) throw new Refusal(401, 'link_invalid', { reason: 'expired' });
     return b;
   }
 
@@ -323,7 +367,7 @@ function createBasketRouter(deps = {}) {
       }
     }
     if (!Object.keys(lines).length) return;
-    photoUrls.set(b.basket_id, { at: now(), agentId: b.agent_id, userRef: b.gateway_user_ref, expiresAt: b.expires_at, lines });
+    photoUrls.set(b.basket_id, { at: now(), checkedAt: now(), agentId: b.agent_id, userRef: b.gateway_user_ref, expiresAt: b.expires_at, lines });
     if (photoUrls.size > 5000) photoUrls.delete(photoUrls.keys().next().value);
   }
 
@@ -347,6 +391,8 @@ function createBasketRouter(deps = {}) {
   }
 
   async function view(b, opts = {}) {
+    // Photos first: nothing pickable (closed, approved or later, expired) serves none, whatever the answer below.
+    if (!OPEN_PHASES.has(b.phase) || expiredOpen(b)) photoUrls.delete(b.basket_id);
     if (b.phase === 'closed') return { state: 'closed' };
     const stores = b.stores.map((s) => ({
       store_no: s.store_no, merchant: s.merchant_domain, state: s.state,
@@ -354,7 +400,6 @@ function createBasketRouter(deps = {}) {
       ...(Number.isSafeInteger(s.limit_minor) ? { limit_minor: s.limit_minor } : {}),
     }));
     if (!OPEN_PHASES.has(b.phase)) {
-      photoUrls.delete(b.basket_id); // approved: nothing left to choose, no photos either
       const placing = b.stores.map((s) => ({
         store_no: s.store_no, merchant: s.merchant_domain, state: s.state, version: s.version,
         ...(s.reason ? { reason: s.reason } : {}),
@@ -366,7 +411,7 @@ function createBasketRouter(deps = {}) {
         total_limit_minor: b.approval ? b.approval.total_limit_minor : null,
       };
     }
-    if (seconds() >= b.expires_at) return { state: 'expired' };
+    if (expiredOpen(b)) return { state: 'expired' };
     const grouped = await linesByStore(b, opts);
     rememberPhotos(b, grouped);
     const terms = isPlainObject(b.terms) && !b.terms.expired ? b.terms : null;
@@ -376,7 +421,11 @@ function createBasketRouter(deps = {}) {
       return {
         ...shown,
         lines: lines.map((x) => lineView(x, check)),
-        ...(check && terms ? { limit_minor: check.limit_minor, parts: check.parts || null } : {}),
+        // The limit the backend enforces and the approval's display hash covers: the terms', never the check's own.
+        ...(check && terms && Number.isSafeInteger(terms.limits[String(store.store_no)])
+          ? { limit_minor: terms.limits[String(store.store_no)],
+            parts: check.limit_minor === terms.limits[String(store.store_no)] ? (check.parts || null) : null }
+          : {}),
       };
     });
     const ready = b.phase === 'ready' && terms;
@@ -449,6 +498,8 @@ function createBasketRouter(deps = {}) {
       const mismatch = lines.find((x) => {
         const c = priced && Array.isArray(priced.lines) ? priced.lines.find((p) => p.line_no === x.line.line_no) : null;
         const choice = x.product.choices.find((ch) => ch.id === variants[String(x.line.line_no)]);
+        // The backend's check priced it in USD at the store's checkout (the picker's rule): a store's .js rarely names
+        // its currency, so the agreement is with that check, never with the page's own reading of the currency.
         return !c || priced.currency !== 'USD' || c.unit_minor !== choice.amount;
       });
       if (mismatch) {
@@ -459,8 +510,12 @@ function createBasketRouter(deps = {}) {
     return view(current);
   }
 
-  async function approve(b, claims) {
-    if (!OPEN_PHASES.has(b.phase)) return view(b);
+  /**
+   * The approval screen as the buyer sees it now: every line re-read from its store and in exact agreement with its
+   * check. {body} (the terms and the display hash, what the passkey and the approval are both bound to), or
+   * {answer} when something changed (the basket was reset to choosing).
+   */
+  async function approvalTerms(b, claims) {
     const terms = isPlainObject(b.terms) ? b.terms : null;
     if (b.phase !== 'ready' || !terms || terms.expired) throw new Refusal(409, 'stale');
     const grouped = await linesByStore(b, { fresh: true });
@@ -474,17 +529,46 @@ function createBasketRouter(deps = {}) {
         const choice = x.product && priced && x.product.choices.find((ch) => ch.id === priced.variant_id);
         if (!choice || !choice.available || choice.amount !== priced.unit_minor || c.currency !== 'USD') {
           const reset = await writeState(b, claims, { version: b.version, action: 'draft', data: { picks: savedPicks(b) } });
-          return { ...(await view(reset)), changed: true, refused: { store_no: store.store_no, line_no: x.line.line_no, reason: 'store_changed' } };
+          return { answer: { ...(await view(reset)), changed: true, refused: { store_no: store.store_no, line_no: x.line.line_no, reason: 'store_changed' } } };
         }
         out.push({ name: x.product.name, option: choice.title, quantity: x.line.quantity, unit_minor: priced.unit_minor });
       }
       shown.push({ merchant: store.merchant_domain, limit_minor: terms.limits[String(store.store_no)], lines: out });
     }
-    const answer = await backend.approve(b.basket_id, claims.agentId, {
-      version: b.version, limits: terms.limits, line_set_digest: terms.line_set_digest,
-      display_hash: displayHash({ stores: shown, totalMinor: terms.total_limit_minor, currency: 'USD' }),
-      consent_version: terms.consent_version,
-    });
+    return {
+      body: {
+        version: b.version, limits: terms.limits, line_set_digest: terms.line_set_digest,
+        display_hash: displayHash({ stores: shown, totalMinor: terms.total_limit_minor, currency: 'USD' }),
+        consent_version: terms.consent_version,
+      },
+    };
+  }
+
+  /** The presence start's answer for the page: the view plus the step, or the view with why it cannot start. */
+  async function presenceAnswer(answer, b, claims, extra = {}) {
+    if (answer.kind === 'ok' && PRESENCE_REF_RE.test(String(answer.body.presence_ref || ''))
+        && PRESENCE_KINDS.has(answer.body.kind) && isPlainObject(answer.body.step)) {
+      log({ action: 'presence', outcome: 'started' });
+      return { ...(await view(b)), presence: { ...extra, presence_ref: answer.body.presence_ref, kind: answer.body.kind, step: answer.body.step } };
+    }
+    if (answer.kind === 'refused' && (answer.code === 'basket_stale' || answer.code === 'basket_changed')) throw new Refusal(409, 'stale');
+    const reason = answer.kind === 'refused' && answer.code === 'buyer_presence_refused' ? 'buyer_presence_refused' : 'buyer_presence_unavailable';
+    log({ action: 'presence', outcome: 'refused', code: reason });
+    return { ...(await view(await loadBasket(b.basket_id, claims))), refused: { ...extra, reason } };
+  }
+
+  async function startPresence(b, claims) {
+    if (!OPEN_PHASES.has(b.phase)) return view(b);
+    const terms = await approvalTerms(b, claims);
+    if (terms.answer) return terms.answer;
+    return presenceAnswer(await backend.presence(b.basket_id, claims.agentId, terms.body), b, claims);
+  }
+
+  async function approve(b, claims, presenceRef) {
+    if (!OPEN_PHASES.has(b.phase)) return view(b);
+    const terms = await approvalTerms(b, claims);
+    if (terms.answer) return terms.answer;
+    const answer = await backend.approve(b.basket_id, claims.agentId, { ...terms.body, presence_ref: presenceRef });
     if (answer.kind === 'ok') {
       log({ action: 'approve', outcome: 'approved' });
       return view(answer.body);
@@ -499,8 +583,17 @@ function createBasketRouter(deps = {}) {
   function sessionFor(claims, env, b) {
     return mintBasketToken({
       kind: KIND.session, basketId: claims.basketId, agentId: claims.agentId, userRef: claims.userRef,
-      aud: origin(env), secret: config.linkSecret(env), notAfter: b.expires_at, now: now(),
+      aud: origin(env), secret: config.linkSecret(env), notAfter: horizon(b), now: now(),
     });
+  }
+
+  /** A paused store named by the body, at the version the page showed, with a well-formed ask above its limit. */
+  function pausedStore(b, body) {
+    const store = b.stores.find((s) => s.store_no === body.store_no);
+    if (!store || store.state !== 'paused' || store.version !== body.store_version
+        || !Number.isSafeInteger(store.asked_minor) || !Number.isSafeInteger(store.limit_minor)
+        || store.asked_minor <= store.limit_minor) throw new Refusal(409, 'stale');
+    return store;
   }
 
   async function act(req, id, env) {
@@ -521,6 +614,8 @@ function createBasketRouter(deps = {}) {
     const b = live(await loadBasket(id, claims));
     const versioned = (keys) => keysAre(body, keys) && Number.isSafeInteger(body.version) && body.version === b.version;
     let result;
+    // Open past its expiry: only reads, and they say `expired`. Nothing is renewed.
+    if (expiredOpen(b) && body.action !== 'open' && body.action !== 'read') return { state: 'expired' };
     switch (body.action) {
       case 'open':
       case 'read':
@@ -548,20 +643,35 @@ function createBasketRouter(deps = {}) {
         if (!versioned(['action', 'version'])) throw new Refusal(409, 'stale');
         result = await view(await writeState(b, claims, { version: b.version, action: 'cancel' }));
         break;
-      case 'approve':
+      case 'presence':
         if (!versioned(['action', 'version', 'confirmed']) || body.confirmed !== true) throw new Refusal(409, 'stale');
-        result = await approve(b, claims);
+        result = await startPresence(b, claims);
         break;
+      case 'approve':
+        if (!versioned(['action', 'version', 'confirmed', 'presence_ref']) || body.confirmed !== true
+            || !PRESENCE_REF_RE.test(String(body.presence_ref))) throw new Refusal(409, 'stale');
+        result = await approve(b, claims, body.presence_ref);
+        break;
+      case 'store_presence': {
+        if (!keysAre(body, ['action', 'store_no', 'store_version', 'confirmed']) || body.confirmed !== true
+            || !Number.isSafeInteger(body.store_no) || !Number.isSafeInteger(body.store_version)) throw new Refusal(400, 'invalid');
+        const store = pausedStore(b, body);
+        const answer = await backend.storePresence(id, claims.agentId, store.store_no, { store_version: store.version, limit_minor: store.asked_minor });
+        result = await presenceAnswer(answer, b, claims, { store_no: store.store_no });
+        break;
+      }
       case 'reapprove_store':
       case 'skip_store': {
-        if (!keysAre(body, ['action', 'store_no', 'store_version']) || !Number.isSafeInteger(body.store_no)
-            || !Number.isSafeInteger(body.store_version)) throw new Refusal(400, 'invalid');
-        const store = b.stores.find((s) => s.store_no === body.store_no);
-        if (!store || store.state !== 'paused' || store.version !== body.store_version) throw new Refusal(409, 'stale');
-        const answer = body.action === 'skip_store'
+        const reapprove = body.action === 'reapprove_store';
+        if (!keysAre(body, reapprove ? ['action', 'store_no', 'store_version', 'confirmed', 'presence_ref'] : ['action', 'store_no', 'store_version'])
+            || !Number.isSafeInteger(body.store_no) || !Number.isSafeInteger(body.store_version)
+            || (reapprove && (body.confirmed !== true || !PRESENCE_REF_RE.test(String(body.presence_ref))))) throw new Refusal(400, 'invalid');
+        const store = pausedStore(b, body);
+        const answer = !reapprove
           ? await backend.skipStore(id, claims.agentId, store.store_no, { store_version: store.version })
-          // Exactly what the page showed: the store's own ask, read now from the backend, never a number from the page.
-          : await backend.reapproveStore(id, claims.agentId, store.store_no, { store_version: store.version, limit_minor: store.asked_minor });
+          // Exactly what the page showed: the store's own ask, read now from the backend, never a number from the page;
+          // the passkey's reference is the backend's to confirm.
+          : await backend.reapproveStore(id, claims.agentId, store.store_no, { store_version: store.version, limit_minor: store.asked_minor, presence_ref: body.presence_ref });
         if (answer.kind === 'ok') {
           log({ action: body.action, outcome: 'ok' });
           result = await view(answer.body);
@@ -584,6 +694,8 @@ function createBasketRouter(deps = {}) {
       default:
         throw new Refusal(400, 'invalid');
     }
+    // A closed or expired basket renews nothing: its page has nothing left to do.
+    if (result && (result.state === 'closed' || result.state === 'expired')) return result;
     return { ...result, session: sessionFor(claims, env, b) };
   }
 
@@ -593,9 +705,19 @@ function createBasketRouter(deps = {}) {
         || !PHOTO_ID_RE.test(String(body.variant_id))) throw new Refusal(400, 'invalid');
     if (!photoBuckets.allow(`b:${id}`)) throw new Refusal(429, 'rate_limited');
     let entry = photoUrls.get(id);
-    if (!entry || now() - entry.at > PHOTO_KEEP_MS) {
-      await view(live(await loadBasket(id, claims)));
-      entry = photoUrls.get(id);
+    if (!entry || now() - entry.checkedAt > PHOTO_RECHECK_MS) {
+      // The basket's phase, read again: only an open, unexpired basket serves photos (closed elsewhere included).
+      const b = live(await loadBasket(id, claims));
+      if (!OPEN_PHASES.has(b.phase) || expiredOpen(b)) {
+        photoUrls.delete(id);
+        throw new Refusal(404, 'not_found');
+      }
+      if (!entry || now() - entry.at > PHOTO_KEEP_MS) {
+        await view(b);
+        entry = photoUrls.get(id);
+      } else {
+        entry.checkedAt = now();
+      }
     }
     if (entry && seconds() >= entry.expiresAt) {
       photoUrls.delete(id);

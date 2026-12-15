@@ -125,7 +125,7 @@ test('sends canonical lines with the buyer ref and answers each store, each line
   assert.ok(!JSON.stringify(out).includes('agenpas/'), 'buyers see agenpaz');
 });
 
-test('a skipped store keeps its reason, a placed store its purchase id; finished and closed get no link', async t => {
+test('a skipped store keeps its reason, a placed store its purchase id; placing, finished and closed get no link', async t => {
   const { state, call } = await fixture(t);
   const stores = [{ store_no: 1, merchant_domain: 'goods.example', state: 'placed', reason: null, purchase_id: 'pp_0123abcd' },
     { store_no: 2, merchant_domain: 'shop.example', state: 'skipped', reason: 'merchant_not_purchasable', purchase_id: null }];
@@ -133,7 +133,8 @@ test('a skipped store keeps its reason, a placed store its purchase id; finished
   const out = await call(args);
   assert.deepEqual(out.stores, [{ store_no: 1, merchant_domain: 'goods.example', state: 'placed', purchase_id: 'pp_0123abcd' },
     { store_no: 2, merchant_domain: 'shop.example', state: 'skipped', reason: 'merchant_not_purchasable' }]);
-  assert.ok(out.buyer_url);
+  assert.equal(out.buyer_url, undefined, 'no fresh link to a basket whose stores may be charging');
+  assert.equal(out.link_expires_at, undefined);
   for (const status of ['finished', 'closed']) {
     state.answer = [200, basket({ status, stores })];
     assert.equal((await call(args)).buyer_url, undefined, status);
