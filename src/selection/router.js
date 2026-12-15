@@ -142,7 +142,10 @@ const PAGE_HTML = `<!doctype html>
         </div>
       </section>
     </div>
-    <button id="cancel" class="aux">Cancel selection</button>
+    <div class="aux-row">
+      <button id="toBrowser" class="aux to-browser" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>Open in your browser</button>
+      <button id="cancel" class="aux">Cancel selection</button>
+    </div>
   </div>
   <section id="finish" tabindex="-1" role="status" hidden>
     <h2></h2>
@@ -150,12 +153,26 @@ const PAGE_HTML = `<!doctype html>
     <div id="summaryText" hidden></div>
     <a class="action" id="next" hidden rel="noreferrer">Continue to checkout</a>
     <button id="retry" class="aux" hidden>Check status</button>
+    <button id="finishToBrowser" class="aux to-browser" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>Open in your browser</button>
   </section>
 </main>
 <noscript><p>Turn on JavaScript to choose your options.</p></noscript>
 <dialog id="lightbox" aria-label="Product photo">
   <img id="enlarged" alt="">
   <button class="aux" id="dismiss">Close photo</button>
+</dialog>
+<dialog id="transfer" aria-labelledby="transferTitle">
+  <h2 id="transferTitle">Open in your browser</h2>
+  <p>Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.</p>
+  <p id="transferStatus" role="status"></p>
+  <div class="copy-row" id="copyRow" hidden>
+    <input id="transferUrl" type="text" readonly aria-label="Link to this selection" spellcheck="false">
+    <button id="copy" class="copy">Copy</button>
+  </div>
+  <a id="openBrowser" class="action" target="_blank" rel="noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>Open in browser</a>
+  <button id="transferRetry" class="aux" hidden>Get a new link</button>
+  <p class="fine">This link works for 5 minutes, for this selection only. Don’t share it.</p>
+  <button id="notNow" class="aux">Not now</button>
 </dialog>
 <dialog id="confirmCancel" aria-labelledby="cancelTitle">
   <h2 id="cancelTitle">Cancel this selection?</h2>

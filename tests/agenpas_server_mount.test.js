@@ -533,6 +533,8 @@ describe('AgenPas routes in the gateway app', () => {
       app = require('../src/server');
       const html = await rawGet(app, page, 'agenpas.example');
       expect(html.status).toBe(200);
+      const inApp = await rawGet(app, `${page}?in_app=1`, 'agenpas.example');
+      expect([inApp.status, inApp.body]).toEqual([200, html.body]);
       expect(html.headers['content-security-policy']).toContain("script-src 'self'");
       expect(html.body).toContain('/agenpas/assets/select.js');
       for (const p of ['/agenpas/assets/select.js', '/agenpas/assets/select.css', '/agenpas/assets/app.js']) {

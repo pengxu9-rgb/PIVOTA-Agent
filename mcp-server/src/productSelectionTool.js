@@ -45,6 +45,11 @@ export const PRODUCT_SELECTION_TOOL = {
       },
       market_country: { type: "string", const: "US" },
       variant_id: { type: "string", pattern: "^[1-9][0-9]{0,19}$", description: "A variant you already know (pre-selected, the buyer can change it)." },
+      opens_in_app: {
+        type: "boolean",
+        description: "Set true when your app opens buyer_url inside its own in-app browser or WebView. The page then offers "
+          + "\"Open in your browser\" (card and passkey screens can fail in embedded views). Changes only what the page shows.",
+      },
     },
   },
 };
@@ -64,7 +69,8 @@ function refuse(reason) {
  */
 export async function createProductSelection(args, ctx, client, { storeCheck } = {}) {
   if (typeof args.client_reference !== "string" || !CLIENT_REFERENCE_RE.test(args.client_reference)
-      || args.market_country !== "US" || (args.variant_id !== undefined && !/^[1-9][0-9]{0,19}$/.test(String(args.variant_id)))) {
+      || args.market_country !== "US" || (args.variant_id !== undefined && !/^[1-9][0-9]{0,19}$/.test(String(args.variant_id)))
+      || (args.opens_in_app !== undefined && typeof args.opens_in_app !== "boolean")) {
     throw refuse("invalid_request");
   }
   if (!selectionToken.USER_REF_RE.test(String(ctx?.user_ref || ""))) throw refuse("buyer_identity_unsupported");
@@ -102,8 +108,12 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
 /**
  * Add the buyer's link while the selection is open (awaiting the buyer, or started: the page then hands over to the
  * AgenPas checkout). Identity from the verified context only. No link when anything it needs is missing.
+ *
+ * `inApp` (the partner's `opens_in_app`, Chance fix plan step 6) adds `?in_app=1`: the page then offers "Open in your
+ * browser". Display only: it grants nothing, and the page's own transfer link never carries it, so the offer does not
+ * follow the buyer into the real browser.
  */
-export function withBuyerUrl(out, ctx, { env = process.env, now } = {}) {
+export function withBuyerUrl(out, ctx, { env = process.env, now, inApp = false } = {}) {
   if (!out || !["awaiting_buyer", "starting", "started"].includes(out.status)) return out;
   try {
     const secret = selectionConfig.linkSecret(env);
@@ -114,7 +124,8 @@ export function withBuyerUrl(out, ctx, { env = process.env, now } = {}) {
       userRef: String(ctx.user_ref).trim(), aud: base, secret, notAfter: out.selection_expires_at, now,
     });
     const { exp } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
-    return { ...out, buyer_url: `${base}${PICKER_PATH_PREFIX}${out.selection_id}#s=${token}`, link_expires_at: exp };
+    const query = inApp === true ? "?in_app=1" : "";
+    return { ...out, buyer_url: `${base}${PICKER_PATH_PREFIX}${out.selection_id}${query}#s=${token}`, link_expires_at: exp };
   } catch {
     return out;
   }

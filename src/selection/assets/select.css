@@ -606,6 +606,91 @@ dialog::backdrop {
 #confirmCancel {
   max-width: min(380px, 92vw);
 }
+/* "Open in your browser" (step 6): only on a page an agent says it opened in its own app (?in_app=1). */
+.aux-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 22px;
+}
+.aux-row .aux {
+  margin: 6px 0 0;
+}
+.to-browser svg,
+#openBrowser svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#finishToBrowser {
+  margin-top: 2px;
+}
+#transfer {
+  max-width: min(420px, 92vw);
+}
+#transfer h2 {
+  font-size: 26px;
+  margin-bottom: 10px;
+}
+#transfer p {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+#transferStatus:empty {
+  display: none;
+}
+.copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 4px;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+}
+.copy-row input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+.copy-row input:focus {
+  outline: none;
+}
+.copy {
+  min-height: 40px;
+  min-width: 82px;
+  padding: 0 14px;
+  border: 1px solid var(--ink);
+  border-radius: 50px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.copy.copied {
+  background: var(--ink);
+  color: white;
+}
+#openBrowser {
+  gap: 9px;
+  text-decoration: none;
+}
+#openBrowser:after {
+  display: none;
+}
+#transfer .fine {
+  font-size: 12px;
+  margin-top: 2px;
+}
 #confirmCancel h2 {
   font-size: 26px;
   margin-bottom: 10px;

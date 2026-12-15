@@ -584,7 +584,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
         await createProductSelection(toolArgs, ctx, orchestratedPurchase && orchestratedPurchase.createClient, {
           storeCheck: orchestratedPurchase && orchestratedPurchase.selectionStoreCheck,
         }), { handoffAllowed: false });
-      return withBuyerUrl(out, ctx);
+      return withBuyerUrl(out, ctx, { inApp: toolArgs.opens_in_app === true });
     }
     // `start_purchase` (native MCP only; dark unless ORCHESTRATED_PURCHASE_TOOL_ENABLED, read per call). Off, the
     // name falls through to the op lookup below and is an unknown tool, exactly as before it existed.

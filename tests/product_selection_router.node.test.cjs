@@ -231,6 +231,7 @@ test('transfer ("Open in browser") answers a 5-minute launch link for the same s
   const moved = await f.post(f.a, { action: 'transfer' }, opened.body.session);
   assert.equal(moved.body.state, 'transfer');
   const [path, frag] = moved.body.url.split('#s=');
+  // Exactly the page: never the agent's `?in_app=1`, so the offer does not follow the buyer into the real browser.
   assert.equal(path, `${ORIGIN}/agenpaz/s/${SEL}`);
   const claims = JSON.parse(Buffer.from(frag.split('.')[1], 'base64url').toString());
   assert.equal(claims.exp - claims.iat, 300);
@@ -277,6 +278,15 @@ test('the page: a static shell on the AgenPas host only, strict CSP, no store, n
     assert.equal(asset.status, 200, name);
     assert.match(asset.headers['content-type'], type);
   }
+  // The agent's in-app marker (step 6) is read by the page script only: the same shell, nothing from it in the page.
+  const inApp = await request(f.a).get(`/agenpaz/s/${SEL}?in_app=1`).set('Host', 'buyer.example');
+  assert.equal(inApp.status, 200);
+  assert.equal(inApp.text, page.text);
+  for (const id of ['toBrowser', 'finishToBrowser', 'transfer', 'transferUrl', 'copy', 'openBrowser', 'notNow']) {
+    assert.match(page.text, new RegExp(`id="${id}"`), id);
+  }
+  assert.match(page.text, /id="toBrowser" class="aux to-browser" hidden/);
+  assert.match(page.text, /id="openBrowser" class="action" target="_blank" rel="noreferrer" hidden/);
   assert.equal((await request(f.a).get(`/agenpaz/s/${SEL}`).set('Host', 'api.example')).status, 404);
   const off = f.app({ ...ENV, AGENT_PRODUCT_SELECTION_ENABLED: '0' });
   assert.equal((await request(off).get(`/agenpaz/s/${SEL}`).set('Host', 'buyer.example')).status, 404);

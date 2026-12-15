@@ -6,6 +6,11 @@
 // an embedded WebView that drops cookies still works. Both are kept in sessionStorage so a reload resumes; when
 // sessionStorage is unavailable the fragment is left in place instead, so a reload can open again.
 //
+// IN AN AGENT'S APP (step 6). `?in_app=1` on the link means the agent opened it in its own in-app browser or WebView,
+// where card and passkey screens can fail: the page then offers "Open in your browser" (a 5-minute link for this
+// selection, from the `transfer` action, to open or copy). Display only: it grants nothing. The transfer link never
+// carries it, so the offer does not follow the buyer into the real browser.
+//
 // NAVIGATION. The page posts only to its own selection's API and navigates only to the checkout URL the API answers
 // (the AgenPas purchase page on this same origin). It never follows a product or photo URL.
 'use strict'
@@ -49,11 +54,12 @@
       /* the fragment stays in place instead */
     }
   }
-  const auth = load() // { launch, session }
+  const auth = load() // { launch, session, inApp }
   const fromLink = new URLSearchParams(location.hash.slice(1)).get('s')
   if (fromLink) {
     if (fromLink !== auth.launch) auth.session = null
     auth.launch = fromLink
+    auth.inApp = new URLSearchParams(location.search).get('in_app') === '1'
     save()
     // Keep the token out of the address bar (and out of a screenshot or a copied URL) once it is stored.
     if (store) history.replaceState(null, '', location.pathname)
@@ -379,6 +385,7 @@
     document.querySelector('#finish p').textContent = message
     byId('retry').textContent = retry
     byId('retry').hidden = !retry
+    byId('finishToBrowser').hidden = true
     const link = byId('next')
     link.hidden = !next
     link.removeAttribute('href')
@@ -419,18 +426,21 @@
     if (result.state === 'checkout' && checkoutOnly(result.url)) {
       const next = { url: result.url, label: 'Continue to checkout' }
       finish('Item approved', 'Review delivery, taxes and the final total before paying. No charge has been made.', '', next)
+      offerBrowser(byId('finishToBrowser'))
       // Straight on after the tap (the one action); a returning buyer taps the link.
       if (action === 'approve') location.assign(result.url)
       return
     }
     if (result.state === 'closed') return finish('Selection canceled', 'No order was placed.')
     if (result.state === 'expired') return finish('Link expired', 'Ask your agent for a new link.')
-    if (result.state === 'check_status')
-      return finish(
+    if (result.state === 'check_status') {
+      finish(
         'Check your purchase status',
         'We are confirming your checkout. Check again in a moment. Do not start another order.',
         'Check status',
       )
+      return offerBrowser(byId('finishToBrowser'))
+    }
     if (!['choose_variant', 'verified_offer'].includes(result.state))
       return finish('Selection unavailable', 'Return to your agent to check this request.')
     data = result
@@ -459,6 +469,7 @@
     byId('loading').hidden = true
     byId('finish').hidden = true
     byId('screen').hidden = false
+    offerBrowser(byId('toBrowser'))
     groups()
     const matching = rows.filter((r) => match(r, picks))
     const preview =
@@ -511,12 +522,14 @@
         // Another tab or a store change moved the selection on: show it as it is now.
         staleRetry = true
         return send('read', {}, 'This selection changed. Please check it again.')
-      } else if (approving)
+      } else if (approving) {
         finish(
           'Check your purchase status',
           'We could not confirm the handoff to checkout. Check again before starting another order.',
           'Check status',
         )
+        offerBrowser(byId('finishToBrowser'))
+      }
       else finish('Couldn’t load the selection', 'Check your connection and try again.', 'Try again')
     } finally {
       busy = false
@@ -544,6 +557,115 @@
       else finish('Couldn’t load the selection', 'Check your connection and try again.', 'Try again')
     }
   }
+
+  // ---- Open in your browser (step 6) ----------------------------------------------------------------------------
+  function offerBrowser(button) {
+    button.hidden = auth.inApp !== true
+  }
+  const TRANSFER_PREFIX = location.origin + '/agenpaz/s/' + SEL + '#s='
+  let transferGeneration = 0,
+    transferTimer,
+    copiedTimer
+  function transferState({ status = '', url = '', retry = false }) {
+    byId('transferStatus').textContent = status
+    byId('transferUrl').value = url
+    byId('copyRow').hidden = !url
+    const link = byId('openBrowser')
+    link.hidden = !url
+    if (url) link.href = url
+    else link.removeAttribute('href')
+    byId('transferRetry').hidden = !retry
+    byId('copy').textContent = 'Copy'
+    byId('copy').classList.remove('copied')
+  }
+  function linkExpiry(url) {
+    // The token's own expiry (`v1.<payload>.<mac>`): at most 5 minutes, sooner when the selection ends first.
+    try {
+      const payload = url.slice(TRANSFER_PREFIX.length).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+      const exp = JSON.parse(atob(payload)).exp
+      if (Number.isSafeInteger(exp)) return exp * 1000
+    } catch {
+      /* fall back to the 5 minutes the server gives */
+    }
+    return Date.now() + 5 * 60 * 1000
+  }
+  async function getTransferLink() {
+    const generation = ++transferGeneration
+    clearTimeout(transferTimer)
+    transferState({ status: 'Getting a link…' })
+    try {
+      const result = await request({ action: 'transfer' })
+      if (generation !== transferGeneration) return
+      if (!result || result.state !== 'transfer' || typeof result.url !== 'string' || !result.url.startsWith(TRANSFER_PREFIX))
+        throw Error('Transfer unavailable')
+      transferState({ url: result.url })
+      transferTimer = setTimeout(
+        () => {
+          if (generation === transferGeneration) transferState({ status: 'This link expired.', retry: true })
+        },
+        Math.max(0, Math.min(2147483647, linkExpiry(result.url) - Date.now())),
+      )
+    } catch (err) {
+      if (generation !== transferGeneration) return
+      transferState({
+        status:
+          err && err.status === 401
+            ? 'This selection’s link has expired. Ask your agent for a new link.'
+            : 'Couldn’t get a link. Check your connection and try again.',
+        retry: !(err && err.status === 401),
+      })
+    }
+  }
+  function openTransfer() {
+    byId('transfer').showModal()
+    getTransferLink()
+  }
+  function closeTransfer() {
+    transferGeneration++
+    clearTimeout(transferTimer)
+    clearTimeout(copiedTimer)
+    transferState({}) // the link leaves the page with the sheet
+  }
+  async function copyLink() {
+    const input = byId('transferUrl')
+    const url = input.value
+    if (!url) return
+    let copied = false
+    try {
+      await navigator.clipboard.writeText(url)
+      copied = true
+    } catch {
+      // Embedded views often have no clipboard API: select the text and try the older command.
+      input.focus()
+      input.select()
+      try {
+        copied = document.execCommand('copy')
+      } catch {
+        copied = false
+      }
+    }
+    if (input.value !== url) return
+    if (!copied) {
+      input.focus()
+      input.select()
+      byId('transferStatus').textContent = 'Press and hold the link to copy it.'
+      return
+    }
+    byId('copy').textContent = 'Copied'
+    byId('copy').classList.add('copied')
+    byId('transferStatus').textContent = 'Link copied. Paste it into Safari or Chrome.'
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      byId('copy').textContent = 'Copy'
+      byId('copy').classList.remove('copied')
+    }, 2500)
+  }
+  byId('toBrowser').onclick = openTransfer
+  byId('finishToBrowser').onclick = openTransfer
+  byId('copy').onclick = copyLink
+  byId('transferRetry').onclick = getTransferLink
+  byId('notNow').onclick = () => byId('transfer').close()
+  byId('transfer').addEventListener('close', closeTransfer)
 
   approve.onclick = () => {
     if (data.state === 'verified_offer' && data.variant_id === exact()?.id) send('approve', { confirmed: true })

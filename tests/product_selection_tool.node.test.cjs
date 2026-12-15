@@ -100,6 +100,24 @@ test('a new selection: canonical URL and the verified buyer ref go to the backen
   assert.equal(out.link_expires_at, v.claims.exp);
 });
 
+test('opens_in_app: true adds ?in_app=1 to the link only; it is not sent to the backend; a non-boolean is refused', async t => {
+  const f = await fixture(t);
+  const inApp = await f.call({ ...args, opens_in_app: true });
+  const [path, token] = inApp.buyer_url.split('#s=');
+  assert.equal(path, `${ORIGIN}/agenpaz/s/${SEL}?in_app=1`);
+  assert.equal(verifySelectionToken(token, { kind: KIND.launch, selectionId: SEL, aud: ORIGIN, secret: SECRET }).ok, true);
+  assert.equal('opens_in_app' in f.state.calls[0].body, false);
+  for (const value of [false, undefined]) {
+    const out = await f.call(value === undefined ? args : { ...args, opens_in_app: value });
+    assert.equal(out.buyer_url.split('#s=')[0], `${ORIGIN}/agenpaz/s/${SEL}`, String(value));
+  }
+  assert.equal(f.state.calls.length, 3);
+  for (const value of ['true', 1, null]) {
+    assert.equal((await f.error('create_product_selection', { ...args, opens_in_app: value })).code, 'OPERATION_NOT_ALLOWED', String(value));
+  }
+  assert.equal(f.state.calls.length, 3);
+});
+
 test('a replay is not re-checked; started answers its purchase_id; closed has no link', async t => {
   const f = await fixture(t, { answer: [200, row({ status: 'started', phase: 'started', purchase_id: 'ap_' + '1'.repeat(24) })] });
   const started = await f.call(args);
