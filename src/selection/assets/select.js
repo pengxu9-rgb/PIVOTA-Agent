@@ -408,7 +408,8 @@
   }
 
   function checkoutOnly(url) {
-    return typeof url === 'string' && url.startsWith(location.origin + '/agenpas/p/')
+    // The checkout page under its buyer-facing path (gw#2730) or the one links carried before it.
+    return typeof url === 'string' && (url.startsWith(location.origin + '/agenpaz/p/') || url.startsWith(location.origin + '/agenpas/p/'))
   }
 
   const REFUSAL_COPY = {

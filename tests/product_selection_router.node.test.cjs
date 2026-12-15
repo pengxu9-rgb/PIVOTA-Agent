@@ -116,7 +116,7 @@ function fixture({ quoteUnit, approveLost = false, images = true } = {}) {
       } : undefined,
       mintCheckoutLink: (input) => {
         minted.push(input);
-        return `${ORIGIN}/agenpas/p/${input.purchaseId}#t=fixture`;
+        return `${ORIGIN}/agenpaz/p/${input.purchaseId}#t=fixture`;
       },
     }));
     return a;
@@ -165,7 +165,7 @@ test('open -> choose -> verified offer -> approve -> AgenPas checkout, across tw
   assert.equal(selected.body.unit_minor, 4200);
   assert.equal(selected.body.option, '50 ml'); // the store's name, which the approval hash covers
   const approved = await f.post(f.a, { action: 'approve', version: selected.body.version, confirmed: true }, selected.body.session);
-  assert.deepEqual([approved.body.state, approved.body.url], ['checkout', `${ORIGIN}/agenpas/p/${AP}#t=fixture`]);
+  assert.deepEqual([approved.body.state, approved.body.url], ['checkout', `${ORIGIN}/agenpaz/p/${AP}#t=fixture`]);
   assert.deepEqual(f.minted.at(-1), { purchaseId: AP, agentId: AGENT, userRef: USER });
   const sent = f.calls.find((c) => c[0] === 'approve')[1];
   assert.equal(sent.variant_id, '102');
@@ -204,7 +204,7 @@ test('a lost approve answer: the page shows check_status, and a read on another 
   const lost = await f.post(f.a, { action: 'approve', version: selected.body.version, confirmed: true }, selected.body.session);
   assert.equal(lost.body.state, 'check_status');
   const read = await f.post(f.b, { action: 'read' }, lost.body.session);
-  assert.deepEqual([read.body.state, read.body.url], ['checkout', `${ORIGIN}/agenpas/p/${AP}#t=fixture`]);
+  assert.deepEqual([read.body.state, read.body.url], ['checkout', `${ORIGIN}/agenpaz/p/${AP}#t=fixture`]);
 });
 
 test('tokens: a session is required after open; replayed launch links keep working until expiry; wrong selection, user or kind is refused', async () => {
