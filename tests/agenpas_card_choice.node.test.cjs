@@ -451,7 +451,7 @@ test('fixture card_choice: the choice, the other card confirmed, then the approv
   const start = await request(a, 'localhost:4000').get('/agenpas/dev/start?scenario=card_choice');
   const loc = new URL(start.headers.location, 'http://localhost');
   const id = SCENARIOS.card_choice.id;
-  assert.equal(loc.pathname, `/agenpas/p/${id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${id}`);
   const t = new URLSearchParams(loc.hash.slice(1)).get('t');
   const get = () => request(a, 'localhost:4000').get(`/agenpas/api/p/${id}`).set('X-Agenpas-Link', t);
   const send = (handle) => request(a, 'localhost:4000').post(`/agenpas/api/p/${id}/card-choice`).set('X-Agenpas-Link', t)

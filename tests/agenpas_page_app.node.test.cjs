@@ -60,7 +60,7 @@ class El {
   }
 }
 
-function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl, search = '' } = {}) {
+function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl, search = '', pathname } = {}) {
   const clock = { t: T0 };
   const timers = [];
   let nextId = 1;
@@ -83,7 +83,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   assistant.hidden = true;
   const assistantName = new El('bdi');
   const pageElements = { app, 'checkout-assistant': assistant, 'checkout-assistant-name': assistantName };
-  const location = { origin: 'https://agenpas.example', pathname: `/agenpas/p/${PID}`, search, hash, assign(u) { location.assigned = u; } };
+  const location = { origin: 'https://agenpas.example', pathname: pathname || `/agenpas/p/${PID}`, search, hash, assign(u) { location.assigned = u; } };
   const window = {
     location,
     innerWidth: desktop ? 1280 : 390,
@@ -188,6 +188,16 @@ function bareView(over = {}) {
     ...over,
   };
 }
+
+test('the buyer-facing /agenpaz/p/ path reads the same id; the API stays /agenpas/api/p/', async () => {
+  const h = harness({ pathname: `/agenpaz/p/${PID}`, answers: [{ status: 200, body: view() }] });
+  h.start();
+  await settle();
+  assert.deepEqual(h.replaced, [`/agenpaz/p/${PID}`]);
+  assert.equal(h.fetches.length, 1);
+  assert.equal(h.fetches[0].url, `/agenpas/api/p/${PID}`);
+  assert.equal(h.fetches[0].init.headers['X-Agenpas-Link'], TOKEN);
+});
 
 test('the token comes from the fragment, the fragment is cleared, and it travels only in the header', async () => {
   const h = harness({ answers: [{ status: 200, body: view() }] });
@@ -2877,3 +2887,12 @@ test('in an agent\'s app: not offered once the purchase is final, nor on Shop Pa
   }
 });
 
+
+test('in an agent\'s app on /agenpaz/p/: the browser link keeps the path the page was opened on', async () => {
+  const h = harness({ search: '?in_app=1', pathname: `/agenpaz/p/${PID}`, answers: [{ status: 200, body: view() }] });
+  h.start();
+  await settle();
+  for (const fn of inAppOpen(h).listeners.click) fn();
+  const [input] = h.document.body.children[0].all((n) => n.tagName === 'INPUT');
+  assert.equal(input.value, `https://agenpas.example/agenpaz/p/${PID}#t=${TOKEN}`);
+});
