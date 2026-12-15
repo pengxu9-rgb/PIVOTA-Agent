@@ -158,9 +158,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const apiKey = headerValue(supplied, 'X-API-Key');
     const userJwt = headerValue(supplied, 'X-Agent-User-JWT');
-    if (!apiKey || !userJwt) return null;
+    const oauth = headerValue(supplied, 'X-Pivota-Purchase-OAuth');
+    if (!apiKey || Boolean(userJwt) === Boolean(oauth)) return null;
+    const buyer = oauth ? { 'X-Pivota-Purchase-OAuth': oauth } : { 'X-Agent-User-JWT': userJwt };
     const out = {
-      'X-API-Key': apiKey, 'X-Agent-User-JWT': userJwt, Accept: 'application/json', 'Content-Type': 'application/json',
+      'X-API-Key': apiKey, ...buyer, Accept: 'application/json', 'Content-Type': 'application/json',
     };
     const authorization = headerValue(supplied, 'Authorization');
     if (authorization) out.Authorization = authorization;
@@ -252,9 +254,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
-    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
+    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2)
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
-      return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail };
+      return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,
+        ...(headers['X-Pivota-Purchase-OAuth'] ? {
+          consent_mode: parsed.consent_mode, consent_required: parsed.consent_required, consent_version: parsed.consent_version,
+        } : {}) };
     }
     if (!prepare && status === 202) {
       const purchaseId = isPlainObject(parsed) ? parsed.purchase_id : undefined;

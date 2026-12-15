@@ -137,7 +137,7 @@ export const START_PURCHASE_INPUT_SCHEMA = Object.freeze({
     expected_currency: { type: "string", pattern: "^[A-Z]{3}$" },
     consent_version: {
       type: "string", minLength: 1, maxLength: CONSENT_MAX_CHARS,
-      description: "The version tag of the purchase terms the buyer accepted. Required: no purchase is opened without the buyer's consent.",
+      description: "When prepare_purchase returns consent_mode hosted, copy its consent_version unchanged. This identifies offered terms only. The buyer accepts on AgenPas. Otherwise use only the exact version from the connected app’s verified record of the buyer’s acceptance of purchase terms. Never infer it from purchase approval, invent a value or ask the buyer for a version. If unavailable, stop before calling this tool.",
     },
     customer_email: {
       type: "string",

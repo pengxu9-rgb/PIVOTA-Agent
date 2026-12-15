@@ -9,6 +9,41 @@ ask for the buyer's card number.
 Code: `mcp-server/src/orchestratedPurchaseTool.js`, `src/services/agentPurchaseCreateClient.js`, wired into
 `mcp-server/src/commerceToolSurface.js` and `src/server.js`.
 
+## ChatGPT discovery and purchase credentials
+
+Connect to `https://commerce.mcp.pivota.cc/mcp` with OAuth. The anonymous
+`https://mcp.pivota.cc/mcp` lists catalog tools only. Check authenticated
+`tools/list` for both names and the URL fields, then test a read-only prepare.
+### Opt-in native OAuth purchase access
+
+The backend must already support hosted consent for OAuth purchases. Deploy the
+worker guard and schema before allowing new purchases. Use a dedicated pilot
+agent and a provisioned confidential client bound to that agent through the
+backend's `scripts/agent_oauth_client.py`. Use the exact callback shown by the
+ChatGPT connector. Enter the client credentials in Advanced OAuth settings and
+authorize with a signed-in Pivota account. A guest grant cannot buy.
+
+Configure `MCP_PURCHASE_CLIENT_ID`, `MCP_PURCHASE_AGENT_ID` and
+`MCP_PURCHASE_RESOURCE=https://commerce.mcp.pivota.cc/mcp` on both services.
+The gateway also needs `MCP_PURCHASE_ISSUER=https://api.pivota.cc` and a secret
+binding for `MCP_PURCHASE_AGENT_KEY` scoped to that partner. Keep the key,
+client secret and tokens out of prompts and logs. Enable
+`MCP_PURCHASE_OAUTH_ENABLED=1` on the backend first, then on the gateway.
+The normal purchase, consent, worker and pilot gates below still apply.
+
+After refreshing ChatGPT tools, run prepare with a known US variant. Require
+`consent_mode=hosted`, `consent_required=true` and the backend's
+`consent_version`. Show the selection and price. Only after confirmation,
+echo that version unchanged with the address and email, omitting
+`payment_preference`. This is the offered version. Only the buyer can accept on
+AgenPas. Hosted shipping and catalog-ID starts are outside this OAuth flow.
+A new start with stale terms must be prepared again. For uncertain starts,
+retry the exact request and key before changing anything. Keep the client and
+credential binding active while purchases are open so the same owner can poll.
+
+Ordinary partner JWT starts still require a verified prior acceptance record.
+Never infer acceptance from a price confirmation.
+
 ## Switches (all default off)
 
 | Switch | What it does |

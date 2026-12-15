@@ -32268,12 +32268,18 @@ function merchantVariantSourcingBrands() {
 // The rail-neutral purchase read behind get_order for `pp_` ids (pivota-backend payment orchestration P0,
 // docs/agent_purchases_routes.md). Built once; the dial is read per call in buildReadAgentPurchase, so it is
 // live. Same auth rule as the Reap client: the CALLER's agent key and buyer token, never the internal key.
+const mcpPurchaseIdentity = require('./services/mcpPurchaseIdentity');
+function purchaseAuthHeaders() {
+  return mcpPurchaseIdentity.purchaseHeaders(() =>
+    buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }));
+}
+
 function buildAgentPurchaseReadClient(log, deps = {}) {
   const { createAgentPurchaseReadClient } = require('./services/agentPurchaseReadClient');
   return createAgentPurchaseReadClient({
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
-    authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    authHeaders: purchaseAuthHeaders,
     logger: log,
   });
 }
@@ -32286,7 +32292,7 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
   return createAgentPurchaseCreateClient({
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
-    authHeaders: () => buildInvokeUpstreamAuthHeaders({ allowInternalFallback: false, forwardBuyerRef: false }),
+    authHeaders: purchaseAuthHeaders,
     // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
@@ -35668,12 +35674,15 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             const sessionContext = mcpOAuthOutcome.mode === 'oauth'
               ? buildOAuthCommerceCtx(req, mcpOAuthOutcome)
               : await deriveStrictCommerceCtxAsync(req);
-            let out = await adapter.handleJsonRpc(withMcpToolCallObserver({
-              headers: req.headers || {},
-              body: req.body,
-              authInfo: buildStrictSessionAuthInfo(req, sessionContext),
-              sessionContext,
-            }, toolCallRecorder));
+            let out = await mcpPurchaseIdentity.withPurchaseIdentity(
+              { req, outcome: mcpOAuthOutcome, door, session: sessionContext },
+              verified => adapter.handleJsonRpc(withMcpToolCallObserver({
+                headers: req.headers || {},
+                body: req.body,
+                authInfo: buildStrictSessionAuthInfo(req, verified),
+                sessionContext: verified,
+              }, toolCallRecorder)),
+            );
             // A listed synthetic caller is shown only the tools it may call: an LLM simulator would otherwise
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);

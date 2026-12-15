@@ -31,7 +31,7 @@ const LINK_FIELDS = {
 };
 export const PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
-  description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the stored item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase.",
+  description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,
@@ -155,7 +155,7 @@ export function purchaseLinkSelector(args) {
   return selector;
 }
 
-export async function preparePurchase(args, client) {
+export async function preparePurchase(args, client, hosted = false) {
   const selector = purchaseLinkSelector(args);
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
@@ -179,7 +179,9 @@ export async function preparePurchase(args, client) {
       || selection.quantity !== body.quantity || selection.market !== body.market_country || selection.currency !== "USD"
       || !name(product_name) || !name(variant_title)) throw unavailable();
   // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
-  return { selection: {
+  if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||
+      typeof result.consent_version !== "string" || !/^[!-~]{1,32}$/.test(result.consent_version))) throw unavailable();
+  return { ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}), selection: {
     merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
     product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,
   } };

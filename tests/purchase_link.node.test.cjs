@@ -676,3 +676,68 @@ for (const [label, overrides] of [
     assert.deepEqual(created[0].body.payment_preference, { rail: 'a2a', source: 'link_policy' });
   });
 }
+
+test('native discovery can succeed while OAuth alone cannot prepare or start', async t => {
+  const { state, surface } = await fixture(t);
+  const rpc = await nativeAdapter(surface);
+  const context = { user_ref: 'user_a', acp_session_id: 'session_a', identity_source: 'mcp_oauth' };
+  state.auth = { Authorization: 'Bearer fixture' };
+  const tools = await rpc(null, null, context);
+  assert.ok(tools.find(tool => tool.name === 'prepare_purchase'));
+  const schema = tools.find(tool => tool.name === 'start_purchase').inputSchema;
+  assert.match(schema.properties.consent_version.description, /verified record/);
+  for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+    const denial = (await rpc(name, args, context)).error;
+    assert.equal(denial.code, 'USER_AUTH_REQUIRED');
+    assert.match(denial.message, /no verified purchase partner/);
+    assert.equal((await rpc(name, args, { ...session, user_ref: '' })).error.code, 'USER_AUTH_REQUIRED');
+    assert.equal((await rpc(name, args, { ...session, acp_session_id: '' })).error.code, 'USER_AUTH_REQUIRED');
+    assert.equal((await rpc(name, args, { ...context, agent_id: "partner_a" })).error.detail.reason, "agent_api_key_required");
+  }
+  assert.equal(state.calls.length, 0);
+});
+
+test('scoped OAuth prepare, pending start and owner read use only the bound purchase credentials', async t => {
+  const bridge = require('../src/services/mcpPurchaseIdentity');
+  const { state, surface } = await fixture(t);
+  const rpc = await nativeAdapter(surface);
+  const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_AGENT_KEY: 'dedicated',
+    MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'partner_a',
+    MCP_PURCHASE_ISSUER: 'https://auth.example', MCP_PURCHASE_RESOURCE: 'https://commerce.example/mcp' };
+  const claims = { iss: env.MCP_PURCHASE_ISSUER, aud: env.MCP_PURCHASE_RESOURCE, client_id: 'client',
+    token_type: 'access', scope: 'pivota.checkout', jti: 'nonce', sub: 'alice' };
+  const request = (name, args, changes = {}) => ({
+    door: 'mcp', session: { user_ref: 'user_a', identity_source: 'mcp_oauth' },
+    outcome: { mode: 'oauth', claims: { ...claims, ...changes } },
+    req: { headers: { authorization: 'Bearer fixture-token' },
+      body: { method: 'tools/call', params: { name, arguments: args } } },
+  });
+  Object.defineProperty(state, 'auth', { get: () => bridge.purchaseHeaders(() => ({})) });
+  const call = (name, args) => bridge.withPurchaseIdentity(request(name, args), ctx => rpc(name, args, ctx), env);
+  Object.assign(state.prepare[1], { consent_mode: 'hosted', consent_required: true, consent_version: 'offered-v1' });
+  const result = await call('prepare_purchase', prepare);
+  assert.equal(result.consent_version, 'offered-v1');
+  assert.equal(result.consent_required, true);
+  assert.equal(result.selection.unit_price_minor, 1234);
+  await call('start_purchase', { ...start, consent_version: result.consent_version });
+  assert.deepEqual(state.calls.map(c => c.route), ['prepare', 'create', 'read']);
+  for (const { headers } of state.calls) {
+    assert.equal(headers['X-API-Key'], 'dedicated');
+    assert.equal(headers['X-Pivota-Purchase-OAuth'], 'fixture-token');
+    assert.equal(headers['X-Agent-User-JWT'], undefined);
+  }
+  assert.deepEqual(state.auth, {});
+  delete state.prepare[1].consent_version;
+  assert.equal((await call('prepare_purchase', prepare)).error.code, 'MERCHANT_UNAVAILABLE');
+  for (const change of [{ sub: 'mcpguest_1' }, { client_id: 'other' }, { iss: 'other' },
+    { aud: 'other' }, { scope: 'pivota.account' }, { jti: '' }]) {
+    bridge.withPurchaseIdentity(request('prepare_purchase', prepare, change), ctx => {
+      assert.equal(ctx.agent_id, undefined);
+      assert.deepEqual(state.auth, {});
+    }, env);
+  }
+  for (const input of [request('start_purchase', {}), request('create_checkout_session', {}),
+    { ...request('prepare_purchase', prepare), door: 'ucp_mcp' }]) {
+    bridge.withPurchaseIdentity(input, () => assert.deepEqual(state.auth, {}), env);
+  }
+});
