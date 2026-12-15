@@ -11,6 +11,8 @@
   var view = null;
   var busy = false;
   var picks = {}; // line_no -> [value|null, ...], the buyer's current picks (saved as a draft on every tap)
+  var poll = null; // the next read while orders are being placed
+  var POLL_MS = 5000;
 
   var REASONS = {
     price_mismatch: 'A price changed at {store}. Check the item again.',
@@ -19,6 +21,8 @@
     variant_out_of_stock: 'That option is sold out at {store}. Choose another or remove the store.',
     buyer_removed: 'You removed this store.',
     product_unreadable: '{store} didn’t show this item. Remove the store to go on.',
+    approval_expired: 'Not placed: the approval ran out. Nothing was charged.',
+    buyer_skipped: 'Skipped. Nothing was charged.',
     not_available: '{store} can’t sell this item through checkout. Choose another option or remove the store.',
   };
 
@@ -183,14 +187,66 @@
     return box;
   }
 
+  /** One store's row while orders are placed, or its own approval when it asked more than its limit (M4). */
+  function placingNode(store) {
+    if (store.state === 'paused' && typeof store.asked_minor === 'number') {
+      var box = el('section', 'store paused');
+      box.appendChild(el('h2', 'paused-title', store.merchant + ' costs more than you approved'));
+      box.appendChild(el('p', 'reason', 'Its total is ' + money(store.asked_minor) + ', over your ' + money(store.limit_minor)
+        + ' limit for this store. Nothing was charged at ' + store.merchant + '.'));
+      var yes = el('button', 'action', 'Approve ' + money(store.asked_minor) + ' for ' + store.merchant);
+      yes.disabled = busy;
+      yes.addEventListener('click', function () { act({ action: 'reapprove_store', store_no: store.store_no, store_version: store.version }); });
+      var skip = el('button', 'aux', 'Skip ' + store.merchant);
+      skip.disabled = busy;
+      skip.addEventListener('click', function () { act({ action: 'skip_store', store_no: store.store_no, store_version: store.version }); });
+      box.appendChild(yes);
+      box.appendChild(skip);
+      return box;
+    }
+    var row = el('div', 'store-row ' + store.state);
+    var left = el('div');
+    left.appendChild(el('span', 'merchant', store.merchant));
+    var detail = {
+      placed: 'The store emails your confirmation.',
+      placing: 'Up to ' + money(store.limit_minor),
+      approved: 'Up to ' + money(store.limit_minor),
+      failed: 'This order didn’t go through.',
+      skipped: words(store.reason, store.merchant),
+    }[store.state];
+    if (detail) left.appendChild(el('p', 'detail', detail));
+    row.appendChild(left);
+    row.appendChild(el('span', 'badge', { placed: 'Placed', placing: 'Placing…', approved: 'Placing…', failed: 'Didn’t go through', skipped: 'Not placed' }[store.state] || ''));
+    return row;
+  }
+
+  function renderPlacing() {
+    $('loading').hidden = true;
+    $('screen').hidden = true;
+    $('finish').hidden = true;
+    $('placing').hidden = false;
+    var approved = (view.stores || []).filter(function (s) { return typeof s.limit_minor === 'number'; });
+    var placed = approved.filter(function (s) { return s.state === 'placed'; }).length;
+    var done = view.state === 'done';
+    $('placingTitle').textContent = done ? 'Your orders' : 'Placing your orders';
+    $('placingLede').textContent = placed + ' of ' + approved.length + (approved.length === 1 ? ' order placed' : ' orders placed');
+    var list = $('placingStores');
+    list.textContent = '';
+    approved.forEach(function (s) { list.appendChild(placingNode(s)); });
+    $('placingNote').textContent = done ? 'Nothing more can be charged under this approval.'
+      : 'This page updates on its own. Unused limit is released when every order finishes.';
+    if (poll) clearTimeout(poll);
+    poll = done ? null : setTimeout(function () {
+      poll = null;
+      if (!busy) call({ action: 'read' }).then(function (answer) { if (answer.ok) { view = answer.data; render(); } });
+    }, POLL_MS);
+  }
+
   function render() {
     if (!view) return;
+    if (view.state === 'placing' || view.state === 'done') return renderPlacing();
     if (view.state === 'closed') return finish('This basket is closed', 'No order was placed.');
     if (view.state === 'expired') return finish('This link has expired', 'Ask in your chat for a new link. No order was placed.');
-    if (view.state === 'approved') {
-      return finish('Approved', 'You approved up to ' + money(view.total_limit_minor) + '. Each store places its own order; '
-        + 'you’ll get each store’s confirmation email.', view.stores);
-    }
     $('loading').hidden = true;
     $('screen').hidden = false;
     var open = openStores();

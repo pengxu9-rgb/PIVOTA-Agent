@@ -79,3 +79,15 @@ dialog .action { margin-bottom: 8px; }
   main { padding-top: 48px; }
   #bar { position: static; margin: 16px 0 0; border: 1px solid var(--line); border-radius: 14px; }
 }
+
+#placing h1 { margin-bottom: 4px; }
+#placing #placingLede { color: var(--muted); margin-bottom: 16px; }
+#placingStores .store-row { align-items: flex-start; gap: 12px; }
+#placingStores .detail { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.badge { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.store-row.placed .badge { color: #1d6b3a; }
+.store-row.failed .badge, .store-row.skipped .badge { color: var(--muted); }
+.store.paused { border-color: #e2b38c; background: #fffaf5; margin: 8px 0; }
+.paused-title { font-size: 16px; margin-bottom: 6px; }
+.store.paused .action { margin: 12px 0 4px; }
+#placingNote { margin-top: 16px; }

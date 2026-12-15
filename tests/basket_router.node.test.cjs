@@ -49,8 +49,8 @@ function fixture({ checkPrice = {} } = {}) {
   const b = {
     basket_id: BSK, agent_id: AGENT, gateway_user_ref: USER, status: 'awaiting_buyer', phase: 'choosing', version: 1,
     expires_at: T0 / 1000 + 86400, lines,
-    stores: [{ store_no: 1, merchant_domain: 'goods.example', state: 'pending', reason: null, purchase_id: null, limit_minor: null },
-      { store_no: 2, merchant_domain: 'shop.example', state: 'pending', reason: null, purchase_id: null, limit_minor: null }],
+    stores: [{ store_no: 1, merchant_domain: 'goods.example', state: 'pending', reason: null, purchase_id: null, limit_minor: null, version: 1, asked_minor: null },
+      { store_no: 2, merchant_domain: 'shop.example', state: 'pending', reason: null, purchase_id: null, limit_minor: null, version: 1, asked_minor: null }],
     page: {}, checks: {}, approval: null, terms: null,
   };
   const calls = [];
@@ -113,6 +113,27 @@ function fixture({ checkPrice = {} } = {}) {
       bump('approved');
       return { kind: 'ok', status: 200, body: view() };
     },
+    async reapproveStore(id, agentId, storeNo, body) {
+      calls.push(['reapprove', storeNo, body]);
+      const s = b.stores.find((x) => x.store_no === storeNo);
+      if (s.state !== 'paused' || s.version !== body.store_version) return { kind: 'refused', status: 409, code: 'basket_stale' };
+      if (body.limit_minor !== s.asked_minor) return { kind: 'refused', status: 409, code: 'basket_changed' };
+      Object.assign(s, { state: 'approved', limit_minor: s.asked_minor, asked_minor: null, reason: null, version: s.version + 1 });
+      return { kind: 'ok', status: 200, body: view() };
+    },
+    async skipStore(id, agentId, storeNo, body) {
+      calls.push(['skip', storeNo, body]);
+      const s = b.stores.find((x) => x.store_no === storeNo);
+      if (s.state !== 'paused' || s.version !== body.store_version) return { kind: 'refused', status: 409, code: 'basket_stale' };
+      Object.assign(s, { state: 'skipped', asked_minor: null, reason: 'buyer_skipped', version: s.version + 1 });
+      return { kind: 'ok', status: 200, body: view() };
+    },
+  };
+  // What the placing driver does (backend jobs/agent_product_basket_place.py), done by the test by hand.
+  const placeStore = (storeNo, state, extra = {}) => {
+    const s = b.stores.find((x) => x.store_no === storeNo);
+    Object.assign(s, { state, version: s.version + 1, ...extra });
+    if (b.phase === 'approved') bump('placing');
   };
   const fetchStore = async (url) => {
     store.reads++;
@@ -140,7 +161,7 @@ function fixture({ checkPrice = {} } = {}) {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body;
   }
-  return { a, app, post, launch, opened, b, store, calls, clock };
+  return { a, app, post, launch, opened, b, store, calls, clock, placeStore };
 }
 
 const lineOf = (v, no) => v.stores.flatMap((s) => s.lines).find((l) => l.line_no === no);
@@ -198,7 +219,9 @@ test('choose, check every store, approve once: the backend gets the limits it co
   assert.equal(lineOf(v, 3).unit_minor, 500);
   r = await f.post(f.a, { action: 'approve', version: v.version, confirmed: true }, v.session);
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.state, 'approved');
+  assert.equal(r.body.state, 'placing', 'after the approval the page follows each store');
+  assert.deepEqual(r.body.stores.map((s) => [s.merchant, s.state, s.limit_minor]),
+    [['goods.example', 'approved', 2840], ['shop.example', 'approved', 3760]]);
   assert.equal(r.body.total_limit_minor, 6600);
   const sent = f.calls.find((c) => c[0] === 'approve')[1];
   assert.deepEqual(sent.limits, { 1: 2840, 2: 3760 });
@@ -206,7 +229,7 @@ test('choose, check every store, approve once: the backend gets the limits it co
   assert.equal(sent.consent_version, 'agenpaz-basket-v1');
   const again = await f.post(f.a, { action: 'approve', version: r.body.version, confirmed: true }, r.body.session);
   assert.equal(f.calls.filter((c) => c[0] === 'approve').length, 1, 'an approved basket is shown, never approved twice');
-  assert.equal(again.body.state, 'approved');
+  assert.equal(again.body.state, 'placing');
 });
 
 test('the check refuses an incomplete pick before the backend, and a priced line that disagrees with the store', async () => {
@@ -300,4 +323,55 @@ test('"Change an option" goes back from the approval screen with every pick kept
   assert.equal(back.state, 'choose');
   assert.deepEqual([lineOf(back, 1).picks, lineOf(back, 2).picks, lineOf(back, 3).picks], [['S'], ['Rose'], ['Default Title']]);
   assert.deepEqual(f.b.checks, {}, 'the checks go: a change is checked again');
+});
+
+
+async function approvedBasket() {
+  const f = fixture();
+  const v = await f.opened();
+  let r = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
+  r = await f.post(f.a, { action: 'check', version: r.body.version }, r.body.session);
+  r = await f.post(f.a, { action: 'approve', version: r.body.version, confirmed: true }, r.body.session);
+  assert.equal(r.body.state, 'placing');
+  return { f, v: r.body };
+}
+
+test('placing: each store’s state is shown, a paused store asks the buyer, and a finished basket is done', async () => {
+  const { f, v } = await approvedBasket();
+  f.placeStore(1, 'placed', { purchase_id: 'ap_' + '1'.repeat(24) });
+  f.placeStore(2, 'paused', { purchase_id: 'ap_' + '2'.repeat(24), reason: 'over_limit', asked_minor: 4110 });
+  let r = await f.post(f.a, { action: 'read' }, v.session);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.state, 'placing');
+  assert.deepEqual(r.body.stores.map((s) => [s.state, s.asked_minor]), [['placed', undefined], ['paused', 4110]]);
+  assert.ok(!JSON.stringify(r.body).includes('ap_'), 'the page never sees a purchase id');
+  const paused = r.body.stores[1];
+
+  const stale = await f.post(f.a, { action: 'reapprove_store', store_no: 2, store_version: paused.version - 1 }, r.body.session);
+  assert.equal(stale.status, 409);
+  const notPaused = await f.post(f.a, { action: 'reapprove_store', store_no: 1, store_version: r.body.stores[0].version }, r.body.session);
+  assert.equal(notPaused.status, 409);
+  const extra = await f.post(f.a, { action: 'reapprove_store', store_no: 2, store_version: paused.version, limit_minor: 1 }, r.body.session);
+  assert.equal(extra.status, 400, 'the page never names an amount: the store’s own ask is approved');
+
+  r = await f.post(f.a, { action: 'reapprove_store', store_no: 2, store_version: paused.version }, r.body.session);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(f.calls.find((c) => c[0] === 'reapprove'), ['reapprove', 2, { store_version: paused.version, limit_minor: 4110 }]);
+  assert.deepEqual(r.body.stores.map((s) => [s.state, s.limit_minor]), [['placed', 2840], ['approved', 4110]]);
+
+  f.placeStore(2, 'placed');
+  f.b.phase = 'finished';
+  r = await f.post(f.a, { action: 'read' }, r.body.session);
+  assert.equal(r.body.state, 'done');
+});
+
+test('placing: the buyer skips a paused store', async () => {
+  const { f, v } = await approvedBasket();
+  f.placeStore(2, 'paused', { purchase_id: 'ap_' + '2'.repeat(24), reason: 'over_limit', asked_minor: 4110 });
+  let r = await f.post(f.a, { action: 'read' }, v.session);
+  r = await f.post(f.a, { action: 'skip_store', store_no: 2, store_version: r.body.stores[1].version }, r.body.session);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.stores[1], { store_no: 2, merchant: 'shop.example', state: 'skipped', version: 3, reason: 'buyer_skipped', limit_minor: 3760 });
+  const again = await f.post(f.a, { action: 'skip_store', store_no: 2, store_version: 2 }, r.body.session);
+  assert.equal(again.status, 409);
 });

@@ -9,6 +9,8 @@
  *   POST {base}/agent/internal/commerce/baskets/{id}/check      {version, store_no, variants}
  *   POST {base}/agent/internal/commerce/baskets/{id}/approve    {version, limits, line_set_digest, display_hash,
  *                                                                consent_version}
+ *   POST {base}/agent/internal/commerce/baskets/{id}/stores/{n}/reapprove   {store_version, limit_minor}
+ *   POST {base}/agent/internal/commerce/baskets/{id}/stores/{n}/skip        {store_version}
  *     X-Internal-Key: AGENPAS_INTERNAL_SELECTION_KEY    X-Agenpas-Agent-Id: the agent id the VERIFIED token names
  *
  * Outcomes: {kind: 'ok', status, body} | {kind: 'refused', status, code, line_no?} (a 4xx naming an error; a check
@@ -21,7 +23,7 @@ const { BASKET_ID_RE } = require('./token');
 const BASE_PATH = '/agent/internal/commerce/baskets';
 const OPS = new Set(['state', 'check', 'approve']);
 // A check prices every line of one store through the catalog: the picker quote's budget per line, at most 20 lines.
-const TIMEOUT_MS = Object.freeze({ read: 2000, state: 2000, check: 15000, approve: 5000 });
+const TIMEOUT_MS = Object.freeze({ read: 2000, state: 2000, check: 15000, approve: 5000, reapprove: 2000, skip: 2000 });
 const MAX_BODY_CHARS = 256 * 1024;
 
 const isPlainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -48,7 +50,7 @@ function createBasketBackend(deps = {}) {
     }
   }
 
-  async function call(op, basketId, agentId, body) {
+  async function call(op, basketId, agentId, body, storeNo) {
     if (typeof basketId !== 'string' || !BASKET_ID_RE.test(basketId)) return { kind: 'refused', status: 404, code: 'basket_not_found' };
     let key = '';
     try {
@@ -59,7 +61,8 @@ function createBasketBackend(deps = {}) {
     if (!baseUrl || !key || typeof fetchImpl !== 'function') return { kind: 'unavailable', code: 'unconfigured' };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS[op]);
-    const url = `${baseUrl}${BASE_PATH}/${basketId}${op === 'read' ? '' : `/${op}`}`;
+    if (storeNo !== undefined && !(Number.isSafeInteger(storeNo) && storeNo >= 1 && storeNo <= 5)) return { kind: 'refused', status: 404, code: 'basket_not_found' };
+    const url = `${baseUrl}${BASE_PATH}/${basketId}${storeNo !== undefined ? `/stores/${storeNo}` : ''}${op === 'read' ? '' : `/${op}`}`;
     let status;
     let parsed;
     try {
@@ -105,6 +108,8 @@ function createBasketBackend(deps = {}) {
   return Object.freeze({
     read: (id, agentId) => call('read', id, agentId),
     ...Object.fromEntries([...OPS].map((op) => [op, (id, agentId, body) => call(op, id, agentId, body)])),
+    reapproveStore: (id, agentId, storeNo, body) => call('reapprove', id, agentId, body, storeNo),
+    skipStore: (id, agentId, storeNo, body) => call('skip', id, agentId, body, storeNo),
   });
 }
 

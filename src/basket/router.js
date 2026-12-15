@@ -19,6 +19,11 @@
  *     approve       {version, confirmed: true}       every line re-read, exact agreement with its check, the
  *                                                    backend's approve -> `approved`
  *     transfer      {}                               "Open in your browser": a 5-minute launch link
+ *     reapprove_store {store_no, store_version}      a paused store (its checkout asked more than its limit, M4):
+ *                                                    the buyer approves exactly what it asked, for that store alone
+ *     skip_store    {store_no, store_version}        a paused store leaves the basket, uncharged
+ *   After the approval the view is `placing` (each store's state, read again by the page every few seconds) and,
+ *   once every store ended and the authorization was released, `done`.
  *   Every action but `open` carries `X-Basket-Session` (no cookie). Every answer renews it, never past the basket.
  *
  * EXPIRY. Once now >= the basket's expires_at every action is refused 401 {error: link_invalid, reason: expired}.
@@ -104,6 +109,12 @@ const PAGE_HTML = `<!doctype html>
       <button id="cancel" class="aux">Cancel basket</button>
     </div>
   </div>
+  <section id="placing" hidden aria-live="polite">
+    <h1 id="placingTitle"></h1>
+    <p id="placingLede"></p>
+    <div id="placingStores"></div>
+    <p class="fine" id="placingNote"></p>
+  </section>
   <section id="finish" tabindex="-1" role="status" hidden>
     <h2></h2>
     <p></p>
@@ -302,7 +313,16 @@ function createBasketRouter(deps = {}) {
       ...(Number.isSafeInteger(s.limit_minor) ? { limit_minor: s.limit_minor } : {}),
     }));
     if (!OPEN_PHASES.has(b.phase)) {
-      return { state: 'approved', version: b.version, stores, total_limit_minor: b.approval ? b.approval.total_limit_minor : null };
+      const placing = b.stores.map((s) => ({
+        store_no: s.store_no, merchant: s.merchant_domain, state: s.state, version: s.version,
+        ...(s.reason ? { reason: s.reason } : {}),
+        ...(Number.isSafeInteger(s.limit_minor) ? { limit_minor: s.limit_minor } : {}),
+        ...(s.state === 'paused' && Number.isSafeInteger(s.asked_minor) ? { asked_minor: s.asked_minor } : {}),
+      }));
+      return {
+        state: b.phase === 'finished' ? 'done' : 'placing', version: b.version, stores: placing,
+        total_limit_minor: b.approval ? b.approval.total_limit_minor : null,
+      };
     }
     if (seconds() >= b.expires_at) return { state: 'expired' };
     const grouped = await linesByStore(b, opts);
@@ -488,6 +508,26 @@ function createBasketRouter(deps = {}) {
         if (!versioned(['action', 'version', 'confirmed']) || body.confirmed !== true) throw new Refusal(409, 'stale');
         result = await approve(b, claims);
         break;
+      case 'reapprove_store':
+      case 'skip_store': {
+        if (!keysAre(body, ['action', 'store_no', 'store_version']) || !Number.isSafeInteger(body.store_no)
+            || !Number.isSafeInteger(body.store_version)) throw new Refusal(400, 'invalid');
+        const store = b.stores.find((s) => s.store_no === body.store_no);
+        if (!store || store.state !== 'paused' || store.version !== body.store_version) throw new Refusal(409, 'stale');
+        const answer = body.action === 'skip_store'
+          ? await backend.skipStore(id, claims.agentId, store.store_no, { store_version: store.version })
+          // Exactly what the page showed: the store's own ask, read now from the backend, never a number from the page.
+          : await backend.reapproveStore(id, claims.agentId, store.store_no, { store_version: store.version, limit_minor: store.asked_minor });
+        if (answer.kind === 'ok') {
+          log({ action: body.action, outcome: 'ok' });
+          result = await view(answer.body);
+        } else if (answer.kind === 'refused') {
+          result = { ...(await view(await loadBasket(id, claims))), refused: { store_no: store.store_no, reason: answer.code } };
+        } else {
+          throw new Refusal(503, 'unavailable');
+        }
+        break;
+      }
       case 'transfer': {
         if (!keysAre(body, ['action'])) throw new Refusal(400, 'invalid');
         const token = mintBasketToken({
