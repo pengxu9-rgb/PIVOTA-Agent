@@ -24,7 +24,7 @@ test('each card names one of the page\'s own headlines, and its picture is a dis
   assert.deepEqual(Object.keys(cards.CARDS).sort(), ['add-card', 'address', 'approve', 'bank', 'done', 'pay', 'review']);
   assert.equal(new Set(cards.CARD_FILES).size, cards.CARD_FILES.length);
   for (const [step, card] of Object.entries(cards.CARDS)) {
-    assert.match(card.file, new RegExp(`^agenpaz-card-${step}-1200x630\\.png$`));
+    assert.match(card.file, new RegExp(`^agenpaz-card-${step}-white-1200x630\\.png$`));
     assert.equal(cards.cardFor(step).headline, card.headline);
   }
   assert.equal(cards.DEFAULT_STEP, 'review');
