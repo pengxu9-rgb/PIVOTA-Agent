@@ -389,3 +389,56 @@ test('repeated wakeups cannot bypass the polling cap', async () => {
   assert.ok(h.calls.every(call => call.method === 'GET'));
   assert.match(h.page.root.textContent, /unavailable/);
 });
+
+test('returning from another tab removes stale actions before refreshing either order', async () => {
+  for (const operation of ['create', 'draw']) {
+    for (const viaBlur of [false, true]) {
+      const h = session(proposal(operation));
+      await flush();
+      const p = h.page;
+      const [old] = p.buttons();
+      if (operation === 'create') {
+        const check = p.root.all('input')[0];
+        check.checked = true;
+        check.dispatchEvent(new Event('change'));
+      }
+      if (viaBlur) p.window.dispatchEvent(new Event('blur'));
+      else p.hide(true);
+      h.state = { status: 'issued' };
+      assert.equal(p.buttons().length, 0);
+      p.wake();
+      old.click();
+      await flush();
+      assert.deepEqual(h.calls.map(c => c.method), ['GET', 'GET']);
+      assert.equal(h.tabs.length, 0);
+      assert.match(p.root.textContent, /Authorization ready/);
+    }
+  }
+});
+
+test('same-document navigation invalidates outstanding reads and decisions', async () => {
+  for (const pendingRead of [true, false]) {
+    const h = session(proposal('draw'));
+    if (!pendingRead) await flush();
+    h.page.window.location.pathname = '/orders';
+    await flush();
+    if (!pendingRead) h.page.buttons()[0].click();
+    await flush();
+    assert.deepEqual(h.calls.map(c => c.method), ['GET']);
+    assert.equal(h.page.buttons().length, 0);
+  }
+});
+
+test('a fresh draw proposal cannot extend a pending session past the earliest deadline', async () => {
+  const h = session({ status: 'pending', expires_at: start + 1 });
+  await flush();
+  h.state = proposal('draw');
+  h.page.wake();
+  await flush();
+  const [button] = h.page.buttons();
+  await h.page.advance(2);
+  button.click();
+  await flush();
+  assert.match(h.page.root.textContent, /expired/);
+  assert.ok(h.calls.every(call => call.method === 'GET'));
+});

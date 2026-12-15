@@ -234,12 +234,15 @@
     let lastStatus;
     sessions.set(root, dispose);
     const live = () => sessions.get(root) === dispose;
+    const originalPath = window.location.pathname;
+    const samePage = () => privatePage() && window.location.pathname === originalPath;
 
     function stop() {
       clearTimeout(timer);
       sessions.delete(root);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('focus', wake);
+      window.removeEventListener('blur', suspend);
       window.removeEventListener('pageshow', wake);
     }
     function dispose() {
@@ -268,8 +271,17 @@
       const backoff = Math.min(8000, 1000 * 2 ** Math.min(3, polls - 1));
       timer = setTimeout(check, Math.max(0, Math.min(backoff, deadline - Date.now())));
     }
+    function suspend() {
+      // Another tab can finish this review while we're away. Drop the
+      // old buttons and consent before accepting any further input.
+      if (!live() || busy || !reviewing) return;
+      if (active.has(root)) active.get(root)();
+      reviewing = false;
+      message('Checking your request', 'Please wait.');
+    }
     function wake() {
-      if (!document.hidden && !reviewing && !busy && live()) check();
+      if (document.hidden) return suspend();
+      if (!reviewing && !busy && live()) check();
     }
     function present(view) {
       const v = snapshot(view);
@@ -280,8 +292,10 @@
           v.remaining_minor > submitted.limit_minor - submitted.total_minor)) return unavailable();
       reviewing = true;
       lastStatus = null;
-      const unmount = render(root, v, async command => {
-        if (!live() || !reviewing || busy || !privatePage()) return;
+      const current = { ...v, expires_at: Math.min(v.expires_at, Math.floor(deadline / 1000)) };
+      const unmount = render(root, current, async command => {
+        if (!live() || !reviewing || busy) return;
+        if (!samePage() || document.hidden || Date.now() >= deadline) return unavailable();
         reviewing = false;
         busy = true;
         submitted = { ...v, action: command.action };
@@ -298,7 +312,7 @@
     async function check() {
       if (!live() || busy || reviewing) return;
       clearTimeout(timer);
-      if (!privatePage()) return unavailable();
+      if (!samePage()) return unavailable();
       if (Date.now() >= deadline) return expired();
       if (document.hidden) return;
       busy = true;
@@ -315,8 +329,9 @@
         busy = false;
       }
       if (!live()) return;
-      if (!privatePage()) return unavailable();
+      if (!samePage()) return unavailable();
       if (Date.now() >= deadline) return expired();
+      if (document.hidden) return;
       failures = 0;
       if (!state || typeof state !== 'object' || Array.isArray(state)) return unavailable();
       const shape = Object.keys(state).sort().join(',');
@@ -348,12 +363,13 @@
       schedule();
     }
 
-    if (!privatePage() || typeof read !== 'function' || typeof decide !== 'function') {
+    if (!samePage() || typeof read !== 'function' || typeof decide !== 'function') {
       unavailable();
       return dispose;
     }
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('focus', wake);
+    window.addEventListener('blur', suspend);
     window.addEventListener('pageshow', wake);
     message('Checking your request', 'Please wait.');
     check();
