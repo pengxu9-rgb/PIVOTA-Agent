@@ -5,7 +5,8 @@
  *
  * Its picture says what the buyer does there, in the words the page itself uses for that step ("Approve your
  * purchase"). iMessage shows only the picture, the title and the domain (never the description), so the picture
- * carries the step and the title carries the purchase. The pictures are a fixed set, one per step, with nothing
+ * carries the step and the title carries the purchase. Each picture follows the payment-card format chat users know
+ * (Link's): a light brand field, the step as a big headline at the bottom left, a small one-colour lockup top right. The pictures are a fixed set, one per step, with nothing
  * about any one purchase in them: they can be cached under a stable URL, and the same few cards repeat across
  * purchases. New artwork gets a new file name, so chat apps that cache images by URL fetch the new one.
  */
