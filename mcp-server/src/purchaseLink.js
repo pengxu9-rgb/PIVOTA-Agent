@@ -2,10 +2,25 @@
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
 import witness from "../../src/services/reapSelectionWitness.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import sandbox from "../../src/config/sandbox.js";
 
 // The only capability proven by this pilot. Never let implicit backend fallback choose an
 // unprepared rail. Changing this requires matching backend preparation and buyer-page support.
 export const LINK_PILOT_RAIL = "a2a";
+// THE SANDBOX ONLY: the lane runs on the simulated Reap rail there, where the A2A rail is forbidden (src/config/
+// sandbox.js) and nothing is charged or ordered. The backend makes the same choice on its own (routes/
+// agent_commerce_purchases.py `_link_rail`) and answers "reap" in prepare; a mismatch is refused, never routed.
+export const LINK_RAIL_SETTING = "AGENT_PURCHASE_LINK_RAIL";
+const SANDBOX_LINK_RAIL = "reap";
+
+/** The rail every product-link call names, read per call: "reap" only in the sandbox with the setting saying so;
+ * otherwise, whatever the setting says, LINK_PILOT_RAIL. */
+export function linkRail(env = process.env) {
+  if (sandbox.isSandbox(env) && String((env && env[LINK_RAIL_SETTING]) || "").trim().toLowerCase() === SANDBOX_LINK_RAIL) {
+    return SANDBOX_LINK_RAIL;
+  }
+  return LINK_PILOT_RAIL;
+}
 export const PREPARE_PURCHASE = "prepare_purchase";
 const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
@@ -156,7 +171,7 @@ export async function preparePurchase(args, client) {
     if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: PREPARE_PURCHASE, reason });
     throw unavailable();
   }
-  if (result.execution_rail !== LINK_PILOT_RAIL || !result.selection) throw unavailable();
+  if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
   const { product_name, variant_title, ...core } = result.selection;
   const selection = witness.readSelectionWitness(core);
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
