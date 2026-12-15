@@ -16,7 +16,7 @@
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
 import {
-  LINK_PILOT_RAIL, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withHostedShipping, withProductLinks,
+  linkRail, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
@@ -1201,7 +1201,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const link = orchestratedPurchase?.agenpasLink;
     try {
       return agenpasLinksAvailable() && typeof link.mint === "function" && typeof link.mintLink === "function"
-        && consentOn(link) && link.servesRail(LINK_PILOT_RAIL) === true
+        && consentOn(link) && link.servesRail(linkRail(process.env)) === true
         && link.buyerPageConfigured?.() === true;
     } catch {
       return false;

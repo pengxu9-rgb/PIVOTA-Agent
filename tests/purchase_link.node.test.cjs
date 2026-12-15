@@ -629,3 +629,50 @@ test('reconciliation hold OFF (the product-link path off): view and tool answers
   assert.equal(on.next_action, undefined);
   assert.equal(on.agenpas_url, undefined);
 });
+
+// THE SANDBOX RUNS THE LINK LANE ON THE SIMULATED REAP RAIL (mcp-server/src/purchaseLink.js linkRail): only with
+// PIVOTA_ENV=sandbox AND AGENT_PURCHASE_LINK_RAIL=reap. Listing asks the page for that rail, prepare accepts only that
+// rail's answer, and start names it. Anywhere else the setting changes nothing.
+const sandboxReap = { PIVOTA_ENV: 'sandbox', AGENT_PURCHASE_LINK_RAIL: 'reap', AGENPAS_RAILS: 'reap' };
+
+test('sandbox: the link lane lists on the Reap page, prepares and starts on the Reap rail only', async t => {
+  const { surface, state, call } = await fixture(t, sandboxReap);
+  assert.equal(surface.isCommerceTool('prepare_purchase'), true);
+  assert.ok(surface.tools.find(tool => tool.name === 'start_purchase').inputSchema.properties.product_url);
+  state.prepare = [200, { selection, execution_rail: 'reap' }];
+  const { product_key, variant_key, item_source, ...expected } = selection;
+  assert.deepEqual(await call('prepare_purchase', prepare), { selection: expected });
+  state.prepare = [200, { selection, execution_rail: 'a2a' }];
+  await assert.rejects(call('prepare_purchase', prepare));
+  await call('start_purchase', start);
+  const created = state.calls.filter(c => c.route === 'create');
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].body.payment_preference, { rail: 'reap', source: 'link_policy' });
+});
+
+test('outside the sandbox, or without the setting, the link lane stays on the A2A rail', async t => {
+  const { m } = await fixture(t);
+  const { linkRail } = await import('../mcp-server/src/purchaseLink.js');
+  assert.equal(linkRail({ PIVOTA_ENV: 'sandbox', AGENT_PURCHASE_LINK_RAIL: ' REAP ' }), 'reap');
+  for (const env of [
+    { AGENT_PURCHASE_LINK_RAIL: 'reap' }, { PIVOTA_ENV: 'production', AGENT_PURCHASE_LINK_RAIL: 'reap' },
+    { PIVOTA_ENV: 'staging', AGENT_PURCHASE_LINK_RAIL: 'reap' }, { PIVOTA_ENV: 'sandbox' },
+    { PIVOTA_ENV: 'sandbox', AGENT_PURCHASE_LINK_RAIL: 'shop_pay' }, {},
+  ]) assert.equal(linkRail(env), 'a2a', JSON.stringify(env));
+  assert.ok(m);
+});
+
+for (const [label, overrides] of [
+  ['the setting outside the sandbox', { AGENT_PURCHASE_LINK_RAIL: 'reap', AGENPAS_RAILS: 'reap' }],
+  ['the sandbox without the setting', { PIVOTA_ENV: 'sandbox', AGENPAS_RAILS: 'reap' }],
+]) {
+  test(`${label}: a Reap-only page unlists URL purchases, a Reap prepare answer is refused and starts name A2A`, async t => {
+    const { surface, state, call } = await fixture(t, overrides);
+    assert.equal(surface.isCommerceTool('prepare_purchase'), false);
+    state.prepare = [200, { selection, execution_rail: 'reap' }];
+    await assert.rejects(surface.callTool('prepare_purchase', prepare, session));
+    await call('start_purchase', start);
+    const created = state.calls.filter(c => c.route === 'create');
+    assert.deepEqual(created[0].body.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  });
+}

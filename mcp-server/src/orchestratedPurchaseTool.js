@@ -35,7 +35,7 @@
 // rail) and never starts another. A create the backend accepted but whose read-back failed still answers with the
 // purchase id (`read_pending`), never an error.
 
-import { LINK_PILOT_RAIL, linkProblems, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import { linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -289,7 +289,7 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
     // purchase. No gateway catalog lookup, live seller read, alternative rail or second create.
     const body = makeBody(purchaseLinkSelector(args));
     // A server routing restriction, never a payment choice attributed to the buyer.
-    body.payment_preference = { rail: LINK_PILOT_RAIL, source: "link_policy" };
+    body.payment_preference = { rail: linkRail(env), source: "link_policy" };
     let created;
     try {
       created = await createClient.startPurchase(body);
