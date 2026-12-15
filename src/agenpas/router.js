@@ -57,6 +57,7 @@ const path = require('node:path');
 const express = require('express');
 
 const config = require('./config');
+const selectionConfig = require('../selection/config');
 const { checkoutHeader } = require('./checkoutHeader');
 const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./linkToken');
 const { readPreviewCard } = require('./preview');
@@ -137,6 +138,9 @@ const IMAGE_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 1 / 5 });
 const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
+const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
+const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
+const SELECTION_ASSET_PATHS = new Set(['/agenpas/assets/select.js', '/agenpas/assets/select.css']);
 
 // ---- the Shop Pay rail's page steps (pivota-backend ADR-036; config.shopPay) ---------------------------------------
 // The sign-in start and the Pay tap carry the buyer's link like every write; the review is a read with the link; the
@@ -1656,11 +1660,15 @@ function admitted(req, env) {
   if (UNSAFE_PATH_RE.test(raw)) return false;
   if (req.method === 'POST') {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
-      || isShopPayPost(req, raw, env);
+      || isShopPayPost(req, raw, env)
+      // The product picker's API (src/selection/router.js), only while the picker is configured.
+      || (selectionConfig.available(env) && SELECTION_API_PATH_RE.test(raw));
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (ASSET_PATHS.has(raw) || ADMITTED_PATHS.some((re) => re.test(raw))) return true;
   if (isShopPayGet(raw, env)) return true;
+  // The product picker's page and its two assets (src/selection/router.js), only while the picker is configured.
+  if (selectionConfig.available(env) && (SELECTION_PAGE_PATH_RE.test(raw) || SELECTION_ASSET_PATHS.has(raw))) return true;
   return config.devFixturesEnabled(env) && isLoopbackHost(req) && DEV_PATHS.some((re) => re.test(raw));
 }
 

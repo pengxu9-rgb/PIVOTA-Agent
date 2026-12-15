@@ -44,6 +44,9 @@ import {
   surfaceableIntakeRefusal,
 } from "../../safety-kernel/src/protocol/buyerIntake.js";
 import { deriveUserRef } from "../auth/userRef.js";
+import {
+  CREATE_PRODUCT_SELECTION, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
+} from "./productSelectionTool.js";
 import { createPublicReadCache, stableStringify } from "./publicReadCache.js";
 // The UCP wire-shape translation (step 3). It owns the UCP `tools/list` schemas AND the `tools/call` argument
 // mapping in one table, so what the dialect advertises is what it accepts.
@@ -568,6 +571,20 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const ctx = buildContext(sessionContext);
       if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
       return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient), { handoffAllowed: false });
+    }
+    // `create_product_selection` (native MCP only; dark unless the picker is configured AND the product-link lane is
+    // on, read per call). Off, the name is an unknown tool, exactly as before it existed.
+    if (dialect === TOOL_DIALECTS.mcp && toolName === CREATE_PRODUCT_SELECTION && productSelectionEnabled()) {
+      if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
+      assertDeclaredArguments(
+        { id: CREATE_PRODUCT_SELECTION, mcp: CREATE_PRODUCT_SELECTION }, toolArgs, PRODUCT_SELECTION_TOOL.inputSchema);
+      const ctx = buildContext(sessionContext);
+      if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
+      const out = sanitizeResult(
+        await createProductSelection(toolArgs, ctx, orchestratedPurchase && orchestratedPurchase.createClient, {
+          storeCheck: orchestratedPurchase && orchestratedPurchase.selectionStoreCheck,
+        }), { handoffAllowed: false });
+      return withBuyerUrl(out, ctx, { inApp: toolArgs.opens_in_app === true });
     }
     // `start_purchase` (native MCP only; dark unless ORCHESTRATED_PURCHASE_TOOL_ENABLED, read per call). Off, the
     // name falls through to the op lookup below and is an unknown tool, exactly as before it existed.
@@ -1233,7 +1250,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return LINK_START_TOOL;
   }
 
+  // The picker (src/selection): its own settings, and the product-link lane's buyer page, which the hand-off needs.
+  function productSelectionEnabled() {
+    return productSelectionToolEnabled(process.env) && productLinksEnabled();
+  }
+
   function isCommerceTool(name, dialect) {
+    if (name === CREATE_PRODUCT_SELECTION) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productSelectionEnabled();
     if (name === PREPARE_PURCHASE) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productLinksEnabled();
     if (name === MERCHANT_QUOTE_TOOL) return merchantCheckoutQuoteDoorOpen();
     if (name === START_PURCHASE_TOOL && normalizeDialect(dialect) === TOOL_DIALECTS.mcp) {
@@ -1252,6 +1275,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const linkStart = productLinkStartTool();
       const purchases = linkStart ? [PREPARE_TOOL, linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
+      if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
       const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
     },
@@ -1292,6 +1316,25 @@ const PREPARE_REFUSAL_COPY = Object.freeze({
   default: {
     message: "This selection could not be verified. Check the product link and variant.",
     recovery: "do not start a purchase for an unverified selection",
+  },
+});
+
+// create_product_selection's thrown refusals, by reason (productSelectionTool.js). Store and catalog refusals are not
+// thrown: they answer `status: "not_eligible"` with the reason. Nothing was created by any of these.
+const SELECTION_REFUSAL_COPY = Object.freeze({
+  agent_api_key_required: PREPARE_REFUSAL_COPY.agent_api_key_required,
+  caller_credentials_rejected: PREPARE_REFUSAL_COPY.caller_credentials_rejected,
+  client_reference_used_for_another_product: {
+    message: "This client_reference already names a selection for a different product URL.",
+    recovery: "use a new client_reference for a different product; the same one always returns its first selection",
+  },
+  buyer_identity_unsupported: {
+    message: "The signed-in buyer's identity is not one a product selection can be bound to.",
+    recovery: "do not retry with this session; ask Pivota to check the partner's buyer sign-in",
+  },
+  default: {
+    message: "The request was not valid for a product selection.",
+    recovery: "send product_url, client_reference and market_country \"US\" only, as the schema describes",
   },
 });
 
@@ -2372,6 +2415,14 @@ export function toToolError(error) {
       body.message = "A storefront hand-off's status is answered only to the partner it was issued to.";
       body.recovery = "call with the agent credentials the checkout was created with";
     }
+  }
+  if (error instanceof PivotaCommerceError && error.detail?.op === CREATE_PRODUCT_SELECTION
+      && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
+    body.detail = { reason: error.detail.reason };
+    const answer = Object.hasOwn(SELECTION_REFUSAL_COPY, error.detail.reason)
+      ? SELECTION_REFUSAL_COPY[error.detail.reason] : SELECTION_REFUSAL_COPY.default;
+    body.message = answer.message;
+    body.recovery = answer.recovery;
   }
   if (error instanceof PivotaCommerceError && error.detail?.op === PREPARE_PURCHASE
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {

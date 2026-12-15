@@ -85,6 +85,7 @@ const KEYS = [
   'AGENPAS_EMBED_HOSTED_PAGES', 'AGENPAS_LINK_TTL_SECONDS', 'AGENPAS_INTERNAL_READ_KEY', 'AGENPAS_COLLECT_SHIPPING',
   'AGENPAS_CONSENT_ENABLED', 'AGENPAS_LEGAL_HOSTS', 'AGENPAS_RAILS', 'AGENPAS_INTERNAL_CONSENT_KEY',
   'AGENPAS_CARD_PICKER_ENABLED',
+  'AGENT_PRODUCT_SELECTION_ENABLED', 'AGENT_SELECTION_LINK_SECRET', 'AGENPAS_INTERNAL_SELECTION_KEY',
 ];
 const PID = 'ap_000000000000000000000001';
 
@@ -492,6 +493,88 @@ describe('AgenPas routes in the gateway app', () => {
     expect(globalJsonBodyType(req('gateway.example'))).toBe(true);
     expect(globalJsonBodyType(req('localhost:3000'))).toBe(true);
     expect(globalJsonBodyType(req('gateway.example', 'text/plain'))).toBe(false);
+  });
+
+  describe('the product picker API on the real server (AGENT_PRODUCT_SELECTION_ENABLED)', () => {
+    const API = '/agenpaz/api/s/sel_000000000000000000000001';
+    const ORIGIN_HEADER = 'Origin: https://agenpas.example\r\n';
+    const rawPost = (app, path, bodyText, type = 'application/json') => rawRequest(app,
+      `POST ${path} HTTP/1.1\r\nHost: agenpas.example\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(bodyText)}\r\n${ORIGIN_HEADER}Connection: close\r\n\r\n${bodyText}`);
+    const configure = () => {
+      process.env.AGENT_PRODUCT_SELECTION_ENABLED = '1';
+      process.env.AGENT_SELECTION_LINK_SECRET = 'selection-server-mount-secret-0123456789ab';
+      process.env.AGENPAS_INTERNAL_SELECTION_KEY = 's'.repeat(40);
+    };
+    beforeEach(() => {
+      process.env.AGENPAS_ENABLED = '1';
+      process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+      process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    });
+
+    test('off, or configured with a missing piece: the front guard refuses the POST like any other write', async () => {
+      const app = require('../src/server');
+      const off = await rawPost(app, API, '{"action":"read"}');
+      expect([off.status, off.headers['x-agenpas-guard']]).toEqual([404, 'front']);
+      configure();
+      process.env.AGENPAS_INTERNAL_SELECTION_KEY = '';
+      const noKey = await rawPost(app, API, '{"action":"read"}');
+      expect([noKey.status, noKey.headers['x-agenpas-guard']]).toEqual([404, 'front']);
+    });
+
+    test('on: only that POST is admitted and routed (no session -> the route\'s own 401); other spellings stay refused', async () => {
+      configure();
+      const app = require('../src/server');
+      const routed = await rawPost(app, API, '{"action":"read"}');
+      expect(routed.status).toBe(401);
+      expect(routed.headers['x-agenpas-guard']).toBeUndefined();
+      expect(routed.headers['set-cookie']).toBeUndefined();
+      expect(JSON.parse(routed.body)).toEqual({ error: 'link_invalid', reason: 'invalid' });
+      for (const p of [`${API}/`, `${API}%2f`, '/agenpaz/api/s/sel_00000000000000000000000G', '/agenpaz/api/s/SEL_000000000000000000000001',
+        `${API}/approve`, '/agenpaz/api/s/', '/agenpaz/s/sel_000000000000000000000001',
+        // The internal module name is not a buyer-facing path: the old spelling is refused like any other.
+        '/agenpas/api/s/sel_000000000000000000000001']) {
+        const res = await rawPost(app, p, '{}');
+        expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+      }
+      const get = await rawGet(app, API, 'agenpas.example');
+      expect([get.status, get.headers['x-agenpas-guard']]).toEqual([404, 'front']);
+    });
+
+    test('the page and its two assets: served on the real server only while configured', async () => {
+      const page = '/agenpaz/s/sel_000000000000000000000001';
+      let app = require('../src/server');
+      for (const p of [page, '/agenpas/assets/select.js', '/agenpas/assets/select.css']) {
+        const off = await rawGet(app, p, 'agenpas.example');
+        expect([p, off.status, off.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+      }
+      jest.resetModules();
+      jest.doMock('../src/auroraBff/routes', () => ({ mountAuroraBffRoutes: () => {}, __internal: {} }));
+      configure();
+      app = require('../src/server');
+      const html = await rawGet(app, page, 'agenpas.example');
+      expect(html.status).toBe(200);
+      const inApp = await rawGet(app, `${page}?in_app=1`, 'agenpas.example');
+      expect([inApp.status, inApp.body]).toEqual([200, html.body]);
+      expect(html.headers['content-security-policy']).toContain("script-src 'self'");
+      expect(html.body).toContain('/agenpas/assets/select.js');
+      for (const p of ['/agenpas/assets/select.js', '/agenpas/assets/select.css', '/agenpas/assets/app.js']) {
+        expect([p, (await rawGet(app, p, 'agenpas.example')).status]).toEqual([p, 200]);
+      }
+      for (const p of [`${page}/`, '/agenpaz/s/sel_0000', '/agenpas/assets/select.mjs', `${page}%2f..`,
+        '/agenpas/s/sel_000000000000000000000001']) {
+        const res = await rawGet(app, p, 'agenpas.example');
+        expect([p, res.status]).toEqual([p, 404]);
+      }
+    });
+
+    test('on: 415 for anything but JSON and 413 past 4 KB, ahead of the app\'s 10 MB parser', async () => {
+      configure();
+      const app = require('../src/server');
+      const form = await rawPost(app, API, 'action=read', 'application/x-www-form-urlencoded');
+      expect(form.status).toBe(415);
+      const big = await rawPost(app, API, JSON.stringify({ action: 'open', token: 'x'.repeat(6000) }));
+      expect(big.status).toBe(413);
+    });
   });
 
   describe('terms and privacy consent (AGENPAS_CONSENT_ENABLED)', () => {
