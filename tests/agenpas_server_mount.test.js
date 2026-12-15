@@ -130,9 +130,10 @@ describe('AgenPas routes in the gateway app', () => {
       ? listening(app).then((srv) => supertest(srv).head(p).set('Host', 'agenpas.example'))
       : request(app).get(p).set('Host', 'agenpas.example'));
     const ASSETS = ['app.js', 'app.css', 'HankenGrotesk-Variable.woff2', 'agenpaz-lockup-light.svg', 'agenpaz-lockup-dark.svg',
-      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-card-review-1200x630.png', 'agenpaz-card-approve-1200x630.png',
-      'agenpaz-card-add-card-1200x630.png', 'agenpaz-card-address-1200x630.png', 'agenpaz-card-bank-1200x630.png',
-      'agenpaz-card-pay-1200x630.png', 'agenpaz-card-done-1200x630.png', 'agenpaz-link-preview-1200x630-white.png'];
+      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg',
+      ...['review', 'approve', 'add-card', 'address', 'bank', 'pay', 'done']
+        .flatMap((step) => [`agenpaz-card-${step}-white-1200x630.png`, `agenpaz-card-${step}-1200x630.png`]),
+      'agenpaz-link-preview-1200x630-white.png'];
     for (const name of ASSETS) {
       for (const method of ['get', 'head']) {
         const res = await fetchAs(method, `/agenpas/assets/${name}`);
@@ -141,6 +142,7 @@ describe('AgenPas routes in the gateway app', () => {
     }
     // Files in the folder that are not registered, and near-misses of registered names, stay at the front guard.
     for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-card-approve-1200x630.PNG', 'agenpaz-card-approve.png',
+      'agenpaz-card-approve-white-1200x630.PNG', 'agenpaz-card-approve-white.png', 'agenpaz-card-unknown-white-1200x630.png',
       'agenpaz-card-unknown-1200x630.png', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
       const res = await request(app).get(`/agenpas/assets/${name}`).set('Host', 'agenpas.example');
       expect([name, res.status, res.headers['x-agenpas-guard']]).toEqual([name, 404, 'front']);
@@ -156,7 +158,7 @@ describe('AgenPas routes in the gateway app', () => {
       if (method === 'get') {
         // Intl puts a no-break space between the code and the amount.
         expect(res.text).toMatch(/<meta property="og:title" content="shop\.example · 2 items · COP\s123\.45">/);
-        expect(res.text).toContain('<meta property="og:image" content="https://agenpas.example/agenpas/assets/agenpaz-card-approve-1200x630.png">');
+        expect(res.text).toContain('<meta property="og:image" content="https://agenpas.example/agenpas/assets/agenpaz-card-approve-white-1200x630.png">');
       }
     }
   });
