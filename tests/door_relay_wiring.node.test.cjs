@@ -261,6 +261,8 @@ describe('payment partners never use the relay', () => {
     'src/services/liveMerchantSearchPrice.js',
     'src/services/shopifyVariantResolver.js',
     'src/services/storefrontProductPage.js',
+    // The product-selection store reader: the selected product's own .js/.json read, through createMerchantDoorFetch.
+    'src/selection/productOptions.js',
     // ADR-033 Amendment 1's live checks read a seller's own door ONLY through the relay (relay off: nothing is read).
     'src/services/liveLane/sellerDoorFacts.js',
     // The five-stage live-lane shadow reads stores' doors through that reader, so through the relay only, and starts
@@ -402,6 +404,7 @@ describe('merchant-facing outbound tripwire', () => {
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },
     'src/services/storefrontProductPage.js': { door_fetch: 1 },
+    'src/selection/productOptions.js': { door_fetch: 1 },
     // LATER PHASE: the aurora BFF product-URL lane (axios, decoded-size cap, gzip): its fence and its one use.
     'src/services/publicUrlFetch.js': { pinned_lookup: 2, axios_public_lane: 1, http_module_binding: 2 },
     // axios_public_lane: LATER PHASE (above). raw_http: the Gemini REST API. axios: backend, model, vendor (a
