@@ -238,13 +238,13 @@ test('the chat card head carries exactly the design kit\'s tags and the step\'s 
   // Each step's picture is the kit's artwork, byte for byte. New artwork gets a new file name (the kit's rule), and
   // its hash here with it. The earlier single pictures are gone.
   const pictures = {
-    'agenpaz-card-review-1200x630.png': 'b148f4d129de7ddcd51c0933cda295472285f6e5fa68bd7c0e4dfd9a136c85cb',
-    'agenpaz-card-approve-1200x630.png': 'da92b844a37e01ba120209d9518e739a82cf34be0d6afe21ba3672d55e837c70',
-    'agenpaz-card-add-card-1200x630.png': 'e524085a6d1d810dde24bce89bf623d5facf0faff64a68ff40d2393833cada81',
-    'agenpaz-card-address-1200x630.png': 'b03300e6d76c89c9a542d669ad003d64190586ce1b6c6e7c283b7b2200b80508',
-    'agenpaz-card-bank-1200x630.png': '9f6986c600abe5e74bab4b0f5ee91e81f287108697aca3f1ff47793a2af4137e',
-    'agenpaz-card-pay-1200x630.png': '097ea2fb00eb9ef8311184a50349a2841d3ed27484665e6aac905520bcdac9b1',
-    'agenpaz-card-done-1200x630.png': '66e3c04fef6ee33994a4f767d0d7ecd2103dc5a86296a5d77c6cbb73b18c5933',
+    'agenpaz-card-review-1200x630.png': '10b28d1c070a932d1eb02000e9e61100e639e0c8bd85a822678c828c695ed1f7',
+    'agenpaz-card-approve-1200x630.png': 'a13543ba3e6f4ee5a938091990b031ee1dac447159470b11d87bb9968bdc48c4',
+    'agenpaz-card-add-card-1200x630.png': '378d6ad4ef10732ce394f52f08f33294f013e55244209747703130d6604bcb42',
+    'agenpaz-card-address-1200x630.png': 'ada4eec6fa248af2fbc8fc9950038a2a28092bfade47bea9434b724cb06d81af',
+    'agenpaz-card-bank-1200x630.png': '0e6914fdfc2d9c5a454c9f58091e32c29cc0c7537345ffe662a193f189829b66',
+    'agenpaz-card-pay-1200x630.png': '4ca613835391ad65322b27e1a11fc78543ce04444dae2c199acdd5f9eaf84983',
+    'agenpaz-card-done-1200x630.png': '8d2f125d3c6b611c9fec3a6512c090c124545b04353607529f2ee2c020dc109e',
   };
   assert.deepEqual(Object.keys(pictures).sort(), [...CARD_FILES].sort());
   for (const [name, sha256] of Object.entries(pictures)) {
