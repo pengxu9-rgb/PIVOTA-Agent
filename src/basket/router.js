@@ -1,0 +1,564 @@
+'use strict';
+
+/*
+ * The basket page on the AgenPaz host (ADR-035 D7, phase B1): several products from up to 5 stores, every line's
+ * option chosen on one page, each store checked, ONE approval with a limit per store. Nothing is placed or charged
+ * here: placing each store is phase B2.
+ *
+ *   GET  /agenpaz/b/:basketId          the page (a static shell; assets/basket.js reads the token from the fragment)
+ *   GET  /agenpas/assets/basket.js|css its script and style (the AgenPas CSP: 'self' only, nothing inline)
+ *   POST /agenpaz/api/b/:basketId      JSON {action, ...}. Exact Origin, Sec-Fetch-Site same-origin when sent, JSON.
+ *     open          {token}                          the launch token from the fragment -> a session token
+ *     read          {}                               the current view
+ *     draft         {version, picks}                 the buyer's picks, {"<line_no>": [value|null, ...]}, saved
+ *     check         {version}                        every store not yet checked: its lines re-read from the store,
+ *                                                    the backend's check, exact agreement per line -> `approve`
+ *     remove_store  {version, store_no}              that store leaves the basket (never the last one)
+ *     cancel        {version}                        closed
+ *     approve       {version, confirmed: true}       every line re-read, exact agreement with its check, the
+ *                                                    backend's approve -> `approved`
+ *     transfer      {}                               "Open in your browser": a 5-minute launch link
+ *   Every action but `open` carries `X-Basket-Session` (no cookie). Every answer renews it, never past the basket.
+ *
+ * EXPIRY. Once now >= the basket's expires_at every action is refused 401 {error: link_invalid, reason: expired}.
+ * STATE. None here but a 30 s cache of each line's store read. The basket is the backend's.
+ * BINDING. A token names one basket, its agent and the buyer's gateway ref; the backend read is scoped by the agent
+ *   and the basket's own `gateway_user_ref` must equal the token's. Anything else is the same 404.
+ * DARK. Unless src/basket/config.available() (read per request) and the request is on the AgenPas public origin,
+ *   every request goes to next().
+ * LOGS. Event, action, outcome, reason code. Never a token, a basket id, a URL or a body.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const express = require('express');
+
+const config = require('./config');
+const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken } = require('./token');
+const { SelectionUnavailable, shopifyOptions } = require('../selection/productOptions');
+const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
+
+const API_PATH_RE = /^\/agenpaz\/api\/b\/(bsk_[0-9a-f]{24})$/;
+const PAGE_PATH_RE = /^\/agenpaz\/b\/(bsk_[0-9a-f]{24})$/;
+const ASSET_DIR = path.join(__dirname, 'assets');
+const ASSETS = Object.freeze({
+  'basket.js': 'text/javascript; charset=utf-8',
+  'basket.css': 'text/css; charset=utf-8',
+});
+const ASSET_PATHS = Object.freeze(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
+const SESSION_HEADER = 'x-basket-session';
+const STORE_CACHE_MS = 30 * 1000;
+// What the approve button and line say, versioned: its hash (with every store's limit and lines) is the display_hash.
+const APPROVAL_COPY = 'agenpaz-basket-approve-v1: One approval. Each store charges your card separately, and never more than its limit.';
+// Store reads per basket (up to 20 lines, each re-read on check and approve), and per merchant host across baskets.
+const READS_PER_WINDOW = 200;
+const READ_WINDOW_MS = 10 * 60 * 1000;
+const HOST_READ_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 1 / 2 });
+const READS_MAX_KEYS = 5000;
+const OPEN_PHASES = new Set(['choosing', 'ready']);
+
+const isPlainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const keysAre = (body, keys) => Object.keys(body).sort().join(',') === [...keys].sort().join(',');
+
+class Refusal extends Error {
+  constructor(status, error, extra) {
+    super(error);
+    this.status = status;
+    this.error = error;
+    this.extra = extra || {};
+  }
+}
+
+/** The page: a static shell. No ids, no token, nothing from the request is written into it. */
+const PAGE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Your basket · AgenPaz</title>
+<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
+<link rel="stylesheet" href="/agenpas/assets/basket.css">
+<script src="/agenpas/assets/basket.js" defer></script>
+</head>
+<body>
+<main>
+  <p id="loading" role="status">Opening your basket…</p>
+  <div id="screen" hidden>
+    <h1 id="title">Your basket</h1>
+    <p id="lede"></p>
+    <div id="stores"></div>
+    <p id="notice" hidden role="alert"></p>
+    <section id="bar" aria-live="polite">
+      <div class="barline"><span id="status"></span><span id="amount"></span></div>
+      <p id="detail"></p>
+      <button class="action" id="primary" disabled>Choose every option</button>
+      <p class="trust">No charge now.</p>
+    </section>
+    <div class="aux-row">
+      <button id="toBrowser" class="aux" hidden>Open in your browser</button>
+      <button id="cancel" class="aux">Cancel basket</button>
+    </div>
+  </div>
+  <section id="finish" tabindex="-1" role="status" hidden>
+    <h2></h2>
+    <p></p>
+    <div id="finishStores"></div>
+  </section>
+</main>
+<noscript><p>Turn on JavaScript to see your basket.</p></noscript>
+<dialog id="transfer" aria-labelledby="transferTitle">
+  <h2 id="transferTitle">Open in your browser</h2>
+  <p>Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.</p>
+  <p id="transferStatus" role="status"></p>
+  <div class="copy-row" id="copyRow" hidden>
+    <input id="transferUrl" type="text" readonly aria-label="Link to this basket" spellcheck="false">
+    <button id="copy" class="copy">Copy</button>
+  </div>
+  <a id="openBrowser" class="action" target="_blank" rel="noreferrer" hidden>Open in browser</a>
+  <p class="fine">This link works for 5 minutes, for this basket only. Don’t share it.</p>
+  <button id="notNow" class="aux">Not now</button>
+</dialog>
+<dialog id="confirmCancel" aria-labelledby="cancelTitle">
+  <h2 id="cancelTitle">Cancel this basket?</h2>
+  <p>This will close the link. No order will be placed.</p>
+  <button id="keep" class="action">Keep my basket</button>
+  <button id="close" class="aux">Cancel basket</button>
+</dialog>
+</body>
+</html>
+`;
+
+const PAGE_CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:", "connect-src 'self'",
+  "font-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  "frame-src 'none'",
+].join('; ');
+
+/** The hash of the approval screen as the buyer saw it: the copy, each store's lines and limit, the total. */
+function displayHash({ stores, totalMinor, currency }) {
+  const shown = stores.map((s) => [s.merchant, s.limit_minor, s.lines.map((l) => [l.name, l.option, l.quantity, l.unit_minor])]);
+  return crypto.createHash('sha256').update(JSON.stringify([APPROVAL_COPY, shown, totalMinor, currency])).digest('hex');
+}
+
+/** The variant a full pick names, or null. */
+function variantOf(model, picks) {
+  if (!Array.isArray(picks) || picks.length !== model.axes.length || picks.includes(null)) return null;
+  const row = model.rows.find((r) => r.values.every((v, i) => v === picks[i]));
+  return row ? row.id : null;
+}
+
+/** The picks a line starts with: the saved ones when they still fit, else the suggested variant, else nothing. */
+function startingPicks(product, saved, suggested) {
+  const { model } = product;
+  const available = (id) => product.choices.some((c) => c.id === id && c.available);
+  if (Array.isArray(saved) && saved.length === model.axes.length
+      && model.rows.some((r) => saved.every((v, i) => v === null || v === r.values[i]) && available(r.id))) {
+    return saved;
+  }
+  const preset = suggested && model.rows.find((r) => r.id === suggested && available(r.id));
+  if (preset) return preset.values.slice();
+  const only = model.rows.filter((r) => available(r.id));
+  if (only.length === 1 && model.rows.length === 1) return only[0].values.slice();
+  return model.axes.map(() => null);
+}
+
+/**
+ * @param {{
+ *   backend: ReturnType<import('./backend').createBasketBackend>,
+ *   fetchStore?: Function, env?: object, now?: () => number, logger?: object, limits?: object,
+ * }} deps
+ */
+function createBasketRouter(deps = {}) {
+  const envOf = () => deps.env || process.env;
+  const now = typeof deps.now === 'function' ? deps.now : Date.now;
+  const backend = deps.backend;
+  const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
+  const cache = new Map(); // `${basket id} ${product url}` -> {at, product}
+  const reads = new Map(); // basket id -> {start, count}
+  const limits = isPlainObject(deps.limits) ? deps.limits : {};
+  const hostReads = createTokenBucketLimiter({ ...HOST_READ_LIMIT, ...(limits.hostRead || {}), now });
+  const readsPerWindow = Number.isSafeInteger(limits.readsPerWindow) ? limits.readsPerWindow : READS_PER_WINDOW;
+  let assets = null;
+
+  function log(fields) {
+    if (!logger) return;
+    try {
+      logger.warn({ event: 'basket_page', ...fields }, 'basket page');
+    } catch {
+      // never changes the answer
+    }
+  }
+
+  const origin = (env) => config.publicBaseUrl(env);
+  const seconds = () => Math.floor(now() / 1000);
+
+  function admitRead(id, host) {
+    const t = now();
+    const r = reads.get(id);
+    if (!r || t - r.start > READ_WINDOW_MS) {
+      if (!r && reads.size >= READS_MAX_KEYS) {
+        for (const [key, v] of reads) if (t - v.start > READ_WINDOW_MS) reads.delete(key);
+        while (reads.size >= READS_MAX_KEYS) reads.delete(reads.keys().next().value);
+      }
+      reads.delete(id);
+      reads.set(id, { start: t, count: 1 });
+    } else {
+      r.count += 1;
+      if (r.count > readsPerWindow) return false;
+    }
+    return hostReads.allow(`h:${String(host || '').toLowerCase()}`);
+  }
+
+  /** One line's product, from the store. A page the store will not serve is that line's reason, not an outage. */
+  async function storeRead(basketId, line, { fresh = false } = {}) {
+    const key = `${basketId} ${line.product_url}`;
+    const hit = cache.get(key);
+    if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit.product;
+    const reader = shopifyOptions({
+      hosts: [line.merchant_domain], fetchStore: deps.fetchStore,
+      beforeRead: async (host) => admitRead(basketId, host || line.merchant_domain),
+    });
+    let product;
+    try {
+      product = await reader({ product_url: line.product_url });
+    } catch (err) {
+      if (err instanceof SelectionUnavailable) return { unreadable: err.reason || 'product_unreadable' };
+      throw new Refusal(503, 'unavailable');
+    }
+    cache.set(key, { at: now(), product });
+    if (cache.size > 5000) cache.delete(cache.keys().next().value);
+    return product;
+  }
+
+  async function loadBasket(id, claims) {
+    const answer = await backend.read(id, claims.agentId);
+    if (answer.kind === 'refused') throw new Refusal(404, 'not_found');
+    if (answer.kind !== 'ok') throw new Refusal(503, 'unavailable');
+    const b = answer.body;
+    if (b.basket_id !== id || b.agent_id !== claims.agentId || b.gateway_user_ref !== claims.userRef
+        || !Array.isArray(b.stores) || !Array.isArray(b.lines)) {
+      throw new Refusal(404, 'not_found');
+    }
+    return b;
+  }
+
+  function live(b) {
+    if (!Number.isSafeInteger(b.expires_at) || seconds() >= b.expires_at) {
+      throw new Refusal(401, 'link_invalid', { reason: 'expired' });
+    }
+    return b;
+  }
+
+  const savedPicks = (b) => (isPlainObject(b.page) && isPlainObject(b.page.picks) ? b.page.picks : {});
+  const checkOf = (b, storeNo) => (isPlainObject(b.checks) && isPlainObject(b.checks[String(storeNo)]) ? b.checks[String(storeNo)] : null);
+
+  /** Every open line with its product and current picks, by store. Reads each line's store page (cached). */
+  async function linesByStore(b, { fresh = false } = {}) {
+    const picks = savedPicks(b);
+    const stores = [];
+    for (const s of b.stores) {
+      const own = b.lines.filter((l) => l.store_no === s.store_no);
+      const lines = [];
+      for (const line of own) {
+        const product = s.state === 'skipped' ? null : await storeRead(b.basket_id, line, { fresh });
+        lines.push({ line, product: product && !product.unreadable ? product : null, unreadable: product && product.unreadable });
+      }
+      stores.push({ store: s, lines });
+    }
+    return stores.map(({ store, lines }) => ({
+      store,
+      lines: lines.map((x) => ({
+        ...x, picks: x.product ? startingPicks(x.product, picks[String(x.line.line_no)], x.line.suggested_variant_id) : null,
+      })),
+    }));
+  }
+
+  function lineView(x, check) {
+    const base = { line_no: x.line.line_no, quantity: x.line.quantity };
+    if (!x.product) return { ...base, unreadable: x.unreadable || null };
+    const priced = check && Array.isArray(check.lines) ? check.lines.find((c) => c.line_no === x.line.line_no) : null;
+    const variant = variantOf(x.product.model, x.picks);
+    const choice = variant && x.product.choices.find((c) => c.id === variant);
+    return {
+      ...base, name: x.product.name, model: x.product.model, picks: x.picks,
+      choices: x.product.choices.map(({ id, title, available, amount }) => ({
+        id, title, available, ...(x.product.currency === 'USD' ? { listed_minor: amount } : {}),
+      })),
+      variant_id: variant, option: choice ? choice.title : null,
+      ...(priced && priced.variant_id === variant ? { unit_minor: priced.unit_minor } : {}),
+    };
+  }
+
+  async function view(b, opts = {}) {
+    if (b.phase === 'closed') return { state: 'closed' };
+    const stores = b.stores.map((s) => ({
+      store_no: s.store_no, merchant: s.merchant_domain, state: s.state,
+      ...(s.reason ? { reason: s.reason } : {}),
+      ...(Number.isSafeInteger(s.limit_minor) ? { limit_minor: s.limit_minor } : {}),
+    }));
+    if (!OPEN_PHASES.has(b.phase)) {
+      return { state: 'approved', version: b.version, stores, total_limit_minor: b.approval ? b.approval.total_limit_minor : null };
+    }
+    if (seconds() >= b.expires_at) return { state: 'expired' };
+    const grouped = await linesByStore(b, opts);
+    const terms = isPlainObject(b.terms) && !b.terms.expired ? b.terms : null;
+    const out = grouped.map(({ store, lines }) => {
+      const check = store.state === 'skipped' ? null : checkOf(b, store.store_no);
+      const shown = stores.find((s) => s.store_no === store.store_no);
+      return {
+        ...shown,
+        lines: lines.map((x) => lineView(x, check)),
+        ...(check && terms ? { limit_minor: check.limit_minor, parts: check.parts || null } : {}),
+      };
+    });
+    const ready = b.phase === 'ready' && terms;
+    return {
+      state: ready ? 'approve' : 'choose', version: b.version, expires_at: b.expires_at, stores: out,
+      ...(ready ? { total_limit_minor: terms.total_limit_minor, currency: 'USD' } : {}),
+    };
+  }
+
+  async function writeState(b, claims, body) {
+    const answer = await backend.state(b.basket_id, claims.agentId, body);
+    if (answer.kind === 'ok') return answer.body;
+    if (answer.kind === 'refused' && answer.status === 409) throw new Refusal(409, 'stale');
+    if (answer.kind === 'refused') throw new Refusal(400, 'invalid');
+    throw new Refusal(503, 'unavailable');
+  }
+
+  /** Picks for every open line, checked against what the store shows: each a partial or full pick of an available row. */
+  async function draft(b, claims, picks) {
+    if (!isPlainObject(picks)) throw new Refusal(400, 'invalid');
+    const grouped = await linesByStore(b);
+    const open = grouped.flatMap(({ store, lines }) => (store.state === 'skipped' ? [] : lines));
+    const allowed = new Set(open.map((x) => String(x.line.line_no)));
+    if (Object.keys(picks).some((k) => !allowed.has(k))) throw new Refusal(400, 'invalid');
+    for (const x of open) {
+      const p = picks[String(x.line.line_no)];
+      if (p === undefined) continue;
+      const model = x.product && x.product.model;
+      if (!model || !Array.isArray(p) || p.length !== model.axes.length
+          || !model.rows.some((r) => p.every((v, i) => v === null || v === r.values[i])
+            && x.product.choices.some((c) => c.id === r.id && c.available))) throw new Refusal(400, 'invalid');
+    }
+    const merged = { ...savedPicks(b), ...picks };
+    return writeState(b, claims, { version: b.version, action: 'draft', data: { picks: merged } });
+  }
+
+  /** Every store not yet checked: its lines re-read, the backend's check, then exact agreement line by line. */
+  async function check(b, claims) {
+    if (!OPEN_PHASES.has(b.phase)) throw new Refusal(409, 'stale');
+    const grouped = await linesByStore(b, { fresh: true });
+    let current = b;
+    for (const { store, lines } of grouped) {
+      if (store.state !== 'pending') continue;
+      const variants = {};
+      for (const x of lines) {
+        const variant = x.product && variantOf(x.product.model, x.picks);
+        const choice = variant && x.product.choices.find((c) => c.id === variant);
+        if (!choice || !choice.available) {
+          return { ...(await view(current)), refused: { line_no: x.line.line_no, reason: x.product ? 'choose_option' : (x.unreadable || 'product_unreadable') } };
+        }
+        variants[String(x.line.line_no)] = variant;
+      }
+      // A store whose current check priced exactly these picks is not checked again.
+      const existing = checkOf(current, store.store_no);
+      if (existing && existing.checked_until > seconds() && Array.isArray(existing.lines)
+          && lines.every((x) => (existing.lines.find((p) => p.line_no === x.line.line_no) || {}).variant_id === variants[String(x.line.line_no)])) {
+        continue;
+      }
+      const answer = await backend.check(current.basket_id, claims.agentId, { version: current.version, store_no: store.store_no, variants });
+      if (answer.kind === 'refused') {
+        if (answer.code === 'basket_stale') throw new Refusal(409, 'stale');
+        log({ action: 'check', outcome: 'refused', code: answer.code });
+        const now_ = await loadBasket(current.basket_id, claims);
+        return { ...(await view(now_)), refused: { store_no: store.store_no, line_no: answer.line_no || null, reason: answer.code } };
+      }
+      if (answer.kind !== 'ok') throw new Refusal(503, 'unavailable');
+      current = answer.body;
+      // Exact agreement between what the store shows and what the check priced, or the buyer looks again.
+      const priced = checkOf(current, store.store_no);
+      const mismatch = lines.find((x) => {
+        const c = priced && Array.isArray(priced.lines) ? priced.lines.find((p) => p.line_no === x.line.line_no) : null;
+        const choice = x.product.choices.find((ch) => ch.id === variants[String(x.line.line_no)]);
+        return !c || priced.currency !== 'USD' || c.unit_minor !== choice.amount;
+      });
+      if (mismatch) {
+        const reset = await writeState(current, claims, { version: current.version, action: 'draft', data: { picks: savedPicks(current) } });
+        return { ...(await view(reset)), refused: { store_no: store.store_no, line_no: mismatch.line.line_no, reason: 'price_mismatch' } };
+      }
+    }
+    return view(current);
+  }
+
+  async function approve(b, claims) {
+    if (!OPEN_PHASES.has(b.phase)) return view(b);
+    const terms = isPlainObject(b.terms) ? b.terms : null;
+    if (b.phase !== 'ready' || !terms || terms.expired) throw new Refusal(409, 'stale');
+    const grouped = await linesByStore(b, { fresh: true });
+    const shown = [];
+    for (const { store, lines } of grouped) {
+      if (store.state === 'skipped') continue;
+      const c = checkOf(b, store.store_no);
+      const out = [];
+      for (const x of lines) {
+        const priced = c && c.lines.find((p) => p.line_no === x.line.line_no);
+        const choice = x.product && priced && x.product.choices.find((ch) => ch.id === priced.variant_id);
+        if (!choice || !choice.available || choice.amount !== priced.unit_minor || c.currency !== 'USD') {
+          const reset = await writeState(b, claims, { version: b.version, action: 'draft', data: { picks: savedPicks(b) } });
+          return { ...(await view(reset)), changed: true, refused: { store_no: store.store_no, line_no: x.line.line_no, reason: 'store_changed' } };
+        }
+        out.push({ name: x.product.name, option: choice.title, quantity: x.line.quantity, unit_minor: priced.unit_minor });
+      }
+      shown.push({ merchant: store.merchant_domain, limit_minor: terms.limits[String(store.store_no)], lines: out });
+    }
+    const answer = await backend.approve(b.basket_id, claims.agentId, {
+      version: b.version, limits: terms.limits, line_set_digest: terms.line_set_digest,
+      display_hash: displayHash({ stores: shown, totalMinor: terms.total_limit_minor, currency: 'USD' }),
+      consent_version: terms.consent_version,
+    });
+    if (answer.kind === 'ok') {
+      log({ action: 'approve', outcome: 'approved' });
+      return view(answer.body);
+    }
+    if (answer.kind === 'refused') {
+      log({ action: 'approve', outcome: 'refused', code: answer.code });
+      return { ...(await view(await loadBasket(b.basket_id, claims))), refused: { reason: answer.code } };
+    }
+    throw new Refusal(503, 'unavailable');
+  }
+
+  function sessionFor(claims, env, b) {
+    return mintBasketToken({
+      kind: KIND.session, basketId: claims.basketId, agentId: claims.agentId, userRef: claims.userRef,
+      aud: origin(env), secret: config.linkSecret(env), notAfter: b.expires_at, now: now(),
+    });
+  }
+
+  async function act(req, id, env) {
+    const body = req.body;
+    if (!isPlainObject(body) || typeof body.action !== 'string') throw new Refusal(400, 'invalid');
+    const secret = config.linkSecret(env);
+    const aud = origin(env);
+    let verified;
+    if (body.action === 'open') {
+      if (!keysAre(body, ['action', 'token'])) throw new Refusal(400, 'invalid');
+      verified = verifyBasketToken(body.token, { kind: KIND.launch, basketId: id, aud, secret, now: now() });
+    } else {
+      verified = verifyBasketToken(String(req.headers[SESSION_HEADER] || ''), { kind: KIND.session, basketId: id, aud, secret, now: now() });
+    }
+    if (!verified.ok) throw new Refusal(401, 'link_invalid', { reason: verified.reason === 'expired' ? 'expired' : 'invalid' });
+    const claims = verified.claims;
+    const b = live(await loadBasket(id, claims));
+    const versioned = (keys) => keysAre(body, keys) && Number.isSafeInteger(body.version) && body.version === b.version;
+    let result;
+    switch (body.action) {
+      case 'open':
+      case 'read':
+        if (body.action === 'read' && !keysAre(body, ['action'])) throw new Refusal(400, 'invalid');
+        result = await view(b);
+        break;
+      case 'draft':
+        if (!versioned(['action', 'version', 'picks']) || !OPEN_PHASES.has(b.phase)) throw new Refusal(409, 'stale');
+        result = await view(await draft(b, claims, body.picks));
+        break;
+      case 'check':
+        if (!versioned(['action', 'version'])) throw new Refusal(409, 'stale');
+        result = await check(b, claims);
+        break;
+      case 'remove_store':
+        if (!versioned(['action', 'version', 'store_no']) || !Number.isSafeInteger(body.store_no)) throw new Refusal(409, 'stale');
+        result = await view(await writeState(b, claims, { version: b.version, action: 'remove_store', store_no: body.store_no }));
+        break;
+      case 'cancel':
+        if (!versioned(['action', 'version'])) throw new Refusal(409, 'stale');
+        result = await view(await writeState(b, claims, { version: b.version, action: 'cancel' }));
+        break;
+      case 'approve':
+        if (!versioned(['action', 'version', 'confirmed']) || body.confirmed !== true) throw new Refusal(409, 'stale');
+        result = await approve(b, claims);
+        break;
+      case 'transfer': {
+        if (!keysAre(body, ['action'])) throw new Refusal(400, 'invalid');
+        const token = mintBasketToken({
+          kind: KIND.launch, basketId: id, agentId: claims.agentId, userRef: claims.userRef, aud, secret,
+          ttlSeconds: TRANSFER_SECONDS, notAfter: b.expires_at, now: now(),
+        });
+        result = { state: 'transfer', url: `${aud}/agenpaz/b/${id}#b=${token}` };
+        break;
+      }
+      default:
+        throw new Refusal(400, 'invalid');
+    }
+    return { ...result, session: sessionFor(claims, env, b) };
+  }
+
+  const router = express.Router({ strict: true, caseSensitive: true });
+
+  function served(req, env) {
+    const aud = origin(env);
+    return Boolean(config.available(env) && aud && backend && String(req.headers.host || '').toLowerCase() === new URL(aud).host);
+  }
+
+  router.get(PAGE_PATH_RE, (req, res, next) => {
+    const env = envOf();
+    if (!served(req, env)) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Content-Security-Policy', PAGE_CSP);
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(), publickey-credentials-create=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.type('html');
+    return res.status(200).send(PAGE_HTML);
+  });
+
+  router.get(/^\/agenpas\/assets\/(basket\.(?:js|css))$/, (req, res, next) => {
+    const env = envOf();
+    if (!served(req, env)) return next();
+    const name = req.params[0];
+    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, fs.readFileSync(path.join(ASSET_DIR, n))]));
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Type', ASSETS[name]);
+    return res.status(200).send(assets[name]);
+  });
+
+  router.post(API_PATH_RE, async (req, res, next) => {
+    const env = envOf();
+    const aud = origin(env);
+    if (!served(req, env)) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    const site = req.headers['sec-fetch-site'];
+    if (req.headers.origin !== aud || (site !== undefined && site !== 'same-origin')) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+      return res.status(415).json({ error: 'unsupported_media_type' });
+    }
+    const id = req.params[0];
+    if (!BASKET_ID_RE.test(id)) return res.status(404).json({ error: 'not_found' });
+    try {
+      return res.json(await act(req, id, env));
+    } catch (err) {
+      if (err instanceof Refusal) {
+        log({ action: String(req.body && req.body.action || '').slice(0, 16), outcome: 'refused', code: err.error });
+        return res.status(err.status).json({ error: err.error, ...err.extra });
+      }
+      log({ outcome: 'error', code: err && err.name ? String(err.name).slice(0, 32) : 'error' });
+      return res.status(503).json({ error: 'unavailable' });
+    }
+  });
+  return router;
+}
+
+module.exports = { API_PATH_RE, ASSET_PATHS, PAGE_PATH_RE, APPROVAL_COPY, SESSION_HEADER, createBasketRouter, displayHash, startingPicks, variantOf };

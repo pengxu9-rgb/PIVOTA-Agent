@@ -8,8 +8,10 @@
  * FORMAT. `v1.<payload>.<signature>`, both base64url without padding.
  *   payload    {v:1, k:"l", aud:<public origin>, b:<basket id>, a:<agent id>, u:<gateway user ref>, iat, exp, n}
  *   signature  HMAC-SHA256(AGENT_SELECTION_LINK_SECRET, "agent-basket:v1." + <payload>)
- *   k "l"  the LAUNCH token, in the buyer_url's fragment (`#b=`): at most 24 h, never past the basket's own expiry.
- *          The page's session token comes with the basket page.
+ *   k "l"  the LAUNCH token, in the buyer_url's fragment (`#b=`): at most 24 h, never past the basket's own expiry;
+ *          "Open in your browser" mints a 5-minute one.
+ *   k "s"  the SESSION token the page sends in `X-Basket-Session` (no cookie), at most 30 min, renewed on every
+ *          answer while the basket lives.
  *
  * VERIFY ORDER. Shape -> signature (constant time, canonical base64url only) -> payload -> version -> kind -> audience
  * -> the basket the route names -> issued-at not in the future (60 s skew) -> lifetime within the cap -> not expired.
@@ -20,8 +22,9 @@ const selectionToken = require('../selection/token');
 
 const VERSION = 'v1';
 const SIGNING_PREFIX = 'agent-basket:v1.';
-const KIND = Object.freeze({ launch: 'l' });
-const MAX_LIFETIME_SECONDS = Object.freeze({ l: 24 * 3600 });
+const KIND = Object.freeze({ launch: 'l', session: 's' });
+const MAX_LIFETIME_SECONDS = Object.freeze({ l: 24 * 3600, s: 30 * 60 });
+const TRANSFER_SECONDS = 5 * 60;
 const CLOCK_SKEW_SECONDS = 60;
 const MAX_TOKEN_CHARS = 2048;
 const BASKET_ID_RE = /^bsk_[0-9a-f]{24}$/; // the backend ledger's own rule (db/agent_product_baskets.py)
@@ -91,4 +94,4 @@ function verifyBasketToken(token, { kind, basketId, aud, secret, now } = {}) {
   return { ok: true, claims: { basketId: p.b, agentId: p.a, userRef: p.u, iat: p.iat, exp: p.exp } };
 }
 
-module.exports = { BASKET_ID_RE, KIND, MAX_LIFETIME_SECONDS, REASON, mintBasketToken, verifyBasketToken };
+module.exports = { BASKET_ID_RE, KIND, MAX_LIFETIME_SECONDS, REASON, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken };
