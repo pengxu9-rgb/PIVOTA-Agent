@@ -111,7 +111,7 @@ describe('AgenPas routes in the gateway app', () => {
   test('dark by default: each AgenPas path answers like a path that never existed', async () => {
     const app = require('../src/server');
     const baseline = await request(app).get('/agenpas-path-that-never-existed');
-    for (const p of [`/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start']) {
+    for (const p of [`/agenpaz/p/${PID}`, `/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start']) {
       const resp = await request(app).get(p);
       expect(resp.status).toBe(baseline.status);
       expect(resp.headers['content-type']).toBe(baseline.headers['content-type']);
@@ -131,9 +131,10 @@ describe('AgenPas routes in the gateway app', () => {
       ? listening(app).then((srv) => supertest(srv).head(p).set('Host', 'agenpas.example'))
       : request(app).get(p).set('Host', 'agenpas.example'));
     const ASSETS = ['app.js', 'app.css', 'HankenGrotesk-Variable.woff2', 'agenpaz-lockup-light.svg', 'agenpaz-lockup-dark.svg',
-      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg', 'agenpaz-card-review-1200x630.png', 'agenpaz-card-approve-1200x630.png',
-      'agenpaz-card-add-card-1200x630.png', 'agenpaz-card-address-1200x630.png', 'agenpaz-card-bank-1200x630.png',
-      'agenpaz-card-pay-1200x630.png', 'agenpaz-card-done-1200x630.png', 'agenpaz-link-preview-1200x630-white.png'];
+      'agenpaz-mark-light.svg', 'agenpaz-mark-dark.svg',
+      ...['review', 'approve', 'add-card', 'address', 'bank', 'pay', 'done']
+        .flatMap((step) => [`agenpaz-card-${step}-white-1200x630.png`, `agenpaz-card-${step}-1200x630.png`]),
+      'agenpaz-link-preview-1200x630-white.png'];
     for (const name of ASSETS) {
       for (const method of ['get', 'head']) {
         const res = await fetchAs(method, `/agenpas/assets/${name}`);
@@ -142,6 +143,7 @@ describe('AgenPas routes in the gateway app', () => {
     }
     // Files in the folder that are not registered, and near-misses of registered names, stay at the front guard.
     for (const name of ['money.js', 'HankenGrotesk-OFL.txt', 'agenpaz-card-approve-1200x630.PNG', 'agenpaz-card-approve.png',
+      'agenpaz-card-approve-white-1200x630.PNG', 'agenpaz-card-approve-white.png', 'agenpaz-card-unknown-white-1200x630.png',
       'agenpaz-card-unknown-1200x630.png', 'agenpaz-link-preview-1200x630-white.PNG', 'agenpaz-link-preview-1200x630.png', 'agenpaz-link-preview.svg']) {
       const res = await request(app).get(`/agenpas/assets/${name}`).set('Host', 'agenpas.example');
       expect([name, res.status, res.headers['x-agenpas-guard']]).toEqual([name, 404, 'front']);
@@ -157,7 +159,7 @@ describe('AgenPas routes in the gateway app', () => {
       if (method === 'get') {
         // Intl puts a no-break space between the code and the amount.
         expect(res.text).toMatch(/<meta property="og:title" content="shop\.example · 2 items · COP\s123\.45">/);
-        expect(res.text).toContain('<meta property="og:image" content="https://agenpas.example/agenpas/assets/agenpaz-card-approve-1200x630.png">');
+        expect(res.text).toContain('<meta property="og:image" content="https://agenpas.example/agenpas/assets/agenpaz-card-approve-white-1200x630.png">');
       }
     }
   });
@@ -290,13 +292,31 @@ describe('AgenPas routes in the gateway app', () => {
     });
   });
 
+  test('the buyer\'s page answers under /agenpaz/p/ (links from 12-15 on) and /agenpas/p/ (links sent before) alike', async () => {
+    process.env.AGENPAS_ENABLED = '1';
+    process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+    process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    const app = require('../src/server');
+    const now = await rawGet(app, `/agenpaz/p/${PID}`, 'agenpas.example');
+    const before = await rawGet(app, `/agenpas/p/${PID}`, 'agenpas.example');
+    expect([now.status, before.status]).toEqual([200, 200]);
+    expect(now.body).toBe(before.body);
+    expect(now.headers['content-security-policy']).toBe(before.headers['content-security-policy']);
+    // Only the page has the new spelling; its traversal spellings are refused at the front like the old one's.
+    for (const p of [`/agenpaz/api/p/${PID}`, '/agenpaz/assets/app.js', '/agenpaz/p/..%2f..%2findex.html', '/agenpaz/p/.',
+      `/agenpaz/p/${PID}/`, '/agenpaz', '/agenpaz/']) {
+      const res = await rawGet(app, p, 'agenpas.example');
+      expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+    }
+  });
+
   test('a malformed purchase id on the AgenPas host gets the friendly "isn\'t valid" page', async () => {
     process.env.AGENPAS_ENABLED = '1';
     process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
     process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
     const app = require('../src/server');
-    for (const id of ['not_an_id', 'ap_123', 'AP_000000000000000000000001']) {
-      const res = await rawGet(app, `/agenpas/p/${id}`, 'agenpas.example');
+    for (const [prefix, id] of ['/agenpaz/p/', '/agenpas/p/'].flatMap((x) => ['not_an_id', 'ap_123', 'AP_000000000000000000000001'].map((i) => [x, i]))) {
+      const res = await rawGet(app, `${prefix}${id}`, 'agenpas.example');
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toMatch(/text\/html/);
       expect(res.body).toMatch(/isn&#39;t valid|isn't valid/);

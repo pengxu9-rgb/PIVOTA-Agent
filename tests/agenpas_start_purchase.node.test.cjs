@@ -150,7 +150,7 @@ test('flag on: an additive agenpas_url for the answered purchase, minted for the
     assert.deepEqual(rest, b, 'nothing else changes');
     const u = new URL(url);
     assert.equal(u.origin, 'https://agenpas.example');
-    assert.equal(u.pathname, `/agenpas/p/${PP}`);
+    assert.equal(u.pathname, `/agenpaz/p/${PP}`);
     assert.equal(u.search, '');
     const verdict = verifyLinkToken(new URLSearchParams(u.hash.slice(1)).get('t'), { purchaseId: PP, aud: 'https://agenpas.example', secret: SECRET });
     assert.equal(verdict.ok, true);
@@ -188,7 +188,7 @@ test('get_order of an A2A purchase: a FRESH agenpas_url while on (a new token ea
     assert.deepEqual(rest, base, 'nothing else changes');
     assert.notEqual(url, b.agenpas_url, 'each read mints a fresh link');
     const u = new URL(url);
-    assert.equal(u.pathname, `/agenpas/p/${PP}`);
+    assert.equal(u.pathname, `/agenpaz/p/${PP}`);
     assert.equal(u.search, '');
     const verdict = verifyLinkToken(new URLSearchParams(u.hash.slice(1)).get('t'), { purchaseId: PP, aud: 'https://agenpas.example', secret: SECRET });
     assert.equal(verdict.ok, true);
@@ -300,7 +300,7 @@ test('start_purchase whose read-back is pending still gets the link for an A2A p
   await withEnv(ON_ALL, async () => {
     const a = await surface.callTool('start_purchase', args(), SESSION);
     assert.equal(a.read_pending, true);
-    assert.equal(new URL(a.agenpas_url).pathname, `/agenpas/p/${AP}`);
+    assert.equal(new URL(a.agenpas_url).pathname, `/agenpaz/p/${AP}`);
   });
 });
 
@@ -501,7 +501,7 @@ test('AGENPAS_RAILS=a2a,reap with consent on: a Reap purchase gets its link when
   const satisfiedOrder = await build({ orderRailId: RP, readBody: satisfied });
   await withEnv(REAP_ON, async () => {
     const a = await gatedCreate.callTool('start_purchase', args(), SESSION);
-    assert.equal(new URL(a.agenpas_url).pathname, `/agenpas/p/${PP}`);
+    assert.equal(new URL(a.agenpas_url).pathname, `/agenpaz/p/${PP}`);
     const o = await satisfiedOrder.callTool('get_order', { order_id: PP }, SESSION);
     const verdict = verifyLinkToken(new URLSearchParams(new URL(o.agenpas_url).hash.slice(1)).get('t'), { purchaseId: PP, aud: 'https://agenpas.example', secret: SECRET });
     assert.equal(verdict.ok, true);

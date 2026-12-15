@@ -3,7 +3,8 @@
 /*
  * AgenPas routes (docs/agenpas.md). Mounted once in src/server.js; every request re-reads the flags.
  *
- *   GET /agenpas/p/:purchaseId#t=<link token>      the buyer's page (HTML shell; the app is /agenpas/assets/app.js).
+ *   GET /agenpaz/p/:purchaseId#t=<link token>      the buyer's page (HTML shell; the app is /agenpas/assets/app.js).
+ *       /agenpas/p/:purchaseId                     the same page under the spelling links minted before 12-15 carry.
  *                                                  The token is in the FRAGMENT, which no browser sends: this route
  *                                                  sees only the optional read-only chat preview in the query string.
  *                                                  The page judges the link through the API (410 / 404 screens).
@@ -762,7 +763,10 @@ function createAgenpasRouter(deps = {}) {
   // THE GATE. Off, no public base URL, another host, or not GET/HEAD: not ours, exactly as before. The one exception
   // is the consent POST, and only while AGENPAS_CONSENT_ENABLED is on (isConsentPost).
   router.use((req, res, next) => {
-    if (!String(req.path || '').startsWith('/agenpas/')) return next('router');
+    // `/agenpaz/p/` is the buyer's page under its buyer-facing spelling; only that: the picker's /agenpaz/ routes
+    // (src/selection/router.js) are not this router's.
+    const p = String(req.path || '');
+    if (!p.startsWith('/agenpas/') && !p.startsWith('/agenpaz/p/')) return next('router');
     const env = envOf();
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
@@ -795,7 +799,7 @@ function createAgenpasRouter(deps = {}) {
     return res.status(200).send(assets[req.params.name]);
   });
 
-  router.get('/agenpas/p/:purchaseId', (req, res) => {
+  router.get(['/agenpaz/p/:purchaseId', '/agenpas/p/:purchaseId'], (req, res) => {
     const env = envOf();
     setPageHeaders(res, env);
     res.type('html');
@@ -1563,7 +1567,7 @@ function createAgenpasRouter(deps = {}) {
     setCommonHeaders(res);
     // The fixture never opens Shop, so its review scenario starts with the session a real sign-in would have set.
     if (scenario.id.startsWith('sp_')) setShopSessionCookie(res, secret, scenario.id, now());
-    return res.redirect(302, `/agenpas/p/${scenario.id}#t=${token}`);
+    return res.redirect(302, `/agenpaz/p/${scenario.id}#t=${token}`);
   });
 
   return router;
@@ -1636,6 +1640,7 @@ function rawPathOf(req) {
 // ever gets past.
 const ADMITTED_PATHS = [
   // Any id of plain characters: a well-formed one is the page, anything else the router's friendly "isn't valid" page.
+  /^\/agenpaz\/p\/[A-Za-z0-9_-]{1,64}$/,
   /^\/agenpas\/p\/[A-Za-z0-9_-]{1,64}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/image$/,

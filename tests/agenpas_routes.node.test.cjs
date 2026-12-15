@@ -149,6 +149,20 @@ test('on, but no AGENPAS_PUBLIC_BASE_URL (or an unusable one): no route is serve
 
 // ---- the page --------------------------------------------------------------------------------------------------
 
+test('page: /agenpaz/p/ (links from 12-15 on) and /agenpas/p/ (links sent before) serve the same shell', async () => {
+  const a = app();
+  const now = await request(a).get(`/agenpaz/p/${PID}`);
+  const before = await request(a).get(`/agenpas/p/${PID}`);
+  assert.equal(now.status, 200);
+  assert.equal(before.status, 200);
+  assert.equal(now.text, before.text);
+  assert.equal(now.headers['content-security-policy'], before.headers['content-security-policy']);
+  // Only the page moved: the API and the assets keep their one path, and nothing else under /agenpaz/ is this router's.
+  for (const p of [`/agenpaz/api/p/${PID}`, '/agenpaz/assets/app.js', '/agenpaz/p/not_an_id', '/agenpaz/dev/start']) {
+    assert.equal((await request(a).get(p)).status, 404, p);
+  }
+});
+
 test('page: the shell is served for any well-formed id under a strict CSP; the server never sees the token', async () => {
   const res = await request(app()).get(`/agenpas/p/${PID}`);
   assert.equal(res.status, 200);
@@ -200,7 +214,7 @@ test('chat previews share only the purchase summary and tapping still opens the 
     // iMessage shows the title but never the description: the purchase is the title, the step the picture.
     assert.ok(card.text.includes(`<meta property="og:title" content="${expected}">`));
     assert.ok(card.text.includes('<meta property="og:description" content="Review your purchase">'));
-    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-review-1200x630.png">`));
+    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-review-white-1200x630.png">`));
     assert.ok(card.text.includes('<meta name="twitter:card" content="summary_large_image">'));
     assert.equal(card.headers['cache-control'], 'no-store');
     for (const value of [CLAIMS.userRef, CLAIMS.agentId, PID, link.searchParams.get('preview')]) {
@@ -228,7 +242,7 @@ test('the chat card head carries exactly the design kit\'s tags and the step\'s 
     '<meta property="og:site_name" content="AgenPaz">',
     '<meta property="og:title" content="shop.example · 2 items · $84.00">',
     '<meta property="og:description" content="Approve your purchase">',
-    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-approve-1200x630.png">`,
+    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-approve-white-1200x630.png">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
     '<meta property="og:image:alt" content="Approve your purchase. AgenPaz secure checkout, started in chat.">',
@@ -236,15 +250,15 @@ test('the chat card head carries exactly the design kit\'s tags and the step\'s 
     '<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">',
   ]);
   // Each step's picture is the kit's artwork, byte for byte. New artwork gets a new file name (the kit's rule), and
-  // its hash here with it. The earlier single pictures are gone.
+  // its hash here with it; earlier artwork moves to the legacy list below.
   const pictures = {
-    'agenpaz-card-review-1200x630.png': '10b28d1c070a932d1eb02000e9e61100e639e0c8bd85a822678c828c695ed1f7',
-    'agenpaz-card-approve-1200x630.png': 'a13543ba3e6f4ee5a938091990b031ee1dac447159470b11d87bb9968bdc48c4',
-    'agenpaz-card-add-card-1200x630.png': '378d6ad4ef10732ce394f52f08f33294f013e55244209747703130d6604bcb42',
-    'agenpaz-card-address-1200x630.png': 'ada4eec6fa248af2fbc8fc9950038a2a28092bfade47bea9434b724cb06d81af',
-    'agenpaz-card-bank-1200x630.png': '0e6914fdfc2d9c5a454c9f58091e32c29cc0c7537345ffe662a193f189829b66',
-    'agenpaz-card-pay-1200x630.png': '4ca613835391ad65322b27e1a11fc78543ce04444dae2c199acdd5f9eaf84983',
-    'agenpaz-card-done-1200x630.png': '8d2f125d3c6b611c9fec3a6512c090c124545b04353607529f2ee2c020dc109e',
+    'agenpaz-card-review-white-1200x630.png': '7ac87b05e6e0b1b532ac3a07a99065c7f07e4124955714c9c9adbda5f07b57e0',
+    'agenpaz-card-approve-white-1200x630.png': '77dc2c15033577109c2e5d37bef9ff19cfcb44b2dc23a074b113359f4e7c431c',
+    'agenpaz-card-add-card-white-1200x630.png': '9075a044891b107b76a259033fb677c107e812e4af7fe6ff722ccc41c09cca67',
+    'agenpaz-card-address-white-1200x630.png': 'd9eb46176a2bf9f507cb5ac905596767aae8d8d6395c9156ddae90c243ed9c05',
+    'agenpaz-card-bank-white-1200x630.png': 'd8257454355dac0581c3b15c929ac3e9d8c8659ea80b788c8bd05c5501583f01',
+    'agenpaz-card-pay-white-1200x630.png': 'cdfa2c6a1fb7396f19a27560483071011d6ec6f1258363f15c5e819066213abe',
+    'agenpaz-card-done-white-1200x630.png': '9240202832e8faf608b1830403732dcc0a14d42c0498bb488c79aa1ea3a416ea',
   };
   assert.deepEqual(Object.keys(pictures).sort(), [...CARD_FILES].sort());
   for (const [name, sha256] of Object.entries(pictures)) {
@@ -253,12 +267,25 @@ test('the chat card head carries exactly the design kit\'s tags and the step\'s 
     assert.ok(Buffer.isBuffer(image.body));
     assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'), sha256, name);
   }
-  // The 12-12 picture stays, byte for byte, for cards already posted (no new link names it); the paper one is gone.
-  assert.deepEqual([...LEGACY_FILES], ['agenpaz-link-preview-1200x630-white.png']);
-  const legacy = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630-white.png');
-  assert.equal(legacy.status, 200);
-  assert.equal(crypto.createHash('sha256').update(legacy.body).digest('hex'),
-    '34fa59d2e9b2b7c20511882734bb7d62d21388426d45553883a4e83d506681ee');
+  // The 12-12 picture and the light teal step cards of 12-15 stay, byte for byte, for cards already posted (no new
+  // link names them); the paper one is gone.
+  const legacyPictures = {
+    'agenpaz-link-preview-1200x630-white.png': '34fa59d2e9b2b7c20511882734bb7d62d21388426d45553883a4e83d506681ee',
+    'agenpaz-card-review-1200x630.png': '10b28d1c070a932d1eb02000e9e61100e639e0c8bd85a822678c828c695ed1f7',
+    'agenpaz-card-approve-1200x630.png': 'a13543ba3e6f4ee5a938091990b031ee1dac447159470b11d87bb9968bdc48c4',
+    'agenpaz-card-add-card-1200x630.png': '378d6ad4ef10732ce394f52f08f33294f013e55244209747703130d6604bcb42',
+    'agenpaz-card-address-1200x630.png': 'ada4eec6fa248af2fbc8fc9950038a2a28092bfade47bea9434b724cb06d81af',
+    'agenpaz-card-bank-1200x630.png': '0e6914fdfc2d9c5a454c9f58091e32c29cc0c7537345ffe662a193f189829b66',
+    'agenpaz-card-pay-1200x630.png': '4ca613835391ad65322b27e1a11fc78543ce04444dae2c199acdd5f9eaf84983',
+    'agenpaz-card-done-1200x630.png': '8d2f125d3c6b611c9fec3a6512c090c124545b04353607529f2ee2c020dc109e',
+  };
+  assert.deepEqual([...LEGACY_FILES].sort(), Object.keys(legacyPictures).sort());
+  for (const [name, sha256] of Object.entries(legacyPictures)) {
+    const legacy = await request(a).get('/agenpas/assets/' + name);
+    assert.equal(legacy.status, 200, name);
+    assert.equal(crypto.createHash('sha256').update(legacy.body).digest('hex'), sha256, name);
+    assert.ok(!page.text.includes(name), name);
+  }
   assert.ok(!page.text.includes('agenpaz-link-preview'));
   assert.equal((await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png')).status, 404);
 });
@@ -284,15 +311,15 @@ test('each step gets its own picture and words; an unknown step, or no preview, 
     ['done', 'Your order is placed'],
   ]) {
     assert.deepEqual(await head({ merchant: 'shop.example', quantity: 1, step }), {
-      title: 'shop.example · 1 item', description: words, image: `agenpaz-card-${step}-1200x630.png`,
+      title: 'shop.example · 1 item', description: words, image: `agenpaz-card-${step}-white-1200x630.png`,
       alt: `${words}. AgenPaz secure checkout, started in chat.`,
     }, step);
   }
   for (const step of ['unknown', 'Approve', '__proto__', 'toString', 42, null]) {
-    assert.equal((await head({ merchant: 'shop.example', quantity: 1, step })).image, 'agenpaz-card-review-1200x630.png', String(step));
+    assert.equal((await head({ merchant: 'shop.example', quantity: 1, step })).image, 'agenpaz-card-review-white-1200x630.png', String(step));
   }
   assert.deepEqual(await head(null), {
-    title: 'Review your purchase on AgenPaz', description: undefined, image: 'agenpaz-card-review-1200x630.png',
+    title: 'Review your purchase on AgenPaz', description: undefined, image: 'agenpaz-card-review-white-1200x630.png',
     alt: 'Review your purchase. AgenPaz secure checkout, started in chat.',
   });
 });
@@ -322,7 +349,7 @@ test('a fresh fetch at the quote deadline drops the price and the approval card 
     const response = await request(a).get(path);
     assert.equal(response.status, 200);
     const title = response.text.match(/<meta property="og:title" content="([^"]*)">/)?.[1];
-    const image = response.text.match(/agenpaz-card-([a-z-]+)-1200x630\.png/)?.[1];
+    const image = response.text.match(/agenpaz-card-([a-z-]+)-white-1200x630\.png/)?.[1];
     return title === 'Review your purchase on AgenPaz' ? undefined : `${title} | ${image}`;
   };
   assert.equal(await description(), 'Example Store · 2 items · $84.00 | approve');
@@ -367,9 +394,10 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   const fieldBlock = /var ADDRESS_ORDER = \[([^\]]+)\]/.exec(src);
   assert.deepEqual(fieldBlock[1].split(',').map((x) => x.trim().replace(/'/g, '')),
     ['email', 'firstName', 'lastName', 'phone', 'addressLine1', 'addressLine2', 'city', 'region', 'postalCode', 'country']);
-  // Three inputs: the address field, the consent checkbox (gw#2605), and the card choice's radio, whose value is a
-  // card's per-purchase handle (never card data).
-  assert.equal((src.match(/el\('input'/g) || []).length, 3);
+  // Four inputs: the address field, the consent checkbox (gw#2605), the card choice's radio, whose value is a card's
+  // per-purchase handle (never card data), and the in-app sheet's READ-ONLY link field (this page's own link, to copy).
+  assert.equal((src.match(/el\('input'/g) || []).length, 4);
+  assert.match(src, /var input = el\('input'\);\s*input\.type = 'text';\s*input\.readOnly = true;/);
   assert.match(src, /input\.type = 'checkbox'/);
   assert.match(src, /radio\.type = 'radio';\s*radio\.name = 'card';\s*radio\.value = c\.handle;/);
   assert.equal(/textarea/.test(src), false);
@@ -380,6 +408,11 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   assert.match(src, /history\.replaceState/);
   assert.match(src, /'X-Agenpas-Link': token/);
   assert.equal(/location\.search\)\.get|searchParams\.get\('t'\)/.test(src), false);
+  // The one query value the page reads is the agent's in-app marker (display only), never a token.
+  assert.deepEqual(src.match(/location\.search[^;]*/g), [
+    'location.search)', // kept in the address bar when the fragment is cleared (history.replaceState)
+    "location.search || '')).get('in_app') === '1'",
+  ]);
   assert.equal(/'\/agenpas\/api\/p\/' \+ match\[1\] \+ '\?/.test(src), false);
   assert.match(src, /r\.status === 410/);
   assert.match(src, /r\.status === 404/);
@@ -532,7 +565,7 @@ test('dev fixtures: /agenpas/dev/start mints a fixture link locally and is a pla
   const start = await lo(request(a).get('/agenpas/dev/start?scenario=happy'));
   assert.equal(start.status, 302);
   const loc = new URL(start.headers.location, 'http://localhost');
-  assert.equal(loc.pathname, `/agenpas/p/${SCENARIOS.happy.id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${SCENARIOS.happy.id}`);
   assert.equal(loc.search, '');
   const api = await lo(request(a).get(`/agenpas/api/p/${SCENARIOS.happy.id}`)).set('X-Agenpas-Link', new URLSearchParams(loc.hash.slice(1)).get('t'));
   assert.equal(api.status, 200);

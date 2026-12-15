@@ -1,7 +1,8 @@
 'use strict';
 
 /*
- * Minting the buyer's AgenPas link, `<base>/agenpas/p/<id>[?preview=<public preview>]#t=<buyer token>`.
+ * Minting the buyer's AgenPas link, `<base>/agenpaz/p/<id>[?preview=<public preview>]#t=<buyer token>`. Buyer-facing
+ * paths say "agenpaz" (Peng 12-15); links minted before that say `/agenpas/p/` and are still served (router.js).
  *
  * THE TOKEN IS IN THE FRAGMENT: a browser never sends `#…` to a server, so the token never reaches an access log,
  * an edge log or our request log. The page reads it from `location.hash`, clears the hash, and sends the token only
@@ -19,7 +20,9 @@ const config = require('./config');
 const { PURCHASE_ID_RE, mintLinkToken } = require('./linkToken');
 const { mintPreviewToken } = require('./preview');
 
-const PAGE_PATH_PREFIX = '/agenpas/p/';
+const PAGE_PATH_PREFIX = '/agenpaz/p/';
+// Links already sent in chats name this one; router.js serves both, forever (a link outlives any deploy).
+const LEGACY_PAGE_PATH_PREFIX = '/agenpas/p/';
 
 function nonEmpty(value) {
   return typeof value === 'string' && value.trim() !== '';
@@ -110,6 +113,7 @@ function createAgenpasLinkMinter({ env } = {}) {
 }
 
 module.exports = {
+  LEGACY_PAGE_PATH_PREFIX,
   PAGE_PATH_PREFIX,
   agenpasLinksAvailable,
   createAgenpasLinkMinter,
