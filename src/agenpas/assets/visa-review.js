@@ -111,7 +111,7 @@
     return !location.hash && !location.search && !location.pathname.startsWith('/agenpas/');
   }
 
-  function mount(root, input, onDecision) {
+  function render(root, input, onDecision) {
     if (active.has(root)) active.get(root)();
     root.replaceChildren();
     let timer;
@@ -214,5 +214,156 @@
     return unmount;
   }
 
-  window.agenpazVisaReview = Object.freeze({ mount });
+  // The signed-in host owns the session and the exact review to recover.
+  // Focus, reload and a passkey return are signals to read, never to approve.
+  const sessions = new WeakMap();
+  function resume(root, host) {
+    if (sessions.has(root)) sessions.get(root)();
+    if (active.has(root)) active.get(root)();
+    root.replaceChildren();
+    const read = host && host.read;
+    const decide = host && host.decide;
+    let busy = false;
+    let reviewing = false;
+    let timer;
+    let deadline = Date.now() + 15 * 60 * 1000;
+    let polls = 0;
+    let failures = 0;
+    let submitted;
+    let waiting = false;
+    let lastStatus;
+    sessions.set(root, dispose);
+    const live = () => sessions.get(root) === dispose;
+
+    function stop() {
+      clearTimeout(timer);
+      sessions.delete(root);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('pageshow', wake);
+    }
+    function dispose() {
+      if (!live()) return;
+      stop();
+      if (active.has(root)) active.get(root)();
+      root.replaceChildren();
+    }
+    function message(title, text, done = false) {
+      if (done) stop();
+      if (lastStatus === title) return;
+      lastStatus = title;
+      root.replaceChildren();
+      const panel = add(root, 'section', 'card step');
+      add(panel, 'h1', '', title);
+      add(panel, 'p', 'muted', text);
+    }
+    function unavailable() {
+      message('This review is unavailable', 'Check the order in Shopping Agent before trying again.', true);
+    }
+    function expired() {
+      message('This review expired', 'Return to Shopping Agent to check the existing order.', true);
+    }
+    function schedule() {
+      if (polls >= 90 || failures >= 4) return unavailable();
+      const backoff = Math.min(8000, 1000 * 2 ** Math.min(3, polls - 1));
+      timer = setTimeout(check, Math.max(0, Math.min(backoff, deadline - Date.now())));
+    }
+    function wake() {
+      if (!document.hidden && !reviewing && !busy && live()) check();
+    }
+    function present(view) {
+      const v = snapshot(view);
+      if (!v || used.has(v.review_id) || (waiting && v.operation !== 'draw')) return unavailable();
+      if (submitted && (submitted.action !== 'create' || v.operation !== 'draw' ||
+          v.merchant !== submitted.merchant || v.last4 !== submitted.last4 ||
+          v.limit_minor !== submitted.limit_minor || v.grant_expires_at !== submitted.grant_expires_at ||
+          v.remaining_minor > submitted.limit_minor - submitted.total_minor)) return unavailable();
+      reviewing = true;
+      lastStatus = null;
+      const unmount = render(root, v, async command => {
+        if (!live() || !reviewing || busy || !privatePage()) return;
+        reviewing = false;
+        busy = true;
+        submitted = { ...v, action: command.action };
+        deadline = Math.min(deadline, v.grant_expires_at * 1000);
+        try { await decide(command); }
+        catch (_) { /* A lost acknowledgement may still have committed. Read only. */ }
+        if (!live()) return;
+        unmount();
+        busy = false;
+        message('Checking your request', 'Please wait.');
+        await check();
+      });
+    }
+    async function check() {
+      if (!live() || busy || reviewing) return;
+      clearTimeout(timer);
+      if (!privatePage()) return unavailable();
+      if (Date.now() >= deadline) return expired();
+      if (document.hidden) return;
+      busy = true;
+      polls++;
+      let state;
+      try {
+        state = await read();
+      } catch (_) {
+        if (!live()) return;
+        failures++;
+        message('Checking your request', 'Connection interrupted. Checking the same order again.');
+        return schedule();
+      } finally {
+        busy = false;
+      }
+      if (!live()) return;
+      if (!privatePage()) return unavailable();
+      if (Date.now() >= deadline) return expired();
+      failures = 0;
+      if (!state || typeof state !== 'object' || Array.isArray(state)) return unavailable();
+      const shape = Object.keys(state).sort().join(',');
+      if (shape === 'status' && state.status === 'issued' && submitted?.action !== 'cancel') {
+        return message('Authorization ready', 'No payment or merchant order has been confirmed.', true);
+      }
+      if (shape === 'status' && state.status === 'cancelled') {
+        return message('Review cancelled', 'Return to Shopping Agent to continue shopping.', true);
+      }
+      if (shape === 'status,view' && state.status === 'review') return present(state.view);
+      if (shape !== 'expires_at,status' || !Number.isSafeInteger(state.expires_at) ||
+          !['pending', 'challenge'].includes(state.status)) return unavailable();
+      if (state.status === 'challenge' && submitted && submitted.action !== 'create') return unavailable();
+      waiting = true;
+      deadline = Math.min(deadline, state.expires_at * 1000);
+      if (Date.now() >= deadline) return expired();
+      if (state.status === 'challenge') {
+        const changed = lastStatus !== 'Passkey required';
+        message('Passkey required', 'Complete verification, then return to this tab. Your order will update automatically.');
+        if (changed && window.location.pathname === '/shopping-agent/visa/review') {
+          const link = add(root, 'a', 'btn btn-ghost', 'Open verification if it didn’t open');
+          link.href = '/shopping-agent/visa/passkey';
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+        }
+      } else {
+        message('Awaiting confirmation', 'Checking your order automatically. No payment has been confirmed.');
+      }
+      schedule();
+    }
+
+    if (!privatePage() || typeof read !== 'function' || typeof decide !== 'function') {
+      unavailable();
+      return dispose;
+    }
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('pageshow', wake);
+    message('Checking your request', 'Please wait.');
+    check();
+    return dispose;
+  }
+
+  function mount(root, input, onDecision) {
+    if (sessions.has(root)) sessions.get(root)();
+    return render(root, input, onDecision);
+  }
+
+  window.agenpazVisaReview = Object.freeze({ mount, resume });
 }());

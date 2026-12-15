@@ -8,7 +8,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { checkoutHeader } = require('../../src/agenpas/checkoutHeader');
 
-function shell() {
+function shell(session = false) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -22,7 +22,7 @@ function shell() {
 <link rel="stylesheet" href="/agenpas/assets/app.css">
 <script src="/agenpas/assets/money.js" defer></script>
 <script src="/agenpas/assets/visa-review.js" defer></script>
-<script src="/fixture.js" defer></script>
+<script src="${session ? '/shopping-agent/visa/session.js' : '/fixture.js'}" defer></script>
 </head>
 <body>
 <div class="shell">
