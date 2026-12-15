@@ -150,4 +150,4 @@ function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
   };
 }
 
-module.exports = { productLink, optionsFromProduct, shopifyOptions, SelectionUnavailable, MAX_VARIANTS };
+module.exports = { defaultStoreFetch, productLink, optionsFromProduct, shopifyOptions, SelectionUnavailable, MAX_VARIANTS };

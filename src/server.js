@@ -32321,6 +32321,24 @@ function buildAgenpasPurchaseReader(log, deps = {}) {
   });
 }
 
+// The product picker's server-to-server client (src/selection/backend.js), with its own DEDICATED key
+// (AGENPAS_INTERNAL_SELECTION_KEY, read per call) for the backend's internal selection routes and nothing else.
+function buildSelectionBackend(log) {
+  return require('./selection/backend').createSelectionBackend({
+    baseUrl: PIVOTA_API_BASE,
+    fetchImpl: privateBackendHop.wrapFetch(),
+    internalKey: () => require('./selection/config').internalKey(),
+    logger: log,
+  });
+}
+let selectionStoreCheck = null;
+function getSelectionStoreCheck() {
+  if (!selectionStoreCheck) {
+    selectionStoreCheck = require('./selection/storeCheck').createSelectionStoreCheck({ backend: buildSelectionBackend(logger), logger });
+  }
+  return selectionStoreCheck;
+}
+
 // The Shop Pay rail's page steps (pivota-backend ADR-036): the Shop sign-in, the review and the Pay tap, server to
 // server with their two DEDICATED keys (AGENPAS_SHOP_PAY_LOGIN_KEY, AGENPAS_SHOP_PAY_CHECKOUT_KEY, read per call).
 // Only reached while AGENPAS_SHOP_PAY_ENABLED is on (src/agenpas/router.js).
@@ -34828,6 +34846,9 @@ async function getCommerceRemoteMcpAdapter() {
           doorReader: { readVariant: (input) => getStartPurchaseDoorReader().readVariant(input) },
           // AgenPas: an additive `agenpas_url` on the answer, only while AGENPAS_ENABLED is on (read per call).
           agenpasLink: require('./agenpas/link').createAgenpasLinkMinter(),
+          // create_product_selection: a new selection reads its store once (src/selection/storeCheck.js); used only
+          // while the picker is configured (AGENT_PRODUCT_SELECTION_ENABLED, read per call). Built lazily.
+          selectionStoreCheck: (row, agentId) => getSelectionStoreCheck()(row, agentId),
         },
       });
       // …and the surface, for the UCP door to project (one shared read cache — see commerceSharedToolSurface).
@@ -39579,6 +39600,14 @@ app.use(require('./agenpas/router').createAgenpasRouter({
   // The product image: fetched server-side from the URL the backend names, public addresses only (DNS pinned), no
   // redirects (src/agenpas/productImage.js). Never through privateBackendHop: this is a store's host, not ours.
   imageFetcher: require('./agenpas/productImage').createProductImageFetcher({ fetchImpl: createPublicNetworkFetch() }),
+  logger,
+}));
+// The product picker's API (Chance fix plan step 5a, src/selection/router.js), on the AgenPas host: dark unless
+// AGENT_PRODUCT_SELECTION_ENABLED and its secret, key and the AgenPas origin are set (read per request). Server to
+// server with its own DEDICATED key (AGENPAS_INTERNAL_SELECTION_KEY). Store reads go through the merchant door fetch.
+app.use(require('./selection/router').createSelectionRouter({
+  backend: buildSelectionBackend(logger),
+  mintCheckoutLink: (input) => require('./agenpas/link').mintAgenpasUrl(input),
   logger,
 }));
 // …and on the AgenPas host an /agenpas path the router did not serve goes no further.
