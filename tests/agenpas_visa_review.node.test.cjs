@@ -203,7 +203,7 @@ test('invalid, expired or ambiguous proposals never get controls', () => {
 });
 
 test('the private module refuses checkout links and is absent from the production app', () => {
-  for (const location of [{ hash: '#t=x' }, { search: '?q' }, { pathname: '/agenpas/p/pp_example' }]) {
+  for (const location of [{ hash: '#t=x' }, { search: '?q' }, { pathname: '/agenpas/p/pp_example' }, { pathname: '/agenpaz/p/pp_example' }]) {
     const h = harness('draw', undefined, location);
     h.mount();
     assert.equal(h.root.all('button').length, 0);

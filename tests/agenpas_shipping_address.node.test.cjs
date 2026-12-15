@@ -494,7 +494,7 @@ test('fixture needs_address: the form, then the card step; once given, any addre
   a.use(createAgenpasRouter({ reader: fakeBackend(), env: local, now: () => clock, limits: { ip: { capacity: 1000 } } }));
   const start = await request(a, 'localhost:4000').get('/agenpas/dev/start?scenario=needs_address');
   const loc = new URL(start.headers.location, 'http://localhost');
-  assert.equal(loc.pathname, `/agenpas/p/${SCENARIOS.needs_address.id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${SCENARIOS.needs_address.id}`);
   const t = new URLSearchParams(loc.hash.slice(1)).get('t');
   const id = SCENARIOS.needs_address.id;
   const get = () => request(a, 'localhost:4000').get(`/agenpas/api/p/${id}`).set('X-Agenpas-Link', t);

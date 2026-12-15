@@ -27,7 +27,8 @@
   // An offer is kept while THIS PAGE first saw it less than this long ago (the backend accepts up to 30 minutes). Measured
   // on the page's own clock from when it saw the offer, never from the offer's `issued_at`: a phone's clock can be off.
   var CONSENT_OFFER_MAX_AGE_MS = 25 * 60 * 1000;
-  var PATH_RE = /^\/agenpas\/p\/((?:pp|ap|rp|sp)_[0-9a-f]{24})\/?$/;
+  // `/agenpaz/p/` (links from 12-15 on) or `/agenpas/p/` (links sent before): the same page.
+  var PATH_RE = /^\/agenpa[sz]\/p\/((?:pp|ap|rp|sp)_[0-9a-f]{24})\/?$/;
 
   var app = document.getElementById('app');
   var match = PATH_RE.exec(window.location.pathname);

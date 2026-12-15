@@ -149,6 +149,20 @@ test('on, but no AGENPAS_PUBLIC_BASE_URL (or an unusable one): no route is serve
 
 // ---- the page --------------------------------------------------------------------------------------------------
 
+test('page: /agenpaz/p/ (links from 12-15 on) and /agenpas/p/ (links sent before) serve the same shell', async () => {
+  const a = app();
+  const now = await request(a).get(`/agenpaz/p/${PID}`);
+  const before = await request(a).get(`/agenpas/p/${PID}`);
+  assert.equal(now.status, 200);
+  assert.equal(before.status, 200);
+  assert.equal(now.text, before.text);
+  assert.equal(now.headers['content-security-policy'], before.headers['content-security-policy']);
+  // Only the page moved: the API and the assets keep their one path, and nothing else under /agenpaz/ is this router's.
+  for (const p of [`/agenpaz/api/p/${PID}`, '/agenpaz/assets/app.js', '/agenpaz/p/not_an_id', '/agenpaz/dev/start']) {
+    assert.equal((await request(a).get(p)).status, 404, p);
+  }
+});
+
 test('page: the shell is served for any well-formed id under a strict CSP; the server never sees the token', async () => {
   const res = await request(app()).get(`/agenpas/p/${PID}`);
   assert.equal(res.status, 200);
@@ -545,7 +559,7 @@ test('dev fixtures: /agenpas/dev/start mints a fixture link locally and is a pla
   const start = await lo(request(a).get('/agenpas/dev/start?scenario=happy'));
   assert.equal(start.status, 302);
   const loc = new URL(start.headers.location, 'http://localhost');
-  assert.equal(loc.pathname, `/agenpas/p/${SCENARIOS.happy.id}`);
+  assert.equal(loc.pathname, `/agenpaz/p/${SCENARIOS.happy.id}`);
   assert.equal(loc.search, '');
   const api = await lo(request(a).get(`/agenpas/api/p/${SCENARIOS.happy.id}`)).set('X-Agenpas-Link', new URLSearchParams(loc.hash.slice(1)).get('t'));
   assert.equal(api.status, 200);
