@@ -471,3 +471,16 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     color: var(--hero-muted);
   }
 }
+
+/* In an agent's app (?in_app=1): "Open in your browser", a fallback on the card and passkey steps. */
+.in-app-row { margin: 0; padding: 4px max(24px, calc(50% - 240px)) 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 13px; }
+.in-app-open { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.in-app-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.in-app-sheet { width: min(420px, 92vw); padding: 24px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); text-align: center; }
+.in-app-sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
+.in-app-sheet h2 { margin: 0 0 10px; font-size: 22px; }
+.in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.in-app-sheet .copy-row input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
+.in-app-sheet .copy-row input:focus { outline: none; }
+.in-app-sheet .copy { min-height: 40px; min-width: 76px; }
+.in-app-status:empty { display: none; }

@@ -60,7 +60,7 @@ class El {
   }
 }
 
-function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl } = {}) {
+function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], desktop = false, open = null, intl, search = '' } = {}) {
   const clock = { t: T0 };
   const timers = [];
   let nextId = 1;
@@ -83,7 +83,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
   assistant.hidden = true;
   const assistantName = new El('bdi');
   const pageElements = { app, 'checkout-assistant': assistant, 'checkout-assistant-name': assistantName };
-  const location = { pathname: `/agenpas/p/${PID}`, search: '', hash, assign(u) { location.assigned = u; } };
+  const location = { origin: 'https://agenpas.example', pathname: `/agenpas/p/${PID}`, search, hash, assign(u) { location.assigned = u; } };
   const window = {
     location,
     innerWidth: desktop ? 1280 : 390,
@@ -103,6 +103,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     createElement: (tag) => new El(tag),
     createTextNode: (text) => { const n = new El('#text'); n.textContent = text; return n; },
     addEventListener(name, fn) { listeners[name] = fn; },
+    body: new El('body'),
   };
   class FakeDate extends Date {
     static now() { return clock.t; }
@@ -148,7 +149,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     ...(intl ? { Intl: intl } : {}),
   });
   return {
-    app, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location,
+    app, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location, document,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
@@ -2826,3 +2827,53 @@ test('done: the store\'s shipping and tax are listed on an A2A order, and never 
   await settle();
   assert.equal(byClass(h2, 'row').some((n) => /^(Items|Shipping|Tax)/.test(n.textContent)), false);
 });
+
+// ---- in an agent's app (?in_app=1): "Open in your browser", a fallback -------------------------------------------
+
+function inAppOpen(h) {
+  return h.app.all((n) => n.className === 'in-app-open')[0] || null;
+}
+
+test('in an agent\'s app: the card step offers "Open in your browser" with this page\'s own link; nothing moves on its own', async () => {
+  const h = harness({ search: '?in_app=1', answers: [{ status: 200, body: view() }] });
+  h.start();
+  await settle();
+  assert.deepEqual(h.replaced, [`/agenpas/p/${PID}?in_app=1`]); // the marker stays for a reload; the token does not
+  const open = inAppOpen(h);
+  assert.ok(open, 'offered on the card step');
+  assert.match(h.text(), /Trouble paying in this app\?/);
+  assert.equal(h.document.body.children.length, 0); // no sheet until tapped
+  assert.equal(h.location.assigned, undefined);
+  let shown = false;
+  for (const fn of open.listeners.click) fn();
+  const sheet = h.document.body.children[0];
+  assert.equal(sheet.tagName, 'DIALOG');
+  sheet.showModal = () => { shown = true; };
+  for (const fn of open.listeners.click) fn();
+  assert.equal(shown, true);
+  const [input] = sheet.all((n) => n.tagName === 'INPUT');
+  const [go] = sheet.all((n) => n.tagName === 'A');
+  // The page's own path and token: never `in_app` (the offer stays behind) and never the preview.
+  assert.equal(input.value, `https://agenpas.example/agenpas/p/${PID}#t=${TOKEN}`);
+  assert.equal(go.href, input.value);
+  assert.equal(go.target, '_blank');
+  assert.equal(go.rel, 'noreferrer');
+  assert.match(sheet.textContent, /for this purchase only/);
+});
+
+test('in an agent\'s app: not offered once the purchase is final, nor on Shop Pay\'s review; never without the marker', async () => {
+  const done = view({ state: 'completed', screen: 'done', terminal: true, action: null, poll_after_seconds: null,
+    order: { merchant_order_id: '1001', total_unparsed: false }, amounts: { final_total_minor: 1800, shipping_minor: 0, tax_minor: 0, unit_price_minor: 1800 } });
+  for (const [name, body, search] of [
+    ['final', done, '?in_app=1'],
+    ['shop pay review', view({ screen: 'shop_pay_review', action: null }), '?in_app=1'],
+    ['no marker', view(), ''],
+    ['another value', view(), '?in_app=true'],
+  ]) {
+    const h = harness({ search, answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.equal(inAppOpen(h), null, name);
+  }
+});
+

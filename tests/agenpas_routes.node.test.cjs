@@ -380,9 +380,10 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   const fieldBlock = /var ADDRESS_ORDER = \[([^\]]+)\]/.exec(src);
   assert.deepEqual(fieldBlock[1].split(',').map((x) => x.trim().replace(/'/g, '')),
     ['email', 'firstName', 'lastName', 'phone', 'addressLine1', 'addressLine2', 'city', 'region', 'postalCode', 'country']);
-  // Three inputs: the address field, the consent checkbox (gw#2605), and the card choice's radio, whose value is a
-  // card's per-purchase handle (never card data).
-  assert.equal((src.match(/el\('input'/g) || []).length, 3);
+  // Four inputs: the address field, the consent checkbox (gw#2605), the card choice's radio, whose value is a card's
+  // per-purchase handle (never card data), and the in-app sheet's READ-ONLY link field (this page's own link, to copy).
+  assert.equal((src.match(/el\('input'/g) || []).length, 4);
+  assert.match(src, /var input = el\('input'\);\s*input\.type = 'text';\s*input\.readOnly = true;/);
   assert.match(src, /input\.type = 'checkbox'/);
   assert.match(src, /radio\.type = 'radio';\s*radio\.name = 'card';\s*radio\.value = c\.handle;/);
   assert.equal(/textarea/.test(src), false);
@@ -393,6 +394,11 @@ test('assets: served same-origin with nosniff; the script builds DOM without inn
   assert.match(src, /history\.replaceState/);
   assert.match(src, /'X-Agenpas-Link': token/);
   assert.equal(/location\.search\)\.get|searchParams\.get\('t'\)/.test(src), false);
+  // The one query value the page reads is the agent's in-app marker (display only), never a token.
+  assert.deepEqual(src.match(/location\.search[^;]*/g), [
+    'location.search)', // kept in the address bar when the fragment is cleared (history.replaceState)
+    "location.search || '')).get('in_app') === '1'",
+  ]);
   assert.equal(/'\/agenpas\/api\/p\/' \+ match\[1\] \+ '\?/.test(src), false);
   assert.match(src, /r\.status === 410/);
   assert.match(src, /r\.status === 404/);

@@ -14,6 +14,10 @@
  *   the card or approval step, links to the terms and the privacy notice, an UNCHECKED checkbox and
  *   "Agree and continue" (disabled until checked, and for a few seconds after the offer is first shown). The click
  *   POSTs {step, offer_id, issued_at} as JSON; the hosted page's button appears only once a later read carries its URL.
+ * - IN AN AGENT'S APP (`?in_app=1`, set by the agent that opened this page in its own in-app browser or WebView): on the
+ *   steps where a card or passkey screen appears, a small "Trouble paying in this app? Open in your browser" offers
+ *   this page's own link (the same token, until it expires) to copy or open in Safari or Chrome. A fallback only:
+ *   nothing moves the buyer unless they tap it, and the link it offers never carries `in_app`. Display only.
  */
 (function () {
   'use strict';
@@ -1860,8 +1864,123 @@
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.shipToDrawn = null;
-    append(app, summaryCard(view), stepCard(view), noticeEl());
+    append(app, summaryCard(view), stepCard(view), noticeEl(), inAppRow(view));
     footFor(view);
+  }
+
+  // ---- in an agent's app: "Open in your browser" (a fallback) ---------------------------------------------------
+
+  var IN_APP = (function () {
+    try { return new URLSearchParams(String(window.location.search || '')).get('in_app') === '1'; } catch (e) { return false; }
+  })();
+  // The steps where a card, passkey or Shop sign-in screen appears: where an embedded view can fail. Not Shop Pay's
+  // review (that session belongs to the browser that signed in), and never once the purchase is final.
+  var IN_APP_SCREENS = { add_card: true, choose_card: true, approve: true, authenticate: true, shop_sign_in: true };
+
+  function inAppRow(view) {
+    if (!IN_APP || !token || !match || view.terminal || !IN_APP_SCREENS[view.screen] || linkExpired()) return null;
+    if (!ui.inAppRow) {
+      ui.inAppRow = el('p', 'in-app-row');
+      var open = el('button', 'in-app-open', 'Open in your browser');
+      open.type = 'button';
+      open.addEventListener('click', openInAppSheet);
+      append(ui.inAppRow, el('span', null, 'Trouble paying in this app? '), open);
+    }
+    return ui.inAppRow;
+  }
+
+  // This page's own link, as another browser needs it: the path it was opened on and the token, nothing else.
+  function browserLink() {
+    return window.location.origin + window.location.pathname.replace(/\/$/, '') + '#t=' + token;
+  }
+
+  function linkUntil() {
+    var exp = ui.view && ui.view.link_expires_at ? new Date(ui.view.link_expires_at) : null;
+    if (!exp || !isFinite(exp.getTime())) return 'for a short time';
+    try { return 'until ' + exp.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (e) { return 'for a short time'; }
+  }
+
+  function inAppSheet() {
+    if (ui.inAppSheet) return ui.inAppSheet;
+    var d = el('dialog', 'in-app-sheet');
+    d.setAttribute('aria-labelledby', 'inAppTitle');
+    var title = el('h2', null, 'Open in your browser');
+    title.id = 'inAppTitle';
+    var row = el('div', 'copy-row');
+    var input = el('input');
+    input.type = 'text';
+    input.readOnly = true;
+    input.setAttribute('aria-label', 'Link to this purchase');
+    input.setAttribute('spellcheck', 'false');
+    var copy = el('button', 'btn-change copy', 'Copy');
+    copy.type = 'button';
+    // The sheet opens on Copy, so the link field shows its start (the host) rather than the token's end.
+    copy.autofocus = true;
+    append(row, input, copy);
+    var status = el('p', 'fine in-app-status');
+    status.setAttribute('role', 'status');
+    var go = el('a', 'btn btn-primary', 'Open in browser');
+    go.target = '_blank';
+    go.rel = 'noreferrer';
+    var fine = el('p', 'fine');
+    var close = el('button', 'btn btn-ghost', 'Not now');
+    close.type = 'button';
+    append(d, title, el('p', 'muted', 'Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.'),
+      row, status, go, fine, close);
+    copy.addEventListener('click', function () { copyLink(input, copy, status); });
+    close.addEventListener('click', function () { closeSheet(d); });
+    d.addEventListener('close', function () {
+      // The link leaves the page with the sheet.
+      input.value = '';
+      go.removeAttribute('href');
+      status.textContent = '';
+      copy.textContent = 'Copy';
+    });
+    ui.inAppSheet = { dialog: d, input: input, copy: copy, status: status, go: go, fine: fine };
+    document.body.appendChild(d);
+    return ui.inAppSheet;
+  }
+
+  function openInAppSheet() {
+    if (!token || linkExpired()) return;
+    var sheet = inAppSheet();
+    var link = browserLink();
+    sheet.input.value = link;
+    sheet.go.href = link;
+    sheet.status.textContent = '';
+    sheet.copy.textContent = 'Copy';
+    sheet.fine.textContent = 'This link works ' + linkUntil() + ', for this purchase only. Don’t share it.';
+    if (typeof sheet.dialog.showModal === 'function') sheet.dialog.showModal();
+    else sheet.dialog.setAttribute('open', '');
+  }
+
+  function closeSheet(d) {
+    if (typeof d.close === 'function') d.close();
+    else { d.removeAttribute('open'); d.dispatchEvent(new Event('close')); }
+  }
+
+  function copyLink(input, button, status) {
+    var link = input.value;
+    if (!link) return;
+    function copied() {
+      if (input.value !== link) return;
+      button.textContent = 'Copied';
+      status.textContent = 'Link copied. Paste it into Safari or Chrome.';
+    }
+    function fallback() {
+      // Embedded views often have no clipboard API: select the text and try the older command.
+      var ok = false;
+      try { input.focus(); input.select(); ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      if (ok) copied();
+      else if (input.value === link) status.textContent = 'Press and hold the link to copy it.';
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(copied, fallback);
+        return;
+      }
+    } catch (e) { /* the older command below */ }
+    fallback();
   }
 
   // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used.
