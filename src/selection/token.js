@@ -30,7 +30,10 @@ const CLOCK_SKEW_SECONDS = 60;
 const MAX_TOKEN_CHARS = 2048;
 const SELECTION_ID_RE = /^sel_[0-9a-f]{24}$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
-const AGENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+// THE backend's one agent-id rule (db/agent_product_selections.py AGENT_ID_RE, which the selection routes use; ids are
+// minted `agent_<hex>`): a token for an agent id the backend would refuse would only send the buyer to a 404. Narrower
+// than the checkout token's (which allows | and @, up to 200).
+const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const USER_REF_RE = /^usr_[A-Za-z0-9_-]{8,64}$/; // the backend ledger's own rule (db/agent_product_selections.py)
 const AUD_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/;
 
@@ -100,6 +103,6 @@ function verifySelectionToken(token, { kind, selectionId, aud, secret, now } = {
 }
 
 module.exports = {
-  KIND, MAX_LIFETIME_SECONDS, REASON, SELECTION_ID_RE, TRANSFER_SECONDS, USER_REF_RE,
+  AGENT_RE, KIND, MAX_LIFETIME_SECONDS, REASON, SELECTION_ID_RE, TRANSFER_SECONDS, USER_REF_RE,
   mintSelectionToken, verifySelectionToken,
 };

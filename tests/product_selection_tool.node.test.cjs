@@ -163,3 +163,15 @@ test('identity: no agent, session or gateway-form buyer ref, no call', async t =
   await assert.rejects(f.call({ ...args, extra: 1 }));
   assert.equal(f.state.calls.length, 0);
 });
+
+test('an agent id the buyer link cannot carry is refused before any row is created (no row without a buyer_url)', async t => {
+  const f = await fixture(t);
+  for (const agent of ['partner|a', 'partner@a', 'p'.repeat(129), 'has space', '_partner', '-partner', '.partner', ':partner']) {
+    const e = await f.error('create_product_selection', args, { ...session, agent_id: agent });
+    assert.deepEqual([e.code, e.detail.reason], ['OPERATION_NOT_ALLOWED', 'agent_identity_unsupported'], agent);
+  }
+  assert.equal(f.state.calls.length, 0);
+  // the longest id the backend route accepts still gets its link
+  const ok = await f.call(args, { ...session, agent_id: 'p'.repeat(128) });
+  assert.match(ok.buyer_url, /#s=v1\./);
+});

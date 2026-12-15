@@ -70,9 +70,12 @@ const lipJelly = [
   ['Acai Dream', '41236841529419', '41239284449355'],
 ]
 
+// The store's host as a buyer may link it: case and a leading www. do not make it another store.
+const bareHost = (hostname) => String(hostname || '').toLowerCase().replace(/^www\./, '')
+
 function reviewedModel(product, choices, hostname, native) {
   if (
-    hostname !== 'kravebeauty.com' ||
+    bareHost(hostname) !== 'kravebeauty.com' ||
     product.id !== 7283338051659 ||
     product.handle !== 'plumptuous-lip-jelly' ||
     product.title !== 'Plumptuous Lip Jelly' ||
