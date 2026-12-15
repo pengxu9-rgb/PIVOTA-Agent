@@ -422,13 +422,21 @@
   const REFUSAL_COPY = {
     price_mismatch: 'The price for this option just changed. Check it again.',
   }
+  // In an agent's app, the checkout page gets the marker too: that is where the card and passkey screens are, so its
+  // own "Open in your browser" fallback appears there (gw: the checkout page's in-app row).
+  function forCheckout(url) {
+    if (auth.inApp !== true) return url
+    const u = new URL(url)
+    u.searchParams.set('in_app', '1')
+    return u.toString()
+  }
   function render(result, action, feedback) {
     if (result.state === 'checkout' && checkoutOnly(result.url)) {
-      const next = { url: result.url, label: 'Continue to checkout' }
+      const next = { url: forCheckout(result.url), label: 'Continue to checkout' }
       finish('Item approved', 'Review delivery, taxes and the final total before paying. No charge has been made.', '', next)
       offerBrowser(byId('finishToBrowser'))
       // Straight on after the tap (the one action); a returning buyer taps the link.
-      if (action === 'approve') location.assign(result.url)
+      if (action === 'approve') location.assign(next.url)
       return
     }
     if (result.state === 'closed') return finish('Selection canceled', 'No order was placed.')
