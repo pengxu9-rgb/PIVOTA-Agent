@@ -74,6 +74,9 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
     throw refuse("invalid_request");
   }
   if (!selectionToken.USER_REF_RE.test(String(ctx?.user_ref || ""))) throw refuse("buyer_identity_unsupported");
+  // The buyer's link is signed for this agent id: one the link cannot carry is refused HERE, before a row exists (it
+  // used to create the row and then answer it with no buyer_url, the mint's error swallowed below).
+  if (!selectionToken.AGENT_RE.test(String(ctx?.agent_id ?? "").trim())) throw refuse("agent_identity_unsupported");
   const canonical = productUrl.canonicalProductUrl(args.product_url, args.variant_id ? { variantId: args.variant_id } : {});
   if (!canonical.ok) return { status: "not_eligible", reason: "unsupported_url", detail: canonical.reason, retryable: false };
   const variant = args.variant_id || canonical.variant_id || null;

@@ -40,7 +40,7 @@ function storeProduct(over = {}) {
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
-function fixture({ quoteUnit, approveLost = false, images = true } = {}) {
+function fixture({ quoteUnit, approveLost = false, images = true, limits } = {}) {
   const clock = { t: T0 };
   const store = { product: storeProduct(), reads: 0 };
   const row = {
@@ -107,7 +107,7 @@ function fixture({ quoteUnit, approveLost = false, images = true } = {}) {
     const a = express();
     a.use(express.json());
     a.use(createSelectionRouter({
-      backend, fetchStore, env, now: () => clock.t,
+      backend, fetchStore, env, now: () => clock.t, limits,
       imageFetcher: images ? {
         async get(url) {
           imageGets.push(url);
@@ -322,4 +322,106 @@ test('photos: the view names opaque keys, never a URL; `photo` fetches only what
   const none = fixture({ images: false });
   const plain = await none.post(none.a, { action: 'open', token: none.launch() });
   assert.equal(plain.body.photos, false);
+});
+
+// ---- follow-up fixes (controller review of gw#2727-2732): expiry, photos, store reads -------------------------------
+const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+const sessionToken = (f, over = {}) => mintSelectionToken({
+  kind: KIND.session, selectionId: SEL, agentId: AGENT, userRef: USER, aud: ORIGIN, secret: SECRET, now: f.clock.t, ...over });
+
+async function toCheckout(f) {
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  const selected = await f.post(f.a, { action: 'select', version: opened.body.version, variant_id: '101' }, opened.body.session);
+  const approved = await f.post(f.a, { action: 'approve', version: selected.body.version, confirmed: true }, selected.body.session);
+  assert.equal(approved.body.state, 'checkout');
+  return approved.body;
+}
+
+test('expiry ends every answer: a started row mints no checkout link once expired, whatever session the client holds', async () => {
+  const f = fixture();
+  await toCheckout(f);
+  f.row.expires_at = Math.floor(f.clock.t / 1000) + 120;
+  // A session that outlives the row (as every renewal did before this fix) is still stopped by the row's own expiry.
+  const longSession = sessionToken(f);
+  assert.ok(claimsOf(longSession).exp > f.row.expires_at);
+  const before = f.minted.length;
+  const live = await f.post(f.a, { action: 'read' }, longSession);
+  assert.deepEqual([live.status, live.body.state], [200, 'checkout']);
+  assert.equal(f.minted.length, before + 1);
+  assert.ok(claimsOf(live.body.session).exp <= f.row.expires_at, 'a renewed session never passes the row expiry');
+  f.clock.t = f.row.expires_at * 1000;
+  for (const body of [{ action: 'read' }, { action: 'transfer' }, { action: 'photo', variant_id: '101' }]) {
+    const r = await f.post(f.b, body, longSession);
+    assert.deepEqual([r.status, r.body.error, r.body.reason], [401, 'link_invalid', 'expired'], body.action);
+  }
+  const reopened = await f.post(f.a, { action: 'open', token: f.launch() }); // a launch token still in its own life
+  assert.deepEqual([reopened.status, reopened.body.reason], [401, 'expired']);
+  assert.equal(f.minted.length, before + 1, 'no checkout link minted after expiry');
+});
+
+test('a client reading every 50 s cannot renew past the expiry (it used to get a fresh session and link each time)', async () => {
+  const f = fixture();
+  await toCheckout(f);
+  f.row.expires_at = Math.floor(f.clock.t / 1000) + 200;
+  let session = sessionToken(f);
+  const statuses = [];
+  for (let i = 0; i < 8; i++) {
+    const r = await f.post(f.a, { action: 'read' }, session);
+    statuses.push(r.status);
+    if (r.status === 200) session = r.body.session;
+    f.clock.t += 50 * 1000;
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 200, 401, 401, 401, 401]);
+});
+
+test('transfer: inside the last 5 minutes the link ends with the selection; after it, a clean 401 (never a 503)', async () => {
+  const f = fixture();
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  f.row.expires_at = Math.floor(f.clock.t / 1000) + 100;
+  const moved = await f.post(f.a, { action: 'transfer' }, opened.body.session);
+  assert.equal(moved.status, 200);
+  assert.equal(claimsOf(moved.body.url.split('#s=')[1]).exp, f.row.expires_at);
+  f.clock.t = (f.row.expires_at + 1) * 1000;
+  const late = await f.post(f.a, { action: 'transfer' }, sessionToken(f, { now: f.clock.t - 60_000 }));
+  assert.deepEqual([late.status, late.body.reason], [401, 'expired']);
+});
+
+test('photos: limited per selection (429), and none once the selection is closed or expired', async () => {
+  const f = fixture({ limits: { photo: { capacity: 2, refillPerSecond: 0 } } });
+  f.store.product = storeProduct({ featured_image: '//cdn.shopify.com/s/files/1/0001/serum.jpg' });
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  const s = opened.body.session;
+  assert.equal((await f.post(f.a, { action: 'photo', variant_id: '101' }, s).buffer(true)).status, 200);
+  assert.equal((await f.post(f.a, { action: 'photo', variant_id: 'product' }, s).buffer(true)).status, 200);
+  const third = await f.post(f.a, { action: 'photo', variant_id: '101' }, s);
+  assert.deepEqual([third.status, third.body.error], [429, 'rate_limited']);
+  assert.equal(f.imageGets.length, 2);
+
+  const g = fixture();
+  const gOpen = await g.post(g.a, { action: 'open', token: g.launch() });
+  // expired: the entry's own expiry refuses without a backend read
+  g.row.expires_at = Math.floor(g.clock.t / 1000) + 10;
+  const fresh = await g.post(g.a, { action: 'read' }, gOpen.body.session); // the entry now carries the new expiry
+  g.clock.t += 11 * 1000;
+  const reads = g.calls.filter((c) => c[0] === 'read').length;
+  const expired = await g.post(g.a, { action: 'photo', variant_id: '101' }, sessionToken(g, { now: g.clock.t - 1000 }));
+  assert.deepEqual([fresh.status, expired.status, expired.body.reason], [200, 401, 'expired']);
+  assert.equal(g.calls.filter((c) => c[0] === 'read').length, reads);
+
+  const h = fixture();
+  const hOpen = await h.post(h.a, { action: 'open', token: h.launch() });
+  const cancelled = await h.post(h.a, { action: 'cancel', version: hOpen.body.version }, hOpen.body.session);
+  assert.equal(cancelled.body.state, 'closed');
+  assert.equal((await h.post(h.a, { action: 'photo', variant_id: '101' }, cancelled.body.session)).status, 404);
+  assert.equal(h.imageGets.length, 0);
+});
+
+test('store reads are capped per merchant host across selections, not only per selection', async () => {
+  const f = fixture({ limits: { hostRead: { capacity: 1, refillPerSecond: 0 } } });
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.equal(opened.status, 200);
+  f.clock.t += 31 * 1000; // past the 30 s store cache: the next view reads the store again
+  const again = await f.post(f.a, { action: 'read' }, opened.body.session);
+  assert.deepEqual([again.status, again.body.error, again.body.reason], [409, 'store_read_failed', 'read_refused']);
+  assert.equal(f.store.reads, 1);
 });

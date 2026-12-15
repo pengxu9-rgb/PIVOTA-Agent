@@ -21,7 +21,11 @@
  *                                      AgenPas image fetcher (public hosts only, sniffed JPEG/PNG/WebP, <= 2 MiB); the
  *                                      page shows it as a data: URL. Never a URL from the browser.
  *   Every action but `open` carries `X-Selection-Session` (no cookie: an embedded WebView may drop it, and Chance
- *   runs one). Every answer renews the session token.
+ *   runs one). Every answer renews the session token, never past the selection's own expiry.
+ *
+ * EXPIRY. Once now >= the row's expires_at every action is refused 401 {error: link_invalid, reason: expired}, in
+ *   every phase (a started row included: no fresh checkout link, no transfer link, no photo). `photo` is limited per
+ *   selection (PHOTO_LIMIT, 429 rate_limited); store reads per selection and per merchant host (HOST_READ_LIMIT).
  *
  * STATE. None here but a 30 s per-selection cache of the store read (B20: re-read on select and approve, always). The
  * row is the backend's (routes/agent_product_selections.py); two gateway instances serve the same selection.
@@ -44,6 +48,7 @@ const { isDeepStrictEqual } = require('node:util');
 const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
+const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
 const PAGE_PATH_RE = /^\/agenpaz\/s\/(sel_[0-9a-f]{24})$/;
@@ -65,6 +70,14 @@ const CONSENT_VERSION = 'agenpas-selection-v1';
 // Store reads per selection: a buyer tapping cannot make the gateway hammer a store.
 const READS_PER_WINDOW = 30;
 const READ_WINDOW_MS = 10 * 60 * 1000;
+// Store reads per merchant host, across every selection this instance serves: many links to one store (or one partner
+// minting many) cannot make the gateway hammer that store either. A burst of 60, then one every 2 s.
+const HOST_READ_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 1 / 2 });
+// Photos, per selection: a page asks once per distinct picture (a few lanes at a time), so a burst of 40 and one a
+// second only ever stops a script. Each photo is a server-side fetch from the store's CDN.
+const PHOTO_LIMIT = Object.freeze({ capacity: 40, refillPerSecond: 1 });
+// At most this many selections' read counters are kept; past it, lapsed windows go first, then the oldest.
+const READS_MAX_KEYS = 5000;
 
 const isPlainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const keysAre = (body, keys) => Object.keys(body).sort().join(',') === [...keys].sort().join(',');
@@ -223,7 +236,10 @@ function createSelectionRouter(deps = {}) {
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
   const cache = new Map(); // selection id -> {at, product, eligible}
   const reads = new Map(); // selection id -> {start, count}
-  const photoUrls = new Map(); // selection id -> {at, agentId, userRef, urls}: what `photo` may fetch, and for whom
+  const photoUrls = new Map(); // selection id -> {at, agentId, userRef, expiresAt, urls}: what `photo` may fetch, for whom, until when
+  const limits = isPlainObject(deps.limits) ? deps.limits : {};
+  const hostReads = createTokenBucketLimiter({ ...HOST_READ_LIMIT, ...(limits.hostRead || {}), now });
+  const photoBuckets = createTokenBucketLimiter({ ...PHOTO_LIMIT, ...(limits.photo || {}), now });
   let assets = null;
 
   function log(fields) {
@@ -239,20 +255,31 @@ function createSelectionRouter(deps = {}) {
     return config.publicBaseUrl(env);
   }
 
+  function pruneReads(t) {
+    for (const [key, r] of reads) if (t - r.start > READ_WINDOW_MS) reads.delete(key);
+    while (reads.size >= READS_MAX_KEYS) reads.delete(reads.keys().next().value);
+  }
+
+  /** One store read admitted: this selection's window first (a refusal there spends nothing), then the store's host. */
+  function admitRead(id, host) {
+    const t = now();
+    const r = reads.get(id);
+    if (!r || t - r.start > READ_WINDOW_MS) {
+      if (!r && reads.size >= READS_MAX_KEYS) pruneReads(t);
+      reads.delete(id);
+      reads.set(id, { start: t, count: 1 });
+    } else {
+      r.count += 1;
+      if (r.count > READS_PER_WINDOW) return false;
+    }
+    return hostReads.allow(`h:${String(host || '').toLowerCase()}`);
+  }
+
   function readerFor(row, id) {
     return shopifyOptions({
       hosts: [row.merchant_domain],
       fetchStore: deps.fetchStore,
-      beforeRead: async () => {
-        const t = now();
-        const r = reads.get(id);
-        if (!r || t - r.start > READ_WINDOW_MS) {
-          reads.set(id, { start: t, count: 1 });
-          return true;
-        }
-        r.count += 1;
-        return r.count <= READS_PER_WINDOW;
-      },
+      beforeRead: async (host) => admitRead(id, host || row.merchant_domain),
     });
   }
 
@@ -291,6 +318,19 @@ function createSelectionRouter(deps = {}) {
     return row;
   }
 
+  /**
+   * The selection's own expiry ends EVERY answer, whatever its phase: no view, no session renewal, no checkout link, no
+   * transfer link, no photo once now >= expires_at. (Before: a `started` row answered a freshly minted checkout link
+   * ahead of the expiry check, and each answer renewed the session at least 60 s past now, so a client reading every
+   * 50 s kept minting links after the selection expired.) A row without a usable expiry is treated as expired.
+   */
+  function live(row) {
+    if (!Number.isSafeInteger(row.expires_at) || Math.floor(now() / 1000) >= row.expires_at) {
+      throw new Refusal(401, 'link_invalid', { reason: 'expired' });
+    }
+    return row;
+  }
+
   function checkoutLink(row, claims) {
     // The approve's answer names the purchase in `purchase` even when its started write was deferred (row `starting`).
     const purchaseId = row.purchase_id || (isPlainObject(row.purchase) ? row.purchase.purchase_id : null);
@@ -301,14 +341,19 @@ function createSelectionRouter(deps = {}) {
   }
 
   async function view(row, claims) {
-    if (row.phase === 'started') return checkoutLink(row, claims);
+    const pickable = !['started', 'starting', 'closed'].includes(row.phase) && Math.floor(now() / 1000) < row.expires_at;
+    if (!pickable) photoUrls.delete(row.selection_id); // nothing left to choose: no photos either
+    if (row.phase === 'started') return checkoutLink(live(row), claims);
     if (row.phase === 'starting') return { state: 'check_status', version: row.version };
     if (row.phase === 'closed') return { state: 'closed' };
     if (Math.floor(now() / 1000) >= row.expires_at) return { state: 'expired' };
     const { product, eligible } = await storeRead(row, claims.agentId);
     const picks = isPlainObject(row.data) && Array.isArray(row.data.picks) ? row.data.picks : null;
     const photos = isPlainObject(product.photos) ? product.photos : {};
-    photoUrls.set(row.selection_id, { at: now(), agentId: claims.agentId, userRef: claims.userRef, urls: photos });
+    photoUrls.delete(row.selection_id);
+    photoUrls.set(row.selection_id, {
+      at: now(), agentId: claims.agentId, userRef: claims.userRef, expiresAt: row.expires_at, urls: photos,
+    });
     if (photoUrls.size > 5000) photoUrls.delete(photoUrls.keys().next().value);
     const canShow = Boolean(deps.imageFetcher) && Object.keys(photos).length > 0;
     const common = {
@@ -430,10 +475,15 @@ function createSelectionRouter(deps = {}) {
   /** A photo the last view of THIS selection, for THIS buyer, named; fetched server-side. Never a browser URL. */
   async function photo(id, claims, body) {
     if (!keysAre(body, ['action', 'variant_id']) || !PHOTO_ID_RE.test(String(body.variant_id))) throw new Refusal(400, 'invalid');
+    if (!photoBuckets.allow(`s:${id}`)) throw new Refusal(429, 'rate_limited');
     let entry = photoUrls.get(id);
     if (!entry || now() - entry.at > PHOTO_KEEP_MS) {
-      await view(await loadRow(id, claims), claims);
+      await view(live(await loadRow(id, claims)), claims);
       entry = photoUrls.get(id);
+    }
+    if (entry && Math.floor(now() / 1000) >= entry.expiresAt) {
+      photoUrls.delete(id);
+      throw new Refusal(401, 'link_invalid', { reason: 'expired' });
     }
     if (!entry || entry.agentId !== claims.agentId || entry.userRef !== claims.userRef || !deps.imageFetcher) {
       throw new Refusal(404, 'not_found');
@@ -450,7 +500,7 @@ function createSelectionRouter(deps = {}) {
   function sessionFor(claims, env, row) {
     return mintSelectionToken({
       kind: KIND.session, selectionId: claims.selectionId, agentId: claims.agentId, userRef: claims.userRef,
-      aud: origin(env), secret: config.linkSecret(env), notAfter: Math.max(row.expires_at || 0, Math.floor(now() / 1000) + 60), now: now(),
+      aud: origin(env), secret: config.linkSecret(env), notAfter: row.expires_at, now: now(),
     });
   }
 
@@ -470,7 +520,7 @@ function createSelectionRouter(deps = {}) {
     if (!verified.ok) throw new Refusal(401, 'link_invalid', { reason: verified.reason === 'expired' ? 'expired' : 'invalid' });
     const claims = verified.claims;
     if (body.action === 'photo') return photo(id, claims, body);
-    const row = await loadRow(id, claims);
+    const row = live(await loadRow(id, claims));
     const versioned = (keys) => keysAre(body, keys) && Number.isSafeInteger(body.version) && body.version === row.version;
     let result;
     switch (body.action) {

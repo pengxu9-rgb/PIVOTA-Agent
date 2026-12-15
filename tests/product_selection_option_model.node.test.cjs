@@ -171,7 +171,7 @@ test('the reviewed cosmetics product keeps all eight exact IDs across variant re
 
 test('no cosmetic grouping on other hosts, products, ID swaps, label changes, partial feeds or conflicting fields', () => {
   const product = jelly()
-  for (const seller of [undefined, 'kravebeauty.com.other.example', 'example.com']) {
+  for (const seller of [undefined, 'kravebeauty.com.other.example', 'example.com', 'wwwkravebeauty.com', 'shop.kravebeauty.com', 'www.www.kravebeauty.com']) {
     assert.equal(describeOptions(product, choices(product), seller).axes[0].name, 'Color')
   }
   for (const mutate of [
@@ -187,5 +187,13 @@ test('no cosmetic grouping on other hosts, products, ID swaps, label changes, pa
     const copy = jelly()
     mutate(copy)
     assert.equal(describeOptions(copy, choices(copy), host).axes.length, 1, mutate.toString())
+  }
+})
+
+test('the reviewed product is the same store linked with www. or in another case', () => {
+  const product = jelly()
+  const want = describeOptions(product, choices(product), host)
+  for (const seller of ['www.kravebeauty.com', 'WWW.KraveBeauty.COM', 'KRAVEBEAUTY.COM']) {
+    assert.deepEqual(describeOptions(jelly(), choices(jelly()), seller), want, seller)
   }
 })
