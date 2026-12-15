@@ -6,7 +6,7 @@
  * definite refusal (not a product page, not Shopify, no choices) the row is cancelled through the internal state
  * route; on an outage nothing is cancelled and the link goes out (the picker reads again).
  *
- * Answers 'ok' | 'store_read_failed' | 'unknown'. Never throws. Logs nothing but the outcome.
+ * Answers 'ok' | 'store_read_failed' | 'unknown'. Never throws. Logs nothing but the outcome and the store's HTTP status.
  */
 
 const { SelectionUnavailable, defaultStoreFetch, shopifyOptions } = require('./productOptions');
@@ -36,8 +36,9 @@ function createSelectionStoreCheck({ backend, fetchStore, logger, now = Date.now
     }
   };
   return async function check(row, agentId) {
-    // The reader answers every non-200 as unreadable; only the store's own definite answer cancels the row. A 429, a
-    // 5xx, a timeout or our own rate limit is an outage: the link goes out and the picker reads again.
+    // Only the store's own definite answer about the page cancels the row (a 404, not a product, not Shopify, no
+    // choices). A 401/403 (a bot wall), a 408, a 429, a 5xx (the reader's StoreUnavailable), a transport error or our
+    // own rate limit is an outage: the link goes out and the picker reads again.
     let status = null;
     let admitted = true;
     const fetchOnce = async (url, init) => {
@@ -55,12 +56,12 @@ function createSelectionStoreCheck({ backend, fetchStore, logger, now = Date.now
     } catch (err) {
       const transient = !admitted || status === null || status === 429 || status >= 500;
       if (!(err instanceof SelectionUnavailable) || transient) {
-        log({ outcome: 'unknown' });
+        log({ outcome: 'unknown', status });
         return 'unknown';
       }
     }
     const cancelled = backend ? await backend.state(row.selection_id, agentId, { version: row.version, action: 'cancel' }) : null;
-    log({ outcome: 'store_read_failed', cancelled: Boolean(cancelled && cancelled.kind === 'ok') });
+    log({ outcome: 'store_read_failed', status, cancelled: Boolean(cancelled && cancelled.kind === 'ok') });
     return 'store_read_failed';
   };
 }

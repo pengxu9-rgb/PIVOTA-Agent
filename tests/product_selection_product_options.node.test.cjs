@@ -12,6 +12,7 @@ const {
   optionsFromProduct,
   shopifyOptions,
   SelectionUnavailable,
+  StoreUnavailable,
 } = require('../src/selection/productOptions');
 
 const URL_ = 'https://shop.example/products/glow-serum';
@@ -178,4 +179,35 @@ test('the product must be the one the link names, in USD when a currency is give
 test('selling-plan-only variants are shown but not available to buy', () => {
   const p = product({ requires_selling_plan: true });
   assert.ok(optionsFromProduct({ product_url: URL_ }, p).choices.every((c) => c.available === false));
+});
+
+test('a store that says nothing about the product (401, 403, 408, 429, 5xx) is an outage, not a refusal', async () => {
+  for (const status of [401, 403, 408, 429, 500, 502, 503, 504]) {
+    const read = shopifyOptions({ hosts: HOSTS, beforeRead: async () => true, fetchStore: async () => reply('<html>wall</html>', { status, type: 'text/html' }) });
+    await assert.rejects(read({ product_url: URL_ }), (err) => {
+      assert.ok(err instanceof StoreUnavailable && !(err instanceof SelectionUnavailable), String(err));
+      assert.equal(err.status, status);
+      return true;
+    });
+  }
+  // the store's own answers about the page stay refusals
+  for (const status of [400, 404, 410]) {
+    const read = shopifyOptions({ hosts: HOSTS, beforeRead: async () => true, fetchStore: async () => reply(product(), { status }) });
+    await refused(read({ product_url: URL_ }));
+  }
+  // a redirect is refused whatever its status
+  const read = shopifyOptions({ hosts: HOSTS, beforeRead: async () => true, fetchStore: async () => reply(product(), { status: 403, redirected: true }) });
+  await refused(read({ product_url: URL_ }));
+});
+
+test('the store read declares the PivotaAgent User-Agent (a read with none is walled by Cloudflare stores)', async () => {
+  const sent = [];
+  const read = shopifyOptions({
+    hosts: HOSTS, beforeRead: async () => true,
+    fetchStore: async (url, init) => (sent.push([url, init.headers]), reply(product())),
+  });
+  await read({ product_url: URL_ });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1]['user-agent'], 'Mozilla/5.0 (compatible; PivotaAgent/1.0; +https://pivota.cc)');
+  assert.equal(require('../src/services/checkoutMeasure').DECLARED_USER_AGENT, sent[0][1]['user-agent']);
 });

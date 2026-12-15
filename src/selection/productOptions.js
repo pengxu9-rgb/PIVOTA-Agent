@@ -11,6 +11,7 @@
 //   - the default store reader is required lazily from CommonJS. The prototype router called `require` in an ES
 //     module that never defined it, so the default wiring threw a ReferenceError and had never run.
 
+const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
 const { describeOptions } = require('./optionModel');
 const { canonicalProductUrl, hostKey } = require('./productUrl');
 
@@ -25,6 +26,18 @@ class SelectionUnavailable extends Error {
     this.reason = reason;
   }
 }
+// The store said nothing about the product: a bot wall or sign-in in front of its catalog (401, 403), a timeout (408),
+// a rate limit (429) or its own failure (5xx). An OUTAGE, never a refusal: a caller retries, nothing is cancelled
+// (staging 12-16: judydoll.com answered the relay's egress 403 and a good link was cancelled).
+class StoreUnavailable extends Error {
+  constructor(status) {
+    super('Store unavailable');
+    this.name = 'StoreUnavailable';
+    this.status = status;
+  }
+}
+const OUTAGE_STATUS = new Set([401, 403, 408, 429]);
+const isOutage = (status) => OUTAGE_STATUS.has(status) || (Number.isInteger(status) && status >= 500 && status <= 599);
 const invalid = (reason = 'product_unreadable') => {
   throw new SelectionUnavailable(reason);
 };
@@ -127,11 +140,13 @@ function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
     if ((await beforeRead(url.hostname)) !== true) invalid('read_refused');
     const res = await get(parsed.product_url + '.js', {
       method: 'GET',
-      headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+      // A declared User-Agent: Cloudflare-fronted stores answer a read with none 403 (staging 12-16, judydoll.com).
+      headers: { accept: 'application/json', 'cache-control': 'no-cache', 'user-agent': DECLARED_USER_AGENT },
       redirect: 'error',
       cache: 'no-store',
       signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
+    if (!res.redirected && isOutage(res.status)) throw new StoreUnavailable(res.status);
     if (
       res.redirected ||
       res.status !== 200 ||
@@ -150,4 +165,4 @@ function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
   };
 }
 
-module.exports = { defaultStoreFetch, productLink, optionsFromProduct, shopifyOptions, SelectionUnavailable, MAX_VARIANTS };
+module.exports = { defaultStoreFetch, productLink, optionsFromProduct, shopifyOptions, SelectionUnavailable, StoreUnavailable, MAX_VARIANTS };

@@ -99,7 +99,8 @@ function fixture({ quoteUnit, approveLost = false, images = true, limits } = {})
   const fetchStore = async (url) => {
     store.reads++;
     assert.equal(url, PDP + '.js');
-    return { status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(store.product) };
+    const status = store.status || 200;
+    return { status, redirected: false, headers: { get: () => (status === 200 ? 'application/json' : 'text/html') }, text: async () => JSON.stringify(store.product) };
   };
   const minted = [];
   const imageGets = [];
@@ -424,4 +425,16 @@ test('store reads are capped per merchant host across selections, not only per s
   const again = await f.post(f.a, { action: 'read' }, opened.body.session);
   assert.deepEqual([again.status, again.body.error, again.body.reason], [409, 'store_read_failed', 'read_refused']);
   assert.equal(f.store.reads, 1);
+});
+
+test('a store that walls the read (403) is a retryable outage: 503, the selection untouched, the next read works', async () => {
+  const f = fixture();
+  f.store.status = 403;
+  const walled = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.deepEqual([walled.status, walled.body.error], [503, 'unavailable']);
+  assert.equal(f.calls.some((c) => c[0] === 'state'), false);
+  f.store.status = 200;
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.body.state, 'choose_variant');
 });

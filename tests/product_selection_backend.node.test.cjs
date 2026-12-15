@@ -71,10 +71,22 @@ test('store check: a readable page is ok; a page the store says is not a product
 
 test('store check: an outage (5xx, 429, transport, our own rate limit) never cancels', async () => {
   const backend = { state: async () => assert.fail('cancelled on an outage') };
-  for (const fetchStore of [page(503, {}), page(429, {}), async () => { throw new Error('reset'); }]) {
+  for (const fetchStore of [page(503, {}), page(429, {}), page(403, {}, 'text/html'), page(401, {}), page(408, {}), async () => { throw new Error('reset'); }]) {
     assert.equal(await createSelectionStoreCheck({ backend, fetchStore })(ROW, 'agent_a'), 'unknown');
   }
   const check = createSelectionStoreCheck({ backend, fetchStore: page(200, product), now: () => 0 });
   for (let i = 0; i < 60; i++) assert.equal(await check(ROW, 'agent_a'), 'ok');
   assert.equal(await check(ROW, 'agent_a'), 'unknown');
+});
+
+test('store check: the log carries the outcome and the store status, nothing else', async () => {
+  const seen = [];
+  const logger = { warn: (fields) => seen.push(fields) };
+  const backend = { state: async () => ({ kind: 'ok' }) };
+  await createSelectionStoreCheck({ backend, logger, fetchStore: page(403, {}, 'text/html') })(ROW, 'agent_a');
+  await createSelectionStoreCheck({ backend, logger, fetchStore: page(404, {}) })(ROW, 'agent_a');
+  assert.deepEqual(seen, [
+    { event: 'product_selection_store_check', outcome: 'unknown', status: 403 },
+    { event: 'product_selection_store_check', outcome: 'store_read_failed', status: 404, cancelled: true },
+  ]);
 });
