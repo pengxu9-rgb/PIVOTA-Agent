@@ -39626,6 +39626,7 @@ app.use(require('./selection/router').createSelectionRouter({
 // and everything the picker needs are set (read per request). The same dedicated internal key as the picker, for the
 // backend's internal basket routes. Store reads go through the merchant door fetch.
 app.use(require('./basket/router').createBasketRouter({
+  imageFetcher: agenpasImageFetcher,
   backend: require('./basket/backend').createBasketBackend({
     baseUrl: PIVOTA_API_BASE,
     fetchImpl: privateBackendHop.wrapFetch(),

@@ -28,17 +28,23 @@ const BALM = 'https://shop.example/products/lip-balm';
 const T0 = 1_800_000_000_000;
 
 const PRODUCTS = {
-  [TEE]: { id: 1, handle: 'pocket-tee', title: 'Pocket Tee', options: [{ name: 'Size', position: 1, values: ['S', 'M'] }],
+  [TEE]: { id: 1, handle: 'pocket-tee', title: 'Pocket Tee', featured_image: 'https://cdn.shopify.com/s/files/1/tee.jpg', options: [{ name: 'Size', position: 1, values: ['S', 'M'] }],
     variants: [{ id: 101, title: 'S', options: ['S'], available: true, price: 1600 },
       { id: 102, title: 'M', options: ['M'], available: true, price: 1600 }] },
   [TINT]: { id: 2, handle: 'lip-tint', title: 'Lip Tint', options: [{ name: 'Shade', position: 1, values: ['Rose', 'Coral'] }],
     variants: [{ id: 201, title: 'Rose', options: ['Rose'], available: true, price: 1400 },
-      { id: 202, title: 'Coral', options: ['Coral'], available: true, price: 1400 }] },
+      { id: 202, title: 'Coral', options: ['Coral'], available: true, price: 1400,
+        featured_image: { src: '//shop.example/cdn/shop/files/coral.png' } }] },
   [BALM]: { id: 3, handle: 'lip-balm', title: 'Lip Balm', options: [{ name: 'Title', position: 1, values: ['Default Title'] }],
     variants: [{ id: 301, title: 'Default Title', options: ['Default Title'], available: true, price: 500 }] },
 };
 
-function fixture({ checkPrice = {} } = {}) {
+const IMAGES = {
+  'https://cdn.shopify.com/s/files/1/tee.jpg': { ok: true, type: 'image/jpeg', body: Buffer.from('tee-jpeg-bytes') },
+  'https://shop.example/cdn/shop/files/coral.png': { ok: true, type: 'image/png', body: Buffer.from('coral-png-bytes') },
+};
+
+function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const clock = { t: T0 };
   const store = { products: JSON.parse(JSON.stringify(PRODUCTS)), reads: 0 };
   const lines = [
@@ -135,6 +141,8 @@ function fixture({ checkPrice = {} } = {}) {
     Object.assign(s, { state, version: s.version + 1, ...extra });
     if (b.phase === 'approved') bump('placing');
   };
+  const fetched = [];
+  const fetcher = { get: async (url) => { fetched.push(url); return images[url] || { ok: false }; } };
   const fetchStore = async (url) => {
     store.reads++;
     const product = store.products[url.replace(/\.js$/, '')];
@@ -144,7 +152,7 @@ function fixture({ checkPrice = {} } = {}) {
   const app = (env = ENV) => {
     const a = express();
     a.use(express.json());
-    a.use(createBasketRouter({ backend, fetchStore, env, now: () => clock.t }));
+    a.use(createBasketRouter({ backend, fetchStore, env, now: () => clock.t, limits, imageFetcher: images && fetcher }));
     return a;
   };
   const a = app();
@@ -161,7 +169,7 @@ function fixture({ checkPrice = {} } = {}) {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body;
   }
-  return { a, app, post, launch, opened, b, store, calls, clock, placeStore };
+  return { a, app, post, launch, opened, b, store, calls, clock, placeStore, fetched };
 }
 
 const lineOf = (v, no) => v.stores.flatMap((s) => s.lines).find((l) => l.line_no === no);
@@ -374,4 +382,77 @@ test('placing: the buyer skips a paused store', async () => {
   assert.deepEqual(r.body.stores[1], { store_no: 2, merchant: 'shop.example', state: 'skipped', version: 3, reason: 'buyer_skipped', limit_minor: 3760 });
   const again = await f.post(f.a, { action: 'skip_store', store_no: 2, store_version: 2 }, r.body.session);
   assert.equal(again.status, 409);
+});
+
+
+// ── photos ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+const lineIn = (v, no) => v.stores.flatMap((s) => s.lines).find((l) => l.line_no === no);
+
+test('photos: opaque keys in the view, bytes from our own API, never a store URL', async () => {
+  const f = fixture();
+  const v = await f.opened();
+  assert.ok(!/cdn|https?:/.test(JSON.stringify(v)), 'no photo URL reaches the page');
+  const tee = lineIn(v, 1);
+  const tint = lineIn(v, 2);
+  assert.match(tee.product_photo, /^[0-9a-f]{16}$/);
+  assert.equal(tint.product_photo, undefined, 'the tint has only an option photo');
+  assert.match(tint.choices.find((c) => c.id === '202').photo, /^[0-9a-f]{16}$/);
+  assert.equal(lineIn(v, 3).product_photo, undefined);
+
+  let r = await f.post(f.a, { action: 'photo', line_no: 1, variant_id: 'product' }, v.session);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['content-type'], 'image/jpeg');
+  assert.equal(r.headers['content-security-policy'], "default-src 'none'; sandbox");
+  assert.equal(Buffer.from(r.body).toString(), 'tee-jpeg-bytes');
+  r = await f.post(f.a, { action: 'photo', line_no: 1, variant_id: '102' }, v.session);
+  assert.equal(Buffer.from(r.body).toString(), 'tee-jpeg-bytes', 'an option without its own photo shows the product');
+  r = await f.post(f.a, { action: 'photo', line_no: 2, variant_id: '202' }, v.session);
+  assert.equal(r.headers['content-type'], 'image/png');
+  assert.deepEqual(f.fetched, ['https://cdn.shopify.com/s/files/1/tee.jpg', 'https://cdn.shopify.com/s/files/1/tee.jpg',
+    'https://shop.example/cdn/shop/files/coral.png']);
+  const reads = f.calls.filter((c) => c[0] === 'read').length;
+  await f.post(f.a, { action: 'photo', line_no: 1, variant_id: 'product' }, v.session);
+  assert.equal(f.calls.filter((c) => c[0] === 'read').length, reads, 'a photo needs no backend read while the view is fresh');
+});
+
+test('photos: refused for a line without one, a bad body, no session, and once the basket is approved', async () => {
+  const f = fixture();
+  const v = await f.opened();
+  for (const [body, status] of [
+    [{ action: 'photo', line_no: 3, variant_id: 'product' }, 404],
+    [{ action: 'photo', line_no: 2, variant_id: '201' }, 404],
+    [{ action: 'photo', line_no: 9, variant_id: 'product' }, 404],
+    [{ action: 'photo', line_no: '1', variant_id: 'product' }, 400],
+    [{ action: 'photo', line_no: 1, variant_id: 'https://x.example/a.jpg' }, 400],
+    [{ action: 'photo', line_no: 1 }, 400],
+  ]) {
+    const r = await f.post(f.a, body, v.session);
+    assert.equal(r.status, status, JSON.stringify(body));
+  }
+  assert.equal((await f.post(f.a, { action: 'photo', line_no: 1, variant_id: 'product' })).status, 401);
+  let r = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
+  r = await f.post(f.a, { action: 'check', version: r.body.version }, r.body.session);
+  r = await f.post(f.a, { action: 'approve', version: r.body.version, confirmed: true }, r.body.session);
+  assert.equal(r.body.state, 'placing');
+  const after = await f.post(f.a, { action: 'photo', line_no: 1, variant_id: 'product' }, r.body.session);
+  assert.equal(after.status, 404, 'approved: nothing left to choose, no photos');
+});
+
+test('photos: limited per basket; a fetch that is not an image is not served; no fetcher, no keys', async () => {
+  const f = fixture({ limits: { photo: { capacity: 2, refillPerSecond: 0 } } });
+  const v = await f.opened();
+  const ask = () => f.post(f.a, { action: 'photo', line_no: 1, variant_id: 'product' }, v.session);
+  assert.equal((await ask()).status, 200);
+  assert.equal((await ask()).status, 200);
+  assert.equal((await ask()).status, 429);
+
+  const html = fixture({ images: { 'https://cdn.shopify.com/s/files/1/tee.jpg': { ok: true, type: 'text/html', body: Buffer.from('<p>') } } });
+  const w = await html.opened();
+  assert.equal((await html.post(html.a, { action: 'photo', line_no: 1, variant_id: 'product' }, w.session)).status, 404);
+
+  const none = fixture({ images: null });
+  const u = await none.opened();
+  assert.ok(!JSON.stringify(u).includes('photo'), 'without the image fetcher the page shows no photos');
+  assert.equal((await none.post(none.a, { action: 'photo', line_no: 1, variant_id: 'product' }, u.session)).status, 404);
 });

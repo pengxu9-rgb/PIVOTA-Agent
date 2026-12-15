@@ -22,6 +22,12 @@
  *     reapprove_store {store_no, store_version}      a paused store (its checkout asked more than its limit, M4):
  *                                                    the buyer approves exactly what it asked, for that store alone
  *     skip_store    {store_no, store_version}        a paused store leaves the basket, uncharged
+ *     photo         {line_no, variant_id | "product"} that line's (or option's) photo, fetched server-side through
+ *                                                    the AgenPas image fetcher (public hosts only, sniffed JPEG/PNG/
+ *                                                    WebP, <= 2 MiB) from the store's own CDN URL the last view read.
+ *                                                    The bytes, never a URL: the page shows them as a data: image
+ *                                                    (CSP img-src 'self' data:). Only while the basket is open, for
+ *                                                    the buyer it belongs to; limited per basket.
  *   After the approval the view is `placing` (each store's state, read again by the page every few seconds) and,
  *   once every store ended and the authorization was released, `done`.
  *   Every action but `open` carries `X-Basket-Session` (no cookie). Every answer renews it, never past the basket.
@@ -63,6 +69,17 @@ const READ_WINDOW_MS = 10 * 60 * 1000;
 const HOST_READ_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 1 / 2 });
 const READS_MAX_KEYS = 5000;
 const OPEN_PHASES = new Set(['choosing', 'ready']);
+// Photos, per basket: up to 20 lines and the options the buyer looks at, a few lanes at a time. A burst of 60, then
+// one a second, only ever stops a script. Each is a server-side fetch from the store's CDN.
+const PHOTO_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 1 });
+const PHOTO_KEEP_MS = 15 * 60 * 1000;
+const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+/** An opaque key for a photo URL: the page groups options that share a picture, and never sees the URL. */
+function photoKey(url) {
+  return typeof url === 'string' ? crypto.createHash('sha256').update(url).digest('hex').slice(0, 16) : null;
+}
 
 const isPlainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const keysAre = (body, keys) => Object.keys(body).sort().join(',') === [...keys].sort().join(',');
@@ -182,6 +199,7 @@ function startingPicks(product, saved, suggested) {
  * @param {{
  *   backend: ReturnType<import('./backend').createBasketBackend>,
  *   fetchStore?: Function, env?: object, now?: () => number, logger?: object, limits?: object,
+ *   imageFetcher?: {get: (url) => Promise<{ok, type?, body?}>},  // src/agenpas/productImage.js (shared instance)
  * }} deps
  */
 function createBasketRouter(deps = {}) {
@@ -193,6 +211,9 @@ function createBasketRouter(deps = {}) {
   const reads = new Map(); // basket id -> {start, count}
   const limits = isPlainObject(deps.limits) ? deps.limits : {};
   const hostReads = createTokenBucketLimiter({ ...HOST_READ_LIMIT, ...(limits.hostRead || {}), now });
+  const photoBuckets = createTokenBucketLimiter({ ...PHOTO_LIMIT, ...(limits.photo || {}), now });
+  const photoUrls = new Map(); // basket id -> {at, agentId, userRef, expiresAt, lines: {line_no: photos}}: what `photo` may fetch
+  const imageFetcher = deps.imageFetcher && typeof deps.imageFetcher.get === 'function' ? deps.imageFetcher : null;
   const readsPerWindow = Number.isSafeInteger(limits.readsPerWindow) ? limits.readsPerWindow : READS_PER_WINDOW;
   let assets = null;
 
@@ -289,16 +310,36 @@ function createBasketRouter(deps = {}) {
     }));
   }
 
+  /** What `photo` may fetch for this basket: each open line's photo URLs, as the view just read them. */
+  function rememberPhotos(b, grouped) {
+    photoUrls.delete(b.basket_id);
+    if (!imageFetcher) return;
+    const lines = {};
+    for (const { store, lines: own } of grouped) {
+      if (store.state === 'skipped') continue;
+      for (const x of own) {
+        const photos = x.product && isPlainObject(x.product.photos) ? x.product.photos : {};
+        if (Object.keys(photos).length) lines[String(x.line.line_no)] = photos;
+      }
+    }
+    if (!Object.keys(lines).length) return;
+    photoUrls.set(b.basket_id, { at: now(), agentId: b.agent_id, userRef: b.gateway_user_ref, expiresAt: b.expires_at, lines });
+    if (photoUrls.size > 5000) photoUrls.delete(photoUrls.keys().next().value);
+  }
+
   function lineView(x, check) {
     const base = { line_no: x.line.line_no, quantity: x.line.quantity };
     if (!x.product) return { ...base, unreadable: x.unreadable || null };
     const priced = check && Array.isArray(check.lines) ? check.lines.find((c) => c.line_no === x.line.line_no) : null;
     const variant = variantOf(x.product.model, x.picks);
     const choice = variant && x.product.choices.find((c) => c.id === variant);
+    const photos = imageFetcher && isPlainObject(x.product.photos) ? x.product.photos : {};
     return {
       ...base, name: x.product.name, model: x.product.model, picks: x.picks,
+      ...(photos.product ? { product_photo: photoKey(photos.product) } : {}),
       choices: x.product.choices.map(({ id, title, available, amount }) => ({
         id, title, available, ...(x.product.currency === 'USD' ? { listed_minor: amount } : {}),
+        ...(photos[id] ? { photo: photoKey(photos[id]) } : {}),
       })),
       variant_id: variant, option: choice ? choice.title : null,
       ...(priced && priced.variant_id === variant ? { unit_minor: priced.unit_minor } : {}),
@@ -313,6 +354,7 @@ function createBasketRouter(deps = {}) {
       ...(Number.isSafeInteger(s.limit_minor) ? { limit_minor: s.limit_minor } : {}),
     }));
     if (!OPEN_PHASES.has(b.phase)) {
+      photoUrls.delete(b.basket_id); // approved: nothing left to choose, no photos either
       const placing = b.stores.map((s) => ({
         store_no: s.store_no, merchant: s.merchant_domain, state: s.state, version: s.version,
         ...(s.reason ? { reason: s.reason } : {}),
@@ -326,6 +368,7 @@ function createBasketRouter(deps = {}) {
     }
     if (seconds() >= b.expires_at) return { state: 'expired' };
     const grouped = await linesByStore(b, opts);
+    rememberPhotos(b, grouped);
     const terms = isPlainObject(b.terms) && !b.terms.expired ? b.terms : null;
     const out = grouped.map(({ store, lines }) => {
       const check = store.state === 'skipped' ? null : checkOf(b, store.store_no);
@@ -474,6 +517,7 @@ function createBasketRouter(deps = {}) {
     }
     if (!verified.ok) throw new Refusal(401, 'link_invalid', { reason: verified.reason === 'expired' ? 'expired' : 'invalid' });
     const claims = verified.claims;
+    if (body.action === 'photo') return photo(id, claims, body);
     const b = live(await loadBasket(id, claims));
     const versioned = (keys) => keysAre(body, keys) && Number.isSafeInteger(body.version) && body.version === b.version;
     let result;
@@ -543,6 +587,31 @@ function createBasketRouter(deps = {}) {
     return { ...result, session: sessionFor(claims, env, b) };
   }
 
+  /** A photo the last view of THIS basket, for THIS buyer, named; fetched server-side. Never a browser URL. */
+  async function photo(id, claims, body) {
+    if (!keysAre(body, ['action', 'line_no', 'variant_id']) || !Number.isSafeInteger(body.line_no)
+        || !PHOTO_ID_RE.test(String(body.variant_id))) throw new Refusal(400, 'invalid');
+    if (!photoBuckets.allow(`b:${id}`)) throw new Refusal(429, 'rate_limited');
+    let entry = photoUrls.get(id);
+    if (!entry || now() - entry.at > PHOTO_KEEP_MS) {
+      await view(live(await loadBasket(id, claims)));
+      entry = photoUrls.get(id);
+    }
+    if (entry && seconds() >= entry.expiresAt) {
+      photoUrls.delete(id);
+      throw new Refusal(401, 'link_invalid', { reason: 'expired' });
+    }
+    if (!entry || entry.agentId !== claims.agentId || entry.userRef !== claims.userRef || !imageFetcher) {
+      throw new Refusal(404, 'not_found');
+    }
+    const photos = entry.lines[String(body.line_no)];
+    const url = photos && (photos[String(body.variant_id)] || photos.product);
+    if (!url) throw new Refusal(404, 'not_found');
+    const image = await imageFetcher.get(url);
+    if (!image || !image.ok || !PHOTO_TYPES.has(image.type) || !Buffer.isBuffer(image.body)) throw new Refusal(404, 'not_found');
+    return { image };
+  }
+
   const router = express.Router({ strict: true, caseSensitive: true });
 
   function served(req, env) {
@@ -595,7 +664,13 @@ function createBasketRouter(deps = {}) {
     const id = req.params[0];
     if (!BASKET_ID_RE.test(id)) return res.status(404).json({ error: 'not_found' });
     try {
-      return res.json(await act(req, id, env));
+      const answer = await act(req, id, env);
+      if (answer && answer.image) {
+        res.setHeader('Content-Type', answer.image.type);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        return res.status(200).send(answer.image.body);
+      }
+      return res.json(answer);
     } catch (err) {
       if (err instanceof Refusal) {
         log({ action: String(req.body && req.body.action || '').slice(0, 16), outcome: 'refused', code: err.error });

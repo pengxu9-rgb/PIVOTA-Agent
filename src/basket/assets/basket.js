@@ -13,6 +13,11 @@
   var picks = {}; // line_no -> [value|null, ...], the buyer's current picks (saved as a draft on every tap)
   var poll = null; // the next read while orders are being placed
   var POLL_MS = 5000;
+  var photos = {}; // photo key -> data: URL, or a pending promise; never a store URL
+  var photoOrder = [];
+  var lanes = [Promise.resolve(), Promise.resolve(), Promise.resolve(), Promise.resolve()];
+  var lane = 0;
+  var PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
   var REASONS = {
     price_mismatch: 'A price changed at {store}. Check the item again.',
@@ -134,11 +139,74 @@
     act({ action: 'draft', version: view.version, picks: body });
   }
 
+  /** The bytes of a line's (or option's) photo, through our own API, as a data: URL; null when there is none. */
+  function fetchPhoto(lineNo, variantId) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (session) headers['X-Basket-Session'] = session;
+    var body = JSON.stringify({ action: 'photo', line_no: lineNo, variant_id: variantId });
+    return fetch(api, { method: 'POST', headers: headers, body: body, credentials: 'omit', cache: 'no-store' })
+      .then(function (res) { return res.ok ? res.blob() : null; })
+      .then(function (blob) {
+        if (!blob || PHOTO_TYPES.indexOf(blob.type) < 0 || blob.size > 2097152) return null;
+        return new Promise(function (resolve) {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(typeof reader.result === 'string' ? reader.result : null); };
+          reader.onerror = function () { resolve(null); };
+          reader.readAsDataURL(blob);
+        });
+      })
+      .catch(function () { return null; });
+  }
+
+  /** A photo by its key: cached, at most four at a time, the oldest dropped past 40. */
+  function photoFor(key, lineNo, variantId) {
+    if (!(key in photos)) {
+      var index = lane++ % lanes.length;
+      var task = lanes[index].then(function () { return fetchPhoto(lineNo, variantId); });
+      lanes[index] = task.then(function () {});
+      photos[key] = task.then(function (src) { photos[key] = src; return src; });
+      photoOrder.push(key);
+      if (photoOrder.length > 40) delete photos[photoOrder.shift()];
+    }
+    return Promise.resolve(photos[key]);
+  }
+
+  /** The line's picture: the chosen option's own photo, else the product's. Empty while it loads or if there is none. */
+  function thumbNode(line) {
+    var chosen = line.variant_id && line.choices.filter(function (c) { return c.id === line.variant_id; })[0];
+    var key = (chosen && chosen.photo) || line.product_photo;
+    if (!key) return null;
+    var box = el('div', 'thumb');
+    var img = el('img');
+    img.alt = line.name + (chosen && chosen.photo && line.option && line.option !== 'Default Title' ? ' · ' + line.option : '');
+    img.hidden = true;
+    img.addEventListener('load', function () { img.hidden = false; });
+    img.addEventListener('error', function () { img.hidden = true; });
+    box.appendChild(img);
+    var ready = photos[key];
+    if (typeof ready === 'string') img.src = ready;
+    else {
+      photoFor(key, line.line_no, chosen && chosen.photo === key ? chosen.id : 'product').then(function (src) {
+        if (src && img.isConnected) img.src = src;
+        else if (!src) box.classList.add('empty');
+      });
+    }
+    return box;
+  }
+
   function lineNode(store, line) {
-    var item = el('div', 'line');
+    var outer = el('div', 'line');
     if (!line.model) {
-      item.appendChild(el('p', 'name', store.state === 'skipped' ? 'Item ' + line.line_no : 'This item could not be shown'));
-      return item;
+      outer.appendChild(el('p', 'name', store.state === 'skipped' ? 'Item ' + line.line_no : 'This item could not be shown'));
+      return outer;
+    }
+    var thumb = thumbNode(line);
+    var item = outer;
+    if (thumb) {
+      outer.classList.add('has-photo');
+      outer.appendChild(thumb);
+      item = el('div', 'line-body');
+      outer.appendChild(item);
     }
     var head = el('div', 'line-head');
     head.appendChild(el('p', 'name', line.name));
@@ -149,7 +217,7 @@
     if (line.quantity > 1) item.appendChild(el('p', 'qty', 'Quantity ' + line.quantity + (price ? ' · ' + money(price) + ' each' : '')));
     if (store.state === 'skipped' || view.state !== 'choose') {
       if (line.option && line.option !== 'Default Title') item.appendChild(el('p', 'option', line.option));
-      return item;
+      return outer;
     }
     line.model.axes.forEach(function (axis, i) {
       if (line.model.rows.length < 2) return;
@@ -167,7 +235,7 @@
       });
       item.appendChild(group);
     });
-    return item;
+    return outer;
   }
 
   function storeNode(store) {
