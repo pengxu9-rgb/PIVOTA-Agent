@@ -82,8 +82,10 @@ function createAgentPurchaseReadClient(deps = {}) {
     }
     const apiKey = headerValue(supplied, 'X-API-Key');
     const userJwt = headerValue(supplied, 'X-Agent-User-JWT');
-    if (!apiKey || !userJwt) return null;
-    const out = { 'X-API-Key': apiKey, 'X-Agent-User-JWT': userJwt, Accept: 'application/json' };
+    const oauth = headerValue(supplied, 'X-Pivota-Purchase-OAuth');
+    if (!apiKey || Boolean(userJwt) === Boolean(oauth)) return null;
+    const buyer = oauth ? { 'X-Pivota-Purchase-OAuth': oauth } : { 'X-Agent-User-JWT': userJwt };
+    const out = { 'X-API-Key': apiKey, ...buyer, Accept: 'application/json' };
     const authorization = headerValue(supplied, 'Authorization');
     if (authorization) out.Authorization = authorization;
     return out;

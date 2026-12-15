@@ -170,6 +170,17 @@ export class IdentityRequiredError extends Error {
   }
 }
 
+// The gateway sets identity_source after verifying OAuth. Buyer sign-in alone cannot
+// supply a missing purchase partner. Keep the same refusal code and all three gates.
+function requireLinkPurchaseIdentity(ctx, sessionContext) {
+  if (!ctx.agent_id && sessionContext?.identity_source === "mcp_oauth") {
+    throw new IdentityRequiredError(
+      "This OAuth connection has no verified purchase partner. Ask the connector operator to configure purchase access. Never send credentials in chat.",
+    );
+  }
+  if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
+}
+
 export class ToolValidationError extends Error {
   constructor(message, code = "INVALID_ARGUMENTS") {
     super(message);
@@ -569,8 +580,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
         `${PREPARE_PURCHASE}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
       );
       const ctx = buildContext(sessionContext);
-      if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
-      return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient), { handoffAllowed: false });
+      requireLinkPurchaseIdentity(ctx, sessionContext);
+      return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient, sessionContext?.hosted_purchase === true), { handoffAllowed: false });
     }
     // `create_product_selection` (native MCP only; dark unless the picker is configured AND the product-link lane is
     // on, read per call). Off, the name is an unknown tool, exactly as before it existed.
@@ -1027,8 +1038,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       );
     }
     const ctx = buildContext(sessionContext);
-    if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
-    if (usesProductLink(toolArgs) && !ctx.agent_id) throw new IdentityRequiredError();
+    if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
+    else if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
     const result = await startOrchestratedPurchase({
       args: toolArgs,
       ctx,
