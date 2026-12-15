@@ -28,8 +28,8 @@ const crypto = require('node:crypto');
 const { validatePublicBrowserUrl } = require('./commerceStorefrontAudit');
 const { createPublicOnlyConnectProxy } = require('./publicOnlyConnectProxy');
 
-/** The backend crawler's declared identity (pivota-backend services/crawl_identity.py, renamed from PivotaBot in be#3087). */
-const DECLARED_USER_AGENT = 'Mozilla/5.0 (compatible; PivotaAgent/1.0; +https://pivota.cc)';
+/** The backend crawler's declared identity, shared with the product-selection store read (./declaredUserAgent). */
+const { DECLARED_USER_AGENT } = require('./declaredUserAgent');
 const MODES = Object.freeze(['dry_run', 'measure']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MAX_KEYS = 200;
