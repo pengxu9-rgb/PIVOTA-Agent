@@ -226,8 +226,27 @@ function rails(env = process.env, warn = warnRailsOnce) {
   return ['a2a'];
 }
 
+/**
+ * The switches that shape the buyer page's view (which screen it shows), read from the environment. The page adds
+ * its per-request options; the chat card reads these alone to name the screen a new link opens on.
+ */
+function viewFlags(env = process.env) {
+  return {
+    hostedHosts: hostedHosts(env),
+    embed: embedHostedPages(env),
+    collectShipping: collectShipping(env),
+    // Only while the flag is on: off, the projection is called exactly as before.
+    ...(consentEnabled(env) ? { consentEnabled: true, legalHosts: legalHosts(env) } : {}),
+    ...(cardPicker(env) ? { cardPicker: true } : {}),
+    ...(shopPay(env) ? { shopPay: true } : {}),
+    // The reconciliation hold, only while the product-link path is on (urlPurchaseEnabled); off, as before.
+    ...(urlPurchaseEnabled(env) ? { reconciliationHold: true } : {}),
+  };
+}
+
 module.exports = {
   MAX_TTL_SECONDS,
+  viewFlags,
   cardPicker,
   shopPay,
   shopPayCheckoutKey,

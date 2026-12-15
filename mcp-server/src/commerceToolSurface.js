@@ -23,6 +23,7 @@ import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../..
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
 import { sanitizeResult } from "../../safety-kernel/src/protocol/resultSanitizer.js";
 import agenpasView from "../../src/agenpas/view.js";
+import agenpasCards from "../../src/agenpas/cards.js";
 // The SHARED buyer/address/item intake — the SAME module the ACP REST door uses. See the BUYER INTAKE note
 // below the params mapping for what it fixes here and why it is imported rather than reimplemented.
 // (buyerIntake.js is jose-free by construction, so this import keeps mcp-server jose-free too.)
@@ -368,7 +369,8 @@ function previewMintInput(input, purchase) {
   if (!purchase?.detail) return input;
   const view = agenpasView.projectPurchaseView(purchase, { purchaseId: input.purchaseId });
   if (!view.merchant_domain) return input;
-  const preview = { merchant: view.merchant_domain };
+  // The chat card's step: the screen this link opens on, as the page will draw it (cards.js).
+  const preview = { merchant: view.merchant_domain, step: agenpasCards.cardStepForPurchase(purchase, { purchaseId: input.purchaseId }) };
   if (view.quantity !== null) preview.quantity = view.quantity;
   if (view.currency && view.state === "completed" && view.amounts.final_total_minor !== null) {
     Object.assign(preview, { totalMinor: view.amounts.final_total_minor, currency: view.currency });

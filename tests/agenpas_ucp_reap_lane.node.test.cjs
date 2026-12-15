@@ -100,7 +100,8 @@ test('UCP consent links use the owner view for the preview, including the confir
     assert.ok(result.continue_url);
     assert.deepEqual(calls, [{
       purchaseId: RP, agentId: SESSION.agent_id, userRef: SESSION.user_ref,
-      preview: { merchant: 'merchant.example', quantity: 1,
+      // The step is the page's screen: with no hosted host allowed and no consent block, "not available right now".
+      preview: { merchant: 'merchant.example', quantity: 1, step: 'review',
         ...(state === 'awaiting_approval' ? { totalMinor: 4600, currency: 'USD', quoteExpiresAtMs: Date.parse(deadline) } : {}) },
     }]);
   }
@@ -117,7 +118,7 @@ test('a UCP consent link shows no price when Reap gave the quote no expiry of it
   const { ucp, id } = await build(gatedView('awaiting_approval', pageExpiry,
     { reap_quote_expires_at: null, hosted_url_expires_at: pageExpiry }), { minter });
   const out = await withEnv({ ...GATE_ON, AGENPAS_LINK_TTL_SECONDS: '1800' }, () => ucp.callTool('get_checkout', { meta: META, id }, SESSION));
-  assert.deepEqual(calls.map((c) => c.preview), [{ merchant: 'merchant.example', quantity: 1 }]);
+  assert.deepEqual(calls.map((c) => c.preview), [{ merchant: 'merchant.example', quantity: 1, step: 'review' }]);
   const url = new URL(out.continue_url);
   assert.equal(readPreviewDescription({ token: url.searchParams.get('preview'), purchaseId: RP, aud: url.origin, secret: SECRET,
     now: Date.parse('2026-12-11T10:06:00Z') }), 'merchant.example · 1 item');

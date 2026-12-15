@@ -17,6 +17,7 @@ const { createAgenpasRouter } = require('../src/agenpas/router');
 const { createBackendPurchaseReader, INTERNAL_PURCHASES_PATH } = require('../src/agenpas/purchaseReader');
 const { mintLinkToken } = require('../src/agenpas/linkToken');
 const { mintAgenpasLink } = require('../src/agenpas/link');
+const { CARD_FILES, LEGACY_FILES, SERVED_FILES } = require('../src/agenpas/cards');
 const config = require('../src/agenpas/config');
 const { SCENARIOS } = require('../src/agenpas/devFixtures');
 
@@ -196,9 +197,10 @@ test('chat previews share only the purchase summary and tapping still opens the 
     const path = link.pathname + link.search;
     const card = await request(a).get(path);
     assert.equal(card.status, 200);
-    assert.ok(card.text.includes('<meta property="og:title" content="Review your purchase on AgenPaz">'));
-    assert.ok(card.text.includes(`<meta property="og:description" content="${expected}">`));
-    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630-white.png">`));
+    // iMessage shows the title but never the description: the purchase is the title, the step the picture.
+    assert.ok(card.text.includes(`<meta property="og:title" content="${expected}">`));
+    assert.ok(card.text.includes('<meta property="og:description" content="Review your purchase">'));
+    assert.ok(card.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-review-1200x630.png">`));
     assert.ok(card.text.includes('<meta name="twitter:card" content="summary_large_image">'));
     assert.equal(card.headers['cache-control'], 'no-store');
     for (const value of [CLAIMS.userRef, CLAIMS.agentId, PID, link.searchParams.get('preview')]) {
@@ -213,9 +215,9 @@ test('chat previews share only the purchase summary and tapping still opens the 
   }
 });
 
-test('the chat card head carries exactly the design kit\'s tags and its unchanged artwork', async () => {
+test('the chat card head carries exactly the design kit\'s tags and the step\'s unchanged artwork', async () => {
   const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW,
-    preview: { merchant: 'shop.example', quantity: 2, totalMinor: 8400, currency: 'USD' } });
+    preview: { merchant: 'shop.example', quantity: 2, totalMinor: 8400, currency: 'USD', step: 'approve' } });
   const link = new URL(url);
   const a = app();
   const page = await request(a).get(link.pathname + link.search);
@@ -224,55 +226,111 @@ test('the chat card head carries exactly the design kit\'s tags and its unchange
   assert.deepEqual(page.text.match(/<title>[^<]*<\/title>|<meta (?:property="og:|name="twitter:)[^>]*>|<link rel="icon"[^>]*>/g), [
     '<title>Review your purchase on AgenPaz</title>',
     '<meta property="og:site_name" content="AgenPaz">',
-    '<meta property="og:title" content="Review your purchase on AgenPaz">',
-    '<meta property="og:description" content="shop.example · 2 items · $84.00">',
-    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-link-preview-1200x630-white.png">`,
+    '<meta property="og:title" content="shop.example · 2 items · $84.00">',
+    '<meta property="og:description" content="Approve your purchase">',
+    `<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-approve-1200x630.png">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
-    '<meta property="og:image:alt" content="AgenPaz. Secure checkout, started in chat.">',
+    '<meta property="og:image:alt" content="Approve your purchase. AgenPaz secure checkout, started in chat.">',
     '<meta name="twitter:card" content="summary_large_image">',
     '<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">',
   ]);
-  // The image is the kit's artwork on a white background (the paper tone read as grey beside a chat app's caption
-  // bar). New artwork gets a new file name (the kit's rule), and this hash with it. The old name is gone.
-  const image = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630-white.png');
-  assert.equal(image.status, 200);
-  assert.ok(Buffer.isBuffer(image.body));
-  assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'),
+  // Each step's picture is the kit's artwork, byte for byte. New artwork gets a new file name (the kit's rule), and
+  // its hash here with it. The earlier single pictures are gone.
+  const pictures = {
+    'agenpaz-card-review-1200x630.png': '10b28d1c070a932d1eb02000e9e61100e639e0c8bd85a822678c828c695ed1f7',
+    'agenpaz-card-approve-1200x630.png': 'a13543ba3e6f4ee5a938091990b031ee1dac447159470b11d87bb9968bdc48c4',
+    'agenpaz-card-add-card-1200x630.png': '378d6ad4ef10732ce394f52f08f33294f013e55244209747703130d6604bcb42',
+    'agenpaz-card-address-1200x630.png': 'ada4eec6fa248af2fbc8fc9950038a2a28092bfade47bea9434b724cb06d81af',
+    'agenpaz-card-bank-1200x630.png': '0e6914fdfc2d9c5a454c9f58091e32c29cc0c7537345ffe662a193f189829b66',
+    'agenpaz-card-pay-1200x630.png': '4ca613835391ad65322b27e1a11fc78543ce04444dae2c199acdd5f9eaf84983',
+    'agenpaz-card-done-1200x630.png': '8d2f125d3c6b611c9fec3a6512c090c124545b04353607529f2ee2c020dc109e',
+  };
+  assert.deepEqual(Object.keys(pictures).sort(), [...CARD_FILES].sort());
+  for (const [name, sha256] of Object.entries(pictures)) {
+    const image = await request(a).get('/agenpas/assets/' + name);
+    assert.equal(image.status, 200, name);
+    assert.ok(Buffer.isBuffer(image.body));
+    assert.equal(crypto.createHash('sha256').update(image.body).digest('hex'), sha256, name);
+  }
+  // The 12-12 picture stays, byte for byte, for cards already posted (no new link names it); the paper one is gone.
+  assert.deepEqual([...LEGACY_FILES], ['agenpaz-link-preview-1200x630-white.png']);
+  const legacy = await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630-white.png');
+  assert.equal(legacy.status, 200);
+  assert.equal(crypto.createHash('sha256').update(legacy.body).digest('hex'),
     '34fa59d2e9b2b7c20511882734bb7d62d21388426d45553883a4e83d506681ee');
+  assert.ok(!page.text.includes('agenpaz-link-preview'));
   assert.equal((await request(a).get('/agenpas/assets/agenpaz-link-preview-1200x630.png')).status, 404);
 });
 
-test('the card description escapes a double quote and an ampersand in its attribute', async () => {
+test('each step gets its own picture and words; an unknown step, or no preview, the general card', async () => {
+  const a = app();
+  const head = async (preview) => {
+    const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW, ...(preview ? { preview } : {}) });
+    const link = new URL(url);
+    const page = await request(a).get(link.pathname + link.search);
+    assert.equal(page.status, 200);
+    const tag = (re) => page.text.match(re)?.[1];
+    return {
+      title: tag(/<meta property="og:title" content="([^"]*)">/),
+      description: tag(/<meta property="og:description" content="([^"]*)">/),
+      image: tag(/<meta property="og:image" content="[^"]*\/agenpas\/assets\/([^"]*)">/),
+      alt: tag(/<meta property="og:image:alt" content="([^"]*)">/),
+    };
+  };
+  for (const [step, words] of [
+    ['review', 'Review your purchase'], ['approve', 'Approve your purchase'], ['add-card', 'Add a card'],
+    ['address', 'Where should we send it?'], ['bank', 'Confirm with your bank'], ['pay', 'Review and pay'],
+    ['done', 'Your order is placed'],
+  ]) {
+    assert.deepEqual(await head({ merchant: 'shop.example', quantity: 1, step }), {
+      title: 'shop.example · 1 item', description: words, image: `agenpaz-card-${step}-1200x630.png`,
+      alt: `${words}. AgenPaz secure checkout, started in chat.`,
+    }, step);
+  }
+  for (const step of ['unknown', 'Approve', '__proto__', 'toString', 42, null]) {
+    assert.equal((await head({ merchant: 'shop.example', quantity: 1, step })).image, 'agenpaz-card-review-1200x630.png', String(step));
+  }
+  assert.deepEqual(await head(null), {
+    title: 'Review your purchase on AgenPaz', description: undefined, image: 'agenpaz-card-review-1200x630.png',
+    alt: 'Review your purchase. AgenPaz secure checkout, started in chat.',
+  });
+});
+
+test('the card title escapes a double quote and an ampersand in its attribute', async () => {
   const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW, preview: { merchant: 'Shop "One" & Co', quantity: 2 } });
   const link = new URL(url);
   const page = await request(app()).get(link.pathname + link.search);
   assert.equal(page.status, 200);
-  assert.ok(page.text.includes('<meta property="og:description" content="Shop &quot;One&quot; &amp; Co · 2 items">'));
+  assert.ok(page.text.includes('<meta property="og:title" content="Shop &quot;One&quot; &amp; Co · 2 items">'));
   assert.ok(!page.text.includes('"One"'));
 });
 
-test('a fresh fetch at the quote deadline drops the price while a tap still opens the buyer purchase', async () => {
+test('a fresh fetch at the quote deadline drops the price and the approval card while a tap still opens the buyer purchase', async () => {
   const deadline = NOW + 5 * 60_000 + 123;
   const { url, expiresAt } = mintAgenpasLink({
     ...CLAIMS, env: ENV_ON, now: NOW,
-    preview: { merchant: 'Example Store', quantity: 2, totalMinor: 8400, currency: 'USD', quoteExpiresAtMs: deadline },
+    preview: { merchant: 'Example Store', quantity: 2, totalMinor: 8400, currency: 'USD', quoteExpiresAtMs: deadline, step: 'approve' },
   });
   const link = new URL(url);
   const path = link.pathname + link.search;
   const reader = recordingReader();
   let clock = deadline - 1;
   const a = app({ reader, now: () => clock });
+  // The card's purchase line (its title) and its picture.
   const description = async () => {
     const response = await request(a).get(path);
     assert.equal(response.status, 200);
-    return response.text.match(/<meta property="og:description" content="([^"]*)">/)?.[1];
+    const title = response.text.match(/<meta property="og:title" content="([^"]*)">/)?.[1];
+    const image = response.text.match(/agenpaz-card-([a-z-]+)-1200x630\.png/)?.[1];
+    return title === 'Review your purchase on AgenPaz' ? undefined : `${title} | ${image}`;
   };
-  assert.equal(await description(), 'Example Store · 2 items · $84.00');
+  assert.equal(await description(), 'Example Store · 2 items · $84.00 | approve');
   clock = deadline;
-  assert.equal(await description(), 'Example Store · 2 items');
+  // The quote it named is gone: no price, and the general card in place of "Approve your purchase".
+  assert.equal(await description(), 'Example Store · 2 items | review');
   clock = expiresAt * 1000 - 1;
-  assert.equal(await description(), 'Example Store · 2 items');
+  assert.equal(await description(), 'Example Store · 2 items | review');
   assert.equal(reader.calls.length, 0);
   const buyer = new URLSearchParams(link.hash.slice(1)).get('t');
   assert.equal((await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', buyer)).status, 200);
@@ -352,7 +410,7 @@ test('checkout artwork uses its registered MIME type; only the share image allow
   for (const [name, mime] of [
     ['agenpaz-lockup-light.svg', 'image/svg+xml'], ['agenpaz-lockup-dark.svg', 'image/svg+xml'],
     ['agenpaz-mark-light.svg', 'image/svg+xml'], ['agenpaz-mark-dark.svg', 'image/svg+xml'],
-    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ['agenpaz-link-preview-1200x630-white.png', 'image/png'],
+    ['HankenGrotesk-Variable.woff2', 'font/woff2'], ...SERVED_FILES.map((file) => [file, 'image/png']),
   ]) {
     const res = await request(a).get('/agenpas/assets/' + name);
     assert.equal(res.status, 200, name);
