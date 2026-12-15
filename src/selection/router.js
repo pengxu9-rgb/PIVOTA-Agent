@@ -292,6 +292,7 @@ function createSelectionRouter(deps = {}) {
       product = await readerFor(row, id)({ product_url: row.product_url });
     } catch (err) {
       if (err instanceof SelectionUnavailable) throw new Refusal(409, 'store_read_failed', { reason: err.reason || null });
+      // StoreUnavailable (a bot wall, a rate limit, the store down), a transport error: retryable, the row untouched.
       throw new Refusal(503, 'unavailable');
     }
     // Which picks the catalog would price now (a hint: quote and approve decide). Unknown on any failure.
