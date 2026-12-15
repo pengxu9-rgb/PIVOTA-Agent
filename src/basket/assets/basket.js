@@ -214,6 +214,8 @@
       primary.textContent = complete ? 'Check prices' : 'Choose every option';
       primary.disabled = busy || !complete;
     }
+    $('change').hidden = view.state !== 'approve';
+    $('change').disabled = busy;
     $('cancel').disabled = busy;
     $('toBrowser').hidden = !inApp;
   }
@@ -251,6 +253,7 @@
     $('keep').addEventListener('click', function () { $('confirmCancel').close(); });
     $('close').addEventListener('click', function () { $('confirmCancel').close(); act({ action: 'cancel', version: view.version }); });
     $('toBrowser').addEventListener('click', transfer);
+    $('change').addEventListener('click', function () { notice(''); act({ action: 'edit', version: view.version }); });
     $('notNow').addEventListener('click', function () { $('transfer').close(); });
     $('copy').addEventListener('click', function () {
       var input = $('transferUrl');

@@ -11,6 +11,7 @@
  *     open          {token}                          the launch token from the fragment -> a session token
  *     read          {}                               the current view
  *     draft         {version, picks}                 the buyer's picks, {"<line_no>": [value|null, ...]}, saved
+ *     edit          {version}                        back from the approval screen to choosing, picks kept
  *     check         {version}                        every store not yet checked: its lines re-read from the store,
  *                                                    the backend's check, exact agreement per line -> `approve`
  *     remove_store  {version, store_no}              that store leaves the basket (never the last one)
@@ -95,6 +96,7 @@ const PAGE_HTML = `<!doctype html>
       <div class="barline"><span id="status"></span><span id="amount"></span></div>
       <p id="detail"></p>
       <button class="action" id="primary" disabled>Choose every option</button>
+      <button class="aux change" id="change" hidden>Change an option</button>
       <p class="trust">No charge now.</p>
     </section>
     <div class="aux-row">
@@ -464,6 +466,11 @@ function createBasketRouter(deps = {}) {
       case 'draft':
         if (!versioned(['action', 'version', 'picks']) || !OPEN_PHASES.has(b.phase)) throw new Refusal(409, 'stale');
         result = await view(await draft(b, claims, body.picks));
+        break;
+      case 'edit':
+        // "Change" on the approval screen (Peng 12-15: changes happen before the approval, on our page).
+        if (!versioned(['action', 'version']) || b.phase !== 'ready') throw new Refusal(409, 'stale');
+        result = await view(await writeState(b, claims, { version: b.version, action: 'draft', data: { picks: savedPicks(b) } }));
         break;
       case 'check':
         if (!versioned(['action', 'version'])) throw new Refusal(409, 'stale');

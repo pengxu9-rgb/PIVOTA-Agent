@@ -288,3 +288,16 @@ test('drafts must fit the store: unknown lines, wrong lengths and sold-out optio
   assert.equal((await f.post(f.a, { action: 'draft', version: v.version + 1, picks: { 2: ['Rose'] } }, v.session)).status, 409);
   assert.equal(f.calls.filter((c) => c[0] === 'state').length, 0);
 });
+
+test('"Change an option" goes back from the approval screen with every pick kept', async () => {
+  const f = fixture();
+  let v = await f.opened();
+  v = (await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Rose'] } }, v.session)).body;
+  assert.equal((await f.post(f.a, { action: 'edit', version: v.version }, v.session)).status, 409, 'only from the approval screen');
+  v = (await f.post(f.a, { action: 'check', version: v.version }, v.session)).body;
+  assert.equal(v.state, 'approve');
+  const back = (await f.post(f.a, { action: 'edit', version: v.version }, v.session)).body;
+  assert.equal(back.state, 'choose');
+  assert.deepEqual([lineOf(back, 1).picks, lineOf(back, 2).picks, lineOf(back, 3).picks], [['S'], ['Rose'], ['Default Title']]);
+  assert.deepEqual(f.b.checks, {}, 'the checks go: a change is checked again');
+});

@@ -56,6 +56,7 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
 .action { display: block; width: 100%; min-height: 50px; border-radius: 999px; background: #111; color: #fff;
   font-weight: 600; text-align: center; text-decoration: none; padding: 14px 20px; }
 .action:disabled { background: #c9c8c3; }
+.change { display: block; margin: 6px auto 0; }
 .trust { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
 .aux-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; }
 
