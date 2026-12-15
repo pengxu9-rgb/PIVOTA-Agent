@@ -11,6 +11,10 @@
  *   AGENPAS_INTERNAL_SELECTION_KEY    the dedicated key for the backend's internal selection routes (X-Internal-Key),
  *                                     at least 32 characters, and not the AgenPas read or consent key (the backend
  *                                     refuses a shared key too).
+ *   AGENT_SELECTION_DOOR_READ_ENABLED the picker's live door read (Peng 12-16), default off: on, the store's own UCP
+ *                                     door is asked about the variants just before eligibility, quote and approve,
+ *                                     and what it said goes to the backend (`door_reads` / `door_read`), which
+ *                                     decides what it proves (pivota-backend services/a2a_door_live_proof.py).
  */
 
 const agenpasConfig = require('../agenpas/config');
@@ -20,6 +24,10 @@ const TRUTHY = new Set(['1', 'true', 'on', 'yes']);
 
 function isEnabled(env = process.env) {
   return TRUTHY.has(String(env.AGENT_PRODUCT_SELECTION_ENABLED || '').trim().toLowerCase());
+}
+
+function doorReadEnabled(env = process.env) {
+  return TRUTHY.has(String(env.AGENT_SELECTION_DOOR_READ_ENABLED || '').trim().toLowerCase());
 }
 
 function linkSecret(env = process.env) {
@@ -49,4 +57,4 @@ function available(env = process.env) {
   }
 }
 
-module.exports = { MIN_SECRET_CHARS, available, internalKey, isEnabled, linkSecret, publicBaseUrl };
+module.exports = { MIN_SECRET_CHARS, available, doorReadEnabled, internalKey, isEnabled, linkSecret, publicBaseUrl };

@@ -39618,6 +39618,9 @@ app.use(require('./agenpas/router').createAgenpasRouter({
 // server with its own DEDICATED key (AGENPAS_INTERNAL_SELECTION_KEY). Store reads go through the merchant door fetch.
 app.use(require('./selection/router').createSelectionRouter({
   backend: buildSelectionBackend(logger),
+  // The picker's live door read (AGENT_SELECTION_DOOR_READ_ENABLED, read per call; default off): start_purchase's own
+  // reader, its pool, per-store cap and host budget (built on its first read).
+  doorReader: { readVariants: (input) => getStartPurchaseDoorReader().readVariants(input) },
   imageFetcher: agenpasImageFetcher,
   mintCheckoutLink: (input) => require('./agenpas/link').mintAgenpasUrl(input),
   logger,

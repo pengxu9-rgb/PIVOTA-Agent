@@ -36,6 +36,13 @@
  * DARK. Unless src/selection/config.available() (read per request) and the request is on the AgenPas public origin,
  * every request goes to next(): the path answers what it answered before.
  *
+ * DOOR READ (AGENT_SELECTION_DOOR_READ_ENABLED, read per call; default off; Peng 12-16). A mirrored product's variant
+ *   is sold only when something proves it: the seed's stored storefront proof (at most 7 days old) or the store's own
+ *   UCP door, read moments ago. On, `deps.doorReader` (src/services/startPurchaseDoorRead.js, start_purchase's own
+ *   reader) asks the door just before eligibility (every available variant: `door_reads`), quote and approve (the
+ *   pick: `door_read`), and what the store said goes to the backend, which decides what it proves. A door that says
+ *   nothing sends nothing: the call is the call it was. Off, no door is asked.
+ *
  * LOGS. Event, action, outcome, reason code. Never a token, a selection id, a URL or a body.
  */
 
@@ -242,6 +249,27 @@ function createSelectionRouter(deps = {}) {
   const photoBuckets = createTokenBucketLimiter({ ...PHOTO_LIMIT, ...(limits.photo || {}), now });
   let assets = null;
 
+  /** The store's door about these variants, or nothing. Never throws; off, never asks. */
+  async function doorReads(row, ids) {
+    const reader = deps.doorReader;
+    if (!config.doorReadEnabled(envOf()) || !reader || typeof reader.readVariants !== 'function') return null;
+    try {
+      const reads = await reader.readVariants({ host: row.merchant_domain, variantIds: ids, country: 'US' });
+      if (!isPlainObject(reads)) return null;
+      // Only a block per asked variant goes on: anything else would make the backend refuse the whole call.
+      const kept = {};
+      for (const v of ids) if (isPlainObject(reads[v])) kept[v] = reads[v];
+      return Object.keys(kept).length ? kept : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function doorRead(row, variantId) {
+    const reads = await doorReads(row, [variantId]);
+    return reads && isPlainObject(reads[variantId]) ? reads[variantId] : null;
+  }
+
   function log(fields) {
     if (!logger) return;
     try {
@@ -299,7 +327,8 @@ function createSelectionRouter(deps = {}) {
     let eligible = null;
     const ids = product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100);
     if (ids.length) {
-      const answer = await backend.eligibility(id, agentId, { variant_ids: ids });
+      const reads = await doorReads(row, ids);
+      const answer = await backend.eligibility(id, agentId, { variant_ids: ids, ...(reads ? { door_reads: reads } : {}) });
       if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) eligible = new Set(answer.body.eligible);
     }
     const entry = { at: now(), product, eligible };
@@ -413,7 +442,9 @@ function createSelectionRouter(deps = {}) {
     if (row.phase === 'review_required') {
       row = await writeState(row, claims, { version: row.version, action: 'draft', data: { picks: after.values } });
     }
-    const answer = await backend.quote(row.selection_id, claims.agentId, { version: row.version, variant_id: variantId });
+    const read = await doorRead(row, variantId);
+    const answer = await backend.quote(row.selection_id, claims.agentId, {
+      version: row.version, variant_id: variantId, ...(read ? { door_read: read } : {}) });
     if (answer.kind === 'refused') {
       if (answer.code === 'selection_stale') throw new Refusal(409, 'stale');
       return { ...(await view(row, claims)), refused: { variant_id: variantId, reason: answer.code } };
@@ -455,8 +486,9 @@ function createSelectionRouter(deps = {}) {
         display_hash: displayHash({ name: fresh.name, option: variant.title, unitMinor: quote.unit_minor, currency: quote.currency }),
       };
     }
+    const read = await doorRead(row, approval.variant_id);
     const answer = await backend.approve(row.selection_id, claims.agentId, {
-      version: row.version, ...approval, consent_version: CONSENT_VERSION });
+      version: row.version, ...approval, consent_version: CONSENT_VERSION, ...(read ? { door_read: read } : {}) });
     if (answer.kind === 'ok') {
       log({ action: 'approve', outcome: 'started' });
       return checkoutLink(answer.body, claims);
