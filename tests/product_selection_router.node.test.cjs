@@ -38,7 +38,9 @@ function storeProduct(over = {}) {
   };
 }
 
-function fixture({ quoteUnit, approveLost = false } = {}) {
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+function fixture({ quoteUnit, approveLost = false, images = true } = {}) {
   const clock = { t: T0 };
   const store = { product: storeProduct(), reads: 0 };
   const row = {
@@ -100,11 +102,18 @@ function fixture({ quoteUnit, approveLost = false } = {}) {
     return { status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(store.product) };
   };
   const minted = [];
+  const imageGets = [];
   const app = (env = ENV) => {
     const a = express();
     a.use(express.json());
     a.use(createSelectionRouter({
       backend, fetchStore, env, now: () => clock.t,
+      imageFetcher: images ? {
+        async get(url) {
+          imageGets.push(url);
+          return { ok: true, type: 'image/png', body: PNG };
+        },
+      } : undefined,
       mintCheckoutLink: (input) => {
         minted.push(input);
         return `${ORIGIN}/agenpas/p/${input.purchaseId}#t=fixture`;
@@ -122,7 +131,7 @@ function fixture({ quoteUnit, approveLost = false } = {}) {
   };
   const launch = (over = {}) => mintSelectionToken({
     kind: KIND.launch, selectionId: SEL, agentId: AGENT, userRef: USER, aud: ORIGIN, secret: SECRET, now: clock.t, ...over });
-  return { a, b, app, post, launch, row, store, calls, clock, minted };
+  return { a, b, app, post, launch, row, store, calls, clock, minted, imageGets };
 }
 
 test('dark unless configured, on the AgenPas host only; exact Origin; no cookie is ever set', async () => {
@@ -248,4 +257,59 @@ test('draft keeps a partial pick; cancel closes; a stale version is refused', as
   assert.equal((await f.post(f.a, { action: 'cancel', version: opened.body.version }, opened.body.session)).status, 409);
   const closed = await f.post(f.a, { action: 'cancel', version: drafted.body.version }, drafted.body.session);
   assert.equal(closed.body.state, 'closed');
+});
+
+test('the page: a static shell on the AgenPas host only, strict CSP, no store, nothing from the request in it', async () => {
+  const f = fixture();
+  const page = await request(f.a).get(`/agenpas/s/${SEL}`).set('Host', 'buyer.example');
+  assert.equal(page.status, 200);
+  assert.match(page.headers['content-type'], /text\/html/);
+  assert.equal(page.headers['cache-control'], 'no-store');
+  assert.match(page.headers['content-security-policy'], /script-src 'self'; style-src 'self'; img-src 'self' data:/);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.equal(page.headers['x-frame-options'], 'DENY');
+  assert.equal(page.headers['referrer-policy'], 'no-referrer');
+  assert.ok(!page.text.includes(SEL));
+  assert.ok(!/<script>|<style>| style=| on[a-z]+=/.test(page.text), 'nothing inline');
+  assert.match(page.text, /src="\/agenpas\/assets\/select\.js"/);
+  for (const [name, type] of [['select.js', /javascript/], ['select.css', /text\/css/]]) {
+    const asset = await request(f.a).get(`/agenpas/assets/${name}`).set('Host', 'buyer.example');
+    assert.equal(asset.status, 200, name);
+    assert.match(asset.headers['content-type'], type);
+  }
+  assert.equal((await request(f.a).get(`/agenpas/s/${SEL}`).set('Host', 'api.example')).status, 404);
+  const off = f.app({ ...ENV, AGENT_PRODUCT_SELECTION_ENABLED: '0' });
+  assert.equal((await request(off).get(`/agenpas/s/${SEL}`).set('Host', 'buyer.example')).status, 404);
+  assert.equal((await request(off).get('/agenpas/assets/select.js').set('Host', 'buyer.example')).status, 404);
+});
+
+test('photos: the view names opaque keys, never a URL; `photo` fetches only what this selection named, for its buyer', async () => {
+  const f = fixture();
+  f.store.product = storeProduct({
+    featured_image: '//cdn.shopify.com/s/files/1/0001/serum.jpg',
+    variants: [
+      { id: 101, title: '30 ml', options: ['30 ml'], available: true, price: 2800, featured_image: { src: 'https://cdn.shopify.com/s/files/1/0001/small.jpg' } },
+      { id: 102, title: '50 ml', options: ['50 ml'], available: true, price: 4200 },
+    ],
+  });
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.equal(opened.body.photos, true);
+  assert.match(opened.body.product_photo, /^[0-9a-f]{16}$/);
+  assert.match(opened.body.choices[0].photo, /^[0-9a-f]{16}$/);
+  assert.equal(opened.body.choices[1].photo, undefined);
+  assert.ok(!JSON.stringify(opened.body).includes('cdn.shopify.com'));
+  const small = await f.post(f.a, { action: 'photo', variant_id: '101' }, opened.body.session).buffer(true);
+  assert.equal(small.status, 200);
+  assert.equal(small.headers['content-type'], 'image/png');
+  assert.equal(f.imageGets.at(-1), 'https://cdn.shopify.com/s/files/1/0001/small.jpg');
+  // An option without its own photo falls back to the product's; another instance reads the row first.
+  await f.post(f.b, { action: 'photo', variant_id: '102' }, opened.body.session).buffer(true);
+  assert.equal(f.imageGets.at(-1), 'https://cdn.shopify.com/s/files/1/0001/serum.jpg');
+  for (const bad of [{ action: 'photo', variant_id: 'https://evil.example/x.png' }, { action: 'photo', url: 'x', variant_id: '101' }]) {
+    assert.equal((await f.post(f.a, bad, opened.body.session)).status, 400);
+  }
+  assert.equal((await f.post(f.a, { action: 'photo', variant_id: '101' })).status, 401);
+  const none = fixture({ images: false });
+  const plain = await none.post(none.a, { action: 'open', token: none.launch() });
+  assert.equal(plain.body.photos, false);
 });

@@ -518,6 +518,30 @@ describe('AgenPas routes in the gateway app', () => {
       expect([get.status, get.headers['x-agenpas-guard']]).toEqual([404, 'front']);
     });
 
+    test('the page and its two assets: served on the real server only while configured', async () => {
+      const page = '/agenpas/s/sel_000000000000000000000001';
+      let app = require('../src/server');
+      for (const p of [page, '/agenpas/assets/select.js', '/agenpas/assets/select.css']) {
+        const off = await rawGet(app, p, 'agenpas.example');
+        expect([p, off.status, off.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+      }
+      jest.resetModules();
+      jest.doMock('../src/auroraBff/routes', () => ({ mountAuroraBffRoutes: () => {}, __internal: {} }));
+      configure();
+      app = require('../src/server');
+      const html = await rawGet(app, page, 'agenpas.example');
+      expect(html.status).toBe(200);
+      expect(html.headers['content-security-policy']).toContain("script-src 'self'");
+      expect(html.body).toContain('/agenpas/assets/select.js');
+      for (const p of ['/agenpas/assets/select.js', '/agenpas/assets/select.css', '/agenpas/assets/app.js']) {
+        expect([p, (await rawGet(app, p, 'agenpas.example')).status]).toEqual([p, 200]);
+      }
+      for (const p of [`${page}/`, '/agenpas/s/sel_0000', '/agenpas/assets/select.mjs', `${page}%2f..`]) {
+        const res = await rawGet(app, p, 'agenpas.example');
+        expect([p, res.status]).toEqual([p, 404]);
+      }
+    });
+
     test('on: 415 for anything but JSON and 413 past 4 KB, ahead of the app\'s 10 MB parser', async () => {
       configure();
       const app = require('../src/server');

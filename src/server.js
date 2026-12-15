@@ -39591,6 +39591,8 @@ app.use((req, res, next) => {
 });
 
 // ---------------- AgenPas: the buyer's own checkout pages (docs/agenpas.md) ----------------
+// The product image fetcher, ONE instance for the AgenPas page and the product picker (one in-flight cap, one cache).
+const agenpasImageFetcher = require('./agenpas/productImage').createProductImageFetcher({ fetchImpl: createPublicNetworkFetch() });
 // Dark unless AGENPAS_ENABLED (read per request): off, every /agenpas path falls through to the normal not-found
 // handling, exactly as before. The routes live in src/agenpas/router.js.
 app.use(require('./agenpas/router').createAgenpasRouter({
@@ -39599,7 +39601,7 @@ app.use(require('./agenpas/router').createAgenpasRouter({
   shopPay: buildAgenpasShopPayClient(logger),
   // The product image: fetched server-side from the URL the backend names, public addresses only (DNS pinned), no
   // redirects (src/agenpas/productImage.js). Never through privateBackendHop: this is a store's host, not ours.
-  imageFetcher: require('./agenpas/productImage').createProductImageFetcher({ fetchImpl: createPublicNetworkFetch() }),
+  imageFetcher: agenpasImageFetcher,
   logger,
 }));
 // The product picker's API (Chance fix plan step 5a, src/selection/router.js), on the AgenPas host: dark unless
@@ -39607,6 +39609,7 @@ app.use(require('./agenpas/router').createAgenpasRouter({
 // server with its own DEDICATED key (AGENPAS_INTERNAL_SELECTION_KEY). Store reads go through the merchant door fetch.
 app.use(require('./selection/router').createSelectionRouter({
   backend: buildSelectionBackend(logger),
+  imageFetcher: agenpasImageFetcher,
   mintCheckoutLink: (input) => require('./agenpas/link').mintAgenpasUrl(input),
   logger,
 }));

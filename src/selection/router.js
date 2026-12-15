@@ -1,8 +1,10 @@
 'use strict';
 
 /*
- * The picker's API on the AgenPas host (Chance fix plan step 5a). The page itself (GET /agenpas/s/<id>) is step 5b.
+ * The picker on the AgenPas host (Chance fix plan steps 5a and 5b).
  *
+ *   GET  /agenpas/s/:selectionId       the page (a static shell; assets/select.js reads the token from the fragment)
+ *   GET  /agenpas/assets/select.js|css its script and style (the AgenPas CSP: 'self' only, nothing inline)
  *   POST /agenpas/api/s/:selectionId   JSON {action, ...}. Exact Origin (the AgenPas public origin), Sec-Fetch-Site
  *                                      same-origin when sent, JSON only (the host guard reads it, at most 4 KB).
  *     open      {token}                the launch token from the link's fragment -> a session token
@@ -15,6 +17,9 @@
  *                                      -> {state: "checkout", url: <AgenPas link>} (one "Continue to checkout" action,
  *                                      no interstitial: Peng 12-15)
  *     transfer  {}                     "Open in browser": a 5-minute launch link for the same selection
+ *     photo     {variant_id | "product"}  the product's or that option's photo, fetched server-side through the
+ *                                      AgenPas image fetcher (public hosts only, sniffed JPEG/PNG/WebP, <= 2 MiB); the
+ *                                      page shows it as a data: URL. Never a URL from the browser.
  *   Every action but `open` carries `X-Selection-Session` (no cookie: an embedded WebView may drop it, and Chance
  *   runs one). Every answer renews the session token.
  *
@@ -31,6 +36,8 @@
  */
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const express = require('express');
 const { isDeepStrictEqual } = require('node:util');
 
@@ -39,6 +46,15 @@ const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelec
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
 
 const API_PATH_RE = /^\/agenpas\/api\/s\/(sel_[0-9a-f]{24})$/;
+const PAGE_PATH_RE = /^\/agenpas\/s\/(sel_[0-9a-f]{24})$/;
+const ASSET_DIR = path.join(__dirname, 'assets');
+const ASSETS = Object.freeze({
+  'select.js': 'text/javascript; charset=utf-8',
+  'select.css': 'text/css; charset=utf-8',
+});
+const ASSET_PATHS = Object.freeze(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
+const PHOTO_KEEP_MS = 15 * 60 * 1000;
+const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
 const SESSION_HEADER = 'x-selection-session';
 const STORE_CACHE_MS = 30 * 1000;
 const VARIANT_RE = /^[1-9][0-9]{0,19}$/;
@@ -62,6 +78,101 @@ class Refusal extends Error {
   }
 }
 
+/** An opaque key for a photo URL: the page groups options that share a picture, and never sees the URL. */
+function photoKey(url) {
+  return typeof url === 'string' ? crypto.createHash('sha256').update(url).digest('hex').slice(0, 16) : null;
+}
+
+/** The page: a static shell. No ids, no token, nothing from the request is written into it. */
+const PAGE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Choose your options · AgenPaz</title>
+<link rel="icon" type="image/svg+xml" href="/agenpas/assets/agenpaz-mark-light.svg">
+<link rel="stylesheet" href="/agenpas/assets/select.css">
+<script src="/agenpas/assets/select.js" defer></script>
+</head>
+<body>
+<header>
+  <nav>
+    <span class="brand"><img src="/agenpas/assets/agenpaz-lockup-light.svg" alt="AgenPaz"></span>
+    <span class="market">US delivery · USD</span>
+  </nav>
+</header>
+<main>
+  <p id="loading" role="status">Opening your selection…</p>
+  <div id="screen" hidden>
+    <div class="panel">
+      <figure>
+        <img id="photo" hidden alt="">
+        <button id="zoom" aria-label="Enlarge product photo" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 6 6M10 7v6m-3-3h6" /></svg>
+        </button>
+      </figure>
+      <div class="intro">
+        <div class="merchant"><span id="merchant"></span></div>
+        <h1 id="name"></h1>
+        <p id="meta"></p>
+      </div>
+      <section id="picker" aria-label="Choose your options">
+        <p id="hint" hidden></p>
+        <div id="groups"></div>
+        <p id="notice" hidden role="alert"></p>
+        <div id="summary">
+          <div aria-live="polite" aria-atomic="true">
+            <div class="barline">
+              <div class="signal">
+                <svg id="badge" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6" /></svg>
+                <span id="status"></span>
+              </div>
+              <span id="amount"></span>
+            </div>
+            <p id="option"></p>
+            <p id="time"></p>
+          </div>
+          <button class="action" id="approve" disabled>Choose an option</button>
+          <p class="trust">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>
+            No charge now. Review the total at checkout.
+          </p>
+        </div>
+      </section>
+    </div>
+    <button id="cancel" class="aux">Cancel selection</button>
+  </div>
+  <section id="finish" tabindex="-1" role="status" hidden>
+    <h2></h2>
+    <p></p>
+    <div id="summaryText" hidden></div>
+    <a class="action" id="next" hidden rel="noreferrer">Continue to checkout</a>
+    <button id="retry" class="aux" hidden>Check status</button>
+  </section>
+</main>
+<noscript><p>Turn on JavaScript to choose your options.</p></noscript>
+<dialog id="lightbox" aria-label="Product photo">
+  <img id="enlarged" alt="">
+  <button class="aux" id="dismiss">Close photo</button>
+</dialog>
+<dialog id="confirmCancel" aria-labelledby="cancelTitle">
+  <h2 id="cancelTitle">Cancel this selection?</h2>
+  <p>This will close the link. No order will be placed.</p>
+  <button id="keep" class="action">Keep choosing</button>
+  <button id="close" class="aux">Cancel selection</button>
+</dialog>
+</body>
+</html>
+`;
+
+const PAGE_CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:", "connect-src 'self'",
+  "font-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  "frame-src 'none'",
+].join('; ');
+
 /** The hash of the approve line as the buyer saw it: the copy, the store's names, the price. Stored with the approval. */
 function displayHash({ name, option, unitMinor, currency }) {
   return crypto.createHash('sha256').update(JSON.stringify([APPROVAL_COPY, name, option, unitMinor, currency])).digest('hex');
@@ -84,6 +195,7 @@ function retainedPicks(before, oldModel, fresh) {
  * @param {{
  *   backend: ReturnType<import('./backend').createSelectionBackend>,
  *   mintCheckoutLink: (input: {purchaseId, agentId, userRef}) => string|null,  // src/agenpas/link.js mintAgenpasUrl
+ *   imageFetcher?: {get: (url) => Promise<{ok, type?, body?}>},  // src/agenpas/productImage.js (shared instance)
  *   fetchStore?: Function, env?: object, now?: () => number, logger?: object,
  * }} deps
  */
@@ -94,6 +206,8 @@ function createSelectionRouter(deps = {}) {
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
   const cache = new Map(); // selection id -> {at, product, eligible}
   const reads = new Map(); // selection id -> {start, count}
+  const photoUrls = new Map(); // selection id -> {at, agentId, userRef, urls}: what `photo` may fetch, and for whom
+  let assets = null;
 
   function log(fields) {
     if (!logger) return;
@@ -176,11 +290,18 @@ function createSelectionRouter(deps = {}) {
     if (Math.floor(now() / 1000) >= row.expires_at) return { state: 'expired' };
     const { product, eligible } = await storeRead(row, claims.agentId);
     const picks = isPlainObject(row.data) && Array.isArray(row.data.picks) ? row.data.picks : null;
+    const photos = isPlainObject(product.photos) ? product.photos : {};
+    photoUrls.set(row.selection_id, { at: now(), agentId: claims.agentId, userRef: claims.userRef, urls: photos });
+    if (photoUrls.size > 5000) photoUrls.delete(photoUrls.keys().next().value);
+    const canShow = Boolean(deps.imageFetcher) && Object.keys(photos).length > 0;
     const common = {
       version: row.version, name: product.name, merchant: row.merchant_domain, model: product.model, picks,
       suggested: row.suggested_variant_id || null,
+      photos: canShow,
+      product_photo: canShow ? photoKey(photos.product) : null,
       choices: product.choices.map(({ id, title, available, amount }) => ({
         id, title, available,
+        ...(canShow && photos[id] ? { photo: photoKey(photos[id]) } : {}),
         // "Not available through checkout" (with "View on store") when the catalog would not price it.
         checkout: available ? (eligible ? eligible.has(id) : null) : false,
         ...(product.currency === 'USD' ? { listed_minor: amount } : {}),
@@ -289,6 +410,26 @@ function createSelectionRouter(deps = {}) {
     return { state: 'check_status' };
   }
 
+  /** A photo the last view of THIS selection, for THIS buyer, named; fetched server-side. Never a browser URL. */
+  async function photo(id, claims, body) {
+    if (!keysAre(body, ['action', 'variant_id']) || !PHOTO_ID_RE.test(String(body.variant_id))) throw new Refusal(400, 'invalid');
+    let entry = photoUrls.get(id);
+    if (!entry || now() - entry.at > PHOTO_KEEP_MS) {
+      await view(await loadRow(id, claims), claims);
+      entry = photoUrls.get(id);
+    }
+    if (!entry || entry.agentId !== claims.agentId || entry.userRef !== claims.userRef || !deps.imageFetcher) {
+      throw new Refusal(404, 'not_found');
+    }
+    const url = entry.urls[body.variant_id] || entry.urls.product;
+    if (!url) throw new Refusal(404, 'not_found');
+    const image = await deps.imageFetcher.get(url);
+    if (!image || !image.ok || !['image/jpeg', 'image/png', 'image/webp'].includes(image.type) || !Buffer.isBuffer(image.body)) {
+      throw new Refusal(404, 'not_found');
+    }
+    return { image };
+  }
+
   function sessionFor(claims, env, row) {
     return mintSelectionToken({
       kind: KIND.session, selectionId: claims.selectionId, agentId: claims.agentId, userRef: claims.userRef,
@@ -311,6 +452,7 @@ function createSelectionRouter(deps = {}) {
     }
     if (!verified.ok) throw new Refusal(401, 'link_invalid', { reason: verified.reason === 'expired' ? 'expired' : 'invalid' });
     const claims = verified.claims;
+    if (body.action === 'photo') return photo(id, claims, body);
     const row = await loadRow(id, claims);
     const versioned = (keys) => keysAre(body, keys) && Number.isSafeInteger(body.version) && body.version === row.version;
     let result;
@@ -370,12 +512,44 @@ function createSelectionRouter(deps = {}) {
   }
 
   const router = express.Router({ strict: true, caseSensitive: true });
+
+  /** The picker answers only on the AgenPas public origin's host, and only while fully configured. */
+  function served(req, env) {
+    const aud = origin(env);
+    return Boolean(config.available(env) && aud && backend && String(req.headers.host || '').toLowerCase() === new URL(aud).host);
+  }
+
+  router.get(PAGE_PATH_RE, (req, res, next) => {
+    const env = envOf();
+    if (!served(req, env)) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Content-Security-Policy', PAGE_CSP);
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(), publickey-credentials-create=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.type('html');
+    return res.status(200).send(PAGE_HTML);
+  });
+
+  router.get(/^\/agenpas\/assets\/(select\.(?:js|css))$/, (req, res, next) => {
+    const env = envOf();
+    if (!served(req, env)) return next();
+    const name = req.params[0];
+    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, fs.readFileSync(path.join(ASSET_DIR, n))]));
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Type', ASSETS[name]);
+    return res.status(200).send(assets[name]);
+  });
+
   router.post(API_PATH_RE, async (req, res, next) => {
     const env = envOf();
     const aud = origin(env);
-    if (!config.available(env) || !aud || !backend) return next();
-    const host = String(req.headers.host || '').toLowerCase();
-    if (host !== new URL(aud).host) return next();
+    if (!served(req, env)) return next();
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -390,7 +564,13 @@ function createSelectionRouter(deps = {}) {
     const id = req.params[0];
     if (!SELECTION_ID_RE.test(id)) return res.status(404).json({ error: 'not_found' });
     try {
-      return res.json(await act(req, id, env));
+      const answer = await act(req, id, env);
+      if (answer && answer.image) {
+        res.setHeader('Content-Type', answer.image.type);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        return res.status(200).send(answer.image.body);
+      }
+      return res.json(answer);
     } catch (err) {
       if (err instanceof Refusal) {
         log({ action: String(req.body && req.body.action || '').slice(0, 16), outcome: 'refused', code: err.error });
@@ -403,4 +583,4 @@ function createSelectionRouter(deps = {}) {
   return router;
 }
 
-module.exports = { API_PATH_RE, APPROVAL_COPY, CONSENT_VERSION, SESSION_HEADER, createSelectionRouter, displayHash, retainedPicks };
+module.exports = { API_PATH_RE, ASSET_PATHS, PAGE_PATH_RE, APPROVAL_COPY, CONSENT_VERSION, SESSION_HEADER, createSelectionRouter, displayHash, retainedPicks };
