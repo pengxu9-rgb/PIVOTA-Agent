@@ -166,7 +166,7 @@ test('identity: no agent, session or gateway-form buyer ref, no call', async t =
 
 test('an agent id the buyer link cannot carry is refused before any row is created (no row without a buyer_url)', async t => {
   const f = await fixture(t);
-  for (const agent of ['partner|a', 'partner@a', 'p'.repeat(129), 'has space']) {
+  for (const agent of ['partner|a', 'partner@a', 'p'.repeat(129), 'has space', '_partner', '-partner', '.partner', ':partner']) {
     const e = await f.error('create_product_selection', args, { ...session, agent_id: agent });
     assert.deepEqual([e.code, e.detail.reason], ['OPERATION_NOT_ALLOWED', 'agent_identity_unsupported'], agent);
   }
