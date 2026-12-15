@@ -185,6 +185,31 @@ test('both actions fail closed when Intl, the shared money formatter or its outp
   }
 });
 
+test('a review in a market currency shows that currency, never dollars, and ships inside its market', () => {
+  const h = harness('create', () => 'challenge');
+  h.mount({ ...h.input, currency: 'CAD', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, ON A1A 1A1, CA' });
+  const text = h.root.textContent;
+  for (const shown of ['Order total (CAD)', 'CA$96.00', 'CA$200.00', 'Shipping CA$5.00', 'Tax CA$1.00']) {
+    assert.ok(text.includes(shown), shown);
+  }
+  assert.doesNotMatch(text, /Order total \(USD\)|(?<!CA)\$96\.00/);
+  assert.equal(h.root.all('button').length, 2);
+  // Whole units for the yen: 9600 minor is ¥9,600, not ¥96.
+  const y = harness('create', () => 'challenge');
+  y.mount({ ...y.input, currency: 'JPY', ship_to: 'Ana Brown, 1-1 Example, Placeholder City, 100-0001, JP' });
+  assert.ok(y.root.textContent.includes('Order total (JPY)'));
+  assert.ok(y.root.textContent.includes('¥9,600'));
+  assert.equal(y.root.all('button').length, 2);
+});
+
+test('a USD review reads exactly as before', () => {
+  const h = harness('create', () => 'challenge');
+  h.mount();
+  assert.ok(h.root.textContent.includes('Order total (USD)'));
+  assert.ok(h.root.textContent.includes('$96.00'));
+  assert.doesNotMatch(h.root.textContent, /US\$|CA\$/);
+});
+
 test('invalid, expired or ambiguous proposals never get controls', () => {
   const h = harness('draw');
   for (const change of [
@@ -194,6 +219,12 @@ test('invalid, expired or ambiguous proposals never get controls', () => {
     { unit_minor: 4500.1 }, { shipping_minor: -1 }, { total_minor: 9601 }, { currency: 'CAD' },
     { limit_minor: 10399 }, { remaining_minor: 9599 }, { remaining_minor: 20000 }, { operation: 'create' },
     { review_id: '4242' }, { payment_url: 'private' }, { handle: 'private' }, { ship_to: 'Austin, AU' },
+    // A currency outside the rail's markets, or one whose market is not where the order ships.
+    { currency: 'EUR' }, { currency: 'usd' }, { currency: 'constructor' }, { currency: ['USD'] },
+    { currency: 'EUR', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, undefined' },
+    { currency: 'CAD', ship_to: 'Ana Brown, 1 Main St, Austin, TX 78701, US' },
+    { currency: 'USD', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, ON A1A 1A1, CA' },
+    { currency: 'CAD', ship_to: 'Ana Brown, 1 Example Rd, Placeholder City, CA, US' },
   ]) {
     h.mount({ ...h.input, ...change });
     assert.equal(h.root.all('button').length, 0, JSON.stringify(change));

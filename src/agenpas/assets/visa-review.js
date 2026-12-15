@@ -18,6 +18,12 @@
   ];
   const used = new Set();
   const active = new WeakMap();
+  // The A2A rail's markets (pivota-backend a2a_markets.MARKETS), each by its own currency: a review is in one
+  // market's currency and ships inside that market. No conversion: the currency shown is the one charged.
+  const marketOf = new Map([
+    ['USD', 'US'], ['CAD', 'CA'], ['AUD', 'AU'], ['NZD', 'NZ'], ['SGD', 'SG'], ['JPY', 'JP'], ['KRW', 'KR'],
+    ['TWD', 'TW'], ['HKD', 'HK'],
+  ]);
 
   function snapshot(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== fields.length) return;
@@ -28,14 +34,14 @@
       v[key] = d.value;
     }
     if (v.review_status !== 'pending' || v.payment_authorized !== false ||
-        v.currency !== 'USD' || v.network !== 'Visa' || v.price_source !== 'merchant_quote' ||
+        !marketOf.has(v.currency) || v.network !== 'Visa' || v.price_source !== 'merchant_quote' ||
         !['create', 'draw'].includes(v.operation) ||
         ![v.review_id, v.last4, v.merchant, v.product_name, v.variant_title, v.ship_to].every(
           s => typeof s === 'string' && s.length && s.length <= 256 && s === s.trim() &&
             !/[\p{C}\p{Zl}\p{Zp}]/u.test(s)) ||
         !/^scr_[0-9a-f]{32}$/.test(v.review_id) || !/^\d{4}$/.test(v.last4) ||
         v.merchant.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{1,63}$/.test(v.merchant) ||
-        !v.ship_to.endsWith(', US')) return;
+        !v.ship_to.endsWith(', ' + marketOf.get(v.currency))) return;
     if (![v.quantity, v.unit_minor, v.shipping_minor, v.tax_minor, v.total_minor, v.limit_minor,
           v.remaining_minor, v.expires_at, v.quote_expires_at, v.grant_expires_at].every(
           n => Number.isSafeInteger(n) && n >= 0) ||
@@ -97,7 +103,7 @@
     const card = add(root, 'section', 'card summary');
     add(card, 'p', 'hero-cap', 'Test mode · No charges');
     add(card, 'p', 'hero-store', v.merchant);
-    add(card, 'p', 'hero-label', 'Order total (USD)');
+    add(card, 'p', 'hero-label', 'Order total (' + v.currency + ')');
     add(card, 'p', 'hero-amount', money.total);
     add(card, 'p', 'hero-sub', 'Items ' + money.items +
       ' · Shipping ' + money.shipping + ' · Tax ' + money.tax);
