@@ -47,6 +47,7 @@ import { deriveUserRef } from "../auth/userRef.js";
 import {
   CREATE_PRODUCT_SELECTION, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
 } from "./productSelectionTool.js";
+import { BASKET_TOOL, CREATE_BASKET, basketToolEnabled, createBasket, withBasketUrl } from "./basketTool.js";
 import { createPublicReadCache, stableStringify } from "./publicReadCache.js";
 // The UCP wire-shape translation (step 3). It owns the UCP `tools/list` schemas AND the `tools/call` argument
 // mapping in one table, so what the dialect advertises is what it accepts.
@@ -596,6 +597,18 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
           storeCheck: orchestratedPurchase && orchestratedPurchase.selectionStoreCheck,
         }), { handoffAllowed: false });
       return withBuyerUrl(out, ctx, { inApp: toolArgs.opens_in_app === true });
+    }
+    // `create_basket` (native MCP only; dark unless the basket dial is on, the picker configured AND the product-link
+    // lane on, read per call). Off, the name is an unknown tool, exactly as before it existed.
+    if (dialect === TOOL_DIALECTS.mcp && toolName === CREATE_BASKET && basketEnabled()) {
+      if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
+      assertDeclaredArguments({ id: CREATE_BASKET, mcp: CREATE_BASKET }, toolArgs, BASKET_TOOL.inputSchema);
+      const ctx = buildContext(sessionContext);
+      if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
+      const out = sanitizeResult(
+        await createBasket(toolArgs, ctx, orchestratedPurchase && orchestratedPurchase.createClient),
+        { handoffAllowed: false });
+      return withBasketUrl(out, ctx, { inApp: toolArgs.opens_in_app === true });
     }
     // `start_purchase` (native MCP only; dark unless ORCHESTRATED_PURCHASE_TOOL_ENABLED, read per call). Off, the
     // name falls through to the op lookup below and is an unknown tool, exactly as before it existed.
@@ -1266,7 +1279,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return productSelectionToolEnabled(process.env) && productLinksEnabled();
   }
 
+  // The basket (ADR-035 D7): its own dial on top of everything the picker needs.
+  function basketEnabled() {
+    return basketToolEnabled(process.env) && productSelectionEnabled();
+  }
+
   function isCommerceTool(name, dialect) {
+    if (name === CREATE_BASKET) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && basketEnabled();
     if (name === CREATE_PRODUCT_SELECTION) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productSelectionEnabled();
     if (name === PREPARE_PURCHASE) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productLinksEnabled();
     if (name === MERCHANT_QUOTE_TOOL) return merchantCheckoutQuoteDoorOpen();
@@ -1287,6 +1306,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const purchases = linkStart ? [PREPARE_TOOL, linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
+      if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
       const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
     },
@@ -1346,6 +1366,39 @@ const SELECTION_REFUSAL_COPY = Object.freeze({
   default: {
     message: "The request was not valid for a product selection.",
     recovery: "send product_url, client_reference and market_country \"US\" only, as the schema describes",
+  },
+});
+
+// create_basket's thrown refusals, by reason (basketTool.js). `line` names the 1-based item a refusal is about.
+// Store refusals are not thrown: a store that fails leaves the basket (skipped, with its reason). Nothing was created.
+const BASKET_REFUSAL_COPY = Object.freeze({
+  agent_api_key_required: PREPARE_REFUSAL_COPY.agent_api_key_required,
+  caller_credentials_rejected: PREPARE_REFUSAL_COPY.caller_credentials_rejected,
+  buyer_identity_unsupported: SELECTION_REFUSAL_COPY.buyer_identity_unsupported,
+  agent_identity_unsupported: {
+    message: "This agent's id cannot be bound to a basket link.",
+    recovery: "do not retry; ask Pivota to check the partner's agent id",
+  },
+  client_reference_used_for_other_items: {
+    message: "This client_reference already names a basket with different items.",
+    recovery: "use a new client_reference for a different basket; the same one always returns its first basket",
+  },
+  unsupported_url: {
+    message: "One product URL is not a store product page Pivota can check.",
+    recovery: "send each product's own page URL (https://<store>/products/<handle>); detail.line names the item",
+  },
+  duplicate_item: {
+    message: "The same product page (and variant) appears twice.",
+    recovery: "send each product once and set its quantity; detail.line names the repeat",
+  },
+  too_many_stores: {
+    message: "A basket holds products from at most 5 stores.",
+    recovery: "split the products into baskets of at most 5 stores; detail.line names the first item over the limit",
+  },
+  default: {
+    message: "The request was not valid for a basket.",
+    recovery: "send items (1 to 20, each a product_url with an optional variant_id and quantity 1 to 10), "
+      + "client_reference and market_country \"US\" only, as the schema describes",
   },
 });
 
@@ -2432,6 +2485,18 @@ export function toToolError(error) {
     body.detail = { reason: error.detail.reason };
     const answer = Object.hasOwn(SELECTION_REFUSAL_COPY, error.detail.reason)
       ? SELECTION_REFUSAL_COPY[error.detail.reason] : SELECTION_REFUSAL_COPY.default;
+    body.message = answer.message;
+    body.recovery = answer.recovery;
+  }
+  if (error instanceof PivotaCommerceError && error.detail?.op === CREATE_BASKET
+      && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
+    body.detail = { reason: error.detail.reason };
+    if (Number.isSafeInteger(error.detail.line)) body.detail.line = error.detail.line;
+    if (typeof error.detail.url_reason === "string" && /^[a-z_]{1,32}$/.test(error.detail.url_reason)) {
+      body.detail.url_reason = error.detail.url_reason;
+    }
+    const answer = Object.hasOwn(BASKET_REFUSAL_COPY, error.detail.reason)
+      ? BASKET_REFUSAL_COPY[error.detail.reason] : BASKET_REFUSAL_COPY.default;
     body.message = answer.message;
     body.recovery = answer.recovery;
   }
