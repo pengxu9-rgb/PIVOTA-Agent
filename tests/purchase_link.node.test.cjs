@@ -214,6 +214,32 @@ test('only a matching, priced selection succeeds; ambiguity and backend outages 
   assert.equal(state.reads, 0);
 });
 
+test('only a preparing ChatGPT product-link start gets the Review and pay preview', async t => {
+  const { readPreviewCard } = require('../src/agenpas/preview');
+  const { state, call } = await fixture(t);
+  const hosted = { ...session, hosted_purchase: true };
+  const opened = { ...purchase, state: 'routing', rail_state: 'opened', next_action: null,
+    detail: { id: ap, merchant_domain: link.merchant_domain, quantity: 1 } };
+  state.read = [200, opened];
+  async function card(name, ctx) {
+    const result = await call(name, name === 'get_order' ? { order_id: pp } : start, ctx);
+    const url = new URL(result.agenpas_url);
+    return readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
+      aud: url.origin, secret: flags.AGENPAS_LINK_SECRET });
+  }
+  assert.deepEqual(await card('start_purchase', hosted), { summary: 'shop.example · 1 item', step: 'pay' });
+  assert.equal((await card('get_order', hosted)).step, 'review');
+  assert.equal((await card('start_purchase', session)).step, 'review');
+  state.read = [200, { ...opened, next_action: { kind: 'shipping_address', consent_required: true } }];
+  assert.notEqual((await card('start_purchase', hosted)).step, 'pay');
+  state.read = [200, { ...opened, state: 'completed', rail_state: 'completed' }];
+  assert.equal((await card('start_purchase', hosted)).step, 'done');
+  state.read = new Error('read pending');
+  const pending = await call('start_purchase', start, hosted);
+  assert.equal(pending.read_pending, true);
+  assert.equal(new URL(pending.agenpas_url).searchParams.has('preview'), false);
+});
+
 test('one A2A create, original key on replay and a signed buyer page; never re-read the URL in the gateway', async t => {
   const { state, call, error } = await fixture(t, { START_PURCHASE_DOOR_READ_ENABLED: '1' });
   const { purchaseIdempotencyKey } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
@@ -719,7 +745,13 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   assert.equal(result.consent_version, 'offered-v1');
   assert.equal(result.consent_required, true);
   assert.equal(result.selection.unit_price_minor, 1234);
-  await call('start_purchase', { ...start, consent_version: result.consent_version });
+  state.read = [200, { ...purchase, state: 'routing', rail_state: 'opened', next_action: null,
+    detail: { state: 'opened', id: ap, merchant_domain: link.merchant_domain, quantity: 1 } }];
+  const first = await call('start_purchase', { ...start, consent_version: result.consent_version });
+  const url = new URL(first.agenpas_url);
+  const { readPreviewCard } = require('../src/agenpas/preview');
+  assert.equal(readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
+    aud: url.origin, secret: flags.AGENPAS_LINK_SECRET }).step, 'pay');
   assert.deepEqual(state.calls.map(c => c.route), ['prepare', 'create', 'read']);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-API-Key'], 'dedicated');
@@ -740,4 +772,44 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
     { ...request('prepare_purchase', prepare), door: 'ucp_mcp' }]) {
     bridge.withPurchaseIdentity(input, () => assert.deepEqual(state.auth, {}), env);
   }
+});
+
+test('registered purchase client sees the complete flat URL contract without changing other MCP listings', async t => {
+  const { purchaseClientTools } = require('../src/services/mcpPurchaseIdentity');
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  const out = { status: 200, body: { id: 42, result: { tools: await rpc() } } };
+  const original = structuredClone(out);
+  const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_CLIENT_ID: 'registered',
+    MCP_PURCHASE_ISSUER: 'https://issuer.test', MCP_PURCHASE_RESOURCE: 'https://commerce.test/mcp' };
+  const claims = { client_id: 'registered', iss: env.MCP_PURCHASE_ISSUER, aud: env.MCP_PURCHASE_RESOURCE };
+  const context = { req: {}, door: 'mcp', outcome: { mode: 'oauth', claims } };
+  const listed = purchaseClientTools(out, context, env);
+  const schema = listed.body.result.tools.find(tool => tool.name === 'start_purchase').inputSchema;
+  assert.equal(schema.oneOf, undefined);
+  assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(start).sort());
+  assert.deepEqual(schema.required.slice().sort(), Object.keys(start).filter(k => k !== 'customer_email').sort());
+  assert.ok(schema.properties.shipping_address.properties.address_line2);
+  const Ajv = require('ajv');
+  const valid = new Ajv({ strict: false }).compile(schema);
+  assert.ok(valid(start), JSON.stringify(valid.errors));
+  assert.match(schema.properties.customer_email.description, /verified credential/);
+  for (const field of schema.required) {
+    const incomplete = { ...start };
+    delete incomplete[field];
+    assert.equal(valid(incomplete), false, field);
+  }
+  for (const change of [{ merchant_id: 'm' }, { product_id: 'p' }, { payment_preference: {} },
+    { collect_shipping: true }, { expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
+    assert.equal(valid({ ...start, ...change }), false);
+  }
+  for (const change of [{ client_id: 'other' }, { iss: 'other' }, { aud: 'other' }]) {
+    assert.equal(purchaseClientTools(out, { ...context, outcome: { mode: 'oauth', claims: { ...claims, ...change } } }, env), out);
+  }
+  for (const change of [{ req: { syntheticCaller: {} } }, { door: 'ucp_mcp' }, { outcome: { mode: 'api_key', claims } }]) {
+    assert.equal(purchaseClientTools(out, { ...context, ...change }, env), out);
+  }
+  assert.equal(purchaseClientTools(out, context, { ...env, MCP_PURCHASE_OAUTH_ENABLED: '0' }), out);
+  assert.deepEqual(out, original);
+  assert.equal(state.calls.length, 0);
 });
