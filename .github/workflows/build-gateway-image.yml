@@ -76,3 +76,18 @@ jobs:
           docker build --build-arg "COMMIT_SHA=${GITHUB_SHA}" -t "${IMAGE}:${GITHUB_SHA}" .
           docker push "${IMAGE}:${GITHUB_SHA}"
           echo "pushed ${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Optional isolated renderer. This uses the existing immutable registry,
+      # never the gateway service image or runtime. No release or traffic changes.
+      - name: Build isolated guest browser on approved main pushes
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AGENPAZ_GUEST_BROWSER_BUILD_ENABLED == 'true' }}
+        run: |
+          set -euo pipefail
+          BROWSER_IMAGE="${IMAGE%/*}/guest-browser:${GITHUB_SHA}"
+          if gcloud artifacts docker images describe "$BROWSER_IMAGE" >/dev/null 2>&1; then
+            echo "$BROWSER_IMAGE already exists"; exit 0
+          fi
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build --file Dockerfile.guest-browser --tag "$BROWSER_IMAGE" .
+          docker push "$BROWSER_IMAGE"
+          echo "pushed $BROWSER_IMAGE" >> "$GITHUB_STEP_SUMMARY"

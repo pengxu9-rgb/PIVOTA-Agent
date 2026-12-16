@@ -16,8 +16,10 @@
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
 import {
-  linkRail, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withHostedShipping, withProductLinks,
+  guestBrowserGatewayOn, linkRail, PREPARE_PURCHASE, prepareTool, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink,
+  withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
+import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -182,12 +184,19 @@ function requireLinkPurchaseIdentity(ctx, sessionContext) {
   if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
 }
 
-export class ToolValidationError extends Error {
-  constructor(message, code = "INVALID_ARGUMENTS") {
-    super(message);
-    this.name = "ToolValidationError";
-    this.code = code;
-  }
+// The argument refusal lives in its own module so the purchase tools can raise it too (toolValidationError.js).
+export { ToolValidationError };
+
+/**
+ * A purchase tool's argument problems as ONE refusal. When EVERY problem is a well-formed country, market or
+ * currency the purchase lane does not serve (purchaseLink.js `linkProblems`), MARKET_NOT_SUPPORTED with its data;
+ * when any problem is missing or malformed, INVALID_ARGUMENTS listing them all, as before: a missing or badly
+ * formed field never changes the code.
+ */
+function argumentProblemsError(tool, problems) {
+  const listed = `${tool}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`;
+  const market = marketNotSupportedError(marketProblemsDetail(problems));
+  return market || new ToolValidationError(listed);
 }
 
 // Only kernel-backed operations belong on this surface. The 'external' ops (start_identity_linking,
@@ -370,22 +379,22 @@ function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
 
 // Only the owner-scoped purchase read supplies public preview fields. The checkout projector validates the
 // seller domain, quantity and currency, and distinguishes a seller quote from Pivota's approval allowance.
-function agenpasMintInput(purchaseId, ctx, purchase) {
+function agenpasMintInput(purchaseId, ctx, purchase, hostedStart) {
   const input = { purchaseId, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref };
   // The preview is optional: a purchase it cannot be built from still gets its buyer link, with no preview.
   try {
-    return previewMintInput(input, purchase);
+    return previewMintInput(input, purchase, hostedStart);
   } catch {
     return input;
   }
 }
 
-function previewMintInput(input, purchase) {
+function previewMintInput(input, purchase, hostedStart) {
   if (!purchase?.detail) return input;
   const view = agenpasView.projectPurchaseView(purchase, { purchaseId: input.purchaseId });
   if (!view.merchant_domain) return input;
   // The chat card's step: the screen this link opens on, as the page will draw it (cards.js).
-  const preview = { merchant: view.merchant_domain, step: agenpasCards.cardStepForPurchase(purchase, { purchaseId: input.purchaseId }) };
+  const preview = { merchant: view.merchant_domain, step: agenpasCards.cardStepForPurchase(purchase, { purchaseId: input.purchaseId, hostedStart }) };
   if (view.quantity !== null) preview.quantity = view.quantity;
   if (view.currency && view.state === "completed" && view.amounts.final_total_minor !== null) {
     Object.assign(preview, { totalMinor: view.amounts.final_total_minor, currency: view.currency });
@@ -575,11 +584,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     if (dialect === TOOL_DIALECTS.mcp && toolName === PREPARE_PURCHASE && productLinksEnabled()) {
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, PREPARE_TOOL.inputSchema);
+      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, prepareTool().inputSchema);
       const problems = linkProblems(toolArgs, true);
-      if (problems.length) throw new ToolValidationError(
-        `${PREPARE_PURCHASE}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
-      );
+      if (problems.length) throw argumentProblemsError(PREPARE_PURCHASE, problems);
       const ctx = buildContext(sessionContext);
       requireLinkPurchaseIdentity(ctx, sessionContext);
       return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient, sessionContext?.hosted_purchase === true), { handoffAllowed: false });
@@ -941,10 +948,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // unchanged), so a buyer whose link ran out can be handed a new one. See withAgenpasUrl. Native door only, by
       // construction: the UCP vocabulary has no get_order (UCP_DIALECT_OPERATIONS), so `op.id === "get_order"` is a
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
-      if (purchaseHandoff && heldForReconciliation(sanitized)) return sanitized;
+      if (purchaseHandoff && heldForReconciliation(sanitized)) return partnerPurchaseAnswer(sanitized);
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }
+      // After the link and the hold, which read the rail: the partner's answer names no payment provider.
+      if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized);
       // The door cache's price-freshness side channel survives the sanitizer (which rebuilds the value).
       return priceVerificationFacts.withDoorEarliest(sanitized, priceVerificationFacts.doorEarliestOf(result));
     };
@@ -1045,11 +1054,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // missing key is the tool's own argument problem below, as before.
     assertIdempotencyKeyAcceptable(toolArgs.idempotency_key);
     const problems = startPurchaseArgumentProblems(toolArgs);
-    if (problems.length > 0) {
-      throw new ToolValidationError(
-        `${START_PURCHASE_TOOL}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
-      );
-    }
+    if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems);
     const ctx = buildContext(sessionContext);
     if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
     else if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
@@ -1066,10 +1071,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });
-    if (heldForReconciliation(out)) return out;
+    if (heldForReconciliation(out)) return partnerPurchaseAnswer(out);
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
-    return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx) : out;
+    const hostedStart = sessionContext?.hosted_purchase === true && usesProductLink(toolArgs);
+    // After the link, which reads the rail: the partner's answer names no payment provider (partnerPurchaseAnswer).
+    return partnerPurchaseAnswer(isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx, hostedStart) : out);
   }
 
   /**
@@ -1079,9 +1086,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
    * the money filter on purpose: the link is ours, its token is a purchase-scoped grant meant for the buyer, and a
    * scrub of its query would break the link.
    */
-  function withAgenpasUrl(out, agenpasLink, ctx) {
+  function withAgenpasUrl(out, agenpasLink, ctx, hostedStart = false) {
     if (!agenpasLink || typeof agenpasLink.mint !== "function" || !isPlainObject(out)) return out;
-    const input = agenpasMintInput(out.order_id, ctx, out);
+    const input = agenpasMintInput(out.order_id, ctx, out, hostedStart);
     // CONSENT GATED (AGENPAS_CONSENT_ENABLED on, and the backend withheld the partner's page until the buyer accepts
     // the terms: `next_action.consent_required` and no URL), or a step on the AgenPas page itself (the A2A card choice,
     // `kind: "card_choice"`; isAgenpasPageAction). The buyer's way on is THIS link, so it also goes in the action's
@@ -1259,19 +1266,19 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   function startPurchaseCallSchema() {
     if (!productLinkPurchaseEnabled(process.env)) return START_PURCHASE_INPUT_SCHEMA;
     return purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)
-      ? HOSTED_LINK_START_TOOL.inputSchema : LINK_START_TOOL.inputSchema;
+      ? hostedLinkStartTool().inputSchema : linkStartTool().inputSchema;
   }
 
   function productLinkStartTool() {
     if (!productLinksEnabled()) return null;
     if (purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)) {
       try {
-        if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return HOSTED_LINK_START_TOOL;
+        if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return hostedLinkStartTool();
       } catch {
         // An unreadable collection flag must not change the existing full-address flow.
       }
     }
-    return LINK_START_TOOL;
+    return linkStartTool();
   }
 
   // The picker (src/selection): its own settings, and the product-link lane's buyer page, which the hand-off needs.
@@ -1303,7 +1310,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const ingredient = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
       const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
       const linkStart = productLinkStartTool();
-      const purchases = linkStart ? [PREPARE_TOOL, linkStart]
+      const purchases = linkStart ? [prepareTool(), linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
@@ -1404,6 +1411,12 @@ const BASKET_REFUSAL_COPY = Object.freeze({
 
 const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
 const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
+// The guest-browser lane's wording for the same fields (AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED, read per tools/list
+// and per call through the same function as prepare_purchase and the link gate).
+const GUEST_LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION, true);
+const GUEST_HOSTED_LINK_START_TOOL = withHostedShipping(GUEST_LINK_START_TOOL);
+const linkStartTool = () => (guestBrowserGatewayOn() ? GUEST_LINK_START_TOOL : LINK_START_TOOL);
+const hostedLinkStartTool = () => (guestBrowserGatewayOn() ? GUEST_HOSTED_LINK_START_TOOL : HOSTED_LINK_START_TOOL);
 
 // The hold below, ONLY while the product-link path is on (productLinkPurchaseEnabled: AGENT_PURCHASE_LINK_ENABLED and
 // the orchestrated tool, read per call; src/agenpas/config.js urlPurchaseEnabled is the page's same rule). Off, a
@@ -1432,6 +1445,37 @@ function reconciliationHold(out) {
     if (out.state !== "completed" && part.terminal === true) part.terminal = false;
   }
   return true;
+}
+
+// --- what a partner never sees in a purchase answer ---------------------------------------------------------
+//
+// A partner is never told which payment provider runs its purchase. The backend's unified read names it four ways:
+// `rail` (the provider's own name for the Reap rail), `executor`, and the rail's own id and state
+// (`rail_purchase_id`, `rail_state`). Its `detail` is the rail's own body, so it carries that id and state again
+// (`id`, `state`) and, on the Reap rail, keys named after the provider (`reap_quote_expires_at`, `reap_order_id`).
+// Inside the gateway these decide the buyer's AgenPaz link and the reconciliation hold, so they are dropped only
+// here, on the way out of start_purchase and get_order, after both. No partner-facing contract reads them: the
+// purchase is `order_id`, `status`, `next_action`, `totals`, `poll_after_seconds` (docs/orchestrated-purchase-tool.md).
+// The rail's buyer page in `next_action.action_url` / `detail.hosted_url` is kept: it is where the buyer acts.
+export const PARTNER_HIDDEN_PURCHASE_FIELDS = Object.freeze(["rail", "executor", "rail_purchase_id", "rail_state"]);
+const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
+
+/** The purchase answer as a partner receives it, changed in place (the sanitizer's own fresh copy). */
+export function partnerPurchaseAnswer(out) {
+  if (!isPlainObject(out)) return out;
+  const railId = out.rail_purchase_id;
+  const railState = out.rail_state;
+  for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete out[field];
+  for (const key of Object.keys(out)) if (PROVIDER_NAMED_KEY.test(key)) delete out[key];
+  const detail = out.detail;
+  if (isPlainObject(detail)) {
+    for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete detail[field];
+    for (const key of Object.keys(detail)) if (PROVIDER_NAMED_KEY.test(key)) delete detail[key];
+    // The rail's own id and state under the rail body's names: the same two facts as the fields above.
+    if (detail.id !== undefined && (detail.id === railId || /^(?:rp|ap|sp)_[0-9a-f]{24}$/.test(String(detail.id)))) delete detail.id;
+    if (detail.state !== undefined && railState !== undefined && detail.state === railState) delete detail.state;
+  }
+  return out;
 }
 
 // --- identity ---------------------------------------------------------------------------------------------
@@ -2452,6 +2496,13 @@ export function toToolError(error) {
   const retriable = typeof error.retriable === "boolean" ? error.retriable : undefined;
   const body = retriable === undefined ? { code, message } : { code, message, retriable };
   if (intake) body.detail = intake.detail;
+  // MARKET_NOT_SUPPORTED (an argument check here, or the backend's `market_not_supported`): its data, re-read through
+  // the one reader (codes only, never free text), and what to do instead.
+  const market = marketNotSupportedWire(error);
+  if (market) {
+    body.detail = market.detail;
+    if (market.recovery) body.recovery = market.recovery;
+  }
   // A key that cannot run this request now for a reason the kernel knows (errors.js IDEMPOTENCY_CONFLICT_ANSWERS: still
   // running, may have taken effect, a payment already asked for): its own recovery beside its own words.
   if (error instanceof PivotaCommerceError && code === "IDEMPOTENCY_CONFLICT" && intake && Object.hasOwn(IDEMPOTENCY_CONFLICT_ANSWERS, error.detail?.reason)) {

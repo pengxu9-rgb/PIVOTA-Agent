@@ -31,6 +31,8 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
+const { guestBrowserGatewayEnabled } = require('../config/agenpazGuestBrowserGateway');
+const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 const PRODUCT_SELECTIONS_PATH = '/agent/v2/commerce/product-selections';
@@ -82,7 +84,11 @@ const CREATE_REFUSALS = Object.freeze({
 // attempt verified unopened), `seller_excluded` after that lookup and the merchant gates, before the click row and the
 // purchase transaction (`_open_a2a_purchase`; the link policy pins the A2A rail, so the Reap route never opens one).
 // The catalog create keeps them unknown: not verified for every rail it may reach.
-const LINK_REFUSALS = Object.freeze({ product_ambiguous: 409, seller_excluded: 409, attempt_retired: 409 });
+// `market_not_supported` (400): the link's market is not one the backend's A2A markets serve (its `a2a_markets`),
+// raised on prepare before any read of the store, and on the URL create after the key lookup and before any write.
+const LINK_REFUSALS = Object.freeze({
+  product_ambiguous: 409, seller_excluded: 409, attempt_retired: 409, market_not_supported: 400,
+});
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -116,6 +122,21 @@ function refusalMarkets(body) {
   return [...value];
 }
 
+// Version negotiation for the authenticated purchase hop only. The backend verifies
+// gateway OIDC, the agent grant, buyer and merchant independently. Never copy a
+// policy header from an inbound request or add an eligibility claim to tool input.
+const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
+
+function isStorefrontPurchaseLink(body, prepare) {
+  if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
+    || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
+    || typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)
+    || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
+  if (prepare) return body.market_country === 'US' && body.payment_preference === undefined;
+  return body.expected_currency === 'USD' && body.payment_preference?.rail === 'a2a'
+    && body.payment_preference.source === 'link_policy';
+}
+
 /** The rail a purchase id belongs to, or null. */
 function railOf(purchaseId) {
   if (typeof purchaseId !== 'string' || !RAIL_PURCHASE_ID_RE.test(purchaseId)) return null;
@@ -129,6 +150,7 @@ function railOf(purchaseId) {
  *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
+ *   env?: object,  // read per request for AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED; default process.env
  *   logger?: { info?: Function, warn?: Function },
  * }} deps
  */
@@ -213,7 +235,16 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
     const identity = await gatewayIdentityToken(gatewayIdentity);
     let sent = body;
-    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    // The guest-browser lane's policy, only while AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED is on (read per request).
+    // Off: no policy header and the client's own capped timeout, exactly as before the lane.
+    const env = deps.env || process.env;
+    const storefrontLink = Boolean(identity) && Boolean(linkRequest) && isStorefrontPurchaseLink(body, prepare);
+    if (identity) {
+      headers[GATEWAY_IDENTITY_HEADER] = identity;
+      if (storefrontLink && guestBrowserGatewayEnabled(env)) {
+        headers[AGENPAZ_POLICY_HEADER] = 'guest-browser-v5';
+      }
+    }
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
@@ -226,7 +257,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // A signed product link can require the native read, a rendered product
+    // and the usual admission checks. Keep custom timeouts and other routes unchanged.
+    const budget = storefrontLink && guestBrowserGatewayEnabled(env) && deps.timeoutMs == null ? 8500 : timeoutMs;
+    const timer = setTimeout(() => controller.abort(), budget);
     let status;
     let parsed;
     try {
@@ -303,6 +337,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
         const markets = refusalMarkets(parsed);
         if (markets) refused.markets = markets;
       }
+      // A market refusal's data (src/services/marketNotSupported.js), only when every member reads as our codes.
+      if (reason === 'market_not_supported') {
+        const market = readBackendMarketRefusal(parsed);
+        if (market) refused.market = market;
+      }
       return refused;
     }
     const code = reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`);
@@ -355,7 +394,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
     if (status >= 400 && status < 500 && status !== 404 && reason) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'product_selection' });
-      return { kind: KIND.refused, code: reason, http_status: status };
+      const refused = { kind: KIND.refused, code: reason, http_status: status };
+      // The market refusal's data (src/services/marketNotSupported.js), only at its status and only when it reads.
+      if (reason === BACKEND_MARKET_REASON && status === LINK_REFUSALS[reason]) {
+        const market = readBackendMarketRefusal(parsed);
+        if (market) refused.market = market;
+      }
+      return refused;
     }
     const code = reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`);
     log('warn', { outcome: KIND.unavailable, code, http_status: status, op: 'product_selection' });

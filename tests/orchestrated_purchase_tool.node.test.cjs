@@ -247,7 +247,9 @@ test('opens the purchase with our row facts and the buyer, then answers in the g
   assert.deepEqual(gets.map((g) => g.path), [`/agent/v2/commerce/purchases/${AP}`]);
   assert.equal(ok.order_id, PP);
   assert.equal(ok.status, 'needs_payment_method');
-  assert.equal(ok.rail, 'a2a');
+  // The partner's answer names no payment provider: the rail's name, executor, id and state stay inside the gateway.
+  for (const field of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) assert.equal(Object.hasOwn(ok, field), false, field);
+  assert.deepEqual(Object.keys(ok.detail), ['hosted_url']);
   assert.equal(ok.source, 'agent_purchase');
   // The rail's page reaches the agent verbatim (query intact) under the handoff key.
   assert.equal(ok.next_action.action_url, CARD_PAGE);
@@ -273,7 +275,10 @@ test('a request the backend handed to Reap is read back by its Reap id', async (
   const ctx = await build({ backend });
   const { ok } = await withEnv(ON, () => call(ctx, args()));
   assert.deepEqual(backend.calls.filter((c) => c.method === 'GET').map((g) => g.path), [`/agent/v2/commerce/purchases/${RP}`]);
-  assert.equal(ok.rail, 'reap');
+  // Read back on the Reap rail, answered under the rail-neutral id, and the answer never names the provider.
+  assert.equal(ok.order_id, PP);
+  for (const field of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) assert.equal(Object.hasOwn(ok, field), false, field);
+  assert.doesNotMatch(JSON.stringify(ok), /reap|prava|rp_/i);
 });
 
 test('an accepted purchase whose read-back fails still answers with its id, never an error', async () => {
@@ -284,7 +289,18 @@ test('an accepted purchase whose read-back fails still answers with its id, neve
   assert.equal(ok.order_id, AP);
   assert.equal(ok.status, 'accepted');
   assert.equal(ok.read_pending, true);
+  assert.equal(Object.hasOwn(ok, 'rail'), false, 'the pending answer names no rail');
   assert.equal(posts(backend).length, 1);
+});
+
+test('a Reap purchase whose read-back fails is answered by its id alone: no rail, no provider name', async () => {
+  const backend = fakeBackend();
+  backend.state.post = { status: 202, body: { purchase_id: RP, status: 'resolving', poll_after_seconds: 60 } };
+  backend.state.get = new Map([[RP, { status: 503, body: { error: 'state_unmapped' } }]]);
+  const ctx = await build({ backend });
+  const { ok } = await withEnv(ON, () => call(ctx, args()));
+  assert.deepEqual(ok, { order_id: RP, purchase_id: RP, status: 'accepted', source: 'agent_purchase', read_pending: true });
+  assert.doesNotMatch(JSON.stringify(ok), /reap|prava/i);
 });
 
 test('the attested email wins over the body one', async () => {
@@ -367,7 +383,9 @@ test('a retry of an unknown outcome is SENT even after our price moved, so the b
   const retry = await withEnv(ON, () => call(ctx, args()));
   assert.equal(posts(backend).length, 2);
   assert.deepEqual(posts(backend)[1].body, posts(backend)[0].body, 'the identical body, so the backend matches the key');
-  assert.equal(retry.ok.rail_purchase_id, AP);
+  assert.deepEqual(backend.calls.filter((c) => c.method === 'GET').map((g) => g.path), [`/agent/v2/commerce/purchases/${AP}`]);
+  assert.equal(retry.ok.order_id, PP);
+  assert.equal(Object.hasOwn(retry.ok, 'rail_purchase_id'), false);
 });
 
 test('a row no cart link can buy is refused by name, nothing sent', async () => {
@@ -412,6 +430,29 @@ test('definite backend refusals are named and final; nothing is read back', asyn
   }
 });
 
+test('contract: the backend\'s recorded country refusal (A2A door) reaches the agent as MARKET_NOT_SUPPORTED, keeping markets', async () => {
+  // Written by the backend's own route test (tests/test_agenpas_shipping_address.py; see the fixture folder's README);
+  // read here, where the catalog-ID start has its catalog harness (tests/market_not_supported.node.test.cjs checks
+  // that every recorded file is read).
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'market-not-supported-backend-wire',
+    'create_400_shipping_country_unsupported' + '.json'), 'utf8'));
+  assert.equal(recorded.status, 400);
+  assert.equal(recorded.body.detail.error, 'shipping_country_unsupported');
+  const backend = fakeBackend();
+  backend.state.post = { status: recorded.status, body: recorded.body };
+  const { err } = await withEnv(ON, async () => call(await build({ backend }), args({ shipping_address: { ...args().shipping_address, country: 'JP' } })));
+  assert.equal(err.code, 'MARKET_NOT_SUPPORTED');
+  assert.deepEqual(err.detail, {
+    code: 'MARKET_NOT_SUPPORTED', field: 'shipping_address.country', value: 'JP',
+    supported_markets: recorded.body.detail.markets, problems: [{ field: 'shipping_address.country', value: 'JP' }],
+    markets: recorded.body.detail.markets,
+  });
+  assert.equal(posts(backend).length, 1);
+  assert.equal(backend.calls.filter((c) => c.method === 'GET').length, 0);
+});
+
 test('the A2A door\'s market refusals (400) are definite, each with its own honest message; nothing is read back', async () => {
   const expected = {
     // This call opened nothing, but a concurrent call with the same key may have opened a purchase (the backend's
@@ -448,13 +489,14 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
   assert.equal(err.code, 'CHECKOUT_OUTCOME_UNKNOWN');
 });
 
-test('the country refusal names the countries the backend says the route ships to, and only those', async () => {
+test('the country refusal that names the countries the route ships to is MARKET_NOT_SUPPORTED; otherwise the definite refusal', async () => {
   const countryRefusal = (markets, where = 'detail') => {
     const body = houseError('shipping_country_unsupported', 400);
     if (where === 'detail') body.detail.markets = markets;
     else body.markets = markets;
     return body;
   };
+  const toJapan = args({ shipping_address: { ...args().shipping_address, country: 'jp' } });
   for (const [markets, where, named] of [
     [['US'], 'detail', ['US']],
     [['AU', 'CA', 'US'], 'detail', ['AU', 'CA', 'US']],
@@ -466,18 +508,24 @@ test('the country refusal names the countries the backend says the route ships t
   ]) {
     const backend = fakeBackend();
     backend.state.post = { status: 400, body: countryRefusal(markets, where) };
-    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), toJapan));
     const label = JSON.stringify([markets, where]);
-    assert.equal(err.code, 'OPERATION_NOT_ALLOWED', label);
-    assert.equal(err.detail.refusal_code, 'shipping_country_unsupported', label);
     if (named) {
-      assert.deepEqual(err.detail.markets, named, label);
-      assert.equal(err.message, `This purchase can't ship to that country on this route (it ships only to ${named.join(', ')}), so this call opened nothing.`, label);
+      // The country this call sent (trimmed, upper-cased), the markets the backend named, kept as `markets` too.
+      assert.equal(err.code, 'MARKET_NOT_SUPPORTED', label);
+      assert.equal(err.retriable, false, label);
+      assert.deepEqual(err.detail, {
+        code: 'MARKET_NOT_SUPPORTED', field: 'shipping_address.country', value: 'JP', supported_markets: named,
+        problems: [{ field: 'shipping_address.country', value: 'JP' }], markets: named,
+      }, label);
+      assert.match(err.recovery, /^nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country in detail\.supported_markets and only if the buyer wants that, start again with a new idempotency_key$/, label);
     } else {
+      assert.equal(err.code, 'OPERATION_NOT_ALLOWED', label);
+      assert.equal(err.detail.refusal_code, 'shipping_country_unsupported', label);
       assert.equal(err.detail.markets, undefined, label);
       assert.equal(err.message, "This purchase can't ship to that country on this route, so this call opened nothing.", label);
+      assert.match(err.recovery, /a shipping address in a country this route ships to \(detail\.markets, when given\)/, label);
     }
-    assert.match(err.recovery, /a shipping address in a country this route ships to \(detail\.markets, when given\)/, label);
     assert.doesNotMatch(err.message, /United States/, label);
   }
   // Another refusal never carries markets, even when the backend's body has them.

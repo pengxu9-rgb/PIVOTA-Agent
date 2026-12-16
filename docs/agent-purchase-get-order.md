@@ -14,7 +14,14 @@ Code: `src/services/agentPurchaseReadClient.js` (the read), `safety-kernel/src/p
 
 ## Result
 
-The backend's unified purchase body, plus:
+The backend's unified purchase body, less what names the payment provider, plus the fields below. A partner's
+answer never names the provider: the body's `rail`, `executor`, `rail_purchase_id` and `rail_state`, the rail body's
+own `detail.id` (the rail id) and `detail.state` (the rail state), and any key named after the provider at either
+level (`reap_*`, `prava_*`, e.g. `detail.reap_quote_expires_at`, `detail.reap_order_id`) are used inside the gateway
+(the AgenPaz link, the reconciliation hold) and dropped on the way out, held answers included (`partnerPurchaseAnswer`
+in mcp-server/src/commerceToolSurface.js). The executor's own result and the AgenPaz page's backend read keep them.
+
+Fields:
 
 - `order_id`: always the `pp_` id, even when the caller asked with a rail id (`rp_`, `ap_`).
 - `status`: **the unified purchase state**, not a kernel order status. The values are `routing`,

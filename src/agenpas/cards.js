@@ -54,11 +54,17 @@ function cardStepForScreen(screen) {
  * The step a link minted now would open on: the page's own projection, with the same switches the page reads, so
  * the card names the screen the buyer will see. Anything it cannot read gets the general card, never an error.
  */
-function cardStepForPurchase(purchase, { purchaseId, env = process.env } = {}) {
+function cardStepForPurchase(purchase, { purchaseId, env = process.env, hostedStart = false } = {}) {
   try {
     const { projectPurchaseView } = require('./view');
     const { viewFlags } = require('./config');
-    return cardStepForScreen(projectPurchaseView(purchase, { purchaseId, ...viewFlags(env) }).screen);
+    const { screen } = projectPurchaseView(purchase, { purchaseId, ...viewFlags(env) });
+    // On a hosted ChatGPT start the worker may still be preparing checkout. Name the purpose
+    // of this first link only. A buyer step or a later read always keeps its own artwork.
+    if (hostedStart && purchase.rail === 'a2a' && purchase.rail_state === 'opened'
+        && purchase.state === 'routing' && screen === 'preparing' && !purchase.next_action
+        && !purchase.detail?.buyer_step) return 'pay';
+    return cardStepForScreen(screen);
   } catch {
     return DEFAULT_STEP;
   }

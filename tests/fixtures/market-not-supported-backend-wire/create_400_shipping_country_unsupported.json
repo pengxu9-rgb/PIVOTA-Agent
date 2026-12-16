@@ -1,0 +1,31 @@
+{
+  "body": {
+    "detail": {
+      "error": "shipping_country_unsupported",
+      "markets": [
+        "AU",
+        "CA",
+        "US"
+      ]
+    },
+    "error": {
+      "code": "INVALID_REQUEST",
+      "details": {
+        "error": "shipping_country_unsupported",
+        "markets": [
+          "AU",
+          "CA",
+          "US"
+        ]
+      },
+      "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+      "message": "shipping_country_unsupported"
+    },
+    "metadata": {
+      "request_id": null,
+      "timestamp": "2026-12-16T11:19:53.122570Z"
+    },
+    "status": "error"
+  },
+  "status": 400
+}

@@ -38,7 +38,7 @@ const purchase = {
   next_action: { kind: 'card_binding', consent_required: true }, detail: { id: ap },
 };
 
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, gatewayIdentity) {
   const env = { ...flags, ...overrides };
   const old = { ...process.env };
   Object.assign(process.env, env);
@@ -56,7 +56,7 @@ async function fixture(t, overrides = {}) {
   };
   const capture = entry => state.logs.push(entry);
   const deps = {
-    authHeaders: () => state.auth, baseUrl, logger: { warn: capture, info: capture },
+    gatewayIdentity, authHeaders: () => state.auth, baseUrl, logger: { warn: capture, info: capture },
     fetchImpl: async (url, request) => {
       const route = url === create + '/prepare' ? 'prepare' : url === create ? 'create' : url === create + '/' + ap ? 'read' : 'unexpected';
       state.calls.push({ route, url, ...request, body: request.body && JSON.parse(request.body) });
@@ -169,12 +169,15 @@ test('seller, product, variant and US scope are checked before any catalog or ba
     assert.equal((await error('prepare_purchase', { ...prepare, ...bad })).code, 'INVALID_ARGUMENTS');
     assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
   }
-  for (const bad of [{ expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } },
-    { payment_preference: { rail: 'reap' } }, { payment_preference: { rail: 'a2a' } }, { payment_preference: [] }, { expected_unit_price_minor: 0 },
+  for (const bad of [{ payment_preference: { rail: 'reap' } }, { payment_preference: { rail: 'a2a' } }, { payment_preference: [] }, { expected_unit_price_minor: 0 },
     { consent_version: '' }, { shipping_address: undefined }]) {
     assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
   }
-  assert.equal((await error('prepare_purchase', { ...prepare, market_country: 'CA' })).code, 'INVALID_ARGUMENTS');
+  // A well-formed market or currency outside US scope is named as such (tests/market_not_supported.node.test.cjs).
+  for (const bad of [{ expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
+    assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'MARKET_NOT_SUPPORTED');
+  }
+  assert.equal((await error('prepare_purchase', { ...prepare, market_country: 'CA' })).code, 'MARKET_NOT_SUPPORTED');
   assert.equal(state.calls.length + state.reads, 0);
 });
 
@@ -212,6 +215,32 @@ test('only a matching, priced selection succeeds; ambiguity and backend outages 
   }
   assert.ok(state.calls.every(c => c.route === 'prepare'));
   assert.equal(state.reads, 0);
+});
+
+test('only a preparing ChatGPT product-link start gets the Review and pay preview', async t => {
+  const { readPreviewCard } = require('../src/agenpas/preview');
+  const { state, call } = await fixture(t);
+  const hosted = { ...session, hosted_purchase: true };
+  const opened = { ...purchase, state: 'routing', rail_state: 'opened', next_action: null,
+    detail: { id: ap, merchant_domain: link.merchant_domain, quantity: 1 } };
+  state.read = [200, opened];
+  async function card(name, ctx) {
+    const result = await call(name, name === 'get_order' ? { order_id: pp } : start, ctx);
+    const url = new URL(result.agenpas_url);
+    return readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
+      aud: url.origin, secret: flags.AGENPAS_LINK_SECRET });
+  }
+  assert.deepEqual(await card('start_purchase', hosted), { summary: 'shop.example · 1 item', step: 'pay' });
+  assert.equal((await card('get_order', hosted)).step, 'review');
+  assert.equal((await card('start_purchase', session)).step, 'review');
+  state.read = [200, { ...opened, next_action: { kind: 'shipping_address', consent_required: true } }];
+  assert.notEqual((await card('start_purchase', hosted)).step, 'pay');
+  state.read = [200, { ...opened, state: 'completed', rail_state: 'completed' }];
+  assert.equal((await card('start_purchase', hosted)).step, 'done');
+  state.read = new Error('read pending');
+  const pending = await call('start_purchase', start, hosted);
+  assert.equal(pending.read_pending, true);
+  assert.equal(new URL(pending.agenpas_url).searchParams.has('preview'), false);
 });
 
 test('one A2A create, original key on replay and a signed buyer page; never re-read the URL in the gateway', async t => {
@@ -281,6 +310,34 @@ test('a held start or owner read exposes polling only, even with a stale actiona
       assert.equal(result.agenpas_url, undefined);
       assert.deepEqual(result.detail, { retry_allowed: false, ...(confirmed && { reconciliation_required: true }), contact_reentry_required: false });
     }
+  }
+});
+
+// Both hold exits return early (commerceToolSurface: get_order's and start_purchase's reconciliation-hold returns), so
+// each must still drop what names the payment provider. One call per exit, asserted on its own.
+test('a held answer from either exit names no payment provider', async t => {
+  const { state, call } = await fixture(t);
+  // The read-back is of the purchase start_purchase opened (ap); its body carries every provider-naming field.
+  state.read = [200, {
+    ...purchase, executor: 'rail_managed', rail_state: 'awaiting_approval',
+    reconciliation_required: true, reap_note: 'top', Prava_Ref: 'top',
+    detail: { id: ap, state: 'awaiting_approval', reap_quote_expires_at: '2999-01-01T00:00:00Z', reap_order_id: 'o-1',
+      prava_session: 's-1', rail: 'reap', executor: 'rail_managed', rail_purchase_id: ap, rail_state: 'awaiting_approval',
+      merchant_domain: 'shop.example' },
+  }];
+  const hidden = ['rail', 'executor', 'rail_purchase_id', 'rail_state'];
+  for (const [exit, result] of [['start_purchase', await call('start_purchase', start)], ['get_order', await call('get_order', { order_id: pp })]]) {
+    assert.equal(result.reconciliation_required, true, `${exit}: precondition, the hold exit answered`);
+    assert.equal(result.next_action, undefined, `${exit}: precondition, the hold exit answered`);
+    assert.equal(result.order_id, pp, exit);
+    for (const part of [result, result.detail]) {
+      for (const field of hidden) assert.equal(Object.hasOwn(part, field), false, `${exit}: ${field}`);
+      assert.deepEqual(Object.keys(part).filter(k => /reap|prava/i.test(k)), [], exit);
+    }
+    assert.equal(Object.hasOwn(result.detail, 'id'), false, `${exit}: detail.id`);
+    assert.equal(Object.hasOwn(result.detail, 'state'), false, `${exit}: detail.state`);
+    assert.equal(result.detail.merchant_domain, 'shop.example', exit);
+    assert.doesNotMatch(JSON.stringify(result), /reap|prava|rail_managed|a2a|awaiting_approval|ap_/i, exit);
   }
 });
 
@@ -391,13 +448,16 @@ test('hosted contact is a separate live gate for URL purchases and preserves bot
     { ...ids, collect_shipping: true }, { ...ids, shipping_address: address, collect_shipping: true },
     { ...hostedStart, customer_email: email }, { ...hostedStart, customer_email: null },
     { ...hostedStart, shipping_address: null }, { ...hostedStart, shipping_address: address },
-    { ...hostedStart, payment_preference: { rail: 'a2a' } }, { ...hostedStart, expected_currency: 'CAD' },
+    { ...hostedStart, payment_preference: { rail: 'a2a' } },
     { ...hostedStart, variant_id: undefined }, { ...hostedStart, consent_version: '' },
     { ...hostedStart, expected_unit_price_minor: 0 }, { ...hostedStart, idempotency_key: undefined },
     ...[false, null, 1, 'true'].map(collect_shipping => ({ ...start, collect_shipping }))]) {
     assert.equal(valid(bad), false);
     assert.equal((await error('start_purchase', bad)).code, 'INVALID_ARGUMENTS');
   }
+  // A well-formed currency outside US scope: refused by the schema, and named as such by the tool.
+  assert.equal(valid({ ...hostedStart, expected_currency: 'CAD' }), false);
+  assert.equal((await error('start_purchase', { ...hostedStart, expected_currency: 'CAD' })).code, 'MARKET_NOT_SUPPORTED');
   assert.equal(state.calls.length + state.reads, 0);
   await rpc('start_purchase', start);
   assert.equal(state.calls[0].body.buyer.email, email);
@@ -697,9 +757,27 @@ test('native discovery can succeed while OAuth alone cannot prepare or start', a
   assert.equal(state.calls.length, 0);
 });
 
+const policyIdentity = { getToken: async () => 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ4In0.c2ln' };
+// The guest-browser lane's gateway half (src/config/agenpazGuestBrowserGateway.js), off by default.
+const GUEST_FLAG = 'AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED';
+const GUEST_ON = { [GUEST_FLAG]: '1' };
+const policyHeader = 'X-Pivota-AgenPaz-Policy';
+
+test('partner JWT link preview and start negotiate the same policy without a catalog lookup or client flag', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  await call('prepare_purchase', prepare);
+  await call('start_purchase', start);
+  assert.equal(state.reads, 0);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
+  for (const { headers } of state.calls) {
+    assert.equal(headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
+    assert.equal(headers['X-Pivota-Purchase-OAuth'], undefined);
+  }
+});
+
 test('scoped OAuth prepare, pending start and owner read use only the bound purchase credentials', async t => {
   const bridge = require('../src/services/mcpPurchaseIdentity');
-  const { state, surface } = await fixture(t);
+  const { state, surface } = await fixture(t, GUEST_ON, policyIdentity);
   const rpc = await nativeAdapter(surface);
   const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_AGENT_KEY: 'dedicated',
     MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'partner_a',
@@ -719,8 +797,15 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   assert.equal(result.consent_version, 'offered-v1');
   assert.equal(result.consent_required, true);
   assert.equal(result.selection.unit_price_minor, 1234);
-  await call('start_purchase', { ...start, consent_version: result.consent_version });
+  state.read = [200, { ...purchase, state: 'routing', rail_state: 'opened', next_action: null,
+    detail: { state: 'opened', id: ap, merchant_domain: link.merchant_domain, quantity: 1 } }];
+  const first = await call('start_purchase', { ...start, consent_version: result.consent_version });
+  const url = new URL(first.agenpas_url);
+  const { readPreviewCard } = require('../src/agenpas/preview');
+  assert.equal(readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
+    aud: url.origin, secret: flags.AGENPAS_LINK_SECRET }).step, 'pay');
   assert.deepEqual(state.calls.map(c => c.route), ['prepare', 'create', 'read']);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-API-Key'], 'dedicated');
     assert.equal(headers['X-Pivota-Purchase-OAuth'], 'fixture-token');
@@ -739,5 +824,191 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   for (const input of [request('start_purchase', {}), request('create_checkout_session', {}),
     { ...request('prepare_purchase', prepare), door: 'ucp_mcp' }]) {
     bridge.withPurchaseIdentity(input, () => assert.deepEqual(state.auth, {}), env);
+  }
+});
+
+test('registered purchase client sees the complete flat URL contract without changing other MCP listings', async t => {
+  const { purchaseClientTools } = require('../src/services/mcpPurchaseIdentity');
+  const { state, surface } = await fixture(t, collectFlags);
+  const rpc = await nativeAdapter(surface);
+  const out = { status: 200, body: { id: 42, result: { tools: await rpc() } } };
+  const original = structuredClone(out);
+  const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_CLIENT_ID: 'registered',
+    MCP_PURCHASE_ISSUER: 'https://issuer.test', MCP_PURCHASE_RESOURCE: 'https://commerce.test/mcp' };
+  const claims = { client_id: 'registered', iss: env.MCP_PURCHASE_ISSUER, aud: env.MCP_PURCHASE_RESOURCE };
+  const context = { req: {}, door: 'mcp', outcome: { mode: 'oauth', claims } };
+  const listed = purchaseClientTools(out, context, env);
+  const schema = listed.body.result.tools.find(tool => tool.name === 'start_purchase').inputSchema;
+  assert.equal(schema.oneOf, undefined);
+  assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(start).sort());
+  assert.deepEqual(schema.required.slice().sort(), Object.keys(start).filter(k => k !== 'customer_email').sort());
+  assert.ok(schema.properties.shipping_address.properties.address_line2);
+  const Ajv = require('ajv');
+  const valid = new Ajv({ strict: false }).compile(schema);
+  assert.ok(valid(start), JSON.stringify(valid.errors));
+  assert.match(schema.properties.customer_email.description, /verified credential/);
+  for (const field of schema.required) {
+    const incomplete = { ...start };
+    delete incomplete[field];
+    assert.equal(valid(incomplete), false, field);
+  }
+  for (const change of [{ merchant_id: 'm' }, { product_id: 'p' }, { payment_preference: {} },
+    { collect_shipping: true }, { expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
+    assert.equal(valid({ ...start, ...change }), false);
+  }
+  for (const change of [{ client_id: 'other' }, { iss: 'other' }, { aud: 'other' }]) {
+    assert.equal(purchaseClientTools(out, { ...context, outcome: { mode: 'oauth', claims: { ...claims, ...change } } }, env), out);
+  }
+  for (const change of [{ req: { syntheticCaller: {} } }, { door: 'ucp_mcp' }, { outcome: { mode: 'api_key', claims } }]) {
+    assert.equal(purchaseClientTools(out, { ...context, ...change }, env), out);
+  }
+  assert.equal(purchaseClientTools(out, context, { ...env, MCP_PURCHASE_OAUTH_ENABLED: '0' }), out);
+  assert.deepEqual(out, original);
+  assert.equal(state.calls.length, 0);
+});
+
+test('approved storefront link previews and starts keep the exact URL and policy without a catalog call', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const paths = ['/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
+    '/catalog/product/fresh-shade.html', '/shade/p', '/shop/beauty/serum', '/beauty/serum.html'];
+  for (const path of paths) {
+    const product_url = 'https://shop.example' + path;
+    await call('prepare_purchase', { ...prepare, product_url });
+    await call('start_purchase', { ...start, product_url });
+    const [preview, create] = state.calls.slice(-3);
+    for (const req of [preview, create]) {
+      assert.equal(req.headers[policyHeader], 'guest-browser-v5');
+      assert.equal(req.body.product_url, product_url);
+      assert.equal(req.body.variant_id, '111');
+    }
+  }
+  assert.equal(state.reads, 0);
+  for (const path of ['/checkout-link/', '/wp-admin/product/test', '/cart.php?action=buy', '/logout-user/', '/item/checkout', '/shop/login-user', '/p/checkout.html',
+    '/p', '/shop/cart/add', '/cart/add.html', '/shop/add-to-cart/111', '/login/p', '/shop/payment_foo',
+    '/product/simple/?add-to-cart=123', '/product/simple/?attribute_color=blue']) {
+    assert.equal((await error('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path })).code,
+      'INVALID_ARGUMENTS');
+  }
+  for (const key of ['cookies', 'browser_session', 'session_id', 'checkout_url', 'javascript', 'guestCartReceipt']) {
+    for (const [tool, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.equal((await error(tool, { ...args, [key]: 'untrusted' })).code, 'INVALID_ARGUMENTS');
+    }
+  }
+  assert.equal(state.calls.length, paths.length * 3);
+});
+
+test('www-folded host match: bare or www seller x bare or www page, for every path kind; foreign and www.www hosts refused', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const kinds = { shopify: '/products/item', woo: '/product/fresh-shade/', single: '/fresh-shade/', structured: '/shop/beauty/serum' };
+  let previews = 0;
+  for (const [kind, p] of Object.entries(kinds)) {
+    for (const seller of ['shop.example', 'www.shop.example']) {
+      for (const pageHost of ['shop.example', 'www.shop.example']) {
+        const product_url = 'https://' + pageHost + p;
+        const named = kind === 'shopify' ? 'shop.example' : pageHost;
+        // The backend echoes the merchant_domain it was sent (routes: selection merchant_domain = request host).
+        state.prepare = [200, { selection: { ...selection, merchant_domain: named }, execution_rail: 'a2a' }];
+        await call('prepare_purchase', { ...prepare, merchant_domain: seller, product_url });
+        previews++;
+        const sent = state.calls.at(-1);
+        assert.equal(sent.route, 'prepare', `${kind} ${seller} ${pageHost}`);
+        assert.equal(sent.body.product_url, product_url, `${kind} ${seller} ${pageHost}`);
+        // Shopify keeps the folded seller; a page-read store is named by the host its page is served from,
+        // because the backend reads and binds exactly https://<merchant_domain><path>.
+        assert.equal(sent.body.merchant_domain, named, `${kind} ${seller} ${pageHost}`);
+      }
+      for (const pageHost of ['other.example', 'shop.example.other.example', 'www.www.shop.example', 'wwwshop.example']) {
+        assert.equal((await error('prepare_purchase', { ...prepare, merchant_domain: seller, product_url: 'https://' + pageHost + p })).code,
+          'INVALID_ARGUMENTS', `${kind} ${seller} ${pageHost}`);
+      }
+    }
+    for (const pageHost of ['shop.example', 'www.shop.example', 'www.www.shop.example']) {
+      assert.equal((await error('prepare_purchase', { ...prepare, merchant_domain: 'www.www.shop.example', product_url: 'https://' + pageHost + p })).code,
+        'INVALID_ARGUMENTS', `${kind} www.www seller ${pageHost}`);
+    }
+  }
+  assert.equal(state.calls.length, previews);
+});
+
+// prepare_purchase and start_purchase's link fields exactly as tools/list served them at c22ebae81 (before the
+// guest-browser lane), captured from that commit's real surface with this file's flags. Compared as JSON text,
+// so key order and every character count.
+const PRE_LANE_PREPARE = {"name": "prepare_purchase", "description": "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.", "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}, "inputSchema": {"type": "object", "additionalProperties": false, "required": ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"], "properties": {"merchant_domain": {"type": "string", "description": "The seller's storefront host, without scheme or path."}, "product_url": {"type": "string", "maxLength": 2048, "description": "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link."}, "variant_id": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "quantity": {"type": "integer", "minimum": 1, "maximum": 10}, "market_country": {"type": "string", "const": "US"}}}};
+const PRE_LANE_LINK_FIELDS = {"merchant_domain": {"type": "string", "description": "The seller's storefront host, without scheme or path."}, "product_url": {"type": "string", "maxLength": 2048, "description": "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link."}};
+const STOREFRONT_PATHS = ['/product/fresh-shade/', '/fresh-shade/', '/shop/beauty/serum', '/item/shade', '/shop/shade.html'];
+
+test('guest-browser gateway flag off (unset, 0, false, empty, other words): tools/list, the link gate and the purchase hop are the pre-lane ones', async t => {
+  for (const value of [undefined, '0', 'false', '', 'enabled', 'off']) {
+    const label = String(value);
+    const { surface, state, call, error } = await fixture(t, { ...collectFlags, [GUEST_FLAG]: '' }, policyIdentity);
+    if (value === undefined) delete process.env[GUEST_FLAG];
+    else process.env[GUEST_FLAG] = value;
+    // 1. Listing: prepare_purchase whole, start_purchase's link fields, with and without hosted shipping.
+    const listed = name => surface.tools.find(tool => tool.name === name);
+    assert.equal(JSON.stringify(listed('prepare_purchase')), JSON.stringify(PRE_LANE_PREPARE), label);
+    const fields = () => { const p = listed('start_purchase').inputSchema.properties; return { merchant_domain: p.merchant_domain, product_url: p.product_url }; };
+    assert.equal(listed('start_purchase').inputSchema.properties.collect_shipping?.type, 'boolean', label);
+    assert.equal(JSON.stringify(fields()), JSON.stringify(PRE_LANE_LINK_FIELDS), label);
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = '0';
+    assert.equal(listed('start_purchase').inputSchema.properties.collect_shipping, undefined, label);
+    assert.equal(JSON.stringify(fields()), JSON.stringify(PRE_LANE_LINK_FIELDS), label);
+    process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = '1';
+    // 2. Link gate: Shopify product paths only, forwarded as before (www page host on a bare seller included).
+    await call('prepare_purchase', prepare);
+    assert.deepEqual(state.calls.at(-1).body, { merchant_domain: 'shop.example', product_url: pdp, variant_id: '111',
+      item_source: 'cart_link', quantity: 1, market_country: 'US' }, label);
+    await call('prepare_purchase', { ...prepare, product_url: 'https://www.shop.example/products/item' });
+    assert.equal(state.calls.at(-1).body.product_url, 'https://www.shop.example/products/item', label);
+    await call('start_purchase', start);
+    const before = state.calls.length;
+    for (const path of STOREFRONT_PATHS) {
+      assert.equal((await error('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path })).code, 'INVALID_ARGUMENTS', label + path);
+      assert.equal((await error('start_purchase', { ...start, product_url: 'https://shop.example' + path })).code, 'INVALID_ARGUMENTS', label + path);
+    }
+    assert.equal(state.calls.length, before, label);
+    // 3. No policy header on any hop.
+    for (const { headers } of state.calls) assert.equal(headers['X-Pivota-AgenPaz-Policy'], undefined, label);
+  }
+});
+
+test('guest-browser gateway flag on (1, true, on, yes, any case): the lane wording, storefront links and the policy header', async t => {
+  for (const value of ['1', 'true', 'on', 'yes', ' TRUE ']) {
+    const { surface, state, call } = await fixture(t, { ...collectFlags, [GUEST_FLAG]: value }, policyIdentity);
+    const listed = name => surface.tools.find(tool => tool.name === name);
+    const tool = listed('prepare_purchase');
+    assert.notEqual(tool.description, PRE_LANE_PREPARE.description, value);
+    assert.match(tool.description, /Guest checkout and card acceptance are verified later\./);
+    assert.deepEqual(tool.annotations, { ...PRE_LANE_PREPARE.annotations, openWorldHint: true });
+    assert.match(tool.inputSchema.properties.product_url.description, /^Canonical HTTPS storefront product page\./);
+    assert.deepEqual({ ...tool, description: PRE_LANE_PREPARE.description, annotations: PRE_LANE_PREPARE.annotations,
+      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, product_url: PRE_LANE_LINK_FIELDS.product_url } } },
+    PRE_LANE_PREPARE);
+    for (const hosted of ['1', '0']) {
+      process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = hosted;
+      assert.deepEqual(listed('start_purchase').inputSchema.properties.product_url, tool.inputSchema.properties.product_url, value + hosted);
+    }
+    for (const path of STOREFRONT_PATHS) {
+      await call('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path });
+      assert.equal(state.calls.at(-1).body.product_url, 'https://shop.example' + path, value + path);
+      assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5', value + path);
+    }
+  }
+});
+
+test('guest-browser gateway flag: tools/list and the call-time gate read the same value, per call', async t => {
+  const { surface, state, call, error } = await fixture(t, { [GUEST_FLAG]: '' }, policyIdentity);
+  const woo = { ...prepare, product_url: 'https://shop.example/product/fresh-shade/' };
+  for (const value of ['', '0', '1', 'no', 'yes', 'off', 'on', 'false', 'true', '1', '']) {
+    process.env[GUEST_FLAG] = value;
+    const listed = surface.tools.find(tool => tool.name === 'prepare_purchase');
+    const promised = listed.annotations.openWorldHint;
+    assert.equal(promised, /storefront product page/.test(listed.inputSchema.properties.product_url.description), value);
+    const before = state.calls.length;
+    let accepted;
+    try { await call('prepare_purchase', woo); accepted = true; } catch { accepted = false; }
+    if (!accepted) assert.equal((await error('prepare_purchase', woo)).code, 'INVALID_ARGUMENTS', value);
+    assert.equal(accepted, promised, value);
+    assert.equal(state.calls.length, before + (accepted ? 1 : 0), value);
+    if (accepted) assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5', value);
   }
 });

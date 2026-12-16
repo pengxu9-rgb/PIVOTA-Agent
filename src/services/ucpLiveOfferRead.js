@@ -1476,6 +1476,7 @@ function livePdpReadCountryKey(raw) {
 }
 
 module.exports = {
+  MAX_IDS_PER_LOOKUP,
   livePdpReadCountryKey,
   UCP_ANSWERED_AT,
   normalizeProductHandle,

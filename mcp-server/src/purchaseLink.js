@@ -3,6 +3,19 @@
 import witness from "../../src/services/reapSelectionWitness.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import sandbox from "../../src/config/sandbox.js";
+import guestBrowserGateway from "../../src/config/agenpazGuestBrowserGateway.js";
+import { marketNotSupportedError } from "./toolValidationError.js";
+
+// AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED, read per tools/list and per call. Off: the listing, the link gate and
+// the purchase hop are exactly as before the guest-browser lane. Both the listing and the call-time gate read it
+// through this one function, so a listed tool never promises a link the call would refuse, or the reverse.
+export const guestBrowserGatewayOn = (env = process.env) => guestBrowserGateway.guestBrowserGatewayEnabled(env);
+
+// THE PRODUCT-LINK LANE'S MARKETS AND CURRENCIES, in one place: the argument checks below (`linkProblems`) and a
+// MARKET_NOT_SUPPORTED refusal's data (`supported_markets`, `supported_currencies`) both read this, never a copy.
+// The hosted (ChatGPT) flat schemas below keep their own literal `const` values on purpose: they are published as
+// written and change only with this lane's next market.
+export const LINK_MARKETS = Object.freeze({ markets: Object.freeze(["US"]), currencies: Object.freeze(["USD"]) });
 
 // The only capability proven by this pilot. Never let implicit backend fallback choose an
 // unprepared rail. Changing this requires matching backend preparation and buyer-page support.
@@ -22,6 +35,7 @@ export function linkRail(env = process.env) {
   return LINK_PILOT_RAIL;
 }
 export const PREPARE_PURCHASE = "prepare_purchase";
+// Off: the original Shopify-only wording. On: the guest-browser lane's storefront wording.
 const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
   product_url: {
@@ -29,23 +43,42 @@ const LINK_FIELDS = {
     description: "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link.",
   },
 };
+const GUEST_LINK_FIELDS = {
+  merchant_domain: LINK_FIELDS.merchant_domain,
+  product_url: {
+    type: "string", maxLength: 2048,
+    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. AgenPaz can render supported JavaScript stores and build a guest cart after approval. Never send checkout URLs, cookies, session IDs, scripts or form fields.",
+  },
+};
+const linkFields = guest => (guest ? GUEST_LINK_FIELDS : LINK_FIELDS);
+const prepareInput = fields => ({
+  type: "object", additionalProperties: false,
+  required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
+  properties: {
+    ...fields,
+    variant_id: { type: "string", pattern: "^[1-9][0-9]{0,19}$" },
+    quantity: { type: "integer", minimum: 1, maximum: 10 },
+    market_country: { type: "string", const: "US" },
+  },
+});
 export const PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
   description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  inputSchema: {
-    type: "object", additionalProperties: false,
-    required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
-    properties: {
-      ...LINK_FIELDS,
-      variant_id: { type: "string", pattern: "^[1-9][0-9]{0,19}$" },
-      quantity: { type: "integer", minimum: 1, maximum: 10 },
-      market_country: { type: "string", const: "US" },
-    },
-  },
+  inputSchema: prepareInput(LINK_FIELDS),
 };
+const GUEST_PREPARE_TOOL = {
+  name: PREPARE_PURCHASE,
+  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  inputSchema: prepareInput(GUEST_LINK_FIELDS),
+};
+/** prepare_purchase as listed now (read per tools/list and per call). */
+export function prepareTool(env = process.env) {
+  return guestBrowserGatewayOn(env) ? GUEST_PREPARE_TOOL : PREPARE_TOOL;
+}
 
-export function withProductLinks(tool) {
+export function withProductLinks(tool, guest = false) {
   const ids = ["merchant_id", "product_id"];
   const schema = tool.inputSchema;
   return {
@@ -53,7 +86,7 @@ export function withProductLinks(tool) {
     description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use US shipping and USD for the link option and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
     inputSchema: {
       ...schema,
-      properties: { ...schema.properties, ...LINK_FIELDS },
+      properties: { ...schema.properties, ...linkFields(guest) },
       required: schema.required.filter(k => !ids.includes(k)),
       oneOf: [
         { required: ids, properties: { merchant_domain: false, product_url: false } },
@@ -111,7 +144,7 @@ const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 // Deliberately narrow first release. Only literal Shopify product paths and an optional same-variant
 // selector. Drop tracking params before transport. Reject unknown selectors, including encoded keys,
 // instead of silently removing a choice that could point at a different product.
-function linkSelector(args) {
+function shopifyLinkSelector(args) {
   const { merchant_domain: host, product_url: url, variant_id: id } = args;
   if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
       || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
@@ -128,12 +161,97 @@ function linkSelector(args) {
   return { merchant_domain: hostKey(host), product_url: "https://" + match[1].toLowerCase() + match[2], variant_id: id };
 }
 
+// Product routes only. The server must verify the platform, canonical URL and exact item. Optional same-variant
+// selector. Drop tracking params before transport. Reject unknown selectors, including encoded keys,
+// instead of silently removing a choice that could point at a different product.
+function guestLinkSelector(args) {
+  const { merchant_domain: host, product_url: url, variant_id: id } = args;
+  if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
+      || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
+      || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
+  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+(?:\.html)?\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
+  if (!match) return null;
+  const urlHost = match[1].toLowerCase();
+  // www-folded on BOTH sides: a seller named with or without www matches its page served from
+  // either. A doubled www. seller is refused here; a doubled www. page host then folds to a
+  // www. host, which never equals the folded seller. Any other host is refused.
+  if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost)
+      || hostKey(urlHost) !== hostKey(host)) return null;
+  const path = match[2];
+  if (/\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i.test(path)) return null;
+  const shopify = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i.test(path);
+  const woo = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path);
+  const single = /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
+    && !/^\/(?:wp|cart|basket|checkout|login|logout|account|admin|pay|payment|order|api)-/.test(path);
+  const structured = /\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+/.test(path)
+    || /(?:\.html|\/[^/]+\/p)\/?$/.test(path);
+  if (!shopify && !woo && !single && !structured) return null;
+  if (!shopify && (path.length > 200 || args.quantity !== 1)) return null;
+  for (const section of match.slice(3)) {
+    if (!section) continue;
+    for (const field of section.split("&")) {
+      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      return null;
+    }
+  }
+  // A page-read store is fetched at the host its page is served from, and the backend binds that
+  // exact origin (url == https://<merchant_domain><path>), so it is named by its URL host. The
+  // backend folds www. for its merchant key either way. Shopify keeps the folded seller host.
+  return { merchant_domain: shopify ? hostKey(host) : urlHost, product_url: "https://" + urlHost + match[2], variant_id: id };
+}
+
+// The one link gate every caller uses (linkProblems, purchaseLinkSelector), read per call with the listing's flag.
+function linkSelector(args, env = process.env) {
+  return guestBrowserGatewayOn(env) ? guestLinkSelector(args) : shopifyLinkSelector(args);
+}
+
+// WELL-FORMED BUT NOT SERVED. A country or market is well formed as exactly two ASCII letters, any case, as the
+// backend reads it (routes/agent_commerce_purchases.py: `[A-Za-z]{2}`, matched whole, then upper-cased): a padded
+// value (" gb ") is malformed there, so it is malformed here too. A currency is well formed only as three
+// UPPER-case letters: the format check and the input schema's pattern (`^[A-Z]{3}$`). What is ACCEPTED does not
+// change: only the exact code passes, as before. A well-formed value naming a market not served is `unsupported`
+// (MARKET_NOT_SUPPORTED when it is the only kind of problem), reported as its upper-case code; a missing value, a
+// malformed one (padded included), or another spelling of a served code ("us") is a plain problem
+// (INVALID_ARGUMENTS), with the message it always had.
+const LINK_FIELD_FORMS = Object.freeze({
+  market_country: { form: /^[A-Za-z]{2}$/, served: () => LINK_MARKETS.markets },
+  "shipping_address.country": { form: /^[A-Za-z]{2}$/, served: () => LINK_MARKETS.markets },
+  expected_currency: { form: /^[A-Z]{3}$/, served: () => LINK_MARKETS.currencies },
+});
+
+/** The problem with a link's market field, or null when it names a served code exactly. */
+export function marketFieldProblem(field, raw, suffix = "") {
+  const { form, served } = LINK_FIELD_FORMS[field];
+  const codes = served();
+  if (typeof raw === "string" && codes.includes(raw)) return null;
+  const message = `must be ${codes.join(" or ")}${suffix}`;
+  const text = typeof raw === "string" ? raw : "";
+  if (!form.test(text) || codes.includes(text.toUpperCase())) return { field, message };
+  const value = text.toUpperCase();
+  return { field, message: `is ${value}, not served${suffix} (served: ${codes.join(", ")})`, unsupported: { field, value } };
+}
+
+/**
+ * The data of a MARKET_NOT_SUPPORTED refusal for these problems (src/services/marketNotSupported.js shape), or null
+ * unless there is at least one problem and EVERY one is a well-formed market, country or currency not served.
+ */
+export function marketProblemsDetail(problems) {
+  if (!Array.isArray(problems) || problems.length === 0 || !problems.every(p => p && p.unsupported)) return null;
+  const named = problems.map(p => ({ field: p.unsupported.field, value: p.unsupported.value }));
+  return {
+    field: named[0].field, value: named[0].value, supported_markets: [...LINK_MARKETS.markets],
+    ...(named.some(p => p.field === "expected_currency") ? { supported_currencies: [...LINK_MARKETS.currencies] } : {}),
+    problems: named,
+  };
+}
+
 export function linkProblems(args, prepare = false) {
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
+  const market = (problem) => { if (problem) problems.push(problem); };
   need("product_url", linkSelector(args), "requires the seller's HTTPS product page, matching merchant_domain and exact variant_id");
   if (prepare) {
-    need("market_country", args.market_country === "US", "must be US");
+    market(marketFieldProblem("market_country", args.market_country));
     need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
   } else {
     need("product_url", !Object.hasOwn(args, "merchant_id") && !Object.hasOwn(args, "product_id"), "cannot be combined with catalog IDs");
@@ -141,9 +259,9 @@ export function linkProblems(args, prepare = false) {
       need("shipping_address", !Object.hasOwn(args, "shipping_address"), "omit it with collect_shipping");
       need("customer_email", !Object.hasOwn(args, "customer_email"), "omit it with collect_shipping");
     } else {
-      need("shipping_address.country", args.shipping_address?.country === "US", "must be US for a product link");
+      market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link"));
     }
-    need("expected_currency", args.expected_currency === "USD", "must be USD for a product link");
+    market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link"));
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }
   return problems;
@@ -160,6 +278,10 @@ export async function preparePurchase(args, client, hosted = false) {
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
+  // The backend's own market refusal (a market its A2A markets do not serve), with its data: the same code and shape
+  // as this lane's own check. Data it did not send readably: the definite refusal below, by its code.
+  const market = result?.kind === "refused" && result.code === "market_not_supported" ? marketNotSupportedError(result.market) : null;
+  if (market) throw market;
   if (result?.kind !== "accepted") {
     // Each definite answer keeps its own reason, so the agent is told what it is (commerceToolSurface.js toToolError):
     // credentials missing or rejected, this caller not authorized for the prepare, the seller excluded, or the
@@ -176,7 +298,8 @@ export async function preparePurchase(args, client, hosted = false) {
   const selection = witness.readSelectionWitness(core);
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
   if (!selection || selection.merchant_domain !== selector.merchant_domain || selection.variant_id !== selector.variant_id
-      || selection.quantity !== body.quantity || selection.market !== body.market_country || selection.currency !== "USD"
+      || selection.quantity !== body.quantity || selection.market !== body.market_country
+      || !LINK_MARKETS.currencies.includes(selection.currency)
       || !name(product_name) || !name(variant_title)) throw unavailable();
   // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||

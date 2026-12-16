@@ -75,8 +75,11 @@ replays the original purchase even if our price moved in between, and only a new
 
 ## The answer
 
-Exactly the shape `get_order` returns for a purchase (`order_id` = the `pp_` id, `status`, `rail`,
-`next_action.action_url`, …), so the agent polls with `get_order`. When `next_action.action_url` is present, the
+Exactly the shape `get_order` returns for a purchase (`order_id` = the `pp_` id, `status`,
+`next_action.action_url`, …), so the agent polls with `get_order`. Neither answer names the payment provider: the
+backend read's `rail`, `executor`, `rail_purchase_id` and `rail_state`, the rail body's own `detail.id` and
+`detail.state`, and any key named after the provider (`detail.reap_*`) are used inside the gateway (the AgenPaz link,
+the reconciliation hold) and dropped on the way out (`partnerPurchaseAnswer` in mcp-server/src/commerceToolSurface.js). When `next_action.action_url` is present, the
 buyer must open it (add a card, or approve the purchase). If the purchase was opened but could not be read back
 yet, the answer carries the rail id with `status: "accepted"` and `read_pending: true`; poll it with get_order.
 
@@ -86,7 +89,7 @@ yet, the answer carries the rail id with `status: "accepted"` and `read_pending:
 |---|---|
 | `OPERATION_NOT_ALLOWED` / `purchase_not_available` + `refusal_code` | Our catalog row cannot be bought this way (e.g. `variant_required`, `variant_unresolvable`, `native_row`). Nothing was sent for THIS call; its `recovery` warns that if it retries an earlier call whose outcome was unknown, that purchase may still exist. |
 | `PRICE_CHANGED` / `purchase_price_changed` | The backend: the price is no longer the one shown, for a new attempt. |
-| `OPERATION_NOT_ALLOWED` / `purchase_refused` + `refusal_code` | The backend definitely opened nothing (e.g. `merchant_not_eligible`, `consent_required`, `amount_over_limit`). The A2A door's market refusals carry their own message and recovery: `shipping_country_unsupported` (the purchase can't ship to that country on this route; `detail.markets` lists the countries it ships to, as the backend names them, and is absent when the backend names none) and `shipping_market_unknown` (no address, and the currency names no single market). Both say this call opened nothing, and both recoveries say to check, with get_order, a purchase an earlier unknown-outcome call may have opened before starting another: the backend's key-replay check is an unlocked read, so a concurrent call with the same key can open a purchase while this one is refused. Only the country refusal then offers a new idempotency_key, and only if the buyer wants that. |
+| `OPERATION_NOT_ALLOWED` / `purchase_refused` + `refusal_code` | The backend definitely opened nothing (e.g. `merchant_not_eligible`, `consent_required`, `amount_over_limit`). The A2A door's market refusals carry their own message and recovery: `shipping_country_unsupported` (the purchase can't ship to that country on this route; answered as `MARKET_NOT_SUPPORTED` instead whenever the backend names the countries it ships to, see below, so here only when it names none) and `shipping_market_unknown` (no address, and the currency names no single market). Both say this call opened nothing, and both recoveries say to check, with get_order, a purchase an earlier unknown-outcome call may have opened before starting another: the backend's key-replay check is an unlocked read, so a concurrent call with the same key can open a purchase while this one is refused. Only the country refusal then offers a new idempotency_key, and only if the buyer wants that. |
 | `OPERATION_NOT_ALLOWED` / `purchase_idempotency_conflict` | This key already opened a purchase, for details that no longer match the call. The details this tool sends include facts it fills from OUR catalog row, so a retry of an unknown outcome conflicts when that row changed in between: the purchase may exist. When the backend names that purchase, `detail.purchase_id` carries it (the caller's own; read it with get_order). Check it before starting another; a new key only for a different purchase. (Deliberately not the kernel's IDEMPOTENCY_CONFLICT, whose generic words are about a missing key or one another request used.) |
 | `OPERATION_NOT_ALLOWED` / `purchase_unavailable` + `refusal_code` | The backend door is dark (`not_available`) or an explicit rail choice cannot be honoured (`not_available_on_this_rail`). Repeating the call cannot help; an earlier unknown-outcome purchase may still exist. |
 | `OPERATION_NOT_ALLOWED` / `agent_api_key_required` | This door has no agent key + buyer token to send. |
@@ -151,7 +154,40 @@ The partner's server keeps the key. Neither the public reader nor UCP lists this
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
-Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
+### `MARKET_NOT_SUPPORTED`
+
+A product-link call (`prepare_purchase`, `create_product_selection`, or `start_purchase` with `product_url`)
+whose country, market or currency is well formed but not one this lane serves is refused with
+`MARKET_NOT_SUPPORTED`, not `INVALID_ARGUMENTS`. Nothing is opened. It fires when every problem in the call is
+of that kind:
+
+- `market_country` (prepare, create_product_selection) or `shipping_address.country` (start): exactly two
+  letters, any case, that are not a served market (`CA`, `gb`). Another spelling of a served code (`us`) or a
+  padded value (` gb `) is still `INVALID_ARGUMENTS` (create_product_selection: `invalid_request`), as the
+  backend reads it;
+- `expected_currency` (start): three upper-case letters that are not a served currency (`CAD`);
+- the backend's own refusal (`market_not_supported`) for a market its A2A rail has not switched on;
+- on a catalog-ID `start_purchase`, the A2A door's `shipping_country_unsupported` when the backend names the
+  markets it ships to: `field` is `shipping_address.country`, and `detail.markets` (the same list as
+  `supported_markets`) is kept. Without those markets it stays `purchase_refused` (below).
+
+A missing or malformed field anywhere in the call keeps `INVALID_ARGUMENTS`, listing every problem. The tool
+result is `isError` with `{"error": {"code": "MARKET_NOT_SUPPORTED", "message", "retriable": false, "detail",
+"recovery"}}`, and `detail` is:
+
+| Field | Meaning |
+|---|---|
+| `code` | `MARKET_NOT_SUPPORTED` |
+| `field`, `value` | The first unsupported argument and its code, upper-cased (`shipping_address.country`, `CA`). |
+| `supported_markets` | The markets served (today `["US"]`). When the backend refused, its list: the A2A markets switched on whose currency its rail reads (`served_markets`). When the gateway refused before calling, the gateway's product-link markets (`LINK_MARKETS`). The two can differ while the backend serves a market the product-link lane does not take yet. |
+| `supported_currencies` | Present when a currency is named: the currencies of those markets (today `["USD"]`). |
+| `problems` | Every unsupported argument, `[{field, value}]`, first one first. |
+
+Do not retry for that market: tell the buyer, and buy only for a market in `supported_markets`. On the catalog-ID
+country refusal the recovery is that door's: check first with get_order, and start again with a new
+idempotency_key only for an address in `supported_markets` the buyer chooses.
+
+Pilot limits are US/USD, one product and a numeric variant ID. First-sight links take one unit.
 Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
 query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
 Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
@@ -206,3 +242,53 @@ with identical retries before removing the hosted shipping switch. When that swi
 is off, the gateway rejects `collect_shipping` even on retries. If the backend stops
 accepting new attempts first, keep the gateway switches on for same-key recovery.
 Do not disable the shipping form or backend capture for in-flight buyers.
+
+### AgenPaz eligibility for US storefront links
+
+The native MCP tools use the same product-link contract for ChatGPT OAuth and
+approved partner agents such as Chance.ai. A partner still needs its own API key
+and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
+OAuth client. An agent name or a seller URL grants no access.
+
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-browser-v5`
+alongside its purchase OIDC identity for US product-link preview and USD
+A2A link-policy create. The header identifies the contract version. Only the
+backend decides eligibility and only for explicitly approved agents. The
+gateway discards caller-supplied policy headers. It sends no policy on catalog
+purchases, order reads, picker drafts, or when the identity is unavailable.
+An older backend ignores the new header.
+
+Call `prepare_purchase` with the canonical product URL, storefront host, exact
+numeric variant ID, quantity and US market. Display the returned price and ask
+for buyer approval. Keep the existing hosted or partner consent flow. On approval
+use the same selection and confirmed money with a fresh idempotency key. Omit
+`payment_preference`. Retry an uncertain result only under the existing recovery
+rules. A store can become unavailable between prepare and start. Never substitute
+a different seller, a catalog ID, a different rail, or another agent's credentials.
+
+First-sight links take one unit. Preview is a price and availability check.
+Guest checkout and card acceptance remain conditional on the payment partner.
+A store need not publish UCP or ACP. Neither tool makes a protocol discovery
+call for this path. This version has no discovery endpoint, shared discovery
+secret, protocol census or merchant relay prerequisite.
+
+Use a clean canonical product URL. The backend supports exact Shopify variants,
+simple WooCommerce products, single-SKU BigCommerce products and verified
+platform-independent Product and Offer markup. A checkout template is optional.
+The backend can bind a single add-to-cart form instead. Examples include
+`/p/<slug>`, `/shop/<category>/<slug>` and `/catalog/product/<slug>.html`.
+Never send cart fields, cookies, checkout URLs or authentication tokens in a tool
+argument. The partner receives a verified merchant checkout URL internally.
+Return only the original AgenPaz buyer URL.
+
+The worker constructs deferred carts only after buyer authorization. A price
+preview or a successful start cannot establish that a store permits a portable
+checkout. The [isolated guest browser](guest-browser.md) handles supported
+JavaScript storefronts. A cookie-dependent checkout requires verified
+partner adoption of that same session. A changed selection, challenge,
+unverifiable cart or login requirement stops the attempt. Never create a replacement
+purchase to bypass such a refusal. No gateway setting enables a backend adapter.
+
+Keep grants empty until the gateway, web and worker support guest-browser-v5.
+Verify signed-in ChatGPT and partner previews separately on stores with no
+protocol profiles. Stop before start for explicit approval of the item and price.

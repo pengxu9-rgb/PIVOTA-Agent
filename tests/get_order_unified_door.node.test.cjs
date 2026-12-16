@@ -329,7 +329,17 @@ for (const [label, id, recordedOwner] of [
       assert.equal(own.body.source, 'agent_purchase');
       assert.equal(own.body.order_id, PP_ID, 'answered under the rail-neutral id');
       assert.equal(own.body.status, recordedOwner().body.state);
-      assert.equal(own.body.rail_purchase_id, RP_ID);
+      // The partner's answer never names the payment provider: not the rail, its executor, its own id or its state,
+      // at the top or in the rail's own body, nor a key named after the provider (the recorded body has all of them).
+      for (const field of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) {
+        assert.ok(Object.hasOwn(recordedOwner().body, field), `recorded ${field}`);
+        assert.equal(Object.hasOwn(own.body, field), false, field);
+      }
+      assert.ok(Object.hasOwn(recordedOwner().body.detail, 'reap_quote_expires_at'));
+      assert.deepEqual(['id', 'state', 'reap_quote_expires_at'].filter((k) => Object.hasOwn(own.body.detail, k)), []);
+      assert.doesNotMatch(own.raw, /reap|prava|rail_managed|rp_[0-9a-f]{24}/i);
+      assert.equal(own.body.detail.merchant_domain, recordedOwner().body.detail.merchant_domain, 'the rest of detail is kept');
+      assert.deepEqual(own.body.totals, recordedOwner().body.totals);
       const [read] = seen;
       assert.deepEqual([read.path, read.key, read.jwt], [`/agent/v2/commerce/purchases/${id()}`, KEY_A, BUYER_JWT],
         'the caller\'s own key and buyer token, never the gateway key');
