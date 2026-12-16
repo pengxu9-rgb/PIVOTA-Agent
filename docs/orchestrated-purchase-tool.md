@@ -75,8 +75,11 @@ replays the original purchase even if our price moved in between, and only a new
 
 ## The answer
 
-Exactly the shape `get_order` returns for a purchase (`order_id` = the `pp_` id, `status`, `rail`,
-`next_action.action_url`, …), so the agent polls with `get_order`. When `next_action.action_url` is present, the
+Exactly the shape `get_order` returns for a purchase (`order_id` = the `pp_` id, `status`,
+`next_action.action_url`, …), so the agent polls with `get_order`. Neither answer names the payment provider: the
+backend read's `rail`, `executor`, `rail_purchase_id` and `rail_state`, the rail body's own `detail.id` and
+`detail.state`, and any key named after the provider (`detail.reap_*`) are used inside the gateway (the AgenPaz link,
+the reconciliation hold) and dropped on the way out (`partnerPurchaseAnswer` in mcp-server/src/commerceToolSurface.js). When `next_action.action_url` is present, the
 buyer must open it (add a card, or approve the purchase). If the purchase was opened but could not be read back
 yet, the answer carries the rail id with `status: "accepted"` and `read_pending: true`; poll it with get_order.
 

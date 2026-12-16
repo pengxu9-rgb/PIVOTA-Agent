@@ -8,6 +8,37 @@ const { brandedSandbox, portalOrigin } = require('../config/sandboxPortalCors');
 const PATH = '/sandbox/checkout-examples';
 const UPSTREAM = '/agent/v2/commerce/purchases/sandbox/examples';
 
+// The store's own product page for the product-URL lane (prepare_purchase / start_purchase with
+// merchant_domain + product_url + variant_id). Both fields pass together or not at all: the page is
+// valid only relative to its store. Anything else is left off the example, never thrown.
+// The shapes prepare_purchase's product-link selector accepts (mcp-server/src/purchaseLink.js), so an example that
+// passes here is one the partner can send there unchanged.
+const MERCHANT_DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const PRODUCT_PATH = /^\/products\/[A-Za-z0-9_-]{1,255}$/;
+const MAX_PRODUCT_URL = 2048;
+
+function storePage(item) {
+  const domain = item.merchant_domain;
+  const url = item.product_url;
+  if (typeof domain !== 'string' || !MERCHANT_DOMAIN.test(domain)
+      || typeof url !== 'string' || url.length > MAX_PRODUCT_URL) return null;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port !== ''
+      || (host !== domain && host !== 'www.' + domain) || !PRODUCT_PATH.test(parsed.pathname)) return null;
+  // The WHATWG parser repairs input (case, backslashes, tabs, dot segments, a bare `?`): only a URL that
+  // is already exactly its parsed form passes. It is served without the default port, the one spelling
+  // prepare_purchase's selector reads, so what the partner sends is what was checked here.
+  const page = `https://${host}${parsed.pathname}`;
+  if (url !== page && url !== `https://${host}:443${parsed.pathname}`) return null;
+  return { merchant_domain: domain, product_url: page };
+}
+
 function publicExample(item) {
   if (!item || typeof item.merchant_id !== 'string' || !/^merch_obs_[0-9a-f]{16}$/.test(item.merchant_id)
       || typeof item.product_id !== 'string' || !/^sig_[0-9a-f]{32}$/.test(item.product_id)
@@ -21,6 +52,8 @@ function publicExample(item) {
   for (const field of ['title', 'variant_title']) {
     if (typeof item[field] === 'string' && item[field].length <= 500) out[field] = item[field];
   }
+  const page = storePage(item);
+  if (page) Object.assign(out, page);
   return out;
 }
 
