@@ -73,6 +73,19 @@ const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken
 const { SelectionUnavailable, StoreUnavailable, shopifyOptions } = require('../selection/productOptions');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
+// A store read that never got an answer: our timeout, or the network (DNS, a refused or reset connection, TLS).
+// Undici wraps the cause ("fetch failed" -> cause.code), so the chain is walked a few links deep.
+const NETWORK_NAMES = new Set(['AbortError', 'TimeoutError']);
+const NETWORK_CODE_RE = new RegExp('^(E(CONNRESET|CONNREFUSED|CONNABORTED|TIMEDOUT|NOTFOUND|AI_AGAIN|PIPE|HOSTUNREACH|NETUNREACH)'
+  + '|UND_ERR_[A-Z_]+|ERR_TLS_[A-Z_]+|ERR_SSL_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT'
+  + '|SELF_SIGNED_CERT_IN_CHAIN)$');
+function networkFailure(err) {
+  for (let e = err, i = 0; e && typeof e === 'object' && i < 4; e = e.cause, i += 1) {
+    if (NETWORK_NAMES.has(e.name) || NETWORK_CODE_RE.test(String(e.code || ''))) return true;
+  }
+  return false;
+}
+
 const API_PATH_RE = /^\/agenpaz\/api\/b\/(bsk_[0-9a-f]{24})$/;
 const PAGE_PATH_RE = /^\/agenpaz\/b\/(bsk_[0-9a-f]{24})$/;
 const ASSET_DIR = path.join(__dirname, 'assets');
@@ -279,8 +292,11 @@ function createBasketRouter(deps = {}) {
 
   /**
    * One line's product, from the store. A page the store will not serve is that line's reason, not an outage of the
-   * basket. A walled or failing store (401/403/408/429/5xx: productOptions' StoreUnavailable) is an outage of THAT
-   * store only: its lines say so, nothing is cached, and the next read tries again; the other stores stand.
+   * basket. A read the store did not answer is an outage of THAT read only: a wall or failure status
+   * (401/403/408/429/5xx, productOptions' StoreUnavailable), a timeout, or a network failure (DNS, refused or reset
+   * connection, TLS). Each line is read on its own, so every line whose read failed says `store_unavailable`; nothing
+   * is cached and the next read tries again; the other lines and stores stand. Anything else (our own SSRF, size or
+   * redirect refusals, a bug) is still the basket's 503.
    */
   async function storeRead(basketId, line, { fresh = false } = {}) {
     const key = `${basketId} ${line.product_url}`;
@@ -295,7 +311,7 @@ function createBasketRouter(deps = {}) {
       product = await reader({ product_url: line.product_url });
     } catch (err) {
       if (err instanceof SelectionUnavailable) return { unreadable: err.reason || 'product_unreadable' };
-      if (err instanceof StoreUnavailable) return { unreadable: 'store_unavailable' };
+      if (err instanceof StoreUnavailable || networkFailure(err)) return { unreadable: 'store_unavailable' };
       throw new Refusal(503, 'unavailable');
     }
     cache.set(key, { at: now(), product });
@@ -530,6 +546,12 @@ function createBasketRouter(deps = {}) {
       const c = checkOf(b, store.store_no);
       const out = [];
       for (const x of lines) {
+        if (x.unreadable === 'store_unavailable') {
+          // The store did not answer: nothing is known to have changed. The basket stays ready with every check (no
+          // draft: that would drop them all and waste a passkey the buyer already passed); the buyer tries again.
+          log({ action: 'approval_terms', outcome: 'refused', code: 'store_unavailable' });
+          return { answer: { ...(await view(b)), refused: { store_no: store.store_no, line_no: x.line.line_no, reason: 'store_unavailable' } } };
+        }
         const priced = c && c.lines.find((p) => p.line_no === x.line.line_no);
         const choice = x.product && priced && x.product.choices.find((ch) => ch.id === priced.variant_id);
         if (!choice || !choice.available || choice.amount !== priced.unit_minor || c.currency !== 'USD') {

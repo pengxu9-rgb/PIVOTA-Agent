@@ -80,7 +80,10 @@
       if (answer.ok) {
         view = answer.data;
         syncPicks();
-        passkey = answer.data.presence && typeof answer.data.presence.presence_ref === 'string' ? answer.data.presence : null;
+        var waiting = answer.data.refused && answer.data.refused.reason === 'store_unavailable';
+        // A store that did not answer leaves the passkey the buyer is finishing in place: "I’ve confirmed" again.
+        passkey = answer.data.presence && typeof answer.data.presence.presence_ref === 'string' ? answer.data.presence
+          : (waiting ? passkey : null);
         render();
         if (answer.data.refused) notice(words(answer.data.refused.reason, (storeOf(answer.data.refused.store_no) || {}).merchant));
         return;
@@ -214,6 +217,7 @@
     var outer = el('div', 'line');
     if (!line.model) {
       outer.appendChild(el('p', 'name', store.state === 'skipped' ? 'Item ' + line.line_no : 'This item could not be shown'));
+      if (store.state !== 'skipped') outer.appendChild(el('p', 'reason', words(line.unreadable || 'product_unreadable', store.merchant)));
       return outer;
     }
     var thumb = thumbNode(line);

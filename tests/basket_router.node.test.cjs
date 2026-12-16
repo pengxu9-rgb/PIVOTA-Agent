@@ -174,6 +174,8 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const fetcher = { get: async (url) => { fetched.push(url); return images[url] || { ok: false }; } };
   const fetchStore = async (url) => {
     store.reads++;
+    const thrown = store.throws && store.throws[url.replace(/\.js$/, '')];
+    if (thrown) throw thrown;
     const forced = store.status && store.status[url.replace(/\.js$/, '')];
     if (forced) return { status: forced, redirected: false, headers: { get: () => 'text/html' }, text: async () => '' };
     const product = store.products[url.replace(/\.js$/, '')];
@@ -667,5 +669,59 @@ test('a walled or failing store is an outage of its own lines: the basket opens,
     const back = await f.post(f.a, { action: 'read' }, r.body.session);
     assert.equal(lineOf(back.body, 2).unreadable, undefined, 'the store is read again, not remembered as down');
     assert.equal(lineOf(back.body, 2).picks.length, 1);
+  }
+});
+
+
+test('a store that does not answer at the money step keeps the basket ready, every check, and the passkey', async () => {
+  const { f, v } = await readyBasket();
+  const checks = JSON.stringify(f.b.checks);
+  const before = f.calls.length;
+  // The buyer starts the passkey and passes it; then the store walls the approval's re-read.
+  const started = await f.post(f.a, { action: 'presence', version: v.version, confirmed: true }, v.session);
+  const ref = started.body.presence.presence_ref;
+  f.passkeys.passed.add(ref);
+  f.store.status = { [TINT]: 429 };
+  const out = await f.post(f.a, { action: 'approve', version: v.version, confirmed: true, presence_ref: ref }, started.body.session);
+  assert.equal(out.status, 200);
+  assert.deepEqual([out.body.state, out.body.refused], ['approve', { store_no: 2, line_no: 2, reason: 'store_unavailable' }]);
+  assert.equal(f.b.phase, 'ready');
+  assert.equal(JSON.stringify(f.b.checks), checks, 'no draft: every check stands');
+  assert.equal(f.calls.slice(before).filter((c) => c[0] === 'state' || c[0] === 'approve').length, 0);
+  // The store answers again: the same passkey approves.
+  f.store.status = {};
+  const done = await f.post(f.a, { action: 'approve', version: v.version, confirmed: true, presence_ref: ref }, out.body.session);
+  assert.equal(done.body.state, 'placing', JSON.stringify(done.body));
+  assert.equal(f.calls.find((c) => c[0] === 'approve')[1].presence_ref, ref);
+});
+
+test('a store that does not answer when the passkey would start: no step starts, the basket stays ready', async () => {
+  const { f, v } = await readyBasket();
+  const before = f.calls.length;
+  f.store.status = { [TINT]: 503 };
+  const out = await f.post(f.a, { action: 'presence', version: v.version, confirmed: true }, v.session);
+  assert.deepEqual([out.body.state, out.body.refused, out.body.presence], ['approve', { store_no: 2, line_no: 2, reason: 'store_unavailable' }, undefined]);
+  assert.equal(f.b.phase, 'ready');
+  assert.equal(f.calls.slice(before).filter((c) => c[0] === 'presence' || c[0] === 'state').length, 0);
+});
+
+test('a timeout or a network failure is the line\'s outage too; our own refusals are still the basket\'s 503', async () => {
+  const reset = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+  const timeout = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  const dns = Object.assign(new Error('getaddrinfo ENOTFOUND shop.example'), { code: 'ENOTFOUND' });
+  const tls = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('cert'), { code: 'CERT_HAS_EXPIRED' }) });
+  for (const err of [reset, timeout, dns, tls]) {
+    const f = fixture();
+    f.store.throws = { [TINT]: err };
+    const v = await f.opened();
+    assert.equal(lineOf(v, 2).unreadable, 'store_unavailable', err.message);
+    assert.equal(lineOf(v, 1).unreadable, undefined);
+  }
+  for (const err of [Object.assign(new Error('merchant endpoint must resolve to a public address'), { code: 'PIVOTA_SSRF_LITERAL' }),
+    new RangeError('a bug')]) {
+    const f = fixture();
+    f.store.throws = { [TINT]: err };
+    const r = await f.post(f.a, { action: 'open', token: f.launch() });
+    assert.deepEqual([r.status, r.body.error], [503, 'unavailable'], err.message);
   }
 });
