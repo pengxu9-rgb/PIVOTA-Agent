@@ -69,6 +69,8 @@ const PHOTO_KEEP_MS = 15 * 60 * 1000;
 const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
 const SESSION_HEADER = 'x-selection-session';
 const STORE_CACHE_MS = 30 * 1000;
+/** The picker's one market (the backend's selection routes price US/USD only): the door is read for it. */
+const SELECTION_MARKET = 'US';
 const VARIANT_RE = /^[1-9][0-9]{0,19}$/;
 // What the approve line and button say, versioned: its hash is the display_hash the backend stores with the approval.
 const APPROVAL_COPY = 'agenpas-selection-approve-v1: Continue to checkout';
@@ -254,7 +256,7 @@ function createSelectionRouter(deps = {}) {
     const reader = deps.doorReader;
     if (!config.doorReadEnabled(envOf()) || !reader || typeof reader.readVariants !== 'function') return null;
     try {
-      const reads = await reader.readVariants({ host: row.merchant_domain, variantIds: ids, country: 'US' });
+      const reads = await reader.readVariants({ host: row.merchant_domain, variantIds: ids, country: SELECTION_MARKET });
       if (!isPlainObject(reads)) return null;
       // Only a block per asked variant goes on: anything else would make the backend refuse the whole call.
       const kept = {};
@@ -311,7 +313,12 @@ function createSelectionRouter(deps = {}) {
     });
   }
 
-  async function storeRead(row, agentId, { fresh = false } = {}) {
+  /**
+   * `doors: false` (select and approve's re-read): the door is asked about the ONE pick by the caller itself, so the
+   * eligibility hint is not re-asked here with a fan-out over every variant (review F1 of PIVOTA-Agent#2736): while the
+   * door read is on, the last hint stands (or none). Off, the re-read asks eligibility exactly as before.
+   */
+  async function storeRead(row, agentId, { fresh = false, doors = true } = {}) {
     const id = row.selection_id;
     const hit = cache.get(id);
     if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit;
@@ -326,7 +333,9 @@ function createSelectionRouter(deps = {}) {
     // Which picks the catalog would price now (a hint: quote and approve decide). Unknown on any failure.
     let eligible = null;
     const ids = product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100);
-    if (ids.length) {
+    if (ids.length && !doors && config.doorReadEnabled(envOf())) {
+      eligible = hit && hit.eligible ? hit.eligible : null;
+    } else if (ids.length) {
       const reads = await doorReads(row, ids);
       const answer = await backend.eligibility(id, agentId, { variant_ids: ids, ...(reads ? { door_reads: reads } : {}) });
       if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) eligible = new Set(answer.body.eligible);
@@ -431,7 +440,7 @@ function createSelectionRouter(deps = {}) {
   async function select(row, claims, variantId) {
     if (!['choosing', 'verified', 'review_required'].includes(row.phase)) throw new Refusal(409, 'stale');
     const old = cache.get(row.selection_id);
-    const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true });
+    const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true, doors: false });
     const variant = fresh.choices.find((c) => c.id === variantId);
     if (!variant) throw new Refusal(400, 'invalid');
     const before = old && old.product.model.rows.find((r) => r.id === variantId);
@@ -471,7 +480,7 @@ function createSelectionRouter(deps = {}) {
       const quote = isPlainObject(row.data) && isPlainObject(row.data.quote) ? row.data.quote : null;
       if (row.phase !== 'verified' || !quote || !(row.offer_expires_at > Math.floor(now() / 1000))) throw new Refusal(409, 'stale');
       const old = cache.get(row.selection_id);
-      const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true });
+      const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true, doors: false });
       const variant = fresh.choices.find((c) => c.id === quote.variant_id);
       const before = old && old.product.model.rows.find((r) => r.id === quote.variant_id);
       const after = fresh.model.rows.find((r) => r.id === quote.variant_id);

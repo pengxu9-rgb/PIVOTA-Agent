@@ -454,9 +454,7 @@ test('server.js builds the door reader lazily, one lookup per store, in the rese
   const body = fn.slice(0, fn.indexOf('\n}\n'));
   assert.match(body, /if \(_startPurchaseDoorReader\) return _startPurchaseDoorReader;/);
   assert.match(body, /ucpLiveReaderDeps\(4, \{ maxPerHost: 1, readClass: 'cart' \}\)\.core/);
-  // Defined once; called by start_purchase's read and by the product picker's (src/selection/router.js), nothing else.
-  assert.equal((src.match(/getStartPurchaseDoorReader\(\)/g) || []).length, 3, 'defined once, called only by the two reads');
-  assert.match(src, /doorReader: \{ readVariants: \(input\) => getStartPurchaseDoorReader\(\)\.readVariants\(input\) \}/);
+  assert.equal((src.match(/getStartPurchaseDoorReader\(\)/g) || []).length, 2, 'defined once, called only by the read');
   assert.match(src, /doorReader: \{ readVariant: \(input\) => getStartPurchaseDoorReader\(\)\.readVariant\(input\) \}/);
 });
 

@@ -28,16 +28,17 @@
  * MANY VARIANTS (`readVariants`, the product picker's eligibility: src/selection/router.js). The same read for every
  * variant a page shows, in lookups of at most LOOKUP_CHUNK ids (the store's own limit, ./ucpLiveOfferRead.js
  * MAX_IDS_PER_LOOKUP), one after another, all inside ONE `budgetMs`: an id whose lookup did not finish, failed or said
- * nothing about it gets no block. Each block is exactly the one `readVariant` would have sent for that id.
+ * nothing about it gets no block. Each block is exactly the one `readVariant` would have sent for that id. It logs ONE
+ * line for the whole read (counts and a reason), never a line per variant.
  */
 
-const { normalizeProductHandle, numericVariantId, parseLookup } = require('./ucpLiveOfferRead');
+const { MAX_IDS_PER_LOOKUP, normalizeProductHandle, numericVariantId, parseLookup } = require('./ucpLiveOfferRead');
 const { currencyExponent } = require('./merchantVariantSource');
 
 const DOOR_READ_SOURCE = 'ucp_lookup_catalog';
 const DEFAULT_BUDGET_MS = 2500;
-/** Ids per lookup_catalog call (./ucpLiveOfferRead.js MAX_IDS_PER_LOOKUP). */
-const LOOKUP_CHUNK = 10;
+/** Ids per lookup_catalog call: the store's own limit, as every other live read sends it. */
+const LOOKUP_CHUNK = MAX_IDS_PER_LOOKUP;
 /** The most variants one `readVariants` asks about (the backend's eligibility list: 100). */
 const MAX_READ_VARIANTS = 100;
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
@@ -63,10 +64,11 @@ function minorOf(amount, currency) {
  *   and shared backoff apply to this read as to every other live read.
  */
 function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs = DEFAULT_BUDGET_MS, log } = {}) {
-  const note = (outcome, fields) => {
+  const noteOne = (outcome, fields) => {
     if (typeof log !== 'function') return;
     try { log('start_purchase_door_read', { outcome, ...fields }); } catch { /* a log never costs the read */ }
   };
+  const note = noteOne;
 
   /** One read; the `door_read` block, or null (nothing learned). */
   async function readVariant({ host, variantId, country } = {}) {
@@ -109,8 +111,9 @@ function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs 
     return blockFor(parsed, { host: h, market, id, readAt: new Date(now()).toISOString(), ms });
   }
 
-  /** What the store said about ONE id in a parsed answer: its `door_read` block, or null. */
-  function blockFor(parsed, { host: h, market, id, readAt, ms }) {
+  /** What the store said about ONE id in a parsed answer: its `door_read` block, or null. `quiet`: no log line. */
+  function blockFor(parsed, { host: h, market, id, readAt, ms, quiet = false }) {
+    const note = quiet ? () => {} : noteOne;
     const base = { source: DOOR_READ_SOURCE, host: h, market, variant_id: id };
     const live = parsed.variants.get(id);
     if (!live) {
@@ -177,7 +180,7 @@ function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs 
         if (parsed.error) { reason = 'error_in_answer'; return; }
         const readAt = new Date(now()).toISOString();
         for (const id of chunk) {
-          const block = blockFor(parsed, { host: h, market, id, readAt, ms: now() - started });
+          const block = blockFor(parsed, { host: h, market, id, readAt, ms: now() - started, quiet: true });
           if (block) out[id] = block;
         }
       }

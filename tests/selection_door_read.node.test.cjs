@@ -136,10 +136,11 @@ const PDP = 'https://shop.example/products/glow-serum';
 const T0 = 1_800_000_000_000;
 const READ = (v) => ({ source: DOOR_READ_SOURCE, host: 'shop.example', market: 'US', variant_id: v, outcome: 'found' });
 
-function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => [v, READ(v)])) } = {}) {
+function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => [v, READ(v)])), merchantDomain = 'shop.example',
+  productUrl = PDP, doorReader: realReader = null, ids: variantIds = ['101', '102'] } = {}) {
   const row = {
     selection_id: SEL, agent_id: AGENT, gateway_user_ref: USER, status: 'awaiting_buyer', phase: 'choosing', version: 1,
-    expires_at: T0 / 1000 + 86400, merchant_domain: 'shop.example', product_url: PDP, suggested_variant_id: null,
+    expires_at: T0 / 1000 + 86400, merchant_domain: merchantDomain, product_url: productUrl, suggested_variant_id: null,
     purchase_id: null, data: {}, offer_expires_at: null, approval: null,
   };
   const sent = [];
@@ -168,14 +169,15 @@ function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => 
   const product = {
     id: 7001, handle: 'glow-serum', title: 'Glow Serum', options: [{ name: 'Size', position: 1, values: ['30 ml', '50 ml'] }],
     variants: [
-      { id: 101, title: '30 ml', options: ['30 ml'], available: true, price: 2800 },
-      { id: 102, title: '50 ml', options: ['50 ml'], available: true, price: 4200 },
+      { id: Number(variantIds[0]), title: '30 ml', options: ['30 ml'], available: true, price: 2800 },
+      { id: Number(variantIds[1]), title: '50 ml', options: ['50 ml'], available: true, price: 4200 },
     ],
   };
   const fetchStore = async () => ({ status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(product) });
   const doorReader = {
     async readVariants(input) {
       asked.push(input);
+      if (realReader) return realReader.readVariants(input);
       return typeof reads === 'function' ? reads(input.variantIds) : reads;
     },
   };
@@ -192,7 +194,7 @@ function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => 
   async function walk() {
     const opened = await post({ action: 'open', token: launch });
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
-    const picked = await post({ action: 'select', version: opened.body.version, variant_id: '101' }, opened.body.session);
+    const picked = await post({ action: 'select', version: opened.body.version, variant_id: variantIds[0] }, opened.body.session);
     assert.equal(picked.status, 200, JSON.stringify(picked.body));
     const approved = await post({ action: 'approve', version: picked.body.version, confirmed: true }, picked.body.session);
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
@@ -242,4 +244,117 @@ test('picker, dial on: only an object block per asked variant goes with eligibil
   const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, reads });
   await p.walk();
   for (const [op, body] of p.sent.filter(([o]) => o === 'eligibility')) assert.deepEqual(body.door_reads, { 101: READ('101') }, op);
+});
+
+// ---- review of PIVOTA-Agent#2736: the reader's edges ------------------------------------------------------------
+
+test('many: a budget that runs out mid-list keeps what the store already said (M1: the per-chunk deadline)', async () => {
+  const keep = setTimeout(() => {}, 5000);
+  try {
+    let n = 0;
+    const store = fakeStore();
+    const lookup = store.lookupCatalog.bind(store);
+    store.lookupCatalog = async (endpoint, args) => (++n === 1 ? lookup(endpoint, args) : new Promise(() => {}));
+    const ids = Array.from({ length: 15 }, (_, i) => id(i + 1));
+    const t0 = Date.now();
+    const out = await reader(store, { budgetMs: 150 }).readVariants({ host: HOST, variantIds: ids, country: 'US' });
+    assert.deepEqual(Object.keys(out).sort(), ids.slice(0, 10).sort());
+    assert.ok(Date.now() - t0 < 1000);
+  } finally {
+    clearTimeout(keep);
+  }
+});
+
+test('many: an error inside a 200 says nothing for that lookup and nothing after it (M2)', async () => {
+  let n = 0;
+  const store = fakeStore();
+  const lookup = store.lookupCatalog.bind(store);
+  store.lookupCatalog = async (endpoint, args) => {
+    n += 1;
+    if (n === 2) return toolResult({ products: [], messages: [{ type: 'error', code: 'rate_limited', content: 'slow down' }] });
+    return lookup(endpoint, args);
+  };
+  const ids = Array.from({ length: 25 }, (_, i) => id(i + 1));
+  const out = await reader(store).readVariants({ host: HOST, variantIds: ids, country: 'US' });
+  assert.deepEqual(Object.keys(out).sort(), ids.slice(0, 10).sort());
+  assert.equal(n, 2);
+});
+
+test('many: a core that throws anywhere is an empty answer, never a throw (M3)', async () => {
+  const boom = () => { throw new Error('boom'); };
+  for (const core of [
+    { endpointFor: boom, lookup: async () => ({}) },
+    { endpointFor: async () => 'https://x.example/mcp', lookup: boom },
+    { endpointFor: async () => { throw new Error('async boom'); }, lookup: async () => ({}) },
+  ]) {
+    const r = createStartPurchaseDoorReader({ core, now: () => NOW, budgetMs: 200 });
+    assert.deepEqual(await r.readVariants({ host: HOST, variantIds: [id(1)], country: 'US' }), {});
+  }
+});
+
+test('many: a store with no UCP door is asked nothing more (M12)', async () => {
+  const lookups = [];
+  const core = { endpointFor: async () => null, lookup: async (...a) => { lookups.push(a); return {}; } };
+  const r = createStartPurchaseDoorReader({ core, now: () => NOW, budgetMs: 200 });
+  assert.deepEqual(await r.readVariants({ host: HOST, variantIds: [id(1), id(2)], country: 'US' }), {});
+  assert.deepEqual(lookups, []);
+});
+
+test('many: variants the store answered but nobody asked about are dropped (M14)', async () => {
+  const store = fakeStore();
+  store.lookupCatalog = async (endpoint, { ids }) => toolResult({
+    products: [{ id: 'gid://shopify/Product/9', handle: 'glow-serum', variants: [...ids, gid(id(99))]
+      .map((g) => ({ id: g, price: { amount: 699, currency: 'USD' }, availability: { available: true } })) }],
+    messages: [{ type: 'info', code: 'not_found', content: gid(id(98)) }],
+  });
+  const out = await reader(store).readVariants({ host: HOST, variantIds: [id(1)], country: 'US' });
+  assert.deepEqual(Object.keys(out), [id(1)]);
+});
+
+test('server.js: the picker has its OWN door core (pdp class, its own per-store slot), never start_purchase\'s (F1)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function getSelectionDoorReader()'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.match(body, /if \(_selectionDoorReader\) return _selectionDoorReader;/);
+  assert.match(body, /ucpLiveReaderDeps\(2, \{ maxPerHost: 1, readClass: 'pdp' \}\)\.core/);
+  assert.match(src, /doorReader: \{ readVariants: \(input\) => getSelectionDoorReader\(\)\.readVariants\(input\) \}/);
+  assert.equal((src.match(/getSelectionDoorReader\(\)/g) || []).length, 2, 'defined once, called only by the picker');
+});
+
+// ---- review of PIVOTA-Agent#2736: the picker's edges ------------------------------------------------------------
+
+test('picker, dial on: select and approve ask the door about the pick alone; no fan-out on their re-read (F1)', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' } });
+  await p.walk();
+  // open's view fans out once over the available variants; select and approve each ask about the ONE pick.
+  assert.deepEqual(p.asked.map((a) => a.variantIds), [['101', '102'], ['101'], ['101']]);
+  // and eligibility ran only for that first view (the re-reads keep its hint)
+  assert.equal(p.sent.filter(([op]) => op === 'eligibility').length, 1);
+});
+
+test('picker, dial off: the select and approve re-reads still ask eligibility, as before', async () => {
+  const p = picker({ env: { ...ENV } });
+  await p.walk();
+  assert.ok(p.sent.filter(([op]) => op === 'eligibility').length >= 2);
+});
+
+test('picker: the door is read at the row\'s merchant host, whatever host the product URL spells (M19)', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, merchantDomain: 'shop.example', productUrl: 'https://www.shop.example/products/glow-serum' });
+  await p.walk();
+  assert.ok(p.asked.length > 0);
+  for (const a of p.asked) assert.equal(a.host, 'shop.example');
+});
+
+test('end to end: the REAL reader over a fake door, through the router, is the body the backend gets', async () => {
+  const store = fakeStore();
+  const real = reader(store);
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, merchantDomain: HOST,
+    productUrl: `https://${HOST}/products/glow-serum`, doorReader: real, ids: [id(1), id(2)] });
+  await p.walk();
+  const elig = p.sent.find(([op]) => op === 'eligibility')[1];
+  assert.deepEqual(elig.door_reads, { [id(1)]: foundBlock(id(1)), [id(2)]: foundBlock(id(2)) });
+  assert.deepEqual(p.sent.find(([op]) => op === 'quote')[1].door_read, foundBlock(id(1)));
+  assert.deepEqual(p.sent.find(([op]) => op === 'approve')[1].door_read, foundBlock(id(1)));
 });
