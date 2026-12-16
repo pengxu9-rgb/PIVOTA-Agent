@@ -26,13 +26,13 @@ const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
   product_url: {
     type: "string", maxLength: 2048,
-    description: "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link.",
+    description: "Canonical HTTPS storefront product page. Supply the exact Shopify variant, simple WooCommerce product, or single-SKU BigCommerce product ID separately. Never send a checkout link.",
   },
 };
 export const PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
-  description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     type: "object", additionalProperties: false,
     required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
@@ -108,7 +108,7 @@ export function usesHostedShipping(args) {
 const hostKey = host => host.toLowerCase().replace(/^www\./, "");
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
-// Deliberately narrow first release. Only literal Shopify product paths and an optional same-variant
+// Product routes only. The server must verify the platform, canonical URL and exact item. Optional same-variant
 // selector. Drop tracking params before transport. Reject unknown selectors, including encoded keys,
 // instead of silently removing a choice that could point at a different product.
 function linkSelector(args) {
@@ -116,8 +116,16 @@ function linkSelector(args) {
   if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
       || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
       || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
-  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
+  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
   if (!match || !HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(match[1]) || hostKey(match[1]) !== hostKey(host)) return null;
+  const path = match[2];
+  if (/\/(?:cart|basket|checkout[s]?|checkout-link|order[s]?|admin|api|account|login|logout|wp-admin|wp-json|payment|pay|internal)(?:\/|$)/i.test(path)) return null;
+  const shopify = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i.test(path);
+  const woo = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path);
+  const single = /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
+    && !/^\/(?:wp|cart|basket|checkout|login|logout|account|admin|pay|payment|order|api)-/.test(path);
+  if (!shopify && !woo && !single) return null;
+  if (!shopify && (match[1].toLowerCase() !== hostKey(host) || path.length > 200 || args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {

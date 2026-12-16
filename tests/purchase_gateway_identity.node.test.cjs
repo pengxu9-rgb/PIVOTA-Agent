@@ -198,7 +198,7 @@ test('a real redirect is never followed: the token reaches only the backend that
   assert.equal(elsewhere.length, 0);
 });
 
-test('AgenPaz policy is private to identified Shopify links, never passed through from caller headers', async () => {
+test('AgenPaz policy is private to identified storefront links, never passed through from caller headers', async () => {
   const header = 'X-Pivota-AgenPaz-Policy';
   for (const token of [TOKEN, null]) {
     const { client, rec } = agentClient(identity(token), {
@@ -214,9 +214,9 @@ test('AgenPaz policy is private to identified Shopify links, never passed throug
     await client.preparePurchase({ ...prepareBody, market_country: 'CA' });
     await client.preparePurchase({ ...prepareBody, variant_id: undefined });
     for (const [i, call] of rec.calls.entries()) {
-      assert.equal(call.headers[header], token && i < 2 ? 'shopify-link-v1' : undefined);
+      assert.equal(call.headers[header], token && i < 2 ? 'storefront-link-v2' : undefined);
       assert.equal(call.headers[header.toLowerCase()], undefined);
-      assert.ok(!call.init.body.includes('shopify-link-v1'));
+      assert.ok(!call.init.body.includes('storefront-link-v2'));
     }
   }
 });

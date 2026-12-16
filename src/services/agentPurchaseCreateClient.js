@@ -120,7 +120,7 @@ function refusalMarkets(body) {
 // policy header from an inbound request or add an eligibility claim to tool input.
 const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
 
-function isShopifyPurchaseLink(body, prepare) {
+function isStorefrontPurchaseLink(body, prepare) {
   if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
     || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
     || typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)
@@ -229,8 +229,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     let sent = body;
     if (identity) {
       headers[GATEWAY_IDENTITY_HEADER] = identity;
-      if (linkRequest && isShopifyPurchaseLink(body, prepare)) {
-        headers[AGENPAZ_POLICY_HEADER] = 'shopify-link-v1';
+      if (linkRequest && isStorefrontPurchaseLink(body, prepare)) {
+        headers[AGENPAZ_POLICY_HEADER] = 'storefront-link-v2';
       }
     }
     if (doorRead) {
@@ -245,7 +245,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // First-sight links may need both relay discovery and a separate live product read.
+    // Keep explicit caller budgets and all legacy paths unchanged.
+    const budget = headers[AGENPAZ_POLICY_HEADER] && deps.timeoutMs == null ? 7500 : timeoutMs;
+    const timer = setTimeout(() => controller.abort(), budget);
     let status;
     let parsed;
     try {

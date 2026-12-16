@@ -56618,6 +56618,18 @@ registerCommerceUcpRoutes();
 registerCommerceUcpMcpRoute();
 registerUcpOrderWebhookRoutes();
 registerUcpBuyerAgentProfileRoute();
+{
+  const discover = require('./services/agenpazDiscovery').discoveryHandler();
+  app.post('/internal/agenpaz/v1/discover', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await discover({ headers: req.headers, body: req.body });
+      return res.status(result.status).json(result.body || {});
+    } catch {
+      return res.status(503).json({});
+    }
+  });
+}
 registerUcpWarmHandoffInternalRoute();
 require('./services/magentoShopperRoute').registerMagentoShopperRoutes(app);
 const magentoGuestCartHandler = require('./services/magentoGuestCartRoute').createMagentoGuestCartHandler();
