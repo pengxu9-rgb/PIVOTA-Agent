@@ -50,7 +50,7 @@ function request(a) {
     };
     return chain;
   };
-  return { get: verb('get'), post: verb('post') };
+  return { get: verb('get'), head: verb('head'), post: verb('post') };
 }
 
 const SECRET = 'route-test-secret-for-agenpas-0123456789';
@@ -196,6 +196,31 @@ test('page: a ?t= query is not read (same shell, whatever it holds); bad id -> f
   assert.match(badId.text, /isn&#39;t valid|isn't valid/);
   const noSecret = await request(app({ env: { ...ENV_ON, AGENPAS_LINK_SECRET: '' } })).get(`/agenpas/p/${PID}`);
   assert.equal(noSecret.status, 503);
+});
+
+test('repeated crawler HEAD and GET requests for Review and pay leave the buyer link usable and consent untouched', async () => {
+  const reader = recordingReader();
+  let writes = 0;
+  const a = express();
+  a.use(createAgenpasRouter({ reader, consentWriter: { async record() { writes++; } },
+    env: ENV_ON, now: () => NOW }));
+  const { url } = mintAgenpasLink({ ...CLAIMS, env: ENV_ON, now: NOW,
+    preview: { merchant: 'shop.example', quantity: 1, step: 'pay' } });
+  const link = new URL(url);
+  const path = link.pathname + link.search;
+  for (const method of ['head', 'get', 'get']) {
+    const page = await request(a)[method](path).set('User-Agent', 'Applebot/0.1');
+    assert.equal(page.status, 200);
+    if (method === 'head') continue;
+    assert.ok(page.text.includes('<meta property="og:description" content="Review and pay">'));
+    assert.ok(page.text.includes(`<meta property="og:image" content="${AUD}/agenpas/assets/agenpaz-card-pay-white-1200x630.png">`));
+    assert.ok(page.text.includes('<meta property="og:title" content="shop.example · 1 item">'));
+  }
+  assert.equal(reader.calls.length, 0);
+  const grant = new URLSearchParams(link.hash.slice(1)).get('t');
+  assert.equal((await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', grant)).status, 200);
+  assert.equal(reader.calls.length, 1);
+  assert.equal(writes, 0);
 });
 
 test('chat previews share only the purchase summary and tapping still opens the buyer checkout', async () => {

@@ -369,22 +369,22 @@ function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
 
 // Only the owner-scoped purchase read supplies public preview fields. The checkout projector validates the
 // seller domain, quantity and currency, and distinguishes a seller quote from Pivota's approval allowance.
-function agenpasMintInput(purchaseId, ctx, purchase) {
+function agenpasMintInput(purchaseId, ctx, purchase, hostedStart) {
   const input = { purchaseId, agentId: ctx && ctx.agent_id, userRef: ctx && ctx.user_ref };
   // The preview is optional: a purchase it cannot be built from still gets its buyer link, with no preview.
   try {
-    return previewMintInput(input, purchase);
+    return previewMintInput(input, purchase, hostedStart);
   } catch {
     return input;
   }
 }
 
-function previewMintInput(input, purchase) {
+function previewMintInput(input, purchase, hostedStart) {
   if (!purchase?.detail) return input;
   const view = agenpasView.projectPurchaseView(purchase, { purchaseId: input.purchaseId });
   if (!view.merchant_domain) return input;
   // The chat card's step: the screen this link opens on, as the page will draw it (cards.js).
-  const preview = { merchant: view.merchant_domain, step: agenpasCards.cardStepForPurchase(purchase, { purchaseId: input.purchaseId }) };
+  const preview = { merchant: view.merchant_domain, step: agenpasCards.cardStepForPurchase(purchase, { purchaseId: input.purchaseId, hostedStart }) };
   if (view.quantity !== null) preview.quantity = view.quantity;
   if (view.currency && view.state === "completed" && view.amounts.final_total_minor !== null) {
     Object.assign(preview, { totalMinor: view.amounts.final_total_minor, currency: view.currency });
@@ -1056,7 +1056,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (heldForReconciliation(out)) return out;
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
-    return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx) : out;
+    const hostedStart = sessionContext?.hosted_purchase === true && usesProductLink(toolArgs);
+    return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx, hostedStart) : out;
   }
 
   /**
@@ -1066,9 +1067,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
    * the money filter on purpose: the link is ours, its token is a purchase-scoped grant meant for the buyer, and a
    * scrub of its query would break the link.
    */
-  function withAgenpasUrl(out, agenpasLink, ctx) {
+  function withAgenpasUrl(out, agenpasLink, ctx, hostedStart = false) {
     if (!agenpasLink || typeof agenpasLink.mint !== "function" || !isPlainObject(out)) return out;
-    const input = agenpasMintInput(out.order_id, ctx, out);
+    const input = agenpasMintInput(out.order_id, ctx, out, hostedStart);
     // CONSENT GATED (AGENPAS_CONSENT_ENABLED on, and the backend withheld the partner's page until the buyer accepts
     // the terms: `next_action.consent_required` and no URL), or a step on the AgenPas page itself (the A2A card choice,
     // `kind: "card_choice"`; isAgenpasPageAction). The buyer's way on is THIS link, so it also goes in the action's

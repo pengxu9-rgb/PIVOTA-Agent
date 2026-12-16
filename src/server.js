@@ -35703,6 +35703,9 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // A listed synthetic caller is shown only the tools it may call: an LLM simulator would otherwise
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
+            if (req.body?.method === 'tools/list') {
+              out = mcpPurchaseIdentity.purchaseClientTools(out, { req, outcome: mcpOAuthOutcome, door });
+            }
             // Marked before the heartbeat can write it raw (a no-op outside the sandbox).
             out = markSandboxRpcOutcome(out);
             toolCallRecorder?.recordRpcResponse(out);
