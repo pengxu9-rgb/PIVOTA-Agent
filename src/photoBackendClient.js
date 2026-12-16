@@ -383,27 +383,80 @@ async function requestPhotoDownloadUrl({ baseUrl, authHeaders, uploadId, timeout
   };
 }
 
+// The eight 16-bit words of an IPv6 address (any spelling net.isIP accepts, including an
+// embedded dotted IPv4 tail and a zone id), or null.
+function ipv6Words(address) {
+  let s = String(address).split('%')[0];
+  const dotted = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (dotted) {
+    const p = dotted.slice(1).map(Number);
+    if (p.some((n) => n > 255)) return null;
+    s = s.slice(0, dotted.index) + ((p[0] << 8) | p[1]).toString(16) + ':' + ((p[2] << 8) | p[3]).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0) return null;
+  const words = [...head, ...Array(fill).fill('0'), ...tail].map((w) => (/^[0-9a-f]{1,4}$/i.test(w) ? parseInt(w, 16) : NaN));
+  return words.length === 8 && words.every(Number.isInteger) ? words : null;
+}
+
+function embeddedIpv4(hi, lo) {
+  return [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
+}
+
 function isPrivateIpAddress(address) {
   const ip = trimString(address).toLowerCase();
   const version = net.isIP(ip);
   if (version === 4) {
     const parts = ip.split('.').map((p) => Number(p));
     if (parts.length !== 4 || parts.some((p) => !Number.isFinite(p))) return true;
-    const [a, b] = parts;
+    const [a, b, c] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 198 && (b === 18 || b === 19)) return true;
+    // IETF protocol assignments (192.0.0.0/24) and the documentation nets TEST-NET-1/2/3
+    // (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, RFC 5737): never a real public server.
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    // The 6to4 relay anycast (192.88.99.0/24, RFC 7526): a relay, never a server.
+    if (a === 192 && b === 88 && c === 99) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
     if (a >= 224) return true;
     return false;
   }
   if (version === 6) {
-    if (ip === '::1' || ip === '::') return true;
-    if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80')) return true;
-    const mapped = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isPrivateIpAddress(mapped[1]);
+    const w = ipv6Words(ip);
+    if (!w) return true;
+    const zeros = (n) => w.slice(0, n).every((x) => x === 0);
+    const zeros4from = (i) => w.slice(i, 4).every((x) => x === 0);
+    if (zeros(8)) return true; // ::
+    if (zeros(7) && w[7] === 1) return true; // ::1
+    // IPv4-mapped ::ffff:0:0/96, in either spelling: judged as the IPv4 it names.
+    if (zeros(5) && w[5] === 0xffff) return isPrivateIpAddress(embeddedIpv4(w[6], w[7]));
+    // Deprecated IPv4-compatible ::/96: no legitimate public use.
+    if (zeros(6)) return true;
+    // IPv4-translated ::ffff:0:0:0/96 (RFC 2765, SIIT): a translator's address, never a server.
+    if (zeros(4) && w[4] === 0xffff && w[5] === 0) return true;
+    // Discard-only 100::/64 (RFC 6666).
+    if (w[0] === 0x100 && zeros4from(1)) return true;
+    // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215):
+    // a translator would carry the connection to an arbitrary IPv4, private ones included.
+    if (w[0] === 0x64 && w[1] === 0xff9b && (w.slice(2, 6).every((x) => x === 0) || w[2] === 1)) return true;
+    if (w[0] === 0x2001 && w[1] === 0x0db8) return true; // documentation 2001:db8::/32
+    // IETF protocol assignments 2001::/23 (RFC 2928), never a public server: Teredo 2001::/32 (it
+    // tunnels to an arbitrary IPv4), benchmarking 2001:2::/48, ORCHID 2001:10::/28, ORCHIDv2
+    // 2001:20::/28, AMT, AS112 and the anycast service addresses. Registries start at 2001:200::.
+    if (w[0] === 0x2001 && w[1] < 0x200) return true;
+    if ((w[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
+    if ((w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0) return true; // link/site local
+    if ((w[0] & 0xff00) === 0xff00) return true; // multicast
+    if (w[0] === 0x2002) return isPrivateIpAddress(embeddedIpv4(w[1], w[2])); // 6to4 carries an IPv4
     return false;
   }
   return true;

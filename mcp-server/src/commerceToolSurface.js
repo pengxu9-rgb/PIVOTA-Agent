@@ -16,8 +16,8 @@
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
 import {
-  linkRail, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink, withHostedShipping,
-  withProductLinks,
+  guestBrowserGatewayOn, linkRail, PREPARE_PURCHASE, prepareTool, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink,
+  withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
@@ -583,7 +583,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     if (dialect === TOOL_DIALECTS.mcp && toolName === PREPARE_PURCHASE && productLinksEnabled()) {
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, PREPARE_TOOL.inputSchema);
+      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, prepareTool().inputSchema);
       const problems = linkProblems(toolArgs, true);
       if (problems.length) throw argumentProblemsError(PREPARE_PURCHASE, problems);
       const ctx = buildContext(sessionContext);
@@ -1253,19 +1253,19 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   function startPurchaseCallSchema() {
     if (!productLinkPurchaseEnabled(process.env)) return START_PURCHASE_INPUT_SCHEMA;
     return purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)
-      ? HOSTED_LINK_START_TOOL.inputSchema : LINK_START_TOOL.inputSchema;
+      ? hostedLinkStartTool().inputSchema : linkStartTool().inputSchema;
   }
 
   function productLinkStartTool() {
     if (!productLinksEnabled()) return null;
     if (purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)) {
       try {
-        if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return HOSTED_LINK_START_TOOL;
+        if (orchestratedPurchase.agenpasLink.shippingCollectionEnabled?.() === true) return hostedLinkStartTool();
       } catch {
         // An unreadable collection flag must not change the existing full-address flow.
       }
     }
-    return LINK_START_TOOL;
+    return linkStartTool();
   }
 
   // The picker (src/selection): its own settings, and the product-link lane's buyer page, which the hand-off needs.
@@ -1291,7 +1291,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const ingredient = recommendIngredientExclusionFlag.recommendIngredientExclusionEnabled(process.env) ? ingredientExclusionTools : tools;
       const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
       const linkStart = productLinkStartTool();
-      const purchases = linkStart ? [PREPARE_TOOL, linkStart]
+      const purchases = linkStart ? [prepareTool(), linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
       const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
@@ -1358,6 +1358,12 @@ const SELECTION_REFUSAL_COPY = Object.freeze({
 
 const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
 const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
+// The guest-browser lane's wording for the same fields (AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED, read per tools/list
+// and per call through the same function as prepare_purchase and the link gate).
+const GUEST_LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION, true);
+const GUEST_HOSTED_LINK_START_TOOL = withHostedShipping(GUEST_LINK_START_TOOL);
+const linkStartTool = () => (guestBrowserGatewayOn() ? GUEST_LINK_START_TOOL : LINK_START_TOOL);
+const hostedLinkStartTool = () => (guestBrowserGatewayOn() ? GUEST_HOSTED_LINK_START_TOOL : HOSTED_LINK_START_TOOL);
 
 // The hold below, ONLY while the product-link path is on (productLinkPurchaseEnabled: AGENT_PURCHASE_LINK_ENABLED and
 // the orchestrated tool, read per call; src/agenpas/config.js urlPurchaseEnabled is the page's same rule). Off, a

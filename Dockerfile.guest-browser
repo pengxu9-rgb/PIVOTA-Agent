@@ -1,0 +1,10 @@
+FROM mcr.microsoft.com/playwright:v1.62.1-noble
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY src/guestBrowser ./src/guestBrowser
+COPY src/photoBackendClient.js ./src/
+COPY src/services/publicOnlyConnectProxy.js src/services/declaredUserAgent.js ./src/services/
+ENV NODE_ENV=production
+USER pwuser
+CMD ["node", "src/guestBrowser/server.js"]
