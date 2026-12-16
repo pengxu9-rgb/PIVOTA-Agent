@@ -230,7 +230,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (identity) {
       headers[GATEWAY_IDENTITY_HEADER] = identity;
       if (linkRequest && isStorefrontPurchaseLink(body, prepare)) {
-        headers[AGENPAZ_POLICY_HEADER] = 'guest-card-v3';
+        headers[AGENPAZ_POLICY_HEADER] = 'guest-cart-v4';
       }
     }
     if (doorRead) {

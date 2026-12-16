@@ -26,7 +26,7 @@ const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
   product_url: {
     type: "string", maxLength: 2048,
-    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. Never send a checkout link.",
+    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. AgenPaz can build a cart after buyer approval. Never send a checkout link, cookies or form fields.",
   },
 };
 export const PREPARE_TOOL = {
@@ -119,13 +119,13 @@ function linkSelector(args) {
   const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+(?:\.html)?\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
   if (!match || !HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(match[1]) || hostKey(match[1]) !== hostKey(host)) return null;
   const path = match[2];
-  if (/\/(?:cart|basket|checkout[s]?|checkout-link|order[s]?|admin|api|account|login|logout|wp-admin|wp-json|payment|pay|internal)(?:\/|$)/i.test(path)) return null;
+  if (/\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i.test(path)) return null;
   const shopify = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i.test(path);
   const woo = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path);
   const single = /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
     && !/^\/(?:wp|cart|basket|checkout|login|logout|account|admin|pay|payment|order|api)-/.test(path);
-  const structured = /^\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+(?:\.html)?\/?$/.test(path)
-    && !/\/(?:cart|checkout|login|logout|account|admin|pay|payment|order|api)(?:[-./]|$)/i.test(path);
+  const structured = /\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+/.test(path)
+    || /(?:\.html|\/[^/]+\/p)\/?$/.test(path);
   if (!shopify && !woo && !single && !structured) return null;
   if (!shopify && (match[1].toLowerCase() !== hostKey(host) || path.length > 200 || args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {

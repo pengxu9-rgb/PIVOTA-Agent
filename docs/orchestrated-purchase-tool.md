@@ -214,7 +214,7 @@ approved partner agents such as Chance.ai. A partner still needs its own API key
 and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
 OAuth client. An agent name or a seller URL grants no access.
 
-On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-card-v3`
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-cart-v4`
 alongside its purchase OIDC identity for US product-link preview and USD
 A2A link-policy create. The header identifies the contract version. Only the
 backend decides eligibility and only for explicitly approved agents. The
@@ -237,14 +237,20 @@ call for this path. This version has no discovery endpoint, shared discovery
 secret, protocol census or merchant relay prerequisite.
 
 Use a clean canonical product URL. The backend supports exact Shopify variants,
-simple WooCommerce products, single-SKU BigCommerce products and platform-neutral
-pages that bind the numeric SKU to a supported same-store checkout link in
-a [Schema.org Offer](https://schema.org/checkoutPageURLTemplate). Use product
-paths such as `/p/<slug>`, `/item/<slug>` or `/shop/<slug>`. The merchant page
-supplies the checkout template. A tool caller may never supply it. Ambiguous
-offers, unsupported platforms without a usable link, merchant blocks and
-known login or card restrictions are refused.
+simple WooCommerce products, single-SKU BigCommerce products and verified
+platform-independent Product and Offer markup. A checkout template is optional.
+The backend can bind a single add-to-cart form instead. Examples include
+`/p/<slug>`, `/shop/<category>/<slug>` and `/catalog/product/<slug>.html`.
+Never send cart fields, cookies, checkout URLs or authentication tokens in a tool
+argument. The partner receives a verified merchant checkout URL internally.
+Return only the original AgenPaz buyer URL.
 
-Keep grants empty until the gateway, web and worker support guest-card-v3.
+The worker constructs deferred carts only after buyer authorization. A price
+preview or a successful start cannot establish that a store permits a portable
+checkout. A changed selection, challenge, cookie-dependent handoff, unverifiable
+cart or login requirement stops the attempt. Never create a replacement
+purchase to bypass such a refusal. No gateway setting enables a backend adapter.
+
+Keep grants empty until the gateway, web and worker support guest-cart-v4.
 Verify signed-in ChatGPT and partner previews separately on stores with no
 protocol profiles. Stop before start for explicit approval of the item and price.
