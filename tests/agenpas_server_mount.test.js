@@ -86,6 +86,7 @@ const KEYS = [
   'AGENPAS_CONSENT_ENABLED', 'AGENPAS_LEGAL_HOSTS', 'AGENPAS_RAILS', 'AGENPAS_INTERNAL_CONSENT_KEY',
   'AGENPAS_CARD_PICKER_ENABLED',
   'AGENT_PRODUCT_SELECTION_ENABLED', 'AGENT_SELECTION_LINK_SECRET', 'AGENPAS_INTERNAL_SELECTION_KEY',
+  'AGENT_PRODUCT_BASKET_ENABLED',
 ];
 const PID = 'ap_000000000000000000000001';
 
@@ -574,6 +575,63 @@ describe('AgenPas routes in the gateway app', () => {
       expect(form.status).toBe(415);
       const big = await rawPost(app, API, JSON.stringify({ action: 'open', token: 'x'.repeat(6000) }));
       expect(big.status).toBe(413);
+    });
+  });
+
+  describe('the basket page and API on the real server (AGENT_PRODUCT_BASKET_ENABLED): the host guard admits them', () => {
+    const BSK = 'bsk_000000000000000000000001';
+    const API = `/agenpaz/api/b/${BSK}`;
+    const PAGE = `/agenpaz/b/${BSK}`;
+    const rawPost = (app, path, bodyText) => rawRequest(app,
+      `POST ${path} HTTP/1.1\r\nHost: agenpas.example\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(bodyText)}\r\nOrigin: https://agenpas.example\r\nConnection: close\r\n\r\n${bodyText}`);
+    const configure = ({ basket = '1' } = {}) => {
+      process.env.AGENT_PRODUCT_SELECTION_ENABLED = '1';
+      process.env.AGENT_SELECTION_LINK_SECRET = 'selection-server-mount-secret-0123456789ab';
+      process.env.AGENPAS_INTERNAL_SELECTION_KEY = 's'.repeat(40);
+      process.env.AGENT_PRODUCT_BASKET_ENABLED = basket;
+    };
+    beforeEach(() => {
+      process.env.AGENPAS_ENABLED = '1';
+      process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+      process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    });
+
+    test('dial off (the picker on): the front guard refuses the basket page, its assets and its API', async () => {
+      configure({ basket: '0' });
+      const app = require('../src/server');
+      for (const p of [PAGE, '/agenpas/assets/basket.js', '/agenpas/assets/basket.css']) {
+        const res = await rawGet(app, p, 'agenpas.example');
+        expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+      }
+      const post = await rawPost(app, API, '{"action":"read"}');
+      expect([post.status, post.headers['x-agenpas-guard']]).toEqual([404, 'front']);
+    });
+
+    test('on: the guard admits exactly the page, its two assets and the API POST, and the router answers them', async () => {
+      configure();
+      const app = require('../src/server');
+      const routed = await rawPost(app, API, '{"action":"read"}');
+      expect(routed.status).toBe(401);
+      expect(routed.headers['x-agenpas-guard']).toBeUndefined();
+      expect(JSON.parse(routed.body)).toEqual({ error: 'link_invalid', reason: 'invalid' });
+      const html = await rawGet(app, PAGE, 'agenpas.example');
+      expect([html.status, html.headers['x-agenpas-guard']]).toEqual([200, undefined]);
+      expect(html.headers['content-security-policy']).toContain("script-src 'self'");
+      for (const p of ['/agenpas/assets/basket.js', '/agenpas/assets/basket.css']) {
+        expect([p, (await rawGet(app, p, 'agenpas.example')).status]).toEqual([p, 200]);
+      }
+      for (const p of [`${API}/`, `${API}%2f`, '/agenpaz/api/b/bsk_00000000000000000000000G', `${API}/approve`,
+        '/agenpas/api/b/bsk_000000000000000000000001', PAGE]) {
+        const res = await rawPost(app, p, '{}');
+        expect([p, res.status, res.headers['x-agenpas-guard']]).toEqual([p, 404, 'front']);
+      }
+      for (const p of [`${PAGE}/`, '/agenpaz/b/bsk_0000', `${PAGE}%2f..`, '/agenpas/b/bsk_000000000000000000000001',
+        '/agenpas/assets/basket.mjs']) {
+        const res = await rawGet(app, p, 'agenpas.example');
+        expect([p, res.status]).toEqual([p, 404]);
+      }
+      const get = await rawGet(app, API, 'agenpas.example');
+      expect([get.status, get.headers['x-agenpas-guard']]).toEqual([404, 'front']);
     });
   });
 

@@ -36,6 +36,7 @@ const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = requ
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 const PRODUCT_SELECTIONS_PATH = '/agent/v2/commerce/product-selections';
+const BASKETS_PATH = '/agent/v2/commerce/baskets';
 
 /*
  * THE GATEWAY'S OWN IDENTITY on EVERY purchase POST (create and prepare): src/services/gatewayPurchaseIdentity.js, on
@@ -406,12 +407,64 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return { kind: KIND.unavailable, code, http_status: status };
   }
 
-  return { startPurchase, preparePurchase, createProductSelection, hasCallerCredentials, timeoutMs };
+  /**
+   * The partner's basket (pivota-backend POST /agent/v2/commerce/baskets, ADR-035 D7), with the same credentials as
+   * the selection create. Opens no purchase. Outcomes: accepted {basket, created} (201 created, 200 the reference's
+   * existing basket) | refused {code, http_status} (a named 4xx: 409 idempotency_conflict, a store refusal when every
+   * store failed, 400 invalid_request) | not_available (404) | rejected (401) | unauthenticated | unavailable {code}.
+   */
+  async function createBasket(body) {
+    const headers = requestHeaders();
+    if (!headers) return { kind: KIND.unauthenticated };
+    if (!baseUrl || typeof fetchImpl !== 'function') return { kind: KIND.unavailable, code: 'unconfigured' };
+    if (!isPlainObject(body)) return { kind: KIND.unavailable, code: 'invalid_body' };
+    const identity = await gatewayIdentityToken(gatewayIdentity);
+    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let status;
+    let parsed;
+    try {
+      const res = await fetchImpl(`${baseUrl}${BASKETS_PATH}`, {
+        method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal, redirect: 'error',
+      });
+      status = Number(res && res.status);
+      let text = '';
+      try {
+        text = typeof res.text === 'function' ? await res.text() : '';
+      } catch {
+        text = '';
+      }
+      parsed = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
+    } catch (err) {
+      const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
+      log('warn', { outcome: KIND.unavailable, code, op: 'basket' });
+      return { kind: KIND.unavailable, code };
+    } finally {
+      clearTimeout(timer);
+    }
+    if ((status === 200 || status === 201) && isPlainObject(parsed) && typeof parsed.basket_id === 'string') {
+      return { kind: KIND.accepted, basket: parsed, created: status === 201 };
+    }
+    const reason = canonicalBackendReasonCode(status, parsed);
+    if (status === 401) return { kind: 'rejected' };
+    if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
+    if (status >= 400 && status < 500 && status !== 404 && reason) {
+      log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'basket' });
+      return { kind: KIND.refused, code: reason, http_status: status };
+    }
+    const code = reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`);
+    log('warn', { outcome: KIND.unavailable, code, http_status: status, op: 'basket' });
+    return { kind: KIND.unavailable, code, http_status: status };
+  }
+
+  return { startPurchase, preparePurchase, createProductSelection, createBasket, hasCallerCredentials, timeoutMs };
 }
 
 module.exports = {
   AGENT_PURCHASES_PATH,
   PRODUCT_SELECTIONS_PATH,
+  BASKETS_PATH,
   GATEWAY_IDENTITY_HEADER,
   CREATE_REFUSALS,
   LINK_REFUSALS,

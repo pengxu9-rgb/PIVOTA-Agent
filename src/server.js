@@ -39648,6 +39648,19 @@ app.use(require('./selection/router').createSelectionRouter({
   mintCheckoutLink: (input) => require('./agenpas/link').mintAgenpasUrl(input),
   logger,
 }));
+// The basket page (ADR-035 D7, src/basket/router.js), on the AgenPas host: dark unless AGENT_PRODUCT_BASKET_ENABLED
+// and everything the picker needs are set (read per request). The same dedicated internal key as the picker, for the
+// backend's internal basket routes. Store reads go through the merchant door fetch.
+app.use(require('./basket/router').createBasketRouter({
+  imageFetcher: agenpasImageFetcher,
+  backend: require('./basket/backend').createBasketBackend({
+    baseUrl: PIVOTA_API_BASE,
+    fetchImpl: privateBackendHop.wrapFetch(),
+    internalKey: () => require('./selection/config').internalKey(),
+    logger,
+  }),
+  logger,
+}));
 // …and on the AgenPas host an /agenpas path the router did not serve goes no further.
 app.use(agenpasHostGuard.back);
 
