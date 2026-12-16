@@ -466,6 +466,20 @@ test('picker, dial on: a changed set of variants on the re-read has no hint (unk
   assert.equal(byId['103'], null);
 });
 
+test('picker, dial on: the same NUMBER of variants with a different one among them has no hint either', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' } });
+  const opened = await p.post({ action: 'open', token: mintSelectionToken({ kind: KIND.launch, selectionId: SEL, agentId: AGENT, userRef: USER, aud: ORIGIN, secret: SECRET, now: T0 }) });
+  const replaced = p.product.variants.find((v) => String(v.id) === '102');
+  replaced.id = 103; // the store swapped one variant for another between the view and the pick: still two
+  const picked = await p.post({ action: 'select', version: opened.body.version, variant_id: '101' }, opened.body.session);
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const edit = await p.post({ action: 'edit', version: picked.body.version }, picked.body.session);
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  const byId = Object.fromEntries(edit.body.choices.map((c) => [c.id, c.checkout]));
+  assert.deepEqual(byId, { 101: null, 103: null });
+  assert.equal(p.eligibilityAsked.length, 1);
+});
+
 test('picker, dial on: a quote or approve reads the pick on the reader\'s own pick slot when it has one', async () => {
   const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, withPick: true });
   await p.walk();
