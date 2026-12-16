@@ -278,7 +278,8 @@ test('start_purchase on another rail: no agenpas_url, even with links on (AgenPa
   const without = await build({ createRail: 'reap', withMinter: false });
   await withEnv(ON_ALL, async () => {
     const a = await reap.callTool('start_purchase', args(), SESSION);
-    assert.equal(a.rail_purchase_id, RP);
+    assert.equal(a.order_id, PP);
+    assert.equal(Object.hasOwn(a, 'rail_purchase_id'), false);
     assert.equal(Object.hasOwn(a, 'agenpas_url'), false);
     assert.equal(JSON.stringify(a), JSON.stringify(await without.callTool('start_purchase', args(), SESSION)));
   });

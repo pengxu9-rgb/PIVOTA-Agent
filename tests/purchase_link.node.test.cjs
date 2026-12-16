@@ -313,6 +313,34 @@ test('a held start or owner read exposes polling only, even with a stale actiona
   }
 });
 
+// Both hold exits return early (commerceToolSurface: get_order's and start_purchase's reconciliation-hold returns), so
+// each must still drop what names the payment provider. One call per exit, asserted on its own.
+test('a held answer from either exit names no payment provider', async t => {
+  const { state, call } = await fixture(t);
+  // The read-back is of the purchase start_purchase opened (ap); its body carries every provider-naming field.
+  state.read = [200, {
+    ...purchase, executor: 'rail_managed', rail_state: 'awaiting_approval',
+    reconciliation_required: true, reap_note: 'top', Prava_Ref: 'top',
+    detail: { id: ap, state: 'awaiting_approval', reap_quote_expires_at: '2999-01-01T00:00:00Z', reap_order_id: 'o-1',
+      prava_session: 's-1', rail: 'reap', executor: 'rail_managed', rail_purchase_id: ap, rail_state: 'awaiting_approval',
+      merchant_domain: 'shop.example' },
+  }];
+  const hidden = ['rail', 'executor', 'rail_purchase_id', 'rail_state'];
+  for (const [exit, result] of [['start_purchase', await call('start_purchase', start)], ['get_order', await call('get_order', { order_id: pp })]]) {
+    assert.equal(result.reconciliation_required, true, `${exit}: precondition, the hold exit answered`);
+    assert.equal(result.next_action, undefined, `${exit}: precondition, the hold exit answered`);
+    assert.equal(result.order_id, pp, exit);
+    for (const part of [result, result.detail]) {
+      for (const field of hidden) assert.equal(Object.hasOwn(part, field), false, `${exit}: ${field}`);
+      assert.deepEqual(Object.keys(part).filter(k => /reap|prava/i.test(k)), [], exit);
+    }
+    assert.equal(Object.hasOwn(result.detail, 'id'), false, `${exit}: detail.id`);
+    assert.equal(Object.hasOwn(result.detail, 'state'), false, `${exit}: detail.state`);
+    assert.equal(result.detail.merchant_domain, 'shop.example', exit);
+    assert.doesNotMatch(JSON.stringify(result), /reap|prava|rail_managed|a2a|awaiting_approval|ap_/i, exit);
+  }
+});
+
 test('an already open buyer page switches to checking while held and accepts a later confirmed order', () => {
   const opts = { purchaseId: pp, hostedHosts: ['pay.example'], consentEnabled: true, cardPicker: true, collectShipping: true, reconciliationHold: true };
   const stale = { ...purchase, state: 'awaiting_buyer_authorization',

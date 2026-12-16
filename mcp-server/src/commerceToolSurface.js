@@ -935,10 +935,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // unchanged), so a buyer whose link ran out can be handed a new one. See withAgenpasUrl. Native door only, by
       // construction: the UCP vocabulary has no get_order (UCP_DIALECT_OPERATIONS), so `op.id === "get_order"` is a
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
-      if (purchaseHandoff && heldForReconciliation(sanitized)) return sanitized;
+      if (purchaseHandoff && heldForReconciliation(sanitized)) return partnerPurchaseAnswer(sanitized);
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }
+      // After the link and the hold, which read the rail: the partner's answer names no payment provider.
+      if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized);
       // The door cache's price-freshness side channel survives the sanitizer (which rebuilds the value).
       return priceVerificationFacts.withDoorEarliest(sanitized, priceVerificationFacts.doorEarliestOf(result));
     };
@@ -1056,11 +1058,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });
-    if (heldForReconciliation(out)) return out;
+    if (heldForReconciliation(out)) return partnerPurchaseAnswer(out);
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
     const hostedStart = sessionContext?.hosted_purchase === true && usesProductLink(toolArgs);
-    return isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx, hostedStart) : out;
+    // After the link, which reads the rail: the partner's answer names no payment provider (partnerPurchaseAnswer).
+    return partnerPurchaseAnswer(isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx, hostedStart) : out);
   }
 
   /**
@@ -1383,6 +1386,37 @@ function reconciliationHold(out) {
     if (out.state !== "completed" && part.terminal === true) part.terminal = false;
   }
   return true;
+}
+
+// --- what a partner never sees in a purchase answer ---------------------------------------------------------
+//
+// A partner is never told which payment provider runs its purchase. The backend's unified read names it four ways:
+// `rail` (the provider's own name for the Reap rail), `executor`, and the rail's own id and state
+// (`rail_purchase_id`, `rail_state`). Its `detail` is the rail's own body, so it carries that id and state again
+// (`id`, `state`) and, on the Reap rail, keys named after the provider (`reap_quote_expires_at`, `reap_order_id`).
+// Inside the gateway these decide the buyer's AgenPaz link and the reconciliation hold, so they are dropped only
+// here, on the way out of start_purchase and get_order, after both. No partner-facing contract reads them: the
+// purchase is `order_id`, `status`, `next_action`, `totals`, `poll_after_seconds` (docs/orchestrated-purchase-tool.md).
+// The rail's buyer page in `next_action.action_url` / `detail.hosted_url` is kept: it is where the buyer acts.
+export const PARTNER_HIDDEN_PURCHASE_FIELDS = Object.freeze(["rail", "executor", "rail_purchase_id", "rail_state"]);
+const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
+
+/** The purchase answer as a partner receives it, changed in place (the sanitizer's own fresh copy). */
+export function partnerPurchaseAnswer(out) {
+  if (!isPlainObject(out)) return out;
+  const railId = out.rail_purchase_id;
+  const railState = out.rail_state;
+  for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete out[field];
+  for (const key of Object.keys(out)) if (PROVIDER_NAMED_KEY.test(key)) delete out[key];
+  const detail = out.detail;
+  if (isPlainObject(detail)) {
+    for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete detail[field];
+    for (const key of Object.keys(detail)) if (PROVIDER_NAMED_KEY.test(key)) delete detail[key];
+    // The rail's own id and state under the rail body's names: the same two facts as the fields above.
+    if (detail.id !== undefined && (detail.id === railId || /^(?:rp|ap|sp)_[0-9a-f]{24}$/.test(String(detail.id)))) delete detail.id;
+    if (detail.state !== undefined && railState !== undefined && detail.state === railState) delete detail.state;
+  }
+  return out;
 }
 
 // --- identity ---------------------------------------------------------------------------------------------

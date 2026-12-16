@@ -247,7 +247,9 @@ test('opens the purchase with our row facts and the buyer, then answers in the g
   assert.deepEqual(gets.map((g) => g.path), [`/agent/v2/commerce/purchases/${AP}`]);
   assert.equal(ok.order_id, PP);
   assert.equal(ok.status, 'needs_payment_method');
-  assert.equal(ok.rail, 'a2a');
+  // The partner's answer names no payment provider: the rail's name, executor, id and state stay inside the gateway.
+  for (const field of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) assert.equal(Object.hasOwn(ok, field), false, field);
+  assert.deepEqual(Object.keys(ok.detail), ['hosted_url']);
   assert.equal(ok.source, 'agent_purchase');
   // The rail's page reaches the agent verbatim (query intact) under the handoff key.
   assert.equal(ok.next_action.action_url, CARD_PAGE);
@@ -273,7 +275,10 @@ test('a request the backend handed to Reap is read back by its Reap id', async (
   const ctx = await build({ backend });
   const { ok } = await withEnv(ON, () => call(ctx, args()));
   assert.deepEqual(backend.calls.filter((c) => c.method === 'GET').map((g) => g.path), [`/agent/v2/commerce/purchases/${RP}`]);
-  assert.equal(ok.rail, 'reap');
+  // Read back on the Reap rail, answered under the rail-neutral id, and the answer never names the provider.
+  assert.equal(ok.order_id, PP);
+  for (const field of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) assert.equal(Object.hasOwn(ok, field), false, field);
+  assert.doesNotMatch(JSON.stringify(ok), /reap|prava|rp_/i);
 });
 
 test('an accepted purchase whose read-back fails still answers with its id, never an error', async () => {
@@ -284,7 +289,18 @@ test('an accepted purchase whose read-back fails still answers with its id, neve
   assert.equal(ok.order_id, AP);
   assert.equal(ok.status, 'accepted');
   assert.equal(ok.read_pending, true);
+  assert.equal(Object.hasOwn(ok, 'rail'), false, 'the pending answer names no rail');
   assert.equal(posts(backend).length, 1);
+});
+
+test('a Reap purchase whose read-back fails is answered by its id alone: no rail, no provider name', async () => {
+  const backend = fakeBackend();
+  backend.state.post = { status: 202, body: { purchase_id: RP, status: 'resolving', poll_after_seconds: 60 } };
+  backend.state.get = new Map([[RP, { status: 503, body: { error: 'state_unmapped' } }]]);
+  const ctx = await build({ backend });
+  const { ok } = await withEnv(ON, () => call(ctx, args()));
+  assert.deepEqual(ok, { order_id: RP, purchase_id: RP, status: 'accepted', source: 'agent_purchase', read_pending: true });
+  assert.doesNotMatch(JSON.stringify(ok), /reap|prava/i);
 });
 
 test('the attested email wins over the body one', async () => {
@@ -367,7 +383,9 @@ test('a retry of an unknown outcome is SENT even after our price moved, so the b
   const retry = await withEnv(ON, () => call(ctx, args()));
   assert.equal(posts(backend).length, 2);
   assert.deepEqual(posts(backend)[1].body, posts(backend)[0].body, 'the identical body, so the backend matches the key');
-  assert.equal(retry.ok.rail_purchase_id, AP);
+  assert.deepEqual(backend.calls.filter((c) => c.method === 'GET').map((g) => g.path), [`/agent/v2/commerce/purchases/${AP}`]);
+  assert.equal(retry.ok.order_id, PP);
+  assert.equal(Object.hasOwn(retry.ok, 'rail_purchase_id'), false);
 });
 
 test('a row no cart link can buy is refused by name, nothing sent', async () => {
