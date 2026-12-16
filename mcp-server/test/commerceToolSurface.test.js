@@ -349,3 +349,85 @@ test("get_order: a rail purchase keeps its buyer handoff URL verbatim; a kernel 
   assert.equal(kernelOut.source, "agent_purchase", "precondition: the kernel result carries the claim");
   assert.equal(String(kernelOut.redirect_url).includes("tok_123"), false, "kernel results stay scrubbed");
 });
+
+// A partner is never told which payment provider runs its purchase. The executor's answer (what the gateway reasons
+// with internally) keeps every field; only the surface's answer, the one a partner receives, drops them.
+test("get_order: a partner's purchase answer names no payment provider; the executor's own answer is unchanged", async () => {
+  const PID = "pp_0123456789abcdef01234567";
+  const RID = "rp_0123456789abcdef01234567";
+  const URL = "https://pay.prava.space/approve/abc?token=tok_123&sig=s1";
+  const purchase = {
+    purchase_id: PID, rail: "reap", executor: "rail_managed", rail_purchase_id: RID, state: "awaiting_buyer_authorization",
+    rail_state: "awaiting_approval", created_at: "2026-12-15T00:00:00+00:00", poll_after_seconds: 15,
+    totals: { currency: "USD", our_price_minor: 1399, quoted_total_minor: 1599 },
+    next_action: { type: "open_url", kind: "approval", url: URL, expires_at: "2999-01-01T00:00:00+00:00" },
+    detail: {
+      id: RID, state: "awaiting_approval", merchant_domain: "shop.example", product_name: "Item", quantity: 1,
+      reap_quote_expires_at: "2999-01-01T00:00:00+00:00", reap_order_id: "ord_partner_1", hosted_url: URL,
+      approval_deadline: "2999-01-01T00:00:00+00:00", contact_reentry_required: false,
+    },
+  };
+  const kernel = new SafetyKernel({ upstream: async () => ({}), secret: SECRET, log: quiet });
+  const inner = createCanonicalExecutor({ kernel, upstream: async () => ({}), readAgentPurchase: async () => ({ kind: "accepted", purchase }) });
+  const internal = [];
+  const executor = { execute: async (...a) => { const r = await inner.execute(...a); internal.push(structuredClone(r)); return r; } };
+  const out = await createCommerceToolSurface(executor).callTool("get_order", { order_id: PID }, SESS);
+
+  assert.equal(internal.length, 1);
+  for (const field of ["rail", "executor", "rail_purchase_id", "rail_state"]) {
+    assert.equal(internal[0][field], purchase[field], `internal ${field} unchanged`);
+    assert.equal(Object.hasOwn(out, field), false, `partner ${field}`);
+  }
+  assert.deepEqual(Object.keys(out).sort(), Object.keys(internal[0]).filter((k) => !["rail", "executor", "rail_purchase_id", "rail_state"].includes(k)).sort());
+  assert.deepEqual(out.detail, {
+    merchant_domain: "shop.example", product_name: "Item", quantity: 1, hosted_url: URL,
+    approval_deadline: "2999-01-01T00:00:00+00:00", contact_reentry_required: false,
+  });
+  assert.deepEqual([out.order_id, out.status, out.totals, out.poll_after_seconds], [PID, purchase.state, purchase.totals, 15]);
+  // The buyer's page is kept verbatim: it is where the buyer acts. Nothing else in the answer names the provider.
+  assert.equal(out.next_action.action_url, URL);
+  assert.doesNotMatch(JSON.stringify(out).split(URL).join(""), /reap|prava|rail_managed|rp_/i);
+});
+
+test("partnerPurchaseAnswer: drops only what names the provider, in place, keeping the result's mark", async () => {
+  const { partnerPurchaseAnswer, PARTNER_HIDDEN_PURCHASE_FIELDS } = await import("../src/commerceToolSurface.js");
+  assert.deepEqual([...PARTNER_HIDDEN_PURCHASE_FIELDS], ["rail", "executor", "rail_purchase_id", "rail_state"]);
+  for (const value of [null, undefined, "x", 3, ["rail"]]) assert.equal(partnerPurchaseAnswer(value), value);
+  const MARK = Symbol.for("pivota.commerce.agentPurchaseResult");
+  const answer = {
+    order_id: "pp_0123456789abcdef01234567", rail: "a2a", executor: "rail_managed", rail_purchase_id: "ap_0123456789abcdef01234567",
+    rail_state: "opened", status: "routing", Reap_Note: 1, preparation: "kept", reappear: "kept",
+    detail: { id: "ap_0123456789abcdef01234567", state: "a2a_word_for_another_state", prava_ref: "x", rail: "a2a", shipping_address_required: { fields_missing: ["email"] } },
+  };
+  Object.defineProperty(answer, MARK, { value: true, enumerable: false });
+  const out = partnerPurchaseAnswer(answer);
+  assert.equal(out, answer, "changed in place");
+  assert.equal(out[MARK], true);
+  assert.deepEqual(out, {
+    order_id: "pp_0123456789abcdef01234567", status: "routing", preparation: "kept", reappear: "kept",
+    detail: { state: "a2a_word_for_another_state", shipping_address_required: { fields_missing: ["email"] } },
+  });
+});
+
+// detail.id is the rail's own id when EITHER it has a rail id's shape OR it equals rail_purchase_id. Each half alone.
+test("partnerPurchaseAnswer: a rail-shaped detail.id goes even when it is not rail_purchase_id", async () => {
+  const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
+  for (const [id, railId] of [
+    ["rp_" + "a".repeat(24), undefined], ["ap_" + "b".repeat(24), "ap_" + "c".repeat(24)], ["sp_" + "0123456789abcdef01234567", "rail-own-7"],
+  ]) {
+    const answer = { order_id: "pp_" + "1".repeat(24), detail: { id, merchant_domain: "shop.example" } };
+    if (railId !== undefined) answer.rail_purchase_id = railId;
+    assert.deepEqual(partnerPurchaseAnswer(answer).detail, { merchant_domain: "shop.example" }, id);
+  }
+});
+
+test("partnerPurchaseAnswer: a detail.id equal to rail_purchase_id goes even without a rail id's shape", async () => {
+  const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
+  for (const id of ["rail-own-7", "RP_" + "a".repeat(24), "rp_short", 42]) {
+    const answer = { order_id: "pp_" + "1".repeat(24), rail_purchase_id: id, detail: { id, merchant_domain: "shop.example" } };
+    assert.deepEqual(partnerPurchaseAnswer(answer).detail, { merchant_domain: "shop.example" }, String(id));
+  }
+  // Neither half: an id of the purchase's own detail that is not the rail's stays.
+  const kept = partnerPurchaseAnswer({ rail_purchase_id: "rail-own-7", detail: { id: "line-1" } });
+  assert.deepEqual(kept, { detail: { id: "line-1" } });
+});
