@@ -1,0 +1,276 @@
+# Deploy the PRODUCTION gateway (Cloud Run `gateway`) when a merge to main has been built - and never
+# otherwise. Until this existed the prod gateway was deployed only by hand, by a controller script; this
+# workflow encodes that script's checks. Every step is scripts/deploy/cloud_run_release.sh (one file, shared
+# with deploy-guest-browser.yml, tested by tests/deploy_workflows.node.test.cjs).
+#
+# DARK UNTIL ARMED. Every job is skipped unless the repository variable GATEWAY_DEPLOY_ENABLED is `true`.
+# Set it only after pivota-backend infra/gcp/setup_gateway_deploy_identities.sh has run (it creates the
+# identity and the two gate jobs this uses); before that every run would fail at the auth step.
+# Runbook (turn on, roll back, the hand-gate mapping): pivota-backend
+# docs/runbooks/gateway_and_guest_browser_deploy_workflows.md.
+#
+# ORDER, and every arrow is a `needs:` with no `if: always()`: a gate that a later job can outvote is
+# decoration.
+#   test-gate -> image-gate -> pregate -> deploy (0% candidate, probe, promote) -> verify -> [rollback]
+#
+# TRIGGER. `workflow_run` on "Build gateway image": it fires when the image for a merge exists. Under
+# workflow_run `github.sha` is whatever main is NOW, not the commit that was built, so this file reads the
+# built commit from `github.event.workflow_run.head_sha` (env SHA below) and never `github.sha`. A pending
+# run is replaced by a newer one (one concurrency slot); that newer commit contains the older one, so
+# nothing is skipped - check-commit refuses to move backwards.
+# `workflow_dispatch` deploys any merged commit (a rollback is a dispatch of an older sha) with a reason.
+name: deploy gateway prod
+
+on:
+  workflow_run:
+    workflows: ["Build gateway image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full 40-character commit SHA on main to deploy (an older one rolls back)'
+        required: true
+        type: string
+      reason:
+        description: 'Why this deploy is run by hand (recorded in the log)'
+        required: true
+        type: string
+      emergency:
+        description: 'EMERGENCY ONLY: skip the PR test gate (still reported). Needs a substantive reason.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write   # the OIDC token Workload Identity Federation exchanges
+  actions: read     # backend-idle reads pivota-backend's deploy runs
+  checks: read      # test-gate reads the PR's CI Entrypoint check
+  pull-requests: read
+
+# Two deploys racing on one service can leave traffic on the older one. Queue; never cancel a deploy
+# between its revision and its traffic shift.
+concurrency:
+  group: deploy-prod-gateway
+  cancel-in-progress: false
+
+env:
+  # The commit being shipped reaches shells ONLY as this env value (never `${{ }}` inside `run:`).
+  SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.sha }}
+  MODE: ${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
+  REASON: ${{ inputs.reason }}
+  PROJECT: pivota-prod
+  REGION: us-west1
+  SERVICE: gateway
+  IMAGE_NAME: gateway
+  IMAGE_REGISTRY: us-west1-docker.pkg.dev/pivota-shared
+  # pivota first, then pivota-gateway: pivota-backend infra/gcp/_gateway_image.sh's order and reasoning.
+  IMAGE_REPOS: pivota pivota-gateway
+  PREGATE_JOB: deploy-open-order-pregate
+  PROBE_JOB: deploy-candidate-probe
+  LOG_VIEW: deploy-gate-jobs
+  # /health, not /healthz: Cloud Run's front end answers /healthz itself on run.app URLs.
+  HEALTH_PATH: /health
+  BACKEND_REPO: ${{ vars.BACKEND_REPO || 'pengxu9-rgb/pivota-backend' }}
+  # Optional, names only: a regex of env NAMES that must not exist yet (the hand gate's EXPECT_ENV_ABSENT).
+  EXPECT_ENV_ABSENT: ${{ vars.GATEWAY_EXPECT_ENV_ABSENT }}
+  # The hand gate allowed <=1% 5xx; this workflow's default is ZERO. Raise only by a reviewed variable.
+  MAX_5XX: ${{ vars.GATEWAY_VERIFY_MAX_5XX || '0' }}
+  VERIFY_WINDOW_SECONDS: '600'
+  REQUIRE_TRAFFIC: '1'
+  # Identifiers, not secrets. Created by pivota-backend infra/gcp/setup_gateway_deploy_identities.sh; the
+  # provider accepts ONLY this file on refs/heads/main from this repository (by immutable id).
+  WIF_PROVIDER: projects/371394967380/locations/global/workloadIdentityPools/github-actions/providers/github-gw-deploy
+  DEPLOY_SA: sa-gateway-deploy@pivota-shared.iam.gserviceaccount.com
+  RELEASE: scripts/deploy/cloud_run_release.sh
+
+jobs:
+  test-gate:
+    name: the PR that produced this commit is green
+    # DARK DEFAULT: nothing below runs unless the variable is exactly 'true'. A workflow_run counts only
+    # for a SUCCESSFUL build of a PUSH to main.
+    if: >-
+      vars.GATEWAY_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      EMERGENCY: ${{ (github.event_name == 'workflow_dispatch' && inputs.emergency) && '1' || '0' }}
+      HOLD: ${{ vars.PROD_DEPLOY_HOLD }}
+    steps:
+      # ref: main - the tooling always comes from main, never from the branch a dispatch was started on.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - name: Refuse while a prod hold is set
+        run: |
+          set -euo pipefail
+          if [ -n "${HOLD:-}" ]; then
+            echo "::error::PROD_DEPLOY_HOLD is set: ${HOLD}. Clear the repository variable, then re-run."
+            exit 1
+          fi
+      - name: Record why a dispatch was run
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          [ -n "$(printf '%s' "$REASON" | tr -d '[:space:]')" ] || { echo '::error::the reason input is blank'; exit 1; }
+          echo "manual deploy of $SHA by $GITHUB_ACTOR: $REASON (emergency=$EMERGENCY)"
+      - name: Require the PR's CI Entrypoint to be green
+        run: bash "$RELEASE" test-gate
+
+  image-gate:
+    name: the image for exactly this commit exists (by digest)
+    needs: [test-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      image: ${{ steps.img.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - id: img
+        name: Resolve the image digest (nothing is built here)
+        env:
+          IMAGE_WAIT_SECONDS: '600'
+        run: bash "$RELEASE" resolve-image
+
+  pregate:
+    name: no open A2A/Reap order, no backend deploy in flight
+    needs: [image-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - name: Hold while a pivota-backend deploy is in flight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RELEASE" backend-idle
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Read-only open-order pregate (Cloud Run job; verdict only in this log)
+        run: bash "$RELEASE" pregate
+
+  deploy:
+    name: 0% candidate, probe, promote
+    needs: [test-gate, image-gate, pregate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: gateway-prod
+    outputs:
+      noop: ${{ steps.commit.outputs.noop }}
+      prev_revision: ${{ steps.snap.outputs.prev_revision }}
+      env_count: ${{ steps.snap.outputs.env_count }}
+      env_fingerprint: ${{ steps.snap.outputs.env_fingerprint }}
+      candidate: ${{ steps.cand.outputs.candidate }}
+      candidate_tag: ${{ steps.cand.outputs.candidate_tag }}
+      promoted: ${{ steps.promote.outputs.promoted }}
+      promoted_at: ${{ steps.promote.outputs.promoted_at }}
+    env:
+      IMAGE: ${{ needs.image-gate.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - id: snap
+        name: Snapshot what serves (names and counts only)
+        run: bash "$RELEASE" snapshot
+      - id: commit
+        name: The commit is on main and moves forward
+        env:
+          PREV_COMMIT: ${{ steps.snap.outputs.prev_commit }}
+        run: bash "$RELEASE" check-commit
+      - id: cand
+        if: ${{ steps.commit.outputs.noop != 'true' }}
+        name: Candidate revision at 0% (CONFIG=preserve, by digest)
+        env:
+          PREV_REVISION: ${{ steps.snap.outputs.prev_revision }}
+          ENV_COUNT: ${{ steps.snap.outputs.env_count }}
+          ENV_FINGERPRINT: ${{ steps.snap.outputs.env_fingerprint }}
+        run: bash "$RELEASE" candidate
+      - name: Probe the candidate from inside the VPC (served commit must be this SHA)
+        if: ${{ steps.commit.outputs.noop != 'true' }}
+        env:
+          PROBE_URL: ${{ steps.cand.outputs.candidate_url }}${{ env.HEALTH_PATH }}
+          PROBE_EXPECT_SHA: ${{ env.SHA }}
+        run: bash "$RELEASE" probe
+      - id: promote
+        if: ${{ steps.commit.outputs.noop != 'true' }}
+        name: Promote the candidate to 100%
+        env:
+          CANDIDATE: ${{ steps.cand.outputs.candidate }}
+        run: bash "$RELEASE" promote
+
+  verify:
+    name: watch window, env, commit, zero 5xx
+    needs: [image-gate, deploy]
+    if: ${{ needs.deploy.outputs.noop != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CANDIDATE: ${{ needs.deploy.outputs.candidate }}
+      IMAGE: ${{ needs.image-gate.outputs.image }}
+      ENV_COUNT: ${{ needs.deploy.outputs.env_count }}
+      ENV_FINGERPRINT: ${{ needs.deploy.outputs.env_fingerprint }}
+      PROMOTED_AT: ${{ needs.deploy.outputs.promoted_at }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Verify the new revision over the health window
+        run: bash "$RELEASE" verify
+      - name: Retire stale candidate tags
+        run: bash "$RELEASE" sweep-tags
+
+  rollback:
+    name: route traffic back to the previous revision
+    # The ONE `always()` in this file, and on purpose: it must run when deploy or verify FAILED, but only
+    # once traffic was moved (promoted == 'true').
+    needs: [deploy, verify]
+    if: >-
+      always() &&
+      needs.deploy.outputs.promoted == 'true' &&
+      (needs.deploy.result != 'success' || needs.verify.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PREV_REVISION: ${{ needs.deploy.outputs.prev_revision }}
+      CANDIDATE_TAG: ${{ needs.deploy.outputs.candidate_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Roll back to the revision that served before
+        run: bash "$RELEASE" rollback
