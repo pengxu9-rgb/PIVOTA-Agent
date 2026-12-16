@@ -1,6 +1,7 @@
 # AgenPaz guest browser
 
-The gateway submits authenticated product selectors with `guest-browser-v5`.
+While `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED` is on, the gateway submits
+authenticated product selectors with `guest-browser-v5`.
 The isolated browser process has no MCP tools. Neither the browser nor the HTML
 it renders receives buyer contact data, credentials or card data from Pivota.
 Only the existing payment partner completes checkout.
@@ -32,12 +33,39 @@ Only the existing payment partner completes checkout.
    partner-hosted origin below. Validate rendered price and one-item proof
    on test fixtures. Keep browser support off on timeout, unsupported
    egress or a failed handshake. Do not change modes while orders drain.
-5. Verify web and worker seller controls, token and checkout dials and the
+5. Turn on the gateway flag `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED` only
+   after the backend's browser flags and settings above are on and verified.
+   See "Gateway flag" below.
+6. Verify web and worker seller controls, token and checkout dials and the
    buyer consent flow. Enable the explicitly approved agent IDs last.
    Check ChatGPT OAuth tools/list and prepare_purchase, then independently
    verify Chance.ai buyer JWT preview. Stop before start for buyer approval.
-   To roll back, revoke new grants first. Drain existing purchases and
-   leases with the matching worker and browser before removing the service.
+   To roll back, revoke new grants first, then turn the gateway flag off.
+   Drain existing purchases and leases with the matching worker and browser
+   before removing the service.
+
+## Gateway flag
+
+`AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED` (gateway and MCP service, off by
+default; `1`, `true`, `on` or `yes`, any case) holds the gateway half of the
+lane. It is read per `tools/list` and per call, through one function for the
+listing and the call-time link gate, so they always agree. Off (unset or any
+other value), the gateway is exactly as before the lane:
+
+- `prepare_purchase` keeps its original description, its
+  `openWorldHint: false` annotation and the Shopify-only `product_url` wording,
+  and so does `start_purchase`'s `product_url`.
+- The link gate accepts only Shopify product paths.
+- No `X-Pivota-AgenPaz-Policy` header is sent.
+- The purchase hop keeps the client's own timeout, capped at 5000 ms.
+
+On: storefront product routes (seller and page host compared without
+`www.`), the storefront wording with `openWorldHint: true`, the
+`guest-browser-v5` policy header on an identified storefront link hop and
+its 8500 ms budget (only when no custom timeout is configured).
+
+Activation order: backend browser flags first, then this flag. Turn it off
+first when rolling back.
 
 ## Private wire contract
 

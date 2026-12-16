@@ -31,6 +31,7 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
+const { guestBrowserGatewayEnabled } = require('../config/agenpazGuestBrowserGateway');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 const PRODUCT_SELECTIONS_PATH = '/agent/v2/commerce/product-selections';
@@ -143,6 +144,7 @@ function railOf(purchaseId) {
  *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
+ *   env?: object,  // read per request for AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED; default process.env
  *   logger?: { info?: Function, warn?: Function },
  * }} deps
  */
@@ -227,9 +229,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
     const identity = await gatewayIdentityToken(gatewayIdentity);
     let sent = body;
+    // The guest-browser lane's policy, only while AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED is on (read per request).
+    // Off: no policy header and the client's own capped timeout, exactly as before the lane.
+    const env = deps.env || process.env;
+    const storefrontLink = Boolean(identity) && Boolean(linkRequest) && isStorefrontPurchaseLink(body, prepare);
     if (identity) {
       headers[GATEWAY_IDENTITY_HEADER] = identity;
-      if (linkRequest && isStorefrontPurchaseLink(body, prepare)) {
+      if (storefrontLink && guestBrowserGatewayEnabled(env)) {
         headers[AGENPAZ_POLICY_HEADER] = 'guest-browser-v5';
       }
     }
@@ -247,7 +253,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     // A signed product link can require the native read, a rendered product
     // and the usual admission checks. Keep custom timeouts and other routes unchanged.
-    const budget = headers[AGENPAZ_POLICY_HEADER] && deps.timeoutMs == null ? 8500 : timeoutMs;
+    const budget = storefrontLink && guestBrowserGatewayEnabled(env) && deps.timeoutMs == null ? 8500 : timeoutMs;
     const timer = setTimeout(() => controller.abort(), budget);
     let status;
     let parsed;

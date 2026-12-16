@@ -198,11 +198,13 @@ test('a real redirect is never followed: the token reaches only the backend that
   assert.equal(elsewhere.length, 0);
 });
 
+const GUEST_ON = { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1' };
+
 test('AgenPaz policy is private to identified storefront links, never passed through from caller headers', async () => {
   const header = 'X-Pivota-AgenPaz-Policy';
   for (const token of [TOKEN, null]) {
     const { client, rec } = agentClient(identity(token), {
-      authHeaders: () => ({ ...AUTH, [header]: 'caller', [header.toLowerCase()]: 'caller' }),
+      authHeaders: () => ({ ...AUTH, [header]: 'caller', [header.toLowerCase()]: 'caller' }), env: GUEST_ON,
     });
     const start = { ...linkCreateBody, expected_currency: 'USD' };
     await client.preparePurchase(prepareBody);
@@ -219,4 +221,81 @@ test('AgenPaz policy is private to identified storefront links, never passed thr
       assert.ok(!call.init.body.includes('guest-browser-v5'));
     }
   }
+});
+
+// The abort deadline each POST arms (the client's `setTimeout(() => controller.abort(), budget)`), captured by
+// wrapping the global setTimeout for one awaited call.
+async function deadlines(run) {
+  const real = global.setTimeout;
+  const seen = [];
+  global.setTimeout = (fn, ms, ...rest) => {
+    if (String(fn).includes('controller.abort()')) seen.push(ms);
+    return real(fn, ms, ...rest);
+  };
+  try { await run(); } finally { global.setTimeout = real; }
+  return seen;
+}
+
+test('AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED off (unset, 0, false, empty, any other word): the purchase hop is the pre-lane one', async () => {
+  const header = 'X-Pivota-AgenPaz-Policy';
+  const start = { ...linkCreateBody, expected_currency: 'USD' };
+  const sent = async (env, extra = {}) => {
+    const { client, rec } = agentClient(identity(), { env, ...extra });
+    const budgets = await deadlines(async () => {
+      await client.preparePurchase(prepareBody);
+      await client.startPurchase(start);
+    });
+    return { budgets, headers: rec.calls.map(c => c.headers), bodies: rec.calls.map(c => c.init.body) };
+  };
+  const on = await sent(GUEST_ON);
+  assert.deepEqual(on.headers.map(h => h[header]), ['guest-browser-v5', 'guest-browser-v5']);
+  assert.deepEqual(on.budgets, [8500, 8500]);
+  for (const env of [{}, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '0' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'false' },
+    { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'enabled' }]) {
+    const off = await sent(env);
+    // No policy header, and every other header and the body exactly as with the lane on.
+    for (const [i, h] of off.headers.entries()) {
+      assert.equal(header in h, false, JSON.stringify(env));
+      const { [header]: _policy, ...rest } = on.headers[i];
+      assert.deepEqual(h, rest, JSON.stringify(env));
+    }
+    assert.deepEqual(off.bodies, on.bodies);
+    // The client's own deadline: the default, never the lane's 8500 ms.
+    assert.deepEqual(off.budgets, [5000, 5000], JSON.stringify(env));
+    // ...and a custom one stays capped at MAX_TIMEOUT_MS (5000) or kept as given.
+    assert.deepEqual((await sent(env, { timeoutMs: 99999 })).budgets, [5000, 5000]);
+    assert.deepEqual((await sent(env, { timeoutMs: 1200 })).budgets, [1200, 1200]);
+  }
+  // On, a custom deadline is also kept as given and capped: only the default becomes 8500.
+  assert.deepEqual((await sent(GUEST_ON, { timeoutMs: 99999 })).budgets, [5000, 5000]);
+  assert.deepEqual((await sent(GUEST_ON, { timeoutMs: 1200 })).budgets, [1200, 1200]);
+  // Read per request: the same client follows the setting as it changes.
+  const env = {};
+  const { client, rec } = agentClient(identity(), { env });
+  const flips = await deadlines(async () => {
+    await client.preparePurchase(prepareBody);
+    env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = 'on';
+    await client.preparePurchase(prepareBody);
+    env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = 'off';
+    await client.preparePurchase(prepareBody);
+  });
+  assert.deepEqual(rec.calls.map(c => c.headers[header]), [undefined, 'guest-browser-v5', undefined]);
+  assert.deepEqual(flips, [5000, 8500, 5000]);
+});
+
+test('AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED is read from process.env when the client is given no env', async t => {
+  const old = process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED;
+  t.after(() => {
+    if (old === undefined) delete process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED;
+    else process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = old;
+  });
+  const { client, rec } = agentClient(identity());
+  delete process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED;
+  const budgets = await deadlines(async () => {
+    await client.preparePurchase(prepareBody);
+    process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = 'yes';
+    await client.preparePurchase(prepareBody);
+  });
+  assert.deepEqual(rec.calls.map(c => c.headers['X-Pivota-AgenPaz-Policy']), [undefined, 'guest-browser-v5']);
+  assert.deepEqual(budgets, [5000, 8500]);
 });
