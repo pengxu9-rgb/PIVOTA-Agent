@@ -151,7 +151,7 @@ The partner's server keeps the key. Neither the public reader nor UCP lists this
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
-Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
+Pilot limits are US/USD, one product and a numeric variant ID. First-sight links take one unit.
 Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
 query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
 Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
@@ -214,7 +214,7 @@ approved partner agents such as Chance.ai. A partner still needs its own API key
 and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
 OAuth client. An agent name or a seller URL grants no access.
 
-On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: storefront-link-v2`
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-card-v3`
 alongside its purchase OIDC identity for US product-link preview and USD
 A2A link-policy create. The header identifies the contract version. Only the
 backend decides eligibility and only for explicitly approved agents. The
@@ -230,32 +230,21 @@ use the same selection and confirmed money with a fresh idempotency key. Omit
 rules. A store can become unavailable between prepare and start. Never substitute
 a different seller, a catalog ID, a different rail, or another agent's credentials.
 
-For first-sight purchases use one unit and the canonical product page. The
-backend supports an exact Shopify variant, a simple WooCommerce product
-(`/product/<slug>/`) or a single-SKU BigCommerce product (`/<hyphenated-slug>/`).
-The backend checks each platform independently. A URL match alone grants nothing.
-Other storefronts may be detectable by the audit service without providing a
-checkout the payment partner can use.
+First-sight links take one unit. Preview is a price and availability check.
+Guest checkout and card acceptance remain conditional on the payment partner.
+A store need not publish UCP or ACP. Neither tool makes a protocol discovery
+call for this path. This version has no discovery endpoint, shared discovery
+secret, protocol census or merchant relay prerequisite.
 
-### Live protocol discovery
+Use a clean canonical product URL. The backend supports exact Shopify variants,
+simple WooCommerce products, single-SKU BigCommerce products and platform-neutral
+pages that bind the numeric SKU to a supported same-store checkout link in
+a [Schema.org Offer](https://schema.org/checkoutPageURLTemplate). Use product
+paths such as `/p/<slug>`, `/item/<slug>` or `/shop/<slug>`. The merchant page
+supplies the checkout template. A tool caller may never supply it. Ambiguous
+offers, unsupported platforms without a usable link, merchant blocks and
+known login or card restrictions are refused.
 
-The backend calls `POST /internal/agenpaz/v1/discover` with just the canonical host
-and a preview boolean. The route requires a dedicated `AGENPAZ_DISCOVERY_KEY`
-at least 32 characters long from Secret Manager in `X-Internal-Key`. Configure the
-same secret on web and worker and set their `AGENPAZ_DISCOVERY_ORIGIN` to this
-gateway's trusted HTTPS origin without a trailing slash. No agent credential,
-buyer identity, payment preference, cart or merchant URL is sent to this route.
-
-Set `MERCHANT_DOOR_RELAY=on` with a working `MERCHANT_DOOR_RELAY_URL` and relay
-IAM. The relay reads only `/.well-known/ucp` and `/.well-known/acp.json`. No
-redirect, endpoint from the document, cart probe or direct egress fallback is
-allowed. A positive must name UCP checkout or the ACP checkout service. Only
-preview can reuse a positive for up to 15 seconds. No stored positive checkout
-or card preflight is required. Known vetoes still apply. Actual card acceptance
-is decided later. A missing secret, relay outage or unreadable profile refuses
-the dynamic path.
-
-Keep backend grants empty until both services and the worker are compatible.
-Production verification requires a signed-in ChatGPT preview and a separate
-partner preview with a verified issuer. Wait for explicit buyer approval before
-starting. Do not treat a direct discovery response as a connector test.
+Keep grants empty until the gateway, web and worker support guest-card-v3.
+Verify signed-in ChatGPT and partner previews separately on stores with no
+protocol profiles. Stop before start for explicit approval of the item and price.

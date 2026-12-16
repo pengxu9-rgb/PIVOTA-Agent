@@ -26,12 +26,12 @@ const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
   product_url: {
     type: "string", maxLength: 2048,
-    description: "Canonical HTTPS storefront product page. Supply the exact Shopify variant, simple WooCommerce product, or single-SKU BigCommerce product ID separately. Never send a checkout link.",
+    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. Never send a checkout link.",
   },
 };
 export const PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
-  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
+  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     type: "object", additionalProperties: false,
@@ -116,7 +116,7 @@ function linkSelector(args) {
   if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
       || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
       || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
-  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
+  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+(?:\.html)?\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
   if (!match || !HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(match[1]) || hostKey(match[1]) !== hostKey(host)) return null;
   const path = match[2];
   if (/\/(?:cart|basket|checkout[s]?|checkout-link|order[s]?|admin|api|account|login|logout|wp-admin|wp-json|payment|pay|internal)(?:\/|$)/i.test(path)) return null;
@@ -124,7 +124,9 @@ function linkSelector(args) {
   const woo = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path);
   const single = /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
     && !/^\/(?:wp|cart|basket|checkout|login|logout|account|admin|pay|payment|order|api)-/.test(path);
-  if (!shopify && !woo && !single) return null;
+  const structured = /^\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+(?:\.html)?\/?$/.test(path)
+    && !/\/(?:cart|checkout|login|logout|account|admin|pay|payment|order|api)(?:[-./]|$)/i.test(path);
+  if (!shopify && !woo && !single && !structured) return null;
   if (!shopify && (match[1].toLowerCase() !== hostKey(host) || path.length > 200 || args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {
     if (!section) continue;

@@ -249,7 +249,6 @@ describe('Shopify catalog attribution default fetch', () => {
 describe('payment partners never use the relay', () => {
   const ROOT = path.join(__dirname, '..');
   const ALLOWED = new Set([
-    'src/services/merchantProtocolDiscovery.js', // Fixed UCP/ACP discovery GETs only, never a partner call.
     'src/services/doorRelay/relayFetch.js',
     'src/services/doorRelay/server.js',
     'src/services/ucpBuyerAgentClient.js',

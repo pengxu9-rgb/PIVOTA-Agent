@@ -230,7 +230,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (identity) {
       headers[GATEWAY_IDENTITY_HEADER] = identity;
       if (linkRequest && isStorefrontPurchaseLink(body, prepare)) {
-        headers[AGENPAZ_POLICY_HEADER] = 'storefront-link-v2';
+        headers[AGENPAZ_POLICY_HEADER] = 'guest-card-v3';
       }
     }
     if (doorRead) {
@@ -245,10 +245,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
-    // First-sight links may need both relay discovery and a separate live product read.
-    // Keep explicit caller budgets and all legacy paths unchanged.
-    const budget = headers[AGENPAZ_POLICY_HEADER] && deps.timeoutMs == null ? 7500 : timeoutMs;
-    const timer = setTimeout(() => controller.abort(), budget);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let status;
     let parsed;
     try {
