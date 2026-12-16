@@ -31,7 +31,7 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
-const { readBackendMarketRefusal } = require('./marketNotSupported');
+const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 const PRODUCT_SELECTIONS_PATH = '/agent/v2/commerce/product-selections';
@@ -364,7 +364,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
     if (status >= 400 && status < 500 && status !== 404 && reason) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'product_selection' });
-      return { kind: KIND.refused, code: reason, http_status: status };
+      const refused = { kind: KIND.refused, code: reason, http_status: status };
+      // The market refusal's data (src/services/marketNotSupported.js), only at its status and only when it reads.
+      if (reason === BACKEND_MARKET_REASON && status === LINK_REFUSALS[reason]) {
+        const market = readBackendMarketRefusal(parsed);
+        if (market) refused.market = market;
+      }
+      return refused;
     }
     const code = reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`);
     log('warn', { outcome: KIND.unavailable, code, http_status: status, op: 'product_selection' });

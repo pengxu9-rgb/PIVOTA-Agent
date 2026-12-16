@@ -135,27 +135,27 @@ function linkSelector(args) {
   return { merchant_domain: hostKey(host), product_url: "https://" + match[1].toLowerCase() + match[2], variant_id: id };
 }
 
-// WELL-FORMED BUT NOT SERVED. A country or market is well formed as two ASCII letters, any case, surrounding space
-// ignored: the start_purchase format check (orchestratedPurchaseTool.js "must be two letters") and the address sent
-// to the backend (`backendShippingAddress`: trimmed, upper-cased) read it so, as the backend does (utils/market_code
-// `iso2_market`). A currency is well formed only as three UPPER-case letters: that is the format check and the input
-// schema's pattern (`^[A-Z]{3}$`). What is ACCEPTED does not change: only the exact code passes, as before. A
-// well-formed value naming a market not served is `unsupported` (MARKET_NOT_SUPPORTED when it is the only kind of
-// problem), reported as its upper-case code; a missing value, a malformed one, or another spelling of a served code
-// ("us", " US") is a plain problem (INVALID_ARGUMENTS), with the message it always had.
+// WELL-FORMED BUT NOT SERVED. A country or market is well formed as exactly two ASCII letters, any case, as the
+// backend reads it (routes/agent_commerce_purchases.py: `[A-Za-z]{2}`, matched whole, then upper-cased): a padded
+// value (" gb ") is malformed there, so it is malformed here too. A currency is well formed only as three
+// UPPER-case letters: the format check and the input schema's pattern (`^[A-Z]{3}$`). What is ACCEPTED does not
+// change: only the exact code passes, as before. A well-formed value naming a market not served is `unsupported`
+// (MARKET_NOT_SUPPORTED when it is the only kind of problem), reported as its upper-case code; a missing value, a
+// malformed one (padded included), or another spelling of a served code ("us") is a plain problem
+// (INVALID_ARGUMENTS), with the message it always had.
 const LINK_FIELD_FORMS = Object.freeze({
-  market_country: { form: /^[A-Za-z]{2}$/, trim: true, served: () => LINK_MARKETS.markets },
-  "shipping_address.country": { form: /^[A-Za-z]{2}$/, trim: true, served: () => LINK_MARKETS.markets },
-  expected_currency: { form: /^[A-Z]{3}$/, trim: false, served: () => LINK_MARKETS.currencies },
+  market_country: { form: /^[A-Za-z]{2}$/, served: () => LINK_MARKETS.markets },
+  "shipping_address.country": { form: /^[A-Za-z]{2}$/, served: () => LINK_MARKETS.markets },
+  expected_currency: { form: /^[A-Z]{3}$/, served: () => LINK_MARKETS.currencies },
 });
 
 /** The problem with a link's market field, or null when it names a served code exactly. */
-function marketFieldProblem(field, raw, suffix = "") {
-  const { form, trim, served } = LINK_FIELD_FORMS[field];
+export function marketFieldProblem(field, raw, suffix = "") {
+  const { form, served } = LINK_FIELD_FORMS[field];
   const codes = served();
   if (typeof raw === "string" && codes.includes(raw)) return null;
   const message = `must be ${codes.join(" or ")}${suffix}`;
-  const text = typeof raw === "string" ? (trim ? raw.trim() : raw) : "";
+  const text = typeof raw === "string" ? raw : "";
   if (!form.test(text) || codes.includes(text.toUpperCase())) return { field, message };
   const value = text.toUpperCase();
   return { field, message: `is ${value}, not served${suffix} (served: ${codes.join(", ")})`, unsupported: { field, value } };

@@ -12,7 +12,9 @@
  *   { code: "MARKET_NOT_SUPPORTED", field, value, supported_markets, [supported_currencies], problems: [{field, value}] }
  *
  * `field`/`value` are the first unsupported field, `problems` lists every one (at least that one), in check order.
- * `supported_currencies` is present when a currency field is among them. Every value is checked here against a
+ * `supported_currencies` is present when a currency field is among them. `markets` is kept only where the backend
+ * named its markets under that older name (the A2A door's `shipping_country_unsupported`, relayed under this code
+ * since the review of 2026-12-16): the same list as `supported_markets`. Every value is checked here against a
  * strict code pattern, so nothing a caller typed but a two-letter country or three-letter currency code reaches the
  * wire. Anything else: null (the caller then answers without this data).
  */
@@ -49,7 +51,8 @@ function fieldValue(entry) {
 
 /**
  * The refusal's data in its one wire shape, or null when `raw` is not exactly a readable market refusal.
- * `raw`: `{ field, value, supported_markets, supported_currencies?, problems? }` (`problems` absent: the one field).
+ * `raw`: `{ field, value, supported_markets, supported_currencies?, problems?, markets? }` (`problems` absent: the
+ * one field; `markets`, when present, must be exactly `supported_markets`).
  */
 function readMarketRefusal(raw) {
   if (!isPlainObject(raw)) return null;
@@ -69,6 +72,11 @@ function readMarketRefusal(raw) {
     out.supported_currencies = currencies;
   }
   out.problems = problems;
+  if (raw.markets !== undefined) {
+    const legacy = codeList(raw.markets, COUNTRY_CODE);
+    if (!legacy || legacy.length !== markets.length || legacy.some((code, i) => code !== markets[i])) return null;
+    out.markets = legacy;
+  }
   return out;
 }
 
