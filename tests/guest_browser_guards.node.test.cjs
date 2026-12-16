@@ -347,11 +347,55 @@ test('private address ranges, including documentation nets, NAT64 and every IPv6
   for (const ip of ['192.0.2.1', '198.51.100.7', '203.0.113.9', '192.0.0.170', '169.254.169.254', '10.0.0.1', '100.64.0.1',
     '::', '::1', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', '::ffff:10.0.0.1', '::a9fe:a9fe', '64:ff9b::a9fe:a9fe',
     '64:ff9b::808:808', '64:ff9b::', '64:ff9b:1::1', '2001:db8::1', '2001:0db8:ffff::1', 'fe80::1', 'febf::1', 'fec0::1',
-    'fd00::1', 'fc00::1', 'ff02::1', '2002:a9fe:a9fe::1', '2002:0a00:0001::', 'fe80::1%eth0', 'not-an-ip', '']) {
+    'fd00::1', 'fc00::1', 'ff02::1', '2002:a9fe:a9fe::1', '2002:0a00:0001::', 'fe80::1%eth0', 'not-an-ip', '',
+    // IPv4-translated ::ffff:0:0:0/96, either spelling of its tail
+    '::ffff:0:8.8.8.8', '::ffff:0:808:808', '0:0:0:0:ffff:0:0:0',
+    // Teredo 2001::/32, benchmarking 2001:2::/48, ORCHID 2001:10::/28, and the rest of 2001::/23
+    '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '2001:2::1', '2001:2:0:ffff::1', '2001:10::1', '2001:1f:ffff::1',
+    '2001:20::1', '2001:1ff:ffff::1',
+    // 6to4 relay anycast, and discard-only 100::/64
+    '192.88.99.1', '192.88.99.255', '100::', '100::1', '100::ffff:ffff:ffff:ffff']) {
     assert.equal(isPrivateIpAddress(ip), true, ip);
   }
   for (const ip of ['8.8.8.8', '93.184.215.14', '192.0.3.1', '198.51.101.1', '203.0.114.1', '::ffff:8.8.8.8',
-    '::ffff:808:808', '2002:808:808::1', '2606:4700::1111', '2001:4860::8888', '64:ff9c::1', '2001:db9::1']) {
+    '::ffff:808:808', '2002:808:808::1', '2606:4700::1111', '2001:4860::8888', '64:ff9c::1', '2001:db9::1',
+    // public addresses just outside the new ranges
+    '192.88.98.1', '192.88.100.1', '2001:200::1', '2001:4860:4860::8888']) {
     assert.equal(isPrivateIpAddress(ip), false, ip);
   }
+});
+
+test('the readiness probe: one launch at a time, a success reused for 30 seconds only, a failure never reused', async t => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+  let fail = false;
+  const launches = [];
+  const page = { setContent: async () => {}, locator: () => ({ textContent: async () => 'ok' }) };
+  const chromium = { launch: async options => {
+    launches.push(options);
+    if (fail) throw new Error('stub: No usable sandbox!');
+    return { newContext: async () => ({ newPage: async () => page }), close: async () => {} };
+  } };
+  const runner = createRunner({ chromium });
+  assert.deepEqual(await Promise.all([runner.health(), runner.health(), runner.health()]), [true, true, true]);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].chromiumSandbox, true);
+  now += 29999;
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 1);
+  // 30 seconds after the success, the probe launches again, and reports what it finds now.
+  now += 1;
+  fail = true;
+  assert.equal(await runner.health(), false);
+  assert.equal(launches.length, 2);
+  assert.equal(await runner.health(), false);
+  assert.equal(launches.length, 3);
+  fail = false;
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 4);
+  now += 30000;
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 5);
 });

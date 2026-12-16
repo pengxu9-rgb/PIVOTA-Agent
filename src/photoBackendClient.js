@@ -423,6 +423,8 @@ function isPrivateIpAddress(address) {
     // IETF protocol assignments (192.0.0.0/24) and the documentation nets TEST-NET-1/2/3
     // (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, RFC 5737): never a real public server.
     if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    // The 6to4 relay anycast (192.88.99.0/24, RFC 7526): a relay, never a server.
+    if (a === 192 && b === 88 && c === 99) return true;
     if (a === 198 && b === 51 && c === 100) return true;
     if (a === 203 && b === 0 && c === 113) return true;
     if (a >= 224) return true;
@@ -432,16 +434,25 @@ function isPrivateIpAddress(address) {
     const w = ipv6Words(ip);
     if (!w) return true;
     const zeros = (n) => w.slice(0, n).every((x) => x === 0);
+    const zeros4from = (i) => w.slice(i, 4).every((x) => x === 0);
     if (zeros(8)) return true; // ::
     if (zeros(7) && w[7] === 1) return true; // ::1
     // IPv4-mapped ::ffff:0:0/96, in either spelling: judged as the IPv4 it names.
     if (zeros(5) && w[5] === 0xffff) return isPrivateIpAddress(embeddedIpv4(w[6], w[7]));
     // Deprecated IPv4-compatible ::/96: no legitimate public use.
     if (zeros(6)) return true;
+    // IPv4-translated ::ffff:0:0:0/96 (RFC 2765, SIIT): a translator's address, never a server.
+    if (zeros(4) && w[4] === 0xffff && w[5] === 0) return true;
+    // Discard-only 100::/64 (RFC 6666).
+    if (w[0] === 0x100 && zeros4from(1)) return true;
     // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215):
     // a translator would carry the connection to an arbitrary IPv4, private ones included.
     if (w[0] === 0x64 && w[1] === 0xff9b && (w.slice(2, 6).every((x) => x === 0) || w[2] === 1)) return true;
     if (w[0] === 0x2001 && w[1] === 0x0db8) return true; // documentation 2001:db8::/32
+    // IETF protocol assignments 2001::/23 (RFC 2928), never a public server: Teredo 2001::/32 (it
+    // tunnels to an arbitrary IPv4), benchmarking 2001:2::/48, ORCHID 2001:10::/28, ORCHIDv2
+    // 2001:20::/28, AMT, AS112 and the anycast service addresses. Registries start at 2001:200::.
+    if (w[0] === 0x2001 && w[1] < 0x200) return true;
     if ((w[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
     if ((w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0) return true; // link/site local
     if ((w[0] & 0xff00) === 0xff00) return true; // multicast

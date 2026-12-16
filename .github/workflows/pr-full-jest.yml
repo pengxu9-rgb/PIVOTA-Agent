@@ -144,8 +144,9 @@ jobs:
   # expiry, capacity and the sandboxed readiness probe were never executed in CI.
   # Local fixtures only: every storefront response is served by the test's interception
   # handler, the browser proxy's resolver refuses every name, and the loopback-only netGuard
-  # is preloaded so any attempt to reach a real host fails the suite. The only download is
-  # the browser itself, in its own step, pinned by the lockfile's Playwright version.
+  # is preloaded so any attempt to reach a real host fails the suite. The downloads happen in
+  # their own step, before any test: the Chromium build pinned by the lockfile's Playwright
+  # version and, through --with-deps, the Ubuntu system packages it needs.
   guest-browser:
     name: guest browser (local Chromium, fixtures only)
     runs-on: ubuntu-latest

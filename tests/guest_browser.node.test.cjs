@@ -61,7 +61,13 @@ const fixture = ({ portable = false, wrong = false, variantSent = variant, login
   return { runner, records, inspect: () => runner.run('inspect', input), open, openWith, makeRunner };
 };
 
-const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS === '1' ? test : test.skip;
+// Every browser test has a deadline, so a session that leaks fails its test instead of hanging the file.
+const BROWSER_TEST_TIMEOUT_MS = 60000;
+const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS === '1'
+  ? (name, fn) => test(name, { timeout: BROWSER_TEST_TIMEOUT_MS }, fn) : test.skip;
+// A leaked browser keeps this process alive after the last test. Once every test has reported,
+// exit with the run's own status rather than wait for it; a clean run has already exited.
+test.after(() => { setTimeout(() => process.exit(), 3000).unref(); });
 for (const htmlForm of [false, true]) browserTest('real Chromium maintains the HttpOnly cart and one-time adoption ' + htmlForm, async () => {
   const f = fixture({ htmlForm });
   const proof = await f.inspect();
@@ -127,19 +133,30 @@ test('private RPC separates inspect and open credentials, rejects stale, replaye
   assert.deepEqual(calls, ['inspect', 'open']);
 });
 
-browserTest('expiry, misbinding and price changes never transfer a guest session', async () => {
+browserTest('expiry, misbinding and price changes never transfer a guest session, and each frees its held slot', async () => {
+  const idle = { active: 0, held: 0, maxActive: 4, maxHeld: 4 };
   const expired = fixture({ leaseMs: 50 });
   const proof = await expired.inspect();
   const result = await expired.open(proof);
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // The lease ends by itself: its browser closes and the held slot is released, unclaimed.
+  await settled(expired.runner, idle);
   await assert.rejects(expired.runner.takeSession(key, result.url, async () => {}));
   const mismatch = fixture();
   const pending = await mismatch.open(proof);
-  await assert.rejects(mismatch.runner.takeSession(key, 'https://other.example/checkout', async () => {}));
+  await settled(mismatch.runner, { ...idle, held: 1 });
+  // A refused adoption closes the booking at once and releases its held slot.
+  await assert.rejects(mismatch.runner.takeSession(key, 'https://other.example/checkout', async () => {}), /guest_session_refused/);
+  await settled(mismatch.runner, idle);
   await assert.rejects(mismatch.runner.takeSession(key, pending.url, async () => {}));
+  // So does an adoption refused by the partner's own policy step.
+  const policy = fixture();
+  const booked = await policy.open(proof);
+  await assert.rejects(policy.runner.takeSession(key, booked.url, async () => { throw new Error('policy refused'); }), /guest_session_refused/);
+  await settled(policy.runner, idle);
   const drift = fixture();
   await assert.rejects(drift.open({ ...proof, unit: 1449 }));
   assert.equal(drift.records.filter(([method]) => method === 'POST').length, 0);
+  await settled(drift.runner, idle);
 });
 
 test('control digest matches Python UTF-8 product binding', () => {
@@ -153,9 +170,10 @@ const RECEIPT_RE = /^gc(?:-[a-f0-9]{8}){4}$/;
 // guestCartReceipt with the receipt ITS open call returned), as a constant-time compare.
 const backendAccepts = (confirmed, issued) => confirmed.length === issued.length
   && crypto.timingSafeEqual(Buffer.from(confirmed), Buffer.from(issued));
-// A finished run keeps its slot until its browser has closed (teardown is asynchronous).
+// A finished run keeps its slot until its browser has closed (teardown is asynchronous, and slow
+// on a loaded machine). A slot that never frees fails here, well inside the test's deadline.
 async function settled(runner, want) {
-  for (let i = 0; i < 200 && JSON.stringify(runner.capacity()) !== JSON.stringify(want); i++) {
+  for (let i = 0; i < 800 && JSON.stringify(runner.capacity()) !== JSON.stringify(want); i++) {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   assert.deepEqual(runner.capacity(), want);

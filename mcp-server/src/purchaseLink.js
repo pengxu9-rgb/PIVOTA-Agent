@@ -166,8 +166,9 @@ function guestLinkSelector(args) {
   if (!match) return null;
   const urlHost = match[1].toLowerCase();
   // www-folded on BOTH sides: a seller named with or without www matches its page served from
-  // either. A doubled www. on either side and any other host are refused.
-  if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost) || /^www\.www\./.test(urlHost)
+  // either. A doubled www. seller is refused here; a doubled www. page host then folds to a
+  // www. host, which never equals the folded seller. Any other host is refused.
+  if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost)
       || hostKey(urlHost) !== hostKey(host)) return null;
   const path = match[2];
   if (/\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i.test(path)) return null;
