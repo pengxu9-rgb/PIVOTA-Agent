@@ -21,7 +21,8 @@ Only the existing payment partner completes checkout.
    no request body logging, tracing, debug environment or session recording.
    Deny private egress as a second layer. Never disable the browser sandbox.
    Run exactly one instance (Cloud Run max-instances 1); see "One instance"
-   below. Use `GET /healthz` as the startup and liveness probe.
+   below. Use `GET /health` as the startup and liveness probe (`/healthz`
+   answers the same, but Cloud Run's front end may not pass it through).
 3. Set distinct random secrets `AGENPAZ_BROWSER_INSPECT_KEY` and
    `AGENPAZ_BROWSER_OPEN_KEY` (43–128 base64url characters, no padding) on the
    browser service. The backend web process gets only the inspect key. The
@@ -136,10 +137,13 @@ There is no cross-host cookie export, CDP endpoint or credential transfer.
 
 The process loads Playwright, checks both keys and launches a sandboxed
 Chromium before it opens its port. A missing install, bad keys or a sandbox
-that cannot start exits non-zero and never reports ready. `GET /healthz`
-repeats that launch (no page from any store, a proxy that resolves no
-names), one probe at a time, and reuses a success for 30 seconds: 200
-`{"ok":true}` or 503. Every other unsigned request is 403. Playwright already
+that cannot start exits non-zero and never reports ready. `GET /health` and
+`GET /healthz` repeat that launch (no page from any store, a proxy that
+resolves no names), one probe at a time across both paths, and reuse a
+success for 30 seconds: 200 `{"ok":true,"sandbox":true}` or 503 `{}`. A
+failure is never reused. The deploy workflow probes `/health`, because Cloud
+Run's front end reserves some paths ending in "z". Every other unsigned
+request is 403. Playwright already
 passes `--disable-dev-shm-usage` (shared memory in `/tmp`), which does not
 weaken the renderer sandbox.
 

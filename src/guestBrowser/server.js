@@ -16,6 +16,8 @@ const { check } = require('./storefront');
 // is refused at confirmation. Running several instances safely needs an atomic shared
 // set-if-absent with expiry (nonce 25 s, binding 120 s) checked before launch, plus routing of
 // each claim to the owning process. Neither exists, so the service runs one instance.
+const HEALTH_PATHS = Object.freeze(['/health', '/healthz']);
+
 function createBrowserServer(runner, env = process.env) {
   const keys = { inspect: env.AGENPAZ_BROWSER_INSPECT_KEY, open: env.AGENPAZ_BROWSER_OPEN_KEY };
   check(keys.inspect !== keys.open && Object.values(keys).every(k => /^[a-zA-Z0-9_-]{43,128}$/.test(k)));
@@ -23,11 +25,13 @@ function createBrowserServer(runner, env = process.env) {
   return http.createServer({ requestTimeout: 6500, headersTimeout: 3500 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json');
-    if (req.method === 'GET' && req.url === '/healthz') {
-      // Unsigned readiness for the platform probe. It only proves a sandboxed Chromium launches.
+    if (req.method === 'GET' && HEALTH_PATHS.includes(req.url)) {
+      // Unsigned readiness. It only proves a sandboxed Chromium launches (runner.health: one launch
+      // at a time, a success reused for 30 s). /health is the one the deploy probe reaches: Cloud
+      // Run's front end reserves some paths ending in "z", so /healthz may never reach the container.
       const ok = await runner.health().catch(() => false);
       res.writeHead(ok === true ? 200 : 503);
-      res.end(ok === true ? '{"ok":true}' : '{}');
+      res.end(ok === true ? '{"ok":true,"sandbox":true}' : '{}');
       return;
     }
     try {

@@ -225,7 +225,9 @@ test('S5: the server refuses to start with equal, missing or malformed keys', ()
   assert.doesNotThrow(() => createBrowserServer(runner, KEYS));
 });
 
-test('GET /healthz reports the runner probe; every other unsigned request stays 403', async t => {
+const HEALTHY = '{"ok":true,"sandbox":true}';
+
+test('GET /health and GET /healthz report the runner probe; every other unsigned request stays 403', async t => {
   let healthy = true;
   const runner = { run: async () => { throw new Error('not reached'); }, health: async () => {
     if (healthy === 'throw') throw new Error('probe failed');
@@ -236,14 +238,21 @@ test('GET /healthz reports the runner probe; every other unsigned request stays 
   t.after(() => server.close());
   const base = 'http://127.0.0.1:' + server.address().port;
   const call = async (p, init) => { const r = await fetch(base + p, init); return [r.status, await r.text()]; };
-  assert.deepEqual(await call('/healthz'), [200, '{"ok":true}']);
-  healthy = false;
-  assert.deepEqual(await call('/healthz'), [503, '{}']);
-  healthy = 'throw';
-  assert.deepEqual(await call('/healthz'), [503, '{}']);
+  for (const probe of ['/health', '/healthz']) {
+    healthy = true;
+    assert.deepEqual(await call(probe), [200, HEALTHY], probe);
+    assert.deepEqual(JSON.parse(HEALTHY), { ok: true, sandbox: true });
+    healthy = false;
+    assert.deepEqual(await call(probe), [503, '{}'], probe);
+    healthy = 'yes';
+    assert.deepEqual(await call(probe), [503, '{}'], probe);
+    healthy = 'throw';
+    assert.deepEqual(await call(probe), [503, '{}'], probe);
+  }
   healthy = true;
-  for (const [p, init] of [['/healthz', { method: 'POST' }], ['/healthz', { method: 'HEAD' }], ['/', {}], ['/v1/inspect', {}],
-    ['/healthz?x=1', {}], ['/healthz/', {}], ['/v1/open', { method: 'PUT' }]]) {
+  for (const [p, init] of [['/healthz', { method: 'POST' }], ['/healthz', { method: 'HEAD' }], ['/health', { method: 'POST' }],
+    ['/health', { method: 'HEAD' }], ['/', {}], ['/v1/inspect', {}], ['/healthz?x=1', {}], ['/healthz/', {}], ['/health?x=1', {}],
+    ['/health/', {}], ['/Health', {}], ['/healthy', {}], ['/v1/open', { method: 'PUT' }]]) {
     assert.equal((await fetch(base + p, init)).status, 403, (init.method || 'GET') + ' ' + p);
   }
 });
@@ -365,37 +374,62 @@ test('private address ranges, including documentation nets, NAT64 and every IPv6
   }
 });
 
-test('the readiness probe: one launch at a time, a success reused for 30 seconds only, a failure never reused', async t => {
+test('the readiness probe over /health and /healthz: one launch at a time, a success reused for 30 seconds only, a failure never reused', { timeout: 20000 }, async t => {
   const realNow = Date.now;
   let now = realNow();
   Date.now = () => now;
   t.after(() => { Date.now = realNow; });
   let fail = false;
+  const waiting = [];
+  const release = () => { for (const resolve of waiting.splice(0)) resolve(); };
   const launches = [];
   const page = { setContent: async () => {}, locator: () => ({ textContent: async () => 'ok' }) };
   const chromium = { launch: async options => {
     launches.push(options);
+    await new Promise(resolve => { waiting.push(resolve); });
     if (fail) throw new Error('stub: No usable sandbox!');
     return { newContext: async () => ({ newPage: async () => page }), close: async () => {} };
   } };
   const runner = createRunner({ chromium });
-  assert.deepEqual(await Promise.all([runner.health(), runner.health(), runner.health()]), [true, true, true]);
-  assert.equal(launches.length, 1);
+  const server = createBrowserServer(runner, KEYS);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const get = async p => { const r = await fetch(base + p); return [r.status, await r.text()]; };
+  // Each probe holds its launch until released: once it has started, the other requests (sent at
+  // the same time, on loopback) are given time to arrive, so they overlap the one launch.
+  let settledLaunches = 0;
+  const probe = async paths => {
+    const replies = paths.map(get);
+    for (let i = 0; i < 400 && launches.length === settledLaunches; i++) await new Promise(r => setTimeout(r, 5));
+    await new Promise(r => setTimeout(r, 300));
+    release();
+    return Promise.all(replies);
+  };
+  // Single flight across both paths: three requests, one launch.
+  assert.deepEqual(await probe(['/health', '/healthz', '/health']), [[200, HEALTHY], [200, HEALTHY], [200, HEALTHY]]);
+  assert.equal(launches.length, settledLaunches = 1);
   assert.equal(launches[0].chromiumSandbox, true);
+  // A success is reused for 30 s on either path, without a launch.
   now += 29999;
-  assert.equal(await runner.health(), true);
+  assert.deepEqual(await get('/health'), [200, HEALTHY]);
+  assert.deepEqual(await get('/healthz'), [200, HEALTHY]);
   assert.equal(launches.length, 1);
-  // 30 seconds after the success, the probe launches again, and reports what it finds now.
+  // 30 seconds after it, the probe launches again and reports what it finds now.
   now += 1;
   fail = true;
-  assert.equal(await runner.health(), false);
-  assert.equal(launches.length, 2);
-  assert.equal(await runner.health(), false);
-  assert.equal(launches.length, 3);
+  assert.deepEqual(await probe(['/healthz', '/health']), [[503, '{}'], [503, '{}']]);
+  assert.equal(launches.length, settledLaunches = 2);
+  // A failure is never reused, on either path.
+  assert.deepEqual(await probe(['/health']), [[503, '{}']]);
+  assert.equal(launches.length, settledLaunches = 3);
+  assert.deepEqual(await probe(['/healthz']), [[503, '{}']]);
+  assert.equal(launches.length, settledLaunches = 4);
   fail = false;
-  assert.equal(await runner.health(), true);
-  assert.equal(launches.length, 4);
+  assert.deepEqual(await probe(['/health']), [[200, HEALTHY]]);
+  assert.equal(launches.length, settledLaunches = 5);
+  assert.deepEqual(await get('/healthz'), [200, HEALTHY]);
   now += 30000;
-  assert.equal(await runner.health(), true);
-  assert.equal(launches.length, 5);
+  assert.deepEqual(await probe(['/healthz']), [[200, HEALTHY]]);
+  assert.equal(launches.length, 6);
 });
