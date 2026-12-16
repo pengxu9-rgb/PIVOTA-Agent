@@ -87,13 +87,23 @@ const BACKEND_FIELDS = Object.freeze({
   expected_currency: 'expected_currency',
 });
 
+// EXACTLY the keys the backend's one builder sends (pivota-backend services/payment_orchestration/a2a_markets.py
+// `market_not_supported_refusal`), with the app's `error`: `supported_currencies` only for the currency field. A key
+// missing or one more (`problems`, `markets`, anything): not this refusal's data, so null, and the caller answers
+// without it, as for any unreadable data.
+const BACKEND_KEYS = Object.freeze(['error', 'field', 'value', 'supported_markets']);
+const BACKEND_CURRENCY_KEYS = Object.freeze([...BACKEND_KEYS, 'supported_currencies']);
+
 /** The backend refusal's data, its field in the tool's name: the app envelope's `detail` when it is an object, else
  * the top-level body. One field (the backend names one market source per request). */
 function readBackendMarketRefusal(body) {
   if (!isPlainObject(body)) return null;
   const source = isPlainObject(body.detail) ? body.detail : body;
-  if (source.error !== BACKEND_REASON || source.problems !== undefined) return null;
+  if (source.error !== BACKEND_REASON) return null;
   if (typeof source.field !== 'string' || !Object.hasOwn(BACKEND_FIELDS, source.field)) return null;
+  const keys = BACKEND_FIELDS[source.field] === 'expected_currency' ? BACKEND_CURRENCY_KEYS : BACKEND_KEYS;
+  const sent = Object.keys(source);
+  if (sent.length !== keys.length || !keys.every((key) => Object.hasOwn(source, key))) return null;
   return readMarketRefusal({ ...source, field: BACKEND_FIELDS[source.field] });
 }
 

@@ -179,8 +179,8 @@ result is `isError` with `{"error": {"code": "MARKET_NOT_SUPPORTED", "message", 
 |---|---|
 | `code` | `MARKET_NOT_SUPPORTED` |
 | `field`, `value` | The first unsupported argument and its code, upper-cased (`shipping_address.country`, `CA`). |
-| `supported_markets` | The markets served (today `["US"]`). |
-| `supported_currencies` | Present when a currency is named: the currencies served (today `["USD"]`). |
+| `supported_markets` | The markets served (today `["US"]`). When the backend refused, its list: the A2A markets switched on whose currency its rail reads (`served_markets`). When the gateway refused before calling, the gateway's product-link markets (`LINK_MARKETS`). The two can differ while the backend serves a market the product-link lane does not take yet. |
+| `supported_currencies` | Present when a currency is named: the currencies of those markets (today `["USD"]`). |
 | `problems` | Every unsupported argument, `[{field, value}]`, first one first. |
 
 Do not retry for that market: tell the buyer, and buy only for a market in `supported_markets`. On the catalog-ID

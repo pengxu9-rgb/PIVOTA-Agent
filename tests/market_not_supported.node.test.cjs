@@ -316,7 +316,10 @@ test('a backend market refusal whose data does not read stays a definite refusal
   const { state, error } = await fixture(t);
   const recorded = wire('create_400_market_not_supported');
   for (const change of [{ value: 'gb' }, { field: 'buyer.email' }, { supported_markets: ['U S'] }, { supported_markets: undefined },
-    { value: 'G'.repeat(64) }]) {
+    { value: 'G'.repeat(64) },
+    // exactly the builder's keys: one more (even one this reader knows elsewhere) or a currency list off the currency
+    { problems: [{ field: 'buyer.shipping_address.country', value: 'GB' }] }, { markets: ['US'] }, { note: 'x' },
+    { supported_currencies: ['USD'] }]) {
     const body = JSON.parse(JSON.stringify(recorded.body));
     Object.assign(body.detail, change);
     Object.assign(body.error.details, change);
@@ -324,6 +327,25 @@ test('a backend market refusal whose data does not read stays a definite refusal
     const e = await error('start_purchase', start);
     assert.equal(e.code, 'OPERATION_NOT_ALLOWED', JSON.stringify(change));
     assert.deepEqual(e.detail, { reason: 'purchase_refused', refusal_code: 'market_not_supported' });
+  }
+});
+
+test('the backend currency refusal reads only with exactly its keys: supported_currencies required, nothing more', async t => {
+  const { state, error } = await fixture(t);
+  const recorded = wire('create_400_market_not_supported_currency');
+  assert.deepEqual(Object.keys(recorded.body.detail).sort(),
+    ['error', 'field', 'supported_currencies', 'supported_markets', 'value']);
+  for (const [label, edit] of [
+    ['supported_currencies missing', (d) => { delete d.supported_currencies; }],
+    ['one key more', (d) => { d.problems = [{ field: 'expected_currency', value: d.value }]; }],
+    ['value missing', (d) => { delete d.value; }],
+  ]) {
+    const body = JSON.parse(JSON.stringify(recorded.body));
+    edit(body.detail);
+    state.create = [recorded.status, body];
+    const e = await error('start_purchase', hostedStart);
+    assert.equal(e.code, 'OPERATION_NOT_ALLOWED', label);
+    assert.deepEqual(e.detail, { reason: 'purchase_refused', refusal_code: 'market_not_supported' }, label);
   }
 });
 
