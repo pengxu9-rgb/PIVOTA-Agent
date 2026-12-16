@@ -214,7 +214,7 @@ approved partner agents such as Chance.ai. A partner still needs its own API key
 and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
 OAuth client. An agent name or a seller URL grants no access.
 
-On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-cart-v4`
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-browser-v5`
 alongside its purchase OIDC identity for US product-link preview and USD
 A2A link-policy create. The header identifies the contract version. Only the
 backend decides eligibility and only for explicitly approved agents. The
@@ -247,10 +247,12 @@ Return only the original AgenPaz buyer URL.
 
 The worker constructs deferred carts only after buyer authorization. A price
 preview or a successful start cannot establish that a store permits a portable
-checkout. A changed selection, challenge, cookie-dependent handoff, unverifiable
-cart or login requirement stops the attempt. Never create a replacement
+checkout. The [isolated guest browser](guest-browser.md) handles supported
+JavaScript storefronts. A cookie-dependent checkout requires verified
+partner adoption of that same session. A changed selection, challenge,
+unverifiable cart or login requirement stops the attempt. Never create a replacement
 purchase to bypass such a refusal. No gateway setting enables a backend adapter.
 
-Keep grants empty until the gateway, web and worker support guest-cart-v4.
+Keep grants empty until the gateway, web and worker support guest-browser-v5.
 Verify signed-in ChatGPT and partner previews separately on stores with no
 protocol profiles. Stop before start for explicit approval of the item and price.

@@ -731,7 +731,7 @@ test('partner JWT link preview and start negotiate the same policy without a cat
   await call('prepare_purchase', prepare);
   await call('start_purchase', start);
   assert.equal(state.reads, 0);
-  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-cart-v4', 'guest-cart-v4', undefined]);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
     assert.equal(headers['X-Pivota-Purchase-OAuth'], undefined);
@@ -768,7 +768,7 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   assert.equal(readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
     aud: url.origin, secret: flags.AGENPAS_LINK_SECRET }).step, 'pay');
   assert.deepEqual(state.calls.map(c => c.route), ['prepare', 'create', 'read']);
-  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-cart-v4', 'guest-cart-v4', undefined]);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-API-Key'], 'dedicated');
     assert.equal(headers['X-Pivota-Purchase-OAuth'], 'fixture-token');
@@ -840,7 +840,7 @@ test('approved storefront link previews and starts keep the exact URL and policy
     await call('start_purchase', { ...start, product_url });
     const [preview, create] = state.calls.slice(-3);
     for (const req of [preview, create]) {
-      assert.equal(req.headers[policyHeader], 'guest-cart-v4');
+      assert.equal(req.headers[policyHeader], 'guest-browser-v5');
       assert.equal(req.body.product_url, product_url);
       assert.equal(req.body.variant_id, '111');
     }
@@ -851,6 +851,11 @@ test('approved storefront link previews and starts keep the exact URL and policy
     '/product/simple/?add-to-cart=123', '/product/simple/?attribute_color=blue']) {
     assert.equal((await error('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path })).code,
       'INVALID_ARGUMENTS');
+  }
+  for (const key of ['cookies', 'browser_session', 'session_id', 'checkout_url', 'javascript', 'guestCartReceipt']) {
+    for (const [tool, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.equal((await error(tool, { ...args, [key]: 'untrusted' })).code, 'INVALID_ARGUMENTS');
+    }
   }
   assert.equal(state.calls.length, paths.length * 3);
 });

@@ -26,7 +26,7 @@ const LINK_FIELDS = {
   merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
   product_url: {
     type: "string", maxLength: 2048,
-    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. AgenPaz can build a cart after buyer approval. Never send a checkout link, cookies or form fields.",
+    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. AgenPaz can render supported JavaScript stores and build a guest cart after approval. Never send checkout URLs, cookies, session IDs, scripts or form fields.",
   },
 };
 export const PREPARE_TOOL = {

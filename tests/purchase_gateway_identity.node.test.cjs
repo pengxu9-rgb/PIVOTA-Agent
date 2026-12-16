@@ -214,9 +214,9 @@ test('AgenPaz policy is private to identified storefront links, never passed thr
     await client.preparePurchase({ ...prepareBody, market_country: 'CA' });
     await client.preparePurchase({ ...prepareBody, variant_id: undefined });
     for (const [i, call] of rec.calls.entries()) {
-      assert.equal(call.headers[header], token && i < 2 ? 'guest-cart-v4' : undefined);
+      assert.equal(call.headers[header], token && i < 2 ? 'guest-browser-v5' : undefined);
       assert.equal(call.headers[header.toLowerCase()], undefined);
-      assert.ok(!call.init.body.includes('guest-cart-v4'));
+      assert.ok(!call.init.body.includes('guest-browser-v5'));
     }
   }
 });

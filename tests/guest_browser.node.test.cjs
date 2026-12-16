@@ -1,0 +1,140 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { createRunner } = require('../src/guestBrowser/runner');
+const { createBrowserServer } = require('../src/guestBrowser/server');
+const { hash, PARTNER, PORTABLE } = require('../src/guestBrowser/storefront');
+const host = 'store.example.org';
+const path = '/shop/serum';
+const variant = '123';
+const key = 'pvt-ap_0123456789abcdef01234567-checkout';
+const base = { host, path, variant, pins: ['93.184.215.14'], strategy: PARTNER };
+const fixture = ({ portable = false, wrong = false, variantSent = variant, login = false, prewrite = false,
+  htmlForm = false, leaseMs = 30000 } = {}) => {
+  const records = [];
+  const checkout = portable ? '/checkout/portable_key_123' : '/checkout';
+  async function fetchResource(req, input, headers) {
+    const target = new URL(req.url()).pathname;
+    records.push([req.method(), target]);
+    const reply = (body, more = {}, status = 200) => ({ body: Buffer.from(body), status,
+      headers: { 'content-type': 'text/html', date: new Date().toUTCString(), ...more } });
+    if (target === path) {
+      const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Serum', brand: { name: 'A' }, sku: variant,
+        offers: { '@type': 'Offer', price: '14.50', priceCurrency: 'USD', availability: 'https://schema.org/InStock' } };
+      return reply(`<link rel="canonical" href="https://${host}${path}"><body><div id="app"></div><script>
+      const product=document.createElement('script'); product.type='application/ld+json';
+      product.textContent=JSON.stringify(${JSON.stringify(doc)}); document.head.appendChild(product);
+      document.querySelector('#app').innerHTML='${htmlForm
+        ? '<form method="post" action="/cart/add"><input type="hidden" name="id" value="123"><button>Add to cart</button></form>'
+        : '<button>Add to cart</button>'}';
+      ${prewrite ? "fetch('/cart/add',{method:'POST'});" : ''}
+      ${htmlForm ? '' : `document.querySelector('button').onclick=async()=>{
+        await fetch('/api/cart/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({variantId:'${variantSent}',quantity:1})});
+        location.href='${checkout}';
+      };`}
+      </script></body>`);
+    }
+    if (['/cart/add', '/api/cart/add'].includes(target)) {
+      assert.equal(req.method(), 'POST');
+      const cookie = { 'set-cookie': ['cart=session-private; HttpOnly; Secure; Path=/'] };
+      return htmlForm ? reply('', { ...cookie, location: checkout }, 303) : reply('{}', cookie);
+    }
+    assert.equal(target, checkout);
+    if (!portable) assert.equal(headers.cookie, 'cart=session-private');
+    else if (records.filter(([, p]) => p === checkout).length === 2) assert.equal(headers.cookie, undefined);
+    return reply(`<body>${login ? '<input type="password">' : ''}<div data-cart-line data-variant-id="${wrong ? 999 : 123}"
+      data-unit-minor="1450" data-currency="USD" data-quantity="1">Serum</div></body>`);
+  }
+  const runner = createRunner({ partner: !portable, fetchResource, leaseMs, executablePath: process.env.TEST_CHROMIUM });
+  const input = { ...base, strategy: portable ? PORTABLE : PARTNER };
+  const open = proof => runner.run('open', { ...input, unit: proof.unit, binding: hash(key),
+    store: input.strategy + '.' + hash(JSON.stringify([input.strategy, host, path, variant, variant, proof.name, proof.brand, proof.control])) });
+  return { runner, records, inspect: () => runner.run('inspect', input), open };
+};
+
+const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS === '1' ? test : test.skip;
+for (const htmlForm of [false, true]) browserTest('real Chromium maintains the HttpOnly cart and one-time adoption ' + htmlForm, async () => {
+  const f = fixture({ htmlForm });
+  const proof = await f.inspect();
+  assert.equal(proof.unit, 1450);
+  assert.deepEqual(f.records, [['GET', path]]);
+  const session = await f.open(proof);
+  assert.equal(session.url, 'https://' + host + '/checkout');
+  assert.doesNotMatch(JSON.stringify({ proof, session }), /session-private/);
+  await assert.rejects(f.open(proof));
+  await assert.rejects(f.runner.takeSession('other', session.url, async () => {}));
+  const adopted = await f.runner.takeSession(key, session.url, async page => assert.equal(page.url(), session.url));
+  try {
+    assert.equal(adopted.guestCartReceipt, session.receipt);
+    assert.equal((await adopted.page.context().cookies())[0].httpOnly, true);
+    await assert.rejects(f.runner.takeSession(key, session.url, async () => {}));
+    assert.equal(f.records.filter(([m]) => m === 'POST').length, 1);
+  } finally { await adopted.close(); }
+});
+browserTest('portable checkout is checked twice in separate browser contexts', async () => {
+  const f = fixture({ portable: true });
+  assert.deepEqual(await f.open(await f.inspect()), { url: 'https://' + host + '/checkout/portable_key_123' });
+  assert.equal(f.records.filter(([, p]) => p.startsWith('/checkout')).length, 2);
+});
+browserTest('unsafe JS, cart drift, login and wrong item fail closed', async () => {
+  const early = fixture({ prewrite: true });
+  await assert.rejects(early.inspect());
+  assert.deepEqual(early.records, [['GET', path]]);
+  for (const options of [{ variantSent: '124' }, { wrong: true }, { login: true }]) {
+    const f = fixture(options);
+    const proof = await f.inspect();
+    await assert.rejects(f.open(proof));
+    assert.equal(f.records.filter(([m]) => m === 'POST').length, options.variantSent ? 0 : 1);
+  }
+});
+test('standalone service rejects partner mode, local addresses, control paths and caller fields', async () => {
+  const r = createRunner();
+  await assert.rejects(r.run('inspect', base));
+  for (const patch of [{ pins: ['127.0.0.1'] }, { path: '/shop/cart/add' }, { path: '/checkout' }, { variant: '12.5' }]) {
+    await assert.rejects(r.run('inspect', { ...base, strategy: PORTABLE, ...patch }));
+  }
+});
+test('private RPC separates inspect and open credentials, rejects stale, replayed and extra fields', async t => {
+  const inspect = 'a'.repeat(48), open = 'b'.repeat(48);
+  const calls = [];
+  const server = createBrowserServer({ run: async action => { calls.push(action); return { unit: 1450 }; } },
+    { AGENPAZ_BROWSER_INSPECT_KEY: inspect, AGENPAZ_BROWSER_OPEN_KEY: open });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/v1/';
+  const payload = { ...base, nonce: 'd'.repeat(32), at: Math.floor(Date.now() / 1000) };
+  async function send(action, token, item) {
+    const body = JSON.stringify(item);
+    return (await fetch(url + action, { method: 'POST', body, headers: { 'Content-Type': 'application/json',
+      'X-Cart-Signature': crypto.createHmac('sha256', token).update(action + '\n' + body).digest('hex') } })).status;
+  }
+  assert.equal(await send('inspect', inspect, { ...payload, at: 1 }), 403);
+  assert.equal(await send('inspect', inspect, { ...payload, cookies: [] }), 403);
+  assert.equal(await send('inspect', inspect, payload), 200);
+  assert.equal(await send('inspect', inspect, payload), 403);
+  const item = { ...payload, nonce: '0'.repeat(32), unit: 1450, store: '', binding: hash(key) };
+  assert.equal(await send('open', inspect, item), 403);
+  assert.equal(await send('open', open, item), 200);
+  assert.deepEqual(calls, ['inspect', 'open']);
+});
+
+browserTest('expiry, misbinding and price changes never transfer a guest session', async () => {
+  const expired = fixture({ leaseMs: 50 });
+  const proof = await expired.inspect();
+  const result = await expired.open(proof);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await assert.rejects(expired.runner.takeSession(key, result.url, async () => {}));
+  const mismatch = fixture();
+  const pending = await mismatch.open(proof);
+  await assert.rejects(mismatch.runner.takeSession(key, 'https://other.example/checkout', async () => {}));
+  await assert.rejects(mismatch.runner.takeSession(key, pending.url, async () => {}));
+  const drift = fixture();
+  await assert.rejects(drift.open({ ...proof, unit: 1449 }));
+  assert.equal(drift.records.filter(([method]) => method === 'POST').length, 0);
+});
+
+test('control digest matches Python UTF-8 product binding', () => {
+  assert.equal(hash(JSON.stringify([PARTNER, host, path, variant, variant, 'Sérum', 'A', 'f'.repeat(64)])),
+    '39d44043ccb59a39336a92ee7f8a69977ed92b404dc0d0cb764a59208ed1c187');
+});

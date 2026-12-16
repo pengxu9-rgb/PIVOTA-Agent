@@ -230,7 +230,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (identity) {
       headers[GATEWAY_IDENTITY_HEADER] = identity;
       if (linkRequest && isStorefrontPurchaseLink(body, prepare)) {
-        headers[AGENPAZ_POLICY_HEADER] = 'guest-cart-v4';
+        headers[AGENPAZ_POLICY_HEADER] = 'guest-browser-v5';
       }
     }
     if (doorRead) {
@@ -245,7 +245,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // A signed product link can require the native read, a rendered product
+    // and the usual admission checks. Keep custom timeouts and other routes unchanged.
+    const budget = headers[AGENPAZ_POLICY_HEADER] && deps.timeoutMs == null ? 8500 : timeoutMs;
+    const timer = setTimeout(() => controller.abort(), budget);
     let status;
     let parsed;
     try {
