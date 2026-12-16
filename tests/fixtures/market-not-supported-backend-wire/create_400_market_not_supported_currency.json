@@ -1,0 +1,37 @@
+{
+  "body": {
+    "detail": {
+      "error": "market_not_supported",
+      "field": "expected_currency",
+      "supported_currencies": [
+        "USD"
+      ],
+      "supported_markets": [
+        "US"
+      ],
+      "value": "CAD"
+    },
+    "error": {
+      "code": "INVALID_REQUEST",
+      "details": {
+        "error": "market_not_supported",
+        "field": "expected_currency",
+        "supported_currencies": [
+          "USD"
+        ],
+        "supported_markets": [
+          "US"
+        ],
+        "value": "CAD"
+      },
+      "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+      "message": "market_not_supported"
+    },
+    "metadata": {
+      "request_id": "aa188b86-8cdb-4dc7-b1eb-6b3f6776220d",
+      "timestamp": "2026-12-16T11:19:48.511679Z"
+    },
+    "status": "error"
+  },
+  "status": 400
+}

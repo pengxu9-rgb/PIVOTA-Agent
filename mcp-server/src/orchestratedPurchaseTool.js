@@ -36,6 +36,7 @@
 // purchase id (`read_pending`), never an error.
 
 import { linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import { marketNotSupportedError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -296,7 +297,7 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
     } catch {
       created = { kind: "unavailable" };
     }
-    return purchaseResult(created, readClient, log);
+    return purchaseResult(created, readClient, log, body);
   }
 
   const productId = args.product_id.trim();
@@ -337,10 +338,18 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
   } catch {
     created = { kind: "unavailable", code: "threw" };
   }
-  return purchaseResult(created, readClient, log);
+  return purchaseResult(created, readClient, log, body);
 }
 
-async function purchaseResult(created, readClient, log) {
+// The A2A door's country refusal names the markets it ships to, not the request's country: the country is the one
+// this call sent (`backendShippingAddress`: trimmed, upper-cased), and only it.
+function countryRefusalData(created, body) {
+  const country = body?.buyer?.shipping_address?.country;
+  if (!Array.isArray(created.markets) || typeof country !== "string") return null;
+  return { field: "shipping_address.country", value: country, supported_markets: created.markets, markets: created.markets };
+}
+
+async function purchaseResult(created, readClient, log, body) {
   switch (created && created.kind) {
     case "accepted": {
       let read;
@@ -368,6 +377,25 @@ async function purchaseResult(created, readClient, log) {
           op: START_PURCHASE_TOOL, reason: "purchase_idempotency_conflict",
           ...(created.existingPurchaseId ? { purchase_id: created.existingPurchaseId } : {}),
         });
+      }
+      if (created.code === "market_not_supported") {
+        // The backend's market refusal (product links only; raised after its key lookup, before any write): the same
+        // code and data shape as this tool's own market check. An earlier call with this key still in flight may have
+        // passed that check first, hence "check first". Data it did not send readably: the definite refusal below.
+        const market = marketNotSupportedError(created.market, {
+          recovery: "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry for this market: tell the buyer, and buy only for a market in detail.supported_markets",
+        });
+        if (market) throw market;
+      }
+      if (created.code === "shipping_country_unsupported") {
+        // The A2A door's own market refusal (the catalog path): MARKET_NOT_SUPPORTED, as on a product link, with the
+        // country sent and the markets the backend named (kept as `markets` too). Without those markets (an older
+        // backend): the definite refusal below, as before. Its recovery is the door's: this call opened nothing, but
+        // the key-replay read is unlocked, so check first; a new key only for an address the buyer chooses.
+        const market = marketNotSupportedError(countryRefusalData(created, body), {
+          recovery: "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise, with a shipping address in a country in detail.supported_markets and only if the buyer wants that, start again with a new idempotency_key",
+        });
+        if (market) throw market;
       }
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,

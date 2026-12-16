@@ -18,6 +18,8 @@ import selectionConfig from "../../src/selection/config.js";
 import selectionToken from "../../src/selection/token.js";
 import productUrl from "../../src/selection/productUrl.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import { marketFieldProblem, marketProblemsDetail } from "./purchaseLink.js";
+import { marketNotSupportedError } from "./toolValidationError.js";
 
 export const CREATE_PRODUCT_SELECTION = "create_product_selection";
 export const PICKER_PATH_PREFIX = "/agenpaz/s/";
@@ -68,11 +70,16 @@ function refuse(reason) {
  * answers `not_eligible` with a reason for a definite refusal (nothing was created).
  */
 export async function createProductSelection(args, ctx, client, { storeCheck } = {}) {
+  // THE MARKET, as the product-link tools read it (purchaseLink.js `marketFieldProblem`, LINK_MARKETS): a served code
+  // exactly passes; a well-formed market not served is MARKET_NOT_SUPPORTED with the same data, when it is the only
+  // problem; anything else (missing, malformed, padded, "us") is the plain refusal below, as before.
+  const market = marketFieldProblem("market_country", args.market_country);
   if (typeof args.client_reference !== "string" || !CLIENT_REFERENCE_RE.test(args.client_reference)
-      || args.market_country !== "US" || (args.variant_id !== undefined && !/^[1-9][0-9]{0,19}$/.test(String(args.variant_id)))
+      || (market && !market.unsupported) || (args.variant_id !== undefined && !/^[1-9][0-9]{0,19}$/.test(String(args.variant_id)))
       || (args.opens_in_app !== undefined && typeof args.opens_in_app !== "boolean")) {
     throw refuse("invalid_request");
   }
+  if (market) throw marketNotSupportedError(marketProblemsDetail([market]));
   if (!selectionToken.USER_REF_RE.test(String(ctx?.user_ref || ""))) throw refuse("buyer_identity_unsupported");
   // The buyer's link is signed for this agent id: one the link cannot carry is refused HERE, before a row exists (it
   // used to create the row and then answer it with no buyer_url, the mint's error swallowed below).
@@ -81,7 +88,7 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   if (!canonical.ok) return { status: "not_eligible", reason: "unsupported_url", detail: canonical.reason, retryable: false };
   const variant = args.variant_id || canonical.variant_id || null;
   const result = await client?.createProductSelection?.({
-    product_url: canonical.product_url, merchant_domain: canonical.host, market_country: "US",
+    product_url: canonical.product_url, merchant_domain: canonical.host, market_country: args.market_country,
     client_reference: args.client_reference, gateway_user_ref: ctx.user_ref,
     ...(variant ? { suggested_variant_id: variant } : {}),
   });
@@ -90,6 +97,10 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   if (result?.kind === "not_available") return { status: "not_eligible", reason: "not_available", retryable: false };
   if (result?.kind === "refused") {
     if (result.code === "idempotency_conflict") throw refuse("client_reference_used_for_another_product");
+    // The backend's own market refusal (pivota-backend routes/agent_product_selections.py, the one builder): the same
+    // code and data as the check above. Data it did not send readably: a definite `not_eligible` by its code, below.
+    const refusal = result.code === "market_not_supported" ? marketNotSupportedError(result.market) : null;
+    if (refusal) throw refusal;
     return { status: "not_eligible", reason: result.code, retryable: false };
   }
   const row = result?.kind === "accepted" ? result.selection : null;

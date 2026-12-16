@@ -169,12 +169,15 @@ test('seller, product, variant and US scope are checked before any catalog or ba
     assert.equal((await error('prepare_purchase', { ...prepare, ...bad })).code, 'INVALID_ARGUMENTS');
     assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
   }
-  for (const bad of [{ expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } },
-    { payment_preference: { rail: 'reap' } }, { payment_preference: { rail: 'a2a' } }, { payment_preference: [] }, { expected_unit_price_minor: 0 },
+  for (const bad of [{ payment_preference: { rail: 'reap' } }, { payment_preference: { rail: 'a2a' } }, { payment_preference: [] }, { expected_unit_price_minor: 0 },
     { consent_version: '' }, { shipping_address: undefined }]) {
     assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'INVALID_ARGUMENTS');
   }
-  assert.equal((await error('prepare_purchase', { ...prepare, market_country: 'CA' })).code, 'INVALID_ARGUMENTS');
+  // A well-formed market or currency outside US scope is named as such (tests/market_not_supported.node.test.cjs).
+  for (const bad of [{ expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
+    assert.equal((await error('start_purchase', { ...start, ...bad })).code, 'MARKET_NOT_SUPPORTED');
+  }
+  assert.equal((await error('prepare_purchase', { ...prepare, market_country: 'CA' })).code, 'MARKET_NOT_SUPPORTED');
   assert.equal(state.calls.length + state.reads, 0);
 });
 
@@ -445,13 +448,16 @@ test('hosted contact is a separate live gate for URL purchases and preserves bot
     { ...ids, collect_shipping: true }, { ...ids, shipping_address: address, collect_shipping: true },
     { ...hostedStart, customer_email: email }, { ...hostedStart, customer_email: null },
     { ...hostedStart, shipping_address: null }, { ...hostedStart, shipping_address: address },
-    { ...hostedStart, payment_preference: { rail: 'a2a' } }, { ...hostedStart, expected_currency: 'CAD' },
+    { ...hostedStart, payment_preference: { rail: 'a2a' } },
     { ...hostedStart, variant_id: undefined }, { ...hostedStart, consent_version: '' },
     { ...hostedStart, expected_unit_price_minor: 0 }, { ...hostedStart, idempotency_key: undefined },
     ...[false, null, 1, 'true'].map(collect_shipping => ({ ...start, collect_shipping }))]) {
     assert.equal(valid(bad), false);
     assert.equal((await error('start_purchase', bad)).code, 'INVALID_ARGUMENTS');
   }
+  // A well-formed currency outside US scope: refused by the schema, and named as such by the tool.
+  assert.equal(valid({ ...hostedStart, expected_currency: 'CAD' }), false);
+  assert.equal((await error('start_purchase', { ...hostedStart, expected_currency: 'CAD' })).code, 'MARKET_NOT_SUPPORTED');
   assert.equal(state.calls.length + state.reads, 0);
   await rpc('start_purchase', start);
   assert.equal(state.calls[0].body.buyer.email, email);
