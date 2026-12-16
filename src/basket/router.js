@@ -70,7 +70,7 @@ const express = require('express');
 
 const config = require('./config');
 const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken } = require('./token');
-const { SelectionUnavailable, shopifyOptions } = require('../selection/productOptions');
+const { SelectionUnavailable, StoreUnavailable, shopifyOptions } = require('../selection/productOptions');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 const API_PATH_RE = /^\/agenpaz\/api\/b\/(bsk_[0-9a-f]{24})$/;
@@ -277,7 +277,11 @@ function createBasketRouter(deps = {}) {
     return hostReads.allow(`h:${String(host || '').toLowerCase()}`);
   }
 
-  /** One line's product, from the store. A page the store will not serve is that line's reason, not an outage. */
+  /**
+   * One line's product, from the store. A page the store will not serve is that line's reason, not an outage of the
+   * basket. A walled or failing store (401/403/408/429/5xx: productOptions' StoreUnavailable) is an outage of THAT
+   * store only: its lines say so, nothing is cached, and the next read tries again; the other stores stand.
+   */
   async function storeRead(basketId, line, { fresh = false } = {}) {
     const key = `${basketId} ${line.product_url}`;
     const hit = cache.get(key);
@@ -291,6 +295,7 @@ function createBasketRouter(deps = {}) {
       product = await reader({ product_url: line.product_url });
     } catch (err) {
       if (err instanceof SelectionUnavailable) return { unreadable: err.reason || 'product_unreadable' };
+      if (err instanceof StoreUnavailable) return { unreadable: 'store_unavailable' };
       throw new Refusal(503, 'unavailable');
     }
     cache.set(key, { at: now(), product });

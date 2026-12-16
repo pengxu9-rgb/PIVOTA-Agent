@@ -174,6 +174,8 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const fetcher = { get: async (url) => { fetched.push(url); return images[url] || { ok: false }; } };
   const fetchStore = async (url) => {
     store.reads++;
+    const forced = store.status && store.status[url.replace(/\.js$/, '')];
+    if (forced) return { status: forced, redirected: false, headers: { get: () => 'text/html' }, text: async () => '' };
     const product = store.products[url.replace(/\.js$/, '')];
     if (!product) return { status: 404, redirected: false, headers: { get: () => 'text/html' }, text: async () => '' };
     return { status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(product) };
@@ -648,4 +650,22 @@ test('the approval screen shows the limit the backend enforces, never the check�
   assert.deepEqual(r.body.stores.map((s) => [s.limit_minor, s.parts === null]), [[2840, false], [3800, true]],
     'the terms’ number; a breakdown only where it adds up to it');
   assert.equal(r.body.total_limit_minor, 6640);
+});
+
+
+test('a walled or failing store is an outage of its own lines: the basket opens, nothing is cached, the next read works', async () => {
+  for (const status of [403, 429, 503]) {
+    const f = fixture();
+    f.store.status = { [TINT]: status };
+    const v = await f.opened();
+    assert.equal(v.state, 'choose', String(status));
+    assert.deepEqual([lineOf(v, 2).unreadable, lineOf(v, 1).unreadable, lineOf(v, 3).unreadable],
+      ['store_unavailable', undefined, undefined], 'only the walled product’s line');
+    const r = await f.post(f.a, { action: 'check', version: v.version }, v.session);
+    assert.deepEqual(r.body.refused, { line_no: 2, reason: 'store_unavailable' });
+    f.store.status = {};
+    const back = await f.post(f.a, { action: 'read' }, r.body.session);
+    assert.equal(lineOf(back.body, 2).unreadable, undefined, 'the store is read again, not remembered as down');
+    assert.equal(lineOf(back.body, 2).picks.length, 1);
+  }
 });

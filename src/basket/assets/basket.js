@@ -26,6 +26,7 @@
     variant_out_of_stock: 'That option is sold out at {store}. Choose another or remove the store.',
     buyer_removed: 'You removed this store.',
     product_unreadable: '{store} didn’t show this item. Remove the store to go on.',
+    store_unavailable: 'We couldn’t reach {store} just now. Try again in a moment, or remove the store.',
     approval_expired: 'Not placed: the approval ran out. Nothing was charged.',
     buyer_skipped: 'Skipped. Nothing was charged.',
     not_available: '{store} can’t sell this item through checkout. Choose another option or remove the store.',
