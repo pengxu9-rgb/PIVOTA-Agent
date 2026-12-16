@@ -38,7 +38,7 @@ const purchase = {
   next_action: { kind: 'card_binding', consent_required: true }, detail: { id: ap },
 };
 
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, gatewayIdentity) {
   const env = { ...flags, ...overrides };
   const old = { ...process.env };
   Object.assign(process.env, env);
@@ -56,7 +56,7 @@ async function fixture(t, overrides = {}) {
   };
   const capture = entry => state.logs.push(entry);
   const deps = {
-    authHeaders: () => state.auth, baseUrl, logger: { warn: capture, info: capture },
+    gatewayIdentity, authHeaders: () => state.auth, baseUrl, logger: { warn: capture, info: capture },
     fetchImpl: async (url, request) => {
       const route = url === create + '/prepare' ? 'prepare' : url === create ? 'create' : url === create + '/' + ap ? 'read' : 'unexpected';
       state.calls.push({ route, url, ...request, body: request.body && JSON.parse(request.body) });
@@ -723,9 +723,24 @@ test('native discovery can succeed while OAuth alone cannot prepare or start', a
   assert.equal(state.calls.length, 0);
 });
 
+const policyIdentity = { getToken: async () => 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ4In0.c2ln' };
+const policyHeader = 'X-Pivota-AgenPaz-Policy';
+
+test('partner JWT link preview and start negotiate the same policy without a catalog lookup or client flag', async t => {
+  const { state, call } = await fixture(t, {}, policyIdentity);
+  await call('prepare_purchase', prepare);
+  await call('start_purchase', start);
+  assert.equal(state.reads, 0);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['shopify-link-v1', 'shopify-link-v1', undefined]);
+  for (const { headers } of state.calls) {
+    assert.equal(headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
+    assert.equal(headers['X-Pivota-Purchase-OAuth'], undefined);
+  }
+});
+
 test('scoped OAuth prepare, pending start and owner read use only the bound purchase credentials', async t => {
   const bridge = require('../src/services/mcpPurchaseIdentity');
-  const { state, surface } = await fixture(t);
+  const { state, surface } = await fixture(t, {}, policyIdentity);
   const rpc = await nativeAdapter(surface);
   const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_AGENT_KEY: 'dedicated',
     MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'partner_a',
@@ -753,6 +768,7 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   assert.equal(readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
     aud: url.origin, secret: flags.AGENPAS_LINK_SECRET }).step, 'pay');
   assert.deepEqual(state.calls.map(c => c.route), ['prepare', 'create', 'read']);
+  assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['shopify-link-v1', 'shopify-link-v1', undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-API-Key'], 'dedicated');
     assert.equal(headers['X-Pivota-Purchase-OAuth'], 'fixture-token');

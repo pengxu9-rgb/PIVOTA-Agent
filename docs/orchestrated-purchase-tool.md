@@ -206,3 +206,31 @@ with identical retries before removing the hosted shipping switch. When that swi
 is off, the gateway rejects `collect_shipping` even on retries. If the backend stops
 accepting new attempts first, keep the gateway switches on for same-key recovery.
 Do not disable the shipping form or backend capture for in-flight buyers.
+
+### AgenPaz eligibility for US Shopify links
+
+The native MCP tools use the same product-link contract for ChatGPT OAuth and
+approved partner agents such as Chance.ai. A partner still needs its own API key
+and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
+OAuth client. An agent name or a seller URL grants no access.
+
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: shopify-link-v1`
+alongside its purchase OIDC identity for US product-link preview and USD
+A2A link-policy create. The header identifies the contract version. Only the
+backend decides eligibility and only for explicitly approved agents. The
+gateway discards caller-supplied policy headers. It sends no policy on catalog
+purchases, order reads, picker drafts, or when the identity is unavailable.
+An older backend ignores the new header.
+
+Call `prepare_purchase` with the canonical product URL, storefront host, exact
+numeric variant ID, quantity and US market. Display the returned price and ask
+for buyer approval. Keep the existing hosted or partner consent flow. On approval
+use the same selection and confirmed money with a fresh idempotency key. Omit
+`payment_preference`. Retry an uncertain result only under the existing recovery
+rules. A store can become unavailable between prepare and start. Never substitute
+a different seller, a catalog ID, a different rail, or another agent's credentials.
+
+Production verification requires a signed-in connector preview and a separate
+partner preview with a verified issuer. An unmeasured store can be unavailable
+even when its public product page is readable. No merchant install or catalog
+import is required for a public Storefront selection.

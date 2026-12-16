@@ -115,6 +115,21 @@ function refusalMarkets(body) {
   return [...value];
 }
 
+// Version negotiation for the authenticated purchase hop only. The backend verifies
+// gateway OIDC, the agent grant, buyer and merchant independently. Never copy a
+// policy header from an inbound request or add an eligibility claim to tool input.
+const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
+
+function isShopifyPurchaseLink(body, prepare) {
+  if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
+    || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
+    || typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)
+    || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
+  if (prepare) return body.market_country === 'US' && body.payment_preference === undefined;
+  return body.expected_currency === 'USD' && body.payment_preference?.rail === 'a2a'
+    && body.payment_preference.source === 'link_policy';
+}
+
 /** The rail a purchase id belongs to, or null. */
 function railOf(purchaseId) {
   if (typeof purchaseId !== 'string' || !RAIL_PURCHASE_ID_RE.test(purchaseId)) return null;
@@ -212,7 +227,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
     const identity = await gatewayIdentityToken(gatewayIdentity);
     let sent = body;
-    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    if (identity) {
+      headers[GATEWAY_IDENTITY_HEADER] = identity;
+      if (linkRequest && isShopifyPurchaseLink(body, prepare)) {
+        headers[AGENPAZ_POLICY_HEADER] = 'shopify-link-v1';
+      }
+    }
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
