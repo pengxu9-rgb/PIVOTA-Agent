@@ -31,7 +31,6 @@ const WORKFLOWS = [
   { file: GW, flag: 'GATEWAY_DEPLOY_ENABLED', group: 'deploy-prod-gateway', provider: 'github-gw-deploy', sa: 'sa-gateway-deploy@' },
   { file: GB, flag: 'GUEST_BROWSER_DEPLOY_ENABLED', group: 'deploy-prod-guest-browser', provider: 'github-gb-deploy', sa: 'sa-guest-browser-deploy@' },
 ];
-const ORDER = ['test-gate', 'image-gate', 'pregate', 'deploy', 'verify', 'rollback'];
 
 function needsOf(job) {
   return [].concat(job.needs || []);
@@ -46,55 +45,87 @@ function runBlocks(wf) {
 
 // ── workflow structure ───────────────────────────────────────────────────────────────────────────────────
 
+const ORDER = ['test-gate', 'image-gate', 'deploy', 'verify', 'rollback'];
+const DEPLOY_STEP_ORDER = ['arm-check', 'backend-idle', 'pregate', 'snapshot', 'check-commit', 'candidate', 'probe', 'promote'];
+
+function needsOf(job) {
+  return [].concat(job.needs || []);
+}
+function reaches(jobs, name, target) {
+  if (name === target) return true;
+  return needsOf(jobs[name]).some((n) => reaches(jobs, n, target));
+}
+function runBlocks(wf) {
+  return Object.values(wf.jobs).flatMap((j) => (j.steps || []).map((s) => s.run).filter(Boolean));
+}
+function releaseStep(step) {
+  const m = /^bash "\$RELEASE" ([a-z-]+)$/.exec(String(step.run || '').trim());
+  return m ? m[1] : null;
+}
+
 for (const w of WORKFLOWS) {
   const name = path.basename(w.file);
   const wf = load(w.file);
 
-  test(`${name}: DARK by default - the first gate needs the variable to be exactly 'true', every job hangs off it`, () => {
+  test(`${name}: DARK by default - the first gate needs the variable to be 'true', every job hangs off it`, () => {
     assert.deepEqual(Object.keys(wf.jobs), ORDER);
     assert.match(String(wf.jobs['test-gate'].if), new RegExp(`vars\\.${w.flag} == 'true'`));
     for (const job of ORDER.slice(1)) assert.ok(reaches(wf.jobs, job, 'test-gate'), `${job} does not depend on test-gate`);
-    // The only always() is the rollback, and it fires only once traffic moved.
     for (const job of ORDER.slice(0, -1)) assert.doesNotMatch(String(wf.jobs[job].if || ''), /always\(\)/, job);
+  });
+
+  test(`${name}: a disarm or a hold stops the deploy job when it starts - by condition AND by the exact script check`, () => {
+    const dep = wf.jobs.deploy;
+    assert.equal(dep.if, `vars.${w.flag} == 'true' && vars.PROD_DEPLOY_HOLD == ''`);
+    const arm = dep.steps.find((s) => releaseStep(s) === 'arm-check');
+    assert.ok(arm, 'deploy re-runs arm-check');
+    assert.equal(arm.env.DEPLOY_ENABLED, `\${{ vars.${w.flag} }}`);
+    assert.equal(arm.env.HOLD, '${{ vars.PROD_DEPLOY_HOLD }}');
+    const tg = wf.jobs['test-gate'];
+    assert.equal(releaseStep(tg.steps[1]), 'arm-check', 'test-gate starts with arm-check');
+    assert.equal(tg.env.DEPLOY_ENABLED, `\${{ vars.${w.flag} }}`);
+    assert.equal(tg.env.HOLD, '${{ vars.PROD_DEPLOY_HOLD }}');
   });
 
   test(`${name}: one deploy at a time, never cancelled mid-flight`, () => {
     assert.deepEqual(wf.concurrency, { group: w.group, 'cancel-in-progress': false });
   });
 
-  test(`${name}: gates in order - test, image, pregate, then deploy; verify after; rollback last`, () => {
+  test(`${name}: holds and pregate are the FIRST steps of deploy (after its environment gate), then the release in order`, () => {
     assert.deepEqual(needsOf(wf.jobs['image-gate']), ['test-gate']);
-    assert.deepEqual(needsOf(wf.jobs.pregate), ['image-gate']);
-    assert.deepEqual(needsOf(wf.jobs.deploy).sort(), ['image-gate', 'pregate', 'test-gate']);
+    assert.deepEqual(needsOf(wf.jobs.deploy).sort(), ['image-gate', 'test-gate']);
+    assert.ok(wf.jobs.deploy.environment, 'deploy has an environment gate');
     assert.ok(needsOf(wf.jobs.verify).includes('deploy'));
     assert.deepEqual(needsOf(wf.jobs.rollback).sort(), ['deploy', 'verify']);
-    const pregateRuns = wf.jobs.pregate.steps.map((s) => s.run || '').join('\n');
-    assert.match(pregateRuns, /backend-idle/);
-    assert.match(pregateRuns, /"\$RELEASE" pregate/);
-    const deploySteps = wf.jobs.deploy.steps.map((s) => s.run || '').filter(Boolean);
-    const at = (re) => deploySteps.findIndex((r) => re.test(r));
-    assert.ok(at(/ snapshot$/) < at(/ check-commit$/) && at(/ check-commit$/) < at(/ candidate$/)
-      && at(/ candidate$/) < at(/ probe$/) && at(/ probe$/) < at(/ promote$/), 'deploy step order');
-  });
-
-  test(`${name}: deploys BY DIGEST and builds nothing`, () => {
-    const text = code(w.file);
-    for (const banned of [/docker build/, /docker push/, /gcloud builds/, /--source/, /cloudbuild/]) {
-      assert.doesNotMatch(text, banned);
+    const steps = wf.jobs.deploy.steps.map(releaseStep).filter(Boolean);
+    assert.deepEqual(steps, DEPLOY_STEP_ORDER);
+    assert.equal(releaseStep(wf.jobs.deploy.steps[1]), 'arm-check', 'nothing runs between checkout and arm-check');
+    for (const [job, j] of Object.entries(wf.jobs)) {
+      if (job === 'deploy') continue;
+      for (const st of j.steps) assert.ok(!['backend-idle', 'pregate', 'promote'].includes(releaseStep(st)), `${job} must not ${releaseStep(st)}`);
     }
-    assert.equal(wf.jobs.deploy.env.IMAGE, '${{ needs.image-gate.outputs.image }}');
   });
 
-  test(`${name}: rollback runs on any failure after promotion, and only then`, () => {
+  test(`${name}: deploys BY DIGEST and builds nothing; merges use only the immutable repository`, () => {
+    const text = code(w.file);
+    for (const banned of [/docker build/, /docker push/, /gcloud builds/, /--source/, /cloudbuild/]) assert.doesNotMatch(text, banned);
+    assert.equal(wf.jobs.deploy.env.IMAGE, '${{ needs.image-gate.outputs.image }}');
+    assert.equal(wf.env.IMMUTABLE_IMAGE_REPO, 'pivota-gateway');
+  });
+
+  test(`${name}: rollback keys on the snapshot (prev_revision), not on a promoted flag; never on a no-op`, () => {
     const cond = String(wf.jobs.rollback.if);
     assert.match(cond, /always\(\)/);
-    assert.match(cond, /needs\.deploy\.outputs\.promoted == 'true'/);
+    assert.match(cond, /needs\.deploy\.outputs\.prev_revision != ''/);
+    assert.match(cond, /needs\.deploy\.outputs\.noop != 'true'/);
     assert.match(cond, /needs\.deploy\.result != 'success' \|\| needs\.verify\.result != 'success'/);
+    assert.doesNotMatch(cond, /promoted/);
     assert.equal(wf.jobs.rollback.env.PREV_REVISION, '${{ needs.deploy.outputs.prev_revision }}');
-    assert.match(wf.jobs.rollback.steps.at(-1).run, /"\$RELEASE" rollback/);
+    assert.equal(wf.jobs.rollback.env.CANDIDATE, '${{ needs.deploy.outputs.candidate }}');
+    assert.equal(releaseStep(wf.jobs.rollback.steps.at(-1)), 'rollback');
   });
 
-  test(`${name}: Workload Identity pinned to this workflow's own provider and deploy account; tooling from main`, () => {
+  test(`${name}: Workload Identity pinned to its own provider and account; tooling is this workflow's commit`, () => {
     assert.match(wf.env.WIF_PROVIDER, new RegExp(`/providers/${w.provider}$`));
     assert.ok(wf.env.DEPLOY_SA.startsWith(w.sa));
     for (const [jobName, job] of Object.entries(wf.jobs)) {
@@ -103,7 +134,7 @@ for (const w of WORKFLOWS) {
           assert.equal(step.with.workload_identity_provider, '${{ env.WIF_PROVIDER }}', jobName);
           assert.equal(step.with.service_account, '${{ env.DEPLOY_SA }}', jobName);
         }
-        if (String(step.uses || '').startsWith('actions/checkout')) assert.equal(step.with.ref, 'main', jobName);
+        if (String(step.uses || '').startsWith('actions/checkout')) assert.equal(step.with.ref, '${{ github.workflow_sha }}', jobName);
         if (step.uses) assert.match(step.uses, /@[0-9a-f]{40}$/, `${jobName}: actions pinned to a commit`);
       }
     }
@@ -111,10 +142,12 @@ for (const w of WORKFLOWS) {
     assert.equal(wf.permissions.contents, 'read');
   });
 
-  test(`${name}: no secret context, no expression pasted into a shell`, () => {
+  test(`${name}: every run block is one release step; no secrets, no expression in a shell, no URL in env`, () => {
     const text = code(w.file);
     assert.doesNotMatch(text, /secrets\./);
-    for (const r of runBlocks(wf)) assert.doesNotMatch(r, /\$\{\{/, r);
+    for (const r of runBlocks(wf)) assert.match(r.trim(), /^bash "\$RELEASE" [a-z-]+$/, r);
+    // A step's env is printed in the public log: no service or candidate URL may travel that way.
+    assert.doesNotMatch(text, /PROBE_URL|candidate_url|service_url|run\.app/);
   });
 }
 
@@ -128,20 +161,33 @@ test('gateway workflow: triggered by the image build of a PUSH to main or by dis
   assert.match(gate, /workflow_run\.conclusion == 'success'/);
   assert.match(gate, /workflow_run\.event == 'push'/);
   assert.match(gate, /workflow_run\.head_branch == 'main'/);
-  // The workflow_run name must be the build workflow's real name.
   assert.equal(load(path.join(ROOT, '.github/workflows/build-gateway-image.yml')).name, 'Build gateway image');
   assert.equal(wf.env.MAX_5XX, "${{ vars.GATEWAY_VERIFY_MAX_5XX || '0' }}");
-});
-
-test('guest browser workflow: dispatch only; the reviewed shape is enforced; health is /healthz from inside the VPC', () => {
-  const wf = load(GB);
-  assert.deepEqual(Object.keys(wf.on), ['workflow_dispatch']);
-  for (const rule of ['ingress=internal', 'max_scale=1', 'concurrency=4', 'cpu_throttling=false', 'forbid=no-sandbox']) {
+  for (const rule of ['ingress=internal-and-cloud-load-balancing', 'max_scale=20', 'concurrency=20',
+    'service_account=sa-gateway@pivota-prod.iam.gserviceaccount.com']) {
     assert.ok(wf.env.EXPECT_SHAPE.split(/\s+/).includes(rule), rule);
   }
-  assert.match(wf.env.HEALTH_PATH, /'\/healthz'/);
-  const probe = wf.jobs.deploy.steps.find((s) => /probe$/.test(s.run || ''));
-  assert.equal(probe.env.PROBE_AUDIENCE, '${{ steps.snap.outputs.service_url }}');
+  const probe = wf.jobs.deploy.steps.find((s) => releaseStep(s) === 'probe');
+  assert.equal(probe.env.PROBE_TARGET, 'candidate');
+  assert.equal(probe.env.PROBE_EXPECT_SHA, '${{ env.SHA }}');
+  assert.equal(probe.env.CANDIDATE_TAG, '${{ steps.cand.outputs.candidate_tag }}');
+});
+
+test('guest browser workflow: dispatch only; the reviewed shape; promotion needs the sandbox proof', () => {
+  const wf = load(GB);
+  assert.deepEqual(Object.keys(wf.on), ['workflow_dispatch']);
+  for (const rule of ['ingress=internal', 'max_scale=1', 'concurrency=4', 'cpu_throttling=false',
+    'forbid=no-sandbox', 'forbid=disable-setuid-sandbox']) {
+    assert.ok(wf.env.EXPECT_SHAPE.split(/\s+/).includes(rule), rule);
+  }
+  assert.equal(wf.env.HEALTH_REQUIRE_TRUE, 'sandbox', 'the sandbox proof is fixed, not a variable');
+  assert.equal(wf.env.IMAGE_REPOS, 'pivota-gateway');
+  for (const job of ['deploy', 'verify']) {
+    const probe = wf.jobs[job].steps.find((s) => releaseStep(s) === 'probe');
+    assert.equal(probe.env.PROBE_REQUIRE_TRUE, '${{ env.HEALTH_REQUIRE_TRUE }}', job);
+    assert.equal(probe.env.PROBE_AUDIENCE_SERVICE, '1', job);
+    assert.equal(probe.env.PROBE_TARGET, job === 'deploy' ? 'candidate' : 'service');
+  }
   assert.doesNotMatch(code(GB), /--no-sandbox/);
 });
 
@@ -213,16 +259,18 @@ esac
   fs.writeFileSync(gh, `#!/usr/bin/env bash
 FX=${JSON.stringify(fx)}
 printf 'gh %s\\n' "$*" >> ${JSON.stringify(log)}
+sha="$(printf '%s' "$2" | sed -E 's#.*/commits/([0-9a-f]+)/.*#\\1#')"
 case "$2" in
-  */pulls) cat "$FX/pulls.json" ;;
-  */check-runs*) cat "$FX/checks.json" ;;
+  */pulls) if [ -f "$FX/pulls_$sha.json" ]; then cat "$FX/pulls_$sha.json"; else cat "$FX/pulls.json" 2>/dev/null || echo '[]'; fi ;;
+  */check-runs*) if [ -f "$FX/checks_$sha.json" ]; then cat "$FX/checks_$sha.json"; else cat "$FX/checks.json" 2>/dev/null || echo '{}'; fi ;;
   */runs*) cat "$FX/backend_runs" 2>/dev/null || echo 0 ;;
 esac
 `, { mode: 0o755 });
   const out = path.join(dir, 'out');
-  const run = (step, env = {}) => {
+  const run = (step, env = {}, opts = {}) => {
     const r = spawnSync('bash', [SCRIPT, step], {
       encoding: 'utf8',
+      cwd: opts.cwd || dir,
       env: {
         PATH: process.env.PATH, HOME: dir, GCLOUD: gcloud, GH: gh, CURL: curl, SLEEP: 'true',
         STATE_DIR: path.join(dir, 'state'), OUT: out, PROJECT: 'p', REGION: 'r', SERVICE: 'svc', SHA, ...env,
@@ -231,7 +279,7 @@ esac
     const outputs = fs.existsSync(out) ? Object.fromEntries(fs.readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2))) : {};
     return { ...r, all: `${r.stdout}${r.stderr}`, outputs, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
   };
-  return { run, fx };
+  return { run, fx, dir, state: path.join(dir, 'state') };
 }
 
 const TRAFFIC_OLD = [{ revisionName: 'rev-old', percent: 100 }];
@@ -260,6 +308,10 @@ test('snapshot -> candidate: config preserved and proven; outputs carry names an
   assert.equal(cand.status, 0, cand.all);
   assert.match(cand.all, /ENV PRESERVED/);
   assert.equal(cand.outputs.candidate, 'rev-new');
+  assert.equal(cand.outputs.candidate_url, undefined, 'the candidate URL is never a job output');
+  assert.equal(snap.outputs.service_url, undefined, 'nor is the service URL');
+  assert.equal(fs.readFileSync(path.join(h.state, 'candidate_url'), 'utf8'), 'https://c-aaa---svc-xyz-uw.a.run.app');
+  assert.doesNotMatch(`${snap.all}${cand.all}`, /run\.app/, 'no URL in the log');
   assert.match(cand.calls, new RegExp(`run services update svc .*--image ${IMAGE.replace(/[.]/g, '\\.')} --update-env-vars PIVOTA_COMMIT_SHA=${SHA} --tag c-${SHA.slice(0, 12)} --no-traffic`));
   assert.ok(!`${snap.all}${cand.all}${fs.readFileSync(path.join(path.dirname(h.fx), 'out'), 'utf8')}`.includes(SENTINEL));
 });
@@ -300,18 +352,26 @@ test('snapshot: EXPECT_ENV_ABSENT and the guest-browser shape refuse by name', (
   const absent = h.run('snapshot', { EXPECT_ENV_ABSENT: '^SOME_' });
   assert.notEqual(absent.status, 0);
   assert.match(absent.all, /present: SOME_FLAG/);
-  const shape = 'ingress=internal max_scale=1 concurrency=4 cpu_throttling=false forbid=no-sandbox';
+  const shape = 'ingress=internal max_scale=1 concurrency=4 cpu_throttling=false forbid=no-sandbox forbid=disable-setuid-sandbox';
   const bad = harness(t, happyFixtures({
     'svc_before.json': service({ traffic: TRAFFIC_OLD, annotations: { 'autoscaling.knative.dev/maxScale': '2', 'run.googleapis.com/cpu-throttling': 'false' }, containerArgs: ['--no-sandbox'] }),
   }));
   const r = bad.run('snapshot', { EXPECT_SHAPE: shape });
   assert.notEqual(r.status, 0);
   assert.match(r.all, /max-instances/);
-  assert.match(r.all, /forbidden-text-in:args/);
+  assert.match(r.all, /forbidden-no-sandbox-in:args/);
   const good = harness(t, happyFixtures({
     'svc_before.json': service({ traffic: TRAFFIC_OLD, annotations: { 'autoscaling.knative.dev/maxScale': '1', 'run.googleapis.com/cpu-throttling': 'false' } }),
   }));
   assert.equal(good.run('snapshot', { EXPECT_SHAPE: shape }).status, 0);
+  const setuid = harness(t, happyFixtures({
+    'svc_before.json': service({ traffic: TRAFFIC_OLD, annotations: { 'autoscaling.knative.dev/maxScale': '1', 'run.googleapis.com/cpu-throttling': 'false' },
+      env: envList([{ name: 'CHROMIUM_FLAGS', value: '--disable-setuid-sandbox' }]) }),
+    'rev_rev-old.json': revision(envList([{ name: 'CHROMIUM_FLAGS', value: '--disable-setuid-sandbox' }])),
+  }));
+  const s2 = setuid.run('snapshot', { EXPECT_SHAPE: shape });
+  assert.notEqual(s2.status, 0);
+  assert.match(s2.all, /forbidden-disable-setuid-sandbox-in:env:CHROMIUM_FLAGS/);
 });
 
 test('resolve-image: by digest, pivota first, only not-found falls through; absent everywhere fails', (t) => {
@@ -347,7 +407,7 @@ test('promote -> verify -> rollback: 5xx in the window fails verify; rollback ro
   const rb = h.run('rollback', { PREV_REVISION: 'rev-old', CANDIDATE_TAG: `c-${SHA.slice(0, 12)}` });
   assert.equal(rb.status, 0, rb.all);
   assert.match(rb.calls, /update-traffic svc --project p --region r --to-revisions rev-old=100/);
-  assert.match(rb.all, /ROLLED BACK svc to rev-old/);
+  assert.match(rb.all, /ROLLED BACK svc from rev-new to rev-old/);
 });
 
 test('verify passes with zero 5xx, and fails on zero traffic when traffic is required', (t) => {
@@ -408,15 +468,246 @@ test('backend-idle: holds while pivota-backend deploy prod is in flight', (t) =>
   assert.equal(harness(t, { backend_runs: '0' }).run('backend-idle', { BACKEND_REPO: 'o/b' }).status, 0);
 });
 
-test('probe: the job verdict is its exit code; a non-Cloud-Run URL is refused before any call', (t) => {
-  const ok = harness(t, {});
-  const r = ok.run('probe', { PROBE_JOB: 'deploy-candidate-probe', PROBE_URL: 'https://c-a---svc-x.a.run.app/health', PROBE_EXPECT_SHA: SHA });
+// ── arm-check: exact switch, exact hold, a reason that cannot become a workflow command ──────────────────
+
+test('arm-check: only an exact lower-case `true` and an empty hold pass (Actions == ignores case; the script does not)', (t) => {
+  const h = harness(t, {});
+  assert.equal(h.run('arm-check', { DEPLOY_ENABLED: 'true', HOLD: '' }).status, 0);
+  for (const sw of ['TRUE', 'True', ' true', 'true ', '', 'yes']) {
+    const r = h.run('arm-check', { DEPLOY_ENABLED: sw, HOLD: '' });
+    assert.notEqual(r.status, 0, `switch ${JSON.stringify(sw)}`);
+    assert.match(r.all, /not exactly 'true'/);
+  }
+  const unset = h.run('arm-check', { HOLD: '' });
+  assert.notEqual(unset.status, 0, 'an unset switch is off');
+  for (const hold of ['freeze', ' ', '\t']) {
+    const r = h.run('arm-check', { DEPLOY_ENABLED: 'true', HOLD: hold });
+    assert.notEqual(r.status, 0, `hold ${JSON.stringify(hold)}`);
+    assert.match(r.all, /PROD_DEPLOY_HOLD is set/);
+  }
+});
+
+test('arm-check: a dispatch reason is printed on one line with workflow commands neutralised; blank refused', (t) => {
+  const h = harness(t, {});
+  const evil = 'hotfix\n::add-mask::x\r\n::error::forged\n::stop-commands::tok';
+  const r = h.run('arm-check', { DEPLOY_ENABLED: 'true', HOLD: '', MODE: 'dispatch', REASON: evil });
   assert.equal(r.status, 0, r.all);
-  assert.match(r.calls, new RegExp(`--update-env-vars PROBE_URL=https://c-a---svc-x\\.a\\.run\\.app/health,PROBE_EXPECT_SHA=${SHA}`));
-  const bad = harness(t, { job_rc: '1' });
-  assert.match(bad.run('probe', { PROBE_JOB: 'j', PROBE_URL: 'https://c-a---svc-x.a.run.app/health' }).all, /NOT promoting/);
-  const ext = harness(t, {});
-  const e = ext.run('probe', { PROBE_JOB: 'j', PROBE_URL: 'https://example.com/health' });
-  assert.notEqual(e.status, 0);
-  assert.equal(e.calls, '');
+  for (const line of r.all.split('\n')) assert.doesNotMatch(line, /^\s*::/, `a line starts a workflow command: ${line}`);
+  assert.doesNotMatch(r.all, /::(add-mask|error|stop-commands)::/);
+  assert.match(r.all, /manual deploy of a{40} by .*hotfix/);
+  const hold = h.run('arm-check', { DEPLOY_ENABLED: 'true', HOLD: 'x\n::error::forged' });
+  assert.doesNotMatch(hold.all, /^::error::forged/m);
+  assert.notEqual(h.run('arm-check', { DEPLOY_ENABLED: 'true', HOLD: '', MODE: 'dispatch', REASON: '  \n ' }).status, 0);
+});
+
+test('test-gate: an emergency reason cannot inject a workflow command either', (t) => {
+  const pr = [{ number: 7, merged_at: 'x', merge_commit_sha: SHA, base: { ref: 'main' }, head: { sha: 'e'.repeat(40) } }];
+  const h = harness(t, { 'pulls.json': pr, 'checks.json': { check_runs: [] } });
+  const r = h.run('test-gate', { REPO: 'o/r', EMERGENCY: '1', REASON: 'gateway down\n::add-mask::x' });
+  assert.equal(r.status, 0, r.all);
+  assert.doesNotMatch(r.all, /^::add-mask::/m);
+  assert.match(r.all, /TEST GATE BYPASSED/);
+});
+
+// ── resolve-image: a merge reads only the immutable repository ──────────────────────────────────────────
+
+test('resolve-image: MODE=auto looks ONLY in the immutable repository; a dispatch may fall back to pivota', (t) => {
+  const env = { IMAGE_NAME: 'gateway', IMAGE_REPOS: 'pivota pivota-gateway', IMAGE_REGISTRY: 'us-west1-docker.pkg.dev/pivota-shared', IMMUTABLE_IMAGE_REPO: 'pivota-gateway' };
+  const onlyHand = harness(t, { img_pivota: DIGEST });
+  const auto = onlyHand.run('resolve-image', { ...env, MODE: 'auto' });
+  assert.notEqual(auto.status, 0, 'a hand build in pivota is never deployed by a merge');
+  assert.doesNotMatch(auto.calls, /pivota\/gateway:/);
+  assert.match(auto.calls, /pivota-gateway\/gateway:a{40}/);
+  const disp = onlyHand.run('resolve-image', { ...env, MODE: 'dispatch' });
+  assert.equal(disp.status, 0, disp.all);
+  assert.equal(disp.outputs.image, `us-west1-docker.pkg.dev/pivota-shared/pivota/gateway@${DIGEST}`);
+  const ci = harness(t, { img_pivota: DIGEST, 'img_pivota-gateway': DIGEST });
+  const a2 = ci.run('resolve-image', { ...env, MODE: 'auto' });
+  assert.equal(a2.outputs.image, IMAGE);
+  assert.notEqual(harness(t, {}).run('resolve-image', { ...env, MODE: 'auto', IMMUTABLE_IMAGE_REPO: '' }).status, 0);
+});
+
+// ── snapshot: only validated shapes reach GITHUB_OUTPUT ──────────────────────────────────────────────────
+
+test('snapshot: a malformed serving commit is dropped, never written to the outputs', (t) => {
+  const bad = envList().map((e) => (e.name === 'PIVOTA_COMMIT_SHA' ? { ...e, value: 'x\nforged=1' } : e));
+  const h = harness(t, happyFixtures({ 'svc_before.json': service({ traffic: TRAFFIC_OLD, env: bad }), 'rev_rev-old.json': revision(bad) }));
+  const r = h.run('snapshot');
+  assert.equal(r.status, 0, r.all);
+  assert.equal(r.outputs.prev_commit, '');
+  assert.equal(r.outputs.forged, undefined);
+  assert.equal(r.outputs.prev_revision, 'rev-old');
+});
+
+// ── check-commit: forward only for merges, and every commit that ships along passed its PR gate ──────────
+
+function gitHistory(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-git-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
+  const g = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env });
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const origin = path.join(dir, 'origin');
+  fs.mkdirSync(origin);
+  g(origin, 'init', '-q', '-b', 'main');
+  g(origin, 'commit', '-q', '--allow-empty', '-m', 'base');
+  const base = g(origin, 'rev-parse', 'HEAD');
+  const merge = (n) => {
+    g(origin, 'checkout', '-q', '-b', `pr${n}`);
+    g(origin, 'commit', '-q', '--allow-empty', '-m', `work ${n}`);
+    const head = g(origin, 'rev-parse', 'HEAD');
+    g(origin, 'checkout', '-q', 'main');
+    g(origin, 'merge', '-q', '--no-ff', `pr${n}`, '-m', `merge ${n}`);
+    return { head, merge: g(origin, 'rev-parse', 'HEAD') };
+  };
+  const one = merge(1);
+  const two = merge(2);
+  g(dir, 'clone', '-q', origin, 'work');
+  return { work: path.join(dir, 'work'), base, one, two };
+}
+const prFor = (m, n) => [{ number: n, merged_at: 'x', merge_commit_sha: m.merge, base: { ref: 'main' }, head: { sha: m.head } }];
+const green = { check_runs: [{ id: 1, status: 'completed', conclusion: 'success' }] };
+const red = { check_runs: [{ id: 1, status: 'completed', conclusion: 'failure' }] };
+
+test('check-commit: every first-parent commit shipping along must have a merged PR with a green CI Entrypoint', (t) => {
+  const g = gitHistory(t);
+  const fx = (one) => ({ ...one, [`pulls_${g.two.merge}.json`]: prFor(g.two, 2), [`checks_${g.two.head}.json`]: green });
+  const env = { MODE: 'auto', REPO: 'o/r', SHA: g.two.merge, PREV_COMMIT: g.base };
+  const ok = harness(t, fx({ [`pulls_${g.one.merge}.json`]: prFor(g.one, 1), [`checks_${g.one.head}.json`]: green }));
+  const a = ok.run('check-commit', env, { cwd: g.work });
+  assert.equal(a.status, 0, a.all);
+  assert.equal(a.outputs.noop, 'false');
+  assert.match(a.calls, new RegExp(`commits/${g.one.merge}/pulls`), 'the carried merge is checked');
+  assert.doesNotMatch(a.calls, new RegExp(`commits/${g.two.merge}/pulls`), "SHA's own PR is test-gate's job");
+  const redRide = harness(t, fx({ [`pulls_${g.one.merge}.json`]: prFor(g.one, 1), [`checks_${g.one.head}.json`]: red }));
+  const b = redRide.run('check-commit', env, { cwd: g.work });
+  assert.notEqual(b.status, 0);
+  assert.match(b.all, new RegExp(`lack a merged PR with a green 'CI Entrypoint': ${g.one.merge.slice(0, 12)}`));
+  assert.equal(b.outputs.noop, undefined, 'a refusal writes no noop');
+  const noPr = harness(t, fx({ [`pulls_${g.one.merge}.json`]: [] }));
+  assert.notEqual(noPr.run('check-commit', env, { cwd: g.work }).status, 0, 'a direct push riding along is refused');
+  const emergency = redRide.run('check-commit', { ...env, MODE: 'dispatch', EMERGENCY: '1', REASON: 'gateway is down now' }, { cwd: g.work });
+  assert.notEqual(emergency.status, 0, 'emergency covers SHA only, never what rides along');
+});
+
+test('check-commit: a merge-triggered run never moves backwards; a dispatch may, loudly; unknown serving commit refused', (t) => {
+  const g = gitHistory(t);
+  const h = harness(t, {});
+  const back = h.run('check-commit', { MODE: 'auto', REPO: 'o/r', SHA: g.base, PREV_COMMIT: g.two.merge }, { cwd: g.work });
+  assert.notEqual(back.status, 0);
+  assert.match(back.all, /never moves backwards/);
+  const disp = h.run('check-commit', { MODE: 'dispatch', REPO: 'o/r', SHA: g.base, PREV_COMMIT: g.two.merge }, { cwd: g.work });
+  assert.equal(disp.status, 0, disp.all);
+  assert.match(disp.all, /::warning::ROLLBACK/);
+  assert.match(disp.all, /no other commit ships/);
+  for (const prev of ['', 'f'.repeat(40), 'zz']) {
+    const r = h.run('check-commit', { MODE: 'dispatch', REPO: 'o/r', SHA: g.two.merge, PREV_COMMIT: prev }, { cwd: g.work });
+    assert.notEqual(r.status, 0, `prev ${prev}`);
+    assert.match(r.all, /cannot be listed/);
+  }
+  const same = h.run('check-commit', { MODE: 'auto', REPO: 'o/r', SHA: g.two.merge, PREV_COMMIT: g.two.merge }, { cwd: g.work });
+  assert.equal(same.status, 0);
+  assert.equal(same.outputs.noop, 'true');
+  const offMain = h.run('check-commit', { MODE: 'dispatch', REPO: 'o/r', SHA: 'c'.repeat(40), PREV_COMMIT: g.base }, { cwd: g.work });
+  assert.notEqual(offMain.status, 0);
+});
+
+// ── candidate / verify: the digest is checked on the revision itself ─────────────────────────────────────
+
+test('candidate: a revision whose image is not the digest is refused and its tag removed', (t) => {
+  const other = IMAGE.replace(/d{64}$/, 'e'.repeat(64));
+  const h = harness(t, happyFixtures({ 'rev_rev-new.json': revision(NEW_ENV, other) }));
+  const snap = h.run('snapshot');
+  const c = h.run('candidate', { IMAGE, PREV_REVISION: 'rev-old', ENV_COUNT: '3', ENV_FINGERPRINT: snap.outputs.env_fingerprint });
+  assert.notEqual(c.status, 0);
+  assert.match(c.all, /candidate's image is not the digest/);
+  assert.match(c.calls, /--remove-tags=c-a{12}/);
+  assert.equal(c.outputs.candidate, undefined);
+});
+
+test('verify: a serving revision on another image fails verify', (t) => {
+  const other = IMAGE.replace(/d{64}$/, 'e'.repeat(64));
+  const fp = harness(t, happyFixtures()).run('snapshot').outputs.env_fingerprint;
+  const h = harness(t, happyFixtures({ phase: 'promoted', 'rev_rev-new.json': revision(NEW_ENV, other),
+    'metrics.json': { timeSeries: [{ metric: { labels: { response_code_class: '2xx' } }, points: [{ value: { int64Value: '10' } }] }] } }));
+  const v = h.run('verify', { CANDIDATE: 'rev-new', IMAGE, ENV_COUNT: '3', ENV_FINGERPRINT: fp, PROMOTED_AT: String(Math.floor(Date.now() / 1000) - 5), VERIFY_WINDOW_SECONDS: '0', METRIC_LAG_SECONDS: '0' });
+  assert.notEqual(v.status, 0);
+  assert.match(v.all, /image is not/);
+});
+
+// ── probe: URL from state or the service, never printed; a failed candidate loses its tag ───────────────
+
+test('probe: the candidate URL comes from the job state, is never printed, and the exit code is the verdict', (t) => {
+  const h = harness(t, happyFixtures());
+  fs.mkdirSync(h.state, { recursive: true });
+  fs.writeFileSync(path.join(h.state, 'candidate_url'), 'https://c-aaa---svc-xyz-uw.a.run.app');
+  const r = h.run('probe', { PROBE_JOB: 'deploy-candidate-probe', PROBE_TARGET: 'candidate', PROBE_PATH: '/health', PROBE_EXPECT_SHA: SHA });
+  assert.equal(r.status, 0, r.all);
+  assert.match(r.calls, new RegExp(`--update-env-vars PROBE_URL=https://c-aaa---svc-xyz-uw\\.a\\.run\\.app/health,PROBE_EXPECT_SHA=${SHA},PROBE_AUDIENCE=,`));
+  assert.doesNotMatch(r.all, /run\.app/);
+  const svc = h.run('probe', { PROBE_JOB: 'j', PROBE_TARGET: 'service', PROBE_PATH: '/health', PROBE_AUDIENCE_SERVICE: '1', PROBE_REQUIRE_TRUE: 'sandbox' });
+  assert.equal(svc.status, 0, svc.all);
+  assert.match(svc.calls, /PROBE_URL=https:\/\/svc-xyz-uw\.a\.run\.app\/health,PROBE_EXPECT_SHA=,PROBE_AUDIENCE=https:\/\/svc-xyz-uw\.a\.run\.app,PROBE_REQUIRE_TRUE=sandbox/);
+  assert.doesNotMatch(svc.all, /run\.app/);
+});
+
+test('probe: failure removes the candidate tag and refuses to promote; no URL = no call', (t) => {
+  const h = harness(t, happyFixtures({ job_rc: '1' }));
+  fs.mkdirSync(h.state, { recursive: true });
+  fs.writeFileSync(path.join(h.state, 'candidate_url'), 'https://c-aaa---svc-xyz-uw.a.run.app');
+  const r = h.run('probe', { PROBE_JOB: 'j', PROBE_TARGET: 'candidate', PROBE_PATH: '/health', CANDIDATE_TAG: `c-${SHA.slice(0, 12)}` });
+  assert.notEqual(r.status, 0);
+  assert.match(r.all, /NOT promoting/);
+  assert.match(r.calls, /update-traffic svc .*--remove-tags=c-a{12}/);
+  const none = harness(t, {});
+  const n = none.run('probe', { PROBE_JOB: 'j', PROBE_TARGET: 'candidate', PROBE_PATH: '/health' });
+  assert.notEqual(n.status, 0);
+  assert.equal(n.calls, '');
+  fs.mkdirSync(none.state, { recursive: true });
+  fs.writeFileSync(path.join(none.state, 'candidate_url'), 'https://example.com');
+  assert.notEqual(none.run('probe', { PROBE_JOB: 'j', PROBE_TARGET: 'candidate', PROBE_PATH: '/health' }).status, 0);
+  assert.equal(none.run('probe', { PROBE_JOB: 'j', PROBE_TARGET: 'candidate', PROBE_PATH: '/health' }).calls, '');
+});
+
+// ── rollback: only while this run's candidate holds traffic ──────────────────────────────────────────────
+
+test('rollback: moves 100% back only while the candidate holds traffic; finds it by tag when the output was lost', (t) => {
+  const split = [{ revisionName: 'rev-old', percent: 50 }, { revisionName: 'rev-new', percent: 50, tag: `c-${SHA.slice(0, 12)}` }];
+  for (const [label, fixtures, env] of [
+    ['candidate output', { phase: 'promoted' }, { CANDIDATE: 'rev-new' }],
+    ['tag only (output lost)', { phase: 'promoted' }, {}],
+    ['half-shifted', { phase: 'split', 'svc_split.json': service({ traffic: split, env: NEW_ENV }) }, { CANDIDATE: 'rev-new' }],
+  ]) {
+    const h = harness(t, happyFixtures({ ...fixtures, next_traffic_phase: 'before' }));
+    const r = h.run('rollback', { PREV_REVISION: 'rev-old', ...env });
+    assert.equal(r.status, 0, `${label}: ${r.all}`);
+    assert.match(r.calls, /update-traffic svc --project p --region r --to-revisions rev-old=100/, label);
+    assert.match(r.all, /ROLLED BACK svc from rev-new to rev-old/, label);
+  }
+});
+
+test('rollback: never overwrites a newer revision, and does nothing when the old one already serves', (t) => {
+  const newer = harness(t, happyFixtures({ phase: 'newer', 'svc_newer.json': service({ traffic: [{ revisionName: 'rev-newer', percent: 100 }] }) }));
+  const r = newer.run('rollback', { PREV_REVISION: 'rev-old', CANDIDATE: 'rev-new' });
+  assert.equal(r.status, 0, r.all);
+  assert.match(r.all, /NOT ROLLING BACK: another revision holds traffic/);
+  assert.doesNotMatch(r.calls, /--to-revisions/);
+  const mixed = harness(t, happyFixtures({ phase: 'mixed', 'svc_mixed.json': service({ traffic: [{ revisionName: 'rev-new', percent: 50 }, { revisionName: 'rev-newer', percent: 50 }] }) }));
+  assert.doesNotMatch(mixed.run('rollback', { PREV_REVISION: 'rev-old', CANDIDATE: 'rev-new' }).calls, /--to-revisions/);
+  const unknown = harness(t, happyFixtures({ phase: 'newer', 'svc_newer.json': service({ traffic: [{ revisionName: 'rev-x', percent: 100 }] }) }));
+  const u = unknown.run('rollback', { PREV_REVISION: 'rev-old', SHA: 'f'.repeat(40) });
+  assert.doesNotMatch(u.calls, /--to-revisions/);
+  const empty = harness(t, happyFixtures({ phase: 'empty', 'svc_empty.json': service({ traffic: [] }) }));
+  const e = empty.run('rollback', { PREV_REVISION: 'rev-old', CANDIDATE: 'rev-new' });
+  assert.match(e.all, /NOT ROLLING BACK: cannot show this run's candidate holds traffic/);
+  assert.doesNotMatch(e.calls, /--to-revisions/, 'unreadable traffic is never acted on');
+  const idle = harness(t, happyFixtures());
+  const i = idle.run('rollback', { PREV_REVISION: 'rev-old', CANDIDATE: 'rev-new' });
+  assert.equal(i.status, 0);
+  assert.match(i.all, /already serves 100%; nothing to roll back/);
+  assert.doesNotMatch(i.calls, /--to-revisions/);
+  assert.notEqual(idle.run('rollback', { PREV_REVISION: 'rev-old\nx' }).status, 0);
 });

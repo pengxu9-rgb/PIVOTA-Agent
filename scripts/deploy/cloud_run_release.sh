@@ -6,17 +6,22 @@
 #   scripts/deploy/cloud_run_release.sh <step>
 #
 # Steps (run in this order by the workflows; each reads env, writes `key=value` lines to $OUT):
+#   arm-check      the deploy switch is EXACTLY `true` and no prod hold is set (case-sensitive; Actions'
+#                  `==` is not), and a dispatch's reason is recorded with workflow commands neutralised
 #   test-gate      the PR that produced SHA merged, and its `CI Entrypoint` check concluded success
 #   resolve-image  the image built for exactly SHA exists; returns it BY DIGEST (nothing is ever built here)
 #   backend-idle   no pivota-backend `deploy prod` run is queued or in progress (one prod change at a time)
 #   pregate        the READ-ONLY open-order pregate job says `clear` (no A2A/Reap order open, no orphan token)
 #   snapshot       the serving revision, its commit, its env/secret count and fingerprint (names only)
-#   check-commit   SHA is on main and moves FORWARD from what serves (a dispatch may roll back, loudly)
+#   check-commit   SHA is on main and moves FORWARD from what serves (a dispatch may roll back, loudly), and
+#                  EVERY first-parent commit that ships with it came from a merged PR whose CI was green
 #   candidate      a new revision on the digest at 0% traffic behind a tag, config PRESERVED and proven so
-#   probe          a Cloud Run job inside the VPC GETs the candidate's health URL (exit code = verdict)
+#   probe          a Cloud Run job inside the VPC GETs the candidate's (or service's) health URL; exit code =
+#                  verdict; the URL is resolved here and never printed or passed through workflow env
 #   promote        100% to the candidate revision, by name
 #   verify         after a watch window: still at 100%, env unchanged, commit + digest right, zero 5xx
-#   rollback       100% back to the revision that served before, by name
+#   rollback       100% back to the revision that served before - ONLY while this run's candidate still
+#                  holds traffic; a newer revision is never overwritten
 #   sweep-tags     remove stale c-* candidate tags on 0% revisions
 #
 # WHAT THIS ENCODES. Until now the prod gateway was deployed by hand by a controller script. Its checks are
@@ -46,6 +51,11 @@ die(){ echo "::error::$*" >&2; exit 1; }
 need(){ local v; for v in "$@"; do [ -n "${!v:-}" ] || die "$v is required for step $STEP"; done; }
 emit(){ printf '%s=%s\n' "$1" "$2" >> "$OUT"; }
 sha_ok(){ [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]; }
+rev_ok(){ [[ "${1:-}" =~ ^[a-z][a-z0-9-]{0,62}$ ]]; }
+# Free text (a dispatch reason, a hold note) on one line, printable only, `::` broken up: it can never start
+# or smuggle a workflow command (::error::, ::add-mask::, ::stop-commands::, ...).
+clean(){ printf '%s' "${1:-}" | tr '\r\n\t' '   ' | LC_ALL=C tr -cd '[:print:]' | sed 's/::/: :/g' | cut -c1-300; }
+url_ok(){ [[ "${1:-}" =~ ^https://[a-z0-9][a-z0-9.-]*\.run\.app$ ]]; }
 svc(){ "$GCLOUD" run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format=json; }
 rev(){ "$GCLOUD" run revisions describe "$1" --project "$PROJECT" --region "$REGION" --format=json; }
 
@@ -120,6 +130,18 @@ elif q == "percent_of":
 elif q == "tag_url":
     d = load(args[0])
     print(next((t.get("url", "") for t in (d.get("status") or {}).get("traffic") or [] if t.get("tag") == args[1]), ""))
+elif q == "tag_revision":                     # the revision a tag points at
+    d = load(args[0])
+    print(next((t.get("revisionName", "") for t in (d.get("status") or {}).get("traffic") or [] if t.get("tag") == args[1]), ""))
+elif q == "live":                             # revisions holding traffic: "name=percent ..."
+    d = load(args[0]); st = d.get("status") or {}; live = {}
+    for t in st.get("traffic") or []:
+        p = int(t.get("percent") or 0)
+        if not p:
+            continue
+        n = t.get("revisionName") or (st.get("latestReadyRevisionName", "") if t.get("latestRevision") else "?")
+        live[n] = live.get(n, 0) + p
+    print(" ".join("%s=%d" % kv for kv in sorted(live.items())))
 elif q == "stale_tags":
     d = load(args[0])
     print(",".join(t["tag"] for t in (d.get("status") or {}).get("traffic") or []
@@ -129,16 +151,18 @@ elif q == "shape":                            # names of the shape rules the liv
     ann = (t.get("metadata") or {}).get("annotations") or {}
     sann = (d.get("metadata") or {}).get("annotations") or {}
     spec = t.get("spec") or {}; c = container(spec); bad = []
-    want = dict(a.split("=", 1) for a in args[1:])
+    pairs = [a.split("=", 1) for a in args[1:]]
+    want = {k: v for k, v in pairs if k != "forbid"}
+    forbid = [v for k, v in pairs if k == "forbid"]
     if "ingress" in want and sann.get("run.googleapis.com/ingress") != want["ingress"]: bad.append("ingress")
     if "max_scale" in want and ann.get("autoscaling.knative.dev/maxScale") != want["max_scale"]: bad.append("max-instances")
     if "concurrency" in want and str(spec.get("containerConcurrency")) != want["concurrency"]: bad.append("concurrency")
     if "cpu_throttling" in want and ann.get("run.googleapis.com/cpu-throttling") != want["cpu_throttling"]: bad.append("cpu-throttling")
     if "service_account" in want and spec.get("serviceAccountName") != want["service_account"]: bad.append("service-account")
-    if "forbid" in want:
-        hits = [x for x in (c.get("command") or []) + (c.get("args") or []) if want["forbid"] in str(x)]
-        hits += ["env:" + str(e.get("name")) for e in c.get("env") or [] if want["forbid"] in str(e.get("value") or "")]
-        if hits: bad.append("forbidden-text-in:" + "+".join(h if h.startswith("env:") else "args" for h in hits))
+    for word in forbid:                       # every forbid= rule; matched in command, args and env values
+        hits = ["args" for x in (c.get("command") or []) + (c.get("args") or []) if word in str(x)]
+        hits += ["env:" + str(e.get("name")) for e in c.get("env") or [] if word in str(e.get("value") or "")]
+        if hits: bad.append("forbidden-%s-in:%s" % (word, "+".join(sorted(set(hits)))))
     print(",".join(bad))
 elif q == "metric_sum":                       # Monitoring timeSeries -> "<5xx> <total>"
     d = load(args[0]); five = total = 0
@@ -153,32 +177,25 @@ else:
 '
 py(){ python3 -c "$PY" "$@"; }
 
-case "$STEP" in
-# ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-test-gate)
-  # The gateway repo runs no tests on push to main: its gates run on the PULL REQUEST, and `CI Entrypoint`
-  # is the one check that always runs and verifies every gate that should have run did, and passed. So the
-  # verdict for a merge commit is that check on the head of the PR that produced it. Nothing but `success`
-  # releases; silence, cancellation and skipped all block (deploy-prod.yml's rule).
-  need REPO SHA
-  sha_ok "$SHA" || die "SHA '$SHA' is not a full 40-character lowercase sha"
-  # shellcheck disable=SC2153  # REPO is the caller's env (need REPO above)
-  REPO="$REPO" SHA="$SHA" GH="$GH" SLEEP="$SLEEP" EMERGENCY="${EMERGENCY:-0}" REASON="${REASON:-}" \
-  DEADLINE_MINUTES="${DEADLINE_MINUTES:-30}" REQUIRED_CHECK="${REQUIRED_CHECK:-CI Entrypoint}" python3 - <<'PYGATE'
-import json, os, subprocess, sys, time
+# The PR gate, shared by test-gate (SHA's own PR, waits for its check) and check-commit (every commit that
+# ships along, no waiting). Argument 1: gate | ridealong.
+read -r -d '' GATE_PY <<'PYGATE' || true
+import json, os, re, subprocess, sys, time
 REPO, SHA, CHECK = os.environ["REPO"], os.environ["SHA"], os.environ["REQUIRED_CHECK"]
+KIND = sys.argv[1] if len(sys.argv) > 1 else "gate"
 EMERGENCY = os.environ.get("EMERGENCY") == "1"
-REASON = (os.environ.get("REASON") or "").strip()
+# One printable line with `::` broken up: a reason can never become a workflow command.
+REASON = re.sub(r"::", ": :", re.sub(r"[^\x20-\x7e]", " ", os.environ.get("REASON") or "")).strip()[:300]
 def gh(path):
     out = subprocess.run([os.environ["GH"], "api", path], capture_output=True, text=True)
     if out.returncode != 0:
         sys.exit("::error::gh api %s failed: %s" % (path, out.stderr.strip()[:300]))
     return json.loads(out.stdout or "null")
-def verdict():
-    pulls = [p for p in (gh("repos/%s/commits/%s/pulls" % (REPO, SHA)) or [])
-             if p.get("merged_at") and p.get("merge_commit_sha") == SHA and (p.get("base") or {}).get("ref") == "main"]
+def verdict(sha):
+    pulls = [p for p in (gh("repos/%s/commits/%s/pulls" % (REPO, sha)) or [])
+             if p.get("merged_at") and p.get("merge_commit_sha") == sha and (p.get("base") or {}).get("ref") == "main"]
     if len(pulls) != 1:
-        return "block", "no single merged PR into main has %s as its merge commit (a direct push is not deployable)" % SHA
+        return "block", "no single merged PR into main has %s as its merge commit (a direct push is not deployable)" % sha
     pr = pulls[0]; head = (pr.get("head") or {}).get("sha", "")
     runs = (gh("repos/%s/commits/%s/check-runs?check_name=%s&filter=latest" % (REPO, head, CHECK.replace(" ", "%20"))) or {}).get("check_runs") or []
     if not runs:
@@ -189,15 +206,28 @@ def verdict():
     if run.get("conclusion") != "success":
         return "block", "%r concluded %r on PR #%s - only success releases a deploy" % (CHECK, run.get("conclusion"), pr.get("number"))
     return "pass", "%r success on PR #%s (head %s)" % (CHECK, pr.get("number"), head[:12])
+if KIND == "ridealong":
+    # Every first-parent commit between what serves and SHA ships too: each must have passed the same gate.
+    # No waiting (they merged earlier) and no emergency bypass (that covers SHA's own PR only).
+    bad = []
+    for sha in os.environ.get("SHAS", "").split():
+        state, why = verdict(sha)
+        print("  ships along: %s %s" % (sha[:12], why))
+        if state != "pass":
+            bad.append(sha[:12])
+    if bad:
+        sys.exit("::error::refusing to deploy %s: commit(s) shipping with it lack a merged PR with a green %r: %s"
+                 % (SHA, CHECK, " ".join(bad)))
+    sys.exit(0)
 if EMERGENCY:
     if len(REASON) < 10:
         sys.exit("::error::emergency needs a substantive reason (at least 10 characters)")
-    state, why = verdict()
+    state, why = verdict(SHA)
     print("::warning::TEST GATE BYPASSED (emergency) for %s: %s. State at bypass: %s - %s" % (SHA, REASON, state, why))
     sys.exit(0)
 deadline = time.time() + int(os.environ["DEADLINE_MINUTES"]) * 60
 while True:
-    state, why = verdict()
+    state, why = verdict(SHA)
     print("  " + why)
     if state == "pass":
         sys.exit(0)
@@ -207,14 +237,48 @@ while True:
         sys.exit("::error::the required check never reported on %s; an absence of evidence is not a pass" % SHA)
     subprocess.run([os.environ["SLEEP"], "20"])
 PYGATE
+# shellcheck disable=SC2153  # REPO is the caller's env (need REPO in each step)
+gate_py(){ REPO="$REPO" SHA="$SHA" GH="$GH" SLEEP="$SLEEP" EMERGENCY="${EMERGENCY:-0}" REASON="${REASON:-}" \
+  DEADLINE_MINUTES="${DEADLINE_MINUTES:-30}" REQUIRED_CHECK="${REQUIRED_CHECK:-CI Entrypoint}" SHAS="${SHAS:-}" \
+  python3 -c "$GATE_PY" "$1"; }
+
+case "$STEP" in
+# ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+arm-check)
+  # Run first in test-gate AND again first in deploy (after its environment gate), so a disarm or a hold set
+  # while a run waits stops it before anything touches prod. Exact and case-sensitive on purpose: a job
+  # `if: vars.X == 'true'` also passes for `TRUE` or `True`, and `== ''` passes for a hold of spaces.
+  [ "${DEPLOY_ENABLED-}" = true ] || die "the deploy switch is not exactly 'true' (disarmed); nothing deployed"
+  [ -z "${HOLD-}" ] || die "PROD_DEPLOY_HOLD is set ($(clean "$HOLD")); clear the repository variable, then re-run"
+  if [ "${MODE:-}" = dispatch ]; then
+    [ -n "$(printf '%s' "${REASON:-}" | tr -d '[:space:]')" ] || die "the reason input is blank"
+    echo "manual deploy of ${SHA:-?} by ${GITHUB_ACTOR:-?}: $(clean "${REASON:-}") (emergency=${EMERGENCY:-0})"
+  fi
+  echo "armed, no prod hold"
+  ;;
+# ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+test-gate)
+  # The gateway repo runs no tests on push to main: its gates run on the PULL REQUEST, and `CI Entrypoint`
+  # is the one check that always runs and verifies every gate that should have run did, and passed. So the
+  # verdict for a merge commit is that check on the head of the PR that produced it. Nothing but `success`
+  # releases; silence, cancellation and skipped all block (deploy-prod.yml's rule).
+  need REPO SHA
+  sha_ok "$SHA" || die "SHA '$SHA' is not a full 40-character lowercase sha"
+  gate_py gate
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 resolve-image)
   # BY DIGEST, NEVER REBUILT. Repositories are tried in order and only "not found" falls through (any other
   # error is a refusal: a PERMISSION_DENIED must not silently pick another repository's image). The gateway
   # order is pivota first, then pivota-gateway - pivota-backend's _gateway_image.sh order and reasoning.
+  # MODE=auto (a merge) uses ONLY the immutable-tag repository CI pushes to: a tag there can never be
+  # re-pointed, while `pivota` holds hand builds whose tags can. A dispatch may still reach an old hand build.
   need SHA IMAGE_NAME IMAGE_REPOS IMAGE_REGISTRY
   sha_ok "$SHA" || die "SHA '$SHA' is not a full 40-character lowercase sha"
+  if [ "${MODE:-}" = auto ]; then
+    need IMMUTABLE_IMAGE_REPO
+    IMAGE_REPOS="$IMMUTABLE_IMAGE_REPO"
+  fi
   deadline=$(( $(date +%s) + ${IMAGE_WAIT_SECONDS:-0} ))
   while :; do
     for repo in $IMAGE_REPOS; do
@@ -316,29 +380,42 @@ snapshot)
     broken="$(py shape "$STATE_DIR/before.json" $EXPECT_SHAPE)"
     [ -z "$broken" ] || die "$SERVICE's live shape breaks: $broken (fix the service by a reviewed change; this workflow never reshapes it)"
   fi
-  echo "serving $prev (commit ${prev_commit:-<none>}), $count env entries, config fingerprint ${fp:0:16}"
+  # Only validated shapes reach $GITHUB_OUTPUT: a value with a newline could forge another output line.
+  rev_ok "$prev" || die "the serving revision name is not a Cloud Run revision name"
+  sha_ok "$prev_commit" || { echo "  the serving revision's PIVOTA_COMMIT_SHA is missing or not a full sha"; prev_commit=""; }
+  [[ "$count" =~ ^[0-9]+$ ]] && [[ "$fp" =~ ^[0-9a-f]{64}$ ]] || die "unreadable env count or fingerprint"
+  echo "serving $prev (commit ${prev_commit:-<unknown>}), $count env entries, config fingerprint ${fp:0:16}"
   emit prev_revision "$prev"; emit prev_commit "$prev_commit"; emit env_count "$count"; emit env_fingerprint "$fp"
-  emit service_url "$(py service_url "$STATE_DIR/before.json")"
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 check-commit)
   # MODE=auto (merge-triggered): SHA must be on main and a DESCENDANT of the serving commit - a later merge
   # can never be replaced by an earlier one. MODE=dispatch: any commit on main, and a non-descendant is
   # announced as a ROLLBACK. Equal to what serves = nothing to do.
-  need SHA MODE
+  # RIDE-ALONG: test-gate proved SHA's own PR. Every OTHER first-parent commit in PREV..SHA ships too (a
+  # merge whose deploy was skipped, superseded or disarmed), so each must have its own merged PR with a
+  # green CI Entrypoint. An unknown serving commit means what ships cannot be listed: refuse.
+  need SHA MODE REPO
   sha_ok "$SHA" || die "SHA '$SHA' is not a full 40-character lowercase sha"
   "$GIT" fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
   "$GIT" merge-base --is-ancestor "$SHA" origin/main || die "$SHA is not on main; only merged commits deploy"
   if [ "${PREV_COMMIT:-}" = "$SHA" ]; then echo "$SHA already serves; nothing to deploy"; emit noop true; exit 0; fi
-  emit noop false
-  if sha_ok "${PREV_COMMIT:-}" && "$GIT" merge-base --is-ancestor "$PREV_COMMIT" "$SHA" 2>/dev/null; then
+  if ! sha_ok "${PREV_COMMIT:-}" || ! "$GIT" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null; then
+    die "the serving commit is unknown or not in this repository's history, so what this deploy ships cannot be listed; deploy by hand once"
+  fi
+  if "$GIT" merge-base --is-ancestor "$PREV_COMMIT" "$SHA"; then
     echo "forward: $("$GIT" rev-list --count "$PREV_COMMIT..$SHA") commit(s) from $PREV_COMMIT ship in this deploy"
     "$GIT" log --max-count=50 --format='  %h %s' "$PREV_COMMIT..$SHA"
   elif [ "$MODE" = dispatch ]; then
-    echo "::warning::ROLLBACK/sideways: $SHA is not a descendant of the serving commit ${PREV_COMMIT:-<unknown>}"
+    echo "::warning::ROLLBACK/sideways: $SHA is not a descendant of the serving commit $PREV_COMMIT"
   else
-    die "$SHA is not a descendant of the serving commit ${PREV_COMMIT:-<unknown>}; a merge-triggered run never moves backwards (dispatch it to roll back)"
+    die "$SHA is not a descendant of the serving commit $PREV_COMMIT; a merge-triggered run never moves backwards (dispatch it to roll back)"
   fi
+  n="$("$GIT" rev-list --count --first-parent "$PREV_COMMIT..$SHA")"
+  [ "$n" -le "${RIDEALONG_MAX:-200}" ] || die "$n first-parent commits would ship; more than ${RIDEALONG_MAX:-200} is not checked one by one - deploy a nearer commit first"
+  SHAS="$("$GIT" rev-list --first-parent "$PREV_COMMIT..$SHA" | { grep -vx "$SHA" || true; } | tr '\n' ' ')"
+  if [ -n "${SHAS// /}" ]; then SHAS="$SHAS" gate_py ridealong; else echo "no other commit ships with $SHA"; fi
+  emit noop false
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 candidate)
@@ -369,27 +446,53 @@ candidate)
   [ "$(py rev_commit "$STATE_DIR/cand_rev.json")" = "$SHA" ] || fail "candidate's PIVOTA_COMMIT_SHA is not $SHA"
   [ "$(py rev_image "$STATE_DIR/cand_rev.json")" = "$IMAGE" ] || fail "candidate's image is not the digest $IMAGE"
   url="$(py tag_url "$STATE_DIR/after.json" "$tag")"
-  [ -n "$url" ] || fail "no URL for candidate tag $tag"
+  url_ok "$url" || fail "no Cloud Run URL for candidate tag $tag"
+  # The URL stays in this job's private state dir for `probe`: never printed, never a job output.
+  ( umask 077; printf '%s' "$url" > "$STATE_DIR/candidate_url" )
+  rev_ok "$created" || fail "candidate revision name is not a Cloud Run revision name"
   echo "candidate $created at 0% behind tag $tag"
-  emit candidate "$created"; emit candidate_tag "$tag"; emit candidate_url "$url"
+  emit candidate "$created"; emit candidate_tag "$tag"
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 probe)
   # From INSIDE the VPC (the services' ingress refuses a runner). The job's exit code is the verdict; the
   # log is never consulted (ingestion lag stranded a healthy revision once). Two tries.
-  need PROJECT REGION PROBE_JOB PROBE_URL
-  case "$PROBE_URL" in https://*.run.app/*) ;; *) die "PROBE_URL must be a Cloud Run https URL";; esac
-  case "${PROBE_URL}${PROBE_EXPECT_SHA:-}${PROBE_AUDIENCE:-}${PROBE_REQUIRE_TRUE:-}" in *,*) die "probe values may not contain a comma";; esac
+  # PROBE_TARGET=candidate: the tagged URL `candidate` left in this job's state dir; =service: the service
+  # URL, described here. Either way the URL is never printed and never passes through workflow env (a
+  # step's env is shown in the public log). PROBE_AUDIENCE_SERVICE=1 mints the ID token for the service URL.
+  need PROJECT REGION PROBE_JOB PROBE_TARGET PROBE_PATH
+  case "$PROBE_PATH" in /*) ;; *) die "PROBE_PATH must start with /";; esac
+  [[ "$PROBE_PATH" =~ ^/[A-Za-z0-9/._-]*$ ]] || die "PROBE_PATH has characters a path should not"
+  case "$PROBE_TARGET" in
+    candidate) base="$(cat "$STATE_DIR/candidate_url" 2>/dev/null || true)" ;;
+    service)   need SERVICE; svc > "$STATE_DIR/probe_svc.json" || die "cannot describe $SERVICE"; base="$(py service_url "$STATE_DIR/probe_svc.json")" ;;
+    *) die "PROBE_TARGET must be candidate or service" ;;
+  esac
+  url_ok "$base" || die "no Cloud Run URL for the $PROBE_TARGET (not printed)"
+  aud=""
+  if [ "${PROBE_AUDIENCE_SERVICE:-0}" = 1 ]; then
+    need SERVICE
+    [ -s "$STATE_DIR/probe_svc.json" ] || svc > "$STATE_DIR/probe_svc.json" || die "cannot describe $SERVICE"
+    aud="$(py service_url "$STATE_DIR/probe_svc.json")"; url_ok "$aud" || die "no service URL for the ID-token audience"
+  fi
+  [[ "${PROBE_EXPECT_SHA:-}" =~ ^([0-9a-f]{40})?$ ]] || die "PROBE_EXPECT_SHA must be empty or a full sha"
+  [[ "${PROBE_REQUIRE_TRUE:-}" =~ ^[A-Za-z0-9_]*$ ]] || die "PROBE_REQUIRE_TRUE must be a plain JSON key"
   for try in 1 2; do
     if "$GCLOUD" run jobs execute "$PROBE_JOB" --project "$PROJECT" --region "$REGION" --wait --quiet \
-         --update-env-vars "PROBE_URL=$PROBE_URL,PROBE_EXPECT_SHA=${PROBE_EXPECT_SHA:-},PROBE_AUDIENCE=${PROBE_AUDIENCE:-},PROBE_REQUIRE_TRUE=${PROBE_REQUIRE_TRUE:-}" \
+         --update-env-vars "PROBE_URL=$base$PROBE_PATH,PROBE_EXPECT_SHA=${PROBE_EXPECT_SHA:-},PROBE_AUDIENCE=$aud,PROBE_REQUIRE_TRUE=${PROBE_REQUIRE_TRUE:-}" \
          >/dev/null 2>"$STATE_DIR/probe.err"; then
-      echo "probe passed: $PROBE_URL answered 200${PROBE_EXPECT_SHA:+ reporting $PROBE_EXPECT_SHA}"
+      echo "probe passed: the $PROBE_TARGET's $PROBE_PATH answered 200${PROBE_EXPECT_SHA:+ reporting $PROBE_EXPECT_SHA}${PROBE_REQUIRE_TRUE:+ with $PROBE_REQUIRE_TRUE=true}"
       exit 0
     fi
     echo "  probe try $try failed (detail in the job's Cloud Logging)"
     [ "$try" = 2 ] || "$SLEEP" 20
   done
+  # A failed candidate keeps nothing: its tag would pin the revision (and its min instances) forever.
+  if [ "$PROBE_TARGET" = candidate ] && [ -n "${CANDIDATE_TAG:-}" ]; then
+    need SERVICE
+    "$GCLOUD" run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" --remove-tags="$CANDIDATE_TAG" --quiet >/dev/null 2>&1 \
+      && echo "removed candidate tag $CANDIDATE_TAG" || echo "::warning::could not remove candidate tag $CANDIDATE_TAG"
+  fi
   die "the health probe failed: NOT promoting"
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -448,19 +551,41 @@ verify)
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 rollback)
+  # Back to the revision that served before - but ONLY while this run's candidate still holds traffic. If
+  # anything else holds traffic (a newer deploy, a hand rollback), this run no longer owns the service:
+  # warn and stop, never overwrite it. The candidate is this run's output or, when that output was lost
+  # (a cancelled step), the revision behind this commit's tag c-<sha12>.
   need PROJECT REGION SERVICE PREV_REVISION
+  rev_ok "$PREV_REVISION" || die "PREV_REVISION is not a revision name"
+  tag="${CANDIDATE_TAG:-}"; [ -n "$tag" ] || { sha_ok "${SHA:-}" && tag="c-${SHA:0:12}"; }
   svc > "$STATE_DIR/rb.json" || die "cannot describe $SERVICE"
-  if [ "$(py percent_of "$STATE_DIR/rb.json" "$PREV_REVISION")" = 100 ]; then
-    echo "$PREV_REVISION already serves 100%; nothing to roll back"
-  else
-    "$GCLOUD" run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
-      --to-revisions "$PREV_REVISION=100" --quiet || die "ROLLBACK FAILED: route $SERVICE to $PREV_REVISION by hand NOW"
-    svc > "$STATE_DIR/rb2.json" || die "cannot confirm the rollback"
-    [ "$(py percent_of "$STATE_DIR/rb2.json" "$PREV_REVISION")" = 100 ] || die "ROLLBACK UNCONFIRMED: $PREV_REVISION is not at 100%"
-    echo "::warning::ROLLED BACK $SERVICE to $PREV_REVISION (100%)"
+  cand="${CANDIDATE:-}"; [ -n "$cand" ] || [ -z "$tag" ] || cand="$(py tag_revision "$STATE_DIR/rb.json" "$tag")"
+  live="$(py live "$STATE_DIR/rb.json")"
+  others=""; cand_pct=0
+  for kv in $live; do
+    name="${kv%=*}"; pct="${kv#*=}"
+    if [ -n "$cand" ] && [ "$name" = "$cand" ]; then cand_pct="$pct"
+    elif [ "$name" != "$PREV_REVISION" ]; then others="$others $name"; fi
+  done
+  remove_tag(){ [ -z "$tag" ] || "$GCLOUD" run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+    --remove-tags="$tag" --quiet >/dev/null 2>&1 || echo "note: could not remove tag $tag"; }
+  if [ "$live" = "$PREV_REVISION=100" ]; then
+    echo "$PREV_REVISION already serves 100%; nothing to roll back"; remove_tag; exit 0
   fi
-  [ -z "${CANDIDATE_TAG:-}" ] || "$GCLOUD" run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
-    --remove-tags="$CANDIDATE_TAG" --quiet >/dev/null 2>&1 || echo "note: could not remove tag ${CANDIDATE_TAG:-}"
+  if [ -n "$others" ]; then
+    echo "::warning::NOT ROLLING BACK: another revision holds traffic ($live); this run no longer owns $SERVICE. Check it by hand."
+    exit 0
+  fi
+  if [ "$cand_pct" = 0 ]; then
+    echo "::warning::NOT ROLLING BACK: cannot show this run's candidate holds traffic ($live). Check $SERVICE by hand."
+    exit 0
+  fi
+  "$GCLOUD" run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+    --to-revisions "$PREV_REVISION=100" --quiet || die "ROLLBACK FAILED: route $SERVICE to $PREV_REVISION by hand NOW"
+  svc > "$STATE_DIR/rb2.json" || die "cannot confirm the rollback"
+  [ "$(py percent_of "$STATE_DIR/rb2.json" "$PREV_REVISION")" = 100 ] || die "ROLLBACK UNCONFIRMED: $PREV_REVISION is not at 100%"
+  echo "::warning::ROLLED BACK $SERVICE from $cand to $PREV_REVISION (100%)"
+  remove_tag
   ;;
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 sweep-tags)
@@ -474,6 +599,6 @@ sweep-tags)
     && echo "retired stale candidate tags: $stale" || echo "::warning::could not remove stale tags ($stale)"
   ;;
 *)
-  echo "usage: $0 test-gate|resolve-image|backend-idle|pregate|snapshot|check-commit|candidate|probe|promote|verify|rollback|sweep-tags" >&2
+  echo "usage: $0 arm-check|test-gate|resolve-image|backend-idle|pregate|snapshot|check-commit|candidate|probe|promote|verify|rollback|sweep-tags" >&2
   exit 2 ;;
 esac

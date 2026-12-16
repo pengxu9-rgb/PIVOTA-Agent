@@ -3,7 +3,8 @@
 # deploy-gateway-prod.yml, all in scripts/deploy/cloud_run_release.sh.
 #
 # DARK UNTIL ARMED: every job is skipped unless the repository variable GUEST_BROWSER_DEPLOY_ENABLED is
-# `true`. Prerequisites, in order (pivota-backend; runbook docs/runbooks/gateway_and_guest_browser_deploy_workflows.md):
+# `true` (re-checked exactly, case-sensitively, by arm-check). Prerequisites, in order (pivota-backend;
+# runbook docs/runbooks/gateway_and_guest_browser_deploy_workflows.md):
 #   1. infra/gcp/setup_agenpaz_guest_browser.sh   the service, its own egress lane (subnet, NAT address,
 #                                                 private-range deny), its no-role identity, its two secrets
 #   2. infra/gcp/setup_gateway_deploy_identities.sh  this workflow's identity and the gate jobs
@@ -11,12 +12,15 @@
 # THE SERVICE SHAPE IS NOT THIS FILE'S TO CHANGE. Every deploy preserves the live config (CONFIG=preserve:
 # only the image digest and PIVOTA_COMMIT_SHA move) and REFUSES to start if the live shape has drifted from
 # the review of PIVOTA-Agent#2740: internal ingress, max 1 instance (one replay domain), concurrency 4, CPU
-# always allocated, its own runtime identity, and nothing anywhere asking Chromium to drop its sandbox.
+# always allocated, its own runtime identity, and nothing anywhere asking Chromium to drop its sandbox
+# (`no-sandbox`, `disable-setuid-sandbox`).
 #
-# PROMOTION waits for the candidate's /healthz (which proves Chromium launches WITH its sandbox), probed
-# from inside the VPC with an ID token (the service is private), then the same verify/rollback as the
-# gateway. The browser takes no traffic until the backend points at it, so "no requests in the window" is
-# not a failure here; any 5xx is.
+# PROMOTION waits for the candidate's health route to answer 200 with `"sandbox": true` - the browser's
+# proof that Chromium launched WITH its sandbox - probed from inside the VPC with an ID token (the service is
+# private). NOTE: as of PIVOTA-Agent#2740's head the server has NO health route (only POST /v1/inspect and
+# /v1/open), so this workflow cannot promote until that route exists; the contract it needs is in the
+# runbook. Then the same verify/rollback as the gateway. The browser takes no traffic until the backend
+# points at it, so "no requests in the window" is not a failure here; any 5xx is.
 name: deploy guest browser
 
 on:
@@ -56,22 +60,24 @@ env:
   SERVICE: agenpaz-guest-browser
   IMAGE_NAME: guest-browser
   IMAGE_REGISTRY: us-west1-docker.pkg.dev/pivota-shared
-  # Built on merge by build-gateway-image.yml into the immutable-tag repository, and only there.
+  # The browser image is pushed ONLY to the immutable-tag repository, by the step PIVOTA-Agent#2740 adds to
+  # build-gateway-image.yml (push to main, behind AGENPAZ_GUEST_BROWSER_BUILD_ENABLED, inside the gateway
+  # build job). Until that merges and is armed no browser image exists and image-gate fails.
   IMAGE_REPOS: pivota-gateway
+  IMMUTABLE_IMAGE_REPO: pivota-gateway
   PREGATE_JOB: deploy-open-order-pregate
   PROBE_JOB: deploy-candidate-probe
   LOG_VIEW: deploy-gate-jobs
-  # The browser's own health route (it proves Chromium starts sandboxed). NOTE: Cloud Run's front end
-  # reserves some paths ending in `z` on run.app URLs (it answered the gateway's /healthz itself); if the
-  # candidate probe gets Google's 404, point this at the route's non-`z` alias by a reviewed change.
-  HEALTH_PATH: ${{ vars.GUEST_BROWSER_HEALTH_PATH || '/healthz' }}
-  # A JSON key the health body must hold as `true` (empty = a 200 is enough). Set once the /healthz
-  # contract is merged, e.g. the key that reports the sandbox.
-  HEALTH_REQUIRE_TRUE: ${{ vars.GUEST_BROWSER_HEALTH_REQUIRE_TRUE }}
+  # Not /healthz: Cloud Run's front end answers some paths ending in `z` on run.app URLs itself.
+  HEALTH_PATH: ${{ vars.GUEST_BROWSER_HEALTH_PATH || '/health' }}
+  # The JSON key the health body must hold as `true`: the sandbox proof. Fixed here, not a variable - no
+  # setting can turn the proof off.
+  HEALTH_REQUIRE_TRUE: sandbox
   BACKEND_REPO: ${{ vars.BACKEND_REPO || 'pengxu9-rgb/pivota-backend' }}
   EXPECT_SHAPE: >-
     ingress=internal max_scale=1 concurrency=4 cpu_throttling=false
-    service_account=sa-guest-browser@pivota-prod.iam.gserviceaccount.com forbid=no-sandbox
+    service_account=sa-guest-browser@pivota-prod.iam.gserviceaccount.com
+    forbid=no-sandbox forbid=disable-setuid-sandbox
   MAX_5XX: '0'
   VERIFY_WINDOW_SECONDS: '300'
   REQUIRE_TRAFFIC: '0'
@@ -89,23 +95,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       EMERGENCY: ${{ inputs.emergency && '1' || '0' }}
+      DEPLOY_ENABLED: ${{ vars.GUEST_BROWSER_DEPLOY_ENABLED }}
       HOLD: ${{ vars.PROD_DEPLOY_HOLD }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
-      - name: Refuse while a prod hold is set
-        run: |
-          set -euo pipefail
-          if [ -n "${HOLD:-}" ]; then
-            echo "::error::PROD_DEPLOY_HOLD is set: ${HOLD}. Clear the repository variable, then re-run."
-            exit 1
-          fi
-      - name: Record why this was run
-        run: |
-          set -euo pipefail
-          [ -n "$(printf '%s' "$REASON" | tr -d '[:space:]')" ] || { echo '::error::the reason input is blank'; exit 1; }
-          echo "guest browser deploy of $SHA by $GITHUB_ACTOR: $REASON (emergency=$EMERGENCY)"
+          ref: ${{ github.workflow_sha }}
+      - name: Armed exactly, no prod hold (records the reason)
+        run: bash "$RELEASE" arm-check
       - name: Require the PR's CI Entrypoint to be green
         run: bash "$RELEASE" test-gate
 
@@ -119,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
@@ -129,37 +126,16 @@ jobs:
         name: Resolve the image digest (nothing is built here)
         run: bash "$RELEASE" resolve-image
 
-  pregate:
-    name: no open A2A/Reap order, no backend deploy in flight
-    needs: [image-gate]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: main
-      - name: Hold while a pivota-backend deploy is in flight
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash "$RELEASE" backend-idle
-      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
-        with:
-          workload_identity_provider: ${{ env.WIF_PROVIDER }}
-          service_account: ${{ env.DEPLOY_SA }}
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
-      - name: Read-only open-order pregate (drain check; verdict only in this log)
-        run: bash "$RELEASE" pregate
-
   deploy:
-    name: 0% candidate, /healthz, promote
-    needs: [test-gate, image-gate, pregate]
+    name: holds and pregate, 0% candidate, sandbox health, promote
+    needs: [test-gate, image-gate]
+    if: vars.GUEST_BROWSER_DEPLOY_ENABLED == 'true' && vars.PROD_DEPLOY_HOLD == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 110
     environment: guest-browser-prod
     outputs:
       noop: ${{ steps.commit.outputs.noop }}
       prev_revision: ${{ steps.snap.outputs.prev_revision }}
-      service_url: ${{ steps.snap.outputs.service_url }}
       env_count: ${{ steps.snap.outputs.env_count }}
       env_fingerprint: ${{ steps.snap.outputs.env_fingerprint }}
       candidate: ${{ steps.cand.outputs.candidate }}
@@ -168,21 +144,32 @@ jobs:
       promoted_at: ${{ steps.promote.outputs.promoted_at }}
     env:
       IMAGE: ${{ needs.image-gate.outputs.image }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
+      - name: Armed exactly, no prod hold (after the environment gate)
+        env:
+          DEPLOY_ENABLED: ${{ vars.GUEST_BROWSER_DEPLOY_ENABLED }}
+          HOLD: ${{ vars.PROD_DEPLOY_HOLD }}
+        run: bash "$RELEASE" arm-check
+      - name: Hold while a pivota-backend deploy is in flight
+        run: bash "$RELEASE" backend-idle
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Read-only open-order pregate (drain check; verdict only in this log)
+        run: bash "$RELEASE" pregate
       - id: snap
         name: Snapshot what serves and refuse a drifted shape (names and counts only)
         run: bash "$RELEASE" snapshot
       - id: commit
-        name: The commit is on main
+        name: On main, and every commit shipping along passed its PR gate
         env:
           PREV_COMMIT: ${{ steps.snap.outputs.prev_commit }}
         run: bash "$RELEASE" check-commit
@@ -194,12 +181,14 @@ jobs:
           ENV_COUNT: ${{ steps.snap.outputs.env_count }}
           ENV_FINGERPRINT: ${{ steps.snap.outputs.env_fingerprint }}
         run: bash "$RELEASE" candidate
-      - name: Candidate /healthz from inside the VPC (ID token; audience = the service URL)
+      - name: Candidate sandbox health from inside the VPC (ID token; audience = the service URL)
         if: ${{ steps.commit.outputs.noop != 'true' }}
         env:
-          PROBE_URL: ${{ steps.cand.outputs.candidate_url }}${{ env.HEALTH_PATH }}
-          PROBE_AUDIENCE: ${{ steps.snap.outputs.service_url }}
+          PROBE_TARGET: candidate
+          PROBE_PATH: ${{ env.HEALTH_PATH }}
+          PROBE_AUDIENCE_SERVICE: '1'
           PROBE_REQUIRE_TRUE: ${{ env.HEALTH_REQUIRE_TRUE }}
+          CANDIDATE_TAG: ${{ steps.cand.outputs.candidate_tag }}
         run: bash "$RELEASE" probe
       - id: promote
         if: ${{ steps.commit.outputs.noop != 'true' }}
@@ -209,7 +198,7 @@ jobs:
         run: bash "$RELEASE" promote
 
   verify:
-    name: watch window, env, commit, /healthz, zero 5xx
+    name: watch window, env, commit, sandbox health, zero 5xx
     needs: [image-gate, deploy]
     if: ${{ needs.deploy.outputs.noop != 'true' }}
     runs-on: ubuntu-latest
@@ -223,16 +212,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
-      - name: /healthz on the promoted service URL
+      - name: Sandbox health on the promoted service
         env:
-          PROBE_URL: ${{ needs.deploy.outputs.service_url }}${{ env.HEALTH_PATH }}
-          PROBE_AUDIENCE: ${{ needs.deploy.outputs.service_url }}
+          PROBE_TARGET: service
+          PROBE_PATH: ${{ env.HEALTH_PATH }}
+          PROBE_AUDIENCE_SERVICE: '1'
           PROBE_REQUIRE_TRUE: ${{ env.HEALTH_REQUIRE_TRUE }}
         run: bash "$RELEASE" probe
       - name: Verify the new revision over the health window
@@ -241,21 +231,23 @@ jobs:
         run: bash "$RELEASE" sweep-tags
 
   rollback:
-    name: route traffic back to the previous revision
+    name: route traffic back to the previous revision (only while this run's candidate holds it)
     needs: [deploy, verify]
     if: >-
       always() &&
-      needs.deploy.outputs.promoted == 'true' &&
+      needs.deploy.outputs.prev_revision != '' &&
+      needs.deploy.outputs.noop != 'true' &&
       (needs.deploy.result != 'success' || needs.verify.result != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       PREV_REVISION: ${{ needs.deploy.outputs.prev_revision }}
+      CANDIDATE: ${{ needs.deploy.outputs.candidate }}
       CANDIDATE_TAG: ${{ needs.deploy.outputs.candidate_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
