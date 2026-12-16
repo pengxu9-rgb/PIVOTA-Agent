@@ -32587,6 +32587,23 @@ function getStartPurchaseDoorReader() {
   return _startPurchaseDoorReader;
 }
 
+// The product picker's live door read (src/selection/router.js; AGENT_SELECTION_DOOR_READ_ENABLED, read per call). The
+// same reader code as start_purchase's but its OWN lookup cores: each its own pool (2) and per-store slot (1), and the host
+// budget's ordinary `pdp` class, so a picker fanning out over a product's variants never takes start_purchase's
+// per-store slot or the budget's reserved cart share (review F1 of PIVOTA-Agent#2736). Built on its first read.
+// TWO such readers: `view` (the eligibility fan-out over a product's variants) and `pick` (the one variant a quote or
+// approve is about), each with its own per-store slot, so one buyer's view never makes another's pick `host_busy`.
+const _selectionDoorReaders = {};
+function getSelectionDoorReader(kind) {
+  if (_selectionDoorReaders[kind]) return _selectionDoorReaders[kind];
+  const { createStartPurchaseDoorReader } = require('./services/startPurchaseDoorRead');
+  _selectionDoorReaders[kind] = createStartPurchaseDoorReader({
+    core: ucpLiveReaderDeps(2, { maxPerHost: 1, readClass: 'pdp' }).core,
+    log: (event, fields) => logger.info({ event, ...fields }, event),
+  });
+  return _selectionDoorReaders[kind];
+}
+
 // UCP live search-card read (search_catalog). Same lazy, off-by-default construction; its own flag.
 let _ucpLiveSearchReader;
 function getUcpLiveSearchReader() {
@@ -39618,6 +39635,12 @@ app.use(require('./agenpas/router').createAgenpasRouter({
 // server with its own DEDICATED key (AGENPAS_INTERNAL_SELECTION_KEY). Store reads go through the merchant door fetch.
 app.use(require('./selection/router').createSelectionRouter({
   backend: buildSelectionBackend(logger),
+  // The picker's live door read (AGENT_SELECTION_DOOR_READ_ENABLED, read per call; default off): its own lookup core
+  // (getSelectionDoorReader), never start_purchase's.
+  doorReader: {
+    readVariants: (input) => getSelectionDoorReader('view').readVariants(input),
+    readPick: (input) => getSelectionDoorReader('pick').readVariants(input),
+  },
   imageFetcher: agenpasImageFetcher,
   mintCheckoutLink: (input) => require('./agenpas/link').mintAgenpasUrl(input),
   logger,

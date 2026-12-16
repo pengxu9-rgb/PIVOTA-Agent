@@ -6,10 +6,12 @@
  *
  *   GET  {base}/agent/internal/commerce/product-selections/{id}               the row for the page
  *   POST {base}/agent/internal/commerce/product-selections/{id}/state         {version, action: draft|cancel, data?}
- *   POST {base}/agent/internal/commerce/product-selections/{id}/quote         {version, variant_id}
- *   POST {base}/agent/internal/commerce/product-selections/{id}/eligibility   {variant_ids}
+ *   POST {base}/agent/internal/commerce/product-selections/{id}/quote         {version, variant_id, door_read?}
+ *   POST {base}/agent/internal/commerce/product-selections/{id}/eligibility   {variant_ids, door_reads?}
  *   POST {base}/agent/internal/commerce/product-selections/{id}/approve       {version, variant_id, unit_minor,
- *                                                                              display_hash, consent_version}
+ *                                                                              display_hash, consent_version,
+ *                                                                              door_read?}
+ *     door_read / door_reads: the store's live UCP door answer (./router.js DOOR READ), only while its dial is on.
  *     X-Internal-Key: AGENPAS_INTERNAL_SELECTION_KEY    X-Agenpas-Agent-Id: the agent id the VERIFIED token names
  *
  * Outcomes: {kind: 'ok', status, body} (2xx with a JSON object) | {kind: 'refused', status, code} (a 4xx naming an

@@ -36,6 +36,13 @@
  * DARK. Unless src/selection/config.available() (read per request) and the request is on the AgenPas public origin,
  * every request goes to next(): the path answers what it answered before.
  *
+ * DOOR READ (AGENT_SELECTION_DOOR_READ_ENABLED, read per call; default off; Peng 12-16). A mirrored product's variant
+ *   is sold only when something proves it: the seed's stored storefront proof (at most 7 days old) or the store's own
+ *   UCP door, read moments ago. On, `deps.doorReader` (src/services/startPurchaseDoorRead.js, start_purchase's own
+ *   reader) asks the door just before eligibility (every available variant: `door_reads`), quote and approve (the
+ *   pick: `door_read`), and what the store said goes to the backend, which decides what it proves. A door that says
+ *   nothing sends nothing: the call is the call it was. Off, no door is asked.
+ *
  * LOGS. Event, action, outcome, reason code. Never a token, a selection id, a URL or a body.
  */
 
@@ -62,6 +69,8 @@ const PHOTO_KEEP_MS = 15 * 60 * 1000;
 const PHOTO_ID_RE = /^(?:product|[1-9][0-9]{0,19})$/;
 const SESSION_HEADER = 'x-selection-session';
 const STORE_CACHE_MS = 30 * 1000;
+/** The picker's one market (the backend's selection routes price US/USD only): the door is read for it. */
+const SELECTION_MARKET = 'US';
 const VARIANT_RE = /^[1-9][0-9]{0,19}$/;
 // What the approve line and button say, versioned: its hash is the display_hash the backend stores with the approval.
 const APPROVAL_COPY = 'agenpas-selection-approve-v1: Continue to checkout';
@@ -242,6 +251,33 @@ function createSelectionRouter(deps = {}) {
   const photoBuckets = createTokenBucketLimiter({ ...PHOTO_LIMIT, ...(limits.photo || {}), now });
   let assets = null;
 
+  /**
+   * The store's door about these variants, or nothing. Never throws; off, never asks. `pick`: the ONE variant a quote or
+   * approve is about, read on the reader's own pick slot when it has one (`readPick`), so another buyer's view fanning
+   * out over the same store never makes this read `host_busy`.
+   */
+  async function doorReads(row, ids, { pick = false } = {}) {
+    const reader = deps.doorReader;
+    if (!config.doorReadEnabled(envOf()) || !reader) return null;
+    const read = pick && typeof reader.readPick === 'function' ? reader.readPick : reader.readVariants;
+    if (typeof read !== 'function') return null;
+    try {
+      const reads = await read.call(reader, { host: row.merchant_domain, variantIds: ids, country: SELECTION_MARKET });
+      if (!isPlainObject(reads)) return null;
+      // Only a block per asked variant goes on: anything else would make the backend refuse the whole call.
+      const kept = {};
+      for (const v of ids) if (isPlainObject(reads[v])) kept[v] = reads[v];
+      return Object.keys(kept).length ? kept : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function doorRead(row, variantId) {
+    const reads = await doorReads(row, [variantId], { pick: true });
+    return reads && isPlainObject(reads[variantId]) ? reads[variantId] : null;
+  }
+
   function log(fields) {
     if (!logger) return;
     try {
@@ -283,7 +319,12 @@ function createSelectionRouter(deps = {}) {
     });
   }
 
-  async function storeRead(row, agentId, { fresh = false } = {}) {
+  /**
+   * `doors: false` (select and approve's re-read): the door is asked about the ONE pick by the caller itself, so the
+   * eligibility hint is not re-asked here with a fan-out over every variant (review F1 of PIVOTA-Agent#2736): while the
+   * door read is on, the last hint stands (or none). Off, the re-read asks eligibility exactly as before.
+   */
+  async function storeRead(row, agentId, { fresh = false, doors = true } = {}) {
     const id = row.selection_id;
     const hit = cache.get(id);
     if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit;
@@ -297,12 +338,22 @@ function createSelectionRouter(deps = {}) {
     }
     // Which picks the catalog would price now (a hint: quote and approve decide). Unknown on any failure.
     let eligible = null;
+    let at = now();
     const ids = product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100);
-    if (ids.length) {
-      const answer = await backend.eligibility(id, agentId, { variant_ids: ids });
+    if (ids.length && !doors && config.doorReadEnabled(envOf())) {
+      // The hint is NOT asked again here. The last one stands only for the same variants, and keeps its own time, so it
+      // still expires on schedule (STORE_CACHE_MS) and the next view asks afresh; a changed set has no hint (unknown).
+      const before = hit ? hit.product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100) : null;
+      if (hit && hit.eligible && before.length === ids.length && before.every((v, i) => v === ids[i])) {
+        eligible = hit.eligible;
+        at = hit.at;
+      }
+    } else if (ids.length) {
+      const reads = await doorReads(row, ids);
+      const answer = await backend.eligibility(id, agentId, { variant_ids: ids, ...(reads ? { door_reads: reads } : {}) });
       if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) eligible = new Set(answer.body.eligible);
     }
-    const entry = { at: now(), product, eligible };
+    const entry = { at, product, eligible };
     cache.set(id, entry);
     if (cache.size > 5000) cache.delete(cache.keys().next().value);
     return entry;
@@ -402,7 +453,7 @@ function createSelectionRouter(deps = {}) {
   async function select(row, claims, variantId) {
     if (!['choosing', 'verified', 'review_required'].includes(row.phase)) throw new Refusal(409, 'stale');
     const old = cache.get(row.selection_id);
-    const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true });
+    const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true, doors: false });
     const variant = fresh.choices.find((c) => c.id === variantId);
     if (!variant) throw new Refusal(400, 'invalid');
     const before = old && old.product.model.rows.find((r) => r.id === variantId);
@@ -413,7 +464,9 @@ function createSelectionRouter(deps = {}) {
     if (row.phase === 'review_required') {
       row = await writeState(row, claims, { version: row.version, action: 'draft', data: { picks: after.values } });
     }
-    const answer = await backend.quote(row.selection_id, claims.agentId, { version: row.version, variant_id: variantId });
+    const read = await doorRead(row, variantId);
+    const answer = await backend.quote(row.selection_id, claims.agentId, {
+      version: row.version, variant_id: variantId, ...(read ? { door_read: read } : {}) });
     if (answer.kind === 'refused') {
       if (answer.code === 'selection_stale') throw new Refusal(409, 'stale');
       return { ...(await view(row, claims)), refused: { variant_id: variantId, reason: answer.code } };
@@ -440,7 +493,7 @@ function createSelectionRouter(deps = {}) {
       const quote = isPlainObject(row.data) && isPlainObject(row.data.quote) ? row.data.quote : null;
       if (row.phase !== 'verified' || !quote || !(row.offer_expires_at > Math.floor(now() / 1000))) throw new Refusal(409, 'stale');
       const old = cache.get(row.selection_id);
-      const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true });
+      const { product: fresh } = await storeRead(row, claims.agentId, { fresh: true, doors: false });
       const variant = fresh.choices.find((c) => c.id === quote.variant_id);
       const before = old && old.product.model.rows.find((r) => r.id === quote.variant_id);
       const after = fresh.model.rows.find((r) => r.id === quote.variant_id);
@@ -455,8 +508,9 @@ function createSelectionRouter(deps = {}) {
         display_hash: displayHash({ name: fresh.name, option: variant.title, unitMinor: quote.unit_minor, currency: quote.currency }),
       };
     }
+    const read = await doorRead(row, approval.variant_id);
     const answer = await backend.approve(row.selection_id, claims.agentId, {
-      version: row.version, ...approval, consent_version: CONSENT_VERSION });
+      version: row.version, ...approval, consent_version: CONSENT_VERSION, ...(read ? { door_read: read } : {}) });
     if (answer.kind === 'ok') {
       log({ action: 'approve', outcome: 'started' });
       return checkoutLink(answer.body, claims);

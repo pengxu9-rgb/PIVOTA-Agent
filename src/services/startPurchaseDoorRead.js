@@ -24,13 +24,23 @@
  * budget or per-store cap refusing it, an error carried in a 200), a variant missing from the answer without the
  * store's own `not_found` message, an answer that carries an error, an answer for it with no boolean availability, no
  * usable price or currency, or no product handle. ONE attempt, inside `budgetMs`; never a retry. Never throws.
+ *
+ * MANY VARIANTS (`readVariants`, the product picker's eligibility: src/selection/router.js). The same read for every
+ * variant a page shows, in lookups of at most LOOKUP_CHUNK ids (the store's own limit, ./ucpLiveOfferRead.js
+ * MAX_IDS_PER_LOOKUP), one after another, all inside ONE `budgetMs`: an id whose lookup did not finish, failed or said
+ * nothing about it gets no block. Each block is exactly the one `readVariant` would have sent for that id. It logs ONE
+ * line for the whole read (counts and a reason), never a line per variant.
  */
 
-const { normalizeProductHandle, numericVariantId, parseLookup } = require('./ucpLiveOfferRead');
+const { MAX_IDS_PER_LOOKUP, normalizeProductHandle, numericVariantId, parseLookup } = require('./ucpLiveOfferRead');
 const { currencyExponent } = require('./merchantVariantSource');
 
 const DOOR_READ_SOURCE = 'ucp_lookup_catalog';
 const DEFAULT_BUDGET_MS = 2500;
+/** Ids per lookup_catalog call: the store's own limit, as every other live read sends it. */
+const LOOKUP_CHUNK = MAX_IDS_PER_LOOKUP;
+/** The most variants one `readVariants` asks about (the backend's eligibility list: 100). */
+const MAX_READ_VARIANTS = 100;
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
 function str(v) {
@@ -54,10 +64,11 @@ function minorOf(amount, currency) {
  *   and shared backoff apply to this read as to every other live read.
  */
 function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs = DEFAULT_BUDGET_MS, log } = {}) {
-  const note = (outcome, fields) => {
+  const noteOne = (outcome, fields) => {
     if (typeof log !== 'function') return;
     try { log('start_purchase_door_read', { outcome, ...fields }); } catch { /* a log never costs the read */ }
   };
+  const note = noteOne;
 
   /** One read; the `door_read` block, or null (nothing learned). */
   async function readVariant({ host, variantId, country } = {}) {
@@ -94,11 +105,16 @@ function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs 
       note('silent', { host: h, reason: got.code.slice(0, 40), status: Number.isFinite(Number(got.status)) ? Number(got.status) : null, ms });
       return null;
     }
-    const readAt = new Date(now()).toISOString();
     const parsed = parseLookup(got.payload);
-    const base = { source: DOOR_READ_SOURCE, host: h, market, variant_id: id };
     // An answer that carries an error (a rate limit or fault inside a 200) says nothing, whatever else it holds.
     if (parsed.error) { note('silent', { host: h, reason: 'error_in_answer', ms }); return null; }
+    return blockFor(parsed, { host: h, market, id, readAt: new Date(now()).toISOString(), ms });
+  }
+
+  /** What the store said about ONE id in a parsed answer: its `door_read` block, or null. `quiet`: no log line. */
+  function blockFor(parsed, { host: h, market, id, readAt, ms, quiet = false }) {
+    const note = quiet ? () => {} : noteOne;
+    const base = { source: DOOR_READ_SOURCE, host: h, market, variant_id: id };
     const live = parsed.variants.get(id);
     if (!live) {
       // ONLY the store's own `not_found` for this id is an answer; a variant simply missing is not.
@@ -124,8 +140,68 @@ function createStartPurchaseDoorReader({ core, now = () => Date.now(), budgetMs 
     };
   }
 
-  return { readVariant };
+  /**
+   * The read for many variants of one store: `{<variant_id>: <door_read block>}` for each id the store answered about
+   * (an empty object when it said nothing). Bad input asks nothing. Never throws.
+   */
+  async function readVariants({ host, variantIds, country } = {}) {
+    const h = str(host).toLowerCase();
+    const market = str(country).toUpperCase();
+    const ids = Array.isArray(variantIds) ? [...new Set(variantIds.map((v) => str(v)))] : [];
+    if (!core || typeof core.endpointFor !== 'function' || typeof core.lookup !== 'function'
+      || !HOST_RE.test(h) || !/^[A-Z]{2}$/.test(market) || ids.length === 0 || ids.length > MAX_READ_VARIANTS
+      || ids.some((v) => numericVariantId(v) !== v)) {
+      note('skipped', { reason: 'input', many: true });
+      return {};
+    }
+    const started = now();
+    const deadline = started + budgetMs;
+    const out = {};
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, budgetMs));
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+    let reason = 'done';
+    const asked = (async () => {
+      const endpoint = await core.endpointFor(h);
+      if (!endpoint) { reason = 'not_ucp'; return; }
+      for (let i = 0; i < ids.length; i += LOOKUP_CHUNK) {
+        if (now() >= deadline) { reason = 'budget'; return; }
+        const chunk = ids.slice(i, i + LOOKUP_CHUNK);
+        let payload;
+        try {
+          payload = await core.lookup(h, endpoint, chunk, market, { deadline, freshMerchantRead: true });
+        } catch (e) {
+          reason = (str(e && e.code) || 'error').slice(0, 40);
+          return; // one attempt; the rest of the list is not asked after a failure
+        }
+        const parsed = parseLookup(payload);
+        if (parsed.error) { reason = 'error_in_answer'; return; }
+        const readAt = new Date(now()).toISOString();
+        for (const id of chunk) {
+          const block = blockFor(parsed, { host: h, market, id, readAt, ms: now() - started, quiet: true });
+          if (block) out[id] = block;
+        }
+      }
+    })().catch(() => { reason = 'error'; });
+    let got;
+    try {
+      got = await Promise.race([asked.then(() => ({})), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+    // A timed-out read keeps nothing it learned after the budget: what is returned is a copy taken NOW.
+    const answered = { ...out };
+    note('many', { host: h, reason: got.timedOut ? 'timeout' : reason, asked: ids.length,
+      answered: Object.keys(answered).length, ms: now() - started });
+    return answered;
+  }
+
+  return { readVariant, readVariants };
 }
 
-module.exports = { createStartPurchaseDoorReader, DOOR_READ_SOURCE, DEFAULT_BUDGET_MS, minorOf };
+module.exports = {
+  createStartPurchaseDoorReader, DOOR_READ_SOURCE, DEFAULT_BUDGET_MS, LOOKUP_CHUNK, MAX_READ_VARIANTS, minorOf,
+};
 
