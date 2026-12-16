@@ -114,3 +114,63 @@ test('authentication failures are preserved and malformed or unmarked upstream d
   state.fail = true;
   assert.ok(!(await read().expect(503)).text.includes('private provider'));
 });
+
+test('the store page for the product-URL lane passes through only when valid, as a pair', async t => {
+  const page = { merchant_domain: 'shop.example', product_url: 'https://shop.example/products/lip-ink' };
+  const state = { body: { sandbox: true, examples: [{ ...item, ...page }, item] } };
+  const { read } = setup(t, state);
+  assert.deepEqual((await read().expect(200)).body, { sandbox: true, examples: [{ ...item, ...page }, item] });
+  for (const [good, served] of [['https://www.shop.example/products/lip-ink'], ['https://shop.example/products/-x'],
+    ['https://shop.example:443/products/Lip-Ink_2', 'https://shop.example/products/Lip-Ink_2'],
+    ['https://shop.example/products/' + 'a'.repeat(255)]]) {
+    state.body = { sandbox: true, examples: [{ ...item, ...page, product_url: good }] };
+    assert.deepEqual((await read().expect(200)).body.examples, [{ ...item, ...page, product_url: served || good }], good);
+  }
+  const user = 'buyer' + String.fromCharCode(64);
+  const badUrls = [
+    'http://shop.example/products/lip-ink', 'ftp://shop.example/products/lip-ink', '//shop.example/products/lip-ink',
+    'https:shop.example/products/lip-ink', 'https://' + user + 'shop.example/products/lip-ink',
+    'https://' + user.replace('buyer', 'buyer:pw') + 'shop.example/products/lip-ink',
+    'https://shop.example:8443/products/lip-ink', 'https://shop.example:80/products/lip-ink',
+    'https://uk.shop.example/products/lip-ink', 'https://www.www.shop.example/products/lip-ink',
+    'https://shop.example.evil.example/products/lip-ink', 'https://SHOP.example/products/lip-ink',
+    'https://shop.example./products/lip-ink', 'https://203.0.113.7/products/lip-ink',
+    'https://shop.example/', 'https://shop.example', 'https://shop.example/products/', 'https://shop.example/products/a/b',
+    'https://shop.example/collections/all/products/lip-ink', 'https://shop.example/en-us/products/lip-ink',
+    'https://shop.example/products/lip-ink?variant=1', 'https://shop.example/products/lip-ink?',
+    'https://shop.example/products/lip-ink#x', 'https://shop.example/products/../products/lip-ink',
+    'https://shop.example\\products\\lip-ink', 'https://shop.example/products/lip\tink', ' https://shop.example/products/lip-ink',
+    'https://shop.example/products/lip ink', 'https://shop.example/products/café', 'https://shop.example/products/caf%C3%A9',
+    'https://shop.example/products/lip.ink', 'https://shop.example/products/lip~ink', 'https://shop.example/products/' + 'a'.repeat(256),
+    'https://shop.example/products/' + 'a'.repeat(2048), 'not a url', '', 42, null, ['https://shop.example/products/x'],
+  ];
+  const badDomains = ['SHOP.example', 'shop', 'shop.example.', '.shop.example', 'shop..example', '203.0.113.7', 'shop.xn--p1ai',
+    'shop.example:443', 'https://shop.example', 'shop.example/products', 'shop_store.example', '-shop.example',
+    'a'.repeat(64) + '.example', '', 7, null, undefined];
+  const cases = [...badUrls.map(product_url => ({ ...page, product_url })),
+    ...badDomains.map(merchant_domain => ({ ...page, merchant_domain })),
+    { merchant_domain: 'other.example', product_url: page.product_url }, { product_url: page.product_url },
+    { merchant_domain: page.merchant_domain }];
+  for (const change of cases) {
+    state.body = { sandbox: true, examples: [{ ...item, ...change }] };
+    const reply = await read().expect(200);
+    assert.deepEqual(reply.body.examples, [item], JSON.stringify(change));
+  }
+});
+
+test('every store page served is one prepare_purchase accepts unchanged', async t => {
+  const { linkProblems, purchaseLinkSelector } = await import('../mcp-server/src/purchaseLink.js');
+  const state = {};
+  const { read } = setup(t, state);
+  for (const [merchant_domain, product_url] of [['shop.example', 'https://shop.example/products/lip-ink'],
+    ['shop.example', 'https://www.shop.example/products/Lip-Ink_2'], ['shop.example', 'https://shop.example:443/products/-x'],
+    ['a-b.shop.example', 'https://www.a-b.shop.example/products/' + 'a'.repeat(255)]]) {
+    state.body = { sandbox: true, examples: [{ ...item, merchant_domain, product_url }] };
+    const [served] = (await read().expect(200)).body.examples;
+    assert.equal(served.product_url, product_url.replace(':443/', '/'));
+    const args = { merchant_domain: served.merchant_domain, product_url: served.product_url, variant_id: served.variant_id,
+      quantity: served.quantity, market_country: 'US' };
+    assert.deepEqual(linkProblems(args, true), [], product_url);
+    assert.equal(purchaseLinkSelector(args).merchant_domain, merchant_domain);
+  }
+});
