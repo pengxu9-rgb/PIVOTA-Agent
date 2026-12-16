@@ -139,6 +139,67 @@ jobs:
         env:
           RECO_MAIN_WIDE_PROMPT_TEMPLATE_ID: reco_main_v1_3
         run: node scripts/run_node_test_suites.cjs
+  # The guest-browser suites WITH a real Chromium. The node:test job above runs them too, but
+  # there every browser test is skipped (no GUEST_BROWSER_TESTS), so single use, replay,
+  # expiry, capacity and the sandboxed readiness probe were never executed in CI.
+  # Local fixtures only: every storefront response is served by the test's interception
+  # handler, the browser proxy's resolver refuses every name, and the loopback-only netGuard
+  # is preloaded so any attempt to reach a real host fails the suite. The only download is
+  # the browser itself, in its own step, pinned by the lockfile's Playwright version.
+  guest-browser:
+    name: guest browser (local Chromium, fixtures only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install
+        run: |
+          for attempt in 1 2 3; do
+            echo "npm ci attempt $attempt/3"
+            if npm ci; then exit 0; fi
+            echo "npm ci failed (attempt $attempt); retrying after backoff…"
+            sleep $((attempt * 15))
+          done
+          echo "npm ci failed after 3 attempts" >&2
+          exit 1
+
+      - name: Install Chromium for the locked Playwright version
+        run: |
+          set -euo pipefail
+          locked="$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")"
+          installed="$(node -p "require('playwright/package.json').version")"
+          [ "$locked" = "$installed" ] || { echo "::error::playwright $installed installed, lockfile has $locked"; exit 1; }
+          npx --no-install playwright install --with-deps --only-shell chromium
+
+      # The runner's Ubuntu restricts unprivileged user namespaces through AppArmor, which the
+      # Chromium sandbox needs. The suite launches WITH the sandbox (never --no-sandbox), so the
+      # restriction is lifted on this throwaway VM instead.
+      - name: Allow the Chromium sandbox
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run guest browser suites with Chromium
+        env:
+          GUEST_BROWSER_TESTS: "1"
+        run: |
+          set -euo pipefail
+          export NODE_OPTIONS="--require=${GITHUB_WORKSPACE}/tests/_support/netGuard.cjs"
+          node --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination=guest-browser.tap \
+            tests/guest_browser.node.test.cjs tests/guest_browser_guards.node.test.cjs
+          # Every browser test must have RUN: a skip here would be the gap this job closes.
+          if ! grep -qE '^# skipped 0$' guest-browser.tap; then echo "::error::guest browser tests were skipped"; exit 1; fi
+
   jest:
     runs-on: ubuntu-latest
     timeout-minutes: 30

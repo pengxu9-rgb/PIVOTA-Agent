@@ -19,8 +19,8 @@ Only the existing payment partner completes checkout.
    namespaces, resource limits, no cloud data permissions, no metadata access,
    no request body logging, tracing, debug environment or session recording.
    Deny private egress as a second layer. Never disable the browser sandbox.
-   Run one replica per replay domain. Multi-replica routing requires an atomic
-   shared replay cache and routing to the process holding the browser.
+   Run exactly one instance (Cloud Run max-instances 1); see "One instance"
+   below. Use `GET /healthz` as the startup and liveness probe.
 3. Set distinct random secrets `AGENPAZ_BROWSER_INSPECT_KEY` and
    `AGENPAZ_BROWSER_OPEN_KEY` (43–128 base64url characters, no padding) on the
    browser service. The backend web process gets only the inspect key. The
@@ -104,13 +104,48 @@ Use `AGENPAZ_BROWSER_CART_MODE=partner` and
 demonstrates correct adoption, cancellation, expiry and receipt binding.
 There is no cross-host cookie export, CDP endpoint or credential transfer.
 
+## Readiness, capacity and one instance
+
+The process loads Playwright, checks both keys and launches a sandboxed
+Chromium before it opens its port. A missing install, bad keys or a sandbox
+that cannot start exits non-zero and never reports ready. `GET /healthz`
+repeats that launch (no page from any store, a proxy that resolves no
+names), one probe at a time, and reuses a success for 30 seconds: 200
+`{"ok":true}` or 503. Every other unsigned request is 403. Playwright already
+passes `--disable-dev-shm-usage` (shared memory in `/tmp`), which does not
+weaken the renderer sandbox.
+
+Rendering work and retained partner sessions have separate limits:
+`AGENPAZ_BROWSER_MAX_ACTIVE` (inspect and open while they run, default 4)
+and `AGENPAZ_BROWSER_MAX_HELD` (unclaimed bookings and adopted checkouts,
+default 4, each up to 15 minutes). Values outside 1–32 use the default.
+Held checkouts never block inspection. Size memory for active plus held
+browsers.
+
+One instance: the nonce cache, the used-binding cache and held sessions
+live in the process. A signed request replayed to a second instance inside
+its 10-second window would pass that instance's checks and write a second
+cart, and a partner can only claim a session from the process holding its
+browser. What does not depend on the process is the receipt: each open
+returns a fresh 128-bit receipt, and the backend confirms only the receipt
+its own open returned, so a session opened by a replay is refused at
+confirmation. Several instances would need an atomic shared set-if-absent
+with expiry (nonce 25 s, binding 120 s) checked before launch, plus routing
+of each claim to the owning process. Neither exists.
+
 ## Test and limits
 
-Run `GUEST_BROWSER_TESTS=1 node --test tests/guest_browser.node.test.cjs`
+`tests/guest_browser_guards.node.test.cjs` needs no browser: it drives the
+real runner, server, interception handler and pinned fetch with fakes and
+covers every egress guard. Run the browser suite with
+`GUEST_BROWSER_TESTS=1 node --test tests/guest_browser.node.test.cjs`
 with the repository's Playwright browser installed in a sandbox-capable
 environment. `TEST_CHROMIUM` can point to an installed Chromium binary.
-All storefront responses in the suite are local fixtures. Use the backend
-browser contract, live-link and relay suites as the other half of the gate.
+The PR gate's `guest browser (local Chromium, fixtures only)` job runs both
+with Chromium and the loopback-only network guard, and fails on any skip.
+All storefront responses in the suite are local fixtures and the browser
+proxy resolves no names. Use the backend browser contract, live-link and
+relay suites as the other half of the gate.
 
 Coverage is conditional. Multi-option products, login, anti-bot challenges,
 unrecognized cart mutations, external script dependencies, cross-origin

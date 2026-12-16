@@ -6,6 +6,16 @@ const { createRunner } = require('./runner');
 const { check } = require('./storefront');
 
 // Separate private service. Never register on the public gateway, MCP or buyer app.
+//
+// ONE INSTANCE (Cloud Run max-instances 1). The replay caches (`seen` nonces here, `used`
+// bindings and `held` sessions in the runner) live in this process. A signed request replayed
+// to a second instance inside its 10 s window would pass that instance's checks and write a
+// second cart; a partner session can only be claimed in the process that holds its browser.
+// What does not depend on this process: the backend binds a partner session to the unpredictable
+// receipt returned by ITS open call, so a session opened by a replay carries another receipt and
+// is refused at confirmation. Running several instances safely needs an atomic shared
+// set-if-absent with expiry (nonce 25 s, binding 120 s) checked before launch, plus routing of
+// each claim to the owning process. Neither exists, so the service runs one instance.
 function createBrowserServer(runner, env = process.env) {
   const keys = { inspect: env.AGENPAZ_BROWSER_INSPECT_KEY, open: env.AGENPAZ_BROWSER_OPEN_KEY };
   check(keys.inspect !== keys.open && Object.values(keys).every(k => /^[a-zA-Z0-9_-]{43,128}$/.test(k)));
@@ -13,6 +23,13 @@ function createBrowserServer(runner, env = process.env) {
   return http.createServer({ requestTimeout: 6500, headersTimeout: 3500 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET' && req.url === '/healthz') {
+      // Unsigned readiness for the platform probe. It only proves a sandboxed Chromium launches.
+      const ok = await runner.health().catch(() => false);
+      res.writeHead(ok === true ? 200 : 503);
+      res.end(ok === true ? '{"ok":true}' : '{}');
+      return;
+    }
     try {
       check(req.method === 'POST' && ['/v1/inspect', '/v1/open'].includes(req.url)
         && req.headers['content-type'] === 'application/json');
@@ -43,8 +60,19 @@ function createBrowserServer(runner, env = process.env) {
   });
 }
 
-if (require.main === module) {
-  // Standalone deployments can return independently verified portable links only.
-  createBrowserServer(createRunner()).listen(Number(process.env.PORT || 8080));
+// Standalone deployments can return independently verified portable links only. Playwright is
+// loaded, the keys are checked and a sandboxed launch is proven BEFORE the port opens: a broken
+// install, a missing browser, bad keys or a sandbox that cannot start exits non-zero and never
+// reports ready.
+async function main(env = process.env) {
+  const runner = createRunner({ env });
+  const server = createBrowserServer(runner, env);
+  if (await runner.health() !== true) throw new Error('guest_browser_unhealthy');
+  await new Promise(resolve => server.listen(Number(env.PORT || 8080), resolve));
+  return server;
 }
-module.exports = { createBrowserServer };
+
+if (require.main === module) {
+  main().catch(() => process.exit(1));
+}
+module.exports = { createBrowserServer, main };

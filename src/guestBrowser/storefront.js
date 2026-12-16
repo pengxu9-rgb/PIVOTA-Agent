@@ -73,18 +73,25 @@ function validAdd(request, url, variant) {
 
 // No environment proxy, automatic redirect, decompression or DNS fallback.
 // Each accepted resource is fetched using exactly the backend's pinned address.
-function fetchPinned(request, input, headers) {
+function pinnedOptions(method, input, headers) {
+  const options = {
+    method, servername: input.host, agent: false,
+    lookup: (_host, _opts, cb) => cb(null, input.pins[0], 4), family: 4,
+    headers: { 'user-agent': DECLARED_USER_AGENT, 'accept-encoding': 'identity', 'cache-control': 'no-cache' },
+  };
+  for (const key of ['accept', 'cookie', 'content-type', 'x-csrf-token', 'x-requested-with']) {
+    if (headers[key]) options.headers[key] = headers[key];
+  }
+  if (method === 'POST') options.headers.origin = 'https://' + input.host;
+  return options;
+}
+
+// `transport` exists for tests only: production always takes the literal https.request below
+// (the outbound tripwire in tests/door_relay_wiring counts it).
+function fetchPinned(request, input, headers, transport = null) {
   return new Promise((resolve, reject) => {
-    const options = {
-      method: request.method(), servername: input.host, agent: false,
-      lookup: (_host, _opts, cb) => cb(null, input.pins[0], 4), family: 4,
-      headers: { 'user-agent': DECLARED_USER_AGENT, 'accept-encoding': 'identity', 'cache-control': 'no-cache' },
-    };
-    for (const key of ['accept', 'cookie', 'content-type', 'x-csrf-token', 'x-requested-with']) {
-      if (headers[key]) options.headers[key] = headers[key];
-    }
-    if (options.method === 'POST') options.headers.origin = 'https://' + input.host;
-    const req = https.request(request.url(), options, res => {
+    const options = pinnedOptions(request.method(), input, headers);
+    const onResponse = res => {
       const chunks = [];
       let size = 0;
       res.on('error', reject);
@@ -94,7 +101,8 @@ function fetchPinned(request, input, headers) {
         else chunks.push(part);
       });
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
-    });
+    };
+    const req = transport ? transport(request.url(), options, onResponse) : https.request(request.url(), options, onResponse);
     req.setTimeout(2000, () => req.destroy(new Error('timeout')));
     req.on('error', reject);
     req.end(request.postDataBuffer() || undefined);
@@ -249,4 +257,4 @@ async function checkout(page, state, input) {
   return page.url();
 }
 
-module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, product, checkout };
+module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, BLOCK, controlledNetwork, fetchPinned, pinnedOptions, product, checkout };

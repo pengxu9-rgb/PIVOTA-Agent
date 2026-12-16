@@ -10,6 +10,11 @@ const path = '/shop/serum';
 const variant = '123';
 const key = 'pvt-ap_0123456789abcdef01234567-checkout';
 const base = { host, path, variant, pins: ['93.184.215.14'], strategy: PARTNER };
+// Every storefront response below is a local fixture served through the interception handler.
+// Chromium's only other route out is this process's CONNECT proxy, and its resolver refuses
+// every name here, even after a partner adopts the page: these tests never reach a network.
+const noNetwork = async () => { throw new Error('guest browser tests resolve no names'); };
+const keyFor = i => 'pvt-ap_0123456789abcdef0123456' + i + '-checkout';
 const fixture = ({ portable = false, wrong = false, variantSent = variant, login = false, prewrite = false,
   htmlForm = false, leaseMs = 30000 } = {}) => {
   const records = [];
@@ -46,11 +51,14 @@ const fixture = ({ portable = false, wrong = false, variantSent = variant, login
     return reply(`<body>${login ? '<input type="password">' : ''}<div data-cart-line data-variant-id="${wrong ? 999 : 123}"
       data-unit-minor="1450" data-currency="USD" data-quantity="1">Serum</div></body>`);
   }
-  const runner = createRunner({ partner: !portable, fetchResource, leaseMs, executablePath: process.env.TEST_CHROMIUM });
+  const makeRunner = (more = {}) => createRunner({ partner: !portable, fetchResource, leaseMs, lookup: noNetwork,
+    executablePath: process.env.TEST_CHROMIUM, ...more });
+  const runner = makeRunner();
   const input = { ...base, strategy: portable ? PORTABLE : PARTNER };
-  const open = proof => runner.run('open', { ...input, unit: proof.unit, binding: hash(key),
+  const openWith = (r, proof, k = key) => r.run('open', { ...input, unit: proof.unit, binding: hash(k),
     store: input.strategy + '.' + hash(JSON.stringify([input.strategy, host, path, variant, variant, proof.name, proof.brand, proof.control])) });
-  return { runner, records, inspect: () => runner.run('inspect', input), open };
+  const open = (proof, k) => openWith(runner, proof, k);
+  return { runner, records, inspect: () => runner.run('inspect', input), open, openWith, makeRunner };
 };
 
 const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS === '1' ? test : test.skip;
@@ -137,4 +145,79 @@ browserTest('expiry, misbinding and price changes never transfer a guest session
 test('control digest matches Python UTF-8 product binding', () => {
   assert.equal(hash(JSON.stringify([PARTNER, host, path, variant, variant, 'Sérum', 'A', 'f'.repeat(64)])),
     '39d44043ccb59a39336a92ee7f8a69977ed92b404dc0d0cb764a59208ed1c187');
+});
+
+// The backend's receipt shape (pivota-backend browser_cart.open_cart).
+const RECEIPT_RE = /^gc(?:-[a-f0-9]{8}){4}$/;
+// The backend's confirmation check (a2a_rail: hmac.compare_digest of the partner's
+// guestCartReceipt with the receipt ITS open call returned), as a constant-time compare.
+const backendAccepts = (confirmed, issued) => confirmed.length === issued.length
+  && crypto.timingSafeEqual(Buffer.from(confirmed), Buffer.from(issued));
+// A finished run keeps its slot until its browser has closed (teardown is asynchronous).
+async function settled(runner, want) {
+  for (let i = 0; i < 200 && JSON.stringify(runner.capacity()) !== JSON.stringify(want); i++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.deepEqual(runner.capacity(), want);
+}
+
+browserTest('a replayed open on a second, fresh instance cannot yield the session the backend bound', async () => {
+  const f = fixture();
+  const proof = await f.inspect();
+  const first = await f.open(proof);
+  await assert.rejects(f.open(proof)); // same process: refused before any browser
+  // A second instance has no memory of the first: the replay renders and books again. What
+  // keeps it harmless is not this process: its receipt is fresh and unpredictable, so the
+  // partner session it produces never matches the receipt the backend holds.
+  const other = f.makeRunner();
+  const replay = await f.openWith(other, proof);
+  assert.equal(replay.url, first.url);
+  assert.match(first.receipt, RECEIPT_RE);
+  assert.match(replay.receipt, RECEIPT_RE);
+  assert.notEqual(replay.receipt, first.receipt);
+  const stolen = await other.takeSession(key, replay.url, async () => {});
+  const genuine = await f.runner.takeSession(key, first.url, async () => {});
+  try {
+    assert.equal(backendAccepts(stolen.guestCartReceipt, first.receipt), false);
+    assert.equal(backendAccepts(genuine.guestCartReceipt, first.receipt), true);
+  } finally {
+    await stolen.close();
+    await genuine.close();
+  }
+  await settled(other, { active: 0, held: 0, maxActive: 4, maxHeld: 4 });
+});
+
+browserTest('four held partner sessions do not block an inspect; a fifth booking is refused before any write', async () => {
+  const f = fixture();
+  const proof = await f.inspect();
+  const sessions = [];
+  for (let i = 0; i < 4; i++) sessions.push(await f.open(proof, keyFor(i)));
+  await settled(f.runner, { active: 0, held: 4, maxActive: 4, maxHeld: 4 });
+  const posts = () => f.records.filter(([m]) => m === 'POST').length;
+  assert.equal(posts(), 4);
+  assert.equal((await f.inspect()).unit, 1450);
+  await assert.rejects(f.open(proof, keyFor(4)), /guest_browser_refused/);
+  assert.equal(posts(), 4);
+  const adopted = [];
+  try {
+    for (let i = 0; i < 4; i++) adopted.push(await f.runner.takeSession(keyFor(i), sessions[i].url, async () => {}));
+    // Adopted checkouts keep their held slot (up to 15 minutes) and still leave inspection free.
+    await settled(f.runner, { active: 0, held: 4, maxActive: 4, maxHeld: 4 });
+    assert.equal((await f.inspect()).unit, 1450);
+  } finally {
+    for (const s of adopted) await s.close();
+  }
+  await settled(f.runner, { active: 0, held: 0, maxActive: 4, maxHeld: 4 });
+});
+
+browserTest('the readiness probe launches a sandboxed Chromium and reuses a fresh success', async () => {
+  const { chromium } = require('playwright');
+  const launches = [];
+  const spy = { launch: options => { launches.push(options); return chromium.launch(options); } };
+  const runner = createRunner({ chromium: spy, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
+  assert.equal(await runner.health(), true);
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].chromiumSandbox, true);
+  assert.equal(launches[0].proxy.bypass, '<-loopback>');
 });

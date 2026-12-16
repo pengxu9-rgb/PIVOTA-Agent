@@ -117,7 +117,12 @@ function linkSelector(args) {
       || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
       || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
   const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+(?:\.html)?\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
-  if (!match || !HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(match[1]) || hostKey(match[1]) !== hostKey(host)) return null;
+  if (!match) return null;
+  const urlHost = match[1].toLowerCase();
+  // www-folded on BOTH sides: a seller named with or without www matches its page served from
+  // either. A doubled www. on either side and any other host are refused.
+  if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost) || /^www\.www\./.test(urlHost)
+      || hostKey(urlHost) !== hostKey(host)) return null;
   const path = match[2];
   if (/\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i.test(path)) return null;
   const shopify = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i.test(path);
@@ -127,7 +132,7 @@ function linkSelector(args) {
   const structured = /\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+/.test(path)
     || /(?:\.html|\/[^/]+\/p)\/?$/.test(path);
   if (!shopify && !woo && !single && !structured) return null;
-  if (!shopify && (match[1].toLowerCase() !== hostKey(host) || path.length > 200 || args.quantity !== 1)) return null;
+  if (!shopify && (path.length > 200 || args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
@@ -135,7 +140,10 @@ function linkSelector(args) {
       return null;
     }
   }
-  return { merchant_domain: hostKey(host), product_url: "https://" + match[1].toLowerCase() + match[2], variant_id: id };
+  // A page-read store is fetched at the host its page is served from, and the backend binds that
+  // exact origin (url == https://<merchant_domain><path>), so it is named by its URL host. The
+  // backend folds www. for its merchant key either way. Shopify keeps the folded seller host.
+  return { merchant_domain: shopify ? hostKey(host) : urlHost, product_url: "https://" + urlHost + match[2], variant_id: id };
 }
 
 export function linkProblems(args, prepare = false) {

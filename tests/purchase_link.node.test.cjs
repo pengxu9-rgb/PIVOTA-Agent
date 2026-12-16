@@ -887,3 +887,36 @@ test('approved storefront link previews and starts keep the exact URL and policy
   }
   assert.equal(state.calls.length, paths.length * 3);
 });
+
+test('www-folded host match: bare or www seller x bare or www page, for every path kind; foreign and www.www hosts refused', async t => {
+  const { state, call, error } = await fixture(t, {}, policyIdentity);
+  const kinds = { shopify: '/products/item', woo: '/product/fresh-shade/', single: '/fresh-shade/', structured: '/shop/beauty/serum' };
+  let previews = 0;
+  for (const [kind, p] of Object.entries(kinds)) {
+    for (const seller of ['shop.example', 'www.shop.example']) {
+      for (const pageHost of ['shop.example', 'www.shop.example']) {
+        const product_url = 'https://' + pageHost + p;
+        const named = kind === 'shopify' ? 'shop.example' : pageHost;
+        // The backend echoes the merchant_domain it was sent (routes: selection merchant_domain = request host).
+        state.prepare = [200, { selection: { ...selection, merchant_domain: named }, execution_rail: 'a2a' }];
+        await call('prepare_purchase', { ...prepare, merchant_domain: seller, product_url });
+        previews++;
+        const sent = state.calls.at(-1);
+        assert.equal(sent.route, 'prepare', `${kind} ${seller} ${pageHost}`);
+        assert.equal(sent.body.product_url, product_url, `${kind} ${seller} ${pageHost}`);
+        // Shopify keeps the folded seller; a page-read store is named by the host its page is served from,
+        // because the backend reads and binds exactly https://<merchant_domain><path>.
+        assert.equal(sent.body.merchant_domain, named, `${kind} ${seller} ${pageHost}`);
+      }
+      for (const pageHost of ['other.example', 'shop.example.other.example', 'www.www.shop.example', 'wwwshop.example']) {
+        assert.equal((await error('prepare_purchase', { ...prepare, merchant_domain: seller, product_url: 'https://' + pageHost + p })).code,
+          'INVALID_ARGUMENTS', `${kind} ${seller} ${pageHost}`);
+      }
+    }
+    for (const pageHost of ['shop.example', 'www.shop.example', 'www.www.shop.example']) {
+      assert.equal((await error('prepare_purchase', { ...prepare, merchant_domain: 'www.www.shop.example', product_url: 'https://' + pageHost + p })).code,
+        'INVALID_ARGUMENTS', `${kind} www.www seller ${pageHost}`);
+    }
+  }
+  assert.equal(state.calls.length, previews);
+});
