@@ -36,6 +36,7 @@
 // purchase id (`read_pending`), never an error.
 
 import { linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import { marketNotSupportedError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -368,6 +369,15 @@ async function purchaseResult(created, readClient, log) {
           op: START_PURCHASE_TOOL, reason: "purchase_idempotency_conflict",
           ...(created.existingPurchaseId ? { purchase_id: created.existingPurchaseId } : {}),
         });
+      }
+      if (created.code === "market_not_supported") {
+        // The backend's market refusal (product links only; raised after its key lookup, before any write): the same
+        // code and data shape as this tool's own market check. An earlier call with this key still in flight may have
+        // passed that check first, hence "check first". Data it did not send readably: the definite refusal below.
+        const market = marketNotSupportedError(created.market, {
+          recovery: "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry for this market: tell the buyer, and buy only for a market in detail.supported_markets",
+        });
+        if (market) throw market;
       }
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,

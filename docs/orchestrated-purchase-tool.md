@@ -151,6 +151,32 @@ The partner's server keeps the key. Neither the public reader nor UCP lists this
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
+### `MARKET_NOT_SUPPORTED`
+
+A product-link call (`prepare_purchase`, or `start_purchase` with `product_url`) whose country, market or
+currency is well formed but not one this lane serves is refused with `MARKET_NOT_SUPPORTED`, not
+`INVALID_ARGUMENTS`. Nothing is opened. It fires when every problem in the call is of that kind:
+
+- `market_country` (prepare) or `shipping_address.country` (start): two letters, any case, that are not a served
+  market (`CA`, `gb`). Another spelling of a served code (`us`, ` US`) is still `INVALID_ARGUMENTS`;
+- `expected_currency` (start): three upper-case letters that are not a served currency (`CAD`);
+- the backend's own refusal (`market_not_supported`) for a market its A2A rail has not switched on.
+
+A missing or malformed field anywhere in the call keeps `INVALID_ARGUMENTS`, listing every problem. The tool
+result is `isError` with `{"error": {"code": "MARKET_NOT_SUPPORTED", "message", "retriable": false, "detail",
+"recovery"}}`, and `detail` is:
+
+| Field | Meaning |
+|---|---|
+| `code` | `MARKET_NOT_SUPPORTED` |
+| `field`, `value` | The first unsupported argument and its code, upper-cased (`shipping_address.country`, `CA`). |
+| `supported_markets` | The markets served (today `["US"]`). |
+| `supported_currencies` | Present when a currency is named: the currencies served (today `["USD"]`). |
+| `problems` | Every unsupported argument, `[{field, value}]`, first one first. |
+
+Do not retry for that market: tell the buyer, and buy only for a market in `supported_markets`. Catalog-ID starts
+are unchanged (their market refusals are the `purchase_refused` codes above).
+
 Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
 Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
 query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.

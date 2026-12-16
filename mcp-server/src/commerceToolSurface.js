@@ -16,8 +16,10 @@
 //     agent legitimately needs (status, requires_action redirect/qr/instructions, ids, amounts) is preserved.
 
 import {
-  linkRail, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, preparePurchase, usesProductLink, withHostedShipping, withProductLinks,
+  linkRail, PREPARE_PURCHASE, PREPARE_TOOL, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink, withHostedShipping,
+  withProductLinks,
 } from "./purchaseLink.js";
+import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -181,12 +183,19 @@ function requireLinkPurchaseIdentity(ctx, sessionContext) {
   if (!ctx.user_ref || !ctx.acp_session_id || !ctx.agent_id) throw new IdentityRequiredError();
 }
 
-export class ToolValidationError extends Error {
-  constructor(message, code = "INVALID_ARGUMENTS") {
-    super(message);
-    this.name = "ToolValidationError";
-    this.code = code;
-  }
+// The argument refusal lives in its own module so the purchase tools can raise it too (toolValidationError.js).
+export { ToolValidationError };
+
+/**
+ * A purchase tool's argument problems as ONE refusal. When EVERY problem is a well-formed country, market or
+ * currency the purchase lane does not serve (purchaseLink.js `linkProblems`), MARKET_NOT_SUPPORTED with its data;
+ * when any problem is missing or malformed, INVALID_ARGUMENTS listing them all, as before: a missing or badly
+ * formed field never changes the code.
+ */
+function argumentProblemsError(tool, problems) {
+  const listed = `${tool}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`;
+  const market = marketNotSupportedError(marketProblemsDetail(problems));
+  return market || new ToolValidationError(listed);
 }
 
 // Only kernel-backed operations belong on this surface. The 'external' ops (start_identity_linking,
@@ -576,9 +585,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
       assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, PREPARE_TOOL.inputSchema);
       const problems = linkProblems(toolArgs, true);
-      if (problems.length) throw new ToolValidationError(
-        `${PREPARE_PURCHASE}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
-      );
+      if (problems.length) throw argumentProblemsError(PREPARE_PURCHASE, problems);
       const ctx = buildContext(sessionContext);
       requireLinkPurchaseIdentity(ctx, sessionContext);
       return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient, sessionContext?.hosted_purchase === true), { handoffAllowed: false });
@@ -1032,11 +1039,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // missing key is the tool's own argument problem below, as before.
     assertIdempotencyKeyAcceptable(toolArgs.idempotency_key);
     const problems = startPurchaseArgumentProblems(toolArgs);
-    if (problems.length > 0) {
-      throw new ToolValidationError(
-        `${START_PURCHASE_TOOL}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`,
-      );
-    }
+    if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems);
     const ctx = buildContext(sessionContext);
     if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
     else if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
@@ -2400,6 +2403,13 @@ export function toToolError(error) {
   const retriable = typeof error.retriable === "boolean" ? error.retriable : undefined;
   const body = retriable === undefined ? { code, message } : { code, message, retriable };
   if (intake) body.detail = intake.detail;
+  // MARKET_NOT_SUPPORTED (an argument check here, or the backend's `market_not_supported`): its data, re-read through
+  // the one reader (codes only, never free text), and what to do instead.
+  const market = marketNotSupportedWire(error);
+  if (market) {
+    body.detail = market.detail;
+    if (market.recovery) body.recovery = market.recovery;
+  }
   // A key that cannot run this request now for a reason the kernel knows (errors.js IDEMPOTENCY_CONFLICT_ANSWERS: still
   // running, may have taken effect, a payment already asked for): its own recovery beside its own words.
   if (error instanceof PivotaCommerceError && code === "IDEMPOTENCY_CONFLICT" && intake && Object.hasOwn(IDEMPOTENCY_CONFLICT_ANSWERS, error.detail?.reason)) {

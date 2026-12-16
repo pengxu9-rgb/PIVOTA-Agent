@@ -1,0 +1,31 @@
+{
+  "body": {
+    "detail": {
+      "error": "market_not_supported",
+      "field": "buyer.shipping_address.country",
+      "supported_markets": [
+        "US"
+      ],
+      "value": "GB"
+    },
+    "error": {
+      "code": "INVALID_REQUEST",
+      "details": {
+        "error": "market_not_supported",
+        "field": "buyer.shipping_address.country",
+        "supported_markets": [
+          "US"
+        ],
+        "value": "GB"
+      },
+      "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+      "message": "market_not_supported"
+    },
+    "metadata": {
+      "request_id": "0c593661-33b3-4e5b-9ea2-8dd07bf4b7e2",
+      "timestamp": "2026-12-16T04:49:00.827027Z"
+    },
+    "status": "error"
+  },
+  "status": 400
+}

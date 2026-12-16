@@ -3,6 +3,13 @@
 import witness from "../../src/services/reapSelectionWitness.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import sandbox from "../../src/config/sandbox.js";
+import { marketNotSupportedError } from "./toolValidationError.js";
+
+// THE PRODUCT-LINK LANE'S MARKETS AND CURRENCIES, in one place: the argument checks below (`linkProblems`) and a
+// MARKET_NOT_SUPPORTED refusal's data (`supported_markets`, `supported_currencies`) both read this, never a copy.
+// The hosted (ChatGPT) flat schemas below keep their own literal `const` values on purpose: they are published as
+// written and change only with this lane's next market.
+export const LINK_MARKETS = Object.freeze({ markets: Object.freeze(["US"]), currencies: Object.freeze(["USD"]) });
 
 // The only capability proven by this pilot. Never let implicit backend fallback choose an
 // unprepared rail. Changing this requires matching backend preparation and buyer-page support.
@@ -128,12 +135,53 @@ function linkSelector(args) {
   return { merchant_domain: hostKey(host), product_url: "https://" + match[1].toLowerCase() + match[2], variant_id: id };
 }
 
+// WELL-FORMED BUT NOT SERVED. A country or market is well formed as two ASCII letters, any case, surrounding space
+// ignored: the start_purchase format check (orchestratedPurchaseTool.js "must be two letters") and the address sent
+// to the backend (`backendShippingAddress`: trimmed, upper-cased) read it so, as the backend does (utils/market_code
+// `iso2_market`). A currency is well formed only as three UPPER-case letters: that is the format check and the input
+// schema's pattern (`^[A-Z]{3}$`). What is ACCEPTED does not change: only the exact code passes, as before. A
+// well-formed value naming a market not served is `unsupported` (MARKET_NOT_SUPPORTED when it is the only kind of
+// problem), reported as its upper-case code; a missing value, a malformed one, or another spelling of a served code
+// ("us", " US") is a plain problem (INVALID_ARGUMENTS), with the message it always had.
+const LINK_FIELD_FORMS = Object.freeze({
+  market_country: { form: /^[A-Za-z]{2}$/, trim: true, served: () => LINK_MARKETS.markets },
+  "shipping_address.country": { form: /^[A-Za-z]{2}$/, trim: true, served: () => LINK_MARKETS.markets },
+  expected_currency: { form: /^[A-Z]{3}$/, trim: false, served: () => LINK_MARKETS.currencies },
+});
+
+/** The problem with a link's market field, or null when it names a served code exactly. */
+function marketFieldProblem(field, raw, suffix = "") {
+  const { form, trim, served } = LINK_FIELD_FORMS[field];
+  const codes = served();
+  if (typeof raw === "string" && codes.includes(raw)) return null;
+  const message = `must be ${codes.join(" or ")}${suffix}`;
+  const text = typeof raw === "string" ? (trim ? raw.trim() : raw) : "";
+  if (!form.test(text) || codes.includes(text.toUpperCase())) return { field, message };
+  const value = text.toUpperCase();
+  return { field, message: `is ${value}, not served${suffix} (served: ${codes.join(", ")})`, unsupported: { field, value } };
+}
+
+/**
+ * The data of a MARKET_NOT_SUPPORTED refusal for these problems (src/services/marketNotSupported.js shape), or null
+ * unless there is at least one problem and EVERY one is a well-formed market, country or currency not served.
+ */
+export function marketProblemsDetail(problems) {
+  if (!Array.isArray(problems) || problems.length === 0 || !problems.every(p => p && p.unsupported)) return null;
+  const named = problems.map(p => ({ field: p.unsupported.field, value: p.unsupported.value }));
+  return {
+    field: named[0].field, value: named[0].value, supported_markets: [...LINK_MARKETS.markets],
+    ...(named.some(p => p.field === "expected_currency") ? { supported_currencies: [...LINK_MARKETS.currencies] } : {}),
+    problems: named,
+  };
+}
+
 export function linkProblems(args, prepare = false) {
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
+  const market = (problem) => { if (problem) problems.push(problem); };
   need("product_url", linkSelector(args), "requires the seller's HTTPS product page, matching merchant_domain and exact variant_id");
   if (prepare) {
-    need("market_country", args.market_country === "US", "must be US");
+    market(marketFieldProblem("market_country", args.market_country));
     need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
   } else {
     need("product_url", !Object.hasOwn(args, "merchant_id") && !Object.hasOwn(args, "product_id"), "cannot be combined with catalog IDs");
@@ -141,9 +189,9 @@ export function linkProblems(args, prepare = false) {
       need("shipping_address", !Object.hasOwn(args, "shipping_address"), "omit it with collect_shipping");
       need("customer_email", !Object.hasOwn(args, "customer_email"), "omit it with collect_shipping");
     } else {
-      need("shipping_address.country", args.shipping_address?.country === "US", "must be US for a product link");
+      market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link"));
     }
-    need("expected_currency", args.expected_currency === "USD", "must be USD for a product link");
+    market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link"));
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }
   return problems;
@@ -160,6 +208,10 @@ export async function preparePurchase(args, client, hosted = false) {
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
+  // The backend's own market refusal (a market its A2A markets do not serve), with its data: the same code and shape
+  // as this lane's own check. Data it did not send readably: the definite refusal below, by its code.
+  const market = result?.kind === "refused" && result.code === "market_not_supported" ? marketNotSupportedError(result.market) : null;
+  if (market) throw market;
   if (result?.kind !== "accepted") {
     // Each definite answer keeps its own reason, so the agent is told what it is (commerceToolSurface.js toToolError):
     // credentials missing or rejected, this caller not authorized for the prepare, the seller excluded, or the
@@ -176,7 +228,8 @@ export async function preparePurchase(args, client, hosted = false) {
   const selection = witness.readSelectionWitness(core);
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
   if (!selection || selection.merchant_domain !== selector.merchant_domain || selection.variant_id !== selector.variant_id
-      || selection.quantity !== body.quantity || selection.market !== body.market_country || selection.currency !== "USD"
+      || selection.quantity !== body.quantity || selection.market !== body.market_country
+      || !LINK_MARKETS.currencies.includes(selection.currency)
       || !name(product_name) || !name(variant_title)) throw unavailable();
   // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||
