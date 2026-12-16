@@ -31,6 +31,7 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
+const { guestBrowserGatewayEnabled } = require('../config/agenpazGuestBrowserGateway');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 const PRODUCT_SELECTIONS_PATH = '/agent/v2/commerce/product-selections';
@@ -115,6 +116,21 @@ function refusalMarkets(body) {
   return [...value];
 }
 
+// Version negotiation for the authenticated purchase hop only. The backend verifies
+// gateway OIDC, the agent grant, buyer and merchant independently. Never copy a
+// policy header from an inbound request or add an eligibility claim to tool input.
+const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
+
+function isStorefrontPurchaseLink(body, prepare) {
+  if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
+    || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
+    || typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)
+    || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
+  if (prepare) return body.market_country === 'US' && body.payment_preference === undefined;
+  return body.expected_currency === 'USD' && body.payment_preference?.rail === 'a2a'
+    && body.payment_preference.source === 'link_policy';
+}
+
 /** The rail a purchase id belongs to, or null. */
 function railOf(purchaseId) {
   if (typeof purchaseId !== 'string' || !RAIL_PURCHASE_ID_RE.test(purchaseId)) return null;
@@ -128,6 +144,7 @@ function railOf(purchaseId) {
  *   gatewayIdentity?: { getToken: () => Promise<string|null> },  // the gateway's purchase identity, every POST
  *   fetchImpl?: Function,
  *   timeoutMs?: number,
+ *   env?: object,  // read per request for AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED; default process.env
  *   logger?: { info?: Function, warn?: Function },
  * }} deps
  */
@@ -212,7 +229,16 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const prepare = path === AGENT_PURCHASES_PATH + '/prepare';
     const identity = await gatewayIdentityToken(gatewayIdentity);
     let sent = body;
-    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    // The guest-browser lane's policy, only while AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED is on (read per request).
+    // Off: no policy header and the client's own capped timeout, exactly as before the lane.
+    const env = deps.env || process.env;
+    const storefrontLink = Boolean(identity) && Boolean(linkRequest) && isStorefrontPurchaseLink(body, prepare);
+    if (identity) {
+      headers[GATEWAY_IDENTITY_HEADER] = identity;
+      if (storefrontLink && guestBrowserGatewayEnabled(env)) {
+        headers[AGENPAZ_POLICY_HEADER] = 'guest-browser-v5';
+      }
+    }
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
@@ -225,7 +251,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // A signed product link can require the native read, a rendered product
+    // and the usual admission checks. Keep custom timeouts and other routes unchanged.
+    const budget = storefrontLink && guestBrowserGatewayEnabled(env) && deps.timeoutMs == null ? 8500 : timeoutMs;
+    const timer = setTimeout(() => controller.abort(), budget);
     let status;
     let parsed;
     try {

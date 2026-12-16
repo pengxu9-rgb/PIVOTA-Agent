@@ -154,7 +154,7 @@ The partner's server keeps the key. Neither the public reader nor UCP lists this
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
-Pilot limits are US/USD, one Shopify product path, a numeric variant ID and 1–10 units.
+Pilot limits are US/USD, one product and a numeric variant ID. First-sight links take one unit.
 Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
 query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
 Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
@@ -209,3 +209,53 @@ with identical retries before removing the hosted shipping switch. When that swi
 is off, the gateway rejects `collect_shipping` even on retries. If the backend stops
 accepting new attempts first, keep the gateway switches on for same-key recovery.
 Do not disable the shipping form or backend capture for in-flight buyers.
+
+### AgenPaz eligibility for US storefront links
+
+The native MCP tools use the same product-link contract for ChatGPT OAuth and
+approved partner agents such as Chance.ai. A partner still needs its own API key
+and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
+OAuth client. An agent name or a seller URL grants no access.
+
+On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-browser-v5`
+alongside its purchase OIDC identity for US product-link preview and USD
+A2A link-policy create. The header identifies the contract version. Only the
+backend decides eligibility and only for explicitly approved agents. The
+gateway discards caller-supplied policy headers. It sends no policy on catalog
+purchases, order reads, picker drafts, or when the identity is unavailable.
+An older backend ignores the new header.
+
+Call `prepare_purchase` with the canonical product URL, storefront host, exact
+numeric variant ID, quantity and US market. Display the returned price and ask
+for buyer approval. Keep the existing hosted or partner consent flow. On approval
+use the same selection and confirmed money with a fresh idempotency key. Omit
+`payment_preference`. Retry an uncertain result only under the existing recovery
+rules. A store can become unavailable between prepare and start. Never substitute
+a different seller, a catalog ID, a different rail, or another agent's credentials.
+
+First-sight links take one unit. Preview is a price and availability check.
+Guest checkout and card acceptance remain conditional on the payment partner.
+A store need not publish UCP or ACP. Neither tool makes a protocol discovery
+call for this path. This version has no discovery endpoint, shared discovery
+secret, protocol census or merchant relay prerequisite.
+
+Use a clean canonical product URL. The backend supports exact Shopify variants,
+simple WooCommerce products, single-SKU BigCommerce products and verified
+platform-independent Product and Offer markup. A checkout template is optional.
+The backend can bind a single add-to-cart form instead. Examples include
+`/p/<slug>`, `/shop/<category>/<slug>` and `/catalog/product/<slug>.html`.
+Never send cart fields, cookies, checkout URLs or authentication tokens in a tool
+argument. The partner receives a verified merchant checkout URL internally.
+Return only the original AgenPaz buyer URL.
+
+The worker constructs deferred carts only after buyer authorization. A price
+preview or a successful start cannot establish that a store permits a portable
+checkout. The [isolated guest browser](guest-browser.md) handles supported
+JavaScript storefronts. A cookie-dependent checkout requires verified
+partner adoption of that same session. A changed selection, challenge,
+unverifiable cart or login requirement stops the attempt. Never create a replacement
+purchase to bypass such a refusal. No gateway setting enables a backend adapter.
+
+Keep grants empty until the gateway, web and worker support guest-browser-v5.
+Verify signed-in ChatGPT and partner previews separately on stores with no
+protocol profiles. Stop before start for explicit approval of the item and price.

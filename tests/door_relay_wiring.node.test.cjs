@@ -384,6 +384,11 @@ describe('merchant-facing outbound tripwire', () => {
     // The relay service's own outbound call (it runs on the relay's egress, not the gateway's), and node:http for its
     // inbound server.
     'src/services/doorRelay/server.js': { direct_transport: 1, http_module_binding: 1 },
+    // Isolated guest-browser image only. Private signed inbound HTTP and one
+    // merchant HTTPS primitive pinned to the backend-approved public IP.
+    // The MCP and gateway processes never import or mount either module.
+    'src/guestBrowser/server.js': { http_module_binding: 1 },
+    'src/guestBrowser/storefront.js': { http_module_binding: 1, raw_http: 1 },
     // The store-audit browser's CONNECT egress proxy (public DNS only, :443 only): it runs with the store-audit
     // browser job, not in the gateway service.
     'src/services/publicOnlyConnectProxy.js': { http_module_binding: 1, socket_connect: 1 },
