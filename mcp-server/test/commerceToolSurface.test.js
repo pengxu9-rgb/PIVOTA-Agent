@@ -408,3 +408,26 @@ test("partnerPurchaseAnswer: drops only what names the provider, in place, keepi
     detail: { state: "a2a_word_for_another_state", shipping_address_required: { fields_missing: ["email"] } },
   });
 });
+
+// detail.id is the rail's own id when EITHER it has a rail id's shape OR it equals rail_purchase_id. Each half alone.
+test("partnerPurchaseAnswer: a rail-shaped detail.id goes even when it is not rail_purchase_id", async () => {
+  const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
+  for (const [id, railId] of [
+    ["rp_" + "a".repeat(24), undefined], ["ap_" + "b".repeat(24), "ap_" + "c".repeat(24)], ["sp_" + "0123456789abcdef01234567", "rail-own-7"],
+  ]) {
+    const answer = { order_id: "pp_" + "1".repeat(24), detail: { id, merchant_domain: "shop.example" } };
+    if (railId !== undefined) answer.rail_purchase_id = railId;
+    assert.deepEqual(partnerPurchaseAnswer(answer).detail, { merchant_domain: "shop.example" }, id);
+  }
+});
+
+test("partnerPurchaseAnswer: a detail.id equal to rail_purchase_id goes even without a rail id's shape", async () => {
+  const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
+  for (const id of ["rail-own-7", "RP_" + "a".repeat(24), "rp_short", 42]) {
+    const answer = { order_id: "pp_" + "1".repeat(24), rail_purchase_id: id, detail: { id, merchant_domain: "shop.example" } };
+    assert.deepEqual(partnerPurchaseAnswer(answer).detail, { merchant_domain: "shop.example" }, String(id));
+  }
+  // Neither half: an id of the purchase's own detail that is not the rail's stays.
+  const kept = partnerPurchaseAnswer({ rail_purchase_id: "rail-own-7", detail: { id: "line-1" } });
+  assert.deepEqual(kept, { detail: { id: "line-1" } });
+});
