@@ -251,12 +251,18 @@ function createSelectionRouter(deps = {}) {
   const photoBuckets = createTokenBucketLimiter({ ...PHOTO_LIMIT, ...(limits.photo || {}), now });
   let assets = null;
 
-  /** The store's door about these variants, or nothing. Never throws; off, never asks. */
-  async function doorReads(row, ids) {
+  /**
+   * The store's door about these variants, or nothing. Never throws; off, never asks. `pick`: the ONE variant a quote or
+   * approve is about, read on the reader's own pick slot when it has one (`readPick`), so another buyer's view fanning
+   * out over the same store never makes this read `host_busy`.
+   */
+  async function doorReads(row, ids, { pick = false } = {}) {
     const reader = deps.doorReader;
-    if (!config.doorReadEnabled(envOf()) || !reader || typeof reader.readVariants !== 'function') return null;
+    if (!config.doorReadEnabled(envOf()) || !reader) return null;
+    const read = pick && typeof reader.readPick === 'function' ? reader.readPick : reader.readVariants;
+    if (typeof read !== 'function') return null;
     try {
-      const reads = await reader.readVariants({ host: row.merchant_domain, variantIds: ids, country: SELECTION_MARKET });
+      const reads = await read.call(reader, { host: row.merchant_domain, variantIds: ids, country: SELECTION_MARKET });
       if (!isPlainObject(reads)) return null;
       // Only a block per asked variant goes on: anything else would make the backend refuse the whole call.
       const kept = {};
@@ -268,7 +274,7 @@ function createSelectionRouter(deps = {}) {
   }
 
   async function doorRead(row, variantId) {
-    const reads = await doorReads(row, [variantId]);
+    const reads = await doorReads(row, [variantId], { pick: true });
     return reads && isPlainObject(reads[variantId]) ? reads[variantId] : null;
   }
 
@@ -332,15 +338,22 @@ function createSelectionRouter(deps = {}) {
     }
     // Which picks the catalog would price now (a hint: quote and approve decide). Unknown on any failure.
     let eligible = null;
+    let at = now();
     const ids = product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100);
     if (ids.length && !doors && config.doorReadEnabled(envOf())) {
-      eligible = hit && hit.eligible ? hit.eligible : null;
+      // The hint is NOT asked again here. The last one stands only for the same variants, and keeps its own time, so it
+      // still expires on schedule (STORE_CACHE_MS) and the next view asks afresh; a changed set has no hint (unknown).
+      const before = hit ? hit.product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100) : null;
+      if (hit && hit.eligible && before.length === ids.length && before.every((v, i) => v === ids[i])) {
+        eligible = hit.eligible;
+        at = hit.at;
+      }
     } else if (ids.length) {
       const reads = await doorReads(row, ids);
       const answer = await backend.eligibility(id, agentId, { variant_ids: ids, ...(reads ? { door_reads: reads } : {}) });
       if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) eligible = new Set(answer.body.eligible);
     }
-    const entry = { at: now(), product, eligible };
+    const entry = { at, product, eligible };
     cache.set(id, entry);
     if (cache.size > 5000) cache.delete(cache.keys().next().value);
     return entry;

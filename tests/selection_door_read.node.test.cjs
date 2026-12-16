@@ -137,7 +137,9 @@ const T0 = 1_800_000_000_000;
 const READ = (v) => ({ source: DOOR_READ_SOURCE, host: 'shop.example', market: 'US', variant_id: v, outcome: 'found' });
 
 function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => [v, READ(v)])), merchantDomain = 'shop.example',
-  productUrl = PDP, doorReader: realReader = null, ids: variantIds = ['101', '102'] } = {}) {
+  productUrl = PDP, doorReader: realReader = null, ids: variantIds = ['101', '102'], eligibleOnly = null, withPick = false } = {}) {
+  const clock = { t: T0 };
+  const eligibilityAsked = [];
   const row = {
     selection_id: SEL, agent_id: AGENT, gateway_user_ref: USER, status: 'awaiting_buyer', phase: 'choosing', version: 1,
     expires_at: T0 / 1000 + 86400, merchant_domain: merchantDomain, product_url: productUrl, suggested_variant_id: null,
@@ -152,7 +154,9 @@ function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => 
     async state(id, agentId, body) { advance('choosing', { data: body.data }); return { kind: 'ok', status: 200, body: view() }; },
     async eligibility(id, agentId, body) {
       sent.push(['eligibility', body]);
-      return { kind: 'ok', status: 200, body: { selection_id: SEL, eligible: body.variant_ids, refused: {} } };
+      eligibilityAsked.push(body.variant_ids);
+      const eligible = eligibleOnly ? body.variant_ids.filter((v) => eligibleOnly.includes(v)) : body.variant_ids;
+      return { kind: 'ok', status: 200, body: { selection_id: SEL, eligible, refused: {} } };
     },
     async quote(id, agentId, body) {
       sent.push(['quote', body]);
@@ -174,16 +178,23 @@ function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => 
     ],
   };
   const fetchStore = async () => ({ status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(product) });
+  const picks = [];
   const doorReader = {
     async readVariants(input) {
       asked.push(input);
       if (realReader) return realReader.readVariants(input);
       return typeof reads === 'function' ? reads(input.variantIds) : reads;
     },
+    ...(withPick ? {
+      async readPick(input) {
+        picks.push(input);
+        return typeof reads === 'function' ? reads(input.variantIds) : reads;
+      },
+    } : {}),
   };
   const app = express();
   app.use(express.json());
-  app.use(createSelectionRouter({ backend, fetchStore, env, now: () => T0, doorReader, mintCheckoutLink: () => `${ORIGIN}/agenpaz/p/x#t=f` }));
+  app.use(createSelectionRouter({ backend, fetchStore, env, now: () => clock.t, doorReader, mintCheckoutLink: () => `${ORIGIN}/agenpaz/p/x#t=f` }));
   const post = (body, session) => {
     let r = request(app).post(`/agenpaz/api/s/${SEL}`).set('Host', 'buyer.example').set('Origin', ORIGIN)
       .set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/json');
@@ -200,7 +211,14 @@ function picker({ env = ENV, reads = (ids) => Object.fromEntries(ids.map((v) => 
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     assert.equal(approved.body.state, 'checkout');
   }
-  return { walk, sent, asked };
+  async function openAndSelect() {
+    const opened = await post({ action: 'open', token: launch });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    const picked = await post({ action: 'select', version: opened.body.version, variant_id: variantIds[0] }, opened.body.session);
+    assert.equal(picked.status, 200, JSON.stringify(picked.body));
+    return picked.body;
+  }
+  return { walk, sent, asked, picks, post, clock, product, openAndSelect, eligibilityAsked };
 }
 
 test('picker, dial off (the default): no door is asked and every backend body is the body it was', async () => {
@@ -315,12 +333,14 @@ test('server.js: the picker has its OWN door core (pdp class, its own per-store 
   const fs = require('node:fs');
   const path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
-  const fn = src.slice(src.indexOf('function getSelectionDoorReader()'));
+  const fn = src.slice(src.indexOf('function getSelectionDoorReader(kind)'));
   const body = fn.slice(0, fn.indexOf('\n}\n'));
-  assert.match(body, /if \(_selectionDoorReader\) return _selectionDoorReader;/);
+  assert.match(body, /if \(_selectionDoorReaders\[kind\]\) return _selectionDoorReaders\[kind\];/);
   assert.match(body, /ucpLiveReaderDeps\(2, \{ maxPerHost: 1, readClass: 'pdp' \}\)\.core/);
-  assert.match(src, /doorReader: \{ readVariants: \(input\) => getSelectionDoorReader\(\)\.readVariants\(input\) \}/);
-  assert.equal((src.match(/getSelectionDoorReader\(\)/g) || []).length, 2, 'defined once, called only by the picker');
+  // a view's fan-out and a pick's single read on separate cores (separate per-store slots)
+  assert.match(src, /readVariants: \(input\) => getSelectionDoorReader\('view'\)\.readVariants\(input\),/);
+  assert.match(src, /readPick: \(input\) => getSelectionDoorReader\('pick'\)\.readVariants\(input\),/);
+  assert.equal((src.match(/getSelectionDoorReader\(/g) || []).length, 3, 'defined once, called only by the picker');
 });
 
 // ---- review of PIVOTA-Agent#2736: the picker's edges ------------------------------------------------------------
@@ -357,4 +377,99 @@ test('end to end: the REAL reader over a fake door, through the router, is the b
   assert.deepEqual(elig.door_reads, { [id(1)]: foundBlock(id(1)), [id(2)]: foundBlock(id(2)) });
   assert.deepEqual(p.sent.find(([op]) => op === 'quote')[1].door_read, foundBlock(id(1)));
   assert.deepEqual(p.sent.find(([op]) => op === 'approve')[1].door_read, foundBlock(id(1)));
+});
+
+// ---- second review of PIVOTA-Agent#2736 --------------------------------------------------------------------------
+
+test('many: once the budget has passed, no further lookup is sent (M1: the per-chunk deadline, on an advancing clock)', async () => {
+  let clock = NOW;
+  const store = fakeStore();
+  const lookup = store.lookupCatalog.bind(store);
+  store.lookupCatalog = async (endpoint, args) => {
+    clock += 10_000; // the first lookup answers, but only after the budget has run out
+    return lookup(endpoint, args);
+  };
+  const core = createLookupCore({ ucpClient: store, now: () => Date.now(), endpointTtlMs: 60000, memoTtlMs: 30000, maxPerHost: 1 });
+  const r = createStartPurchaseDoorReader({ core, now: () => clock, budgetMs: 5000 });
+  const ids = Array.from({ length: 25 }, (_, i) => id(i + 1));
+  const out = await r.readVariants({ host: HOST, variantIds: ids, country: 'US' });
+  assert.equal(store.calls.filter((c) => c[0] === 'lookup').length, 1);
+  assert.deepEqual(Object.keys(out).sort(), ids.slice(0, 10).sort());
+});
+
+test('many: what is returned does not change after the read gave up (M4: a copy, not the live object)', async () => {
+  let release;
+  let n = 0;
+  const store = fakeStore();
+  const lookup = store.lookupCatalog.bind(store);
+  store.lookupCatalog = async (endpoint, args) => {
+    n += 1;
+    if (n === 2) await new Promise((r) => { release = r; });
+    return lookup(endpoint, args);
+  };
+  const keep = setTimeout(() => {}, 5000);
+  try {
+    const ids = Array.from({ length: 15 }, (_, i) => id(i + 1));
+    const out = await reader(store, { budgetMs: 100 }).readVariants({ host: HOST, variantIds: ids, country: 'US' });
+    assert.equal(Object.keys(out).length, 10);
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(Object.keys(out).length, 10);
+  } finally {
+    clearTimeout(keep);
+  }
+});
+
+test('many: a repeated id is asked once (M5) and every lookup is a fresh merchant read (M15)', async () => {
+  const seen = [];
+  const core = {
+    endpointFor: async () => 'https://x.example/mcp',
+    lookup: async (host, endpoint, ids, market, options) => { seen.push([ids, options && options.freshMerchantRead]); return toolResult({ products: [], messages: [] }); },
+  };
+  const r = createStartPurchaseDoorReader({ core, now: () => NOW, budgetMs: 500 });
+  await r.readVariants({ host: HOST, variantIds: [id(1), id(1), id(2)], country: 'US' });
+  assert.deepEqual(seen, [[[id(1), id(2)], true]]);
+});
+
+test('picker, dial on: the kept hint stands on the select re-read (D4)', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, eligibleOnly: ['101'] });
+  const view = await p.openAndSelect();
+  const edit = await p.post({ action: 'edit', version: view.version }, view.session);
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  const byId = Object.fromEntries(edit.body.choices.map((c) => [c.id, c.checkout]));
+  assert.deepEqual(byId, { 101: true, 102: false });
+  assert.equal(p.eligibilityAsked.length, 1);
+});
+
+test('picker, dial on: the kept hint keeps its own time, so it still expires on schedule', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' } });
+  const opened = await p.post({ action: 'open', token: mintSelectionToken({ kind: KIND.launch, selectionId: SEL, agentId: AGENT, userRef: USER, aud: ORIGIN, secret: SECRET, now: T0 }) });
+  p.clock.t += 20_000;
+  const picked = await p.post({ action: 'select', version: opened.body.version, variant_id: '101' }, opened.body.session);
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  p.clock.t += 15_000; // 35 s after the hint was asked, 15 s after the select's re-read
+  const read = await p.post({ action: 'read' }, picked.body.session);
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.equal(p.eligibilityAsked.length, 2, 'the view after expiry asks the hint afresh');
+});
+
+test('picker, dial on: a changed set of variants on the re-read has no hint (unknown), never a stale "not available"', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' } });
+  const opened = await p.post({ action: 'open', token: mintSelectionToken({ kind: KIND.launch, selectionId: SEL, agentId: AGENT, userRef: USER, aud: ORIGIN, secret: SECRET, now: T0 }) });
+  p.product.variants.push({ id: 103, title: '100 ml', options: ['100 ml'], available: true, price: 6000 });
+  p.product.options[0].values.push('100 ml');
+  const picked = await p.post({ action: 'select', version: opened.body.version, variant_id: '101' }, opened.body.session);
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const edit = await p.post({ action: 'edit', version: picked.body.version }, picked.body.session);
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  const byId = Object.fromEntries(edit.body.choices.map((c) => [c.id, c.checkout]));
+  assert.equal(byId['103'], null);
+});
+
+test('picker, dial on: a quote or approve reads the pick on the reader\'s own pick slot when it has one', async () => {
+  const p = picker({ env: { ...ENV, AGENT_SELECTION_DOOR_READ_ENABLED: '1' }, withPick: true });
+  await p.walk();
+  assert.deepEqual(p.asked.map((a) => a.variantIds), [['101', '102']]);
+  assert.deepEqual(p.picks.map((a) => a.variantIds), [['101'], ['101']]);
+  assert.deepEqual(p.sent.find(([op]) => op === 'quote')[1].door_read, READ('101'));
 });
