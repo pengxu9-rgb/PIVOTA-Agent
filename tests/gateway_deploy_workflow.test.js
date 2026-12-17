@@ -1,0 +1,222 @@
+/**
+ * The merge-triggered gateway deploy: dark until armed, one at a time, image only, and it proves
+ * the running configuration survived before any traffic moves.
+ *
+ * The script is EXECUTED against a fake `gcloud` and `curl` (no network, no cloud): a workflow test
+ * that only greps for words passes for any rewrite that keeps the vocabulary. The workflow file's
+ * structural facts (trigger, dark gate, concurrency) are read from the file itself.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'deploy_gateway_image.sh');
+const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'deploy-gateway-prod.yml');
+const SHA = 'a'.repeat(40);
+const SHORT = SHA.slice(0, 12);
+const OLD = 'gateway-00100-old';
+const NEW = 'gateway-00101-new';
+const IMAGE_REPO = 'us-west1-docker.pkg.dev/pivota-shared/pivota-gateway/gateway';
+
+const FAKE_GCLOUD = `#!/usr/bin/env bash
+set -u
+D="$FAKE_DIR"
+printf '%s\\n' "$*" >> "$D/calls.log"
+case "$*" in
+  "run services describe"*)
+    n=$(cat "$D/svc_n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$D/svc_n"
+    f="$D/svc_$n.json"; [ -f "$f" ] || f="$(ls "$D"/svc_*.json | sort | tail -1)"; cat "$f" ;;
+  "artifacts docker images describe"*) exit "$(cat "$D/image_rc" 2>/dev/null || echo 0)" ;;
+  "run revisions describe"*) cat "$D/rev_$4.json" ;;
+  "run deploy"*|"run services update-traffic"*) : ;;
+  *) echo "fake gcloud: unexpected $*" >&2; exit 9 ;;
+esac
+`;
+
+const FAKE_CURL = `#!/usr/bin/env bash
+D="$FAKE_DIR"; out=""
+while [ $# -gt 0 ]; do [ "$1" = -o ] && { out="$2"; shift; }; shift; done
+n=$(cat "$D/curl_n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$D/curl_n"
+line="$(sed -n "\${n}p" "$D/health.txt")"; [ -n "$line" ] || line="$(tail -1 "$D/health.txt")"
+printf '%s' "\${line#*|}" > "$out"; printf '%s' "\${line%%|*}"
+`;
+
+function service({ created = OLD, ready = OLD, traffic = [{ revisionName: OLD, percent: 100, latestRevision: true }] } = {}) {
+  return { status: { latestCreatedRevisionName: created, latestReadyRevisionName: ready, traffic } };
+}
+
+function revision(image, commitValue, extraEnv = []) {
+  return {
+    metadata: { annotations: { 'autoscaling.knative.dev/maxScale': '20', 'run.googleapis.com/client-name': 'gcloud' } },
+    spec: {
+      containerConcurrency: 20,
+      timeoutSeconds: 300,
+      serviceAccountName: 'sa-gateway@pivota-prod.iam.gserviceaccount.com',
+      containers: [{
+        image,
+        resources: { limits: { cpu: '2', memory: '4Gi' } },
+        env: [
+          { name: 'PIVOTA_COMMIT_SHA', value: commitValue },
+          { name: 'SOME_FLAG', value: '1' },
+          { name: 'SOME_SECRET', valueFrom: { secretKeyRef: { name: 'some-secret', key: 'latest' } } },
+          ...extraEnv,
+        ],
+      }],
+    },
+  };
+}
+
+const health = (code, ok, commit) => `${code}|${JSON.stringify({ ok, version: { commit } })}`;
+
+function run(scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-deploy-'));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'gcloud'), FAKE_GCLOUD, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'curl'), FAKE_CURL, { mode: 0o755 });
+  scenario.services.forEach((s, i) => fs.writeFileSync(path.join(dir, `svc_${i + 1}.json`), JSON.stringify(s)));
+  fs.writeFileSync(path.join(dir, `rev_${OLD}.json`), JSON.stringify(scenario.oldRev || revision('us-west1-docker.pkg.dev/pivota-shared/pivota/gateway:' + 'b'.repeat(40), 'b'.repeat(40))));
+  fs.writeFileSync(path.join(dir, `rev_${NEW}.json`), JSON.stringify(scenario.newRev || revision(`${IMAGE_REPO}:${SHA}`, SHA)));
+  fs.writeFileSync(path.join(dir, 'health.txt'), (scenario.health || [health(200, true, SHORT)]).join('\n') + '\n');
+  if (scenario.imageRc !== undefined) fs.writeFileSync(path.join(dir, 'image_rc'), String(scenario.imageRc));
+  const res = spawnSync('bash', [SCRIPT, SHA], {
+    env: {
+      PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: dir, GCLOUD: path.join(bin, 'gcloud'), CURL: path.join(bin, 'curl'),
+      PROBE_SLEEP: '0', CANARY_PROBES: '6', CANARY_HEALTHY_NEEDED: '2', WATCH_PROBES: '3',
+    },
+    encoding: 'utf8',
+  });
+  const calls = fs.existsSync(path.join(dir, 'calls.log')) ? fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n') : [];
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { status: res.status, out: res.stdout + res.stderr, calls };
+}
+
+const deploys = calls => calls.filter(c => c.startsWith('run deploy'));
+const traffic = calls => calls.filter(c => c.startsWith('run services update-traffic'));
+const afterDeploy = service({ created: NEW, ready: NEW });
+
+describe('scripts/deploy_gateway_image.sh', () => {
+  test('happy path: candidate at 0%, canary, promote to latest, drop the tag; image + commit stamp only', () => {
+    const r = run({ services: [service(), afterDeploy], health: [health(200, true, 'bbbbbbbbbbbb'), health(200, true, SHORT)] });
+    expect(r.status).toBe(0);
+    const [d] = deploys(r.calls);
+    expect(d).toContain(`--image ${IMAGE_REPO}:${SHA}`);
+    expect(d).toContain(`--update-env-vars PIVOTA_COMMIT_SHA=${SHA}`);
+    expect(d).toContain('--no-traffic');
+    expect(d).toContain(`--tag c-${SHORT}`);
+    const t = traffic(r.calls);
+    expect(t[0]).toContain(`--to-revisions ${NEW}=10,${OLD}=90`);
+    expect(t[1]).toContain('--to-latest');
+    expect(t[2]).toContain(`--remove-tags c-${SHORT}`);
+  });
+
+  test('no call ever sets, replaces or removes config, scaling, network or IAM', () => {
+    const r = run({ services: [service(), afterDeploy] });
+    const forbidden = /--(set-env-vars|env-vars-file|set-secrets|update-secrets|remove-env-vars|remove-secrets|clear-[a-z-]+|update-labels|cpu|memory|min-instances|max-instances|concurrency|ingress|vpc-egress|service-account|allow-unauthenticated|no-allow-unauthenticated)\b/;
+    for (const c of r.calls) expect(c).not.toMatch(forbidden);
+    const updates = r.calls.join(' ').match(/--update-env-vars \S+/g);
+    expect(updates).toEqual([`--update-env-vars PIVOTA_COMMIT_SHA=${SHA}`]);
+  });
+
+  test.each([
+    ['split traffic', service({ traffic: [{ revisionName: OLD, percent: 90, latestRevision: false }, { revisionName: 'x', percent: 10 }] })],
+    ['traffic pinned to a named revision', service({ traffic: [{ revisionName: OLD, percent: 100, latestRevision: false }] })],
+    ['an unfinished previous deploy', service({ created: 'gateway-00099-x', ready: OLD })],
+  ])('refuses before deploying: %s', (_name, svc) => {
+    const r = run({ services: [svc] });
+    expect(r.status).not.toBe(0);
+    expect(deploys(r.calls)).toEqual([]);
+    expect(traffic(r.calls)).toEqual([]);
+  });
+
+  test('refuses when the commit has no image', () => {
+    const r = run({ services: [service()], imageRc: 1 });
+    expect(r.status).not.toBe(0);
+    expect(deploys(r.calls)).toEqual([]);
+  });
+
+  test('a candidate whose configuration drifted never gets traffic, and the value is never printed', () => {
+    const r = run({
+      services: [service(), afterDeploy],
+      newRev: revision(`${IMAGE_REPO}:${SHA}`, SHA, [{ name: 'NEW_THING', value: 'value-that-must-not-print' }]),
+    });
+    expect(r.status).not.toBe(0);
+    expect(traffic(r.calls).every(c => c.includes('--remove-tags'))).toBe(true);
+    expect(r.out).toContain('NEW_THING');
+    expect(r.out).not.toContain('value-that-must-not-print');
+  });
+
+  test('a changed secret reference is drift too', () => {
+    const rev = revision(`${IMAGE_REPO}:${SHA}`, SHA);
+    rev.spec.containers[0].env[2].valueFrom.secretKeyRef.key = '2';
+    const r = run({ services: [service(), afterDeploy], newRev: rev });
+    expect(r.status).not.toBe(0);
+    expect(traffic(r.calls).every(c => c.includes('--remove-tags'))).toBe(true);
+  });
+
+  test('an unhealthy answer from the new commit during the canary rolls back to the old revision', () => {
+    const r = run({ services: [service(), afterDeploy], health: [health(503, false, SHORT)] });
+    expect(r.status).not.toBe(0);
+    const t = traffic(r.calls);
+    expect(t.some(c => c.includes(`--to-revisions ${OLD}=100`))).toBe(true);
+    expect(t.some(c => c.includes('--to-latest'))).toBe(false);
+  });
+
+  test('a canary that never answers from the new commit rolls back', () => {
+    const r = run({ services: [service(), afterDeploy], health: [health(200, true, 'bbbbbbbbbbbb')] });
+    expect(r.status).not.toBe(0);
+    expect(traffic(r.calls).some(c => c.includes(`--to-revisions ${OLD}=100`))).toBe(true);
+  });
+
+  test('a failure after promotion rolls back', () => {
+    const r = run({
+      services: [service(), afterDeploy],
+      health: [health(200, true, SHORT), health(200, true, SHORT), health(200, true, SHORT), health(502, false, 'none')],
+    });
+    expect(r.status).not.toBe(0);
+    const t = traffic(r.calls);
+    expect(t.findIndex(c => c.includes('--to-latest'))).toBeLessThan(t.findIndex(c => c.includes(`--to-revisions ${OLD}=100`)));
+  });
+
+  test('refuses anything but a full sha', () => {
+    const r = spawnSync('bash', [SCRIPT, 'latest'], { encoding: 'utf8' });
+    expect(r.status).toBe(2);
+  });
+});
+
+describe('.github/workflows/deploy-gateway-prod.yml', () => {
+  const wf = fs.readFileSync(WORKFLOW, 'utf8');
+
+  test('dark until armed, main only', () => {
+    expect(wf).toMatch(/if: >-\s*\n\s*\$\{\{ vars\.GATEWAY_DEPLOY_ENABLED == 'true' && github\.ref == 'refs\/heads\/main'/);
+  });
+
+  test('runs after a successful image build of a push to main, or by dispatch with a sha', () => {
+    expect(wf).toMatch(/workflow_run:\s*\n\s*workflows: \["Build gateway image"\]\s*\n\s*types: \[completed\]\s*\n\s*branches: \[main\]/);
+    expect(wf).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(wf).toContain("github.event.workflow_run.event == 'push'");
+    expect(wf).toMatch(/workflow_dispatch:\s*\n\s*inputs:\s*\n\s*sha:/);
+  });
+
+  test('one deploy at a time, never cancelled', () => {
+    expect(wf).toMatch(/concurrency:\s*\n\s*group: deploy-gateway-prod\s*\n\s*cancel-in-progress: false/);
+  });
+
+  test('gates on CI Entrypoint over the same tree before authenticating, then runs the script on the pinned sha', () => {
+    const gate = wf.indexOf('Require CI Entrypoint green');
+    const auth = wf.indexOf('google-github-actions/auth');
+    const deploy = wf.indexOf('bash scripts/deploy_gateway_image.sh "$DEPLOY_SHA"');
+    expect(gate).toBeGreaterThan(0);
+    expect(gate).toBeLessThan(auth);
+    expect(auth).toBeLessThan(deploy);
+    expect(wf).toContain('git merge-base --is-ancestor "$sha" origin/main');
+    expect(wf).toContain('^{tree}');
+  });
+
+  test('the workflow itself passes no config flags to gcloud', () => {
+    expect(wf).not.toMatch(/gcloud run (deploy|services update)/);
+    expect(wf).not.toMatch(/--(set-env-vars|env-vars-file|set-secrets|update-secrets|update-env-vars)/);
+  });
+});
