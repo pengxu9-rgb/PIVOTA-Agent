@@ -793,13 +793,24 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   Object.defineProperty(state, 'auth', { get: () => bridge.purchaseHeaders(() => ({})) });
   const call = (name, args) => bridge.withPurchaseIdentity(request(name, args), ctx => rpc(name, args, ctx), env);
   Object.assign(state.prepare[1], { consent_mode: 'hosted', consent_required: true, consent_version: 'offered-v1' });
-  const result = await call('prepare_purchase', prepare);
+  const product_url = 'https://www.shop.example/products/item';
+  state.prepare[1].selection = { ...selection, merchant_domain: 'www.shop.example', variants: [
+    { variant_id: '111', variant_title: 'Small', options: [], unit_price_minor: 1234, currency: 'USD', available: true },
+  ] };
+  const result = await call('prepare_purchase', { ...prepare, product_url });
+  assert.equal(result.selection.merchant_domain, 'www.shop.example');
+  assert.equal(result.selection.variants, undefined);
   assert.equal(result.consent_version, 'offered-v1');
   assert.equal(result.consent_required, true);
   assert.equal(result.selection.unit_price_minor, 1234);
   state.read = [200, { ...purchase, state: 'routing', rail_state: 'opened', next_action: null,
     detail: { state: 'opened', id: ap, merchant_domain: link.merchant_domain, quantity: 1 } }];
-  const first = await call('start_purchase', { ...start, consent_version: result.consent_version });
+  const first = await call('start_purchase', { ...start, product_url, merchant_domain: result.selection.merchant_domain,
+    consent_version: result.consent_version });
+  for (const c of state.calls.slice(0, 2)) {
+    assert.equal(c.body.product_url, product_url);
+    assert.equal(c.body.merchant_domain, 'shop.example');
+  }
   const url = new URL(first.agenpas_url);
   const { readPreviewCard } = require('../src/agenpas/preview');
   assert.equal(readPreviewCard({ token: url.searchParams.get('preview'), purchaseId: pp,
@@ -813,7 +824,7 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   }
   assert.deepEqual(state.auth, {});
   delete state.prepare[1].consent_version;
-  assert.equal((await call('prepare_purchase', prepare)).error.code, 'MERCHANT_UNAVAILABLE');
+  assert.equal((await call('prepare_purchase', { ...prepare, product_url })).error.code, 'MERCHANT_UNAVAILABLE');
   for (const change of [{ sub: 'mcpguest_1' }, { client_id: 'other' }, { iss: 'other' },
     { aud: 'other' }, { scope: 'pivota.account' }, { jti: '' }]) {
     bridge.withPurchaseIdentity(request('prepare_purchase', prepare, change), ctx => {
@@ -906,7 +917,7 @@ test('www-folded host match: bare or www seller x bare or www page, for every pa
       for (const pageHost of ['shop.example', 'www.shop.example']) {
         const product_url = 'https://' + pageHost + p;
         const named = kind === 'shopify' ? 'shop.example' : pageHost;
-        // The backend echoes the merchant_domain it was sent (routes: selection merchant_domain = request host).
+        // Older responses use the request merchant. Dynamic page-host responses are exercised separately.
         state.prepare = [200, { selection: { ...selection, merchant_domain: named }, execution_rail: 'a2a' }];
         await call('prepare_purchase', { ...prepare, merchant_domain: seller, product_url });
         previews++;
@@ -1011,4 +1022,77 @@ test('guest-browser gateway flag: tools/list and the call-time gate read the sam
     assert.equal(state.calls.length, before + (accepted ? 1 : 0), value);
     if (accepted) assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5', value);
   }
+});
+
+// 2026-12-17 sample. The final column is the original backend refusal, not the MCP result.
+// Replay public fields only, with local opaque keys. No store, buyer or purchase calls.
+test('sampled storefront previews preserve the dynamic page host and backend refusals', async t => {
+  const cases = require('./fixtures/agenpaz-storefront-previews.json');
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  for (const [product_url, variant_id, product_name, variant_title, unit_price_minor, reason] of cases) {
+    const merchant_domain = new URL(product_url).hostname;
+    const args = { ...prepare, product_url, variant_id, merchant_domain };
+    const proof = { ...selection, merchant_domain, variant_id, product_name, variant_title, unit_price_minor };
+    state.prepare = reason ? [409, { detail: { error: reason } }] : [200, { selection: proof, execution_rail: 'a2a' }];
+    if (reason) {
+      assert.equal((await error('prepare_purchase', args)).detail.reason, reason, merchant_domain);
+    } else {
+      const result = await call('prepare_purchase', args);
+      assert.deepEqual(result.selection, { merchant_domain, variant_id, product_name, variant_title,
+        unit_price_minor, quantity: 1, currency: 'USD', market: 'US' });
+    }
+    assert.equal(state.calls.at(-1).body.product_url, product_url);
+    assert.equal(state.calls.at(-1).body.merchant_domain, merchant_domain.replace(/^www\./, ''));
+  }
+  assert.equal(state.calls.length, 14);
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('dynamic Shopify preview only accepts the exact page or the already validated seller', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const www = { ...prepare, product_url: 'https://www.shop.example/products/item' };
+  const setHost = merchant_domain => {
+    state.prepare = [200, { selection: { ...selection, merchant_domain }, execution_rail: 'a2a' }];
+  };
+  setHost('www.shop.example');
+  const result = await call('prepare_purchase', www);
+  assert.equal(result.selection.merchant_domain, 'www.shop.example');
+  assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  for (const host of ['www.www.shop.example', 'checkout.shop.example', 'www.shop.example.other.example', 'other.example']) {
+    setHost(host);
+    assert.equal((await error('prepare_purchase', www)).code, 'MERCHANT_UNAVAILABLE', host);
+  }
+  setHost('www.shop.example');
+  await call('start_purchase', { ...start, product_url: www.product_url, merchant_domain: result.selection.merchant_domain });
+  const created = state.calls.find(c => c.route === 'create').body;
+  assert.equal(created.product_url, www.product_url);
+  assert.equal(created.merchant_domain, 'shop.example');
+  process.env[GUEST_FLAG] = '0';
+  assert.equal((await error('prepare_purchase', www)).code, 'MERCHANT_UNAVAILABLE');
+});
+
+test('optional live variant list cannot change or replace the selected variant', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const picked = { variant_id: '111', variant_title: 'Small', options: [{ name: 'Size', value: 'S' }],
+    currency: 'USD', unit_price_minor: 1234, available: true };
+  const another = { ...picked, variant_id: '112', available: false };
+  const setList = variants => {
+    state.prepare = [200, { selection: { ...selection, variants }, execution_rail: 'a2a' }];
+  };
+  for (const list of [[picked, another], [another]]) {
+    setList(list);
+    const result = await call('prepare_purchase', prepare);
+    assert.equal(result.selection.variant_id, picked.variant_id);
+    assert.equal(result.selection.unit_price_minor, picked.unit_price_minor);
+    assert.equal(result.selection.variants, undefined);
+  }
+  for (const list of [null, {}, [], [null], [picked, picked], [{ ...picked, available: false }],
+    [{ ...picked, currency: 'EUR' }], [{ ...picked, unit_price_minor: 1 }], [{ ...picked, options: 'x' }],
+    [{ ...picked, invalid: true }], Array.from({ length: 51 }, (_, i) => ({ ...picked, variant_id: String(i + 1) }))]) {
+    setList(list);
+    assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+  }
+  setList([picked]);
+  process.env[GUEST_FLAG] = '0';
+  assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
 });
