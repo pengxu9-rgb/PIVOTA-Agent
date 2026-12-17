@@ -215,6 +215,70 @@ describe('.github/workflows/deploy-gateway-prod.yml', () => {
     expect(wf).toContain('^{tree}');
   });
 
+  // Builds can finish out of order: an older merge's build finishing last must not replace a newer deploy.
+  describe('a merge deploys only while it is still main\'s head', () => {
+    const YAML = require('yaml');
+    const steps = YAML.parse(wf).jobs.deploy.steps;
+    const resolve = steps.find(s => s.name === 'Resolve the commit to deploy');
+
+    function repoWithTwoCommits() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gwdeploy-order-'));
+      const git = (...a) => {
+        const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8',
+          env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid',
+                 GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout.trim();
+      };
+      git('init', '-q');
+      git('commit', '-q', '--allow-empty', '-m', 'older');
+      const older = git('rev-parse', 'HEAD');
+      git('commit', '-q', '--allow-empty', '-m', 'newer');
+      const newer = git('rev-parse', 'HEAD');
+      git('update-ref', 'refs/remotes/origin/main', newer);
+      return { dir, older, newer };
+    }
+
+    function runResolve(dir, eventName, sha) {
+      const envFile = path.join(dir, 'github_env');
+      const summary = path.join(dir, 'summary');
+      fs.writeFileSync(envFile, '');
+      const env = { ...process.env, EVENT_NAME: eventName, GITHUB_ENV: envFile, GITHUB_STEP_SUMMARY: summary,
+        RUN_SHA: eventName === 'workflow_dispatch' ? '' : sha, INPUT_SHA: eventName === 'workflow_dispatch' ? sha : '' };
+      const r = spawnSync('bash', ['-c', resolve.run], { cwd: dir, env, encoding: 'utf8' });
+      return { status: r.status, out: fs.readFileSync(envFile, 'utf8') };
+    }
+
+    test('main\'s head deploys', () => {
+      const { dir, newer } = repoWithTwoCommits();
+      const r = runResolve(dir, 'workflow_run', newer);
+      expect(r.status).toBe(0);
+      expect(r.out).toContain(`DEPLOY_SHA=${newer}`);
+      expect(r.out).not.toContain('SKIP_DEPLOY');
+    });
+
+    test('an older merge whose build finished late is skipped, not deployed', () => {
+      const { dir, older } = repoWithTwoCommits();
+      const r = runResolve(dir, 'workflow_run', older);
+      expect(r.status).toBe(0);
+      expect(r.out).toContain('SKIP_DEPLOY=1');
+      expect(r.out).not.toContain('DEPLOY_SHA=');
+    });
+
+    test('a dispatch (rollback) may name an older merged commit', () => {
+      const { dir, older } = repoWithTwoCommits();
+      const r = runResolve(dir, 'workflow_dispatch', older);
+      expect(r.status).toBe(0);
+      expect(r.out).toContain(`DEPLOY_SHA=${older}`);
+    });
+
+    test('every step after resolving is skipped when the deploy is skipped', () => {
+      const after = steps.slice(steps.indexOf(resolve) + 1);
+      expect(after.length).toBeGreaterThanOrEqual(4);
+      for (const s of after) expect(s.if).toBe("env.SKIP_DEPLOY != '1'");
+    });
+  });
+
   test('the workflow itself passes no config flags to gcloud', () => {
     expect(wf).not.toMatch(/gcloud run (deploy|services update)/);
     expect(wf).not.toMatch(/--(set-env-vars|env-vars-file|set-secrets|update-secrets|update-env-vars)/);

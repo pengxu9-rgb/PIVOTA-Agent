@@ -95,6 +95,13 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then sha="$INPUT_SHA"; else sha="$RUN_SHA"; fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full commit sha"; exit 1; }
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          # A merge deploys only while it is still main's head: builds can finish out of order, and an
+          # older build finishing last must not replace a newer deploy. The newer merge's build deploys.
+          # A dispatch (rollback) names its commit on purpose and is not held to this.
+          if [ "$EVENT_NAME" != workflow_dispatch ] && [ "$(git rev-parse origin/main)" != "$sha" ]; then
+            echo "main has moved past $sha; the newer merge's build deploys" >> "$GITHUB_STEP_SUMMARY"
+            echo "SKIP_DEPLOY=1" >> "$GITHUB_ENV"; exit 0
+          fi
           echo "DEPLOY_SHA=$sha" >> "$GITHUB_ENV"
 
       # CI Entrypoint (the one required check) runs on pull requests, not on main. So the gate is:
@@ -102,6 +109,7 @@ jobs:
       # passed on that head. Branch protection is strict (up to date before merge), so that tree is
       # exactly what was tested.
       - name: Require CI Entrypoint green on the tree being deployed
+        if: env.SKIP_DEPLOY != '1'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -120,13 +128,16 @@ jobs:
           echo "test gate: PR #$pr head $head, CI Entrypoint success, same tree" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        if: env.SKIP_DEPLOY != '1'
         with:
           workload_identity_provider: projects/371394967380/locations/global/workloadIdentityPools/github-actions/providers/github-gateway-deploy
           service_account: sa-gateway-deploy@pivota-prod.iam.gserviceaccount.com
 
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+        if: env.SKIP_DEPLOY != '1'
 
       - name: Deploy (image only; canary; rollback on failure)
+        if: env.SKIP_DEPLOY != '1'
         run: |
           set -euo pipefail
           bash scripts/deploy_gateway_image.sh "$DEPLOY_SHA"
