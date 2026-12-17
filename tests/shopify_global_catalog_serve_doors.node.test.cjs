@@ -1,0 +1,261 @@
+'use strict';
+
+// THE SHOPIFY GLOBAL CATALOG SERVED TO LISTED PARTNER AGENTS, AT THE REAL DOORS (SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS).
+// Through src/server.js, with the invoke auth the doors really use: a request carrying the gateway's configured
+// service key is authenticated as that key's agent (the fast path, no backend call), and that agent is the listed one.
+//   - unset, or a list naming another agent: the answer is byte-identical to the unset answer and no catalog call is made;
+//   - listed: /mcp and /ucp/mcp append the catalog items after our own rows;
+//   - a caller that is NOT authenticated as the listed agent but names it in a header gets nothing;
+//   - get_offers is unchanged for the listed agent.
+// The doors are offline (tests/_support/priceLogDoors.cjs). The catalog and its token endpoint are a fake
+// globalThis.fetch; nothing reaches Shopify or a store. Every store host is an example.com host.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createPriceLogDoors, QUERY, AGENT_META, maskIds, rpc } = require('./_support/priceLogDoors.cjs');
+const { requestTo } = require('./_support/loopbackServer.cjs');
+
+const TOKEN_ENDPOINT = 'https://api.shopify.com/auth/access_token';
+const CATALOG_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
+const LISTED = 'agent_0123456789abcdef';
+const OTHER = 'agent_fedcba9876543210';
+// A key of the accepted format (ak_live_ + 64 hex), configured as the gateway's own service key: a test value only.
+const KEY = `ak_live_${'0f'.repeat(32)}`;
+
+const doors = createPriceLogDoors({
+  env: {
+    PIVOTA_API_KEY: KEY,
+    AGENT_AUTH_SERVICE_FALLBACK_AGENT_ID: LISTED,
+    SHOPIFY_CATALOG_CLIENT_ID: 'client-id-fixture',
+    SHOPIFY_CATALOG_CLIENT_SECRET: 'client-secret-fixture',
+    SHOPIFY_CATALOG_DRAFT_PROFILE_URL: 'https://agent.example.com/.well-known/ucp-agent-catalog-draft',
+  },
+});
+
+const catalogCalls = [];
+let realFetch;
+
+const variant = (n, host) => ({
+  id: `gid://shopify/ProductVariant/${n}?shcgid=cat-1&shclid=clk-${n}`,
+  title: `Option ${n}`,
+  url: `https://${host}/products/item-${n}`,
+  seller: { domain: host, url: `https://${host}` },
+  price: { amount: 2500 + n, currency: 'USD' },
+  availability: { available: true },
+});
+const CATALOG_PRODUCTS = [
+  { id: 'gid://shopify/p/one', title: 'Catalog one', variants: [variant(11, 'shop-x.example.com')] },
+  { id: 'gid://shopify/p/two', title: 'Catalog two', variants: [variant(22, 'shop-y.example.com')] },
+];
+
+test.before(async () => {
+  await doors.start(test.mock.timers);
+  realFetch = globalThis.fetch;
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const token = `${b64({ alg: 'none' })}.${b64({ exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === TOKEN_ENDPOINT) return new Response(JSON.stringify({ access_token: token }), { status: 200 });
+    if (u === CATALOG_ENDPOINT) {
+      catalogCalls.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: {
+        ucp: { status: 'success' }, products: CATALOG_PRODUCTS,
+      } } }), { status: 200 });
+    }
+    return realFetch(url, init);
+  };
+});
+test.after(async () => {
+  globalThis.fetch = realFetch;
+  await doors.stop(test.mock.timers);
+});
+
+async function settle() {
+  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+}
+
+const mcpSearch = (headers = {}) => () => {
+  let r = requestTo(doors.server).post('/mcp');
+  for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
+  return r.send(rpc('search_catalog', { query: QUERY, market: 'US' }));
+};
+const ucpSearch = (headers = {}) => () => {
+  let r = requestTo(doors.server).post('/ucp/mcp');
+  for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
+  return r.send(rpc('search_catalog', { meta: AGENT_META, catalog: { query: 'tint' } }));
+};
+const mcpGetOffers = (headers = {}) => () => {
+  let r = requestTo(doors.server).post('/mcp');
+  for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
+  return r.send(rpc('get_offers', { product_id: 'sig_live', market: 'US' }));
+};
+const AUTH = { 'X-Agent-API-Key': KEY };
+
+/** One request with the serve list set to `listed` (null: unset) and the test auth bypass on or off. */
+async function send(request, { listed = null, bypass = false } = {}) {
+  if (listed === null) delete process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
+  else process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS = listed;
+  process.env.INVOKE_AUTH_BYPASS_IN_TEST = bypass ? '1' : '0';
+  catalogCalls.length = 0;
+  try {
+    const out = await doors.send(request, { flag: false });
+    await settle();
+    return { ...out, catalog: [...catalogCalls], serveLines: out.lines.filter((l) => l.event === 'shopify_global_catalog_serve') };
+  } finally {
+    delete process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
+    delete process.env.INVOKE_AUTH_BYPASS_IN_TEST;
+  }
+}
+
+/** The tool answer inside a JSON-RPC body: the first text content (what an LLM agent reads), parsed. When the door
+ *  also sends structuredContent, it must say the same thing. */
+function toolValue(text) {
+  const body = JSON.parse(text);
+  assert.ok(body.result, `a result: ${String(text).slice(0, 300)}`);
+  assert.equal(body.result.content[0].type, 'text');
+  const fromText = JSON.parse(body.result.content[0].text);
+  if (body.result.structuredContent !== undefined) assert.deepEqual(body.result.structuredContent, fromText);
+  return fromText;
+}
+/** The raw text content of a JSON-RPC body, unparsed. */
+const textContent = (text) => JSON.parse(text).result.content[0].text;
+const catalogItems = (value) => (Array.isArray(value.shopify_catalog_results) ? value.shopify_catalog_results : []);
+const inProducts = (value) => (value.products || []).filter((p) => p && p.source === 'shopify_global_catalog');
+
+// The UCP catalog_search `required` arrays, as mcp-server/test/ucpResponseShaper.test.js transcribes them from the
+// published schema: the strict check a partner's validator runs on /ucp/mcp products[].
+const UCP_REQUIRED = Object.freeze({
+  search_response: ['ucp', 'products'],
+  product: ['id', 'title', 'description', 'price_range', 'variants'],
+  variant: ['id', 'title', 'description', 'price'],
+  price_range: ['min', 'max'],
+  price: ['amount', 'currency'],
+});
+function assertStrictUcpProducts(value) {
+  const has = (obj, keys, label) => {
+    for (const k of keys) assert.ok(obj && Object.prototype.hasOwnProperty.call(obj, k), `${label}: missing required "${k}"`);
+  };
+  has(value, UCP_REQUIRED.search_response, 'search_response');
+  assert.ok(Array.isArray(value.products));
+  value.products.forEach((p, i) => {
+    has(p, UCP_REQUIRED.product, `products[${i}]`);
+    has(p.price_range, UCP_REQUIRED.price_range, `products[${i}].price_range`);
+    has(p.price_range.min, UCP_REQUIRED.price, `products[${i}].price_range.min`);
+    assert.ok(Array.isArray(p.variants) && p.variants.length > 0, `products[${i}].variants`);
+    p.variants.forEach((v, j) => {
+      has(v, UCP_REQUIRED.variant, `products[${i}].variants[${j}]`);
+      has(v.price, UCP_REQUIRED.price, `products[${i}].variants[${j}].price`);
+    });
+    assert.equal('source' in p, false, `products[${i}] is ours, not a catalog item`);
+  });
+}
+
+test('unset, or a list naming another agent: the authenticated answer is byte for byte the unset one; no catalog call', async () => {
+  for (const request of [mcpSearch(AUTH), ucpSearch(AUTH)]) {
+    const unset = await send(request);
+    assert.equal(unset.status, 200, unset.text);
+    assert.equal(catalogItems(toolValue(unset.text)).length, 0);
+    for (const listed of ['', OTHER, `${OTHER},not-an-agent`]) {
+      const other = await send(request, { listed });
+      assert.equal(other.status, unset.status);
+      assert.equal(maskIds(other.text), maskIds(unset.text), `listed=${listed}`);
+      assert.equal(other.catalog.length, 0);
+      assert.equal(other.serveLines.length, 0);
+    }
+    assert.equal(unset.catalog.length, 0);
+  }
+});
+
+test('listed: /mcp keeps its products as they were and adds the catalog items in their own field, in the text content too', async () => {
+  const unsetOut = await send(mcpSearch(AUTH));
+  const unset = toolValue(unsetOut.text);
+  assert.ok(unset.products.length > 0, 'our own search answers rows here');
+  const out = await send(mcpSearch(AUTH), { listed: `${OTHER}, ${LISTED}` });
+  assert.equal(out.status, 200, out.text);
+  const value = toolValue(out.text);
+  // products (and every member the unset answer has) exactly as the unset answer's.
+  assert.equal(maskIds(JSON.stringify(value.products)), maskIds(JSON.stringify(unset.products)), 'products untouched');
+  assert.deepEqual(inProducts(value), []);
+  for (const k of Object.keys(unset)) {
+    assert.equal(maskIds(JSON.stringify(value[k])), maskIds(JSON.stringify(unset[k])), k);
+  }
+  assert.deepEqual(Object.keys(value).filter((k) => !(k in unset)).sort(), ['shopify_catalog_note', 'shopify_catalog_results']);
+  // The text content an LLM agent reads carries the new field and the note.
+  const text = textContent(out.text);
+  assert.match(text, /"shopify_catalog_results": \[/);
+  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog result, for information only: not a quote\./);
+  assert.equal(textContent(unsetOut.text).includes('shopify_catalog'), false);
+  const items = catalogItems(value);
+  assert.equal(items.length, 2);
+  assert.equal(typeof value.shopify_catalog_note, 'string');
+  for (const item of items) {
+    assert.equal(item.source, 'shopify_global_catalog');
+    assert.equal('how_to_buy' in item, false);
+  }
+  assert.equal(items[0].product_url, 'https://shop-x.example.com/products/item-11');
+  assert.equal(items[0].catalog_variants[0].shopify_variant_id, 'gid://shopify/ProductVariant/11?shcgid=cat-1&shclid=clk-11');
+  assert.equal(items[0].shcgid, 'cat-1');
+  assert.equal(items[0].shclid, 'clk-11');
+  assert.equal(items[0].price_is_informational, true);
+  for (const key of ['product_id', 'merchant_id', 'variant_id', 'price', 'currency', 'id']) assert.equal(key in items[0], false, key);
+  // ONE catalog search, for the query and market, through the host connector's client (its profile, no catalog id).
+  assert.equal(out.catalog.length, 1);
+  assert.equal(out.catalog[0].params.name, 'search_catalog');
+  assert.equal(out.catalog[0].params.arguments.catalog.query, QUERY);
+  assert.equal(out.catalog[0].params.arguments.catalog.context.address_country, 'US');
+  assert.equal(JSON.stringify(out.catalog[0]).includes('catalog_id'), false);
+  // One line: the agent and counts; no query, no host.
+  assert.equal(out.serveLines.length, 1);
+  assert.equal(out.serveLines[0].agent_id, LISTED);
+  assert.equal(out.serveLines[0].reason, 'ok');
+  assert.equal(out.serveLines[0].appended, 2);
+  const lineText = JSON.stringify(out.serveLines);
+  for (const s of [QUERY, 'example.com', 'clk-']) assert.equal(lineText.includes(s), false, s);
+});
+
+test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the items sit beside it, in the text content too', async () => {
+  const unsetOut = await send(ucpSearch(AUTH));
+  const unset = toolValue(unsetOut.text);
+  assert.ok(unset.products.length > 0, 'our own search answers rows here');
+  assertStrictUcpProducts(unset);
+  const out = await send(ucpSearch(AUTH), { listed: LISTED });
+  assert.equal(out.status, 200, out.text);
+  const value = toolValue(out.text);
+  assertStrictUcpProducts(value);
+  assert.equal(maskIds(JSON.stringify(value.products)), maskIds(JSON.stringify(unset.products)), 'products[] untouched');
+  assert.deepEqual(inProducts(value), []);
+  assert.deepEqual(value.ucp, unset.ucp);
+  assert.deepEqual(Object.keys(value).filter((k) => !(k in unset)).sort(), ['shopify_catalog_note', 'shopify_catalog_results']);
+  assert.equal(catalogItems(value).length, 2);
+  const text = textContent(out.text);
+  assert.match(text, /"shopify_catalog_results": \[/);
+  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog result, for information only: not a quote\./);
+  assert.equal(textContent(unsetOut.text).includes('shopify_catalog'), false);
+  assert.equal(out.catalog.length, 1);
+  assert.equal(out.serveLines[0].appended, 2);
+});
+
+test('a caller not authenticated as the listed agent gets nothing, whatever agent id its headers name', async () => {
+  const forged = { 'X-Agent-Id': LISTED, 'X-Pivota-Agent-Id': LISTED, 'X-Agent-ID': LISTED, 'X-Partner-Agent-Id': LISTED };
+  for (const request of [mcpSearch(forged), ucpSearch(forged)]) {
+    // The test bypass authenticates the channel with no agent id: only the headers name the listed one.
+    const out = await send(request, { listed: LISTED, bypass: true });
+    assert.equal(out.status, 200, out.text);
+    assert.equal(catalogItems(toolValue(out.text)).length, 0);
+    assert.equal(out.catalog.length, 0);
+    assert.equal(out.serveLines.length, 0);
+  }
+  // Without the bypass, a request with no key is refused before any tool runs.
+  const refused = await send(mcpSearch(forged), { listed: LISTED });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.catalog.length, 0);
+});
+
+test('get_offers is unchanged for the listed agent: no catalog call, the same answer', async () => {
+  const unset = await send(mcpGetOffers(AUTH));
+  const listed = await send(mcpGetOffers(AUTH), { listed: LISTED });
+  assert.equal(listed.status, unset.status);
+  assert.equal(maskIds(listed.text), maskIds(unset.text));
+  assert.equal(listed.catalog.length, 0);
+  assert.equal(listed.serveLines.length, 0);
+});

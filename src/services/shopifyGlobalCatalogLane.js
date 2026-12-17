@@ -1,7 +1,19 @@
 'use strict';
 
 /*
- * SHOPIFY GLOBAL CATALOG LANE: SHADOW ONLY. Serves nothing.
+ * SHOPIFY GLOBAL CATALOG LANE: SHADOW ONLY. This module serves nothing.
+ *
+ * WHAT IS SERVED, AND TO WHOM (owner decision 2026-12-17). Exactly one path serves Global Catalog results, and it is
+ * NOT this module: mcp-server/src/globalCatalogServeDoor.js, the outermost view on the two authenticated partner MCP
+ * doors (/mcp and /ucp/mcp). It serves ONLY partner agents whose authenticated agent id (the door's own API-key
+ * identity) is listed in SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS (default empty: nobody), ONLY on `search_catalog`
+ * (first page, never a synthetic call), by ADDING at most 10 catalog items, marked `source: "shopify_global_catalog"`,
+ * in their own top-level `shopify_catalog_results` array (our `products` stay exactly as they are): the store's product
+ * page and Shopify's shcgid / shclid and variant ids as returned, price and availability for information only,
+ * nothing our purchase path reads as known or priced. It has its own catalog client
+ * (the /commerce/mcp host connector's), its own 1.5 s deadline, in-flight cap and breaker, and keeps nothing. It never
+ * uses this lane: the shadow below runs for every partner call as before, listed agents included (it sees the door's
+ * own answer, without the catalog items). Every other agent, tool and door gets no catalog result anywhere.
  *
  * WHAT IT IS. Shopify's Global Catalog (its UCP catalog MCP server: search_catalog / lookup_catalog / get_product)
  * covers every Shopify merchant, far more than we store. Tier 2 adds a request-time lane over it for partner agents.
