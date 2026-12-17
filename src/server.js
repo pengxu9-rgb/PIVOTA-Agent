@@ -34927,7 +34927,7 @@ async function getCommerceRemoteMcpAdapter() {
       // OUTERMOST OF ALL: the Global Catalog served to LISTED partner agents (SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS,
       // default empty, read per call; mcp-server/src/globalCatalogServeDoor.js). Empty, or any agent not on the list,
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
-      // observes the door's own answer, never the appended catalog items.
+      // observes the door's own answer, never the catalog items (shopify_catalog_results).
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
       return createRemoteMcpAdapter(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },

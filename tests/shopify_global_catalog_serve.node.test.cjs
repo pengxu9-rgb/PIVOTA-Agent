@@ -148,7 +148,9 @@ function buildView({ listed = LISTED, search, inner, dialect = 'mcp', context = 
 
 const nativeSearch = { query: QUERY, market: 'US' };
 const ucpSearch = { catalog: { query: QUERY, context: { address_country: 'US' } } };
-const catalogItems = (value) => value.products.filter((p) => p && p.source === 'shopify_global_catalog');
+// The catalog items live in their OWN top-level array, never in products[] (or its results alias).
+const catalogItems = (value) => (value && Array.isArray(value.shopify_catalog_results) ? value.shopify_catalog_results : []);
+const productsHaveNoCatalogItem = (value) => !(value.products || []).some((p) => p && p.source === 'shopify_global_catalog');
 
 // --- 1. the flag unset is today's answer ------------------------------------------------------------------------
 
@@ -176,22 +178,28 @@ test('the view passes every argument through and keeps every member of the surfa
 
 // --- 2. a listed agent -------------------------------------------------------------------------------------------
 
-test('listed agent, /mcp: our own results first, then catalog items: capped at 10, marked, deduped, attribution as returned', async () => {
+test('listed agent, /mcp: products untouched, catalog items in their own field: capped at 10, marked, deduped, attribution as returned', async () => {
   const inner = nativeAnswer();
   const before = JSON.stringify(inner);
   const { view, cap, searchCalls } = buildView({ inner: innerSurface({ search_catalog: inner }) });
   const out = await view.callTool('search_catalog', nativeSearch);
   assert.notEqual(out, inner, 'a new object');
   assert.equal(JSON.stringify(inner), before, 'the inner answer (maybe a cache entry) is never written');
-  assert.deepEqual(out.products[0], OWN_ROW, 'our own row stays first, unchanged');
+  assert.equal(out.products, inner.products, 'products is the inner answer\'s own array, the same object');
+  assert.deepEqual(out.products, inner.products);
+  assert.equal(productsHaveNoCatalogItem(out), true);
   assert.equal(out.total, 1);
   assert.deepEqual(out.metadata, inner.metadata);
+  // Every inner member is the inner answer's own; the only new members are the two catalog fields.
+  for (const k of Object.keys(inner)) assert.equal(out[k], inner[k], k);
+  assert.deepEqual(Object.keys(out).filter((k) => !(k in inner)).sort(), ['shopify_catalog_note', 'shopify_catalog_results']);
+  assert.equal(out.shopify_catalog_note, serveMod.HOW_TO_BUY, 'the how-to-buy text, once, at the top');
   const items = catalogItems(out);
-  assert.equal(out.products.length, 1 + items.length, 'catalog items only after our own');
   assert.equal(items.length, 10, 'capped at 10 (15 distinct pages, one a duplicate of our own row)');
   for (const item of items) {
     assert.equal(item.source, 'shopify_global_catalog');
     assert.equal(item.price_is_informational, true);
+    assert.equal('how_to_buy' in item, false, 'the note is not repeated per item');
     assert.match(item.product_url, /^https:\/\/[a-z0-9.-]+\.example\.com\/products\//);
   }
   // The duplicate (shop-b's page, another spelling of our row's URL) is gone.
@@ -230,15 +238,17 @@ test('listed agent, /mcp: our own results first, then catalog items: capped at 1
   for (const s of [QUERY, 'example.com', 'gid://', 'shclid', 'clk-', '12900', 'Trail runner']) assert.equal(text.includes(s), false, s);
 });
 
-test('listed agent, /ucp/mcp: the UCP answer keeps its envelope; the catalog items follow its products', async () => {
+test('listed agent, /ucp/mcp: the UCP answer keeps its envelope and its products; the catalog items sit beside them', async () => {
   const inner = ucpAnswer();
   const { view } = buildView({ dialect: 'ucp', inner: innerSurface({ search_catalog: inner }) });
   const out = await view.callTool('search_catalog', ucpSearch);
-  assert.deepEqual(out.ucp, inner.ucp);
-  assert.deepEqual(out.pagination, inner.pagination);
-  assert.deepEqual(out.products[0], inner.products[0]);
+  assert.equal(out.ucp, inner.ucp);
+  assert.equal(out.pagination, inner.pagination);
+  assert.equal(out.products, inner.products, 'the same products array');
+  assert.deepEqual(out.products, inner.products);
+  assert.equal(productsHaveNoCatalogItem(out), true);
   assert.equal(catalogItems(out).length, 10);
-  assert.equal(out.products.length, 11);
+  assert.equal(out.shopify_catalog_note, serveMod.HOW_TO_BUY);
 });
 
 test('a native answer that aliases `results` to `products` keeps the alias; a failed answer is not dressed', async () => {
@@ -246,8 +256,16 @@ test('a native answer that aliases `results` to `products` keeps the alias; a fa
   const aliased = deepFreeze({ products, results: products, total: 1 });
   const a = buildView({ inner: innerSurface({ search_catalog: aliased }) });
   const out = await a.view.callTool('search_catalog', nativeSearch);
-  assert.equal(out.results, out.products);
-  assert.equal(out.products.length, 11);
+  assert.equal(out.products, products, 'products untouched, the same array');
+  assert.equal(out.results, products, 'the results alias untouched, the same array');
+  assert.equal(out.products.length, 1);
+  assert.equal(catalogItems(out).length, 10);
+  // An inner answer that already names either catalog field is never overwritten: it is not served.
+  for (const taken of [deepFreeze({ products, shopify_catalog_results: [] }), deepFreeze({ products, shopify_catalog_note: 'x' })]) {
+    const c = buildView({ inner: innerSurface({ search_catalog: taken }) });
+    assert.equal(await c.view.callTool('search_catalog', nativeSearch), taken);
+    assert.equal(c.cap.info[0].reason, 'answer_not_a_list');
+  }
   for (const failed of [deepFreeze({ status: 'error', products: [] }), deepFreeze({ success: false, products: [] }), deepFreeze({ error: 'x' })]) {
     const b = buildView({ inner: innerSurface({ search_catalog: failed }) });
     assert.equal(await b.view.callTool('search_catalog', nativeSearch), failed);
@@ -454,7 +472,7 @@ test('the shadow still observes every partner call (listed or not), and always t
     const { view } = buildView({ context, inner: shadowView });
     const out = await view.callTool('search_catalog', nativeSearch);
     assert.equal(observed.length, 1);
-    assert.equal(observed[0].normalValue, answer, 'the shadow sees the inner answer, not the appended items');
+    assert.equal(observed[0].normalValue, answer, 'the shadow sees the inner answer, not the catalog items');
     assert.equal(observed[0].query, QUERY);
     assert.equal(out.products[0], answer.products[0]);
   }

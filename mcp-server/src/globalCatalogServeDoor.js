@@ -24,9 +24,13 @@
 //     the doors' own assumed market), in the market's currency, started BESIDE the door's own search;
 //   - a hard deadline of SERVE_DEADLINE_MS from the call's start: a timeout, an error, an open breaker or a full
 //     in-flight cap means no catalog rows and the answer exactly as the inner surface gave it;
-//   - the catalog items are APPENDED after our own products, never interleaved, a product page our own rows already
-//     name dropped (host and path, see pageKeyOf), at most SERVE_MAX_ITEMS;
-//   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written.
+//   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
+//     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
+//     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
+//     nothing new. A product page our own rows already name is dropped (host and path, see pageKeyOf); at most
+//     SERVE_MAX_ITEMS; an answer that is not a successful product list gets nothing;
+//   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
+//     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
 // THE ITEM (catalogItemsOf): one per catalog product and seller, marked `source: "shopify_global_catalog"`, with the
 // store's product page as returned (`product_url`, the page the buyer would buy from), its host (`merchant_domain`),
@@ -64,6 +68,8 @@ export const SERVE_BREAKER_OPEN_MS = 60 * 1000;
 // The backend's agent id: `agent_` + secrets.token_hex(8) (16 lower-case hex). Older ids of the same form with a
 // longer or shorter hex part are accepted; nothing else is.
 export const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
+export const CATALOG_RESULTS_FIELD = "shopify_catalog_results";
+export const CATALOG_NOTE_FIELD = "shopify_catalog_note";
 export const HOW_TO_BUY = "Shopify Global Catalog result, for information only: not a quote. Buying reads the store's own page "
   + "(product_url, with the numeric variant), which decides price, variant and availability.";
 const DEFAULT_MARKET = "US";
@@ -244,14 +250,13 @@ export function catalogItemsOf(products, { observedAt = null } = {}) {
         catalog_variants: shown,
         observed_at: observedAt,
         price_is_informational: true,
-        how_to_buy: HOW_TO_BUY,
       });
     }
   }
   return items;
 }
 
-// --- dedupe and append ---------------------------------------------------------------------------------------------
+// --- dedupe and attach ---------------------------------------------------------------------------------------------
 
 // Fields of our own rows that name a page. Images, media and tracking links do not.
 const PAGE_KEY_RE = /(?:^|_)(?:url|link)$/i;
@@ -299,13 +304,15 @@ export function ownPageKeys(rows) {
 }
 
 /**
- * The answer with the catalog items APPENDED after its own products, as a NEW object (the inner answer is never
- * written). A page our rows already name, or one an earlier item named, is dropped; at most SERVE_MAX_ITEMS are kept.
- * An answer that is not a successful product list is returned as it is.
+ * The answer with the catalog items in their OWN top-level array (CATALOG_RESULTS_FIELD) and one note
+ * (CATALOG_NOTE_FIELD), as a NEW object whose `products` (and every other member) is the inner answer's own: never
+ * written, never copied. A page our rows already name, or one an earlier item named, is dropped; at most
+ * SERVE_MAX_ITEMS are kept. An answer that is not a successful product list is returned as it is.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
 export function withCatalogItems(value, items) {
-  const listed = isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error";
+  const listed = isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error"
+    && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   const seen = ownPageKeys(value.products);
   const kept = [];
@@ -318,11 +325,7 @@ export function withCatalogItems(value, items) {
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  const products = [...value.products, ...kept];
-  const out = { ...value, products };
-  // A native answer may alias `results` to `products`: keep the alias.
-  if (Array.isArray(value.results) && value.results === value.products) out.results = products;
-  return { value: out, appended: kept.length, duplicates, listed };
+  return { value: { ...value, [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: HOW_TO_BUY }, appended: kept.length, duplicates, listed };
 }
 
 // --- the serve step ------------------------------------------------------------------------------------------------
@@ -423,7 +426,7 @@ export function createGlobalCatalogServe({
     });
   }
 
-  /** The inner answer with the catalog items appended (a new object), or the inner answer itself. Never throws. */
+  /** The inner answer with the catalog items beside its products (a new object), or the inner answer itself. Never throws. */
   async function finish(value, p, pending) {
     let r;
     try { r = await pending; } catch { r = { reason: "error", latencyMs: null }; }
