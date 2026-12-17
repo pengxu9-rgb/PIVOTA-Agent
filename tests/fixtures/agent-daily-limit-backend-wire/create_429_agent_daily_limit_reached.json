@@ -1,0 +1,21 @@
+{
+  "body": {
+    "detail": {
+      "error": "agent_daily_limit_reached"
+    },
+    "error": {
+      "code": "RATE_LIMIT_EXCEEDED",
+      "details": {
+        "error": "agent_daily_limit_reached"
+      },
+      "documentation_url": "https://api.pivota.cc/agent/docs/overview",
+      "message": "agent_daily_limit_reached"
+    },
+    "metadata": {
+      "request_id": null,
+      "timestamp": "2026-12-17T05:53:49.185861Z"
+    },
+    "status": "error"
+  },
+  "status": 429
+}

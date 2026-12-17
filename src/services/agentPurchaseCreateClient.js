@@ -14,7 +14,8 @@
  *
  *   accepted         202 with a well-formed id on a known rail: `{ purchaseId, rail, state }`
  *   refused          a 400/409 whose reason is on CREATE_REFUSALS, in the backend's documented envelope: the backend
- *                    DEFINITELY opened nothing for this body (`{ code, http_status }`)
+ *                    DEFINITELY opened nothing for this body (`{ code, http_status }`); also the create's one 429,
+ *                    `agent_daily_limit_reached` (DAILY_LIMIT_REFUSAL below)
  *   unavailable      everything else: a 404 (dark door, or a rail choice it cannot honour), a 401/403, a 5xx, a
  *                    timeout, a malformed or oversized body. NEVER a statement that nothing was created: the caller
  *                    must treat the outcome as unknown and retry the SAME idempotency key, or read the purchase.
@@ -77,6 +78,24 @@ const CREATE_REFUSALS = Object.freeze({
   row_variant_ambiguous: 409, idempotency_conflict: 409, price_changed: 409,
   amount_over_limit: 409,
 });
+
+// The starter caps' refusal (pivota-backend services/payment_orchestration/starter_caps.py): a newly approved agent's
+// daily order count or spend, across all its buyers, is used up. Raised on the create only, after the idempotency-key
+// lookup and its replay (a replay is never capped) and before the router and any write, so nothing was opened. Its
+// envelope is the 429 class, RATE_LIMIT_EXCEEDED (tests/fixtures/agent-daily-limit-backend-wire), which the shared
+// reason reader does not read; so it is read here, exactly, and only for this one code at this one status.
+const DAILY_LIMIT_REFUSAL = Object.freeze({ code: 'agent_daily_limit_reached', status: 429 });
+
+/** `agent_daily_limit_reached` when a create's answer is exactly the backend's 429 envelope for it, else null. */
+function dailyLimitRefusal(status, body) {
+  const code = DAILY_LIMIT_REFUSAL.code;
+  if (status !== DAILY_LIMIT_REFUSAL.status || !isPlainObject(body) || body.status !== 'error') return null;
+  const { error, detail } = body;
+  if (!isPlainObject(error) || error.code !== 'RATE_LIMIT_EXCEEDED' || error.message !== code
+    || !isPlainObject(error.details) || error.details.error !== code) return null;
+  if (Object.prototype.hasOwnProperty.call(body, 'detail') && (!isPlainObject(detail) || detail.error !== code)) return null;
+  return code;
+}
 
 // A PRODUCT-LINK request's further definite refusals (create and prepare), verified against pivota-backend
 // routes/agent_commerce_purchases.py (main and #3104): on the URL create both are raised BEFORE ANY WRITE --
@@ -309,7 +328,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('warn', { outcome: KIND.unavailable, code: 'malformed', http_status: status });
       return { kind: KIND.unavailable, code: 'malformed', http_status: status };
     }
-    const reason = canonicalBackendReasonCode(status, parsed);
+    const dailyLimit = prepare ? null : dailyLimitRefusal(status, parsed);
+    const reason = dailyLimit || canonicalBackendReasonCode(status, parsed);
     if (status === 401) {
       log('info', { outcome: 'rejected', http_status: status });
       return { kind: 'rejected' };
@@ -323,7 +343,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('info', { outcome: 'not_available', code: reason, http_status: status });
       return { kind: 'not_available', code: reason, http_status: status };
     }
-    if ((reason && CREATE_REFUSALS[reason] === status) || (linkRequest && reason && LINK_REFUSALS[reason] === status)) {
+    if ((reason && CREATE_REFUSALS[reason] === status) || (linkRequest && reason && LINK_REFUSALS[reason] === status)
+      || dailyLimit !== null) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
@@ -467,6 +488,7 @@ module.exports = {
   BASKETS_PATH,
   GATEWAY_IDENTITY_HEADER,
   CREATE_REFUSALS,
+  DAILY_LIMIT_REFUSAL,
   LINK_REFUSALS,
   RAIL_MARKETS,
   RAIL_PURCHASE_ID_RE,
