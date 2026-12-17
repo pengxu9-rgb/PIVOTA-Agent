@@ -34425,6 +34425,35 @@ async function deriveStrictCommerceCtxAsync(req) {
   }
 }
 
+// THE SHOPIFY GLOBAL CATALOG SERVED TO LISTED PARTNER AGENTS (mcp-server/src/globalCatalogServeDoor.js;
+// SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS, default empty, read per call). The options both partner doors hand that view:
+//   - the agent is read from THIS request's invoke auth context (req.invokeAuth, set after the API key was verified),
+//     never from a header or an argument;
+//   - the catalog client is the /commerce/mcp host connector's (getHostCommerceTransport) with the same profile, as a
+//     SEPARATE instance built on the first served call: its token and its 429 back-off are its own, so /commerce/mcp
+//     is unchanged; nothing is built while the list is empty;
+//   - the catalog query kill switch (`none`) withholds this search too.
+let globalCatalogServeClient = null;
+async function globalCatalogServeSearch(args) {
+  if (!globalCatalogServeClient) {
+    const { createHostShopifyCatalogClient } = await import('../mcp-server/src/hostShopifyCatalogClient.js');
+    globalCatalogServeClient = createHostShopifyCatalogClient({
+      profileUrl: process.env.UCP_AGENT_PROFILE_URL || process.env.SHOPIFY_CATALOG_DRAFT_PROFILE_URL || 'https://ucp.pivota.cc/.well-known/ucp-agent',
+    });
+  }
+  return globalCatalogServeClient.search(args);
+}
+function globalCatalogServeOptions(dialect) {
+  return {
+    dialect,
+    log: logger,
+    isSynthetic: isSyntheticCall,
+    invokeContext: getInvokeAuthContext,
+    search: globalCatalogServeSearch,
+    queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+  };
+}
+
 async function getCommerceRemoteMcpAdapter() {
   if (!commerceRemoteMcpAdapterPromise) {
     commerceRemoteMcpAdapterPromise = (async () => {
@@ -34895,7 +34924,12 @@ async function getCommerceRemoteMcpAdapter() {
       // schedule one catalog search that only logs counts (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const shadowOptions = { dialect: 'mcp', log: logger, isSynthetic: isSyntheticCall };
-      return createRemoteMcpAdapter(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), {
+      // OUTERMOST OF ALL: the Global Catalog served to LISTED partner agents (SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS,
+      // default empty, read per call; mcp-server/src/globalCatalogServeDoor.js). Empty, or any agent not on the list,
+      // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
+      // observes the door's own answer, never the catalog items (shopify_catalog_results).
+      const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+      return createRemoteMcpAdapter(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -36011,7 +36045,9 @@ async function getCommerceUcpMcpAdapter() {
       const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
       const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
       rememberMcpToolNames(surface);
-      return createRemoteMcpAdapter(surface, {
+      // OUTERMOST, as on /mcp: the Global Catalog served to LISTED partner agents (mcp-server/src/globalCatalogServeDoor.js).
+      const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+      return createRemoteMcpAdapter(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
