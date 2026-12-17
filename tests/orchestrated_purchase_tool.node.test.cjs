@@ -755,7 +755,7 @@ test('traced partner intent precedes resolution, uses server identity and preser
 // ---- the starter caps' daily limit (pivota-backend starter_caps.py) ---------------------------------------------
 
 const DAILY_LIMIT_WIRE = 'agent-daily-limit-backend-wire';
-const DAILY_LIMIT_MESSAGE = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit. Nothing was charged. Try again tomorrow, or buy directly from the store.";
+const DAILY_LIMIT_MESSAGE = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
 
 function recordedDailyLimit() {
   const fs = require('node:fs');

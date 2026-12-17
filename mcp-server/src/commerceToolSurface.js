@@ -2615,7 +2615,7 @@ export function toToolError(error) {
     // the same "check first" hedge as seller_excluded; never "retry the same key" (it is refused again until the day
     // turns at 00:00 UTC). The message is written to be passed to the buyer as it stands.
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "agent_daily_limit_reached") {
-      body.message = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit. Nothing was charged. Try again tomorrow, or buy directly from the store.";
+      body.message = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry today (the limit counts from 00:00 UTC): give the buyer this error's message as it stands";
     }
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "attempt_retired") {
