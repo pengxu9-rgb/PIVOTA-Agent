@@ -880,7 +880,8 @@ test('registered purchase client sees the complete flat URL contract without cha
 
 test('approved storefront link previews and starts keep the exact URL and policy without a catalog call', async t => {
   const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
-  const paths = ['/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
+  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/en-us/collections/shoes/products/profile-sneaker/',
+    '/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
     '/catalog/product/fresh-shade.html', '/shade/p', '/shop/beauty/serum', '/beauty/serum.html'];
   for (const path of paths) {
     const product_url = 'https://shop.example' + path;
@@ -906,6 +907,21 @@ test('approved storefront link previews and starts keep the exact URL and policy
     }
   }
   assert.equal(state.calls.length, paths.length * 3);
+});
+
+test('Shopify handle prefixes do not open reserved endpoints, other storefronts or nonnumeric variants', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  for (const [tool, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+    for (const path of ['/products/user', '/products/Profile/', '/products/cart-add', '/products/checkout-now',
+      '/products/add_to_cart', '/session/products/item', '/collections/profile/products/item',
+      '/shop/profile-sneaker', '/item/user-manual-kit', '/products/user-manual-kit/checkout']) {
+      assert.equal((await error(tool, { ...args, product_url: 'https://shop.example' + path })).code,
+        'INVALID_ARGUMENTS', path);
+    }
+    assert.equal((await error(tool, { ...args, product_url: 'https://shop.example/products/user-manual-kit',
+      variant_id: 'SKU-11' })).code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(state.calls.length + state.reads, 0);
 });
 
 test('www-folded host match: bare or www seller x bare or www page, for every path kind; foreign and www.www hosts refused', async t => {

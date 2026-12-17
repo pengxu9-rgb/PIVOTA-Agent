@@ -5,7 +5,12 @@
 const STOREFRONT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NATIVE_ID = /^[1-9][0-9]{0,19}$/;
 const SHOPIFY_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i;
-const RESERVED = /\/(?:carts?|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payments?|pay|internal|add[-_]?to[-_]?cart|remove-from-cart|wishlist|password|auth|oauth|signin|signup|signout|register|session|users?|profile|graphql)(?:[-_./]|$)/i;
+// Keep blocking action prefixes everywhere. On a verified Shopify path the extra
+// route names must occupy a whole segment: "profile-sneaker" is a product handle.
+const ACTION = /\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add[-_]?to[-_]?cart|remove-from-cart)(?:[-_./]|$)/;
+const ROUTE = /\/(?:carts|payments|wishlist|password|auth|oauth|signin|signup|signout|register|session|users?|profile|graphql)/;
+const RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:[-_./]|$)', 'i');
+const SHOPIFY_RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:/|$)', 'i');
 
 function isStorefrontId(value) {
   return typeof value === 'string' && STOREFRONT_ID.test(value) && /[A-Za-z1-9]/.test(value);
@@ -22,7 +27,7 @@ function isStorefrontPath(path) {
 
 function isStorefrontSelection(path, id) {
   if (!isStorefrontId(id)) return false;
-  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) && !RESERVED.test(path);
+  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) && !SHOPIFY_RESERVED.test(path);
   return isStorefrontPath(path) && (!path.toLowerCase().includes('/products/') || NATIVE_ID.test(id));
 }
 
