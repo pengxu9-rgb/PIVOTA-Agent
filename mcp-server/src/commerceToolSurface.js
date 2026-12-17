@@ -2610,6 +2610,14 @@ export function toToolError(error) {
       body.message = "This seller is not available through Pivota, so this call opened nothing.";
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; do not retry this seller, offer the buyer another seller";
     }
+    // The starter caps (pivota-backend starter_caps.py; agentPurchaseCreateClient.js DAILY_LIMIT_REFUSAL): a newly approved
+    // agent's daily orders or spend, across all its buyers, are used up. Raised after the key lookup and its replay, so
+    // the same "check first" hedge as seller_excluded; never "retry the same key" (it is refused again until the day
+    // turns at 00:00 UTC). The message is written to be passed to the buyer as it stands.
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "agent_daily_limit_reached") {
+      body.message = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
+      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry today (the limit counts from 00:00 UTC): give the buyer this error's message as it stands";
+    }
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "attempt_retired") {
       body.message = "This idempotency_key's original attempt was permanently closed without a purchase, so this call opened nothing.";
       body.recovery = "the original attempt is permanently closed and opened nothing; start a new purchase with a fresh idempotency_key only if the buyer still wants it";

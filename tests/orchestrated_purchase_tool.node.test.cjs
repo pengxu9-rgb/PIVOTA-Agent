@@ -12,7 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createAgentPurchaseCreateClient, CREATE_REFUSALS } = require('../src/services/agentPurchaseCreateClient');
+const { createAgentPurchaseCreateClient, CREATE_REFUSALS, DAILY_LIMIT_REFUSAL } = require('../src/services/agentPurchaseCreateClient');
 const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
 
 let modsPromise = null;
@@ -750,4 +750,74 @@ test('traced partner intent precedes resolution, uses server identity and preser
     assert.equal(ctx.executor.seen.length, calls);
     assert.deepEqual(linkBody.payment_preference, { rail: 'a2a', source: 'link_policy' });
   });
+});
+
+// ---- the starter caps' daily limit (pivota-backend starter_caps.py) ---------------------------------------------
+
+const DAILY_LIMIT_WIRE = 'agent-daily-limit-backend-wire';
+const DAILY_LIMIT_MESSAGE = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
+
+function recordedDailyLimit() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  return JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', DAILY_LIMIT_WIRE,
+    'create_429_agent_daily_limit_reached.json'), 'utf8'));
+}
+
+test('contract: the backend\'s recorded daily-limit 429 reaches the agent as a definite refusal, in words for the buyer', async () => {
+  // Written by the backend's own route test (see the fixture folder's README), fed through the REAL create client and
+  // the real tool; the MCP wire is what the agent reads: isError, and content[0].text = {"error": {...}}.
+  const recorded = recordedDailyLimit();
+  assert.equal(recorded.status, 429);
+  assert.equal(recorded.body.error.code, 'RATE_LIMIT_EXCEEDED');
+  const backend = fakeBackend();
+  backend.state.post = { status: recorded.status, body: recorded.body };
+  const ctx = await build({ backend });
+  const { err, raw } = await withEnv(ON, () => call(ctx, args()));
+  const wire = ctx.m.surface.toToolError(raw);
+  assert.equal(wire.isError, true);
+  assert.deepEqual(err, {
+    code: 'OPERATION_NOT_ALLOWED',
+    message: DAILY_LIMIT_MESSAGE,
+    retriable: false,
+    detail: { reason: 'purchase_refused', refusal_code: 'agent_daily_limit_reached' },
+    recovery: 'nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry today (the limit counts from 00:00 UTC): give the buyer this error\'s message as it stands',
+  });
+  assert.equal(posts(backend).length, 1);
+  assert.equal(backend.calls.filter((c) => c.method === 'GET').length, 0, 'a refusal is never read back');
+});
+
+test('the daily limit is read exactly: the create client names it only in the backend\'s own 429 envelope', async () => {
+  const recorded = recordedDailyLimit();
+  const clientFor = (status, body) => createAgentPurchaseCreateClient({
+    baseUrl: 'https://backend.example', authHeaders: FULL_AUTH, logger: fakeLogger(),
+    fetchImpl: async () => ({ status, text: async () => JSON.stringify(body) }),
+  });
+  const created = await clientFor(recorded.status, recorded.body).startPurchase({ idempotency_key: 'k' });
+  assert.deepEqual(created, { kind: 'refused', code: 'agent_daily_limit_reached', http_status: 429 });
+  assert.deepEqual(DAILY_LIMIT_REFUSAL, { code: 'agent_daily_limit_reached', status: 429 });
+  assert.equal('agent_daily_limit_reached' in CREATE_REFUSALS, false, 'its own entry: the shared 400/409 reader stays as it was');
+  const b = recorded.body;
+  const off = [
+    ['another 429 reason', 429, { ...b, error: { ...b.error, message: 'too_many_requests', details: { error: 'too_many_requests' } }, detail: { error: 'too_many_requests' } }],
+    ['message and detail disagree', 429, { ...b, detail: { error: 'something_else' } }],
+    ['another error class', 429, { ...b, error: { ...b.error, code: 'CONFLICT' } }],
+    ['not an error body', 429, { ...b, status: 'ok' }],
+    ['the code at another status', 409, b],
+    ['a bare string error', 429, { error: 'agent_daily_limit_reached' }],
+  ];
+  for (const [name, status, body] of off) {
+    const answer = await clientFor(status, body).startPurchase({ idempotency_key: 'k' });
+    assert.equal(answer.kind, 'unavailable', name);
+  }
+  // The prepare is never capped: a 429 there is not this refusal.
+  const prepared = await clientFor(recorded.status, recorded.body).preparePurchase({ a: 1 });
+  assert.notEqual(prepared.kind, 'refused');
+});
+
+test('every recorded daily-limit wire file is read by a test here', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const files = fs.readdirSync(path.join(__dirname, 'fixtures', DAILY_LIMIT_WIRE)).filter((f) => f.endsWith('.json')).sort();
+  assert.deepEqual(files, ['create_429_agent_daily_limit_reached.json']);
 });
