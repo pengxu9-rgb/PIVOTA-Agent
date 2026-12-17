@@ -1,0 +1,16 @@
+[
+  ["https://www.store-a.example/products/item-a", "46731566088437", "Sample Product A", "Option A", 1600, "row_variant_unverified"],
+  ["https://www.store-b.example/products/item-b", "43734829629575", "Sample Product B", "Option B", 2500, "row_variant_unverified"],
+  ["https://store-c.example/products/item-c", "31199447679040", "Sample Product C", "12 Pack", 3599, null],
+  ["https://store-d.example/products/item-d", "42793828974674", "Sample Product D", "Default Title", 3900, null],
+  ["https://www.store-e.example/products/item-e", "67590155173943", "Sample Product E", "Default Title", 7500, "row_variant_unverified"],
+  ["https://www.store-f.example/products/item-f", "41364740571216", "Sample Product F", "S (W5-7)", 1600, null],
+  ["https://us.store-g.example/products/item-g", "47685015470132", "Sample Product G", "Option G", 3500, "row_variant_unverified"],
+  ["https://www.store-h.example/products/item-h", "42446588149815", "Sample Product H", "XL", 3000, null],
+  ["https://www.store-i.example/products/item-i", "47519383289945", "Sample Product I", "Option I", 3999, null],
+  ["https://store-j.example/products/bundle", "14625453867075", "Sample Product J", "Default Title", 5000, "row_not_found"],
+  ["https://store-k.example/products/item-k-1", "54559724568649", "Sample Product K", "XXL", 4000, "seller_identity_unverified"],
+  ["https://www.store-l.example/products/item-l", "45833427091632", "Sample Product L", "Default Title", 2000, null],
+  ["https://store-m.example/products/item-m", "56922579140980", "Sample Product M", "200mL", 2925, null],
+  ["https://store-n.example/products/item-n", "32164129177705", "Sample Product N", "Default Title", 2800, null]
+]
