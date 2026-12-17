@@ -1,0 +1,536 @@
+'use strict';
+
+// THE SHOPIFY GLOBAL CATALOG SERVED TO LISTED PARTNER AGENTS (mcp-server/src/globalCatalogServeDoor.js,
+// SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS). Offline: the catalog is the /commerce/mcp host connector's REAL client
+// (mcp-server/src/hostShopifyCatalogClient.js) over a fake fetch, or a fake search; nothing reaches Shopify or a store.
+// Every host is an example.com host.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const LISTED = 'agent_0123456789abcdef';
+const OTHER = 'agent_fedcba9876543210';
+const CATALOG_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
+const QUERY = 'trail running shoe';
+
+let serveMod;
+let shadowMod;
+let clientMod;
+let purchase;
+let purchaseLink;
+let shaper;
+let projection;
+let variantIds;
+let buyerIntake;
+const priceFacts = require('../src/observability/priceVerificationFacts');
+
+test.before(async () => {
+  serveMod = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  shadowMod = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+  clientMod = await import('../mcp-server/src/hostShopifyCatalogClient.js');
+  purchase = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  purchaseLink = await import('../mcp-server/src/purchaseLink.js');
+  shaper = await import('../mcp-server/src/ucpResponseShaper.js');
+  projection = await import('../mcp-server/src/publicReadProjection.js');
+  variantIds = await import('../mcp-server/src/ucpVariantIds.js');
+  buyerIntake = await import('../safety-kernel/src/protocol/buyerIntake.js');
+});
+
+// --- fixtures ----------------------------------------------------------------------------------------------------
+
+function deepFreeze(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+  return o;
+}
+
+// One catalog variant as Shopify's catalog returns it (the host client validates it).
+function catalogVariant(n, host, { url, tracked = true, price = 12900, available = true, title = `Size ${n}` } = {}) {
+  return {
+    id: tracked ? `gid://shopify/ProductVariant/${n}?shcgid=cat-1&shclid=clk-${n}` : `gid://shopify/ProductVariant/${n}`,
+    title,
+    url: url === undefined ? `https://${host}/products/item-${n}` : url,
+    seller: { id: `gid://shopify/Shop/${n}`, name: 'A store', domain: host, url: `https://${host}` },
+    price: { amount: price, currency: 'USD' },
+    availability: { available },
+  };
+}
+function catalogProduct(n, variants, title = `Catalog item ${n}`) {
+  return { id: `gid://shopify/p/prod${n}`, title, variants };
+}
+
+// The answer the catalog sends for a search: product 1 carries the attribution on its id AND on its page URL; product
+// 2 is a page our own rows already name (another spelling of it); products 3..16 are fourteen more sellers.
+function catalogProducts() {
+  return [
+    catalogProduct(1, [
+      catalogVariant(1001, 'shop-a.example.com', { url: 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url' }),
+      catalogVariant(1002, 'shop-a.example.com', { url: 'https://shop-a.example.com/products/trail-runner?variant=1002', title: 'Size 10', price: 13900, available: false }),
+    ], 'Trail runner'),
+    catalogProduct(2, [catalogVariant(2001, 'shop-b.example.com', { url: 'https://www.shop-b.example.com/products/Dup-Item/' })]),
+    ...Array.from({ length: 14 }, (_, i) => catalogProduct(3 + i, [catalogVariant(3001 + i, `shop-c${i}.example.com`)])),
+  ];
+}
+
+function catalogFetch(products, calls = []) {
+  return async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    if (String(url) !== CATALOG_ENDPOINT) throw new Error(`unexpected fetch ${url}`);
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: { ucp: { status: 'success' }, products } } }), { status: 200 });
+  };
+}
+
+// The real host client (no credentials configured: no token exchange), over a fake fetch.
+function realClient(products = catalogProducts(), calls = []) {
+  const client = clientMod.createHostShopifyCatalogClient({
+    env: {}, fetchImpl: catalogFetch(products, calls), profileUrl: 'https://agent.example.com/.well-known/ucp-agent',
+  });
+  return { search: (args) => client.search(args), calls };
+}
+
+const OWN_ROW = { product_id: 'sig_own_1', title: 'Our row', price: 10, currency: 'USD', merchant_id: 'merch_1',
+  url: 'https://shop-b.example.com/collections/all/products/dup-item' };
+function nativeAnswer() {
+  return deepFreeze({ status: 'success', products: [OWN_ROW], total: 1, metadata: { market: 'US' } });
+}
+function ucpAnswer() {
+  return deepFreeze({
+    ucp: { version: '2026-04-08', status: 'success' },
+    products: [{ id: 'sig_own_1', title: 'Our row', description: { plain: 'Our row' }, url: 'https://agent.example.org/products/sig_own_1',
+      price_range: { min: { amount: 1000, currency: 'USD' }, max: { amount: 1000, currency: 'USD' } }, variants: [] }],
+    pagination: { has_next_page: false },
+  });
+}
+
+function innerSurface(answers) {
+  const seen = [];
+  return {
+    seen,
+    tools: [{ name: 'search_catalog' }, { name: 'get_offers' }, { name: 'get_product' }, { name: 'recommend_products' }],
+    isCommerceTool: (n) => n in answers,
+    extra: 'kept',
+    async callTool(name, args, ctx, opts) {
+      seen.push({ name, args, ctx, opts });
+      const a = answers[name];
+      if (a instanceof Error) throw a;
+      return typeof a === 'function' ? a() : a;
+    },
+  };
+}
+
+function captureLog() {
+  const info = [];
+  const warn = [];
+  return { info, warn, log: { info: (f, m) => info.push({ ...f, m }), warn: (f, m) => warn.push({ ...f, m }) } };
+}
+
+const authAs = (agentId, extra = {}) => () => ({ auth_mode: 'api_key', agent_id: agentId, auth_degraded: false, ...extra });
+
+function buildView({ listed = LISTED, search, inner, dialect = 'mcp', context = authAs(LISTED), synthetic = false, deadlineMs, env } = {}) {
+  serveMod.resetServeAgentIdsForTest();
+  const cap = captureLog();
+  const searchCalls = [];
+  const s = search || realClient().search;
+  const serve = serveMod.createGlobalCatalogServe({
+    env: env || (listed === null ? {} : { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: listed }),
+    log: cap.log,
+    search: (args) => { searchCalls.push(args); return s(args); },
+    ...(deadlineMs ? { deadlineMs } : {}),
+  });
+  const surface = inner || innerSurface({ search_catalog: dialect === 'ucp' ? ucpAnswer() : nativeAnswer() });
+  const view = serveMod.globalCatalogServeSurface(surface, {
+    dialect, serve, invokeContext: context, isSynthetic: () => synthetic,
+  });
+  return { view, surface, cap, searchCalls, serve };
+}
+
+const nativeSearch = { query: QUERY, market: 'US' };
+const ucpSearch = { catalog: { query: QUERY, context: { address_country: 'US' } } };
+const catalogItems = (value) => value.products.filter((p) => p && p.source === 'shopify_global_catalog');
+
+// --- 1. the flag unset is today's answer ------------------------------------------------------------------------
+
+test('unset or empty: the answer is the inner answer itself (same object, deep-equal), no search, no line', async () => {
+  for (const [listed, env] of [[null, {}], ['', null], ['  ,  ', null]]) {
+    for (const [dialect, args, answer] of [['mcp', nativeSearch, nativeAnswer()], ['ucp', ucpSearch, ucpAnswer()]]) {
+      const { view, cap, searchCalls } = buildView({ listed, env, dialect, inner: innerSurface({ search_catalog: answer }) });
+      const out = await view.callTool('search_catalog', args, { session: 1 });
+      assert.equal(out, answer, `${dialect}: the same object`);
+      assert.deepEqual(out, dialect === 'ucp' ? ucpAnswer() : nativeAnswer());
+      assert.equal(searchCalls.length, 0);
+      assert.equal(cap.info.length + cap.warn.length, 0);
+    }
+  }
+});
+
+test('the view passes every argument through and keeps every member of the surface', async () => {
+  const { view, surface } = buildView({ listed: null });
+  await view.callTool('search_catalog', nativeSearch, { session: 1 }, { freshMerchantRead: true });
+  assert.deepEqual(surface.seen[0], { name: 'search_catalog', args: nativeSearch, ctx: { session: 1 }, opts: { freshMerchantRead: true } });
+  assert.equal(view.extra, 'kept');
+  assert.equal(view.tools, surface.tools);
+  assert.equal(view.isCommerceTool('search_catalog'), true);
+});
+
+// --- 2. a listed agent -------------------------------------------------------------------------------------------
+
+test('listed agent, /mcp: our own results first, then catalog items: capped at 10, marked, deduped, attribution as returned', async () => {
+  const inner = nativeAnswer();
+  const before = JSON.stringify(inner);
+  const { view, cap, searchCalls } = buildView({ inner: innerSurface({ search_catalog: inner }) });
+  const out = await view.callTool('search_catalog', nativeSearch);
+  assert.notEqual(out, inner, 'a new object');
+  assert.equal(JSON.stringify(inner), before, 'the inner answer (maybe a cache entry) is never written');
+  assert.deepEqual(out.products[0], OWN_ROW, 'our own row stays first, unchanged');
+  assert.equal(out.total, 1);
+  assert.deepEqual(out.metadata, inner.metadata);
+  const items = catalogItems(out);
+  assert.equal(out.products.length, 1 + items.length, 'catalog items only after our own');
+  assert.equal(items.length, 10, 'capped at 10 (15 distinct pages, one a duplicate of our own row)');
+  for (const item of items) {
+    assert.equal(item.source, 'shopify_global_catalog');
+    assert.equal(item.price_is_informational, true);
+    assert.match(item.product_url, /^https:\/\/[a-z0-9.-]+\.example\.com\/products\//);
+  }
+  // The duplicate (shop-b's page, another spelling of our row's URL) is gone.
+  assert.equal(items.some((i) => /shop-b\.example\.com/.test(i.product_url)), false);
+  // Product 1: the page URL as returned (its query included), shcgid/shclid and the variant ids exactly as returned.
+  const first = items[0];
+  assert.equal(first.product_url, 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url');
+  assert.equal(first.merchant_domain, 'shop-a.example.com');
+  assert.equal(first.shcgid, 'cat-1');
+  assert.equal(first.shclid, 'clk-1001', 'the tracked variant id carries the click id the catalog minted for it');
+  assert.deepEqual(first.catalog_variants.map((v) => v.shopify_variant_id), [
+    'gid://shopify/ProductVariant/1001?shcgid=cat-1&shclid=clk-1001',
+    'gid://shopify/ProductVariant/1002?shcgid=cat-1&shclid=clk-1002',
+  ]);
+  assert.deepEqual(first.catalog_variants[1], {
+    shopify_variant_id: 'gid://shopify/ProductVariant/1002?shcgid=cat-1&shclid=clk-1002', title: 'Size 10',
+    product_url: 'https://shop-a.example.com/products/trail-runner?variant=1002', shcgid: 'cat-1', shclid: 'clk-1002',
+    catalog_list_price: { amount_minor: 13900, currency: 'USD' }, catalog_available: false,
+  });
+  assert.deepEqual(first.catalog_list_price, { amount_minor: 12900, currency: 'USD' });
+  // ONE catalog search: the query and market, in the market's currency, one page of 10.
+  assert.equal(searchCalls.length, 1);
+  assert.equal(searchCalls[0].query, QUERY);
+  assert.equal(searchCalls[0].market, 'US');
+  assert.equal(searchCalls[0].currency, 'USD');
+  assert.equal(searchCalls[0].limit, 10);
+  // One line: the agent, counts, a reason; nothing of the query, a page, a host or an id.
+  assert.equal(cap.info.length, 1);
+  const line = cap.info[0];
+  assert.equal(line.event, 'shopify_global_catalog_serve');
+  assert.equal(line.agent_id, LISTED);
+  assert.equal(line.reason, 'ok');
+  assert.equal(line.appended, 10);
+  assert.equal(line.duplicates, 1);
+  const text = JSON.stringify(cap.info);
+  for (const s of [QUERY, 'example.com', 'gid://', 'shclid', 'clk-', '12900', 'Trail runner']) assert.equal(text.includes(s), false, s);
+});
+
+test('listed agent, /ucp/mcp: the UCP answer keeps its envelope; the catalog items follow its products', async () => {
+  const inner = ucpAnswer();
+  const { view } = buildView({ dialect: 'ucp', inner: innerSurface({ search_catalog: inner }) });
+  const out = await view.callTool('search_catalog', ucpSearch);
+  assert.deepEqual(out.ucp, inner.ucp);
+  assert.deepEqual(out.pagination, inner.pagination);
+  assert.deepEqual(out.products[0], inner.products[0]);
+  assert.equal(catalogItems(out).length, 10);
+  assert.equal(out.products.length, 11);
+});
+
+test('a native answer that aliases `results` to `products` keeps the alias; a failed answer is not dressed', async () => {
+  const products = [OWN_ROW];
+  const aliased = deepFreeze({ products, results: products, total: 1 });
+  const a = buildView({ inner: innerSurface({ search_catalog: aliased }) });
+  const out = await a.view.callTool('search_catalog', nativeSearch);
+  assert.equal(out.results, out.products);
+  assert.equal(out.products.length, 11);
+  for (const failed of [deepFreeze({ status: 'error', products: [] }), deepFreeze({ success: false, products: [] }), deepFreeze({ error: 'x' })]) {
+    const b = buildView({ inner: innerSurface({ search_catalog: failed }) });
+    assert.equal(await b.view.callTool('search_catalog', nativeSearch), failed);
+    assert.equal(b.cap.info[0].reason, 'answer_not_a_list');
+  }
+});
+
+test('a later page, a synthetic call, a withheld or empty query and an unpriced market are not served', async () => {
+  const cases = [
+    ['mcp', { ...nativeSearch, page: 2 }, 'not_first_page'],
+    ['ucp', { catalog: { ...ucpSearch.catalog, pagination: { cursor: 'c2' } } }, 'not_first_page'],
+    ['mcp', { query: '555 123 4567', market: 'US' }, 'query_scrubbed_empty'],
+    ['mcp', { query: QUERY, market: 'ZZ' }, 'market_unpriced'],
+  ];
+  for (const [dialect, args, reason] of cases) {
+    const answer = dialect === 'ucp' ? ucpAnswer() : nativeAnswer();
+    const { view, searchCalls, cap } = buildView({ dialect, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', args), answer, reason);
+    assert.equal(searchCalls.length, 0, reason);
+    assert.equal(cap.info[0].reason, reason);
+  }
+  // Synthetic: unchanged and not even logged (eval traffic is not a partner's call).
+  const answer = nativeAnswer();
+  const syn = buildView({ synthetic: true, inner: innerSurface({ search_catalog: answer }) });
+  assert.equal(await syn.view.callTool('search_catalog', nativeSearch), answer);
+  assert.equal(syn.searchCalls.length, 0);
+  assert.equal(syn.cap.info.length, 0);
+  // The query kill switch the server injects withholds this search too.
+  serveMod.resetServeAgentIdsForTest();
+  const calls = [];
+  const cap = captureLog();
+  const serve = serveMod.createGlobalCatalogServe({
+    env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED }, log: cap.log, queryWithheld: () => true,
+    search: async (a) => { calls.push(a); return []; },
+  });
+  const withheld = serveMod.globalCatalogServeSurface(innerSurface({ search_catalog: answer }), { serve, invokeContext: authAs(LISTED) });
+  assert.equal(await withheld.callTool('search_catalog', nativeSearch), answer);
+  assert.equal(calls.length, 0);
+  assert.equal(cap.info[0].reason, 'query_withheld');
+  // No market named: the doors' own assumed market, US.
+  const us = buildView();
+  await us.view.callTool('search_catalog', { query: QUERY });
+  assert.equal(us.searchCalls[0].market, 'US');
+});
+
+// --- 3. who counts -----------------------------------------------------------------------------------------------
+
+test('an agent not on the list gets nothing, whatever it names in its arguments, context or session', async () => {
+  const forgedArgs = { ...nativeSearch, agent_id: LISTED, agentId: LISTED, x_agent_id: LISTED };
+  const forgedCtx = { agent_id: LISTED, agentId: LISTED, headers: { 'x-agent-id': LISTED }, invokeAuth: { agent_id: LISTED } };
+  const contexts = [
+    authAs(OTHER),                                          // another authenticated agent
+    () => null,                                             // no auth context (test bypass, a call outside a request)
+    authAs(LISTED, { auth_mode: 'mcp_oauth' }),             // an OAuth caller: no agent id of its own
+    authAs(LISTED, { auth_mode: 'test_bypass' }),
+    authAs(LISTED, { auth_mode: 'checkout_token' }),
+    authAs(LISTED, { auth_degraded: true }),                // an emergency fallback identity
+    authAs(`${LISTED} `),                                   // not the exact id
+    () => { throw new Error('context unreadable'); },
+  ];
+  for (const context of contexts) {
+    const answer = nativeAnswer();
+    const { view, searchCalls, cap } = buildView({ context, inner: innerSurface({ search_catalog: answer }) });
+    const out = await view.callTool('search_catalog', forgedArgs, forgedCtx);
+    assert.equal(out, answer);
+    assert.equal(searchCalls.length, 0);
+    assert.equal(cap.info.length, 0, 'an unlisted call is not even logged');
+  }
+});
+
+test('the list: only agent ids count; anything else is ignored with ONE warning per value, naming how many', async () => {
+  serveMod.resetServeAgentIdsForTest();
+  const warns = [];
+  const warn = (f, m) => warns.push({ ...f, m });
+  const raw = ` ${LISTED} , not-an-agent, agent_XYZ, ${OTHER},agent_12, https://x.example.com ,`;
+  const ids = serveMod.serveAgentIds({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: raw }, { warn });
+  assert.deepEqual([...ids].sort(), [LISTED, OTHER].sort());
+  serveMod.serveAgentIds({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: raw }, { warn });
+  serveMod.serveAgentIds({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: `${LISTED}` }, { warn });
+  serveMod.serveAgentIds({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: raw }, { warn });
+  assert.equal(warns.length, 1, 'one warning for that value, however often it is read');
+  assert.equal(warns[0].ignored, 4);
+  assert.equal(warns[0].kept, 2);
+  assert.equal(JSON.stringify(warns).includes('not-an-agent'), false, 'never the entries themselves');
+  // The off spellings the sandbox accepts read as nobody.
+  for (const v of ['', 'off', 'false', '0']) assert.equal(serveMod.serveAgentIds({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: v }).size, 0, v);
+  // The id the backend mints (`agent_` + 16 hex) is the shape.
+  assert.match(LISTED, serveMod.AGENT_ID_RE);
+  assert.doesNotMatch('agent_0123456789ABCDEF', serveMod.AGENT_ID_RE);
+  // The agent is read from the auth context alone.
+  assert.equal(serveMod.servedAgentIdOf({ auth_mode: 'api_key', agent_id: LISTED }), LISTED);
+  assert.equal(serveMod.servedAgentIdOf({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: true }), null);
+  assert.equal(serveMod.servedAgentIdOf({ auth_mode: 'mcp_oauth', agent_id: LISTED }), null);
+});
+
+// --- 4. failures keep the answer, within the deadline ------------------------------------------------------------
+
+test('a catalog timeout gives the unchanged answer within the deadline, and the call is aborted', async () => {
+  let signal;
+  const hang = (args) => { signal = args.signal; return new Promise(() => {}); };
+  const answer = nativeAnswer();
+  const { view, cap } = buildView({ search: hang, deadlineMs: 60, inner: innerSurface({ search_catalog: answer }) });
+  const t0 = Date.now();
+  const out = await view.callTool('search_catalog', nativeSearch);
+  const elapsed = Date.now() - t0;
+  assert.equal(out, answer);
+  assert.ok(elapsed >= 50 && elapsed < 1000, `${elapsed} ms`);
+  assert.equal(signal.aborted, true);
+  assert.equal(cap.info[0].reason, 'timeout');
+});
+
+test('the default deadline is 1.5 s from the call\'s start, own search time included', async () => {
+  assert.equal(serveMod.SERVE_DEADLINE_MS, 1500);
+  const answer = nativeAnswer();
+  // Our own search takes 400 ms; the catalog never answers: the door answers at about 1.5 s, not 1.9 s.
+  const slowInner = innerSurface({ search_catalog: () => new Promise((r) => setTimeout(() => r(answer), 400)) });
+  const { view } = buildView({ search: () => new Promise(() => {}), inner: slowInner });
+  const t0 = Date.now();
+  assert.equal(await view.callTool('search_catalog', nativeSearch), answer);
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed >= 1400 && elapsed < 1850, `${elapsed} ms`);
+});
+
+test('a catalog error (rate limit, unauthorized, unavailable, a throw) gives the unchanged answer', async () => {
+  const { HostCommerceError } = await import('../mcp-server/src/hostCommerceError.js');
+  const errors = [
+    [new HostCommerceError('SHOPIFY_CATALOG_RATE_LIMITED', 'x'), 'rate_limited'],
+    [new HostCommerceError('SHOPIFY_CATALOG_UNAUTHORIZED', 'x'), 'unauthorized'],
+    [new HostCommerceError('SHOPIFY_CATALOG_UNAVAILABLE', 'x'), 'unavailable'],
+    [new Error('boom'), 'error'],
+  ];
+  for (const [error, reason] of errors) {
+    const answer = nativeAnswer();
+    const { view, cap } = buildView({ search: async () => { throw error; }, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', nativeSearch), answer, reason);
+    assert.equal(cap.info[0].reason, reason);
+  }
+  // A search that throws synchronously, and an unreadable answer from the real client.
+  const sync = buildView({ search: () => { throw new Error('sync'); } });
+  assert.equal(catalogItems(await sync.view.callTool('search_catalog', nativeSearch)).length, 0);
+  const bad = clientMod.createHostShopifyCatalogClient({ env: {}, profileUrl: 'https://agent.example.com/p', fetchImpl: async () => new Response('nope', { status: 502 }) });
+  const unreadable = buildView({ search: (a) => bad.search(a) });
+  const answer = await unreadable.view.callTool('search_catalog', nativeSearch);
+  assert.equal(catalogItems(answer).length, 0);
+  assert.equal(unreadable.cap.info[0].reason, 'unavailable');
+});
+
+test('an inner failure is rethrown untouched; the catalog result is dropped', async () => {
+  const boom = new Error('inner failed');
+  const { view } = buildView({ inner: innerSurface({ search_catalog: boom }) });
+  await assert.rejects(view.callTool('search_catalog', nativeSearch), (e) => e === boom);
+});
+
+test('bounds: the breaker opens after 3 failures (at once on a 429) and skips the catalog; the in-flight cap holds', async () => {
+  const { HostCommerceError } = await import('../mcp-server/src/hostCommerceError.js');
+  let calls = 0;
+  const failing = buildView({ search: async () => { calls += 1; throw new HostCommerceError('SHOPIFY_CATALOG_UNAVAILABLE', 'x'); } });
+  for (let i = 0; i < 5; i += 1) await failing.view.callTool('search_catalog', nativeSearch);
+  assert.equal(calls, 3);
+  assert.deepEqual(failing.cap.info.map((l) => l.reason), ['unavailable', 'unavailable', 'unavailable', 'breaker_open', 'breaker_open']);
+  let limited = 0;
+  const rate = buildView({ search: async () => { limited += 1; throw new HostCommerceError('SHOPIFY_CATALOG_RATE_LIMITED', 'x'); } });
+  for (let i = 0; i < 3; i += 1) await rate.view.callTool('search_catalog', nativeSearch);
+  assert.equal(limited, 1);
+  // In flight: four searches held open; a fifth call is not searched.
+  const release = [];
+  const held = buildView({ search: () => new Promise((r) => release.push(() => r([]))) });
+  const pending = Array.from({ length: 5 }, () => held.view.callTool('search_catalog', nativeSearch));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(release.length, serveMod.SERVE_MAX_IN_FLIGHT);
+  release.forEach((r) => r());
+  await Promise.all(pending);
+  assert.deepEqual(held.cap.info.map((l) => l.reason).sort(), ['in_flight_cap', 'no_results', 'no_results', 'no_results', 'no_results']);
+  assert.equal(held.serve.stateForTest().inFlight, 0);
+});
+
+// --- 5. other tools ----------------------------------------------------------------------------------------------
+
+test('get_offers, recommend_products and get_product are unchanged for a listed agent; nothing is searched', async () => {
+  const answers = {
+    search_catalog: nativeAnswer(),
+    get_offers: deepFreeze({ signals: [{ value: { url: 'https://shop-a.example.com/products/x', price: 10 } }], metadata: {} }),
+    recommend_products: deepFreeze({ signals: [{ value: { product: { product_id: 'sig_1' } } }], metadata: {} }),
+    get_product: deepFreeze({ product: { product_id: 'sig_1', title: 'One' } }),
+  };
+  for (const dialect of ['mcp', 'ucp']) {
+    const { view, searchCalls, cap } = buildView({ dialect, inner: innerSurface(answers) });
+    for (const tool of ['get_offers', 'recommend_products', 'get_product']) {
+      assert.equal(await view.callTool(tool, { query: QUERY, product_id: 'sig_1', need: QUERY, market: 'US' }), answers[tool], `${dialect} ${tool}`);
+    }
+    assert.equal(searchCalls.length, 0);
+    assert.equal(cap.info.length, 0);
+  }
+});
+
+// --- 6. the shadow lane ------------------------------------------------------------------------------------------
+
+test('the shadow still observes every partner call (listed or not), and always the door\'s own answer', async () => {
+  for (const context of [authAs(OTHER), authAs(LISTED), () => null]) {
+    const observed = [];
+    const lane = { observe: (r) => { observed.push(r); return { reason: 'scheduled' }; } };
+    const answer = nativeAnswer();
+    const shadowView = shadowMod.globalCatalogShadowSurface(innerSurface({ search_catalog: answer }), { dialect: 'mcp', lane, isSynthetic: () => false });
+    const { view } = buildView({ context, inner: shadowView });
+    const out = await view.callTool('search_catalog', nativeSearch);
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].normalValue, answer, 'the shadow sees the inner answer, not the appended items');
+    assert.equal(observed[0].query, QUERY);
+    assert.equal(out.products[0], answer.products[0]);
+  }
+});
+
+// --- 7. the guard: a catalog item never reaches a field our purchase path reads as known or priced -----------------
+
+test('guard: no catalog item, from the real client through the real view, carries a field the purchase path reads as known or priced', async () => {
+  const { view } = buildView();
+  const items = catalogItems(await view.callTool('search_catalog', nativeSearch));
+  assert.equal(items.length, 10);
+  // The fields the purchase path takes as known: start_purchase's own arguments (minus nothing), get_product's and
+  // the UCP checkout's ids, offer and variant refs, and every price spelling our readers take.
+  const KNOWN = new Set([
+    ...Object.keys(purchase.START_PURCHASE_INPUT_SCHEMA.properties),
+    'id', 'sku_id', 'offer_id', 'offer_ref', 'variant_ref', 'pivota_signature_id', 'product_group_id',
+    'price', 'currency', 'unit_price', 'unit_price_minor', 'amount', 'price_range', 'variants', 'checkout_url',
+    'in_stock', 'availability', 'commerce_verification', 'execution_spec', 'live_read',
+  ]);
+  for (const item of items) {
+    for (const key of Object.keys(item)) assert.equal(KNOWN.has(key), false, `item.${key}`);
+    for (const v of item.catalog_variants) for (const key of Object.keys(v)) assert.equal(KNOWN.has(key), false, `variant.${key}`);
+    // The real consumers, fed the item as a row or as arguments:
+    //   start_purchase refuses it: no shown price it would bind, no catalog ids, no exact variant;
+    const problems = purchase.startPurchaseArgumentProblems({ ...item, idempotency_key: 'k'.repeat(32), quantity: 1 }).map((p) => p.field);
+    for (const field of ['expected_unit_price_minor', 'expected_currency', 'product_url']) assert.ok(problems.includes(field), `${field}: ${problems}`);
+    //   prepare_purchase (the live read) needs the variant the buyer chose: the item names none it would take;
+    const prepareFields = Object.keys(purchaseLink.prepareTool({}).inputSchema.properties);
+    assert.deepEqual(prepareFields.filter((f) => Object.hasOwn(item, f)).sort(), ['merchant_domain', 'product_url'], 'the lookup keys only');
+    //   the UCP shaper publishes no product from it (no id, no price), the public projector reads no price, the
+    //   variant readers and checkout's own variant reader find no variant, and the price log reads it as unpriced.
+    assert.equal(shaper.shapeUcpProduct(item).product, undefined);
+    const summary = projection.productSummary(item);
+    assert.equal(summary ? summary.price ?? null : null, null, 'no price');
+    assert.equal(summary ? summary.product_id ?? null : null, null, 'no product id');
+    assert.deepEqual(variantIds.realVariantsOf(item), []);
+    assert.deepEqual(buyerIntake.variantIdsFromProductRead({ product: item }), []);
+    assert.equal(priceFacts.priceFactOf(item).priced, false);
+  }
+});
+
+// --- 8. nothing kept, nothing logged, wiring ----------------------------------------------------------------------
+
+test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
+  const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
+  assert.deepEqual(specs, ['../../src/services/catalogSearchQuery.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src), false);
+  const { view, serve } = buildView();
+  await view.callTool('search_catalog', nativeSearch);
+  for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
+});
+
+test('wiring: outermost on exactly the /mcp and /ucp/mcp adapters, with the door\'s own auth context, never elsewhere', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
+  const calls = [...src.matchAll(/globalCatalogServeSurface\(/g)].map((m) => m.index);
+  assert.equal(calls.length, 2);
+  const fnOf = (index) => {
+    const names = [...src.slice(0, index).matchAll(/\nasync function (\w+)\(/g)];
+    return names[names.length - 1][1];
+  };
+  assert.deepEqual(calls.map(fnOf), ['getCommerceRemoteMcpAdapter', 'getCommerceUcpMcpAdapter']);
+  assert.match(src, /createRemoteMcpAdapter\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(/);
+  assert.match(src, /createRemoteMcpAdapter\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{/);
+  // The agent comes from the invoke auth context the door built after verifying the key.
+  const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
+  assert.match(opts, /invokeContext: getInvokeAuthContext,/);
+  assert.match(opts, /isSynthetic: isSyntheticCall,/);
+  // Only the server imports the view; the /commerce/mcp host connector does not know it.
+  for (const rel of ['mcp-server/src/hostCatalog.js', 'mcp-server/src/hostShopifyCatalogClient.js', 'mcp-server/src/hostShopifyOffers.js',
+    'mcp-server/src/publicReadToolSurface.js', 'mcp-server/src/commerceToolSurface.js']) {
+    assert.equal(fs.readFileSync(path.join(ROOT, rel), 'utf8').includes('globalCatalogServe'), false, rel);
+  }
+});
+
+test('sandbox: the partner sandbox refuses the setting by name', () => {
+  const sandbox = require('../src/config/sandbox');
+  assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS'));
+});

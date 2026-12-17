@@ -1,0 +1,504 @@
+// THE SHOPIFY GLOBAL CATALOG, SERVED TO LISTED PARTNER AGENTS (SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS, default empty).
+//
+// Owner decision (2026-12-17): a partner agent the owner names may receive Shopify Global Catalog search results through
+// our MCP, on these conditions: our Shopify credentials are never shared; nothing is kept beyond the request (details at
+// most 24 h, price and availability at most 10 min: this module keeps NOTHING, so both hold trivially); Shopify's
+// shcgid / shclid and the variant ids travel exactly as returned; no standing index of Shopify ids; and buying goes
+// through our existing live purchase path, where the store's own page decides price and variant and exclusions, blocks
+// and the buyer passkey apply.
+//
+// WHO. Only an agent whose AUTHENTICATED id is listed in SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS (comma-separated, read
+// per call). The id is read from the door's own invoke auth context (src/server.js INVOKE_AUTH_CONTEXT, built from
+// req.invokeAuth after the API key was verified), never from a header, an argument or the session context a caller
+// sends. Only an API-key identity that is not degraded counts (an OAuth caller has no agent id; an emergency
+// fallback identity is not the partner's). Only entries of the backend's agent id shape (`agent_` + lower-case hex:
+// pivota-backend mints `agent_` + secrets.token_hex(8)) count; any other entry is ignored with ONE warning per
+// distinct setting value, naming only how many entries were ignored. A synthetic call (our own eval traffic) is never
+// served. Unset or empty: this view calls the inner surface and returns its answer as it is (the same object).
+//
+// WHERE AND WHAT. The two authenticated partner MCP doors (/mcp and /ucp/mcp), OUTERMOST on each (src/server.js), so
+// every view inside, the shadow included, sees the door's own answer. `search_catalog` ONLY, first page only.
+// get_offers, recommend_products, get_product and every other tool pass straight through. For a served call:
+//   - ONE Global Catalog search for the same query (scrubbed by src/services/catalogSearchQuery.js, as every catalog
+//     search is; the query kill switch the server injects as `queryWithheld` sends none) and market (none named: US,
+//     the doors' own assumed market), in the market's currency, started BESIDE the door's own search;
+//   - a hard deadline of SERVE_DEADLINE_MS from the call's start: a timeout, an error, an open breaker or a full
+//     in-flight cap means no catalog rows and the answer exactly as the inner surface gave it;
+//   - the catalog items are APPENDED after our own products, never interleaved, a product page our own rows already
+//     name dropped (host and path, see pageKeyOf), at most SERVE_MAX_ITEMS;
+//   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written.
+//
+// THE ITEM (catalogItemsOf): one per catalog product and seller, marked `source: "shopify_global_catalog"`, with the
+// store's product page as returned (`product_url`, the page the buyer would buy from), its host (`merchant_domain`),
+// `shcgid` / `shclid` as returned, and the variants with `shopify_variant_id` exactly as returned. It carries NONE of
+// the fields our purchase path reads as known or priced: no product_id, merchant_id, variant_id, offer or variant ref,
+// id, price, currency, unit price or expected price, and no checkout link. Price and availability are information only
+// (`catalog_list_price`, `catalog_available`, `price_is_informational: true`): the live read at purchase decides.
+//
+// THE CLIENT. The /commerce/mcp host connector's Shopify catalog client (./hostShopifyCatalogClient.js: its fixed
+// endpoint, token, profile, variant validation and shcgid/shclid check), a SEPARATE instance the server builds on the
+// first served call, so this lane's 429 back-off never changes /commerce/mcp. The credentials stay inside that client.
+//
+// BOUNDS (per process): SERVE_MAX_IN_FLIGHT catalog calls at a time; a breaker that skips the catalog for
+// SERVE_BREAKER_OPEN_MS after SERVE_BREAKER_FAILURES failures in a row (at once on a 429); the client's own Retry-After.
+//
+// LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
+// reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
+
+import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
+import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
+import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
+
+const { scrubQuery, hasProductWords } = catalogSearchQuery;
+
+export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
+export const SERVE_SOURCE = "shopify_global_catalog";
+export const SERVED_TOOL = "search_catalog";
+export const SERVE_DEADLINE_MS = 1500;
+export const SERVE_MAX_ITEMS = 10;
+export const SERVE_SEARCH_LIMIT = 10;
+export const SERVE_MAX_VARIANTS = 20;
+export const SERVE_MAX_IN_FLIGHT = 4;
+export const SERVE_BREAKER_FAILURES = 3;
+export const SERVE_BREAKER_OPEN_MS = 60 * 1000;
+// The backend's agent id: `agent_` + secrets.token_hex(8) (16 lower-case hex). Older ids of the same form with a
+// longer or shorter hex part are accepted; nothing else is.
+export const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
+export const HOW_TO_BUY = "Shopify Global Catalog result, for information only: not a quote. Buying reads the store's own page "
+  + "(product_url, with the numeric variant), which decides price, variant and availability.";
+const DEFAULT_MARKET = "US";
+const EVENT = "shopify_global_catalog_serve";
+const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
+
+const EMPTY = Object.freeze(new Set());
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const text = (v, max = 220) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+
+// --- who is served -----------------------------------------------------------------------------------------------
+
+let parsedRaw = null;
+let parsedIds = EMPTY;
+const warnedRaw = new Set();
+
+/**
+ * The listed agent ids, read from the setting (per call; parsed once per distinct value). Entries not of the agent id
+ * shape are ignored with ONE warning per distinct value, naming only how many. Never throws.
+ */
+export function serveAgentIds(env = process.env, { warn } = {}) {
+  const raw = env && typeof env[SERVE_AGENTS_FLAG] === "string" ? env[SERVE_AGENTS_FLAG] : "";
+  if (!raw.trim()) return EMPTY;
+  if (raw === parsedRaw) return parsedIds;
+  const entries = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const ids = new Set(entries.filter((s) => AGENT_ID_RE.test(s)));
+  const ignored = entries.filter((s) => !AGENT_ID_RE.test(s)).length;
+  if (ignored > 0 && !warnedRaw.has(raw)) {
+    if (warnedRaw.size > 64) warnedRaw.clear();
+    warnedRaw.add(raw);
+    try {
+      if (typeof warn === "function") {
+        warn({ event: WARN_EVENT, flag: SERVE_AGENTS_FLAG, ignored, kept: ids.size },
+          `${SERVE_AGENTS_FLAG}: ${ignored} entr${ignored === 1 ? "y is" : "ies are"} not an agent id and ignored`);
+      }
+    } catch { /* a log failure changes nothing */ }
+  }
+  parsedRaw = raw;
+  parsedIds = Object.freeze(ids);
+  return parsedIds;
+}
+
+/** Tests only: forget the parsed setting and the warnings already given. */
+export function resetServeAgentIdsForTest() {
+  parsedRaw = null;
+  parsedIds = EMPTY;
+  warnedRaw.clear();
+}
+
+/**
+ * The agent this call is served as: the door's own verified API-key identity (the invoke auth context), or null. Not
+ * an OAuth identity (it has no agent id), not a degraded one, never anything the caller sent.
+ */
+export function servedAgentIdOf(context) {
+  if (!isObj(context)) return null;
+  if (context.auth_mode !== "api_key" || context.auth_degraded === true) return null;
+  const id = typeof context.agent_id === "string" ? context.agent_id : "";
+  return AGENT_ID_RE.test(id) ? id : null;
+}
+
+/** The search a `search_catalog` call names, per dialect: query, market, first page. Read only. */
+export function searchRequestOf(toolArgs, dialect) {
+  const args = isObj(toolArgs) ? toolArgs : {};
+  if (dialect === "ucp") {
+    const catalog = isObj(args.catalog) ? args.catalog : {};
+    const context = isObj(catalog.context) ? catalog.context : {};
+    const pagination = isObj(catalog.pagination) ? catalog.pagination : {};
+    return {
+      query: typeof catalog.query === "string" ? catalog.query : "",
+      market: typeof context.address_country === "string" ? context.address_country : "",
+      firstPage: !(typeof pagination.cursor === "string" && pagination.cursor !== ""),
+    };
+  }
+  const page = Number(args.page || 1);
+  return {
+    query: typeof args.query === "string" ? args.query : "",
+    market: typeof args.market === "string" ? args.market : "",
+    firstPage: !(page > 1),
+  };
+}
+
+// --- the items -----------------------------------------------------------------------------------------------------
+
+const ATTRIBUTION_VALUE_RE = /^[A-Za-z0-9._~%-]{1,200}$/;
+
+/** `shcgid` / `shclid` as they appear in a URL or id query: the raw substrings, never decoded. */
+export function attributionOf(value) {
+  if (typeof value !== "string") return {};
+  const q = value.indexOf("?");
+  if (q < 0) return {};
+  const hash = value.indexOf("#", q);
+  const out = {};
+  for (const part of value.slice(q + 1, hash < 0 ? undefined : hash).split("&")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq);
+    const raw = part.slice(eq + 1);
+    if ((key === "shcgid" || key === "shclid") && !(key in out) && ATTRIBUTION_VALUE_RE.test(raw)) out[key] = raw;
+  }
+  return out;
+}
+
+function httpsUrl(value) {
+  if (typeof value !== "string" || value.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(value)) return null;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && !u.username && !u.password ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The store page a catalog variant names, as returned, when it is on that variant's seller; else null. */
+function pageUrlOf(v) {
+  const u = httpsUrl(v && v.url);
+  if (!u) return null;
+  const host = canonicalReapMerchantDomain(u.hostname);
+  const sellerHosts = [canonicalReapMerchantDomain(v.seller && v.seller.domain), canonicalReapMerchantDomain(httpsUrl(v.seller && v.seller.url)?.hostname)];
+  return host && sellerHosts.includes(host) ? v.url : null;
+}
+
+const listPriceOf = (v) => (isObj(v && v.price) && Number.isSafeInteger(v.price.amount) && v.price.amount >= 0
+  && typeof v.price.currency === "string" && /^[A-Z]{3}$/.test(v.price.currency)
+  ? { amount_minor: v.price.amount, currency: v.price.currency } : null);
+const availableOf = (v) => (isObj(v && v.availability) && typeof v.availability.available === "boolean" ? v.availability.available : null);
+const variantLabelOf = (v) => text(v && v.title)
+  || text((Array.isArray(v && v.options) ? v.options : []).map((o) => (isObj(o) ? text(o.label) : null)).filter(Boolean).join(" / "));
+
+function sellerKeyOf(v) {
+  return canonicalReapMerchantDomain(v && v.seller && v.seller.domain)
+    || canonicalReapMerchantDomain(httpsUrl(v && v.seller && v.seller.url)?.hostname)
+    || null;
+}
+
+/**
+ * The catalog client's products -> the served items, in the catalog's order: one per product and seller that names
+ * a store page. PURE. See THE ITEM above for what an item carries and never carries.
+ */
+export function catalogItemsOf(products, { observedAt = null } = {}) {
+  const items = [];
+  for (const product of Array.isArray(products) ? products : []) {
+    if (!isObj(product) || !Array.isArray(product.variants)) continue;
+    const bySeller = new Map();
+    for (const v of product.variants) {
+      if (!isObj(v)) continue;
+      const key = sellerKeyOf(v);
+      if (!key) continue;
+      if (!bySeller.has(key)) bySeller.set(key, []);
+      bySeller.get(key).push(v);
+    }
+    for (const variants of bySeller.values()) {
+      const lead = variants.find((v) => pageUrlOf(v));
+      if (!lead) continue;
+      const productUrl = pageUrlOf(lead);
+      const leadIdAsReturned = typeof lead.source_id === "string" ? lead.source_id : lead.id;
+      const shown = variants.slice(0, SERVE_MAX_VARIANTS).map((v) => {
+        const idAsReturned = typeof v.source_id === "string" ? v.source_id : (typeof v.id === "string" ? v.id : null);
+        const page = pageUrlOf(v);
+        return {
+          shopify_variant_id: idAsReturned,
+          title: variantLabelOf(v),
+          ...(page ? { product_url: page } : {}),
+          ...attributionOf(page || ""),
+          ...attributionOf(idAsReturned || ""),
+          catalog_list_price: listPriceOf(v),
+          catalog_available: availableOf(v),
+        };
+      });
+      items.push({
+        source: SERVE_SOURCE,
+        title: text(product.title) || variantLabelOf(lead),
+        merchant_domain: new URL(productUrl).hostname.toLowerCase(),
+        product_url: productUrl,
+        ...attributionOf(productUrl),
+        ...attributionOf(leadIdAsReturned || ""),
+        catalog_list_price: listPriceOf(lead),
+        catalog_available: availableOf(lead),
+        catalog_variants: shown,
+        observed_at: observedAt,
+        price_is_informational: true,
+        how_to_buy: HOW_TO_BUY,
+      });
+    }
+  }
+  return items;
+}
+
+// --- dedupe and append ---------------------------------------------------------------------------------------------
+
+// Fields of our own rows that name a page. Images, media and tracking links do not.
+const PAGE_KEY_RE = /(?:^|_)(?:url|link)$/i;
+const NOT_A_PAGE_KEY_RE = /image|media|img|thumb|logo|icon|affiliate|tracking|redirect|profile/i;
+const PRODUCTS_SEGMENT_RE = /\/products\/([^/]+)\/?$/i;
+
+/**
+ * A product page's identity for the dedupe: the host (lower case, www. folded) and the path (lower case, no trailing
+ * slash; a Shopify `/products/<handle>` path reduced to that, so a collection or locale prefix still matches). Null
+ * when it is not an http(s) URL.
+ */
+export function pageKeyOf(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return null;
+  let u;
+  try { u = new URL(value); } catch { return null; }
+  const host = u.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  if (!host) return null;
+  let path = u.pathname.toLowerCase();
+  const m = PRODUCTS_SEGMENT_RE.exec(path);
+  path = m ? `/products/${m[1]}` : path.replace(/\/+$/, "");
+  return `${host}${path}`;
+}
+
+/** The page keys our own rows name (bounded walk, read only). */
+export function ownPageKeys(rows) {
+  const out = new Set();
+  const seen = new Set();
+  const walk = (x, depth) => {
+    if (depth > 6 || x === null || typeof x !== "object" || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const v of x.slice(0, 200)) walk(v, depth + 1); return; }
+    for (const [k, v] of Object.entries(x)) {
+      if (typeof v === "string") {
+        if (PAGE_KEY_RE.test(k) && !NOT_A_PAGE_KEY_RE.test(k)) {
+          const key = pageKeyOf(v);
+          if (key) out.add(key);
+        }
+      } else if (v && typeof v === "object") {
+        walk(v, depth + 1);
+      }
+    }
+  };
+  try { walk(rows, 0); } catch { /* a partial set is still a set */ }
+  return out;
+}
+
+/**
+ * The answer with the catalog items APPENDED after its own products, as a NEW object (the inner answer is never
+ * written). A page our rows already name, or one an earlier item named, is dropped; at most SERVE_MAX_ITEMS are kept.
+ * An answer that is not a successful product list is returned as it is.
+ * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
+ */
+export function withCatalogItems(value, items) {
+  const listed = isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error";
+  if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
+  const seen = ownPageKeys(value.products);
+  const kept = [];
+  let duplicates = 0;
+  for (const item of items) {
+    if (kept.length >= SERVE_MAX_ITEMS) break;
+    const key = pageKeyOf(item && item.product_url);
+    if (!key || seen.has(key)) { duplicates += 1; continue; }
+    seen.add(key);
+    kept.push(item);
+  }
+  if (kept.length === 0) return { value, appended: 0, duplicates, listed };
+  const products = [...value.products, ...kept];
+  const out = { ...value, products };
+  // A native answer may alias `results` to `products`: keep the alias.
+  if (Array.isArray(value.results) && value.results === value.products) out.results = products;
+  return { value: out, appended: kept.length, duplicates, listed };
+}
+
+// --- the serve step ------------------------------------------------------------------------------------------------
+
+const ERROR_REASONS = Object.freeze({
+  SHOPIFY_CATALOG_RATE_LIMITED: "rate_limited",
+  SHOPIFY_CATALOG_UNAUTHORIZED: "unauthorized",
+  SHOPIFY_CATALOG_UNAVAILABLE: "unavailable",
+  INVALID_ARGUMENTS: "invalid_arguments",
+});
+const BREAKER_REASONS = Object.freeze(new Set(["timeout", "rate_limited", "unauthorized", "unavailable", "error"]));
+
+/**
+ * One process's serve step. `search` is the catalog client's search ({ query, market, currency, limit, signal } ->
+ * products). `env`, `now`, `deadlineMs` and `maxInFlight` are injectable for tests.
+ */
+export function createGlobalCatalogServe({
+  search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld,
+} = {}) {
+  const envOf = () => (typeof env === "function" ? env() : env) || process.env;
+  let inFlight = 0;
+  let failures = 0;
+  let openUntilMs = 0;
+
+  const warn = (fields, msg) => { try { if (log && typeof log.warn === "function") log.warn(fields, msg); } catch { /* nothing */ } };
+  const info = (fields, msg) => { try { if (log && typeof log.info === "function") log.info(fields, msg); } catch { /* nothing */ } };
+  const line = (plan, fields) => info({
+    event: EVENT, agent_id: plan.agentId, dialect: plan.dialect, catalog_items: 0, appended: 0, duplicates: 0,
+    latency_ms: null, ...fields,
+  }, "shopify global catalog serve");
+
+  function noteOutcome(reason) {
+    if (reason === "ok") { failures = 0; return; }
+    if (!BREAKER_REASONS.has(reason)) return;
+    failures += 1;
+    if (reason === "rate_limited" || failures >= SERVE_BREAKER_FAILURES) {
+      openUntilMs = now() + SERVE_BREAKER_OPEN_MS;
+      failures = 0;
+    }
+  }
+
+  /**
+   * Whether this call is served: null (pass straight through, nothing logged) unless the tool is search_catalog,
+   * the list is non-empty and the authenticated agent is on it. For a listed agent, a call that is not served is
+   * logged with why and returns null too. `agentId` and `synthetic` are thunks, read only when the list is non-empty.
+   */
+  function plan({ toolName, toolArgs, dialect, agentId, synthetic }) {
+    if (toolName !== SERVED_TOOL) return null;
+    const ids = serveAgentIds(envOf(), { warn });
+    if (ids.size === 0) return null;
+    const id = typeof agentId === "function" ? agentId() : null;
+    if (!id || !ids.has(id)) return null;
+    const door = dialect === "ucp" ? "ucp" : "mcp";
+    if (typeof synthetic === "function" && synthetic() === true) return null;
+    const skip = (reason) => { line({ agentId: id, dialect: door }, { reason }); return null; };
+    const request = searchRequestOf(toolArgs, door);
+    if (!request.firstPage) return skip("not_first_page");
+    if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
+    const prepared = scrubQuery(request.query);
+    if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
+    const asked = String(request.market || "").trim().toUpperCase();
+    const market = asked || DEFAULT_MARKET;
+    const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
+    if (!currency) return skip("market_unpriced");
+    return { agentId: id, dialect: door, query: prepared.text, market, currency, startedAtMs: now() };
+  }
+
+  /** ONE catalog search for the plan, bounded by the deadline. Never rejects. */
+  function start(p) {
+    if (now() < openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
+    if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
+    if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
+    inFlight += 1;
+    const controller = new AbortController();
+    let call;
+    try {
+      call = Promise.resolve(search({
+        query: p.query, market: p.market, currency: p.currency, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+      }));
+    } catch (error) {
+      call = Promise.reject(error);
+    }
+    const answered = call.then(
+      (products) => ({ reason: "ok", products }),
+      (error) => ({ reason: ERROR_REASONS[error && error.code] || "error" }),
+    );
+    answered.then(() => { inFlight -= 1; });
+    let timer;
+    const late = new Promise((resolve) => {
+      // Not unref'd: a caller is waiting on it (it is cleared as soon as the search answers).
+      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, deadlineMs - (now() - p.startedAtMs)));
+    });
+    return Promise.race([answered, late]).then((r) => {
+      clearTimeout(timer);
+      if (r.reason === "timeout") { try { controller.abort(); } catch { /* nothing */ } }
+      noteOutcome(r.reason);
+      return { ...r, latencyMs: Math.max(0, now() - p.startedAtMs) };
+    });
+  }
+
+  /** The inner answer with the catalog items appended (a new object), or the inner answer itself. Never throws. */
+  async function finish(value, p, pending) {
+    let r;
+    try { r = await pending; } catch { r = { reason: "error", latencyMs: null }; }
+    try {
+      if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
+      const items = catalogItemsOf(r.products, { observedAt: new Date(now()).toISOString() });
+      const merged = withCatalogItems(value, items);
+      const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
+      line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
+      return merged.value;
+    } catch {
+      return value;
+    }
+  }
+
+  function stateForTest() { return { inFlight, failures, openUntilMs }; }
+
+  return { plan, start, finish, stateForTest };
+}
+
+let defaultServe = null;
+/** The process's serve step (one in-flight cap and breaker for both doors), built on first use. */
+export function defaultGlobalCatalogServe(options = {}) {
+  if (!defaultServe) defaultServe = createGlobalCatalogServe(options);
+  return defaultServe;
+}
+/** Tests only: forget the process's serve step. */
+export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
+
+/**
+ * The door view: a view of a door's tool surface that serves the catalog to listed agents (see the header). For
+ * every other call it calls the inner surface and returns its answer as it is; an inner failure is rethrown untouched.
+ *
+ * @param {object} surface  a door's tool surface ({ tools, callTool, ... })
+ * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
+ *           isSynthetic?: () => boolean, queryWithheld?: () => boolean }} options
+ */
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld } = {}) {
+  if (!surface || typeof surface.callTool !== "function") {
+    throw new Error("globalCatalogServeSurface requires a surface with callTool");
+  }
+  const door = dialect === "ucp" ? "ucp" : "mcp";
+  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld });
+  const view = {};
+  const descriptors = Object.getOwnPropertyDescriptors(surface);
+  delete descriptors.callTool;
+  delete descriptors.tools;
+  Object.defineProperties(view, descriptors);
+  Object.defineProperty(view, "tools", { enumerable: true, get: () => surface.tools });
+  Object.defineProperty(view, "callTool", {
+    enumerable: true,
+    value: async function callTool(toolName, toolArgs, ...rest) {
+      let p = null;
+      let step = null;
+      try {
+        step = serveOf();
+        p = step.plan({
+          toolName,
+          toolArgs,
+          dialect: door,
+          agentId: () => {
+            try { return servedAgentIdOf(typeof invokeContext === "function" ? invokeContext() : null); } catch { return null; }
+          },
+          synthetic: () => {
+            try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; }
+          },
+        });
+      } catch {
+        p = null;
+      }
+      if (!p) return surface.callTool(toolName, toolArgs, ...rest);
+      const pending = step.start(p);
+      const value = await surface.callTool(toolName, toolArgs, ...rest);
+      return step.finish(value, p, pending);
+    },
+  });
+  return Object.freeze(view);
+}
