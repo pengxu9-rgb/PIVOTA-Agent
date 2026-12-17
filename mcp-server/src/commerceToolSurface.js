@@ -19,7 +19,7 @@ import {
   guestBrowserGatewayOn, linkRail, PREPARE_PURCHASE, prepareTool, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink,
   withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
-import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire } from "./toolValidationError.js";
+import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -2634,6 +2634,7 @@ export function toToolError(error) {
     body.detail = {reason:"ucp_reap_attempt_retired",reconciliation_id:error.detail.reconciliation_id};
     body.recovery = "the original attempt is permanently closed; explicitly start a new checkout with a fresh idempotency_key";
   }
+  purchaseRefusalWire(error, body);
   // PARTNER_DOOR_ONE_PRODUCT_ID's read refusals: the reason is our own vocabulary (snake_case, never a request
   // value), and for PRODUCT_NOT_SERVABLE it is the serving gate's reason code, the fact the code exists to carry.
   if (error instanceof PivotaCommerceError

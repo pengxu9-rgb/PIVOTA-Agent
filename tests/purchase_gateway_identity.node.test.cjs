@@ -215,6 +215,11 @@ test('AgenPaz policy is private to identified storefront links, never passed thr
     await client.startPurchase({ ...start, expected_currency: 'CAD' });
     await client.preparePurchase({ ...prepareBody, market_country: 'CA' });
     await client.preparePurchase({ ...prepareBody, variant_id: undefined });
+    await client.preparePurchase({ ...prepareBody, variant_id: 'SKU-123' });
+    for (const [path, variant_id, quantity] of [['/product-page/kit', '00', 1], ['/shop/item', 'sku', 2],
+      ['/cart/item', 'sku', 1], ['/product/simple/', '../../x', 1]]) {
+      await client.preparePurchase({ ...prepareBody, product_url: 'https://shop.example' + path, variant_id, quantity });
+    }
     for (const [i, call] of rec.calls.entries()) {
       assert.equal(call.headers[header], token && i < 2 ? 'guest-browser-v5' : undefined);
       assert.equal(call.headers[header.toLowerCase()], undefined);
