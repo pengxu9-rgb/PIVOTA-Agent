@@ -273,6 +273,33 @@ export function purchaseLinkSelector(args) {
   return selector;
 }
 
+// The backend binds a dynamic proof to the exact product URL host. Shopify's request
+// merchant is the same host with one www. folded. Keep both spellings only for that
+// validated URL: folding the response itself would also allow an unsolicited alias.
+function matchesPreparedHost(host, selector, guest) {
+  return host === selector.merchant_domain ||
+    (guest && host === "www." + selector.merchant_domain && host === new URL(selector.product_url).hostname);
+}
+
+// A live Shopify selection can include up to 50 picker options. The chosen variant
+// is proved by its own node and may be outside that page. Never choose from this list,
+// publish it as the selection, or let it contradict the exact variant's proof.
+function validVariantPage(page, selected) {
+  if (!Array.isArray(page) || !page.length || page.length > 50) return false;
+  const seen = new Set();
+  const label = s => typeof s === "string" && s.length > 0 && s.length <= 255 && !/[\x00-\x1f\x7f]/.test(s);
+  for (const v of page) {
+    if (!v || Object.keys(v).length !== 6 || typeof v.variant_id !== "string" || !/^[1-9][0-9]{0,19}$/.test(v.variant_id)
+        || seen.has(v.variant_id) || (v.variant_title !== null && !label(v.variant_title))
+        || v.currency !== selected.currency || !Number.isSafeInteger(v.unit_price_minor) || v.unit_price_minor <= 0
+        || typeof v.available !== "boolean" || !Array.isArray(v.options)
+        || !v.options.every(o => o && Object.keys(o).length === 2 && label(o.name) && label(o.value))) return false;
+    if (v.variant_id === selected.variant_id && (!v.available || v.unit_price_minor !== selected.unit_price_minor)) return false;
+    seen.add(v.variant_id);
+  }
+  return true;
+}
+
 export async function preparePurchase(args, client, hosted = false) {
   const selector = purchaseLinkSelector(args);
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
@@ -294,10 +321,13 @@ export async function preparePurchase(args, client, hosted = false) {
     throw unavailable();
   }
   if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
-  const { product_name, variant_title, ...core } = result.selection;
+  const { product_name, variant_title, variants, ...core } = result.selection;
+  const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = witness.readSelectionWitness(core);
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
-  if (!selection || selection.merchant_domain !== selector.merchant_domain || selection.variant_id !== selector.variant_id
+  if (!selection || !matchesPreparedHost(selection.merchant_domain, selector, guest)
+      || (variants !== undefined && (!guest || !validVariantPage(variants, selection)))
+      || selection.variant_id !== selector.variant_id
       || selection.quantity !== body.quantity || selection.market !== body.market_country
       || !LINK_MARKETS.currencies.includes(selection.currency)
       || !name(product_name) || !name(variant_title)) throw unavailable();
