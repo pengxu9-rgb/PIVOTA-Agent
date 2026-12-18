@@ -80,6 +80,20 @@ const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS
 // A leaked browser keeps this process alive after the last test. Once every test has reported,
 // exit with the run's own status rather than wait for it; a clean run has already exited.
 test.after(() => { setTimeout(() => process.exit(), 3000).unref(); });
+// Start with the sandboxed readiness check, as on a cold service. This lets
+// Chromium initialize under its readiness budget before the 1.8s request limit.
+browserTest('the readiness probe launches a sandboxed Chromium and reuses a fresh success', async () => {
+  const { chromium } = require('playwright');
+  const launches = [];
+  const spy = { launch: options => { launches.push(options); return chromium.launch(options); } };
+  const runner = createRunner({ chromium: spy, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
+  assert.equal(await runner.health(), true);
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].chromiumSandbox, true);
+  assert.equal(launches[0].proxy.bypass, '<-loopback>');
+});
+
 for (const htmlForm of [false, true]) browserTest('real Chromium maintains the HttpOnly cart and one-time adoption ' + htmlForm, async () => {
   const f = fixture({ htmlForm });
   const proof = await f.inspect();
@@ -259,18 +273,6 @@ browserTest('four held partner sessions do not block an inspect; a fifth booking
     for (const s of adopted) await s.close();
   }
   await settled(f.runner, { active: 0, held: 0, maxActive: 4, maxHeld: 4 });
-});
-
-browserTest('the readiness probe launches a sandboxed Chromium and reuses a fresh success', async () => {
-  const { chromium } = require('playwright');
-  const launches = [];
-  const spy = { launch: options => { launches.push(options); return chromium.launch(options); } };
-  const runner = createRunner({ chromium: spy, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
-  assert.equal(await runner.health(), true);
-  assert.equal(await runner.health(), true);
-  assert.equal(launches.length, 1);
-  assert.equal(launches[0].chromiumSandbox, true);
-  assert.equal(launches[0].proxy.bypass, '<-loopback>');
 });
 
 // Synthetic forms run against intercepted responses only, including checkout replay.
