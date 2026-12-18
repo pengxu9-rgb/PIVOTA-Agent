@@ -492,8 +492,9 @@ test('the view is wired at the /mcp adapter only; no other door, and nothing bel
   const server = read('src/server.js');
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
   // Under the Shopify Global Catalog shadow view (globalCatalogShadowDoor.js), which answers as what it wraps, and the
-  // outermost listed-agent serve view (globalCatalogServeDoor.js), which touches search_catalog only.
-  assert.match(server, /createRemoteMcpAdapter\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\)/);
+  // outermost listed-agent serve view (globalCatalogServeDoor.js), which touches search_catalog only, under the
+  // outermost recall serve view (mcp-server/src/recallServeDoor.js), which also touches search_catalog only.
+  assert.match(server, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\)/);
   // The UCP door projects the bare surface (under the same outer shadow view).
   assert.match(server, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);/);
   assert.equal(server.includes('AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED') && !server.includes('process.env.AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED'), true, 'named in a comment, read nowhere in the server');
