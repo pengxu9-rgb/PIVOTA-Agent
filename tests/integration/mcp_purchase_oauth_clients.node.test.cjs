@@ -59,6 +59,12 @@ test.before(async () => {
   const purchases = base + '/agent/v2/commerce/purchases';
   test.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push({ url, ...init });
+    if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
+      return Response.json({ product_read: {
+        merchant_domain: item.merchant_domain, product_url: item.product_url, variant_id: item.variant_id,
+        market: 'US', currency: 'USD', observed_price_minor: 1234, available: true, product_name: 'Sample', source: 'ucp',
+      } });
+    }
     await new Promise(resolve => setImmediate(resolve));
     if (refusal && (url === purchases || url === purchases + '/prepare')) {
       return Response.json(refusal.body, { status: refusal.status });
@@ -366,4 +372,30 @@ test('partner discovery and markets never widen any hosted OAuth grant', async t
     assert.equal(calls.length, before);
     assert.equal((await rpc(token, 'prepare_purchase', prepare)).consent_version, start.consent_version);
   }
+});
+
+test('product reads require a bound OAuth grant and work without a buyer page for every approved client', async () => {
+  const name = 'read_storefront_product';
+  const args = { product_url: item.product_url, variant_id: item.variant_id };
+  const saved = { ...process.env };
+  try {
+    assert.ok(!(await rpc(await sign('chatgpt'))).some(t => t.name === name));
+    Object.assign(process.env, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1', AGENPAZ_PRODUCT_READ_ENABLED: '1',
+      AGENPAS_CONSENT_ENABLED: '0' });
+    const other = await sign('unbound');
+    assert.ok(!(await rpc(other)).some(t => t.name === name));
+    assert.ok((await rpc(other, name, args)).error);
+    assert.equal(calls.length, 0);
+    await Promise.all(clients.map(async id => {
+      const token = await sign(id);
+      const tools = await rpc(token);
+      assert.ok(tools.find(t => t.name === name).annotations.readOnlyHint);
+      assert.ok(!tools.some(t => t.name === 'prepare_purchase'));
+      assert.equal((await rpc(token, name, args)).product.observed_price_minor, 1234);
+      const req = calls.find(c => c.headers['X-API-Key'] === 'fixture-' + id);
+      assert.equal(req.headers['X-Pivota-Purchase-OAuth'], token);
+      assert.ok(req.url.endsWith('/prepare'));
+    }));
+    assert.equal(calls.length, clients.length);
+  } finally { process.env = saved; }
 });

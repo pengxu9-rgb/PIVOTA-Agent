@@ -86,6 +86,47 @@ async function fixture(t, overrides = {}, gatewayIdentity) {
   return { state, surface, call, error, m };
 }
 
+test('read one public product independently of purchase and consent settings', async t => {
+  const name = 'read_storefront_product';
+  const { surface, state, call } = await fixture(t, {
+    ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1', AGENPAS_CONSENT_ENABLED: '0',
+    AGENT_PURCHASE_LINK_ENABLED: '0', ORCHESTRATED_PURCHASE_TOOL_ENABLED: '0',
+  }, policyIdentity);
+  assert.equal(surface.isCommerceTool(name, 'ucp'), false);
+  assert.equal(surface.isCommerceTool('prepare_purchase'), false);
+  assert.ok(surface.tools.find(tool => tool.name === name).annotations.readOnlyHint);
+  const args = { product_url: pdp, variant_id: 'item-2' };
+  const product = { ...args, merchant_domain: link.merchant_domain, market: 'US', currency: 'USD', source: 'ucp',
+    available: false, product_name: 'Sample', observed_price_minor: 1234 };
+  state.prepare = [200, { product_read: product }];
+  assert.deepEqual(await call(name, args), { product, readable: true, can_start_purchase: false,
+    checkout_readiness: 'not_checked', payment_readiness: 'not_checked' });
+  assert.equal(state.calls[0].headers[policyHeader], 'guest-browser-v5');
+  assert.deepEqual(state.calls[0].body, { ...args, purpose: 'product_read', item_source: 'cart_link',
+    merchant_domain: link.merchant_domain, quantity: 1, market_country: 'US' });
+  assert.equal((await call(name, { product_url: pdp })).product.variant_id, args.variant_id);
+  assert.ok(!Object.hasOwn(state.calls[1].body, 'variant_id'));
+  for (const bad of [{ product_url: pdp + '?a=1' }, { product_url: 'https://shop.example/cart/add' },
+    { variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' }]) {
+    await assert.rejects(call(name, { ...args, ...bad }));
+  }
+  await assert.rejects(call(name, args, {}));
+  assert.equal(state.calls.length, 2);
+  for (const bad of [{ variant_id: 'other' }, { available: 1 }, { currency: 'CAD' }, { observed_price_minor: 1.5 },
+    { consent_version: 'unexpected' }, { checkout_url: pdp }, { product_name: '<script>' }]) {
+    state.prepare = [200, { product_read: { ...product, ...bad } }];
+    await assert.rejects(call(name, args));
+  }
+  state.prepare = [200, { selection, execution_rail: 'a2a' }];
+  await assert.rejects(call(name, args));
+  state.prepare = [409, { detail: { error: 'row_variant_unverified' } }];
+  assert.equal((await call(name, args)).readable, false);
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+  process.env.AGENPAZ_PRODUCT_READ_ENABLED = '0';
+  assert.ok(!surface.tools.some(t => t.name === name));
+  await assert.rejects(call(name, args), { name: 'UnknownToolError' });
+});
+
 test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL LISTING; only the gateway dials refuse a URL call', async t => {
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);

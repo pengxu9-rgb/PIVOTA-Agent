@@ -25,7 +25,7 @@ export function storeLimitError(result, op) {
 
 export function purchaseRefusalWire(error, body) {
   const detail = error.detail;
-  if (!detail || !["prepare_purchase", "start_purchase"].includes(detail.op)) return;
+  if (!detail || !["prepare_purchase", "start_purchase", "read_storefront_product"].includes(detail.op)) return;
   const start = detail.op === "start_purchase";
   if (error instanceof ToolValidationError && error.code === "STORE_CHECK_RATE_LIMITED"
       && detail.reason === storeRefusal.LIMIT && storeRefusal.validDelay(detail.retry_after_seconds)) {

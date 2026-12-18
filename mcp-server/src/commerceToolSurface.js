@@ -19,6 +19,7 @@ import {
   guestBrowserGatewayOn, linkRail, PREPARE_PURCHASE, prepareTool, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink,
   withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
+import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
@@ -581,6 +582,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const ctx = buildContext(sessionContext);
       if (!ctx.user_ref || !ctx.acp_session_id) throw new IdentityRequiredError();
       return sanitizeResult(await previewMerchantQuote(toolArgs, ctx), { handoffAllowed: false });
+    }
+    if (dialect === TOOL_DIALECTS.mcp && toolName === READ_PRODUCT && readEnabled(orchestratedPurchase?.createClient)) {
+      if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
+      assertDeclaredArguments({ id: READ_PRODUCT, mcp: READ_PRODUCT }, toolArgs, readTool.inputSchema);
+      requireLinkPurchaseIdentity(buildContext(sessionContext), sessionContext);
+      return sanitizeResult(await readStorefrontProduct(toolArgs, orchestratedPurchase.createClient), { handoffAllowed: false });
     }
     if (dialect === TOOL_DIALECTS.mcp && toolName === PREPARE_PURCHASE && productLinksEnabled()) {
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
@@ -1294,6 +1301,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   }
 
   function isCommerceTool(name, dialect) {
+    if (name === READ_PRODUCT) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && readEnabled(orchestratedPurchase?.createClient);
     if (name === CREATE_BASKET) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && basketEnabled();
     if (name === CREATE_PRODUCT_SELECTION) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productSelectionEnabled();
     if (name === PREPARE_PURCHASE) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productLinksEnabled();
@@ -1315,6 +1323,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const purchases = linkStart ? [prepareTool(), linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
+      if (readEnabled(orchestratedPurchase?.createClient)) purchases.push(readTool);
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
       const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
