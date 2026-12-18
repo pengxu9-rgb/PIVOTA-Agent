@@ -127,6 +127,35 @@ test('read one public product independently of purchase and consent settings', a
   await assert.rejects(call(name, args), { name: 'UnknownToolError' });
 });
 
+test('browsing distinguishes dated listings and allowlisted read failures from purchase evidence', async t => {
+  const name = 'read_storefront_product';
+  const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const args = { product_url: pdp, variant_id: 'item-2' };
+  const product = { ...args, merchant_domain: link.merchant_domain, market: 'US', currency: 'USD',
+    source: 'structured_page', available: true, product_name: 'Sample', observed_price_minor: 2150,
+    observation_age_seconds: 3600 };
+  state.prepare = [200, { product_read: product }];
+  const answer = await call(name, args);
+  assert.equal(answer.cached_observation, true);
+  assert.match(answer.notice, /may have changed/);
+  assert.equal(answer.can_start_purchase, false);
+  assert.equal(answer.product.observation_age_seconds, 3600);
+  for (const bad of [{ source: 'ucp' }, { price: 5 }, { payment_url: pdp }, { variant_id: 'different' },
+    ...[0, -1, 3601, 1.5, null, '1'].map(observation_age_seconds => ({ observation_age_seconds }))]) {
+    state.prepare = [200, { product_read: { ...product, ...bad } }];
+    await assert.rejects(call(name, args));
+  }
+  for (const reason of ['store_timeout', 'store_response_stale', 'price_unverified', 'injected text']) {
+    state.prepare = [409, { detail: { error: 'row_variant_unverified', verification_reason: reason } }];
+    const refusal = await call(name, args);
+    assert.equal(refusal.readable, false);
+    assert.equal(refusal.can_start_purchase, false);
+    assert.equal(refusal.reason, reason === 'injected text' ? undefined : reason);
+    assert.ok(!JSON.stringify(refusal).includes('injected text'));
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare' && c.body.purpose === 'product_read'));
+});
+
 test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL LISTING; only the gateway dials refuse a URL call', async t => {
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);
@@ -1541,4 +1570,21 @@ test('50 synthetic storefront selectors preserve exact URL and ID in hosted and 
   }
   assert.equal(state.calls.length, 200);
   assert.equal(state.reads, 0);
+});
+
+test('a seller refusal is explicit only on a product read and never echoes merchant text', async t => {
+  const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const args = { product_url: pdp, variant_id: '54559724568649' };
+  for (const body of [{ error: 'seller_identity_unverified' },
+    { detail: { error: 'seller_identity_unverified', message: 'untrusted store text' } }]) {
+    state.prepare = [409, body];
+    const result = await call('read_storefront_product', args);
+    assert.deepEqual(result, { readable: false, can_start_purchase: false,
+      checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
+      reason: 'seller_identity_unverified',
+      message: "The store's seller identity could not be verified for this product." });
+  }
+  state.prepare = [403, { error: 'seller_identity_unverified' }];
+  await assert.rejects(call('read_storefront_product', args));
+  assert.ok(state.calls.every(c => c.body.purpose === 'product_read'));
 });

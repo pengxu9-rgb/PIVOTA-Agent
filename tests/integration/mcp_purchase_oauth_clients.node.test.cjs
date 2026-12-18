@@ -60,9 +60,11 @@ test.before(async () => {
   test.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push({ url, ...init });
     if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
+      const { merchant_domain, product_url, variant_id } = JSON.parse(init.body);
       return Response.json({ product_read: {
-        merchant_domain: item.merchant_domain, product_url: item.product_url, variant_id: item.variant_id,
-        market: 'US', currency: 'USD', observed_price_minor: 1234, available: true, product_name: 'Sample', source: 'ucp',
+        merchant_domain, product_url, variant_id,
+        market: 'US', currency: 'USD', observed_price_minor: 1234, available: true, product_name: 'Sample',
+        ...(variant_id === item.variant_id ? { source: 'structured_page', observation_age_seconds: 570 } : { source: 'ucp' }),
       } });
     }
     await new Promise(resolve => setImmediate(resolve));
@@ -391,11 +393,23 @@ test('product reads require a bound OAuth grant and work without a buyer page fo
       const tools = await rpc(token);
       assert.ok(tools.find(t => t.name === name).annotations.readOnlyHint);
       assert.ok(!tools.some(t => t.name === 'prepare_purchase'));
-      assert.equal((await rpc(token, name, args)).product.observed_price_minor, 1234);
+      const read = await rpc(token, name, args);
+      assert.equal(read.product.observed_price_minor, 1234);
+      assert.equal(read.product.observation_age_seconds, 570);
+      assert.equal(read.cached_observation, true);
+      assert.equal(read.can_start_purchase, false);
+      const exact = { product_url: 'https://shop.example/products/the-quilted-quarter-zip-1',
+        variant_id: '54559724568649', market_country: 'US' };
+      const catalog = await rpc(token, name, exact);
+      assert.equal(catalog.product.variant_id, exact.variant_id);
+      assert.equal(catalog.product.product_url, exact.product_url);
+      assert.equal(catalog.product.source, 'ucp');
+      assert.equal(catalog.cached_observation, undefined);
+      assert.equal(catalog.can_start_purchase, false);
       const req = calls.find(c => c.headers['X-API-Key'] === 'fixture-' + id);
       assert.equal(req.headers['X-Pivota-Purchase-OAuth'], token);
       assert.ok(req.url.endsWith('/prepare'));
     }));
-    assert.equal(calls.length, clients.length);
+    assert.equal(calls.length, 2 * clients.length);
   } finally { process.env = saved; }
 });
