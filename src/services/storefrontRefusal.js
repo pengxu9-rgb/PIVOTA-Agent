@@ -19,6 +19,49 @@ const VERIFICATION_MESSAGES = Object.freeze({
   checkout_disabled: 'The checkout method for this item is disabled.',
 });
 
+// Only these fixed phrases and actions may reach a buyer. Return new arrays so
+// downstream callers cannot change another session's choices.
+function buyerGuidance(reason) {
+  const base = { verified: false, can_start_purchase: false };
+  switch (reason) {
+    case LIMIT:
+      return { ...base, suggestion: 'Give me a moment.', next_actions: ['retry_after'] };
+    case 'out_of_stock':
+      return { ...base, suggestion: 'That size or colour is sold out at this store.',
+        next_actions: ['choose_variant', 'find_other_sellers'] };
+    case 'variant_mismatch':
+    case 'product_ambiguous':
+    case 'product_url_mismatch':
+      return { ...base, suggestion: "Which size or colour do you want? Or share the product's own page link.",
+        next_actions: ['choose_variant', 'ask_product_link'] };
+    case 'store_timeout':
+    case 'store_response_stale':
+    case 'store_response_invalid':
+    case 'store_response_too_large':
+    case 'price_unverified':
+      return { ...base, suggestion: "I couldn't confirm the current price just now.",
+        next_actions: ['retry_after', 'find_other_sellers'] };
+    case 'checkout_unverified':
+    case 'checkout_disabled':
+    case 'payment_method_unsupported':
+    case 'product_metadata_invalid':
+      return { ...base, suggestion: "I can't buy from this store for you yet.",
+        next_actions: ['find_other_sellers', 'buy_on_store_site'] };
+    default:
+      return null;
+  }
+}
+
+function previewGuidance(guidance) {
+  if (guidance?.next_actions[0] === 'retry_after' && guidance.next_actions.length > 1) {
+    return ' Recheck with prepare_purchase at most once after waiting, then look for other sellers.';
+  }
+  if (guidance?.next_actions.includes('buy_on_store_site')) {
+    return ' Try get_offers or get_alternatives before suggesting the store site.';
+  }
+  return '';
+}
+
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const validDelay = n => Number.isSafeInteger(n) && n >= 1 && n <= 86400;
 const verificationMessage = reason => typeof reason === 'string' && Object.hasOwn(VERIFICATION_MESSAGES, reason)
@@ -53,4 +96,4 @@ function readStoreCheckDelay(body) {
   return validDelay(delay) ? delay : null;
 }
 
-module.exports = { LIMIT, validDelay, verificationMessage, readVerificationReason, readStoreCheckDelay };
+module.exports = { buyerGuidance, previewGuidance, LIMIT, validDelay, verificationMessage, readVerificationReason, readStoreCheckDelay };

@@ -131,6 +131,7 @@ test('default off, native only; both purchase flags, consent and usable A2A page
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);
   assert.ok(offered('prepare_purchase').annotations.readOnlyHint);
+  assert.match(offered('prepare_purchase').description, /Never call start_purchase without a verified selection/);
   assert.ok(offered('start_purchase').inputSchema.properties.product_url);
   assert.equal(surface.isCommerceTool('prepare_purchase'), true);
   assert.equal(surface.isCommerceTool('prepare_purchase', 'ucp'), false);
@@ -1013,7 +1014,11 @@ test('guest-browser gateway flag off (unset, 0, false, empty, other words): tool
     else process.env[GUEST_FLAG] = value;
     // 1. Listing: prepare_purchase whole, start_purchase's link fields, with and without hosted shipping.
     const listed = name => surface.tools.find(tool => tool.name === name);
-    assert.equal(JSON.stringify(listed('prepare_purchase')), JSON.stringify(PRE_LANE_PREPARE), label);
+    // The approved safety sentence is the only change to the pre-lane listing.
+    assert.equal(JSON.stringify(listed('prepare_purchase')), JSON.stringify({
+      ...PRE_LANE_PREPARE, description: PRE_LANE_PREPARE.description +
+        ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.',
+    }), label);
     const fields = () => { const p = listed('start_purchase').inputSchema.properties; return { merchant_domain: p.merchant_domain, product_url: p.product_url }; };
     assert.equal(listed('start_purchase').inputSchema.properties.collect_shipping?.type, 'boolean', label);
     assert.equal(JSON.stringify(fields()), JSON.stringify(PRE_LANE_LINK_FIELDS), label);
@@ -1086,9 +1091,10 @@ test('ChatGPT and partner discovery, witnesses and signed calls retain exact sto
     const consent = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version } : {};
     state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
     for (const [path, variant_id] of [
-      ['/breadboard-mini.html', 'PRT-12043'], ['/measuring-cup.htm', '000135'],
-      ['/product-page/honey-soap', '364215376135191'], ['/product-page/vinyl-decal-set', 'KRP01076'],
-      ['/product-page/soap-dish', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c'], ['/shop/p/sticker', 'SQ1200745'],
+      ['/example-item.html', 'SKU-10112'], ['/sample-item.htm', '000716'],
+      ['/Example-Item-4', 'ID-Blue-4'], ['/item-category/item-47', 'SKU0047'],
+      ['/product-page/item-20', '777777777777720'], ['/product-page/sample-kit', 'ABC00021'],
+      ['/product-page/item-22', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000022'], ['/shop/p/sticker', 'SK1000025'],
       ['/a/b/c/d/e/f/pd/Kit', 'a_B-01'], ['/shop/Serum.phtml', 'A'.repeat(64)], ['/product/item/', 'aB-21'],
     ]) {
       const product_url = 'https://www.shop.example' + path;
@@ -1122,8 +1128,12 @@ test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric na
     for (const variant_id of [null, 12, [], '0', '_-00', ' leading', 'a.b', 'a/b', 'x\n', 'a'.repeat(65)]) {
       assert.equal((await error(name, { ...base, product_url, variant_id })).code, 'INVALID_ARGUMENTS');
     }
-    for (const path of ['/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
+    for (const path of ['/products/Simple', '/products/simple/', '/products/-simple', '/products/simple-',
+      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?utm_campaign=x',
+      '/collections/face/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
       '/shop/GraphQL', '/session/item/x', '/product-page/ADD_TO_CART', '/profile/sku/1', '/item/login.htm',
+      '/art-tools/Checkout-Now', '/admin-tools/Mixed-Case', '/delete-item/Gift-Box', '/sign-in/Some-Product',
+      '/art-tools/Mixed-Case?token=x', '/Art-Tools/%2FBrush-Kit', '/art-tools/brush-kits/Big-Blue',
       '/catalog/PaymentS', '/product-page/x?variant=other', '/dp/name?token=x', '/listing/x#auth',
       '/user/pd/a', '/catalog/a/b/c/d/e/f/g/h', '/goods/' + 'x'.repeat(194)]) {
       assert.equal((await error(name, { ...base, product_url: 'https://shop.example' + path, variant_id: 'Sku-1' })).code,
@@ -1138,10 +1148,80 @@ test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric na
   for (const path of ['pd', 'DP', 'listing', 'buy', 'sku', 'product-detail', 'goods', 'catalog']) {
     await call('prepare_purchase', { ...prepare, product_url: 'https://shop.example/' + path + '/test' });
   }
-  for (const [sent, returned] of [['AbCd', 'abcd'], ['000135', '135']]) {
+  for (const [sent, returned] of [['AbCd', 'abcd'], ['000716', '135']]) {
     state.prepare = [200, { selection: { ...selection, variant_id: returned }, execution_rail: 'a2a' }];
     assert.equal((await error('prepare_purchase', { ...prepare, product_url, variant_id: sent })).code, 'MERCHANT_UNAVAILABLE');
   }
+});
+
+test('bare shared product routes preserve page SKUs only on an exact US purchase link', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'www.shop.example', product_url = 'https://' + merchant_domain + '/products/sample-item';
+  for (const hosted of [false, true]) {
+    const ctx = { ...session, hosted_purchase: hosted };
+    const consent = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version } : {};
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    for (const variant_id of ['000716', 'SKU-1']) {
+      const selector = { product_url, variant_id };
+      for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+        const abroad = name === 'prepare_purchase' ? { market_country: 'CA' }
+          : { expected_currency: 'CAD', shipping_address: { ...start.shipping_address, country: 'CA' } };
+        const before = state.calls.length;
+        for (const change of [{ quantity: 2 }, abroad, { product_url: product_url + '?variant=' + variant_id }]) {
+          await error(name, { ...args, ...selector, ...change }, ctx);
+        }
+        assert.equal(state.calls.length, before);
+      }
+      const exact = { ...selection, merchant_domain, variant_id, variant_title: null };
+      state.prepare = [200, { execution_rail: 'a2a', selection: exact, ...consent }];
+      const preview = await call('prepare_purchase', { ...prepare, ...selector }, ctx);
+      assert.equal(preview.selection.variant_id, variant_id);
+      assert.equal(preview.selection.merchant_domain, merchant_domain);
+      await call('start_purchase', { ...start, ...selector, idempotency_key: 'proof-' + hosted + '-' + variant_id }, ctx);
+      for (const route of ['prepare', 'create']) {
+        const sent = state.calls.filter(c => c.route === route).at(-1);
+        assert.equal(sent.headers[policyHeader], 'guest-browser-v5');
+        assert.equal(sent.body.merchant_domain, merchant_domain);
+        assert.equal(sent.body.variant_id, variant_id);
+        assert.equal(sent.body.product_url, product_url);
+      }
+      state.prepare[1].selection = { ...exact, variants: [{ variant_id: '1', currency: 'USD', options: [],
+        available: true, unit_price_minor: 1234, variant_title: null }] };
+      await error('prepare_purchase', { ...prepare, ...selector }, ctx);
+    }
+  }
+  process.env[GUEST_FLAG] = '0';
+  assert.equal((await error('prepare_purchase', { ...prepare, product_url, variant_id: 'SKU-1' })).code, 'INVALID_ARGUMENTS');
+});
+
+test('a Shopify picker never silently becomes a single storefront product', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'www.shop.example', product_url = 'https://' + merchant_domain + '/products/glow';
+  const option = { variant_id: 'SKU-1', variant_title: null, available: true, currency: 'USD',
+    unit_price_minor: 1234, options: [] };
+  const options = { storefront_page: true, merchant_domain, market: 'US', currency: 'USD', quantity: 1,
+    product_name: 'Glow', variants: [option] };
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  const found = await call('prepare_purchase', { product_url });
+  assert.equal(found.status, 'selection_required');
+  assert.deepEqual(found.variants, [option]);
+  assert.equal(found.selection, undefined);
+  assert.equal(found.storefront_page, undefined);
+  for (const path of ['/products/Glow', '/products/glow/', '/en-us/products/glow', '/collections/test/products/glow',
+    '/products/glow?utm_source=x', '/shop/glow']) {
+    await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
+  }
+  const { storefront_page, ...untagged } = options;
+  for (const reply of [untagged, { ...options, storefront_page: false }, { ...options, merchant_domain: 'shop.example' },
+    { ...options, variants: [option, { ...option, variant_id: 'SKU-2' }] },
+    { ...options, variants: [{ ...option, variant_title: 'Red' }] },
+    { ...options, variants: [{ ...option, options: [{ name: 'Shade', value: 'Red' }] }] }]) {
+    state.prepare[1].options = reply;
+    await error('prepare_purchase', { product_url });
+  }
+  state.prepare[1].options = { ...options, market: 'CA', currency: 'CAD', variants: [{ ...option, currency: 'CAD' }] };
+  await error('prepare_purchase', { product_url, market_country: 'CA' });
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
 });
 
 test('only bounded, consistent store check 429s carry retry guidance on a product link', async t => {
@@ -1158,7 +1238,8 @@ test('only bounded, consistent store check 429s carry retry guidance on a produc
       const { error } = await rpc(name, args);
       assert.equal(error.code, 'STORE_CHECK_RATE_LIMITED');
       assert.equal(error.retriable, true);
-      assert.deepEqual(error.detail, { reason, retry_after_seconds: 600 });
+      assert.deepEqual(error.detail, { reason, retry_after_seconds: 600, verified: false,
+        can_start_purchase: false, suggestion: 'Give me a moment.', next_actions: ['retry_after'] });
       assert.match(error.recovery, /retry_after_seconds/);
       if (key === 'create') assert.match(error.recovery, /get_order.*same idempotency_key/);
       assert.equal(state.calls.length, before + 1);
@@ -1189,6 +1270,21 @@ test('verification reasons survive prepare and start without echoing untrusted b
         const failure = await error(name, args);
         assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
         assert.equal(failure.detail.verification_reason, verification_reason);
+        assert.equal(failure.detail.verified, false);
+        assert.equal(failure.detail.can_start_purchase, false);
+        assert.ok(failure.detail.suggestion);
+        const actions = failure.detail.next_actions;
+        if (verification_reason === 'out_of_stock') {
+          assert.deepEqual(actions, ['choose_variant', 'find_other_sellers']);
+        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(verification_reason)) {
+          assert.deepEqual(actions, ['choose_variant', 'ask_product_link']);
+        } else if (verification_reason.startsWith('store_') || verification_reason === 'price_unverified') {
+          assert.deepEqual(actions, ['retry_after', 'find_other_sellers']);
+          assert.match(failure.recovery, /at most once/);
+        } else {
+          assert.deepEqual(actions, ['find_other_sellers', 'buy_on_store_site']);
+          assert.match(failure.recovery, /get_offers or get_alternatives/);
+        }
         assert.equal(failure.detail.refusal_code ?? failure.detail.reason, reason);
         assert.match(failure.recovery, /prepare_purchase/);
         if (key === 'create') assert.match(failure.recovery, /get_order/);
@@ -1198,6 +1294,8 @@ test('verification reasons survive prepare and start without echoing untrusted b
       state[key] = [409, { error: reason, verification_reason }];
       const failure = await error(name, args);
       assert.equal(failure.detail.verification_reason, undefined);
+      assert.equal(failure.detail.suggestion, undefined);
+      assert.equal(failure.detail.next_actions, undefined);
       assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor/);
     }
   }
@@ -1361,7 +1459,7 @@ test('URL-only US storefront discovery binds one verified item and preserves the
     await error('prepare_purchase', { product_url });
   }
   assert.equal(state.calls.length, 0);
-  for (const variant_id of ['000135', 'Seed_0001', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
+  for (const variant_id of ['000716', 'Seed_0001', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000022']) {
     option.variant_id = variant_id;
     const result = await call('prepare_purchase', initial);
     assert.equal(result.status, 'selection_required');
@@ -1401,4 +1499,46 @@ test('API key market and shipping schemas follow flag changes without reimportin
     const { customer_email, shipping_address, ...rest } = start;
     assert.equal(checkout({ ...rest, collect_shipping: true, expected_currency: 'CAD' }), false);
   }
+});
+
+test('50 synthetic storefront selectors preserve exact URL and ID in hosted and partner preview calls', async t => {
+  const cases = require('./fixtures/agenpaz-preview-50.json');
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  assert.equal(new Set(cases.map(c => c.product_url)).size, 50);
+  assert.equal(new Set(cases.map(c => new URL(c.product_url).hostname)).size, 41);
+  assert.ok(cases.every(c => new URL(c.product_url).hostname.endsWith('.example')));
+  for (const hosted of [true, false]) {
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    const context = { ...session, hosted_purchase: hosted };
+    for (const row of cases) {
+      const { product_url, variant_id } = row;
+      const merchant_domain = new URL(product_url).hostname;
+      const args = { ...prepare, product_url, variant_id, merchant_domain };
+      assert.equal(typeof variant_id, 'string');
+      {
+        // A different synthetic price forces the surface to use the fresh response.
+        const consent = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: 'fixture-1' } : {};
+        const proof = { ...selection, variant_id, merchant_domain, unit_price_minor: 137 };
+        state.prepare = [200, { execution_rail: 'a2a', selection: proof, ...consent }];
+        const result = await call('prepare_purchase', args, context);
+        assert.equal(result.selection.variant_id, variant_id, row.case);
+        assert.equal(result.selection.unit_price_minor, 137, row.case);
+        assert.equal(result.consent_version, consent.consent_version, row.case);
+      }
+      {
+        // Formerly blocked paths should now reach verification. A refusal
+        // supplied there must never be presented as a purchase selection.
+        state.prepare = [409, { error: 'row_variant_unverified', verification_reason:
+          'checkout_unverified' }];
+        const failure = await error('prepare_purchase', args, context);
+        assert.equal(failure.code, 'OPERATION_NOT_ALLOWED', row.case);
+      }
+      const latest = state.calls.at(-1);
+      assert.equal(latest.route, 'prepare');
+      assert.equal(latest.body.product_url, product_url, row.case);
+      assert.equal(latest.body.variant_id, variant_id, row.case);
+    }
+  }
+  assert.equal(state.calls.length, 200);
+  assert.equal(state.reads, 0);
 });

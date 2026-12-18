@@ -21,7 +21,7 @@ function magentoPath(action, input, parent) {
 
 const demandware = /^\/on\/demandware\.store\/Sites-[a-zA-Z0-9_-]+-Site\/en_US\/Cart-AddProduct$/;
 function boundRoute(path, binding) {
-  return !!binding && ['magento', 'sfcc', 'square', 'wix'].includes(binding.kind) && binding.path === path;
+  return !!binding && ['magento', 'sfcc', 'square', 'wix', 'bigcartel'].includes(binding.kind) && binding.path === path;
 }
 
 function checkBoundPost(binding, entries) {
@@ -101,12 +101,22 @@ async function magento(page, input, money) {
   return { root, binding, item, control };
 }
 
-function squareOffer(item, aggregate, input, money) {
+function squareOffer(item, offer, input, money) {
+  const aggregate = offer['@type'] === 'AggregateOffer';
   exact(item && item.fullUrl === input.path && item.soldOut === false && item.onSale === false
     && typeof item.title === 'string' && item.title.trim() && Array.isArray(item.variants)
-    && item.variants.length > 1 && item.variants.length <= 100 && aggregate.offerCount === item.variants.length
-    && aggregate.priceCurrency === 'USD' && aggregate.availability === 'InStock'
-    && Object.keys(aggregate).every(k => ['@type', '@context', 'lowPrice', 'highPrice', 'availability', 'offerCount', 'priceCurrency'].includes(k)));
+    && !('paymentMethodTypes' in item) && offer.priceCurrency === 'USD' && offer.availability === 'InStock');
+  if (aggregate) {
+    exact(item.variants.length > 1 && item.variants.length <= 100 && offer.offerCount === item.variants.length
+      && Object.keys(offer).every(k => ['@type', '@context', 'lowPrice', 'highPrice', 'availability', 'offerCount', 'priceCurrency'].includes(k)));
+  } else {
+    // A single option may have descriptive attributes even when there is no picker.
+    // Never choose the first in-stock variant on a page with actual choices.
+    exact(offer['@type'] === 'Offer' && offer.sku === input.variant && item.variants.length === 1
+      && Array.isArray(item.userDefinedVariantOptions) && !item.userDefinedVariantOptions.length
+      && item.price.currency === 'USD' && Object.keys(item.price).length === 2
+      && money(item.price.value) === money(offer.price));
+  }
   const prices = [], ids = new Set();
   let selected;
   for (const row of item.variants) {
@@ -123,7 +133,10 @@ function squareOffer(item, aggregate, input, money) {
       selected = row;
     }
   }
-  exact(selected && money(aggregate.lowPrice) === Math.min(...prices) && money(aggregate.highPrice) === Math.max(...prices));
+  exact(selected);
+  if (aggregate) exact(money(offer.lowPrice) === Math.min(...prices) && money(offer.highPrice) === Math.max(...prices));
+  else exact(money(offer.price) === prices[0] && (!('firstInStockVariant' in item)
+    || JSON.stringify(item.firstInStockVariant) === JSON.stringify(selected)));
   return selected;
 }
 
@@ -139,16 +152,88 @@ async function salesforce(page, input) {
   return { root: scope, binding: { kind: 'sfcc', path, id: input.variant } };
 }
 
+// A visible button alone cannot establish a native platform API. Require the
+// rendered page itself to supply the same-origin POST and both exact fields.
+async function cartBinding(root, button, kind, id, input) {
+  const form = root.locator('form').filter({ has: root.page().locator('button') });
+  exact(await form.count() === 1 && await button.and(form.locator('button')).count() === 1);
+  const path = '/api/cart/add';
+  const action = await form.getAttribute('action');
+  exact(action === path || action === 'https://' + input.host + path);
+  const field = kind === 'square' ? 'variantId' : 'sku';
+  exact(await button.evaluate((el, expected) => {
+    const owner = el.closest('form');
+    if (!owner || el.form !== owner || el.type !== 'submit' || el.name
+        || el.matches('[form],[formtarget],[formmethod],[formaction],[formenctype]')
+        || owner.method !== 'post' || owner.enctype !== 'application/x-www-form-urlencoded'
+        || owner.hasAttribute('target') || owner.hasAttribute('onsubmit')) return false;
+    const fields = [...owner.elements].filter(control => control !== el);
+    return fields.length === 2 && fields.every(control => control.tagName === 'INPUT'
+      && owner.contains(control) && !control.matches('[form],:disabled'))
+      && fields.some(control => control.type === 'hidden' && control.name === expected.field && control.value === expected.id)
+      && fields.some(control => ['hidden', 'number', 'text'].includes(control.type)
+        && control.name === 'quantity' && control.value === '1');
+  }, { field, id }));
+  return { kind, id, path };
+}
+
 async function wix(page, input) {
   const root = page.locator('[data-hook="product-page"]');
   if (!input.path.startsWith('/product-page/') || !await root.count()) return null;
-  exact(await root.count() === 1 && await root.locator('button[data-hook="add-to-cart"]:visible').count() === 1
-    && !await root.locator('[data-hook="product-options-inputs"] :is(input,button,select,textarea,[role=combobox])').count());
+  const button = root.locator('button[data-hook="add-to-cart"]:visible');
+  const counter = root.locator('[data-hook="product-quantity-counter"]');
+  exact(await root.count() === 1 && await button.count() === 1 && await counter.count() === 1);
+  const options = root.locator('[data-hook="product-options-inputs"]');
+  exact(!await options.locator('[role=combobox],[role=radio],[role=listbox],[role=option],[aria-haspopup]').count());
+  const inputs = options.locator('input,button,select,textarea,[role=button]');
+  // Wix includes the quantity field and its two step buttons inside the options wrapper.
+  const allowed = counter.locator('input,button[data-hook="counter-minus-button"],button[data-hook="counter-plus-button"]');
+  exact(await inputs.count() === await inputs.and(allowed).count());
   const sku = root.locator('[data-hook="sku"]');
-  const quantity = root.locator('[data-hook="product-quantity-counter"] input');
+  const quantity = counter.locator('input');
   exact(await sku.isVisible() && (await sku.innerText()).trim() === 'SKU: ' + input.variant
-    && await quantity.inputValue() === '1');
-  return { root, binding: { kind: 'wix', path: '/api/cart/add', id: input.variant } };
+    && await quantity.isVisible() && await quantity.isEnabled() && await quantity.inputValue() === '1'
+    && await quantity.evaluate(el => ['text', 'number'].includes(el.type)));
+  return { root, binding: await cartBinding(root, button, 'wix', input.variant, input) };
 }
 
-module.exports = { wix, magento, magentoPath, salesforce, squareOffer, boundRoute, checkBoundPost };
+// A scripted Big Cartel cart must still have a single explicit same-origin add form.
+// A checkout widget is never clicked and cannot authorize an alternate route.
+async function cartel(page, input, money) {
+  const root = page.locator('form[action="/cart"]');
+  if (!await page.locator('meta[name="generator"][content="Big Cartel"]').count()
+      || !await root.locator('script').count()) return null;
+  exact(nativeId(input.variant) && await root.count() === 1 && !await page.locator('[form]').count());
+  const info = await root.evaluate(form => {
+    const script = form.querySelector('script');
+    const button = form.querySelector('button');
+    const qty = form.elements.namedItem('cart[add][quantity]');
+    const option = form.elements.namedItem('cart[add][id]');
+    const utf8 = form.elements.namedItem('utf8');
+    if (form.method !== 'post' || form.enctype !== 'application/x-www-form-urlencoded'
+        || form.hasAttribute('target') || form.hasAttribute('onsubmit')
+        || form.querySelectorAll('script').length !== 1 || script.attributes.length !== 1
+        || !button || button.type !== 'submit' || button.value || !['', 'submit'].includes(button.name)
+        || button.matches('[formaction],[formmethod],[formtarget],[formenctype]')
+        || !option || option.type !== 'hidden' || (qty && (!['number', 'text', 'hidden'].includes(qty.type) || qty.value !== '1'))
+        || (utf8 && (utf8.type !== 'hidden' || utf8.value !== '✓'))
+        || [...form.elements].some(el => el.matches(':disabled') || ![button, qty, option, utf8].includes(el))) return null;
+    return { id: option.value, script: script.getAttribute('src'), submit: button.name, quantity: !!qty,
+      price: button.getAttribute('data-selected-price') };
+  });
+  exact(info && info.id === input.variant && /^\/assets\/instant-checkout-[0-9a-f]{64}\.js$/.test(info.script));
+  const binding = { kind: 'bigcartel', path: '/cart', id: info.id, quantity: info.quantity };
+  const descriptor = (product, offer, url) => {
+    const parent = product.sku;
+    const group = offer.additionalProperty;
+    exact(nativeId(parent) && parent !== info.id && offer.sku === info.id && product.url === url && offer.url === url
+      && Array.isArray(group) && group.length === 1 && Object.keys(group[0]).length === 3
+      && group[0]['@type'] === 'PropertyValue' && group[0].propertyID === 'item_group_id' && group[0].value === parent
+      && !('checkoutPageURLTemplate' in offer)
+      && (info.price === null || money(info.price) === money(offer.price)));
+    return ['bigcartel', parent, info.id, info.script, info.submit, info.quantity];
+  };
+  return { root, binding, descriptor };
+}
+
+module.exports = { wix, magento, magentoPath, salesforce, squareOffer, cartBinding, cartel, boundRoute, checkBoundPost };
