@@ -193,9 +193,9 @@ export { ToolValidationError };
  * when any problem is missing or malformed, INVALID_ARGUMENTS listing them all, as before: a missing or badly
  * formed field never changes the code.
  */
-function argumentProblemsError(tool, problems) {
+function argumentProblemsError(tool, problems, hosted = false) {
   const listed = `${tool}: ${problems.map(({ field, message }) => `${field} ${message}`).join("; ")}.`;
-  const market = marketNotSupportedError(marketProblemsDetail(problems));
+  const market = marketNotSupportedError(marketProblemsDetail(problems, hosted));
   return market || new ToolValidationError(listed);
 }
 
@@ -584,12 +584,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     if (dialect === TOOL_DIALECTS.mcp && toolName === PREPARE_PURCHASE && productLinksEnabled()) {
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
-      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, prepareTool().inputSchema);
-      const problems = linkProblems(toolArgs, true);
-      if (problems.length) throw argumentProblemsError(PREPARE_PURCHASE, problems);
+      const hosted = sessionContext?.hosted_purchase === true;
+      assertDeclaredArguments({ id: PREPARE_PURCHASE, mcp: PREPARE_PURCHASE }, toolArgs, prepareTool(process.env, hosted).inputSchema);
+      const problems = linkProblems(toolArgs, true, hosted);
+      if (problems.length) throw argumentProblemsError(PREPARE_PURCHASE, problems, hosted);
       const ctx = buildContext(sessionContext);
       requireLinkPurchaseIdentity(ctx, sessionContext);
-      return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient, sessionContext?.hosted_purchase === true), { handoffAllowed: false });
+      return sanitizeResult(await preparePurchase(toolArgs, orchestratedPurchase.createClient, hosted), { handoffAllowed: false });
     }
     // `create_product_selection` (native MCP only; dark unless the picker is configured AND the product-link lane is
     // on, read per call). Off, the name is an unknown tool, exactly as before it existed.
@@ -1053,8 +1054,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // The shared minimum for a key that is present (intakeBounds.cjs), with the named refusal every door gives. A
     // missing key is the tool's own argument problem below, as before.
     assertIdempotencyKeyAcceptable(toolArgs.idempotency_key);
-    const problems = startPurchaseArgumentProblems(toolArgs);
-    if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems);
+    const hosted = sessionContext?.hosted_purchase === true;
+    const problems = startPurchaseArgumentProblems(toolArgs, hosted);
+    if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems, hosted);
     const ctx = buildContext(sessionContext);
     if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
     else if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
@@ -1409,14 +1411,9 @@ const BASKET_REFUSAL_COPY = Object.freeze({
   },
 });
 
-const LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION);
-const HOSTED_LINK_START_TOOL = withHostedShipping(LINK_START_TOOL);
-// The guest-browser lane's wording for the same fields (AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED, read per tools/list
-// and per call through the same function as prepare_purchase and the link gate).
-const GUEST_LINK_START_TOOL = withProductLinks(START_PURCHASE_TOOL_DEFINITION, true);
-const GUEST_HOSTED_LINK_START_TOOL = withHostedShipping(GUEST_LINK_START_TOOL);
-const linkStartTool = () => (guestBrowserGatewayOn() ? GUEST_LINK_START_TOOL : LINK_START_TOOL);
-const hostedLinkStartTool = () => (guestBrowserGatewayOn() ? GUEST_HOSTED_LINK_START_TOOL : HOSTED_LINK_START_TOOL);
+// Resolve flags on every listing and validation. Imports can precede configuration.
+const linkStartTool = () => withProductLinks(START_PURCHASE_TOOL_DEFINITION, guestBrowserGatewayOn());
+const hostedLinkStartTool = () => withHostedShipping(linkStartTool());
 
 // The hold below, ONLY while the product-link path is on (productLinkPurchaseEnabled: AGENT_PURCHASE_LINK_ENABLED and
 // the orchestrated tool, read per call; src/agenpas/config.js urlPurchaseEnabled is the page's same rule). Off, a

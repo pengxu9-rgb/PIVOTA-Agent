@@ -35738,7 +35738,8 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
             if (req.body?.method === 'tools/list') {
-              out = mcpPurchaseIdentity.purchaseClientTools(out, { req, outcome: mcpOAuthOutcome, door });
+              out = mcpPurchaseIdentity.purchaseToolsForSession(out,
+                { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
             }
             // Marked before the heartbeat can write it raw (a no-op outside the sandbox).
             out = markSandboxRpcOutcome(out);
