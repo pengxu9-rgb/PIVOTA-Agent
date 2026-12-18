@@ -1118,7 +1118,7 @@
       extra = el('p', 'back-hint', 'You can go back to the chat to try again.');
     }
     if (view.token_note === true) {
-      var note = el('p', 'fine token-note', 'If a payment token was issued for this purchase, it was not cancelled and expires on its own.');
+      var note = el('p', 'fine token-note', 'If a one-time payment for this purchase was already set up, it was not cancelled and expires on its own.');
       extra = extra ? append(el('div'), extra, note) : note;
     }
     return resultCard(kind, outcome.title || "This purchase didn't go through", outcome.message || 'Go back to the chat to check what happened.', extra);

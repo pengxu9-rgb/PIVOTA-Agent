@@ -2384,7 +2384,7 @@ test('ship-to: "address_unavailable" offers nothing to press, says where to go, 
   assert.deepEqual(byClass(h, 'assure').length, 0);
 });
 
-const TOKEN_NOTE = 'If a payment token was issued for this purchase, it was not cancelled and expires on its own.';
+const TOKEN_NOTE = 'If a one-time payment for this purchase was already set up, it was not cancelled and expires on its own.';
 test('token note: one line on a purchase that stopped, only for exactly true, beside the retry hint when there is one', async () => {
   for (const [retry, hint] of [[true, 1], [false, 0]]) {
     const stoppedView = (extra) => view({ ...WORDING_SCREENS.failed, outcome: { ...STOPPED_OUTCOME, retry_hint: retry }, poll_after_seconds: null, ...extra });

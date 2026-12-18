@@ -216,7 +216,7 @@
   function lineNode(store, line) {
     var outer = el('div', 'line');
     if (!line.model) {
-      outer.appendChild(el('p', 'name', store.state === 'skipped' ? 'Item ' + line.line_no : 'This item could not be shown'));
+      outer.appendChild(el('p', 'name', store.state === 'skipped' ? 'An item from this store' : 'This item could not be shown'));
       if (store.state !== 'skipped') outer.appendChild(el('p', 'reason', words(line.unreadable || 'product_unreadable', store.merchant)));
       return outer;
     }

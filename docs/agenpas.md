@@ -367,7 +367,7 @@ old one, which gets no approval (it sends no header, or no seal). **Turn the fla
 more minutes have passed.**
 
 `token_note`: with the flag on and the backend's `token_requested` exactly true, an A2A purchase that stopped for good says "If a
-payment token was issued for this purchase, it was not cancelled and expires on its own." Never beside "checking".
+one-time payment for this purchase was already set up, it was not cancelled and expires on its own." Never beside "checking".
 
 Whoever holds the link sees the address, the agent included: the agent gave it, and its link is the buyer's.
 
