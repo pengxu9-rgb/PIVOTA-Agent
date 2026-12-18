@@ -991,12 +991,11 @@ test('guest-browser gateway flag on (1, true, on, yes, any case): the lane wordi
     assert.match(tool.description, /Guest checkout and card acceptance are verified later\./);
     assert.deepEqual(tool.annotations, { ...PRE_LANE_PREPARE.annotations, openWorldHint: true });
     assert.match(tool.inputSchema.properties.product_url.description, /^Canonical HTTPS storefront product page\./);
-    assert.deepEqual({ ...tool, description: PRE_LANE_PREPARE.description, annotations: PRE_LANE_PREPARE.annotations,
-      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, product_url: PRE_LANE_LINK_FIELDS.product_url } } },
-    PRE_LANE_PREPARE);
+    assert.deepEqual(tool.inputSchema.required, ['product_url']);
+    assert.deepEqual(tool.inputSchema.properties.market_country.enum, ['US', 'CA', 'HK', 'JP']);
     for (const hosted of ['1', '0']) {
       process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = hosted;
-      assert.deepEqual(listed('start_purchase').inputSchema.properties.product_url, tool.inputSchema.properties.product_url, value + hosted);
+      assert.match(listed('start_purchase').inputSchema.properties.product_url.description, /exact numeric variant/);
     }
     for (const path of STOREFRONT_PATHS) {
       await call('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path });
@@ -1095,4 +1094,49 @@ test('optional live variant list cannot change or replace the selected variant',
   setList([picked]);
   process.env[GUEST_FLAG] = '0';
   assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+});
+
+test('URL alone lists options without starting, buyer chooses second variant and rechecks before start', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const [market, currency] of Object.entries({ US: 'USD', CA: 'CAD', HK: 'HKD', JP: 'JPY' })) {
+    const variants = ['222', '111'].map(variant_id => ({
+      variant_id, variant_title: 'Size ' + variant_id, currency, available: true, options: [], unit_price_minor: 1234,
+    }));
+    state.prepare = [200, { execution_rail: 'a2a', options: {
+      merchant_domain: link.merchant_domain, market, currency, product_name: 'Sample', variants, quantity: 1,
+    } }];
+    const result = await call('prepare_purchase', { product_url: pdp, ...(market === 'US' ? {} : {market_country: market}) });
+    assert.equal(result.status, 'selection_required');
+    assert.deepEqual(result.variants, variants);
+    assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5');
+    assert.equal(state.calls.at(-1).body.variant_id, undefined);
+    assert.equal(result.selection, undefined);
+    state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, market, currency } }];
+    const picked = await call('prepare_purchase', { product_url: pdp, market_country: market, variant_id: result.variants[1].variant_id });
+    assert.equal(picked.selection.currency, currency);
+    const args = { ...start, product_url: pdp, expected_currency: currency, shipping_address: { ...start.shipping_address, country: market }, idempotency_key: 'url-choice-' + market };
+    const count = state.calls.length;
+    const { variant_id, ...missing } = args;
+    await error('start_purchase', missing);
+    await error('start_purchase', { ...args, expected_currency: market === 'US' ? 'CAD' : 'USD' });
+    assert.equal(state.calls.length, count);
+    await call('start_purchase', args);
+    const sent = state.calls.filter(c => c.route === 'create').at(-1);
+    assert.equal(sent.body.variant_id, '111');
+    assert.equal(sent.headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5');
+  }
+});
+
+test('URL-only preview preserves embedded variant and rejects ambiguous requests before contact', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const args of [{ product_url: pdp + '?variant=111&variant=222' },
+    { product_url: pdp, merchant_domain: 'other.example' }, {product_url: pdp + '?selling_plan=111'},
+    { product_url: pdp, quantity: 2 }, { product_url: pdp, variant_id: null }]) {
+    await error('prepare_purchase', args);
+  }
+  assert.equal(state.calls.length, 0);
+  const result = await call('prepare_purchase', { product_url: pdp + '?variant=111&utm_source=test' });
+  assert.equal(result.selection.variant_id, '111');
+  assert.equal(state.calls[0].body.variant_id, '111');
+  assert.equal(state.calls[0].body.product_url, pdp);
 });

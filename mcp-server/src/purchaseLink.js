@@ -1,5 +1,6 @@
 // A product URL is a lookup key only. Neither the seller nor a payment provider is contacted here.
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
+import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import sandbox from "../../src/config/sandbox.js";
@@ -11,11 +12,12 @@ import { marketNotSupportedError } from "./toolValidationError.js";
 // through this one function, so a listed tool never promises a link the call would refuse, or the reverse.
 export const guestBrowserGatewayOn = (env = process.env) => guestBrowserGateway.guestBrowserGatewayEnabled(env);
 
-// THE PRODUCT-LINK LANE'S MARKETS AND CURRENCIES, in one place: the argument checks below (`linkProblems`) and a
-// MARKET_NOT_SUPPORTED refusal's data (`supported_markets`, `supported_currencies`) both read this, never a copy.
-// The hosted (ChatGPT) flat schemas below keep their own literal `const` values on purpose: they are published as
-// written and change only with this lane's next market.
-export const LINK_MARKETS = Object.freeze({ markets: Object.freeze(["US"]), currencies: Object.freeze(["USD"]) });
+const pairs = guestBrowserGateway.linkCurrencies;
+const expanded = () => guestBrowserGatewayOn() && !sandbox.isSandbox();
+export const LINK_MARKETS = Object.freeze({
+  get markets() { return Object.freeze(expanded() ? Object.keys(pairs) : ["US"]); },
+  get currencies() { return Object.freeze(expanded() ? Object.values(pairs) : ["USD"]); },
+});
 
 // The only capability proven by this pilot. Never let implicit backend fallback choose an
 // unprepared rail. Changing this requires matching backend preparation and buyer-page support.
@@ -75,7 +77,16 @@ const GUEST_PREPARE_TOOL = {
 };
 /** prepare_purchase as listed now (read per tools/list and per call). */
 export function prepareTool(env = process.env) {
-  return guestBrowserGatewayOn(env) ? GUEST_PREPARE_TOOL : PREPARE_TOOL;
+  if (!guestBrowserGatewayOn(env)) return PREPARE_TOOL;
+  if (sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
+  const schema = GUEST_PREPARE_TOOL.inputSchema;
+  return { ...GUEST_PREPARE_TOOL,
+    description: "Give a Shopify product URL to list choices. Quantity defaults to one and market to US. Ask the buyer to choose. Recheck with variant_id and the same market before requesting purchase approval. No charge or reservation. Guest checkout and card acceptance are verified later.",
+    inputSchema: { ...schema, required: ["product_url"], properties: {
+      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to see Shopify options." },
+      market_country: { type: "string", enum: Object.keys(pairs) },
+    } },
+  };
 }
 
 export function withProductLinks(tool, guest = false) {
@@ -83,7 +94,7 @@ export function withProductLinks(tool, guest = false) {
   const schema = tool.inputSchema;
   return {
     ...tool,
-    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use US shipping and USD for the link option and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
+    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
     inputSchema: {
       ...schema,
       properties: { ...schema.properties, ...linkFields(guest) },
@@ -91,7 +102,7 @@ export function withProductLinks(tool, guest = false) {
       oneOf: [
         { required: ids, properties: { merchant_domain: false, product_url: false } },
         { required: ["merchant_domain", "product_url", "variant_id"], properties: {
-          merchant_id: false, product_id: false, expected_currency: { const: "USD" },
+          merchant_id: false, product_id: false, expected_currency: expanded() ? { enum: Object.values(pairs) } : { const: "USD" },
           payment_preference: false,
           shipping_address: { properties: { country: { const: "US" } } },
         } },
@@ -123,7 +134,7 @@ export function withHostedShipping(tool) {
         })),
         {
           required: [...link.required, "collect_shipping"],
-          properties: { ...link.properties, customer_email: false, shipping_address: false },
+          properties: { ...link.properties, expected_currency: { const: "USD" }, customer_email: false, shipping_address: false },
         },
       ],
     },
@@ -220,9 +231,9 @@ const LINK_FIELD_FORMS = Object.freeze({
 });
 
 /** The problem with a link's market field, or null when it names a served code exactly. */
-export function marketFieldProblem(field, raw, suffix = "") {
+export function marketFieldProblem(field, raw, suffix = "", single = false) {
   const { form, served } = LINK_FIELD_FORMS[field];
-  const codes = served();
+  const codes = single ? served().slice(0, 1) : served();
   if (typeof raw === "string" && codes.includes(raw)) return null;
   const message = `must be ${codes.join(" or ")}${suffix}`;
   const text = typeof raw === "string" ? raw : "";
@@ -235,22 +246,40 @@ export function marketFieldProblem(field, raw, suffix = "") {
  * The data of a MARKET_NOT_SUPPORTED refusal for these problems (src/services/marketNotSupported.js shape), or null
  * unless there is at least one problem and EVERY one is a well-formed market, country or currency not served.
  */
-export function marketProblemsDetail(problems) {
+export function marketProblemsDetail(problems, single = false) {
   if (!Array.isArray(problems) || problems.length === 0 || !problems.every(p => p && p.unsupported)) return null;
   const named = problems.map(p => ({ field: p.unsupported.field, value: p.unsupported.value }));
   return {
-    field: named[0].field, value: named[0].value, supported_markets: [...LINK_MARKETS.markets],
+    field: named[0].field, value: named[0].value, supported_markets: single ? ["US"] : [...LINK_MARKETS.markets],
     ...(named.some(p => p.field === "expected_currency") ? { supported_currencies: [...LINK_MARKETS.currencies] } : {}),
     problems: named,
   };
 }
 
+function previewArgs(args) {
+  if (!expanded()) return args;
+  const match = typeof args.product_url === "string" && /^https:\/\/([^/?#]+)/.exec(args.product_url);
+  return { quantity: 1, market_country: "US", merchant_domain: match ? match[1].toLowerCase() : "", ...args };
+}
+
+function previewSelector(args) {
+  if (!expanded() || Object.hasOwn(args, "variant_id")) return linkSelector(args);
+  const page = productUrl.canonicalProductUrl(args.product_url);
+  const host = args.merchant_domain;
+  if (!page.ok || typeof host !== "string" || !HOST.test(host) || hostKey(host) !== page.host_key
+      || (page.locale && args.market_country !== "US")) return null;
+  return { merchant_domain: page.host_key, product_url: page.product_url,
+    ...(page.variant_id ? { variant_id: page.variant_id } : {}) };
+}
+
 export function linkProblems(args, prepare = false) {
+  if (prepare) args = previewArgs(args);
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   const market = (problem) => { if (problem) problems.push(problem); };
-  need("product_url", linkSelector(args), "requires the seller's HTTPS product page, matching merchant_domain and exact variant_id");
+  need("product_url", prepare ? previewSelector(args) : linkSelector(args), "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
   if (prepare) {
+    if (!Object.hasOwn(args, "variant_id")) need("quantity", args.quantity === 1, "discovery requires quantity one");
     market(marketFieldProblem("market_country", args.market_country));
     need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
   } else {
@@ -262,6 +291,9 @@ export function linkProblems(args, prepare = false) {
       market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link"));
     }
     market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link"));
+    const country = usesHostedShipping(args) ? "US" : args.shipping_address?.country;
+    if (expanded() && Object.hasOwn(pairs, country) && LINK_MARKETS.currencies.includes(args.expected_currency))
+      need("expected_currency", pairs[country] === args.expected_currency, "must match the delivery market");
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }
   return problems;
@@ -301,7 +333,9 @@ function validVariantPage(page, selected) {
 }
 
 export async function preparePurchase(args, client, hosted = false) {
-  const selector = purchaseLinkSelector(args);
+  args = previewArgs(args);
+  const selector = previewSelector(args);
+  if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
@@ -320,6 +354,15 @@ export async function preparePurchase(args, client, hosted = false) {
     if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: PREPARE_PURCHASE, reason });
     throw unavailable();
   }
+  if (!Object.hasOwn(selector, "variant_id")) {
+    const o = result.options;
+    if (!expanded() || result.execution_rail !== LINK_PILOT_RAIL || !o || !matchesPreparedHost(o.merchant_domain, selector, true)
+        || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
+        || Object.keys(o).length !== 6 || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
+        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o)) throw unavailable();
+    return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
+      market: o.market, currency: o.currency, product_name: o.product_name, quantity: 1, variants: o.variants };
+  }
   if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
   const { product_name, variant_title, variants, ...core } = result.selection;
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
@@ -329,7 +372,7 @@ export async function preparePurchase(args, client, hosted = false) {
       || (variants !== undefined && (!guest || !validVariantPage(variants, selection)))
       || selection.variant_id !== selector.variant_id
       || selection.quantity !== body.quantity || selection.market !== body.market_country
-      || !LINK_MARKETS.currencies.includes(selection.currency)
+      || !LINK_MARKETS.markets.includes(selection.market) || selection.currency !== pairs[selection.market]
       || !name(product_name) || !name(variant_title)) throw unavailable();
   // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||

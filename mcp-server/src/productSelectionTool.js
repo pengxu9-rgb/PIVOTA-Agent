@@ -73,13 +73,13 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   // THE MARKET, as the product-link tools read it (purchaseLink.js `marketFieldProblem`, LINK_MARKETS): a served code
   // exactly passes; a well-formed market not served is MARKET_NOT_SUPPORTED with the same data, when it is the only
   // problem; anything else (missing, malformed, padded, "us") is the plain refusal below, as before.
-  const market = marketFieldProblem("market_country", args.market_country);
+  const market = marketFieldProblem("market_country", args.market_country, "", true);
   if (typeof args.client_reference !== "string" || !CLIENT_REFERENCE_RE.test(args.client_reference)
       || (market && !market.unsupported) || (args.variant_id !== undefined && !/^[1-9][0-9]{0,19}$/.test(String(args.variant_id)))
       || (args.opens_in_app !== undefined && typeof args.opens_in_app !== "boolean")) {
     throw refuse("invalid_request");
   }
-  if (market) throw marketNotSupportedError(marketProblemsDetail([market]));
+  if (market) throw marketNotSupportedError(marketProblemsDetail([market], true));
   if (!selectionToken.USER_REF_RE.test(String(ctx?.user_ref || ""))) throw refuse("buyer_identity_unsupported");
   // The buyer's link is signed for this agent id: one the link cannot carry is refused HERE, before a row exists (it
   // used to create the row and then answer it with no buyer_url, the mint's error swallowed below).

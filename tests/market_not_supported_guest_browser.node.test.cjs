@@ -124,16 +124,16 @@ for (const gb of [false, true]) {
     for (const u of STORE) {
       const cases = [
         ['prepare_purchase', { ...sf(u), market_country: 'GB' }, 'market_country', 'GB', false],
-        ['start_purchase', { ...start, ...sf(u), ...shipTo('CA') }, 'shipping_address.country', 'CA', false],
-        ['start_purchase', { ...start, ...sf(u), expected_currency: 'CAD' }, 'expected_currency', 'CAD', true],
-        ['start_purchase', { ...hostedStart, ...sf(u), expected_currency: 'CAD' }, 'expected_currency', 'CAD', true],
+        ['start_purchase', { ...start, ...sf(u), ...shipTo('GB') }, 'shipping_address.country', 'GB', false],
+        ['start_purchase', { ...start, ...sf(u), expected_currency: 'GBP' }, 'expected_currency', 'GBP', true],
+        ['start_purchase', { ...hostedStart, ...sf(u), expected_currency: 'GBP' }, 'expected_currency', 'GBP', true],
       ];
       for (const [tool, args, field, value, cur] of cases) {
         const e = await error(tool, args);
         if (gb) {
           assert.equal(e.code, 'MARKET_NOT_SUPPORTED', `${tag} ${tool} ${u} ${JSON.stringify(e)}`);
-          assert.deepEqual(e.detail, { code: 'MARKET_NOT_SUPPORTED', field, value, supported_markets: ['US'],
-            ...(cur ? { supported_currencies: ['USD'] } : {}), problems: [{ field, value }] });
+          assert.deepEqual(e.detail, { code: 'MARKET_NOT_SUPPORTED', field, value, supported_markets: ['US', 'CA', 'HK', 'JP'],
+            ...(cur ? { supported_currencies: ['USD', 'CAD', 'HKD', 'JPY'] } : {}), problems: [{ field, value }] });
         } else {
           assert.equal(e.code, 'INVALID_ARGUMENTS', `${tag} ${tool} ${u}`);
           assert.ok(e.message.includes('product_url requires'), e.message);

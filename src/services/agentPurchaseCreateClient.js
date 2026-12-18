@@ -32,7 +32,7 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
-const { guestBrowserGatewayEnabled } = require('../config/agenpazGuestBrowserGateway');
+const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -149,10 +149,12 @@ const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
 function isStorefrontPurchaseLink(body, prepare) {
   if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
     || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
-    || typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)
+    || (!(prepare && !Object.hasOwn(body, 'variant_id')) &&
+        (typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)))
     || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
-  if (prepare) return body.market_country === 'US' && body.payment_preference === undefined;
-  return body.expected_currency === 'USD' && body.payment_preference?.rail === 'a2a'
+  if (prepare) return Object.hasOwn(linkCurrencies, body.market_country) && body.payment_preference === undefined;
+  const country = body.buyer?.shipping_address?.country ?? 'US';
+  return Object.hasOwn(linkCurrencies, country) && linkCurrencies[country] === body.expected_currency && body.payment_preference?.rail === 'a2a'
     && body.payment_preference.source === 'link_policy';
 }
 
@@ -308,6 +310,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
+    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
+      && !Object.hasOwn(body, 'variant_id') && parsed.execution_rail === 'a2a' && isPlainObject(parsed.options)) {
+      return { kind: KIND.accepted, options: parsed.options, execution_rail: parsed.execution_rail };
+    }
     if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2)
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
       return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,

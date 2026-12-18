@@ -213,7 +213,7 @@ test('AgenPaz policy is private to identified storefront links, never passed thr
     await client.startPurchase({ ...start, payment_preference: { rail: 'a2a' } });
     await client.startPurchase({ ...start, payment_preference: { rail: 'reap', source: 'link_policy' } });
     await client.startPurchase({ ...start, expected_currency: 'CAD' });
-    await client.preparePurchase({ ...prepareBody, market_country: 'CA' });
+    await client.preparePurchase({ ...prepareBody, market_country: 'GB' });
     await client.preparePurchase({ ...prepareBody, variant_id: undefined });
     for (const [i, call] of rec.calls.entries()) {
       assert.equal(call.headers[header], token && i < 2 ? 'guest-browser-v5' : undefined);

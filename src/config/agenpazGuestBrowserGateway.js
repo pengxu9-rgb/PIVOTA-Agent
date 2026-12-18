@@ -17,4 +17,5 @@ function guestBrowserGatewayEnabled(env = process.env) {
   return TRUTHY.has(String((env && env[GUEST_BROWSER_GATEWAY_FLAG]) || '').trim().toLowerCase());
 }
 
-module.exports = { GUEST_BROWSER_GATEWAY_FLAG, guestBrowserGatewayEnabled };
+const linkCurrencies = Object.freeze({ US: 'USD', CA: 'CAD', HK: 'HKD', JP: 'JPY' });
+module.exports = { linkCurrencies, GUEST_BROWSER_GATEWAY_FLAG, guestBrowserGatewayEnabled };

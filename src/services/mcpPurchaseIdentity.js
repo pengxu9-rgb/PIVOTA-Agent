@@ -45,6 +45,9 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
       !c?.client_id || c.client_id !== env.MCP_PURCHASE_CLIENT_ID ||
       !c.iss || c.iss !== env.MCP_PURCHASE_ISSUER || !c.aud || c.aud !== env.MCP_PURCHASE_RESOURCE ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
+  const markets = result.tools.find(t => t.name === 'prepare_purchase').inputSchema?.properties?.market_country?.enum;
+  const { linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
+  const countries = markets?.filter(code => Object.hasOwn(linkCurrencies, code));
   const tools = result.tools.map(tool => {
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;
@@ -53,7 +56,7 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
     const address = fields.shipping_address;
     return {
       ...tool,
-      description: 'Start one US purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
+      description: 'Start one purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
         'Use a fresh idempotency_key for each new attempt. Retry the same attempt only with identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
@@ -63,9 +66,9 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
         required: [...new Set([...schema.required, 'merchant_domain', 'product_url', 'variant_id', 'shipping_address'])],
         properties: {
           ...fields,
-          expected_currency: { type: 'string', const: 'USD' },
+          expected_currency: countries ? { type: 'string', enum: countries.map(code => linkCurrencies[code]) } : { type: 'string', const: 'USD' },
           variant_id: { type: 'string', pattern: '^[1-9][0-9]{0,19}$' },
-          shipping_address: { ...address, properties: { ...address.properties, country: { type: 'string', const: 'US' } } },
+          shipping_address: { ...address, properties: { ...address.properties, country: countries ? { type: 'string', enum: countries } : { type: 'string', const: 'US' } } },
         },
       },
     };
