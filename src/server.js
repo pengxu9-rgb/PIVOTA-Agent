@@ -36784,6 +36784,10 @@ function registerUcpBuyerAgentProfileRoute() {
     }
   });
 
+  // Feed uses the UCP draft. Keep the pinned store and Shop Pay profiles unchanged.
+  const { FEED_PATH, serveFeedProfile } = require('./services/ucpFeedProfile');
+  app.get(FEED_PATH, serveFeedProfile);
+
   // GET /.well-known/ucp-agent-catalog-draft — the DRAFT-version profile used only for Shopify Global Catalog
   // lookups that carry Promoted Placements attribution (mcp-server/src/shopifyCatalogAttribution.js). Catalog
   // capabilities only: no cart, no checkout. Lit only while SHOPIFY_CATALOG_ATTRIBUTION is shadow or enforce, or the
