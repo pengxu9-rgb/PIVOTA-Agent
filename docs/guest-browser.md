@@ -70,12 +70,19 @@ first when rolling back.
 
 ## Private wire contract
 
-Only `POST /v1/inspect` and `POST /v1/open` are available. The signature is
+The private service accepts `POST /v1/discover`, `POST /v1/inspect` and
+`POST /v1/open`. Discovery and inspection use the inspect key. The signature is
 the lowercase hexadecimal HMAC-SHA256 of the action name, LF and exact JSON
 bytes using that action's key. Supply it as `X-Cart-Signature`. Requests include
 a fresh 128-bit nonce, Unix seconds, public host, pinned addresses, canonical
-path, exact item identifier and strategy. Storefront SKUs and UUIDs preserve
-case and leading zeros. Shopify product paths retain native numeric IDs.
+path and strategy. Discovery omits the item identifier. It reads an empty
+JavaScript shell in a fresh profile, requires a single verified item with
+no pickers, and returns only its variant and nonce. The backend must inspect
+that exact variant separately before quoting it. Neither read can open a cart.
+Inspection and open require the exact identifier. Storefront SKUs and UUIDs
+preserve case and leading zeros. A bare `/products/<handle>` may name a
+non-Shopify item only after the backend establishes Shopify API absence.
+An API denial, outage or negative variant response cannot establish absence.
 The open request adds the committed product
 digest, USD unit price in cents and SHA-256 of the checkout idempotency key.
 The service rejects replay, stale requests and extra fields. No reverse proxy
@@ -195,3 +202,27 @@ unrecognized cart mutations, external script dependencies, cross-origin
 checkout, ambiguous items and unverified totals remain outside this path.
 A browser failure never authorizes another purchase. The merchant may
 retain an abandoned cart.
+
+## Storefront preview regression checks
+
+[The 50-product fixture](../tests/fixtures/agenpaz-preview-50.json) records
+public US product URLs and exact IDs from the 2026-12-18 sample. The previous
+run returned 19 previews immediately and 20 after retries. Run
+`node --test tests/purchase_link.node.test.cjs` to exercise routing for both
+credential types with synthetic replies. The fixture prices and outcomes
+are historical. The test never calls a merchant or authorizes a purchase.
+
+After serving revisions and health are verified, compare live results using
+the signed-in connector's `prepare_purchase` with US, quantity one, the exact
+URL and host, and the ID as a string. Keep first attempts separate from
+retries. For `rate_limited`, wait at least `retry_after_seconds`. Stop at the
+preview. An unverified result contains no valid selection. Check the returned
+consent version on successes and flag price differences for review.
+
+The browser tests use intercepted requests. On Wix a quantity counter does
+not establish an option choice. On Squarespace the SKU, UUID and selected
+price must agree. Both adapters require a verified same-origin cart form.
+The six sampled pages lack that proof and reference external scripts. Real
+support for their native requests still needs approved test-store evidence
+of the exact request, cart and checkout, plus separate renderer deployment.
+Do not extend network access based solely on a platform name.

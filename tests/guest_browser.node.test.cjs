@@ -298,7 +298,7 @@ test('strict Magento and Demandware form boundaries', () => {
   assert.throws(() => controls.magentoPath(magPath, base, '78'));
 });
 
-function scoped(kind, { wrong = false, changedRoute = false, stale = false } = {}) {
+function scoped(kind, { wrong = false, changedRoute = false, stale = false, single = false, change = s => s } = {}) {
   const sku = '000135';
   const path = { wix: '/product-page/tray', square: '/shop/p/tray' }[kind] || '/item/tray.html';
   const input = { ...base, path, variant: sku, strategy: PORTABLE };
@@ -311,7 +311,15 @@ function scoped(kind, { wrong = false, changedRoute = false, stale = false } = {
   const item = { id: 'main', title: 'Tray', fullUrl: path, soldOut: false, onSale: false,
     variants: [{ id: 'a', sku: '000134', price: { value: '3.00', currency: 'USD' } },
       { id: 'b', sku, price: { value: '4.25', currency: 'USD' }, qtyInStock: 3, soldOut: false }] };
-  if (kind === 'square') doc.offers = { '@type': 'AggregateOffer', priceCurrency: 'USD',
+  if (kind === 'square' && single) {
+    delete doc.sku;
+    doc.offers.sku = sku;
+    item.variants = [{ ...item.variants[1], id: '984ae120-d819-4f40-9189-4b47b47156e1',
+      unlimited: true, qtyInStock: 0, attributes: { Size: 'Small' } }];
+    item.firstInStockVariant = item.variants[0];
+    item.price = item.variants[0].price;
+    item.userDefinedVariantOptions = [];
+  } else if (kind === 'square') doc.offers = { '@type': 'AggregateOffer', priceCurrency: 'USD',
     lowPrice: '3.00', highPrice: '4.25', availability: 'InStock', offerCount: 2 };
   const hidden = (name, value) => '<input type=hidden name="' + name + '" value="' + value + '">';
   let html = '<link rel="canonical" href="' + path + '">';
@@ -330,18 +338,22 @@ function scoped(kind, { wrong = false, changedRoute = false, stale = false } = {
       + hidden('quantity', '1') + submit + '</form></div>';
   } else if (kind === 'wix') {
     html += '<div data-hook="product-page"><div data-hook="sku">SKU: 000135</div>'
-      + '<div data-hook="product-quantity-counter"><input value="1"></div>' + form
-      + hidden('sku', sku) + hidden('quantity', '1') + '<button data-hook="add-to-cart">Add to cart</button></form></div>';
+      + '<div data-hook="product-options-inputs"><fieldset data-hook="product-quantity-counter">'
+      + '<button data-hook="counter-minus-button">-</button><input type="number" role="spinbutton" value="1">'
+      + '<button data-hook="counter-plus-button">+</button></fieldset></div>' + form
+      + hidden('sku', wrong ? '135' : sku) + hidden('quantity', '1') + '<button data-hook="add-to-cart">Add to cart</button></form></div>';
   } else {
     html += '<article data-item-id="main"><div class="product-detail" data-context=\'' + JSON.stringify({ product: item }) + '\'>'
-      + form + hidden('variantId', wrong ? 'a' : 'b') + hidden('quantity', '1')
-      + '<button data-variant-id="b">Add to cart</button></form></div></article>';
+      + (single ? '<input type="number" name="quantity-input" value="1">' : '')
+      + form + hidden('variantId', wrong ? 'a' : item.variants.at(-1).id) + hidden('quantity', '1')
+      + (single ? '<button class="sqs-add-to-cart-button">' : '<button data-variant-id="b">')
+      + 'Add to cart</button></form></div></article>';
   }
   async function fetchResource(req) {
     const target = new URL(req.url()).pathname;
     records.push([req.method(), target]);
     const headers = { 'content-type': 'text/html', date: new Date().toUTCString() };
-    if (target === path) return { status: 200, headers: stale ? { ...headers, age: '40' } : headers, body: Buffer.from(html) };
+    if (target === path) return { status: 200, headers: stale ? { ...headers, age: '40' } : headers, body: Buffer.from(change(html)) };
     if (target === action) return { status: 303, headers: { ...headers, location: cart }, body: Buffer.alloc(0) };
     assert.equal(target, cart);
     return { status: 200, headers, body: Buffer.from('<div data-cart-line data-variant-id="000135" '
@@ -367,11 +379,183 @@ for (const kind of ['magento', 'sfcc', 'square', 'wix']) {
 }
 
 browserTest('scoped controls deny price drift, ID changes and generic route substitution before sending', async () => {
-  for (const [kind, opts] of [['square', { wrong: true }], ['sfcc', { wrong: true }], ['sfcc', { changedRoute: true }], ['magento', {}]]) {
+  for (const [kind, opts] of [['sfcc', { wrong: true }], ['sfcc', { changedRoute: true }], ['magento', {}]]) {
     const f = scoped(kind, opts);
     const proof = await f.inspect();
     await assert.rejects(f.open(kind === 'magento' ? { ...proof, unit: 424 } : proof));
     assert.ok(f.records.every(([method]) => method === 'GET'));
   }
   await assert.rejects(scoped('wix', { stale: true }).inspect());
+});
+
+browserTest('Wix and Squarespace require an observed exact cart form at inspection time', async () => {
+  for (const kind of ['wix', 'square']) {
+    // The sampled button-only DOM supplies no trustworthy request contract.
+    for (const opts of [{ wrong: true }, { changedRoute: true },
+      { single: true, change: s => s.replace(/<form[^>]*>.*?<button/, '<button type="button"').replace('</form>', '') },
+      { change: s => s.replace('/api/cart/add', 'https://other.example.org/api/cart/add') },
+      { change: s => s.replace('name="quantity" value="1"', 'name="quantity" value="2"') }]) {
+      const f = scoped(kind, opts);
+      await assert.rejects(f.inspect());
+      assert.deepEqual(f.records, [['GET', f.path]]);
+    }
+  }
+  for (const extra of ['<select><option>Blue</option></select>', '<input type="text" value="1">', '<button>Size</button>']) {
+    const f = scoped('wix', { change: s => s.replace('</fieldset>', '</fieldset>' + extra) });
+    await assert.rejects(f.inspect());
+  }
+});
+
+browserTest('Squarespace singleton matches the exact article, price, SKU and bound UUID without selecting an option', async () => {
+  const f = scoped('square', { single: true });
+  const proof = await f.inspect();
+  assert.deepEqual(f.records, [['GET', f.path]]);
+  assert.equal(proof.variant, '000135');
+  assert.equal(proof.unit, 425);
+  await f.open(proof);
+  assert.deepEqual(f.records.filter(([method]) => method === 'POST'), [['POST', f.action]]);
+  for (const [old, value] of [['"sku":"000135"', '"sku":"135"'], ['"value":"4.25"', '"value":"4.26"'],
+    ['"userDefinedVariantOptions":[]', '"userDefinedVariantOptions":[{"optionName":"Size"}]'],
+    ['"soldOut":false', '"soldOut":true'], ['"onSale":false', '"onSale":false,"paymentMethodTypes":["klarna"]'],
+    ['name="quantity-input" value="1"', 'name="quantity-input" value="2"']]) {
+    await assert.rejects(scoped('square', { single: true, change: s => s.replace(old, value) }).inspect());
+  }
+});
+
+function cartelFixture({ change = s => s, script = '' } = {}) {
+  const path = '/product/tray';
+  const input = { ...base, path, strategy: PORTABLE };
+  const url = 'https://' + host + path;
+  const records = [];
+  const cart = '/checkout/portable_key_123';
+  const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Tray', brand: 'Garden', sku: '99', url,
+    offers: [{ '@type': 'Offer', sku: variant, price: '1.25', priceCurrency: 'USD', availability: 'InStock', url,
+      additionalProperty: [{ '@type': 'PropertyValue', propertyID: 'item_group_id', value: '99' }] }] };
+  const src = '/assets/instant-checkout-' + 'a'.repeat(64) + '.js';
+  const html = '<meta charset="utf-8"><link rel="canonical" href="' + url + '"><meta name="generator" content="Big Cartel">'
+    + '<script type="application/ld+json">' + JSON.stringify(doc) + '</script>'
+    + '<form method="post" action="/cart"><input type="hidden" name="utf8" value="✓">'
+    + '<input type="hidden" name="cart[add][id]" value="123">'
+    + '<input type="number" name="cart[add][quantity]" type="text" value="1">'
+    + '<button type="submit" name="submit" data-selected-price="1.25"><span>$1.25 USD</span> Add to cart</button>'
+    + '<script src="' + src + '"></script></form>';
+  async function fetchResource(req) {
+    const target = new URL(req.url()).pathname;
+    records.push([req.method(), target]);
+    const headers = { 'content-type': 'text/html', date: new Date().toUTCString() };
+    if (target === path) return { status: 200, headers, body: Buffer.from(change(html)) };
+    if (target === src) return { status: 200, headers: { ...headers, 'content-type': 'text/javascript' }, body: Buffer.from(script) };
+    if (target === '/cart') {
+      const fields = new URLSearchParams(req.postData());
+      assert.equal(fields.get('cart[add][id]'), variant);
+      assert.equal(fields.get('cart[add][quantity]'), '1');
+      return { status: 303, headers: { ...headers, location: cart }, body: Buffer.alloc(0) };
+    }
+    assert.equal(target, cart);
+    return { status: 200, headers, body: Buffer.from('<div data-cart-line data-variant-id="123" '
+      + 'data-unit-minor="125" data-currency="USD" data-quantity="1">Tray</div>') };
+  }
+  const runner = createRunner({ partner: false, fetchResource, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
+  const open = proof => runner.run('open', { ...input, unit: proof.unit, binding: hash(key),
+    store: PORTABLE + '.' + hash(JSON.stringify([PORTABLE, host, path, variant, variant, proof.name, proof.brand, proof.control])) });
+  return { inspect: () => runner.run('inspect', input), open, records };
+}
+
+browserTest('Big Cartel rendered option binds its parent and allows one exact add only on open', async () => {
+  const f = cartelFixture();
+  const proof = await f.inspect();
+  assert.ok(f.records.every(([method]) => method === 'GET'));
+  // Independent Python witness in tests/test_storefront_cartel_browser.py.
+  assert.equal(proof.control, 'e3b117736019f62f3cc166b9572f16a2738e8dc1c4c1968d6f8f0415386b65cb');
+  assert.equal(proof.unit, 125);
+  assert.equal((await f.open(proof)).url, 'https://' + host + '/checkout/portable_key_123');
+  assert.deepEqual(f.records.filter(([method]) => method === 'POST'), [['POST', '/cart']]);
+});
+
+browserTest('Big Cartel rendered option rejects conflicting evidence before inspection completes', async () => {
+  for (const [old, value] of [['value="123"', 'value="321"'], ['"value":"99"', '"value":"98"'],
+    ['value="1"', 'value="2"'], ['$1.25', '$1.26'], ['data-selected-price="1.25"', 'data-selected-price="1.27'],
+    ['name="generator"', 'name="other"'], ['action="/cart"', 'action="/cart/add"'],
+    ['</form>', '<input type=hidden name="checkout" value="1"></form>']]) {
+    const f = cartelFixture({ change: s => s.replace(old, value) });
+    await assert.rejects(f.inspect());
+    assert.ok(f.records.every(([method]) => method === 'GET'));
+  }
+});
+
+browserTest('Big Cartel rendered control refuses changed parent and post-inspection script mutations', async () => {
+  const proof = await cartelFixture().inspect();
+  for (const f of [cartelFixture({ change: s => s.replaceAll('"99"', '"98"') }),
+    ...['this.form.action="/cart/add"', 'this.form.elements["cart[add][id]"].value="321"',
+      'this.form.elements["cart[add][quantity]"].value="2"'].map(code => cartelFixture({
+      script: 'document.querySelector("button").onclick=function(){' + code + '}'
+    }))]) {
+    await assert.rejects(f.open(proof));
+    assert.ok(f.records.every(([method]) => method === 'GET'));
+  }
+});
+
+test('discover binds the inspect credential to its own signed read action and returns only a SKU and nonce', async t => {
+  const inspect = 'a'.repeat(48), open = 'b'.repeat(48);
+  const actions = [];
+  const server = createBrowserServer({ run: async action => {
+    actions.push(action);
+    return { variant: '000135', unit: 1450, private: 'secret' };
+  } }, { AGENPAZ_BROWSER_INSPECT_KEY: inspect, AGENPAZ_BROWSER_OPEN_KEY: open });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/v1/discover';
+  const payload = { host, path, strategy: PORTABLE, pins: base.pins, nonce: 'a'.repeat(32), at: Math.floor(Date.now() / 1000) };
+  const post = async (fields = {}, secret = inspect, action = 'discover') => {
+    const body = JSON.stringify({ ...payload, ...fields });
+    const signature = crypto.createHmac('sha256', secret).update(action + '\n' + body).digest('hex');
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Cart-Signature': signature }, body });
+  };
+  for (const args of [[{}, open], [{}, inspect, 'inspect'], [{ variant: '123' }], [{ at: 1 }], [{ binding: hash(key) }]]) {
+    assert.equal((await post(...args)).status, 403);
+  }
+  assert.deepEqual(await (await post()).json(), { variant: '000135', nonce: payload.nonce });
+  assert.equal((await post()).status, 403);
+  assert.deepEqual(actions, ['discover']);
+});
+
+browserTest('discover reads one hydrated SKU, never arms a cart, and requires a separate exact inspection', async () => {
+  for (const [productPath, sku] of [['/products/serum', 'SKU-a'], ['/shop/serum', '000135']]) {
+    const f = fixture({ portable: true, productPath, sku, graph: true });
+    const input = { path: productPath, host, strategy: PORTABLE, pins: base.pins };
+    await assert.rejects(f.runner.run('discover', { ...input, variant: sku }));
+    await assert.rejects(f.runner.run('inspect', input));
+    assert.deepEqual(await f.runner.run('discover', input), { variant: sku });
+    assert.deepEqual(f.records, [['GET', productPath]]);
+    assert.equal((await f.inspect()).unit, 1450);
+    assert.deepEqual(f.records, [['GET', productPath], ['GET', productPath]]);
+  }
+  for (const options of [{ graph: true, duplicate: true }, { prewrite: true }]) {
+    const f = fixture({ portable: true, ...options });
+    await assert.rejects(f.runner.run('discover', { path, host, strategy: PORTABLE, pins: base.pins }));
+    assert.deepEqual(f.records, [['GET', path]]);
+  }
+});
+
+browserTest('discover fails closed for missing canonical, conflicting metadata, option pickers and product drift', async () => {
+  for (const change of ['canonical', 'sku', 'options', 'drift', 'group']) {
+    const records = [];
+    const input = { path, host, strategy: PORTABLE, pins: base.pins };
+    const fetchResource = async req => {
+      records.push([req.method(), new URL(req.url()).pathname]);
+      const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Serum', brand: 'A', sku: '001',
+        offers: { '@type': 'Offer', price: '14.50', priceCurrency: 'USD', availability: 'InStock',
+          sku: change === 'sku' ? '1' : '001' } };
+      if (change === 'group') doc.hasVariant = [];
+      const body = (change === 'canonical' ? '' : '<link rel="canonical" href="' + path + '">')
+        + '<script type="application/ld+json">' + JSON.stringify(doc) + '</script>'
+        + (change === 'options' ? '<select hidden><option>Size</option></select>' : '')
+        + (change === 'drift' ? '<script>history.replaceState({}, "", "/other")</script>' : '')
+        + '<button>Add to cart</button>';
+      return { status: 200, body: Buffer.from(body), headers: { 'content-type': 'text/html', date: new Date().toUTCString() } };
+    };
+    const runner = createRunner({ lookup: noNetwork, fetchResource, executablePath: process.env.TEST_CHROMIUM });
+    await assert.rejects(runner.run('discover', input), /guest_browser_refused/, change);
+    assert.deepEqual(records, [['GET', path]]);
+  }
 });

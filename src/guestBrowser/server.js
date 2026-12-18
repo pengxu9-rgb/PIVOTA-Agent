@@ -35,7 +35,7 @@ function createBrowserServer(runner, env = process.env) {
       return;
     }
     try {
-      check(req.method === 'POST' && ['/v1/inspect', '/v1/open'].includes(req.url)
+      check(req.method === 'POST' && ['/v1/inspect', '/v1/discover', '/v1/open'].includes(req.url)
         && req.headers['content-type'] === 'application/json');
       const action = req.url.slice(4);
       let body = Buffer.alloc(0);
@@ -43,11 +43,13 @@ function createBrowserServer(runner, env = process.env) {
         check(body.length + part.length <= 4096);
         body = Buffer.concat([body, part]);
       }
-      const want = crypto.createHmac('sha256', keys[action]).update(action + '\n').update(body).digest();
+      const key = action === 'discover' ? keys.inspect : keys[action];
+      const want = crypto.createHmac('sha256', key).update(action + '\n').update(body).digest();
       const supplied = req.headers['x-cart-signature'];
       check(/^[a-f0-9]{64}$/.test(supplied) && crypto.timingSafeEqual(want, Buffer.from(supplied, 'hex')));
       const input = JSON.parse(body);
-      const fields = ['nonce', 'at', 'host', 'path', 'variant', 'strategy', 'pins'];
+      const fields = ['nonce', 'at', 'host', 'path', 'strategy', 'pins'];
+      if (action !== 'discover') fields.push('variant');
       if (action === 'open') fields.push('unit', 'store', 'binding');
       check(Object.keys(input).sort().join('|') === fields.sort().join('|')
         && Number.isInteger(input.at) && Math.abs(Date.now() - input.at * 1000) < 10000
@@ -56,7 +58,8 @@ function createBrowserServer(runner, env = process.env) {
       check(!seen.has(input.nonce) && seen.size < 4096);
       seen.set(input.nonce, Date.now() + 25000);
       const result = await runner.run(action, input);
-      res.end(JSON.stringify({ ...result, nonce: input.nonce }));
+      res.end(JSON.stringify(action === 'discover' ? { variant: result.variant, nonce: input.nonce }
+        : { ...result, nonce: input.nonce }));
     } catch {
       res.writeHead(403);
       res.end('{}');

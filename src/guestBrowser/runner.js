@@ -6,7 +6,7 @@ const net = require('node:net');
 const { createPublicOnlyConnectProxy } = require('../services/publicOnlyConnectProxy');
 const { isPrivateIpAddress } = require('../photoBackendClient');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
-const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, product, checkout } = require('./storefront');
+const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, discover, product, checkout } = require('./storefront');
 
 // Capacity dials. Rendering work (inspect and open while they run) and retained partner
 // sessions (unclaimed bookings and adopted checkouts, up to 15 minutes each) are counted
@@ -71,8 +71,9 @@ function createRunner({
 
   async function run(action, input) {
     const write = action === 'open';
-    check(write || action === 'inspect');
-    validate(input, write);
+    const discovery = action === 'discover';
+    check(write || discovery || action === 'inspect');
+    validate(input, write, discovery);
     check(input.strategy === (partner ? PARTNER : PORTABLE));
     check(publicPins(input.pins));
     const keeps = partner && write;
@@ -120,6 +121,11 @@ function createRunner({
         return { page, state, handler };
       }
       const { page, state, handler } = await visit(input.path);
+      if (discovery) {
+        const variant = await discover(page, state, input);
+        check(!state.refused && !state.armed && !state.added && Date.now() < deadline);
+        return { variant };
+      }
       const { proof, store, button, quantityControl } = await product(page, state, input);
       check(!state.refused && Date.now() < deadline);
       if (!write) return proof;

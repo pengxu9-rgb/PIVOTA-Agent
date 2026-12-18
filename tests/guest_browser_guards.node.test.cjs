@@ -212,7 +212,13 @@ test('only exact identifiers and product pages reach the browser', () => {
   const path = '/product-page/serum';
   for (const variant of ['PRT-12043', '000135', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
     assert.doesNotThrow(() => validate({ ...input, path, variant }, false));
-    assert.throws(() => validate({ ...input, path: '/products/serum', variant }, false));
+    // The authenticated backend verifies Shopify API absence before signing
+    // the shared-page RPC. The browser checks the literal signed path and SKU.
+    assert.doesNotThrow(() => validate({ ...input, path: '/products/serum', variant }, false));
+    for (const value of ['/products/Serum', '/products/serum/', '/products/serum?variant=123',
+      '/products/serum#choice', '/products/cart-add', '/en-us/products/serum', '/collections/skin/products/serum']) {
+      assert.throws(() => validate({ ...input, path: value, variant }, false), /guest_browser_refused/, value);
+    }
   }
   for (const variant of ['0', '-_', '1&qty=2', 'x'.repeat(65), null, 12]) {
     assert.throws(() => validate({ ...input, path, variant }, false));

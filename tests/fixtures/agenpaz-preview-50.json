@@ -1,0 +1,402 @@
+[
+  {
+    "case": "P01",
+    "platform": "WooCommerce",
+    "product_url": "https://www.clay-king.com/product/silicone-jelly-roller-rolling-pin-with-contoured-handles/",
+    "variant_id": "200388",
+    "reference_usd_minor": 974,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P02",
+    "platform": "WooCommerce",
+    "product_url": "https://www.clay-king.com/product/buschkraft-forge-tool-starter-trimming-kit/",
+    "variant_id": "157636",
+    "reference_usd_minor": 9900,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P03",
+    "platform": "WooCommerce",
+    "product_url": "https://www.clay-king.com/product/buschkraft-dragonfly-tool-starter-detail-kit/",
+    "variant_id": "157239",
+    "reference_usd_minor": 7900,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P04",
+    "platform": "WooCommerce",
+    "product_url": "https://maydel.com/product/natural-cotton-braided-flat-elastic-3-8-in-per-yard/",
+    "variant_id": "37063",
+    "reference_usd_minor": 200,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P05",
+    "platform": "WooCommerce",
+    "product_url": "https://millardsewing.com/product/sassstick-quiltoclock/",
+    "variant_id": "204725",
+    "reference_usd_minor": 395,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P06",
+    "platform": "WooCommerce",
+    "product_url": "https://www.clay-king.com/product/garrity-tools-travel-mug-lid-stencils-pair-of-2/",
+    "variant_id": "201556",
+    "reference_usd_minor": 3240,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P07",
+    "platform": "BigCommerce",
+    "product_url": "https://www.kellycodetectors.com/fiskars-fibercomp-trowel/",
+    "variant_id": "302",
+    "reference_usd_minor": 999,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P08",
+    "platform": "BigCommerce",
+    "product_url": "https://www.diecastmodelswholesale.com/mclaren-senna-red-and-black-fast-x-2023-movie-25-years-of-fast-furious-series-1-32-diecast-model-car-by-jada/",
+    "variant_id": "47707",
+    "reference_usd_minor": 1249,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P09",
+    "platform": "BigCommerce",
+    "product_url": "https://www.mmawarehouse.co/hand-wrap-wash-bag/",
+    "variant_id": "384",
+    "reference_usd_minor": 999,
+    "observed": "product_ambiguous"
+  },
+  {
+    "case": "P10",
+    "platform": "BigCommerce",
+    "product_url": "https://www.hawksmotorsports.com/86-92-camaro-iroc-z-rs-front-bumper-emblem/",
+    "variant_id": "2435",
+    "reference_usd_minor": 5095,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P11",
+    "platform": "BigCommerce",
+    "product_url": "https://www.kellycodetectors.com/kellyco-non-metallic-trowel/",
+    "variant_id": "1349",
+    "reference_usd_minor": 1299,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P12",
+    "platform": "Magento",
+    "product_url": "https://www.sparkfun.com/breadboard-mini-modular-white.html",
+    "variant_id": "PRT-12043",
+    "reference_usd_minor": 525,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P13",
+    "platform": "Magento",
+    "product_url": "https://www.rockler.com/8-oz-glue-bottle-with-standard-spout",
+    "variant_id": "49187",
+    "reference_usd_minor": 559,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P14",
+    "platform": "Magento",
+    "product_url": "https://www.rockler.com/centerline-6-x-58-flat-head-phillips-cabinet-hardware-mounting-screws-brass-plated-100-pack",
+    "variant_id": "66156",
+    "reference_usd_minor": 879,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P15",
+    "platform": "Magento",
+    "product_url": "https://www.bulkreefsupply.com/wrench-for-reverse-osmosis-canister.html",
+    "variant_id": "200000",
+    "reference_usd_minor": 359,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P16",
+    "platform": "Magento",
+    "product_url": "https://www.bulkreefsupply.com/graduated-measuring-cup.html",
+    "variant_id": "000135",
+    "reference_usd_minor": 99,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P17",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://www.crocs.com/p/smiley-smiley-face/10006991.html",
+    "variant_id": "10006991",
+    "reference_usd_minor": 200,
+    "observed": "store_response_stale"
+  },
+  {
+    "case": "P18",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://www.moleskine.com/en-us/shop/notebooks/the-original-notebook/classic-notebook-black-9788883701122.html",
+    "variant_id": "9788883701122",
+    "reference_usd_minor": 2600,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P19",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://www.worldmarket.com/p/gold-metal-seashell-and-starfish-charm-glass-mug-659079.html",
+    "variant_id": "659079",
+    "reference_usd_minor": 1299,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P20",
+    "platform": "Wix",
+    "product_url": "https://www.winddragonfarms.com/product-page/honey-soap",
+    "variant_id": "364215376135191",
+    "reference_usd_minor": 1000,
+    "observed": "store_response_stale"
+  },
+  {
+    "case": "P21",
+    "platform": "Wix",
+    "product_url": "https://www.krpsignsandgraphics.com/product-page/john-deere-310j-vinyl-decal-set",
+    "variant_id": "KRP01076",
+    "reference_usd_minor": 9800,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P22",
+    "platform": "Wix",
+    "product_url": "https://www.westportislandpottery.com/product-page/soap-dish",
+    "variant_id": "188ad7e4-2424-f0d0-9e49-dbe57a2c786c",
+    "reference_usd_minor": 2800,
+    "observed": "store_response_stale"
+  },
+  {
+    "case": "P23",
+    "platform": "Squarespace",
+    "product_url": "https://www.ghostlightstudio.art/shop/p/brain-go-burrr-little-guy-kiss-cut-vinyl-sticker",
+    "variant_id": "31652145920627254493",
+    "reference_usd_minor": 300,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P24",
+    "platform": "Squarespace",
+    "product_url": "https://www.ghostlightstudio.art/shop/p/busyburnsybee-pin",
+    "variant_id": "19744182716580100623",
+    "reference_usd_minor": 400,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P25",
+    "platform": "Squarespace",
+    "product_url": "https://www.thepipsqueakery.org/shop/p/gigi-brushes-her-teeth-sticker",
+    "variant_id": "SQ1200745",
+    "reference_usd_minor": 325,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P26",
+    "platform": "Big Cartel",
+    "product_url": "https://www.bttlsector.com/product/sticker-pack-001",
+    "variant_id": "489784119",
+    "reference_usd_minor": 1000,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P27",
+    "platform": "Big Cartel",
+    "product_url": "https://serenadanmeipins.bigcartel.com/product/instock-sairusb-lbh-pin",
+    "variant_id": "495565005",
+    "reference_usd_minor": 1500,
+    "observed": "checkout_unverified"
+  },
+  {
+    "case": "P28",
+    "platform": "Big Cartel",
+    "product_url": "https://flabslab.bigcartel.com/product/hand-solo-enamel-pin",
+    "variant_id": "170856010",
+    "reference_usd_minor": 1200,
+    "observed": "checkout_disabled"
+  },
+  {
+    "case": "P29",
+    "platform": "Zen Cart (Adafruit)",
+    "product_url": "https://www.adafruit.com/product/690",
+    "variant_id": "690",
+    "reference_usd_minor": 125,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P30",
+    "platform": "Custom (Pololu)",
+    "product_url": "https://www.pololu.com/product/1491",
+    "variant_id": "1491",
+    "reference_usd_minor": 495,
+    "observed": "product_url_mismatch"
+  },
+  {
+    "case": "P31",
+    "platform": "Shopify",
+    "product_url": "https://www.glossier.com/products/balm-dotcom",
+    "variant_id": "46731566088437",
+    "reference_usd_minor": 1600,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P32",
+    "platform": "Shopify",
+    "product_url": "https://www.rarebeauty.com/products/soft-pinch-liquid-blush",
+    "variant_id": "43734829629575",
+    "reference_usd_minor": 2500,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P33",
+    "platform": "Shopify",
+    "product_url": "https://drinkolipop.com/products/classic-root-beer",
+    "variant_id": "31199447679040",
+    "reference_usd_minor": 3599,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P34",
+    "platform": "Shopify",
+    "product_url": "https://colourpop.com/products/cat-in-the-hat-x-colourpop-collection",
+    "variant_id": "42793828974674",
+    "reference_usd_minor": 3900,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P35",
+    "platform": "Shopify",
+    "product_url": "https://www.tower28beauty.com/products/the-fresh-face-set",
+    "variant_id": "67590155173943",
+    "reference_usd_minor": 7500,
+    "observed": "out_of_stock"
+  },
+  {
+    "case": "P36",
+    "platform": "Shopify",
+    "product_url": "https://www.allbirds.com/products/anytime-ankle-sock-natural-grey-heather",
+    "variant_id": "41364740571216",
+    "reference_usd_minor": 1600,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P37",
+    "platform": "Shopify",
+    "product_url": "https://us.laneige.com/products/neo-blurring-powder-keychain",
+    "variant_id": "47685015470132",
+    "reference_usd_minor": 3500,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P38",
+    "platform": "Shopify",
+    "product_url": "https://www.deathwishcoffee.com/products/clear-skies-tee",
+    "variant_id": "42446588149815",
+    "reference_usd_minor": 3000,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P39",
+    "platform": "Shopify",
+    "product_url": "https://www.keychron.com/products/keychron-premium-coiled-aviator-cable-8k",
+    "variant_id": "47519383289945",
+    "reference_usd_minor": 3999,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P40",
+    "platform": "Shopify",
+    "product_url": "https://tonymoly.us/products/bundle",
+    "variant_id": "14625453867075",
+    "reference_usd_minor": 5000,
+    "observed": "out_of_stock"
+  },
+  {
+    "case": "P41",
+    "platform": "Shopify",
+    "product_url": "https://chubbiesshorts.com/products/the-sandstorm-quilted-quarter-zip-1",
+    "variant_id": "54559724568649",
+    "reference_usd_minor": 4000,
+    "observed": "seller_identity_unverified"
+  },
+  {
+    "case": "P42",
+    "platform": "Shopify",
+    "product_url": "https://www.cocokind.com/products/mini-lip-balm-kit-new",
+    "variant_id": "45833427091632",
+    "reference_usd_minor": 2000,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P43",
+    "platform": "Shopify",
+    "product_url": "https://beautyofjoseon.com/products/your-day-your-way-double-cleansing-duo",
+    "variant_id": "56922579140980",
+    "reference_usd_minor": 2925,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P44",
+    "platform": "Shopify",
+    "product_url": "https://saltandstraw.com/products/salt-and-straw-dad-hat-washed-denim",
+    "variant_id": "32164129177705",
+    "reference_usd_minor": 2800,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P45",
+    "platform": "Shopify",
+    "product_url": "https://judydoll.com/products/liquid-blush-serum",
+    "variant_id": "49481210626325",
+    "reference_usd_minor": 1199,
+    "observed": "preview_returned"
+  },
+  {
+    "case": "P46",
+    "platform": "OpenCart",
+    "product_url": "https://www.creative-crafts.com/Nest-Drape-4",
+    "variant_id": "MM-Nest-4",
+    "reference_usd_minor": 2600,
+    "observed": "gateway_path_rejected"
+  },
+  {
+    "case": "P47",
+    "platform": "OpenCart",
+    "product_url": "https://www.creative-crafts.com/silk-screens/botanical-leaves-designer-silk-screen",
+    "variant_id": "DSS0111",
+    "reference_usd_minor": 2185,
+    "observed": "gateway_path_rejected"
+  },
+  {
+    "case": "P48",
+    "platform": "Shift4Shop",
+    "product_url": "https://www.toolsrenewed.com/TV-LATCH-CLIP_p_5873.html",
+    "variant_id": "6505",
+    "reference_usd_minor": 342,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P49",
+    "platform": "Shift4Shop",
+    "product_url": "https://www.toolsrenewed.com/SPRING-PACK-5_p_4372.html",
+    "variant_id": "2940-231-5",
+    "reference_usd_minor": 2220,
+    "observed": "product_metadata_invalid"
+  },
+  {
+    "case": "P50",
+    "platform": "Shift4Shop",
+    "product_url": "https://mototecusa.com/mototec-mud-monster-xl-2000w-fast-slow-switch.html",
+    "variant_id": "MT-Mud-Monster-XL-2000w-Fast-Slow-Switch",
+    "reference_usd_minor": 999,
+    "observed": "product_metadata_invalid"
+  }
+]

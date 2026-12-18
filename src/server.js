@@ -35745,6 +35745,11 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             out = markSandboxRpcOutcome(out);
             toolCallRecorder?.recordRpcResponse(out);
             logMcpToolCallPriceVerification(req, out);
+            // Record the canonical refusal before adapting preview results for hosted clients.
+            if (req.body?.params?.name === 'prepare_purchase' && mcpOAuthOutcome.mode === 'oauth') {
+              out = mcpPurchaseIdentity.hostedPreviewResult(out,
+                { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
+            }
             if (heartbeat.finish(out)) {
               toolCallRecorder?.observe({ heartbeat_committed: true });
               return undefined;

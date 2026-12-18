@@ -155,7 +155,11 @@ function guestLinkSelector(args) {
   if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost)
       || hostKey(urlHost) !== hostKey(host)) return null;
   const path = match[2];
-  const shopify = storefront.SHOPIFY_PATH.test(path);
+  const shared = storefront.SHOPIFY_PATH.test(path) && !storefront.NATIVE_ID.test(id);
+  if (shared && (!expanded() || match[3] !== undefined || match[4] !== undefined
+      || (args.market_country ?? args.shipping_address?.country ?? "US") !== "US"
+      || (args.expected_currency ?? "USD") !== "USD")) return null;
+  const shopify = storefront.SHOPIFY_PATH.test(path) && !shared;
   if (!storefront.isStorefrontSelection(path, id) || (!shopify && args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {
     if (!section) continue;
@@ -335,12 +339,18 @@ export async function preparePurchase(args, client, hosted = false) {
   }
   if (!Object.hasOwn(selector, "variant_id")) {
     const o = result.options;
-    const path = new URL(selector.product_url).pathname;
-    const single = !storefront.SHOPIFY_PATH.test(path);
-    if (single && (args.market_country !== "US" || o?.merchant_domain !== selector.merchant_domain)) throw unavailable();
+    const page = new URL(selector.product_url);
+    const path = page.pathname;
+    // A Shopify picker cannot become a generic page just by returning a SKU.
+    // Require the backend's page proof and the caller's *original* literal URL.
+    const shared = o?.storefront_page === true;
+    if (shared && (!storefront.isSharedProductPage(path) || args.product_url !== selector.product_url
+        || o.variants?.[0]?.variant_title !== null || o.variants?.[0]?.options?.length !== 0)) throw unavailable();
+    const single = shared || !storefront.SHOPIFY_PATH.test(path);
+    if (single && (args.market_country !== "US" || o?.merchant_domain !== page.hostname)) throw unavailable();
     if (!expanded() || result.execution_rail !== LINK_PILOT_RAIL || !o || !matchesPreparedHost(o.merchant_domain, selector, true)
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
-        || Object.keys(o).length !== 6 || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
+        || Object.keys(o).length !== (shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
         || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)
         || !o.variants.some(v => v.available)) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
@@ -350,6 +360,8 @@ export async function preparePurchase(args, client, hosted = false) {
   const { product_name, variant_title, variants, ...core } = result.selection;
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
+  if (guest && storefront.SHOPIFY_PATH.test(new URL(selector.product_url).pathname)
+      && !storefront.NATIVE_ID.test(selector.variant_id) && variants !== undefined) throw unavailable();
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
   if (!selection || !matchesPreparedHost(selection.merchant_domain, selector, guest)
       || (variants !== undefined && (!guest || !validVariantPage(variants, selection)))

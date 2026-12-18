@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const controls = require('./controls');
 const https = require('node:https');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
-const { isStorefrontSelection, isStorefrontPath, RESERVED: BLOCK } = require('../services/storefrontProduct');
+const { isStorefrontSelection, isStorefrontPath, isSharedProductPage, SHOPIFY_PATH, RESERVED: BLOCK } = require('../services/storefrontProduct');
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 function check(condition) {
@@ -18,11 +18,13 @@ const OPAQUE = /^\/checkouts?(?:\/|\?(?:session|key|token)=)[A-Za-z0-9_-]{12,256
 const CHECKOUT = path => /^\/checkout\/?$/.test(path) || OPAQUE.test(path);
 const ADD = /^\/(?:api\/)?(?:cart|basket)\/(?:add|add-item|add-to-cart)(?:\.js|\.json|\/)?$/;
 
-function validate(input, write) {
+function validate(input, write, discovery = false) {
   const { host, path, variant, strategy } = input;
   check([PORTABLE, PARTNER].includes(strategy) && typeof host === 'string' && host.length <= 253
     && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)
-    && isStorefrontPath(path) && isStorefrontSelection(path, variant));
+    && isStorefrontPath(path) && (discovery
+      ? !write && !Object.hasOwn(input, 'variant') && (!SHOPIFY_PATH.test(path) || isSharedProductPage(path))
+      : isStorefrontSelection(path, variant)));
   if (write) {
     check(Number.isSafeInteger(input.unit) && input.unit > 0 && input.unit < 1e10
       && typeof input.binding === 'string' && /^[a-f0-9]{64}$/.test(input.binding)
@@ -54,7 +56,7 @@ function validAdd(request, url, variant, binding) {
   }
   let ids = 0, counts = 0;
   check(new Set(entries.map(([key]) => key)).size === entries.length);
-  if (controls.boundRoute(url.pathname, binding)) {
+  if (controls.boundRoute(url.pathname, binding) && binding.kind !== 'bigcartel') {
     check(request.method() === 'POST' && (type === 'application/x-www-form-urlencoded'
       || (['square', 'wix'].includes(binding.kind) && type === 'application/json')));
     controls.checkBoundPost(binding, entries);
@@ -64,6 +66,8 @@ function validAdd(request, url, variant, binding) {
     // Only the explicit Big Cartel add envelope. No cart edits, checkout or submit switches.
     check(request.method() === 'POST' && type === 'application/x-www-form-urlencoded');
     const fields = new Map(entries);
+    if (binding) check(binding.kind === 'bigcartel' && binding.id === variant
+      && binding.quantity === fields.has('cart[add][quantity]'));
     check(fields.get('cart[add][id]') === variant && entries.every(([key, value]) =>
       key === 'cart[add][id]' || (key === 'cart[add][quantity]' && value === '1')
       || (key === 'utf8' && value === '✓') || (key === 'submit' && value === '')));
@@ -266,16 +270,55 @@ function productDocs(scripts, url) {
   return docs;
 }
 
+// Discovery only extracts a candidate for a separate exact inspection. Never
+// select an option, arm a cart control or hand back a price from this read.
+async function discover(page, state, input) {
+  const url = 'https://' + input.host + input.path;
+  await page.getByRole('button', { name: /^add to (?:cart|bag|basket)$/i }).first()
+    .waitFor({ state: 'visible', timeout: 1300 });
+  await guard(page, state);
+  const canonical = page.locator('link[rel~="canonical" i]');
+  check(page.url() === url && await canonical.count() === 1
+    && [url, input.path].includes(await canonical.getAttribute('href')));
+  check(!await page.locator('select,input[type=radio],input[type=checkbox],[role=radio],[role=listbox],'
+    + '[itemprop=hasVariant],[itemprop=isVariantOf],[data-subscription]').count());
+  const docs = productDocs(await page.locator('script[type="application/ld+json"]').allTextContents(), url);
+  const micro = page.locator('[itemtype="https://schema.org/Product"]');
+  let sku;
+  if (docs.length) {
+    check(docs.length === 1 && !await micro.count());
+    const p = docs[0];
+    check(!('hasVariant' in p || 'isVariantOf' in p || 'variesBy' in p) && p.offers?.['@type'] === 'Offer');
+    sku = p.offers.sku ?? p.sku;
+  } else {
+    const field = micro.locator('[itemprop="sku"]');
+    check(await micro.count() === 1 && await field.count() === 1);
+    sku = await field.getAttribute('content') || (await field.innerText()).trim();
+  }
+  const variant = Number.isSafeInteger(sku) && sku > 0 ? String(sku) : sku;
+  check(isStorefrontSelection(input.path, variant));
+  await product(page, state, { ...input, variant });
+  check(page.url() === url && await canonical.count() === 1
+    && [url, input.path].includes(await canonical.getAttribute('href')));
+  return variant;
+}
+
 async function product(page, state, input) {
   let adapter = await controls.magento(page, input, money) || await controls.salesforce(page, input)
-    || await controls.wix(page, input);
+    || await controls.wix(page, input) || await controls.cartel(page, input, money);
   const scope = adapter?.root || page;
-  const button = scope.getByRole('button', { name: /^add to (?:cart|bag|basket)$/i }).filter({ visible: true });
+  const cartel = adapter?.binding.kind === 'bigcartel';
+  const button = scope.getByRole('button', { name: cartel
+    ? /^(?:\$\d{1,8}(?:\.\d{2})?\s*(?:USD\s*)?)?add to cart$/i : /^add to (?:cart|bag|basket)$/i }).filter({ visible: true });
   await button.first().waitFor({ state: 'visible', timeout: 1300 });
   await guard(page, state);
   const url = 'https://' + input.host + input.path;
   const matches = value => value === url || value === input.path;
   check(page.url() === url && await button.count() === 1 && await button.isEnabled());
+  // A late-hydrated Wix control must not fall through to the generic button path.
+  if (input.path.startsWith('/product-page/') && await page.locator('[data-hook="product-page"],[data-hook="add-to-cart"]').count()) {
+    check(adapter?.binding.kind === 'wix');
+  }
   const canonical = page.locator('link[rel~="canonical" i]');
   const hasCanonical = await canonical.count();
   if (hasCanonical) check(hasCanonical === 1 && matches(await canonical.getAttribute('href')));
@@ -286,11 +329,14 @@ async function product(page, state, input) {
   const advertisedUrl = await og('og:url');
   if (advertisedUrl !== null) check(advertisedUrl === url);
   const docs = productDocs(await page.locator('script[type="application/ld+json"]').allTextContents(), url);
+  const square = input.path.includes('/shop/p/') && await page.locator('.sqs-add-to-cart-button,article[data-item-id] .product-detail[data-context]').count() > 0;
+  if (square) check(hasCanonical && docs.length === 1 && !adapter);
+  if (cartel) check(hasCanonical && docs.length === 1 && await button.and(scope.locator('button')).count() === 1);
   if (!hasCanonical) {
     check(docs.length === 1 && await og('og:url') === url && await og('og:type') === 'product'
       && (matches(docs[0].url) || matches(docs[0].offers?.url)));
   }
-  let name, brand, unit, selection;
+  let name, brand, unit, selection, cartelDescriptor;
   if (adapter?.item) {
     check(!docs.length && !await page.locator('[itemprop="acceptedPaymentMethod"],[data-subscription]').count());
     ({ name, brand, unit } = adapter.item);
@@ -298,23 +344,36 @@ async function product(page, state, input) {
     check(docs.length === 1);
     const p = docs[0];
     let offer = p.offers;
-    if (offer?.['@type'] === 'AggregateOffer') {
+    if (square || offer?.['@type'] === 'AggregateOffer') {
       check(input.path.includes('/shop/p/') && hasCanonical && !adapter);
       const detail = page.locator('article[data-item-id] .product-detail[data-context]');
       const item = readEvidence(await detail.getAttribute('data-context')).product;
-      check(item.id === await page.locator('article[data-item-id]').getAttribute('data-item-id')
+      check(typeof item.id === 'string' && item.id && item.id === await page.locator('article[data-item-id]').getAttribute('data-item-id')
         && p.name.split(' — ')[0] === item.title);
       const row = controls.squareOffer(item, offer, input, money);
-      // Only the already selected exact option is eligible. Inspection never clicks a picker.
-      check(await button.getAttribute('data-variant-id') === row.id);
-      check(await button.and(detail.locator('button[data-variant-id]')).count() === 1);
+      const aggregate = offer['@type'] === 'AggregateOffer';
+      if (aggregate) {
+        // Only the already selected exact option is eligible. Inspection never clicks a picker.
+        check(await button.getAttribute('data-variant-id') === row.id);
+        check(await button.and(detail.locator('button[data-variant-id]')).count() === 1);
+      } else {
+        const qty = detail.locator('input[name="quantity-input"]');
+        check(await button.and(detail.locator('button.sqs-add-to-cart-button')).count() === 1
+          && await qty.isVisible() && await qty.isEnabled() && await qty.inputValue() === '1'
+          && !await detail.locator('select,[role=combobox],[role=radio],[role=listbox]').count());
+      }
       selection = row.id;
-      adapter = { binding: { kind: 'square', id: selection, path: '/api/cart/add' } };
-      offer = { '@type': 'Offer', price: row.price.value, priceCurrency: 'USD', sku: row.sku, availability: 'InStock' };
+      adapter = { binding: await controls.cartBinding(detail, button, 'square', selection, input) };
+      if (aggregate) offer = { '@type': 'Offer', price: row.price.value, priceCurrency: 'USD', sku: row.sku, availability: 'InStock' };
+    }
+    if (cartel) {
+      cartelDescriptor = adapter.descriptor(p, offer, url);
+      const shown = /^\$(\d+(?:\.\d{2})?)/.exec((await button.innerText()).trim());
+      if (shown) check(money(shown[1]) === money(offer.price));
     }
     check(typeof p['@context'] === 'string' && /^https?:\/\/schema\.org\/?$/.test(p['@context'])
       && offer && typeof offer === 'object'
-      && ('sku' in p || 'sku' in offer) && (!('sku' in p) || sameId(p.sku, input.variant))
+      && ('sku' in p || 'sku' in offer) && (cartelDescriptor || !('sku' in p) || sameId(p.sku, input.variant))
       && !p.hasVariant && !p.isVariantOf && (!('url' in p) || matches(p.url))
       && offer['@type'] === 'Offer' && !('offers' in offer || 'lowPrice' in offer || 'highPrice' in offer)
       && !['eligibleQuantity', 'referenceQuantity', 'priceType', 'billingDuration', 'billingIncrement',
@@ -367,7 +426,7 @@ async function product(page, state, input) {
     state.binding = adapter.binding;
     descriptor.push(adapter.binding);
   }
-  const control = hash(JSON.stringify(descriptor));
+  const control = hash(JSON.stringify(cartelDescriptor || descriptor));
   const proof = { name, brand, unit, control, variant: input.variant, currency: 'USD', quantity: 1, observed: state.observed };
   const store = input.strategy + '.' + hash(JSON.stringify([input.strategy, input.host, input.path, input.variant,
     input.variant, name, brand, control]));
@@ -399,4 +458,4 @@ async function checkout(page, state, input) {
   return page.url();
 }
 
-module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, BLOCK, controlledNetwork, fetchPinned, pinnedOptions, product, checkout };
+module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, BLOCK, controlledNetwork, fetchPinned, pinnedOptions, discover, product, checkout };

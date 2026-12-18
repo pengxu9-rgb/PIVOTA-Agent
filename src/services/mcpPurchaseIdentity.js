@@ -4,6 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
+const { LIMIT, validDelay, verificationMessage } = require('./storefrontRefusal');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -54,6 +55,44 @@ function purchaseHeaders(fallback) {
   return credentials.getStore() || fallback();
 }
 
+// Hosted clients may collapse MCP tool errors into INVALID_ARGUMENT.
+// A definite store refusal is a completed read with no verified selection. Project
+// only the canonical purchase errors produced by toToolError. Never return raw
+// exception messages, merchant data, request arguments or authority to buy.
+function hostedPreviewResult(out, context, env = process.env) {
+  const rpc = context.req.body;
+  const result = out?.body?.result;
+  if (rpc?.method !== 'tools/call' || rpc.params?.name !== 'prepare_purchase' ||
+      out?.status !== 200 || out.body?.error || result?.isError !== true ||
+      result.structuredContent !== undefined || result.content?.length !== 1 ||
+      result.content[0]?.type !== 'text' || !purchaseGrant(context, env)) return out;
+  let error;
+  try { error = JSON.parse(result.content[0].text)?.error; } catch { return out; }
+  const detail = error?.detail;
+  const outcome = { verified: false, can_start_purchase: false };
+  if (error?.code === 'STORE_CHECK_RATE_LIMITED' && error.retriable === true &&
+      detail?.reason === LIMIT && validDelay(detail.retry_after_seconds)) {
+    Object.assign(outcome, {
+      status: 'rate_limited', reason: LIMIT, retriable: true, retry_after_seconds: detail.retry_after_seconds,
+      message: 'Store checks are rate limited.',
+      recovery: 'Do not start a purchase. Wait at least retry_after_seconds before repeating prepare_purchase.',
+    });
+  } else if (error?.code === 'OPERATION_NOT_ALLOWED' && detail?.reason === 'row_variant_unverified') {
+    const message = verificationMessage(detail.verification_reason);
+    if (!message) return out;
+    Object.assign(outcome, {
+      status: 'not_verified', reason: detail.verification_reason, retriable: false, message,
+      recovery: 'Do not start a purchase. A new prepare_purchase must verify the exact item and price first.',
+    });
+  } else return out;
+  if (result._meta?.sandbox === true) outcome.sandbox = true;
+  const projected = {
+    content: [{ type: 'text', text: JSON.stringify(outcome) }], structuredContent: outcome,
+    ...(outcome.sandbox ? { _meta: { sandbox: true } } : {}),
+  };
+  return { ...out, body: { ...out.body, result: projected } };
+}
+
 // The route must filter discovery even if a general OAuth grant can list
 // ordinary commerce tools. Preserve get_order for ordinary non-purchase orders.
 function purchaseToolsForSession(out, context, env = process.env) {
@@ -77,8 +116,10 @@ function purchaseClientTools(out, context, env = process.env) {
   if (!client || (!legacy && !purchaseBindings(env).has(client)) ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
   const tools = result.tools.map(tool => {
-    if (tool.name === 'prepare_purchase' && tool.inputSchema?.properties?.market_country?.enum) {
-      return { ...tool, description: GUEST_PREPARE_TOOL.description, inputSchema: GUEST_PREPARE_TOOL.inputSchema };
+    if (tool.name === 'prepare_purchase') {
+      const read = tool.inputSchema?.properties?.market_country?.enum ? GUEST_PREPARE_TOOL : tool;
+      return { ...tool, inputSchema: read.inputSchema, description: read.description +
+        ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.' };
     }
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;
@@ -109,4 +150,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { withPurchaseIdentity, purchaseHeaders, purchaseToolsForSession, purchaseClientTools };
+module.exports = { withPurchaseIdentity, purchaseHeaders, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
