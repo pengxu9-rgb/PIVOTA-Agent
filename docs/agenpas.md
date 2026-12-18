@@ -267,7 +267,7 @@ terms…" card and every result screen carry no such line.
 `allowance_v1`), `quote` (the Reap rail with no `ceiling_source`, and nothing in the body that says the A2A rail), else
 `unknown`. Only `quote` reads the words for a store's own total, which the Reap rail keeps unchanged: "Quoted total", "The
 final total can't be more than the amount you approve.", "You'll see the full total before you approve.", "Shipping and
-tax are added before you approve.", and "Pivota's Terms of Service" / "Privacy Policy" at the consent. A value the page
+tax are added before you approve.", and "AgenPaz's Terms of Service" / "Privacy Policy" at the consent (owner, 2026-12-18; the links are unchanged). A value the page
 does not know never reads them.
 
 The ceiling line is the page's wording for the amount the approval is bound to; this page enforces nothing. Where the

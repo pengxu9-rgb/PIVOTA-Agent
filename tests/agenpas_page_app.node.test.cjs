@@ -2237,9 +2237,10 @@ for (const [step, screen, before] of [['card_binding', 'add_card', 'Before you a
       const text = squash(h);
       const links = h.app.all((n) => n.tagName === 'A').map((a) => [a.textContent, a.href]);
       if (words === 'quote') {
-        assert.ok(text.includes(`${before} Pivota's`), text);
+        assert.ok(text.includes(`${before} AgenPaz's`), text);
+        assert.equal(text.includes('Pivota'), false, text);
         assert.ok(text.includes('I agree to the Terms of Service and Privacy Policy'), text);
-        assert.match(text, /Pivota's Terms of Service.* and Privacy Policy/);
+        assert.match(text, /AgenPaz's Terms of Service.* and Privacy Policy/);
         assert.equal(text.includes('and the Privacy'), false, text);
         assert.deepEqual(links, [['Terms of Service', consent.terms_url], ['Privacy Policy', consent.privacy_url]]);
       } else {
