@@ -4,7 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
-const { LIMIT, validDelay, verificationMessage } = require('./storefrontRefusal');
+const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -69,7 +69,7 @@ function hostedPreviewResult(out, context, env = process.env) {
   let error;
   try { error = JSON.parse(result.content[0].text)?.error; } catch { return out; }
   const detail = error?.detail;
-  const outcome = { verified: false, can_start_purchase: false };
+  const outcome = {};
   if (error?.code === 'STORE_CHECK_RATE_LIMITED' && error.retriable === true &&
       detail?.reason === LIMIT && validDelay(detail.retry_after_seconds)) {
     Object.assign(outcome, {
@@ -85,6 +85,11 @@ function hostedPreviewResult(out, context, env = process.env) {
       recovery: 'Do not start a purchase. A new prepare_purchase must verify the exact item and price first.',
     });
   } else return out;
+  // Rebuild from the canonical reason even if the incoming error carries suggestions.
+  const guidance = buyerGuidance(outcome.reason);
+  if (!guidance) return out;
+  Object.assign(outcome, guidance);
+  outcome.recovery += previewGuidance(guidance);
   if (result._meta?.sandbox === true) outcome.sandbox = true;
   const projected = {
     content: [{ type: 'text', text: JSON.stringify(outcome) }], structuredContent: outcome,
@@ -118,8 +123,7 @@ function purchaseClientTools(out, context, env = process.env) {
   const tools = result.tools.map(tool => {
     if (tool.name === 'prepare_purchase') {
       const read = tool.inputSchema?.properties?.market_country?.enum ? GUEST_PREPARE_TOOL : tool;
-      return { ...tool, inputSchema: read.inputSchema, description: read.description +
-        ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.' };
+      return { ...tool, inputSchema: read.inputSchema, description: read.description };
     }
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;

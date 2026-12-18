@@ -29,7 +29,8 @@ export function purchaseRefusalWire(error, body) {
   const start = detail.op === "start_purchase";
   if (error instanceof ToolValidationError && error.code === "STORE_CHECK_RATE_LIMITED"
       && detail.reason === storeRefusal.LIMIT && storeRefusal.validDelay(detail.retry_after_seconds)) {
-    body.detail = { reason: storeRefusal.LIMIT, retry_after_seconds: detail.retry_after_seconds };
+    body.detail = { reason: storeRefusal.LIMIT, retry_after_seconds: detail.retry_after_seconds,
+      ...storeRefusal.buyerGuidance(storeRefusal.LIMIT) };
     body.recovery = start
       ? "If an earlier attempt has an unknown outcome, check get_order first. After detail.retry_after_seconds retry only the identical request with the same idempotency_key."
       : "Wait detail.retry_after_seconds before retrying the same product check.";
@@ -37,11 +38,14 @@ export function purchaseRefusalWire(error, body) {
   if (error.code === "OPERATION_NOT_ALLOWED" && body.detail
       && (start ? body.detail.refusal_code : body.detail.reason) === "row_variant_unverified") {
     const message = storeRefusal.verificationMessage(detail.verification_reason);
-    if (!message) return;
+    const guidance = storeRefusal.buyerGuidance(detail.verification_reason);
+    if (!message || !guidance) return;
+    Object.assign(body.detail, guidance);
     body.detail.verification_reason = detail.verification_reason;
     body.message = message;
     body.recovery = (start ? "Check get_order first if an earlier attempt has an unknown outcome. " : "")
-      + "Do not start a purchase until prepare_purchase verifies the buyer's exact item and price.";
+      + "Do not start a purchase until prepare_purchase verifies the buyer's exact item and price."
+      + storeRefusal.previewGuidance(guidance);
   }
 }
 

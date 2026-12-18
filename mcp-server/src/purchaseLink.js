@@ -46,7 +46,7 @@ export function prepareTool(env = process.env, hosted = false) {
   if (hosted || sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later.",
+    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY,
     inputSchema: { ...schema, required: ["product_url"], properties: {
       ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options." },
       market_country: { type: "string", enum: Object.keys(pairs) },

@@ -90,6 +90,7 @@ test('default off, native only; both purchase flags, consent and usable A2A page
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);
   assert.ok(offered('prepare_purchase').annotations.readOnlyHint);
+  assert.match(offered('prepare_purchase').description, /Never call start_purchase without a verified selection/);
   assert.ok(offered('start_purchase').inputSchema.properties.product_url);
   assert.equal(surface.isCommerceTool('prepare_purchase'), true);
   assert.equal(surface.isCommerceTool('prepare_purchase', 'ucp'), false);
@@ -972,7 +973,11 @@ test('guest-browser gateway flag off (unset, 0, false, empty, other words): tool
     else process.env[GUEST_FLAG] = value;
     // 1. Listing: prepare_purchase whole, start_purchase's link fields, with and without hosted shipping.
     const listed = name => surface.tools.find(tool => tool.name === name);
-    assert.equal(JSON.stringify(listed('prepare_purchase')), JSON.stringify(PRE_LANE_PREPARE), label);
+    // The approved safety sentence is the only change to the pre-lane listing.
+    assert.equal(JSON.stringify(listed('prepare_purchase')), JSON.stringify({
+      ...PRE_LANE_PREPARE, description: PRE_LANE_PREPARE.description +
+        ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.',
+    }), label);
     const fields = () => { const p = listed('start_purchase').inputSchema.properties; return { merchant_domain: p.merchant_domain, product_url: p.product_url }; };
     assert.equal(listed('start_purchase').inputSchema.properties.collect_shipping?.type, 'boolean', label);
     assert.equal(JSON.stringify(fields()), JSON.stringify(PRE_LANE_LINK_FIELDS), label);
@@ -1045,7 +1050,7 @@ test('ChatGPT and partner discovery, witnesses and signed calls retain exact sto
     const consent = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version } : {};
     state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
     for (const [path, variant_id] of [
-      ['/breadboard-mini.html', 'SKU-10112'], ['/measuring-cup.htm', '000716'],
+      ['/example-item.html', 'SKU-10112'], ['/sample-item.htm', '000716'],
       ['/Example-Item-4', 'ID-Blue-4'], ['/item-category/item-47', 'SKU0047'],
       ['/product-page/item-20', '777777777777720'], ['/product-page/sample-kit', 'ABC00021'],
       ['/product-page/item-22', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000022'], ['/shop/p/sticker', 'SK1000025'],
@@ -1192,7 +1197,8 @@ test('only bounded, consistent store check 429s carry retry guidance on a produc
       const { error } = await rpc(name, args);
       assert.equal(error.code, 'STORE_CHECK_RATE_LIMITED');
       assert.equal(error.retriable, true);
-      assert.deepEqual(error.detail, { reason, retry_after_seconds: 600 });
+      assert.deepEqual(error.detail, { reason, retry_after_seconds: 600, verified: false,
+        can_start_purchase: false, suggestion: 'Give me a moment.', next_actions: ['retry_after'] });
       assert.match(error.recovery, /retry_after_seconds/);
       if (key === 'create') assert.match(error.recovery, /get_order.*same idempotency_key/);
       assert.equal(state.calls.length, before + 1);
@@ -1223,6 +1229,21 @@ test('verification reasons survive prepare and start without echoing untrusted b
         const failure = await error(name, args);
         assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
         assert.equal(failure.detail.verification_reason, verification_reason);
+        assert.equal(failure.detail.verified, false);
+        assert.equal(failure.detail.can_start_purchase, false);
+        assert.ok(failure.detail.suggestion);
+        const actions = failure.detail.next_actions;
+        if (verification_reason === 'out_of_stock') {
+          assert.deepEqual(actions, ['choose_variant', 'find_other_sellers']);
+        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(verification_reason)) {
+          assert.deepEqual(actions, ['choose_variant', 'ask_product_link']);
+        } else if (verification_reason.startsWith('store_') || verification_reason === 'price_unverified') {
+          assert.deepEqual(actions, ['retry_after', 'find_other_sellers']);
+          assert.match(failure.recovery, /at most once/);
+        } else {
+          assert.deepEqual(actions, ['find_other_sellers', 'buy_on_store_site']);
+          assert.match(failure.recovery, /get_offers or get_alternatives/);
+        }
         assert.equal(failure.detail.refusal_code ?? failure.detail.reason, reason);
         assert.match(failure.recovery, /prepare_purchase/);
         if (key === 'create') assert.match(failure.recovery, /get_order/);
@@ -1232,6 +1253,8 @@ test('verification reasons survive prepare and start without echoing untrusted b
       state[key] = [409, { error: reason, verification_reason }];
       const failure = await error(name, args);
       assert.equal(failure.detail.verification_reason, undefined);
+      assert.equal(failure.detail.suggestion, undefined);
+      assert.equal(failure.detail.next_actions, undefined);
       assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor/);
     }
   }

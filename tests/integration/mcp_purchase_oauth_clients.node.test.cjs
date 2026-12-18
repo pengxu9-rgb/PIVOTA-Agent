@@ -99,6 +99,23 @@ async function rpc(token, name, args) {
   return name ? JSON.parse(result.content[0].text) : result.tools;
 }
 
+test('hosted suggestions ask for an exact choice or limit the price recheck to one', async () => {
+  const token = await sign('chatgpt');
+  for (const [reason, suggestion, actions] of [
+    ['product_ambiguous', "Which size or colour do you want? Or share the product's own page link.", ['choose_variant', 'ask_product_link']],
+    ['price_unverified', "I couldn't confirm the current price just now.", ['retry_after', 'find_other_sellers']],
+  ]) {
+    refusal = { status: 409, body: { error: 'row_variant_unverified', verification_reason: reason,
+      suggestion: 'unsafe', next_actions: ['start_purchase'] } };
+    const value = await rpc(token, 'prepare_purchase', prepare);
+    assert.equal(value.suggestion, suggestion);
+    assert.deepEqual(value.next_actions, actions);
+    assert.equal(value.verified, false);
+    assert.equal(value.can_start_purchase, false);
+    if (reason === 'price_unverified') assert.match(value.recovery, /at most once/);
+  }
+});
+
 test('hosted previews expose only definite unverified and throttled outcomes even for clients hiding MCP errors', async () => {
   const limit = { error: 'store_check_rate_limited', retry_after_seconds: 600 };
   const invalid = { error: 'row_variant_unverified', verification_reason: 'checkout_unverified' };
@@ -119,6 +136,8 @@ test('hosted previews expose only definite unverified and throttled outcomes eve
         assert.deepEqual(JSON.parse(result.content[0].text), value);
         assert.equal(value.status, expected);
         assert.equal(value.verified, false);
+        assert.equal(value.suggestion, status === 429 ? 'Give me a moment.' : "I can't buy from this store for you yet.");
+        assert.deepEqual(value.next_actions, status === 429 ? ['retry_after'] : ['find_other_sellers', 'buy_on_store_site']);
         assert.equal(value.can_start_purchase, false);
         assert.equal(value.reason, detail.verification_reason || detail.error);
         assert.equal(value.retry_after_seconds, detail.retry_after_seconds);
@@ -168,12 +187,15 @@ test('preview projection requires the purchase grant, preserves sandbox marking 
       jti: 'local', scope: 'pivota.checkout', token_type: 'access' } },
   };
   const error = { code: 'OPERATION_NOT_ALLOWED', message: 'private-debug-value',
-    detail: { reason: 'row_variant_unverified', verification_reason: 'out_of_stock' } };
+    detail: { reason: 'row_variant_unverified', verification_reason: 'out_of_stock',
+      suggestion: 'private-debug-value', next_actions: ['start_purchase'] } };
   const result = { isError: true, _meta: { sandbox: true },
     content: [{ type: 'text', text: JSON.stringify({ error }) }] };
   const out = { status: 200, body: { id: 1, jsonrpc: '2.0', result } };
   const projected = bridge.hostedPreviewResult(out, context);
   assert.equal(projected.body.result.structuredContent.reason, 'out_of_stock');
+  assert.equal(projected.body.result.structuredContent.suggestion, 'That size or colour is sold out at this store.');
+  assert.deepEqual(projected.body.result.structuredContent.next_actions, ['choose_variant', 'find_other_sellers']);
   assert.equal(projected.body.result.structuredContent.sandbox, true);
   assert.equal(projected.body.result._meta.sandbox, true);
   assert.equal(JSON.parse(projected.body.result.content[0].text).sandbox, true);
