@@ -36,7 +36,7 @@ function withPurchaseIdentity(context, run, env = process.env) {
   const ordinary = () => credentials.run(outcome?.mode === 'oauth' ? {} : null, () => run(session));
   if (req.body?.method !== 'tools/call') return ordinary();
   const { name, arguments: args } = req.body.params || {};
-  if (!['prepare_purchase', 'start_purchase', 'get_order'].includes(name) ||
+  if (!['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name) ||
       (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
       (name === 'start_purchase' && (!args?.product_url || ['collect_shipping', 'merchant_id', 'product_id',
         'payment_preference'].some(field => Object.hasOwn(args, field))))) return ordinary();
@@ -59,11 +59,13 @@ function purchaseHeaders(fallback) {
 function purchaseToolsForSession(out, context, env = process.env) {
   const tools = out?.body?.result?.tools;
   if (context.door !== 'mcp' || context.outcome?.mode !== 'oauth' || !Array.isArray(tools)) return out;
-  if (purchaseGrant(context, env) && tools.some(t => t.name === 'prepare_purchase') &&
+  const granted = purchaseGrant(context, env);
+  if (granted && tools.some(t => t.name === 'prepare_purchase') &&
       tools.some(t => t.name === 'start_purchase' && t.inputSchema?.oneOf && t.inputSchema?.properties?.product_url)) {
     return purchaseClientTools(out, context, env);
   }
-  const filtered = tools.filter(tool => !['prepare_purchase', 'start_purchase'].includes(tool.name));
+  const filtered = tools.filter(tool => !['prepare_purchase', 'start_purchase'].includes(tool.name)
+    && (granted || tool.name !== 'read_storefront_product'));
   if (filtered.length === tools.length) return out;
   return { ...out, body: { ...out.body, result: { ...out.body.result, tools: filtered } } };
 }

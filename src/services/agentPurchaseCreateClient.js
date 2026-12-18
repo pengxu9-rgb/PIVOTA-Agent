@@ -33,7 +33,7 @@
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-const { NATIVE_ID, isStorefrontSelection } = require('./storefrontProduct');
+const { NATIVE_ID, isStorefrontSelection, isStorefrontPath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
@@ -153,6 +153,12 @@ function isStorefrontPurchaseLink(body, prepare) {
     || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
     || (!(prepare && !Object.hasOwn(body, 'variant_id')) && typeof body.variant_id !== 'string')
     || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
+  if (prepare && body.purpose === 'product_read') {
+    const prefix = 'https://' + body.merchant_domain;
+    return body.quantity === 1 && Object.hasOwn(linkCurrencies, body.market_country)
+      && body.product_url.startsWith(prefix) && isStorefrontPath(body.product_url.slice(prefix.length))
+      && (!Object.hasOwn(body, 'variant_id') || isStorefrontId(body.variant_id));
+  }
   if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
     const prefix = 'https://' + body.merchant_domain;
     const path = body.product_url.slice(prefix.length);
@@ -316,6 +322,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
+    if (prepare && status === 200 && body.purpose === 'product_read') {
+      return isPlainObject(parsed) && Object.keys(parsed).length === 1 && isPlainObject(parsed.product_read)
+        ? { kind: KIND.accepted, product_read: parsed.product_read }
+        : { kind: KIND.unavailable, code: 'invalid_product_read' };
+    }
     if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
       && !Object.hasOwn(body, 'variant_id') && parsed.execution_rail === 'a2a' && isPlainObject(parsed.options)) {
       return { kind: KIND.accepted, options: parsed.options, execution_rail: parsed.execution_rail };
