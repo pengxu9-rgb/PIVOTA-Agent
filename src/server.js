@@ -32618,6 +32618,12 @@ function getUcpLiveSearchReader() {
   return _ucpLiveSearchReader;
 }
 
+// The lean search answer's options (mcp-server/src/recallServeDoor.js). Its live prices are the ones the door's own
+// search overlay already read (overlayLiveMerchantSearchPrices, UCP_LIVE_SEARCH_READ_TOP_K): it makes no read itself.
+function recallServeOptions() {
+  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext };
+}
+
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader
 // below, with its own flag so the two roll out independently.
 let _ucpLiveProductReader;
@@ -34929,7 +34935,12 @@ async function getCommerceRemoteMcpAdapter() {
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
       // observes the door's own answer, never the catalog items (shopify_catalog_results).
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-      return createRemoteMcpAdapter(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), {
+      // OUTSIDE EVEN THAT: the lean `pivota.search_results.v1` answer for LISTED agents (RECALL_SERVE_AGENT_IDS, default
+      // empty, read per call; mcp-server/src/recallServeDoor.js). Empty, or any agent not on it, or any tool but
+      // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
+      // no Shopify call of its own.
+      const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
+      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), recallServeOptions()), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
