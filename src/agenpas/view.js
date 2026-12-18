@@ -209,7 +209,7 @@ const FAILED_CODES = new Set([
   'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
   'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused',
   'checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported',
-  'token_request_unresolved', 'pay_step_unavailable',
+  'token_request_unresolved', 'vic_eligibility_unknown', 'vic_card_ineligible', 'pay_step_unavailable',
   // Pre-store terminal failures whose names have the shape of a hold (the backend ends each before anything reaches
   // the store; `vic_order_unresolved`: "the submit made nothing"). Listed so the shape never words them as unknown.
   'binding_answer_unrecognised', 'approval_answer_unrecognised', 'token_answer_unrecognised', 'token_mismatch',
@@ -737,6 +737,13 @@ function outcomeFor(state, codes) {
     }
     // Only when no other FAILED code is there: some of those follow a confirm, where "we did not ask" would be false.
     const failedSegs = segments.filter((seg) => FAILED_CODES.has(seg));
+    const paymentIssue = segments.length === 1 && segments[0];
+    if (paymentIssue === 'vic_card_ineligible') return { ...NOT_SUBMITTED_COPY,
+      title: 'This card is ineligible', message: 'This card cannot be used for Visa Intelligent Commerce. No order was sent.' };
+    if (paymentIssue === 'vic_eligibility_unknown') return { ...NOT_SUBMITTED_COPY,
+      title: 'Card eligibility unconfirmed', message: 'We could not verify this card for Visa Intelligent Commerce. No order was sent.' };
+    if (paymentIssue === 'token_request_unresolved') return { ...NOT_SUBMITTED_COPY,
+      title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.' };
     if (failedSegs.every((seg) => NOT_ASKED_CODES.has(seg))) return { ...NOT_ASKED_COPY };
     // The card step ran out (and nothing else failed): say so, not "the store's checkout".
     if (failedSegs.every((seg) => CARD_STEP_ENDED_CODES.has(seg))) return { ...CARD_STEP_ENDED_COPY };
@@ -1194,6 +1201,8 @@ function buildView(body, {
   // A signed link may already be open when reconciliation begins. The owner read
   // can withhold the rail's private error code and still require polling only.
   if (pollOnly) outcome = hold ? { ...HELD_COPY } : { ...OUTCOME_UNKNOWN_COPY };
+  if (rail === 'a2a' && state === 'locking' && outcome?.outcome_unknown) outcome = { ...outcome,
+    title: 'Checking payment setup', message: 'We are checking the payment setup. Do not retry. Check this page for updates.' };
   // A held purchase offers the buyer NO step, whatever the rail still lists: approving or adding a card on an order
   // that may already be on its way to the store is exactly what "don't try again" forbids.
   if (outcome && outcome.outcome_unknown) action = null;

@@ -41,6 +41,7 @@ const COPY = Object.freeze({
   checkout_refused: { kind: 'checkout_refused', title: "This purchase couldn't be started", message: "Our payment partner couldn't take this purchase. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
   card_not_added: { kind: 'card_not_added', title: "Your card couldn't be used", message: "The card couldn't be set up for this purchase, so the order wasn't placed.", retry_hint: true, outcome_unknown: false },
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
+  setup_unresolved: { kind: 'not_submitted', title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.', retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
   card_step_ended: { kind: 'card_step_ended', title: 'The card step ended', message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.', retry_hint: true, outcome_unknown: false },
   not_asked: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.", retry_hint: false, outcome_unknown: false },
@@ -59,7 +60,8 @@ const PINNED = [
   ['a2a', 'failed', 'checkout_setup_unrecognised', 'not_asked'],
   ...['checkout_relay_refused', 'checkout_setup_refused:http_error:400', 'checkout_confirm_refused:http_error:422',
     'checkout_confirm_total_refused', 'checkout_captcha_failed', 'checkout_form_error', 'checkout_pay_disabled',
-    'token_request_unresolved', 'checkout_token_unavailable'].map((code) => ['a2a', 'failed', code, 'not_submitted']),
+    'checkout_token_unavailable'].map((code) => ['a2a', 'failed', code, 'not_submitted']),
+  ['a2a', 'failed', 'token_request_unresolved', 'setup_unresolved'],
   ['a2a', 'failed', 'shipping_market_mismatch', 'details_needed'],
   ['a2a', 'refused', 'checkout_ceiling_unconfigured', 'checkout_refused'],
   // A market switched off after the purchase opened (owner's words 12-01): opened -> refused, needs_payment_method -> failed.

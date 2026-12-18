@@ -170,7 +170,9 @@ function authorizationServers() {
 
 function scopesSupported() {
   const raw = firstEnv('MCP_OAUTH_SCOPES');
-  return raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
+  const scopes = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
+  if (process.env.MCP_PURCHASE_OAUTH_ENABLED === '1') scopes.push('pivota.discovery', 'pivota.checkout');
+  return [...new Set(scopes)];
 }
 
 function issuersConfig() {

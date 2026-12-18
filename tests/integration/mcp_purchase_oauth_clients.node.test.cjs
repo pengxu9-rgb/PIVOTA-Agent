@@ -11,9 +11,13 @@ const bridge = require('../../src/services/mcpPurchaseIdentity');
 const issuer = 'https://as.example';
 const resource = 'https://commerce.example/mcp';
 const base = 'https://backend.example';
-const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'future'];
+const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'claude', 'chance', 'future'];
 const registry = JSON.stringify(clients.slice(1).map(id => ['mcpc_' + id, 'agent_' + id, id.toUpperCase()]));
 const config = {
+  MCP_AGENT_ROLLOUT_JSON: JSON.stringify(clients.map(id => ['agent_' + id, id === 'future' ? 'custom' : id, 'pilot', 600])),
+  MCP_PILOT_BUYERS_JSON: JSON.stringify(clients.flatMap(id => ['same-buyer', 'buyer', 'same-user'].map(sub => [
+    require('node:crypto').createHash('sha256').update(JSON.stringify(['buyer-v1', 'agent_' + id,
+      issuer, 'mcpc_' + id, sub])).digest('hex'), 2147483647, true]))),
   MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: issuer, MCP_PURCHASE_RESOURCE: resource,
   MCP_PURCHASE_CLIENT_ID: 'mcpc_chatgpt', MCP_PURCHASE_AGENT_ID: 'agent_chatgpt',
   MCP_PURCHASE_AGENT_KEY: 'fixture-chatgpt', MCP_PURCHASE_CLIENTS_JSON: registry,
@@ -86,14 +90,15 @@ test.before(async () => {
     });
     throw new Error('Unexpected backend operation');
   });
-  app = require('../../src/server');
+  app = require('../../src/server').listen(0, '127.0.0.1');
+  await require('node:events').once(app, 'listening');
 });
 
 test.beforeEach(() => { calls.length = 0; refusal = null; Object.assign(process.env, config); });
-test.after(() => { test.mock.restoreAll(); process.env = originalEnv; });
+test.after(() => { app?.close(); test.mock.restoreAll(); process.env = originalEnv; });
 
 async function rpcResult(token, name, args) {
-  const res = await request(app).post('/mcp').set('Authorization', 'Bearer ' + token)
+  const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
     .set('Mcp-Session-Id', 'same-untrusted-session').set('X-Agent-User-JWT', 'unused-partner-header')
     .send({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
       params: name ? { name, arguments: args } : {} }).expect(200);
@@ -278,7 +283,7 @@ test('unapproved, guest and insufficient grants have no purchase tools or fallba
     { scope: 'pivota.account' }, { token_type: 'refresh' }, { aud: [resource] }]) {
     const token = await sign('grok', changes);
     const tools = await rpc(token);
-    assert.ok(tools.some(tool => tool.name === 'get_order'));
+    assert.equal(tools.some(tool => tool.name === 'get_order'), changes.scope !== 'pivota.account');
     assert.ok(!tools.some(tool => ['prepare_purchase', 'start_purchase'].includes(tool.name)));
     for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start], ['get_order', { order_id: ap }]]) {
       assert.ok((await rpc(token, name, args)).error);
@@ -412,4 +417,33 @@ test('product reads require a bound OAuth grant and work without a buyer page fo
     }));
     assert.equal(calls.length, 2 * clients.length);
   } finally { process.env = saved; }
+});
+
+test('discovery grants and signed-in non-pilots cannot use cached write names on any platform', async () => {
+  const previous = { ...process.env };
+  try {
+    Object.assign(process.env, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1', AGENPAZ_PRODUCT_READ_ENABLED: '1' });
+    for (const id of clients) {
+      for (const change of [{ sub: 'reviewer' }, { scope: 'pivota.discovery' }]) {
+        const token = await sign(id, change);
+        const tools = await rpc(token);
+        assert.ok(tools.find(t => t.name === 'read_storefront_product').title);
+        assert.ok(!tools.some(t => /purchase|checkout|payment/.test(t.name)));
+        if (change.scope) assert.ok(!tools.some(t => t.name === 'get_order'));
+        const read = await rpc(token, 'read_storefront_product', { product_url: item.product_url, variant_id: '111' });
+        assert.equal(read.product.observed_price_minor, 1234);
+        const count = calls.length;
+        for (const name of ['prepare_purchase', 'start_purchase', 'create_checkout_session', 'create_payment_link']) {
+          assert.ok((await rpc(token, name, start)).error, name);
+        }
+        assert.equal(calls.length, count);
+      }
+    }
+    const token = await sign('chatgpt');
+    process.env.MCP_AGENT_ROLLOUT_JSON = '[["agent_chatgpt","chatgpt","off",10]]';
+    assert.deepEqual((await rpc(token)).map(t => t.name), ['get_order']);
+    assert.ok((await rpc(token, 'read_storefront_product', { product_url: item.product_url })).error);
+    assert.ok((await rpc(token, 'start_purchase', start)).error);
+    assert.ok(!(await rpc(token, 'get_order', { order_id: pp })).error);
+  } finally { process.env = previous; }
 });

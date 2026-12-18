@@ -851,6 +851,9 @@ test('scoped OAuth prepare, pending start and owner read use only the bound purc
   const { state, surface } = await fixture(t, GUEST_ON, policyIdentity);
   const rpc = await nativeAdapter(surface);
   const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_AGENT_KEY: 'dedicated',
+    MCP_AGENT_ROLLOUT_JSON: '[["partner_a","chatgpt","pilot",30]]',
+    MCP_PILOT_BUYERS_JSON: JSON.stringify([[require('node:crypto').createHash('sha256')
+      .update(JSON.stringify(['buyer-v1','partner_a','https://auth.example','client','alice'])).digest('hex'), 2147483647, true]]),
     MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'partner_a',
     MCP_PURCHASE_ISSUER: 'https://auth.example', MCP_PURCHASE_RESOURCE: 'https://commerce.example/mcp' };
   const claims = { iss: env.MCP_PURCHASE_ISSUER, aud: env.MCP_PURCHASE_RESOURCE, client_id: 'client',
