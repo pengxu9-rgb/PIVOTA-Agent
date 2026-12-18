@@ -2,6 +2,7 @@
 // In its own module so the purchase tools (purchaseLink.js, orchestratedPurchaseTool.js), which commerceToolSurface.js
 // imports, can raise the same class without importing the surface back.
 import marketRefusal from "../../src/services/marketNotSupported.js";
+import storeRefusal from "../../src/services/storefrontRefusal.js";
 
 export const MARKET_NOT_SUPPORTED = marketRefusal.MARKET_NOT_SUPPORTED;
 
@@ -10,6 +11,37 @@ export class ToolValidationError extends Error {
     super(message);
     this.name = "ToolValidationError";
     this.code = code;
+  }
+}
+
+export function storeLimitError(result, op) {
+  if (result?.kind !== "refused" || result.code !== storeRefusal.LIMIT
+      || result.http_status !== 429 || !storeRefusal.validDelay(result.retry_after_seconds)) return null;
+  const error = new ToolValidationError("Store checks are rate limited. Wait before retrying.", "STORE_CHECK_RATE_LIMITED");
+  error.retriable = true;
+  error.detail = { reason: storeRefusal.LIMIT, retry_after_seconds: result.retry_after_seconds, op };
+  return error;
+}
+
+export function purchaseRefusalWire(error, body) {
+  const detail = error.detail;
+  if (!detail || !["prepare_purchase", "start_purchase"].includes(detail.op)) return;
+  const start = detail.op === "start_purchase";
+  if (error instanceof ToolValidationError && error.code === "STORE_CHECK_RATE_LIMITED"
+      && detail.reason === storeRefusal.LIMIT && storeRefusal.validDelay(detail.retry_after_seconds)) {
+    body.detail = { reason: storeRefusal.LIMIT, retry_after_seconds: detail.retry_after_seconds };
+    body.recovery = start
+      ? "If an earlier attempt has an unknown outcome, check get_order first. After detail.retry_after_seconds retry only the identical request with the same idempotency_key."
+      : "Wait detail.retry_after_seconds before retrying the same product check.";
+  }
+  if (error.code === "OPERATION_NOT_ALLOWED" && body.detail
+      && (start ? body.detail.refusal_code : body.detail.reason) === "row_variant_unverified") {
+    const message = storeRefusal.verificationMessage(detail.verification_reason);
+    if (!message) return;
+    body.detail.verification_reason = detail.verification_reason;
+    body.message = message;
+    body.recovery = (start ? "Check get_order first if an earlier attempt has an unknown outcome. " : "")
+      + "Do not start a purchase until prepare_purchase verifies the buyer's exact item and price.";
   }
 }
 

@@ -15,7 +15,8 @@ const base = { host, path, variant, pins: ['93.184.215.14'], strategy: PARTNER }
 // every name here, even after a partner adopts the page: these tests never reach a network.
 const noNetwork = async () => { throw new Error('guest browser tests resolve no names'); };
 const keyFor = i => 'pvt-ap_0123456789abcdef0123456' + i + '-checkout';
-const fixture = ({ portable = false, wrong = false, variantSent = variant, login = false, prewrite = false,
+const fixture = ({ portable = false, wrong = false, sku = variant, variantSent = sku, login = false, prewrite = false,
+  productPath = path, graph = false, duplicate = false, cartId = sku, conflictingId = false,
   htmlForm = false, leaseMs = 30000 } = {}) => {
   const records = [];
   const checkout = portable ? '/checkout/portable_key_123' : '/checkout';
@@ -24,14 +25,18 @@ const fixture = ({ portable = false, wrong = false, variantSent = variant, login
     records.push([req.method(), target]);
     const reply = (body, more = {}, status = 200) => ({ body: Buffer.from(body), status,
       headers: { 'content-type': 'text/html', date: new Date().toUTCString(), ...more } });
-    if (target === path) {
-      const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Serum', brand: { name: 'A' }, sku: variant,
+    if (target === productPath) {
+      const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Serum', brand: { name: 'A' }, sku,
         offers: { '@type': 'Offer', price: '14.50', priceCurrency: 'USD', availability: 'https://schema.org/InStock' } };
-      return reply(`<link rel="canonical" href="https://${host}${path}"><body><div id="app"></div><script>
+      const metadata = graph ? [{ '@context': doc['@context'], '@graph': [
+        { '@type': 'Product', name: doc.name, brand: 'A', offers: { '@id': '#offer' } },
+        { ...doc.offers, sku, '@id': '#offer' }, ...(duplicate ? [doc] : []),
+      ] }] : doc;
+      return reply(`<link rel="canonical" href="https://${host}${productPath}"><body><div id="app"></div><script>
       const product=document.createElement('script'); product.type='application/ld+json';
-      product.textContent=JSON.stringify(${JSON.stringify(doc)}); document.head.appendChild(product);
+      product.textContent=JSON.stringify(${JSON.stringify(metadata)}); document.head.appendChild(product);
       document.querySelector('#app').innerHTML='${htmlForm
-        ? '<form method="post" action="/cart/add"><input type="hidden" name="id" value="123"><button>Add to cart</button></form>'
+        ? `<form method="post" action="/cart/add"><input type="hidden" name="id" value="${sku}"><button>Add to cart</button></form>`
         : '<button>Add to cart</button>'}';
       ${prewrite ? "fetch('/cart/add',{method:'POST'});" : ''}
       ${htmlForm ? '' : `document.querySelector('button').onclick=async()=>{
@@ -48,15 +53,22 @@ const fixture = ({ portable = false, wrong = false, variantSent = variant, login
     assert.equal(target, checkout);
     if (!portable) assert.equal(headers.cookie, 'cart=session-private');
     else if (records.filter(([, p]) => p === checkout).length === 2) assert.equal(headers.cookie, undefined);
-    return reply(`<body>${login ? '<input type="password">' : ''}<div data-cart-line data-variant-id="${wrong ? 999 : 123}"
+    if (graph) {
+      const cart = { items: [{ variant_id: cartId, quantity: 1, final_price: 1450 }], item_count: 1,
+        currency: 'USD', items_subtotal_price: 1450 };
+      const data = JSON.stringify(cart);
+      const evidence = conflictingId ? data.replace('"variant_id":', '"variant_id":"other","variant_id":') : data;
+      return reply(`<body><script type="application/json" id="cart-data">${evidence}</script></body>`);
+    }
+    return reply(`<body>${login ? '<input type="password">' : ''}<div data-cart-line data-variant-id="${wrong ? 999 : sku}"
       data-unit-minor="1450" data-currency="USD" data-quantity="1">Serum</div></body>`);
   }
   const makeRunner = (more = {}) => createRunner({ partner: !portable, fetchResource, leaseMs, lookup: noNetwork,
     executablePath: process.env.TEST_CHROMIUM, ...more });
   const runner = makeRunner();
-  const input = { ...base, strategy: portable ? PORTABLE : PARTNER };
+  const input = { ...base, variant: sku, path: productPath, strategy: portable ? PORTABLE : PARTNER };
   const openWith = (r, proof, k = key) => r.run('open', { ...input, unit: proof.unit, binding: hash(k),
-    store: input.strategy + '.' + hash(JSON.stringify([input.strategy, host, path, variant, variant, proof.name, proof.brand, proof.control])) });
+    store: input.strategy + '.' + hash(JSON.stringify([input.strategy, host, productPath, sku, sku, proof.name, proof.brand, proof.control])) });
   const open = (proof, k) => openWith(runner, proof, k);
   return { runner, records, inspect: () => runner.run('inspect', input), open, openWith, makeRunner };
 };
@@ -90,6 +102,27 @@ browserTest('portable checkout is checked twice in separate browser contexts', a
   const f = fixture({ portable: true });
   assert.deepEqual(await f.open(await f.inspect()), { url: 'https://' + host + '/checkout/portable_key_123' });
   assert.equal(f.records.filter(([, p]) => p.startsWith('/checkout')).length, 2);
+});
+browserTest('rendered SKU, UUID and leading zeros survive inspect, one add and portable recheck', async () => {
+  const productPath = '/product-page/serum';
+  for (const sku of ['PRT-12043', '000135', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
+    const f = fixture({ portable: true, productPath, sku, graph: true });
+    const proof = await f.inspect();
+    assert.equal(proof.variant, sku);
+    assert.deepEqual(f.records, [['GET', productPath]]);
+    await f.open(proof);
+    assert.equal(f.records.filter(([m]) => m === 'POST').length, 1);
+    assert.equal(f.records.filter(([, p]) => p.startsWith('/checkout')).length, 2);
+  }
+  const ambiguous = fixture({ portable: true, productPath, graph: true, duplicate: true });
+  await assert.rejects(ambiguous.inspect());
+  assert.deepEqual(ambiguous.records, [['GET', productPath]]);
+  for (const [sku, cartId, conflictingId] of [['000135', 135], ['null', null], ['true', true], ['Case', 'Case', true]]) {
+    const drift = fixture({ portable: true, productPath, sku, graph: true, cartId, conflictingId });
+    const proof = await drift.inspect();
+    await assert.rejects(drift.open(proof));
+    assert.equal(drift.records.filter(([m]) => m === 'POST').length, 1);
+  }
 });
 browserTest('unsafe JS, cart drift, login and wrong item fail closed', async () => {
   const early = fixture({ prewrite: true });

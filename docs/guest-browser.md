@@ -74,18 +74,25 @@ Only `POST /v1/inspect` and `POST /v1/open` are available. The signature is
 the lowercase hexadecimal HMAC-SHA256 of the action name, LF and exact JSON
 bytes using that action's key. Supply it as `X-Cart-Signature`. Requests include
 a fresh 128-bit nonce, Unix seconds, public host, pinned addresses, canonical
-path, numeric variant and strategy. The open request adds the committed product
+path, exact item identifier and strategy. Storefront SKUs and UUIDs preserve
+case and leading zeros. Shopify product paths retain native numeric IDs.
+The open request adds the committed product
 digest, USD unit price in cents and SHA-256 of the checkout idempotency key.
 The service rejects replay, stale requests and extra fields. No reverse proxy
 retries or body caching. No browser session lookup endpoint.
 
 Inspection runs in a fresh profile. It requires a canonical page, one
 available USD product with matching structured markup or microdata, and one
-visible add button. The browser can load same-host scripts, styles and
+visible add button. An array or JSON-LD graph may supply the product, brand
+and single offer. References resolve within the same script only. The
+browser can load same-host scripts, styles and
 bounded product reads. No cart writes occur. The durable purchase key binds
 the product and control digest. Open checks them again, allows one matching
 GET or POST cart action and checks the checkout's exact variant, quantity,
 currency and price from cart JSON or a visible structured cart line. The
+only POST permitted on bare `/cart` is the explicit form-encoded Big Cartel
+`cart[add][id]` operation for that exact ID and one unit. A generic cart
+update or a checkout switch is rejected. The
 standalone service returns a same-host opaque checkout URL only after a
 clean second browser context independently sees the same item. No fallback
 or retries after an ambiguous write.
@@ -178,6 +185,10 @@ with Chromium and the loopback-only network guard, and fails on any skip.
 All storefront responses in the suite are local fixtures and the browser
 proxy resolves no names. Use the backend browser contract, live-link and
 relay suites as the other half of the gate.
+
+For the paired offline rehearsal, follow the backend
+[deferred checkout runbook](https://github.com/pengxu9-rgb/pivota-backend/blob/main/docs/runbooks/agenpaz_deferred_checkout_rehearsal.md).
+These tests leave the HTML and browser checkout modes off in production.
 
 Coverage is conditional. Multi-option products, login, anti-bot challenges,
 unrecognized cart mutations, external script dependencies, cross-origin

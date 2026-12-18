@@ -64,7 +64,8 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
         properties: {
           ...fields,
           expected_currency: { type: 'string', const: 'USD' },
-          variant_id: { type: 'string', pattern: '^[1-9][0-9]{0,19}$' },
+          // Use the same URL selector the gateway listed. OAuth projects out the catalog branch only.
+          variant_id: fields.variant_id?.pattern ? fields.variant_id : { type: 'string', pattern: '^[1-9][0-9]{0,19}$' },
           shipping_address: { ...address, properties: { ...address.properties, country: { type: 'string', const: 'US' } } },
         },
       },
