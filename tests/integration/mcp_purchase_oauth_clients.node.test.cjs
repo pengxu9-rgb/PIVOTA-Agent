@@ -211,3 +211,35 @@ test('session IDs isolate grants and nested OAuth failures cannot inherit a cred
   assert.equal(new Set(sids).size, clients.length);
   assert.deepEqual(bridge.purchaseHeaders(() => ({ partner: true })), { partner: true });
 });
+
+test('partner discovery and markets never widen any hosted OAuth grant', async t => {
+  const key = 'AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED';
+  const old = process.env[key];
+  t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  process.env[key] = '1';
+  for (const id of clients) {
+    const token = await sign(id);
+    const listed = await rpc(token);
+    const read = listed.find(x => x.name === 'prepare_purchase');
+    const write = listed.find(x => x.name === 'start_purchase');
+    assert.match(read.description, /pass the returned consent_version unchanged/);
+    assert.deepEqual(read.inputSchema.required, ['merchant_domain', 'product_url', 'variant_id', 'quantity', 'market_country']);
+    assert.equal(read.inputSchema.properties.market_country.const, 'US');
+    assert.equal(write.inputSchema.properties.expected_currency.const, 'USD');
+    assert.equal(write.inputSchema.properties.shipping_address.properties.country.const, 'US');
+    assert.equal(write.annotations.destructiveHint, id !== 'chatgpt');
+    const before = calls.length;
+    assert.ok((await rpc(token, 'prepare_purchase', { product_url: item.product_url })).error);
+    const { variant_id, ...noId } = prepare;
+    assert.ok((await rpc(token, 'prepare_purchase', { ...noId, product_url: item.product_url + '?variant=111' })).error);
+    for (const [country, currency] of [['CA', 'CAD'], ['HK', 'HKD'], ['JP', 'JPY']]) {
+      const refused = await rpc(token, 'prepare_purchase', { ...prepare, market_country: country });
+      assert.deepEqual(refused.error.detail.supported_markets, ['US']);
+      const denied = await rpc(token, 'start_purchase', { ...start, expected_currency: currency,
+        shipping_address: { ...start.shipping_address, country } });
+      assert.deepEqual(denied.error.detail.supported_currencies, ['USD']);
+    }
+    assert.equal(calls.length, before);
+    assert.equal((await rpc(token, 'prepare_purchase', prepare)).consent_version, start.consent_version);
+  }
+});

@@ -1008,13 +1008,11 @@ test('guest-browser gateway flag on (1, true, on, yes, any case): the lane wordi
     assert.deepEqual(tool.annotations, { ...PRE_LANE_PREPARE.annotations, openWorldHint: true });
     assert.match(tool.inputSchema.properties.product_url.description, /^Canonical HTTPS storefront product page\./);
     assert.equal(tool.inputSchema.properties.variant_id.pattern, '^[A-Za-z0-9_-]{1,64}$');
-    assert.deepEqual({ ...tool, description: PRE_LANE_PREPARE.description, annotations: PRE_LANE_PREPARE.annotations,
-      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, product_url: PRE_LANE_LINK_FIELDS.product_url,
-        variant_id: PRE_LANE_PREPARE.inputSchema.properties.variant_id } } },
-    PRE_LANE_PREPARE);
+    assert.deepEqual(tool.inputSchema.required, ['product_url']);
+    assert.deepEqual(tool.inputSchema.properties.market_country.enum, ['US', 'CA', 'HK', 'JP']);
     for (const hosted of ['1', '0']) {
       process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = hosted;
-      assert.deepEqual(listed('start_purchase').inputSchema.properties.product_url, tool.inputSchema.properties.product_url, value + hosted);
+      assert.match(listed('start_purchase').inputSchema.properties.product_url.description, /exact variant_id/);
       assert.deepEqual(listed('start_purchase').inputSchema.properties.variant_id, tool.inputSchema.properties.variant_id, value + hosted);
     }
     for (const path of STOREFRONT_PATHS) {
@@ -1253,4 +1251,113 @@ test('optional live variant list cannot change or replace the selected variant',
   setList([picked]);
   process.env[GUEST_FLAG] = '0';
   assert.equal((await error('prepare_purchase', prepare)).code, 'MERCHANT_UNAVAILABLE');
+});
+
+test('URL alone lists options without starting, buyer chooses second variant and rechecks before start', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const [market, currency] of Object.entries({ US: 'USD', CA: 'CAD', HK: 'HKD', JP: 'JPY' })) {
+    const variants = ['222', '111'].map(variant_id => ({
+      variant_id, variant_title: 'Size ' + variant_id, currency, available: true, options: [], unit_price_minor: 1234,
+    }));
+    state.prepare = [200, { execution_rail: 'a2a', options: {
+      merchant_domain: link.merchant_domain, market, currency, product_name: 'Sample', variants, quantity: 1,
+    } }];
+    const soldOut = variants.map(v => ({ ...v, available: false }));
+    const options = state.prepare[1].options;
+    options.variants = soldOut;
+    assert.equal((await error('prepare_purchase', { product_url: pdp, market_country: market })).code, 'MERCHANT_UNAVAILABLE');
+    options.variants = variants;
+    const result = await call('prepare_purchase', { product_url: pdp, ...(market === 'US' ? {} : {market_country: market}) });
+    assert.equal(result.status, 'selection_required');
+    assert.deepEqual(result.variants, variants);
+    assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5');
+    assert.equal(state.calls.at(-1).body.variant_id, undefined);
+    assert.equal(result.selection, undefined);
+    state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, market, currency } }];
+    const picked = await call('prepare_purchase', { product_url: pdp, market_country: market, variant_id: result.variants[1].variant_id });
+    assert.equal(picked.selection.currency, currency);
+    const args = { ...start, product_url: pdp, expected_currency: currency, shipping_address: { ...start.shipping_address, country: market }, idempotency_key: 'url-choice-' + market };
+    const count = state.calls.length;
+    const { variant_id, ...missing } = args;
+    await error('start_purchase', missing);
+    await error('start_purchase', { ...args, expected_currency: market === 'US' ? 'CAD' : 'USD' });
+    assert.equal(state.calls.length, count);
+    await call('start_purchase', args);
+    const sent = state.calls.filter(c => c.route === 'create').at(-1);
+    assert.equal(sent.body.variant_id, '111');
+    assert.equal(sent.headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5');
+  }
+});
+
+test('URL-only preview preserves embedded variant and rejects ambiguous requests before contact', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const args of [{ product_url: pdp + '?variant=111&variant=222' },
+    { product_url: pdp, merchant_domain: 'other.example' }, {product_url: pdp + '?selling_plan=111'},
+    { product_url: pdp, quantity: 2 }, { product_url: pdp, variant_id: null }]) {
+    await error('prepare_purchase', args);
+  }
+  assert.equal(state.calls.length, 0);
+  const result = await call('prepare_purchase', { product_url: pdp + '?variant=111&utm_source=test' });
+  assert.equal(result.selection.variant_id, '111');
+  assert.equal(state.calls[0].body.variant_id, '111');
+  assert.equal(state.calls[0].body.product_url, pdp);
+  state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, quantity: 2 } }];
+  await call('prepare_purchase', { product_url: pdp + '?variant=111', quantity: 2 });
+  assert.equal(state.calls.at(-1).body.quantity, 2);
+});
+
+test('URL-only US storefront discovery binds one verified item and preserves the exact SKU', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  const merchant_domain = 'www.shop.example';
+  const url = 'https://' + merchant_domain + '/product-page/seed-tray';
+  const initial = { product_url: url + '?utm_source=partner&srsltid=abc-123' };
+  const option = { variant_id: 'Seed_0001', variant_title: null, available: true, currency: 'USD',
+    unit_price_minor: 1234, options: [] };
+  const options = { merchant_domain, market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants: [option] };
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  for (const product_url of [url + '?sku=other', url + '#item', url + '?variant=1',
+    'https://shop.example/cart/add', 'https://shop.example/login', 'https://a:b@shop.example/product/test']) {
+    await error('prepare_purchase', { product_url });
+  }
+  assert.equal(state.calls.length, 0);
+  for (const variant_id of ['000135', 'Seed_0001', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
+    option.variant_id = variant_id;
+    const result = await call('prepare_purchase', initial);
+    assert.equal(result.status, 'selection_required');
+    assert.equal(result.product_url, url);
+    assert.equal(result.variants[0].variant_id, variant_id);
+    assert.deepEqual(state.calls.at(-1).body, { merchant_domain, product_url: url,
+      quantity: 1, market_country: 'US', item_source: 'cart_link' });
+  }
+  for (const variants of [[option, { ...option, variant_id: 'other' }], [{ ...option, available: false }],
+    [{ ...option, variant_id: 'bad/id' }], [{ ...option, currency: 'CAD' }]]) {
+    state.prepare = [200, { execution_rail: 'a2a', options: { ...options, variants } }];
+    await assert.rejects(call('prepare_purchase', initial));
+  }
+  assert.ok(state.calls.every(x => x.route === 'prepare'));
+});
+
+test('API key market and shipping schemas follow flag changes without reimporting', async t => {
+  const { surface } = await fixture(t, { ...collectFlags, [GUEST_FLAG]: '0', PIVOTA_ENV: 'production' });
+  const Ajv = require('ajv');
+  const ajv = new Ajv({ strict: false });
+  const tool = name => surface.tools.find(x => x.name === name);
+  for (const [flag, env, multi] of [['0', 'production', false], ['1', 'production', true],
+    ['1', 'sandbox', false], ['1', 'production', true], ['0', 'production', false]]) {
+    process.env[GUEST_FLAG] = flag;
+    process.env.PIVOTA_ENV = env;
+    const read = tool('prepare_purchase');
+    if (multi) assert.match(read.description, /selection_required.*prepare_purchase again/);
+    const preview = ajv.compile(read.inputSchema);
+    const checkout = ajv.compile(tool('start_purchase').inputSchema);
+    assert.equal(preview({ product_url: pdp }), multi);
+    for (const [country, currency] of Object.entries({ US: 'USD', CA: 'CAD', HK: 'HKD', JP: 'JPY' })) {
+      const allowed = multi || country === 'US';
+      assert.equal(preview({ ...prepare, market_country: country }), allowed);
+      assert.equal(checkout({ ...start, expected_currency: currency,
+        shipping_address: { ...start.shipping_address, country } }), allowed, flag + env + country);
+    }
+    const { customer_email, shipping_address, ...rest } = start;
+    assert.equal(checkout({ ...rest, collect_shipping: true, expected_currency: 'CAD' }), false);
+  }
 });

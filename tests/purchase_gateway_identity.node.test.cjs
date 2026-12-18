@@ -213,7 +213,7 @@ test('AgenPaz policy is private to identified storefront links, never passed thr
     await client.startPurchase({ ...start, payment_preference: { rail: 'a2a' } });
     await client.startPurchase({ ...start, payment_preference: { rail: 'reap', source: 'link_policy' } });
     await client.startPurchase({ ...start, expected_currency: 'CAD' });
-    await client.preparePurchase({ ...prepareBody, market_country: 'CA' });
+    await client.preparePurchase({ ...prepareBody, market_country: 'GB' });
     await client.preparePurchase({ ...prepareBody, variant_id: undefined });
     await client.preparePurchase({ ...prepareBody, variant_id: 'SKU-123' });
     for (const [path, variant_id, quantity] of [['/product-page/kit', '00', 1], ['/shop/item', 'sku', 2],

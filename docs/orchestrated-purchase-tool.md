@@ -188,6 +188,16 @@ allowed hosts. The tool checks local configuration and cannot verify remote read
 The native `/mcp` tools use the existing authenticated partner key and signed buyer JWT.
 The partner's server keeps the key. Neither the public reader nor UCP lists this tool.
 
+For an API-key partner with the live storefront switch on outside sandbox, a URL alone can start
+discovery. Quantity defaults to one and the market defaults to US. For Shopify use US/USD, CA/CAD,
+HK/HKD or JP/JPY where enabled. For other storefronts use US/USD. After `selection_required`, ask
+the buyer to choose and call `prepare_purchase` again with the returned URL, exact variant ID and
+same market. Only the fresh selection can be used for the subsequent purchase approval.
+An unambiguous embedded Shopify variant selects that variant directly.
+
+All hosted OAuth clients keep exact selections and US/USD. Pass the returned `consent_version`
+unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping` remain US-only.
+
 1. Call `prepare_purchase` with the buyer's chosen item. For example
 
    ```json
@@ -226,7 +236,7 @@ string. Preserve case, leading zeros and punctuation. The ID must contain a
 letter or nonzero digit. Shopify variant IDs, native WooCommerce product IDs,
 native BigCommerce form IDs and catalog variants keep their numeric rules.
 The separate Shopify picker and basket tools retain their original selectors.
-New storefronts use one unit and US/USD. A valid URL and ID let the backend
+New non-Shopify storefronts use one unit and US/USD. A valid URL and ID let the backend
 check an offer. The seller, item, price and checkout still need independent
 verification. No agent can pass a cart, checkout URL or session in the request.
 
@@ -256,10 +266,10 @@ whose country, market or currency is well formed but not one this lane serves is
 of that kind:
 
 - `market_country` (prepare, create_product_selection) or `shipping_address.country` (start): exactly two
-  letters, any case, that are not a served market (`CA`, `gb`). Another spelling of a served code (`us`) or a
+  letters, any case, that are not a served market (`GB`, `gb`). Another spelling of a served code (`us`) or a
   padded value (` gb `) is still `INVALID_ARGUMENTS` (create_product_selection: `invalid_request`), as the
   backend reads it;
-- `expected_currency` (start): three upper-case letters that are not a served currency (`CAD`);
+- `expected_currency` (start): three upper-case letters that are not a served currency (`GBP`);
 - the backend's own refusal (`market_not_supported`) for a market its A2A rail has not switched on;
 - on a catalog-ID `start_purchase`, the A2A door's `shipping_country_unsupported` when the backend names the
   markets it ships to: `field` is `shipping_address.country`, and `detail.markets` (the same list as
@@ -272,18 +282,18 @@ result is `isError` with `{"error": {"code": "MARKET_NOT_SUPPORTED", "message", 
 | Field | Meaning |
 |---|---|
 | `code` | `MARKET_NOT_SUPPORTED` |
-| `field`, `value` | The first unsupported argument and its code, upper-cased (`shipping_address.country`, `CA`). |
-| `supported_markets` | The markets served (today `["US"]`). When the backend refused, its list: the A2A markets switched on whose currency its rail reads (`served_markets`). When the gateway refused before calling, the gateway's product-link markets (`LINK_MARKETS`). The two can differ while the backend serves a market the product-link lane does not take yet. |
-| `supported_currencies` | Present when a currency is named: the currencies of those markets (today `["USD"]`). |
+| `field`, `value` | The first unsupported argument and its code, upper-cased (`shipping_address.country`, `GB`). |
+| `supported_markets` | The markets served for this client and operation. When the backend refused, its list: the A2A markets switched on whose currency its rail reads (`served_markets`). When the gateway refused before calling, the gateway's product-link markets (`LINK_MARKETS`). The two can differ while the backend serves a market the product-link lane does not take yet. |
+| `supported_currencies` | Present when a currency is named: the currencies of those markets. |
 | `problems` | Every unsupported argument, `[{field, value}]`, first one first. |
 
 Do not retry for that market: tell the buyer, and buy only for a market in `supported_markets`. On the catalog-ID
 country refusal the recovery is that door's: check first with get_order, and start again with a new
 idempotency_key only for an address in `supported_markets` the buyer chooses.
 
-Pilot limits are US/USD, one product and a numeric variant ID. First-sight links take one unit.
+Each request selects one product. Shopify requires a numeric variant ID. First-sight links take one unit.
 Use a clean HTTPS product page. A locale or collection prefix and matching `variant`
-query or fragment are supported. Standard UTM, gclid and fbclid parameters are stripped.
+query or fragment are supported. Standard UTM, gclid, fbclid and srsltid parameters are stripped.
 Other parameters and checkout URLs are refused. The gateway never visits the URL. It sends
 a product selector to the fixed private backend, which must resolve the merchant itself.
 
@@ -345,7 +355,7 @@ and verified buyer JWT. The ChatGPT pilot credential belongs only to its bound
 OAuth client. An agent name or a seller URL grants no access.
 
 On the private hop the gateway adds `X-Pivota-AgenPaz-Policy: guest-browser-v5`
-alongside its purchase OIDC identity for US product-link preview and USD
+alongside its purchase OIDC identity for eligible product-link preview and
 A2A link-policy create. The header identifies the contract version. Only the
 backend decides eligibility and only for explicitly approved agents. The
 gateway discards caller-supplied policy headers. It sends no policy on catalog
@@ -353,7 +363,7 @@ purchases, order reads, picker drafts, or when the identity is unavailable.
 An older backend ignores the new header.
 
 Call `prepare_purchase` with the canonical product URL, storefront host, exact
-numeric variant ID, quantity and US market. Display the returned price and ask
+variant ID, quantity and supported market. Display the returned price and ask
 for buyer approval. Keep the existing hosted or partner consent flow. On approval
 use the same selection and confirmed money with a fresh idempotency key. Omit
 `payment_preference`. Retry an uncertain result only under the existing recovery

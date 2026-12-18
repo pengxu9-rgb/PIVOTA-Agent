@@ -3,6 +3,7 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
+const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -76,6 +77,9 @@ function purchaseClientTools(out, context, env = process.env) {
   if (!client || (!legacy && !purchaseBindings(env).has(client)) ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
   const tools = result.tools.map(tool => {
+    if (tool.name === 'prepare_purchase' && tool.inputSchema?.properties?.market_country?.enum) {
+      return { ...tool, description: GUEST_PREPARE_TOOL.description, inputSchema: GUEST_PREPARE_TOOL.inputSchema };
+    }
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;
     if (!schema?.oneOf || !schema.properties?.product_url) return tool;

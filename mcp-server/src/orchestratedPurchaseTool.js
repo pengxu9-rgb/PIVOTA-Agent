@@ -169,14 +169,14 @@ function nonEmpty(value) {
 }
 
 /** The semantic checks the JSON schema cannot express. Returns problems (field + message); [] when fine. */
-export function startPurchaseArgumentProblems(args) {
+export function startPurchaseArgumentProblems(args, hosted = false) {
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   // Presence only. How long a present key must be is the shared rule's (the door asks it before these checks).
   need("idempotency_key", nonEmpty(args.idempotency_key), "is required");
   need("collect_shipping", !Object.hasOwn(args, "collect_shipping") || usesHostedShipping(args), "must be true and used with a product link only");
   if (usesProductLink(args)) {
-    problems.push(...linkProblems(args));
+    problems.push(...linkProblems(args, false, hosted));
   } else {
     need("merchant_id", nonEmpty(args.merchant_id), "is required");
     need("product_id", nonEmpty(args.product_id), "is required");
