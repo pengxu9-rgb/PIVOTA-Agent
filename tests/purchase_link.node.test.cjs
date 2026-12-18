@@ -1571,3 +1571,20 @@ test('50 synthetic storefront selectors preserve exact URL and ID in hosted and 
   assert.equal(state.calls.length, 200);
   assert.equal(state.reads, 0);
 });
+
+test('a seller refusal is explicit only on a product read and never echoes merchant text', async t => {
+  const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const args = { product_url: pdp, variant_id: '54559724568649' };
+  for (const body of [{ error: 'seller_identity_unverified' },
+    { detail: { error: 'seller_identity_unverified', message: 'untrusted store text' } }]) {
+    state.prepare = [409, body];
+    const result = await call('read_storefront_product', args);
+    assert.deepEqual(result, { readable: false, can_start_purchase: false,
+      checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
+      reason: 'seller_identity_unverified',
+      message: "The store's seller identity could not be verified for this product." });
+  }
+  state.prepare = [403, { error: 'seller_identity_unverified' }];
+  await assert.rejects(call('read_storefront_product', args));
+  assert.ok(state.calls.every(c => c.body.purpose === 'product_read'));
+});

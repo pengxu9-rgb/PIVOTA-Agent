@@ -48,6 +48,10 @@ export async function readStorefrontProduct(args, client) {
   const limited = storeLimitError(result, READ_PRODUCT);
   if (limited) throw limited;
   if (result?.kind === "refused") {
+    if (result.code === "seller_identity_unverified") {
+      return { readable: false, ...readiness, reason: "seller_identity_unverified",
+        message: "The store's seller identity could not be verified for this product." };
+    }
     if (result.code === "row_variant_unverified") {
       const reason = result.verification_reason;
       const message = refusals.verificationMessage(reason);
