@@ -80,6 +80,20 @@ const browserTest = process.env.TEST_CHROMIUM || process.env.GUEST_BROWSER_TESTS
 // A leaked browser keeps this process alive after the last test. Once every test has reported,
 // exit with the run's own status rather than wait for it; a clean run has already exited.
 test.after(() => { setTimeout(() => process.exit(), 3000).unref(); });
+// Start with the sandboxed readiness check, as on a cold service. This lets
+// Chromium initialize under its readiness budget before the 1.8s request limit.
+browserTest('the readiness probe launches a sandboxed Chromium and reuses a fresh success', async () => {
+  const { chromium } = require('playwright');
+  const launches = [];
+  const spy = { launch: options => { launches.push(options); return chromium.launch(options); } };
+  const runner = createRunner({ chromium: spy, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
+  assert.equal(await runner.health(), true);
+  assert.equal(await runner.health(), true);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].chromiumSandbox, true);
+  assert.equal(launches[0].proxy.bypass, '<-loopback>');
+});
+
 for (const htmlForm of [false, true]) browserTest('real Chromium maintains the HttpOnly cart and one-time adoption ' + htmlForm, async () => {
   const f = fixture({ htmlForm });
   const proof = await f.inspect();
@@ -261,14 +275,103 @@ browserTest('four held partner sessions do not block an inspect; a fifth booking
   await settled(f.runner, { active: 0, held: 0, maxActive: 4, maxHeld: 4 });
 });
 
-browserTest('the readiness probe launches a sandboxed Chromium and reuses a fresh success', async () => {
-  const { chromium } = require('playwright');
-  const launches = [];
-  const spy = { launch: options => { launches.push(options); return chromium.launch(options); } };
-  const runner = createRunner({ chromium: spy, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
-  assert.equal(await runner.health(), true);
-  assert.equal(await runner.health(), true);
-  assert.equal(launches.length, 1);
-  assert.equal(launches[0].chromiumSandbox, true);
-  assert.equal(launches[0].proxy.bypass, '<-loopback>');
+// Synthetic forms run against intercepted responses only, including checkout replay.
+const controls = require('../src/guestBrowser/controls');
+const sfPath = '/on/demandware.store/Sites-Example-Site/en_US/Cart-AddProduct';
+const magPath = '/checkout/cart/add/product/77/';
+test('strict Magento and Demandware form boundaries', () => {
+  const check = (binding, data) => controls.checkBoundPost(binding, [...new URLSearchParams(data)]);
+  const grouped = { kind: 'magento', id: '77', path: magPath, child: '459' };
+  const single = { kind: 'sfcc', path: sfPath, id: '000135' };
+  const good = 'product=77&form_key=abc12345&super_group[459]=1&super_group[460]=0';
+  check(grouped, good);
+  check(single, 'pid=000135&quantity=1&options=[]');
+  for (const bad of [good + '&qty=1', good + '&product=77', good.replace('459', '457'),
+    good.replace('460]=0', '460]=1'), good + '&checkout=1', good.replace('77', '79')]) {
+    assert.throws(() => check(grouped, bad));
+  }
+  for (const bad of ['pid=135&quantity=1', 'pid=000135&quantity=2', 'pid=000135&quantity=1&options=[1]']) {
+    assert.throws(() => check(single, bad));
+  }
+  assert.throws(() => controls.magentoPath('https://other.org' + magPath, base, '77'));
+  assert.throws(() => controls.magentoPath('/checkout/cart/add/uenc/AAAA/product/77/', base, '77'));
+  assert.throws(() => controls.magentoPath(magPath, base, '78'));
+});
+
+function scoped(kind, { wrong = false, changedRoute = false, stale = false } = {}) {
+  const sku = '000135';
+  const path = { wix: '/product-page/tray', square: '/shop/p/tray' }[kind] || '/item/tray.html';
+  const input = { ...base, path, variant: sku, strategy: PORTABLE };
+  const records = [];
+  const cart = '/checkout/portable_key_123';
+  const action = { magento: magPath, sfcc: sfPath }[kind] || '/api/cart/add';
+  const doc = { '@context': 'https://schema.org', '@type': 'Product', name: 'Tray', brand: 'Tools', sku,
+    offers: { '@type': 'Offer', price: '4.25', priceCurrency: 'USD', availability: 'InStock' } };
+  const submit = '<button>Add to cart</button>';
+  const item = { id: 'main', title: 'Tray', fullUrl: path, soldOut: false, onSale: false,
+    variants: [{ id: 'a', sku: '000134', price: { value: '3.00', currency: 'USD' } },
+      { id: 'b', sku, price: { value: '4.25', currency: 'USD' }, qtyInStock: 3, soldOut: false }] };
+  if (kind === 'square') doc.offers = { '@type': 'AggregateOffer', priceCurrency: 'USD',
+    lowPrice: '3.00', highPrice: '4.25', availability: 'InStock', offerCount: 2 };
+  const hidden = (name, value) => '<input type=hidden name="' + name + '" value="' + value + '">';
+  let html = '<link rel="canonical" href="' + path + '">';
+  if (kind !== 'magento') html += '<script type="application/ld+json">' + JSON.stringify(doc) + '</script>';
+  const form = '<form method=post action="' + (changedRoute ? '/cart/add' : action) + '">';
+  if (kind === 'magento') {
+    html += '<meta property="product:brand" content="Tools"><meta property="product:price:currency" content="USD">'
+      + form.replace('<form', '<form id="product_addtocart_form"') + hidden('product', '77') + hidden('form_key', 'abc12345')
+      + '<table id="super-product-table"><tr><td><div class="product-sku">SKU: 000135</div>'
+      + '<div class="product-item-name">Tray</div><span class="stock available">In stock</span>'
+      + '<span id="product-price-459">$4.25</span><input name="super_group[459]" value="0"></td></tr></table>'
+      + submit + '</form>';
+  } else if (kind === 'sfcc') {
+    html += '<div class="product-detail" data-pid="000135"><input type=hidden class="add-to-cart-url" value="' + action + '">'
+      + form + (changedRoute ? hidden('id', sku) : hidden('pid', wrong ? '135' : sku))
+      + hidden('quantity', '1') + submit + '</form></div>';
+  } else if (kind === 'wix') {
+    html += '<div data-hook="product-page"><div data-hook="sku">SKU: 000135</div>'
+      + '<div data-hook="product-quantity-counter"><input value="1"></div>' + form
+      + hidden('sku', sku) + hidden('quantity', '1') + '<button data-hook="add-to-cart">Add to cart</button></form></div>';
+  } else {
+    html += '<article data-item-id="main"><div class="product-detail" data-context=\'' + JSON.stringify({ product: item }) + '\'>'
+      + form + hidden('variantId', wrong ? 'a' : 'b') + hidden('quantity', '1')
+      + '<button data-variant-id="b">Add to cart</button></form></div></article>';
+  }
+  async function fetchResource(req) {
+    const target = new URL(req.url()).pathname;
+    records.push([req.method(), target]);
+    const headers = { 'content-type': 'text/html', date: new Date().toUTCString() };
+    if (target === path) return { status: 200, headers: stale ? { ...headers, age: '40' } : headers, body: Buffer.from(html) };
+    if (target === action) return { status: 303, headers: { ...headers, location: cart }, body: Buffer.alloc(0) };
+    assert.equal(target, cart);
+    return { status: 200, headers, body: Buffer.from('<div data-cart-line data-variant-id="000135" '
+      + 'data-unit-minor="425" data-currency="USD" data-quantity="1">Tray</div>') };
+  }
+  const runner = createRunner({ partner: false, fetchResource, lookup: noNetwork, executablePath: process.env.TEST_CHROMIUM });
+  const open = proof => runner.run('open', { ...input, unit: proof.unit, binding: hash(key),
+    store: PORTABLE + '.' + hash(JSON.stringify([PORTABLE, host, path, sku, sku, proof.name, proof.brand, proof.control])) });
+  return { inspect: () => runner.run('inspect', input), open, records, path, action };
+}
+
+for (const kind of ['magento', 'sfcc', 'square', 'wix']) {
+  browserTest(kind + ' inspects read-only and binds one exact form submission to verified checkout', async () => {
+    const f = scoped(kind);
+    const proof = await f.inspect();
+    assert.deepEqual(f.records, [['GET', f.path]]);
+    assert.equal(proof.unit, 425);
+    assert.equal(proof.variant, '000135');
+    const opened = await f.open(proof);
+    assert.equal(opened.url, 'https://' + host + '/checkout/portable_key_123');
+    assert.deepEqual(f.records.filter(([method]) => method === 'POST'), [['POST', f.action]]);
+  });
+}
+
+browserTest('scoped controls deny price drift, ID changes and generic route substitution before sending', async () => {
+  for (const [kind, opts] of [['square', { wrong: true }], ['sfcc', { wrong: true }], ['sfcc', { changedRoute: true }], ['magento', {}]]) {
+    const f = scoped(kind, opts);
+    const proof = await f.inspect();
+    await assert.rejects(f.open(kind === 'magento' ? { ...proof, unit: 424 } : proof));
+    assert.ok(f.records.every(([method]) => method === 'GET'));
+  }
+  await assert.rejects(scoped('wix', { stale: true }).inspect());
 });

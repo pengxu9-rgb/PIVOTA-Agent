@@ -120,10 +120,14 @@ function createRunner({
         return { page, state, handler };
       }
       const { page, state, handler } = await visit(input.path);
-      const { proof, store, button } = await product(page, state, input);
+      const { proof, store, button, quantityControl } = await product(page, state, input);
       check(!state.refused && Date.now() < deadline);
       if (!write) return proof;
       check(store === input.store && proof.unit === input.unit);
+      if (quantityControl) {
+        await quantityControl.fill('1');
+        check(await quantityControl.inputValue() === '1' && !state.refused);
+      }
       state.armed = true;
       await button.click({ timeout: 900 });
       // Only one exact item action can leave the browser. Navigation may come
