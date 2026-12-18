@@ -44,7 +44,7 @@ test('THE FLAG ACTS ON /mcp ONLY: the gateway reaches this module through the /m
   // Around it, the Shopify Global Catalog shadow view (globalCatalogShadowDoor.js), which returns every answer of the
   // composition it wraps as it is; outermost, the listed-agent serve view (globalCatalogServeDoor.js), which does the
   // same for every agent not listed and every tool but search_catalog.
-  assert.match(server, /return createRemoteMcpAdapter\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  assert.match(server, /return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
   assert.equal((server.match(/getOffersEmptyReasonSurface\(/g) || []).length, 1);
   // The UCP projection of the bare surface, under the same outer shadow view.

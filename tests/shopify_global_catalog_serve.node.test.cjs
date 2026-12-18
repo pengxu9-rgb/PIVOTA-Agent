@@ -535,7 +535,9 @@ test('wiring: outermost on exactly the /mcp and /ucp/mcp adapters, with the door
     return names[names.length - 1][1];
   };
   assert.deepEqual(calls.map(fnOf), ['getCommerceRemoteMcpAdapter', 'getCommerceUcpMcpAdapter']);
-  assert.match(src, /createRemoteMcpAdapter\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(/);
+  // On /mcp the lean search view (mcp-server/src/recallServeDoor.js) wraps it, to read the catalog rows it added.
+  assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(/);
+  assert.equal((src.match(/recallServeSurface\(/g) || []).length, 1);
   assert.match(src, /createRemoteMcpAdapter\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{/);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);

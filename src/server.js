@@ -32618,6 +32618,28 @@ function getUcpLiveSearchReader() {
   return _ucpLiveSearchReader;
 }
 
+// The live check of the lean search answer for listed agents (mcp-server/src/recallServeDoor.js;
+// RECALL_SERVE_AGENT_IDS, default empty). Its OWN reader, always in enforce mode and at most 10 cards, built on the
+// first served call: nothing is built while the list is empty, and UCP_LIVE_SEARCH_READ (the door's own search read)
+// is unchanged by it. It shares the search lookup pool's settings (8) and host budget class.
+let _recallLiveSearchReader = null;
+function recallLiveCheck(cards, ctx) {
+  if (!_recallLiveSearchReader) {
+    const { createUcpLiveSearchReader, MODES } = require('./services/ucpLiveOfferRead');
+    _recallLiveSearchReader = createUcpLiveSearchReader({
+      ...ucpLiveReaderDeps(8, { readClass: 'search' }),
+      mode: MODES.ENFORCE,
+      maxCards: 10,
+      log: logUcpLiveRead,
+    });
+  }
+  return _recallLiveSearchReader.readCards(cards, ctx);
+}
+
+function recallServeOptions() {
+  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext, liveCheck: recallLiveCheck };
+}
+
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader
 // below, with its own flag so the two roll out independently.
 let _ucpLiveProductReader;
@@ -34929,7 +34951,12 @@ async function getCommerceRemoteMcpAdapter() {
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
       // observes the door's own answer, never the catalog items (shopify_catalog_results).
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-      return createRemoteMcpAdapter(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), {
+      // OUTSIDE EVEN THAT: the lean `pivota.search_results.v1` answer for LISTED agents (RECALL_SERVE_AGENT_IDS, default
+      // empty, read per call; mcp-server/src/recallServeDoor.js). Empty, or any agent not on it, or any tool but
+      // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
+      // no Shopify call of its own.
+      const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
+      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), recallServeOptions()), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
