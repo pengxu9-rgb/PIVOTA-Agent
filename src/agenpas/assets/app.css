@@ -377,7 +377,6 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .consent .waiting-text { text-align: center; }
 .consent-intro { margin: 0; font-size: 14px; color: var(--muted); }
 .legal-link { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
-.legal-version { font-size: 12px; }
 .legal-link:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .consent-check {
   display: flex;

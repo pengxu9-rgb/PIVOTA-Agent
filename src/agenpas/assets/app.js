@@ -431,10 +431,6 @@
     return a;
   }
 
-  function versionNote(version) {
-    return typeof version === 'string' && version ? el('span', 'legal-version', ' (version ' + version + ')') : null;
-  }
-
   function consentReady() {
     var c = ui.consent;
     return Boolean(c && c.checked && !c.posting && !c.accepted && Date.now() >= c.shownAt + c.dwellMs
@@ -541,9 +537,9 @@
       : offered.step === 'wallet_sign_in' ? 'Before you sign in to Shop, read '
       : offered.step === 'shipping_address' ? 'Before you give your shipping address, read ' : 'Before you approve, read ')
       + (named ? "Pivota's " : 'the ')));
-    // The versions are the ones the acceptance records (the same read's values): the buyer sees what is recorded.
-    append(intro, externalLink(named ? 'Terms of Service' : 'terms', offered.terms_url), versionNote(offered.terms_version),
-      el('span', null, named ? ' and ' : ' and the '), externalLink(named ? 'Privacy Policy' : 'privacy notice', offered.privacy_url), versionNote(offered.privacy_version), el('span', null, '.'));
+    // No version labels in the sentence (owner, 2026-12-18): each link opens the exact version the acceptance records.
+    append(intro, externalLink(named ? 'Terms of Service' : 'terms', offered.terms_url),
+      el('span', null, named ? ' and ' : ' and the '), externalLink(named ? 'Privacy Policy' : 'privacy notice', offered.privacy_url), el('span', null, '.'));
     box.appendChild(intro);
 
     var label = el('label', 'consent-check');
@@ -1122,7 +1118,7 @@
       extra = el('p', 'back-hint', 'You can go back to the chat to try again.');
     }
     if (view.token_note === true) {
-      var note = el('p', 'fine token-note', 'If a payment token was issued for this purchase, it was not cancelled and expires on its own.');
+      var note = el('p', 'fine token-note', 'If a one-time payment for this purchase was already set up, it was not cancelled and expires on its own.');
       extra = extra ? append(el('div'), extra, note) : note;
     }
     return resultCard(kind, outcome.title || "This purchase didn't go through", outcome.message || 'Go back to the chat to check what happened.', extra);

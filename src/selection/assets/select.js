@@ -405,7 +405,7 @@
         line.append(thumb)
       }
       const details = make('div', 'details')
-      details.append(make('strong', '', data.name), make('p', '', (data.option || picks.map(label).join(' · ')) + ' × 1'))
+      details.append(make('strong', '', data.name), make('p', '', (data.option ? label(data.option) : picks.map(label).join(' · ')) + ' × 1'))
       line.append(details, make('span', '', money(data.unit_minor)))
       summary.replaceChildren(line)
       summary.hidden = false
