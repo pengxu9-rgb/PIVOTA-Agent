@@ -86,9 +86,9 @@ export function prepareTool(env = process.env) {
   if (sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices. Quantity defaults to one and market to US. Ask the buyer to choose. Recheck with variant_id and the same market before requesting purchase approval. No charge or reservation. Guest checkout and card acceptance are verified later.",
+    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. Ask the buyer to choose. Recheck with variant_id and the same market before requesting purchase approval. No charge or reservation. Guest checkout and card acceptance are verified later.",
     inputSchema: { ...schema, required: ["product_url"], properties: {
-      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to see Shopify options." },
+      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options." },
       market_country: { type: "string", enum: Object.keys(pairs) },
     } },
   };
@@ -264,7 +264,20 @@ function previewSelector(args) {
   if (!expanded() || Object.hasOwn(args, "variant_id")) return linkSelector(args);
   const page = productUrl.canonicalProductUrl(args.product_url);
   const host = args.merchant_domain;
-  if (!page.ok || typeof host !== "string" || !HOST.test(host) || hostKey(host) !== page.host_key
+  if (!page.ok) {
+    // Preserve www, case and trailing slash. Only tracking fields may be dropped.
+    const url = args.product_url;
+    if (typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)
+        || typeof host !== "string" || !HOST.test(host) || /^www\.www\./i.test(host)) return null;
+    const match = /^https:\/\/([^/?#]+)(\/[^?#]*)(?:\?([^#]*))?$/.exec(url);
+    if (!match) return null;
+    const origin = match[1].toLowerCase(), path = match[2];
+    if (!HOST.test(origin) || /^www\.www\./.test(origin) || hostKey(host) !== hostKey(origin)
+        || !HOST.test(hostKey(origin)) || /\/products\//i.test(path) || !storefront.isStorefrontPath(path)
+        || (match[3] && !match[3].split("&").every(v => /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(v)))) return null;
+    return { merchant_domain: origin, product_url: "https://" + origin + path };
+  }
+  if (typeof host !== "string" || !HOST.test(host) || hostKey(host) !== page.host_key
       || (page.locale && args.market_country !== "US")) return null;
   return { merchant_domain: page.host_key, product_url: page.product_url,
     ...(page.variant_id ? { variant_id: page.variant_id } : {}) };
@@ -314,12 +327,13 @@ function matchesPreparedHost(host, selector, guest) {
 // A live Shopify selection can include up to 50 picker options. The chosen variant
 // is proved by its own node and may be outside that page. Never choose from this list,
 // publish it as the selection, or let it contradict the exact variant's proof.
-function validVariantPage(page, selected) {
+function validVariantPage(page, selected, storefrontPath = null) {
+  if (storefrontPath && (!Array.isArray(page) || page.length !== 1 || page[0]?.available !== true)) return false;
   if (!Array.isArray(page) || !page.length || page.length > 50) return false;
   const seen = new Set();
   const label = s => typeof s === "string" && s.length > 0 && s.length <= 255 && !/[\x00-\x1f\x7f]/.test(s);
   for (const v of page) {
-    if (!v || Object.keys(v).length !== 6 || typeof v.variant_id !== "string" || !/^[1-9][0-9]{0,19}$/.test(v.variant_id)
+    if (!v || Object.keys(v).length !== 6 || typeof v.variant_id !== "string" || !(storefrontPath ? storefront.isStorefrontSelection(storefrontPath, v.variant_id) : storefront.NATIVE_ID.test(v.variant_id))
         || seen.has(v.variant_id) || (v.variant_title !== null && !label(v.variant_title))
         || v.currency !== selected.currency || !Number.isSafeInteger(v.unit_price_minor) || v.unit_price_minor <= 0
         || typeof v.available !== "boolean" || !Array.isArray(v.options)
@@ -359,10 +373,13 @@ export async function preparePurchase(args, client, hosted = false) {
   }
   if (!Object.hasOwn(selector, "variant_id")) {
     const o = result.options;
+    const path = new URL(selector.product_url).pathname;
+    const single = !storefront.SHOPIFY_PATH.test(path);
+    if (single && (args.market_country !== "US" || o?.merchant_domain !== selector.merchant_domain)) throw unavailable();
     if (!expanded() || result.execution_rail !== LINK_PILOT_RAIL || !o || !matchesPreparedHost(o.merchant_domain, selector, true)
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
         || Object.keys(o).length !== 6 || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
-        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o)) throw unavailable();
+        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
       market: o.market, currency: o.currency, product_name: o.product_name, quantity: 1, variants: o.variants };
   }

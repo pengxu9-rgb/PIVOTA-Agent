@@ -1297,3 +1297,34 @@ test('URL-only preview preserves embedded variant and rejects ambiguous requests
   assert.equal(state.calls[0].body.variant_id, '111');
   assert.equal(state.calls[0].body.product_url, pdp);
 });
+
+test('URL-only US storefront discovery binds one verified item and preserves the exact SKU', async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  const merchant_domain = 'www.shop.example';
+  const url = 'https://' + merchant_domain + '/product-page/seed-tray';
+  const initial = { product_url: url + '?utm_source=partner' };
+  const option = { variant_id: 'Seed_0001', variant_title: null, available: true, currency: 'USD',
+    unit_price_minor: 1234, options: [] };
+  const options = { merchant_domain, market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants: [option] };
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  for (const product_url of [url + '?sku=other', url + '#item', url + '?variant=1',
+    'https://shop.example/cart/add', 'https://shop.example/login', 'https://a:b@shop.example/product/test']) {
+    await error('prepare_purchase', { product_url });
+  }
+  assert.equal(state.calls.length, 0);
+  for (const variant_id of ['000135', 'Seed_0001', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
+    option.variant_id = variant_id;
+    const result = await call('prepare_purchase', initial);
+    assert.equal(result.status, 'selection_required');
+    assert.equal(result.product_url, url);
+    assert.equal(result.variants[0].variant_id, variant_id);
+    assert.deepEqual(state.calls.at(-1).body, { merchant_domain, product_url: url,
+      quantity: 1, market_country: 'US', item_source: 'cart_link' });
+  }
+  for (const variants of [[option, { ...option, variant_id: 'other' }], [{ ...option, available: false }],
+    [{ ...option, variant_id: 'bad/id' }], [{ ...option, currency: 'CAD' }]]) {
+    state.prepare = [200, { execution_rail: 'a2a', options: { ...options, variants } }];
+    await assert.rejects(call('prepare_purchase', initial));
+  }
+  assert.ok(state.calls.every(x => x.route === 'prepare'));
+});
