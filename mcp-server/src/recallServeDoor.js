@@ -19,12 +19,18 @@
 //     the catalog's terms, scrubbing, deadline and agent list (SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS) all still
 //     apply: an agent not listed there gets no catalog rows here either. Other sources (a UCP feed copy, an affiliate
 //     feed) join through `extraSources`;
-//   - the first LIVE_CHECK_LIMIT own-index results that carry a price are read live (`liveCheck`, the UCP live search
-//     reader in enforce mode) inside what is left of the budget;
-//   - ORDER: results the live read verified in stock (`buy_status: "buyable"`, the live price), then every other
-//     own-index result as a link with NO price (no live door, a failed or late read, a changed variant, or past the
-//     first LIVE_CHECK_LIMIT), then query-only rows (the Shopify Global Catalog: link only, no price, reason
-//     `shopify_catalog_terms_pending`, ADR-031 Amendment 4), then results the live read found out of stock;
+//   - THE LIVE CHECK IS THE ONE THE SEARCH ALREADY RUNS, not a second one: the door's search answer has been through
+//     the served-page price overlay (src/services/liveMerchantSearchPrice.js, overlayLiveMerchantSearchPrices: the
+//     merchant's UCP catalog, then its `.json`, the first UCP_LIVE_SEARCH_READ_TOP_K cards under
+//     UCP_LIVE_SEARCH_READ=enforce, with its host backoff, host budget and fleet price cache). This view only reads
+//     what it marked, as the served row names it (LIVE_PRICE_SOURCES): `price_source: "live"` (read in this request)
+//     or `"cache"` (an earlier merchant answer), each with its `price_as_of`. The /mcp row carries those tokens only
+//     while LIST_ROW_PRICE_AS_OF=on (src/services/listPriceTiers.js). Anything else kept its stored price and is
+//     served here as a link with no price;
+//   - ORDER: results the live read verified in stock (`buy_status: "buyable"`, the live price and its `price_as_of`),
+//     then every other own-index result as a link with NO price, then query-only rows (the Shopify Global Catalog:
+//     link only, no price, reason `shopify_catalog_terms_pending`, ADR-031 Amendment 4), then results the live read
+//     found out of stock;
 //   - a stored price is never shown: the only price in this answer is one the store's live door just gave. That is
 //     what get_offers serves too, so the two agree;
 //   - `buyable` means the offer may go to our purchase path, which still applies every check it applies today;
@@ -42,7 +48,16 @@ export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
 export const CONTRACT = "pivota.search_results.v1";
 export const SERVED_TOOL = "search_catalog";
 export const BUDGET_MS = 5000;
-export const LIVE_CHECK_LIMIT = 10;
+/**
+ * A price a store's live door gave, as the served row names it. The /mcp search row speaks the list contract's tokens
+ * (src/services/listPriceTiers.js, LIST_ROW_PRICE_AS_OF=on): `live` (the merchant answered during this request) and
+ * `cache` (an earlier merchant answer, dated by its original read). The overlay's own internal names are read too, for
+ * an inner answer that was not projected. With LIST_ROW_PRICE_AS_OF off the row carries no token, and nothing is buyable.
+ */
+export const LIVE_PRICE_SOURCES = Object.freeze({
+  live: "live_verified", merchant_live: "live_verified",
+  cache: "live_recent", merchant_cache: "live_recent",
+});
 export const MAX_RESULTS = 40;
 export const NOTE = "Prices are the store's live price at search time. A link-only result has no checked price: "
   + "open the store's page, or ask get_offers before buying.";
@@ -103,42 +118,46 @@ function baseResult(card) {
   };
 }
 
-function ownResult(card, read, { checked, uncheckedReason }) {
+/** In stock per the live read: the UCP lookup's answer for this variant, else the stock fields the overlay keeps. */
+function liveInStock(card) {
+  if (isObj(card.live_read) && typeof card.live_read.variant_in_stock === "boolean") return card.live_read.variant_in_stock;
+  if (card.in_stock === false || card.available === false || card.availability === "out_of_stock") return false;
+  return true;
+}
+
+function ownResult(card, { market }) {
   const out = {
     ...baseResult(card),
     source: "own_index",
     product_id: idText(card.product_id ?? card.id),
     merchant_id: idText(card.merchant_id),
     price: null,
+    price_as_of: null,
     availability: null,
     check: "not_checked",
     buy_status: "link_only",
     reasons: [],
   };
-  if (!checked) {
-    out.reasons.push(uncheckedReason || "no_live_check");
+  const check = Object.prototype.hasOwnProperty.call(LIVE_PRICE_SOURCES, card.price_source) ? LIVE_PRICE_SOURCES[card.price_source] : null;
+  const amount = Number(card.price_amount ?? card.price);
+  const currency = text(card.price_currency, 3) || text(card.currency, 3);
+  if (!market) {
+    out.reasons.push("market_not_stated");
     return out;
   }
-  const status = read && read.status;
-  if (status === "verified") {
-    out.check = "live_verified";
-    out.price = { amount: read.amount, currency: read.currency };
-    out.availability = read.available ? "in_stock" : "out_of_stock";
-    if (read.available) out.buy_status = "buyable";
-    else out.reasons.push("out_of_stock");
+  if (!check || !(amount > 0) || !currency) {
+    out.reasons.push("no_live_price");
     return out;
   }
-  if (status === "not_ucp") {
-    out.check = "no_live_door";
-    out.reasons.push("no_live_door");
-  } else if (status === "currency_mismatch" || status === "variant_gone") {
-    out.check = "live_mismatch";
-    out.reasons.push(status);
-  } else if (status === "timeout" || status === "error") {
-    out.check = "live_check_failed";
-    out.reasons.push(status === "timeout" ? "live_check_timeout" : "live_check_error");
+  out.check = check;
+  out.price = { amount, currency: currency.toUpperCase() };
+  out.price_as_of = text(card.price_as_of, 40);
+  if (liveInStock(card)) {
+    out.availability = "in_stock";
+    out.buy_status = "buyable";
   } else {
-    out.reasons.push("no_live_check");
+    out.availability = "out_of_stock";
+    out.reasons.push("out_of_stock");
   }
   return out;
 }
@@ -167,18 +186,11 @@ function band(r) {
   return 2;
 }
 
-function withTimeout(promise, ms) {
-  let timer;
-  const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ timedOut: true }), Math.max(0, ms)); });
-  return Promise.race([promise.then((v) => ({ value: v }), () => ({ failed: true })), late])
-    .finally(() => clearTimeout(timer));
-}
-
 /**
  * The served answer for one call. Exported for tests. Never throws: any failure returns `null` and the caller returns
  * the inner answer as it is.
  */
-export async function serveRecall({ callInner, query, market, liveCheck, extraSources = [], log, agentId,
+export async function serveRecall({ callInner, query, market, extraSources = [], log, agentId,
   budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner = null;
@@ -203,34 +215,9 @@ export async function serveRecall({ callInner, query, market, liveCheck, extraSo
   // The inner answer decides whether this is a list at all; its own failure is the caller's to see.
   if (!isList(inner)) return { innerCall, served: null };
 
-  const own = recalled.items.filter((it) => it.source === "own_index");
-  const checkCards = [];
-  if (market && typeof liveCheck === "function") {
-    for (const it of own) {
-      if (checkCards.length >= LIVE_CHECK_LIMIT) break;
-      if (Number(it.price) > 0) checkCards.push(it);
-    }
-  }
-  let reads = null;
-  let liveOutcome = "skipped";
-  if (checkCards.length) {
-    const left = budgetMs - (now() - started);
-    const r = await withTimeout(Promise.resolve().then(() => liveCheck(checkCards, { market })), left);
-    if (r.value instanceof Map) { reads = r.value; liveOutcome = "read"; }
-    else liveOutcome = r.timedOut ? "timeout" : r.failed ? "error" : "none";
-  }
-  const readOf = new Map();
-  checkCards.forEach((card, i) => readOf.set(card, reads ? reads.get(i) || { status: "skipped" } : { status: liveOutcome === "timeout" ? "timeout" : "skipped" }));
-
   const results = [];
   for (const it of recalled.items) {
-    if (it.source === "own_index") {
-      const uncheckedReason = !market ? "market_not_stated"
-        : !(Number(it.price) > 0) ? "not_priced"
-        : typeof liveCheck !== "function" ? "no_live_check"
-        : "past_live_check_limit";
-      results.push(ownResult(it, readOf.get(it), { checked: readOf.has(it), uncheckedReason }));
-    }
+    if (it.source === "own_index") results.push(ownResult(it, { market }));
     else if (it.source_kind === "query_only") results.push(queryOnlyResult(it, it.source));
     else results.push(storedResult(it, it.source));
   }
@@ -264,7 +251,6 @@ export async function serveRecall({ callInner, query, market, liveCheck, extraSo
         trace_id: traceId,
         agent_id: agentId,
         sources: recalled.sources.map((s) => ({ name: s.name, status: s.status, returned: s.returned, kept: s.kept, ms: s.ms })),
-        live_check: { outcome: liveOutcome, asked: checkCards.length },
         checks,
         counts: served.counts,
         latency_ms: now() - started,
@@ -279,7 +265,7 @@ export async function serveRecall({ callInner, query, market, liveCheck, extraSo
  * The door view (see the header). For every call it does not serve, it calls the inner surface and returns its answer
  * as it is; an inner failure is rethrown untouched.
  */
-export function recallServeSurface(surface, { log, invokeContext, isSynthetic, liveCheck, extraSources, env = process.env, now, newTraceId } = {}) {
+export function recallServeSurface(surface, { log, invokeContext, isSynthetic, extraSources, env = process.env, now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
@@ -310,7 +296,6 @@ export function recallServeSurface(surface, { log, invokeContext, isSynthetic, l
         callInner,
         query: typeof args.query === "string" ? args.query : "",
         market: typeof args.market === "string" && /^[A-Za-z]{2}$/.test(args.market) ? args.market.toUpperCase() : "",
-        liveCheck,
         extraSources: Array.isArray(extraSources) ? extraSources : [],
         log,
         agentId,

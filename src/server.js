@@ -32618,26 +32618,10 @@ function getUcpLiveSearchReader() {
   return _ucpLiveSearchReader;
 }
 
-// The live check of the lean search answer for listed agents (mcp-server/src/recallServeDoor.js;
-// RECALL_SERVE_AGENT_IDS, default empty). Its OWN reader, always in enforce mode and at most 10 cards, built on the
-// first served call: nothing is built while the list is empty, and UCP_LIVE_SEARCH_READ (the door's own search read)
-// is unchanged by it. It shares the search lookup pool's settings (8) and host budget class.
-let _recallLiveSearchReader = null;
-function recallLiveCheck(cards, ctx) {
-  if (!_recallLiveSearchReader) {
-    const { createUcpLiveSearchReader, MODES } = require('./services/ucpLiveOfferRead');
-    _recallLiveSearchReader = createUcpLiveSearchReader({
-      ...ucpLiveReaderDeps(8, { readClass: 'search' }),
-      mode: MODES.ENFORCE,
-      maxCards: 10,
-      log: logUcpLiveRead,
-    });
-  }
-  return _recallLiveSearchReader.readCards(cards, ctx);
-}
-
+// The lean search answer's options (mcp-server/src/recallServeDoor.js). Its live prices are the ones the door's own
+// search overlay already read (overlayLiveMerchantSearchPrices, UCP_LIVE_SEARCH_READ_TOP_K): it makes no read itself.
 function recallServeOptions() {
-  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext, liveCheck: recallLiveCheck };
+  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext };
 }
 
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader
