@@ -2,28 +2,48 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
+const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
+const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const credentials = new AsyncLocalStorage();
+
+function nativePurchaseClient({ req, outcome, door }, env) {
+  const c = outcome?.claims;
+  return door === 'mcp' && !req.syntheticCaller && outcome?.mode === 'oauth' &&
+    env.MCP_PURCHASE_OAUTH_ENABLED === '1' && c?.iss && c.iss === env.MCP_PURCHASE_ISSUER &&
+    c.aud && c.aud === env.MCP_PURCHASE_RESOURCE && typeof c.client_id === 'string' && c.client_id;
+}
+
+// The same verified OAuth grant gates tools/list and the purchase credentials
+// for tools/call. The backend rechecks the signature and active agent binding.
+function purchaseGrant(context, env) {
+  const client = nativePurchaseClient(context, env);
+  if (!client || !context.session?.user_ref) return null;
+  const c = context.outcome.claims;
+  const token = /^Bearer\s+([^\s]+)$/i.exec(context.req.headers?.authorization?.trim() || '')?.[1];
+  if (!token || Buffer.byteLength(token) > 8192 || c.token_type !== 'access' ||
+      typeof c.sub !== 'string' || !c.sub.trim() || c.sub.startsWith('mcpguest_') ||
+      typeof c.jti !== 'string' || !c.jti ||
+      typeof c.scope !== 'string' || !c.scope.split(/\s+/).includes('pivota.checkout')) return null;
+  const binding = purchaseClient(client, env);
+  return binding && { ...binding, token };
+}
 
 // Only the two purchase clients consult this store. Never attach keys to the
 // session, shared invoke context, trace, tool arguments or ordinary checkout.
-function withPurchaseIdentity({ req, outcome, door, session }, run, env = process.env) {
-  const ordinary = () => credentials.run(null, () => run(session));
-  if (door !== 'mcp' || outcome.mode !== 'oauth' || req.syntheticCaller ||
-      req.body?.method !== 'tools/call' || env.MCP_PURCHASE_OAUTH_ENABLED !== '1') return ordinary();
+function withPurchaseIdentity(context, run, env = process.env) {
+  const { req, outcome, session } = context;
+  // Ineligible OAuth callers can never fall through to partner credentials.
+  const ordinary = () => credentials.run(outcome?.mode === 'oauth' ? {} : null, () => run(session));
+  if (req.body?.method !== 'tools/call') return ordinary();
   const { name, arguments: args } = req.body.params || {};
   if (!['prepare_purchase', 'start_purchase', 'get_order'].includes(name) ||
-      (name === 'get_order' && !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args?.order_id || '')) ||
-      (name === 'start_purchase' && (!args?.product_url || args.collect_shipping))) return ordinary();
+      (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
+      (name === 'start_purchase' && (!args?.product_url || ['collect_shipping', 'merchant_id', 'product_id',
+        'payment_preference'].some(field => Object.hasOwn(args, field))))) return ordinary();
+  const grant = purchaseGrant(context, env);
+  if (!grant) return ordinary();
+  const { agentId: agent, key, token } = grant;
   const c = outcome.claims;
-  const key = env.MCP_PURCHASE_AGENT_KEY?.trim();
-  const agent = env.MCP_PURCHASE_AGENT_ID?.trim();
-  const token = /^Bearer\s+([^\s]+)$/i.exec(req.headers?.authorization?.trim() || '')?.[1];
-  if (!token || !key || !agent || !session?.user_ref || !c?.iss || c.iss !== env.MCP_PURCHASE_ISSUER ||
-      !c.client_id || c.client_id !== env.MCP_PURCHASE_CLIENT_ID || !c.aud || c.aud !== env.MCP_PURCHASE_RESOURCE ||
-      c.token_type !== 'access' || typeof c.sub !== 'string' || !c.sub.trim() || c.sub.startsWith('mcpguest_') ||
-      typeof c.jti !== 'string' || !c.jti || typeof c.scope !== 'string' || !c.scope.split(/\s+/).includes('pivota.checkout')) {
-    return ordinary();
-  }
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
   return credentials.run({ 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token },
@@ -34,21 +54,32 @@ function purchaseHeaders(fallback) {
   return credentials.getStore() || fallback();
 }
 
-// Some MCP clients render just the oneOf branches and drop all shared fields.
-// The registered purchase client can only use the URL + full-address branch.
-// Project that branch for discovery. No credentials or call-time privilege changes.
-function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
-  const c = outcome?.claims;
+// The route must filter discovery even if a general OAuth grant can list
+// ordinary commerce tools. Preserve get_order for ordinary non-purchase orders.
+function purchaseToolsForSession(out, context, env = process.env) {
+  const tools = out?.body?.result?.tools;
+  if (context.door !== 'mcp' || context.outcome?.mode !== 'oauth' || !Array.isArray(tools)) return out;
+  if (purchaseGrant(context, env) && tools.some(t => t.name === 'prepare_purchase') &&
+      tools.some(t => t.name === 'start_purchase' && t.inputSchema?.oneOf && t.inputSchema?.properties?.product_url)) {
+    return purchaseClientTools(out, context, env);
+  }
+  const filtered = tools.filter(tool => !['prepare_purchase', 'start_purchase'].includes(tool.name));
+  if (filtered.length === tools.length) return out;
+  return { ...out, body: { ...out.body, result: { ...out.body.result, tools: filtered } } };
+}
+
+// Schema projection only, never an access check. Some clients render just
+// the oneOf branches, so project the hosted URL + full-address schema.
+function purchaseClientTools(out, context, env = process.env) {
+  const client = nativePurchaseClient(context, env);
+  const legacy = client === legacyClientId(env);
   const result = out?.body?.result;
-  if (door !== 'mcp' || req.syntheticCaller || outcome?.mode !== 'oauth' ||
-      env.MCP_PURCHASE_OAUTH_ENABLED !== '1' ||
-      !c?.client_id || c.client_id !== env.MCP_PURCHASE_CLIENT_ID ||
-      !c.iss || c.iss !== env.MCP_PURCHASE_ISSUER || !c.aud || c.aud !== env.MCP_PURCHASE_RESOURCE ||
+  if (!client || (!legacy && !purchaseBindings(env).has(client)) ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
-  const markets = result.tools.find(t => t.name === 'prepare_purchase').inputSchema?.properties?.market_country?.enum;
-  const { linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-  const countries = markets?.filter(code => Object.hasOwn(linkCurrencies, code));
   const tools = result.tools.map(tool => {
+    if (tool.name === 'prepare_purchase' && tool.inputSchema?.properties?.market_country?.enum) {
+      return { ...tool, description: GUEST_PREPARE_TOOL.description, inputSchema: GUEST_PREPARE_TOOL.inputSchema };
+    }
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;
     if (!schema?.oneOf || !schema.properties?.product_url) return tool;
@@ -56,7 +87,8 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
     const address = fields.shipping_address;
     return {
       ...tool,
-      description: 'Start one purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
+      annotations: legacy ? tool.annotations : { ...tool.annotations, readOnlyHint: false, destructiveHint: true },
+      description: 'Start one US purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
         'Use a fresh idempotency_key for each new attempt. Retry the same attempt only with identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
@@ -66,10 +98,10 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
         required: [...new Set([...schema.required, 'merchant_domain', 'product_url', 'variant_id', 'shipping_address'])],
         properties: {
           ...fields,
-          expected_currency: countries ? { type: 'string', enum: countries.map(code => linkCurrencies[code]) } : { type: 'string', const: 'USD' },
+          expected_currency: { type: 'string', const: 'USD' },
           // Use the same URL selector the gateway listed. OAuth projects out the catalog branch only.
           variant_id: fields.variant_id?.pattern ? fields.variant_id : { type: 'string', pattern: '^[1-9][0-9]{0,19}$' },
-          shipping_address: { ...address, properties: { ...address.properties, country: countries ? { type: 'string', enum: countries } : { type: 'string', const: 'US' } } },
+          shipping_address: { ...address, properties: { ...address.properties, country: { type: 'string', const: 'US' } } },
         },
       },
     };
@@ -77,4 +109,4 @@ function purchaseClientTools(out, { req, outcome, door }, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { withPurchaseIdentity, purchaseHeaders, purchaseClientTools };
+module.exports = { withPurchaseIdentity, purchaseHeaders, purchaseToolsForSession, purchaseClientTools };

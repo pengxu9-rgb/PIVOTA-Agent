@@ -1262,6 +1262,11 @@ test('URL alone lists options without starting, buyer chooses second variant and
     state.prepare = [200, { execution_rail: 'a2a', options: {
       merchant_domain: link.merchant_domain, market, currency, product_name: 'Sample', variants, quantity: 1,
     } }];
+    const soldOut = variants.map(v => ({ ...v, available: false }));
+    const options = state.prepare[1].options;
+    options.variants = soldOut;
+    assert.equal((await error('prepare_purchase', { product_url: pdp, market_country: market })).code, 'MERCHANT_UNAVAILABLE');
+    options.variants = variants;
     const result = await call('prepare_purchase', { product_url: pdp, ...(market === 'US' ? {} : {market_country: market}) });
     assert.equal(result.status, 'selection_required');
     assert.deepEqual(result.variants, variants);
@@ -1296,13 +1301,16 @@ test('URL-only preview preserves embedded variant and rejects ambiguous requests
   assert.equal(result.selection.variant_id, '111');
   assert.equal(state.calls[0].body.variant_id, '111');
   assert.equal(state.calls[0].body.product_url, pdp);
+  state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, quantity: 2 } }];
+  await call('prepare_purchase', { product_url: pdp + '?variant=111', quantity: 2 });
+  assert.equal(state.calls.at(-1).body.quantity, 2);
 });
 
 test('URL-only US storefront discovery binds one verified item and preserves the exact SKU', async t => {
   const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
   const merchant_domain = 'www.shop.example';
   const url = 'https://' + merchant_domain + '/product-page/seed-tray';
-  const initial = { product_url: url + '?utm_source=partner' };
+  const initial = { product_url: url + '?utm_source=partner&srsltid=abc-123' };
   const option = { variant_id: 'Seed_0001', variant_title: null, available: true, currency: 'USD',
     unit_price_minor: 1234, options: [] };
   const options = { merchant_domain, market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants: [option] };
@@ -1327,4 +1335,29 @@ test('URL-only US storefront discovery binds one verified item and preserves the
     await assert.rejects(call('prepare_purchase', initial));
   }
   assert.ok(state.calls.every(x => x.route === 'prepare'));
+});
+
+test('API key market and shipping schemas follow flag changes without reimporting', async t => {
+  const { surface } = await fixture(t, { ...collectFlags, [GUEST_FLAG]: '0', PIVOTA_ENV: 'production' });
+  const Ajv = require('ajv');
+  const ajv = new Ajv({ strict: false });
+  const tool = name => surface.tools.find(x => x.name === name);
+  for (const [flag, env, multi] of [['0', 'production', false], ['1', 'production', true],
+    ['1', 'sandbox', false], ['1', 'production', true], ['0', 'production', false]]) {
+    process.env[GUEST_FLAG] = flag;
+    process.env.PIVOTA_ENV = env;
+    const read = tool('prepare_purchase');
+    if (multi) assert.match(read.description, /selection_required.*prepare_purchase again/);
+    const preview = ajv.compile(read.inputSchema);
+    const checkout = ajv.compile(tool('start_purchase').inputSchema);
+    assert.equal(preview({ product_url: pdp }), multi);
+    for (const [country, currency] of Object.entries({ US: 'USD', CA: 'CAD', HK: 'HKD', JP: 'JPY' })) {
+      const allowed = multi || country === 'US';
+      assert.equal(preview({ ...prepare, market_country: country }), allowed);
+      assert.equal(checkout({ ...start, expected_currency: currency,
+        shipping_address: { ...start.shipping_address, country } }), allowed, flag + env + country);
+    }
+    const { customer_email, shipping_address, ...rest } = start;
+    assert.equal(checkout({ ...rest, collect_shipping: true, expected_currency: 'CAD' }), false);
+  }
 });

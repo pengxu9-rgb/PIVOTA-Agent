@@ -1,5 +1,6 @@
 // A product URL is a lookup key only. Neither the seller nor a payment provider is contacted here.
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
+import schemas from "../../src/services/purchaseLinkSchemas.js";
 import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
 import storefront from "../../src/services/storefrontProduct.js";
@@ -37,56 +38,15 @@ export function linkRail(env = process.env) {
   }
   return LINK_PILOT_RAIL;
 }
-export const PREPARE_PURCHASE = "prepare_purchase";
-// Off: the original Shopify-only wording. On: the guest-browser lane's storefront wording.
-const LINK_FIELDS = {
-  merchant_domain: { type: "string", description: "The seller's storefront host, without scheme or path." },
-  product_url: {
-    type: "string", maxLength: 2048,
-    description: "HTTPS Shopify product page on that host. Include the exact variant_id separately. Never send a checkout link.",
-  },
-};
-const GUEST_LINK_FIELDS = {
-  merchant_domain: LINK_FIELDS.merchant_domain,
-  product_url: {
-    type: "string", maxLength: 2048,
-    description: "Canonical HTTPS storefront product page. Supply the exact variant_id separately. Use quantity one for a new storefront. AgenPaz can render supported JavaScript stores and build a guest cart after approval. Never send checkout URLs, cookies, session IDs, scripts or form fields.",
-  },
-};
-const linkFields = guest => (guest ? GUEST_LINK_FIELDS : LINK_FIELDS);
-const storefrontId = {
-  type: "string", pattern: storefront.STOREFRONT_ID.source,
-  description: "Exact public item ID, SKU or UUID. Preserve case and leading zeros. Use a numeric variant ID for Shopify and a numeric product ID for native WooCommerce.",
-};
-const prepareInput = guest => ({
-  type: "object", additionalProperties: false,
-  required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
-  properties: {
-    ...linkFields(guest),
-    variant_id: guest ? storefrontId : { type: "string", pattern: storefront.NATIVE_ID.source },
-    quantity: { type: "integer", minimum: 1, maximum: 10 },
-    market_country: { type: "string", const: "US" },
-  },
-});
-export const PREPARE_TOOL = {
-  name: PREPARE_PURCHASE,
-  description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  inputSchema: prepareInput(false),
-};
-const GUEST_PREPARE_TOOL = {
-  name: PREPARE_PURCHASE,
-  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  inputSchema: prepareInput(true),
-};
+const { PREPARE_PURCHASE, PREPARE_TOOL, GUEST_PREPARE_TOOL, linkFields, storefrontId } = schemas;
+export { PREPARE_PURCHASE, PREPARE_TOOL };
 /** prepare_purchase as listed now (read per tools/list and per call). */
-export function prepareTool(env = process.env) {
+export function prepareTool(env = process.env, hosted = false) {
   if (!guestBrowserGatewayOn(env)) return PREPARE_TOOL;
-  if (sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
+  if (hosted || sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. Ask the buyer to choose. Recheck with variant_id and the same market before requesting purchase approval. No charge or reservation. Guest checkout and card acceptance are verified later.",
+    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later.",
     inputSchema: { ...schema, required: ["product_url"], properties: {
       ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options." },
       market_country: { type: "string", enum: Object.keys(pairs) },
@@ -95,6 +55,7 @@ export function prepareTool(env = process.env) {
 }
 
 export function withProductLinks(tool, guest = false) {
+  const multi = guest && expanded();
   const ids = ["merchant_id", "product_id"];
   const schema = tool.inputSchema;
   return {
@@ -108,9 +69,9 @@ export function withProductLinks(tool, guest = false) {
         { required: ids, properties: { merchant_domain: false, product_url: false,
           ...(guest ? { variant_id: { pattern: storefront.NATIVE_ID.source } } : {}) } },
         { required: ["merchant_domain", "product_url", "variant_id"], properties: {
-          merchant_id: false, product_id: false, expected_currency: expanded() ? { enum: Object.values(pairs) } : { const: "USD" },
+          merchant_id: false, product_id: false, expected_currency: multi ? { enum: Object.values(pairs) } : { const: "USD" },
           payment_preference: false,
-          shipping_address: { properties: { country: { const: "US" } } },
+          shipping_address: { properties: { country: multi ? { enum: Object.keys(pairs) } : { const: "US" } } },
         } },
       ],
     },
@@ -171,7 +132,7 @@ function shopifyLinkSelector(args) {
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
-      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
       return null;
     }
   }
@@ -199,7 +160,7 @@ function guestLinkSelector(args) {
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
-      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
       return null;
     }
   }
@@ -249,7 +210,7 @@ export function marketProblemsDetail(problems, single = false) {
   const named = problems.map(p => ({ field: p.unsupported.field, value: p.unsupported.value }));
   return {
     field: named[0].field, value: named[0].value, supported_markets: single ? ["US"] : [...LINK_MARKETS.markets],
-    ...(named.some(p => p.field === "expected_currency") ? { supported_currencies: [...LINK_MARKETS.currencies] } : {}),
+    ...(named.some(p => p.field === "expected_currency") ? { supported_currencies: single ? ["USD"] : [...LINK_MARKETS.currencies] } : {}),
     problems: named,
   };
 }
@@ -274,7 +235,7 @@ function previewSelector(args) {
     const origin = match[1].toLowerCase(), path = match[2];
     if (!HOST.test(origin) || /^www\.www\./.test(origin) || hostKey(host) !== hostKey(origin)
         || !HOST.test(hostKey(origin)) || /\/products\//i.test(path) || !storefront.isStorefrontPath(path)
-        || (match[3] && !match[3].split("&").every(v => /^(?:utm_[a-z0-9_]+|gclid|fbclid)=[a-z0-9._%+-]*$/i.test(v)))) return null;
+        || (match[3] && !match[3].split("&").every(v => /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(v)))) return null;
     return { merchant_domain: origin, product_url: "https://" + origin + path };
   }
   if (typeof host !== "string" || !HOST.test(host) || hostKey(host) !== page.host_key
@@ -283,15 +244,16 @@ function previewSelector(args) {
     ...(page.variant_id ? { variant_id: page.variant_id } : {}) };
 }
 
-export function linkProblems(args, prepare = false) {
-  if (prepare) args = previewArgs(args);
+export function linkProblems(args, prepare = false, hosted = false) {
+  if (prepare && !hosted) args = previewArgs(args);
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   const market = (problem) => { if (problem) problems.push(problem); };
-  need("product_url", prepare ? previewSelector(args) : linkSelector(args), "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
+  const selector = prepare && !hosted ? previewSelector(args) : linkSelector(args);
+  need("product_url", selector, "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
   if (prepare) {
-    if (!Object.hasOwn(args, "variant_id")) need("quantity", args.quantity === 1, "discovery requires quantity one");
-    market(marketFieldProblem("market_country", args.market_country));
+    if (!selector?.variant_id) need("quantity", args.quantity === 1, "discovery requires quantity one");
+    market(marketFieldProblem("market_country", args.market_country, "", hosted));
     need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= 10, "must be 1 to 10");
   } else {
     need("product_url", !Object.hasOwn(args, "merchant_id") && !Object.hasOwn(args, "product_id"), "cannot be combined with catalog IDs");
@@ -299,11 +261,11 @@ export function linkProblems(args, prepare = false) {
       need("shipping_address", !Object.hasOwn(args, "shipping_address"), "omit it with collect_shipping");
       need("customer_email", !Object.hasOwn(args, "customer_email"), "omit it with collect_shipping");
     } else {
-      market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link"));
+      market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link", hosted));
     }
-    market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link"));
+    market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link", hosted));
     const country = usesHostedShipping(args) ? "US" : args.shipping_address?.country;
-    if (expanded() && Object.hasOwn(pairs, country) && LINK_MARKETS.currencies.includes(args.expected_currency))
+    if (!hosted && expanded() && Object.hasOwn(pairs, country) && LINK_MARKETS.currencies.includes(args.expected_currency))
       need("expected_currency", pairs[country] === args.expected_currency, "must match the delivery market");
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }
@@ -345,8 +307,8 @@ function validVariantPage(page, selected, storefrontPath = null) {
 }
 
 export async function preparePurchase(args, client, hosted = false) {
-  args = previewArgs(args);
-  const selector = previewSelector(args);
+  if (!hosted) args = previewArgs(args);
+  const selector = hosted ? (args.market_country === "US" && linkSelector(args)) : previewSelector(args);
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
@@ -379,7 +341,8 @@ export async function preparePurchase(args, client, hosted = false) {
     if (!expanded() || result.execution_rail !== LINK_PILOT_RAIL || !o || !matchesPreparedHost(o.merchant_domain, selector, true)
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
         || Object.keys(o).length !== 6 || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
-        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)) throw unavailable();
+        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)
+        || !o.variants.some(v => v.available)) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
       market: o.market, currency: o.currency, product_name: o.product_name, quantity: 1, variants: o.variants };
   }
