@@ -531,12 +531,12 @@
       return box;
     }
     var intro = el('p', 'consent-intro');
-    // What the documents are called: the Reap rail keeps the words it has until the owner decides (2026-12-01).
+    // What the documents are called on the Reap rail: "AgenPaz's" (owner, 2026-12-18; was "Pivota's").
     var named = storeQuoted(view);
     append(intro, el('span', null, (offered.step === 'card_binding' ? 'Before you add your card, read '
       : offered.step === 'wallet_sign_in' ? 'Before you sign in to Shop, read '
       : offered.step === 'shipping_address' ? 'Before you give your shipping address, read ' : 'Before you approve, read ')
-      + (named ? "Pivota's " : 'the ')));
+      + (named ? "AgenPaz's " : 'the ')));
     // No version labels in the sentence (owner, 2026-12-18): each link opens the exact version the acceptance records.
     append(intro, externalLink(named ? 'Terms of Service' : 'terms', offered.terms_url),
       el('span', null, named ? ' and ' : ' and the '), externalLink(named ? 'Privacy Policy' : 'privacy notice', offered.privacy_url), el('span', null, '.'));
