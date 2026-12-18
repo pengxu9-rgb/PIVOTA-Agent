@@ -367,7 +367,7 @@ old one, which gets no approval (it sends no header, or no seal). **Turn the fla
 more minutes have passed.**
 
 `token_note`: with the flag on and the backend's `token_requested` exactly true, an A2A purchase that stopped for good says "If a
-payment token was issued for this purchase, it was not cancelled and expires on its own." Never beside "checking".
+one-time payment for this purchase was already set up, it was not cancelled and expires on its own." Never beside "checking".
 
 Whoever holds the link sees the address, the agent included: the agent gave it, and its link is the buyer's.
 
@@ -471,8 +471,8 @@ offer no consent.
 **The offer.** With the flag on, a gated, unsatisfied step whose consent block is complete (`required`, `available`,
 the step of the current state, both links https on `AGENPAS_LEGAL_HOSTS`, both versions at most 32 printable
 characters, and an `offer: {id, issued_at}`) shows, before any hosted button: "Before you add your card / approve,
-read the terms (version X) and the privacy notice (version Y)" (both links open in a new tab,
-`rel="noopener noreferrer"`; the versions shown are the very values the acceptance records), an
+read the terms and the privacy notice" (both links open in a new tab, `rel="noopener noreferrer"`, each
+on the exact version the acceptance records; the sentence shows no version labels), an
 UNCHECKED checkbox "I agree to the terms and the privacy notice", and "Agree and continue", disabled until the
 box is ticked and for a dwell after the offer is first shown: the backend's `min_dwell_seconds` plus 1 s when the
 consent block (or its offer) states it, else 4 s (the backend's default is 3 s). The approval's
