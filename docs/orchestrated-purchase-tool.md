@@ -44,6 +44,66 @@ credential binding active while purchases are open so the same owner can poll.
 Ordinary partner JWT starts still require a verified prior acceptance record.
 Never infer acceptance from a price confirmation.
 
+### Additional approved OAuth clients
+
+**Never add a previously used client ID to `MCP_PURCHASE_CLIENTS_JSON`, even
+if the client is confidential.** Provision a fresh, dedicated confidential
+registration before its first grant. Otherwise earlier account-backed grants
+for that client could gain purchase access.
+
+Keep the existing ChatGPT settings. Leave `MCP_PURCHASE_CLIENTS_JSON` unset
+for a code-only release. Both services use the same optional list of
+`[client_id, agent_id, key_suffix]` tuples. These example IDs are fictional.
+
+```json
+[
+  ["mcpc_example1", "agent_example1", "GROK"],
+  ["mcpc_example2", "agent_example2", "GEMINI"],
+  ["mcpc_example3", "agent_example3", "MUSE"]
+]
+```
+
+Use a unique client, agent and suffix for every row, excluding ChatGPT's
+reserved client and agent. IDs match `[A-Za-z0-9_-]{1,128}`, suffixes match
+`[A-Z][A-Z0-9_]{0,31}`. At most 64 rows and 32768 UTF-8 bytes are accepted.
+An invalid list disables all extra mappings. For GROK, bind only that agent's
+API key to `MCP_PURCHASE_AGENT_KEY_GROK` in the gateway's secret store. Apply
+the same convention to each suffix. A missing or reused key disables the
+affected extra clients. The client secret belongs in the host's secure OAuth
+settings and its hash in the authorization server. Keep all credentials out of
+the list, prompts, logs and PRs.
+
+1. Review and deploy the backend and then the gateway via merges to main
+   and the triggered workflows. Preserve existing settings. Confirm ChatGPT
+   still works before adding any client.
+2. For each approved host, provision a fresh confidential registration and
+   a dedicated active pilot agent through the backend runbook
+   (`docs/mcp_purchase_oauth.md`). Use the exact HTTPS callback given by the
+   host, S256 PKCE, the native resource and `pivota.checkout`. Only enable
+   hosts that support the flow. Public registration alone is insufficient.
+   In production, an approved `agent_purchase_access` row (migration 333)
+   satisfies both A2A and dynamic purchase eligibility when the backend has
+   `AGENT_PURCHASE_ACCESS_READ_ENABLED=1` and a usable production snapshot.
+   The independent overrides are `A2A_RAIL_PILOT_AGENT_IDS` for A2A and
+   `AGENPAZ_DYNAMIC_PURCHASE_AGENT_IDS` for dynamic purchases. Without table
+   approval, dynamic purchases require membership in both lists. Agent status,
+   applicable caps and seller exclusions still apply.
+   Existing partner JWT access is independent. Review caller limits for
+   `oauth:https://api.pivota.cc#<client_id>` in
+   `MCP_CALLER_LIMITS_OVERRIDES_JSON`. Without an exact entry, the client
+   also shares the unregistered OAuth tier.
+3. Use reviewed configuration changes, backend first. Test one host at a time
+   with a real buyer sign-in. Inspect both purchase tools in the native client's
+   list, the full address schema and the approval prompt policy. Additional
+   clients advertise `destructiveHint: true` on start. Run only the same
+   read-only preparation as ChatGPT during verification. Never infer product
+   support from the suffix or a direct HTTP test.
+4. Discovery evaluates the gateway configuration and grant. The backend checks
+   the live registration and agent key on every purchase operation. To revoke
+   urgently, disable the registration in the backend and remove the gateway
+   binding to stop advertising the tools. Drain open purchases before routine
+   rotation. Replacing a client changes ownership.
+
 ## Switches (all default off)
 
 | Switch | What it does |

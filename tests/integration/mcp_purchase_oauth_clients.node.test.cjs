@@ -1,0 +1,213 @@
+'use strict';
+
+// The real /mcp route and JWT verifier. All keys are local fixtures and the
+// backend transport is replaced before the gateway constructs its clients.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const request = require('supertest');
+const { verifyLinkToken } = require('../../src/agenpas/linkToken');
+const bridge = require('../../src/services/mcpPurchaseIdentity');
+
+const issuer = 'https://as.example';
+const resource = 'https://commerce.example/mcp';
+const base = 'https://backend.example';
+const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'future'];
+const registry = JSON.stringify(clients.slice(1).map(id => ['mcpc_' + id, 'agent_' + id, id.toUpperCase()]));
+const config = {
+  MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: issuer, MCP_PURCHASE_RESOURCE: resource,
+  MCP_PURCHASE_CLIENT_ID: 'mcpc_chatgpt', MCP_PURCHASE_AGENT_ID: 'agent_chatgpt',
+  MCP_PURCHASE_AGENT_KEY: 'fixture-chatgpt', MCP_PURCHASE_CLIENTS_JSON: registry,
+  ...Object.fromEntries(clients.slice(1).map(id => ['MCP_PURCHASE_AGENT_KEY_' + id.toUpperCase(), 'fixture-' + id])),
+};
+const item = { merchant_domain: 'shop.example', product_url: 'https://shop.example/products/item', variant_id: '111', quantity: 1 };
+const prepare = { ...item, market_country: 'US' };
+const start = {
+  ...item, idempotency_key: 'fixture-attempt-001', expected_unit_price_minor: 1234, expected_currency: 'USD',
+  customer_email: 'buyer@example.test', consent_version: 'fixture-offer',
+  shipping_address: { name: 'Example Buyer', phone: '+15550100', address_line1: '1 Example St', city: 'Example', country: 'US' },
+};
+const ap = 'ap_' + '1'.repeat(24);
+const pp = 'pp_' + '2'.repeat(24);
+const calls = [];
+const originalEnv = { ...process.env };
+let app;
+let sign;
+
+test.before(async () => {
+  const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const pub = { ...await exportJWK(publicKey), kid: 'fixture', alg: 'RS256' };
+  sign = (id, changes = {}) => new SignJWT({
+    iss: issuer, aud: resource, sub: 'same-buyer', jti: 'same-jti', scope: 'pivota.checkout',
+    client_id: 'mcpc_' + id, token_type: 'access', ...changes,
+  }).setIssuedAt().setNotBefore('0s').setExpirationTime('5m').setProtectedHeader({ alg: pub.alg, kid: pub.kid }).sign(privateKey);
+
+  Object.assign(process.env, config, {
+    NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
+    PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'unused', CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789',
+    PAYMENT_WEBHOOK_SECRET: 'strict-webhook-secret-0123456789',
+    MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: resource, MCP_OAUTH_AUTHORIZATION_SERVERS: issuer,
+    MCP_OAUTH_ISSUERS_JSON: JSON.stringify([{ iss: issuer, jwks: { keys: [pub] }, algs: [pub.alg] }]),
+    ORCHESTRATED_PURCHASE_TOOL_ENABLED: '1', AGENT_PURCHASE_ORDER_READ_ENABLED: '1',
+    AGENT_PURCHASE_LINK_ENABLED: '1', AGENPAS_ENABLED: '1', AGENPAS_CONSENT_ENABLED: '1',
+    AGENPAS_RAILS: 'a2a', AGENPAS_PUBLIC_BASE_URL: 'https://buyer.example',
+    AGENPAS_LINK_SECRET: 'local-purchase-link-test-secret-123456789',
+    AGENPAS_INTERNAL_READ_KEY: 'r'.repeat(32), AGENPAS_INTERNAL_CONSENT_KEY: 'w'.repeat(32),
+    AGENPAS_HOSTED_HOSTS: 'pay.example', AGENPAS_LEGAL_HOSTS: 'legal.example',
+  });
+  const purchases = base + '/agent/v2/commerce/purchases';
+  test.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, ...init });
+    await new Promise(resolve => setImmediate(resolve));
+    if (url === purchases + '/prepare') return Response.json({
+      selection: {
+        merchant_domain: item.merchant_domain, market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1,
+        product_key: 'private-product-key', variant_key: 'private-variant-key', variant_id: item.variant_id,
+        product_name: 'Sample', variant_title: 'Small', item_source: 'cart_link',
+      },
+      execution_rail: 'a2a', consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version,
+    });
+    if (url === purchases) return Response.json({ purchase_id: ap, rail: 'a2a', rail_state: 'opened' }, { status: 202 });
+    if (url === purchases + '/' + ap || url === purchases + '/' + pp) return Response.json({
+      purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'needs_payment_method', poll_after_seconds: 5,
+      next_action: { kind: 'card_binding', consent_required: true }, detail: { id: ap },
+    });
+    throw new Error('Unexpected backend operation');
+  });
+  app = require('../../src/server');
+});
+
+test.beforeEach(() => { calls.length = 0; Object.assign(process.env, config); });
+test.after(() => { test.mock.restoreAll(); process.env = originalEnv; });
+
+async function rpc(token, name, args) {
+  const res = await request(app).post('/mcp').set('Authorization', 'Bearer ' + token)
+    .set('Mcp-Session-Id', 'same-untrusted-session').set('X-Agent-User-JWT', 'unused-partner-header')
+    .send({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
+      params: name ? { name, arguments: args } : {} }).expect(200);
+  assert.ok(!res.text.includes(token) && !res.text.includes('X-API-Key'));
+  assert.ok(!clients.some(id => res.text.includes('fixture-' + id)));
+  return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools;
+}
+
+test('ChatGPT discovery and preparation tolerate whitespace in legacy settings only', async () => {
+  process.env.MCP_PURCHASE_CLIENT_ID = ' mcpc_chatgpt\n';
+  process.env.MCP_PURCHASE_AGENT_ID = ' agent_chatgpt\n';
+  const token = await sign('chatgpt');
+  const tools = await rpc(token);
+  assert.ok(tools.some(t => t.name === 'prepare_purchase'));
+  const startTool = tools.find(t => t.name === 'start_purchase');
+  assert.equal(startTool.annotations.destructiveHint, false);
+  assert.ok(startTool.inputSchema.required.includes('shipping_address'));
+  assert.equal((await rpc(token, 'prepare_purchase', prepare)).selection.unit_price_minor, 1234);
+  assert.equal(calls[0].headers['X-API-Key'], 'fixture-chatgpt');
+  const paddedClaim = await rpc(await sign('chatgpt', { client_id: 'mcpc_chatgpt ' }));
+  assert.ok(!paddedClaim.some(t => ['prepare_purchase', 'start_purchase'].includes(t.name)));
+});
+
+test('signed discovery, prepare, simulated start and owner read isolate concurrent clients for the same buyer', async () => {
+  await Promise.all(clients.map(async id => {
+    const token = await sign(id);
+    const tools = await rpc(token);
+    assert.equal(tools.find(tool => tool.name === 'prepare_purchase').annotations.readOnlyHint, true);
+    const tool = tools.find(t => t.name === 'start_purchase');
+    assert.equal(tool.annotations.destructiveHint, id !== 'chatgpt');
+    assert.equal(tool.annotations.readOnlyHint, false);
+    assert.match(tool.description, /explicit buyer approval/);
+    assert.equal(tool.inputSchema.oneOf, undefined);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), Object.keys(start).sort());
+    assert.ok(tool.inputSchema.required.includes('shipping_address'));
+    const preview = await rpc(token, 'prepare_purchase', prepare);
+    assert.equal(preview.consent_mode, 'hosted');
+    assert.equal(preview.consent_version, start.consent_version);
+    assert.equal(preview.selection.unit_price_minor, start.expected_unit_price_minor);
+    const opened = await rpc(token, 'start_purchase', start);
+    assert.equal(opened.order_id, pp);
+    const read = await rpc(token, 'get_order', { order_id: pp });
+    for (const reply of [opened, read]) {
+      const link = new URL(reply.agenpas_url);
+      const verified = verifyLinkToken(link.hash.slice(3), {
+        aud: link.origin, secret: process.env.AGENPAS_LINK_SECRET, purchaseId: pp,
+      });
+      assert.equal(verified.claims.agentId, 'agent_' + id);
+    }
+    const own = calls.filter(c => c.headers['X-Pivota-Purchase-OAuth'] === token);
+    assert.deepEqual(own.map(c => c.method), ['POST', 'POST', 'GET', 'GET']);
+    for (const c of own) {
+      assert.equal(c.headers['X-API-Key'], 'fixture-' + id);
+      assert.equal(c.headers['X-Agent-User-JWT'], undefined);
+    }
+  }));
+  assert.equal(calls.length, 4 * clients.length);
+});
+
+test('unapproved, guest and insufficient grants have no purchase tools or fallback credentials', async () => {
+  for (const changes of [{ client_id: 'self_registered', azp: 'mcpc_grok' }, { sub: 'mcpguest_user' }, { jti: '' },
+    { scope: 'pivota.account' }, { token_type: 'refresh' }, { aud: [resource] }]) {
+    const token = await sign('grok', changes);
+    const tools = await rpc(token);
+    assert.ok(tools.some(tool => tool.name === 'get_order'));
+    assert.ok(!tools.some(tool => ['prepare_purchase', 'start_purchase'].includes(tool.name)));
+    for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start], ['get_order', { order_id: ap }]]) {
+      assert.ok((await rpc(token, name, args)).error);
+    }
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('OAuth cannot use catalog, payment preference, or hosted shipping starts', async () => {
+  const token = await sign('gemini');
+  for (const extra of [{ payment_preference: {} }, { collect_shipping: true },
+    { merchant_id: 'm', product_id: 'p' }]) {
+    assert.ok((await rpc(token, 'start_purchase', { ...start, ...extra })).error);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('missing, shared or disabled key slots never fall back and leave ChatGPT independent', async () => {
+  for (const change of [{ MCP_PURCHASE_AGENT_KEY_GROK: '' }, { MCP_PURCHASE_AGENT_KEY_GROK: 'key\nbad' },
+    { MCP_PURCHASE_AGENT_KEY_GROK: 'fixture-chatgpt' },
+    { MCP_PURCHASE_AGENT_KEY_GROK: 'fixture-gemini' }, { MCP_PURCHASE_CLIENTS_JSON: '[]' },
+    { MCP_PURCHASE_CLIENTS_JSON: 'malformed' }]) {
+    Object.assign(process.env, config, change);
+    const token = await sign('grok');
+    assert.ok(!(await rpc(token)).some(t => t.name === 'start_purchase'));
+    assert.ok((await rpc(token, 'prepare_purchase', prepare)).error);
+    assert.ok((await rpc(await sign('chatgpt'))).some(t => t.name === 'start_purchase'));
+    if (change.MCP_PURCHASE_AGENT_KEY_GROK === 'fixture-gemini') {
+      assert.ok(!(await rpc(await sign('gemini'))).some(t => t.name === 'start_purchase'));
+      assert.ok((await rpc(await sign('muse'))).some(t => t.name === 'start_purchase'));
+    }
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('master switch and issuer/resource pins gate discovery and execution on every call', async () => {
+  const token = await sign('muse');
+  for (const change of [{ MCP_PURCHASE_OAUTH_ENABLED: '0' }, { MCP_PURCHASE_ISSUER: 'https://different.test' },
+    { MCP_PURCHASE_RESOURCE: resource + '/other' }]) {
+    Object.assign(process.env, config, change);
+    assert.ok(!(await rpc(token)).some(t => t.name === 'prepare_purchase'));
+    assert.ok((await rpc(token, 'prepare_purchase', prepare)).error);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('session IDs isolate grants and nested OAuth failures cannot inherit a credential', async () => {
+  const input = id => ({
+    door: 'mcp', session: { user_ref: 'same-user', acp_session_id: 'same-session' },
+    req: { headers: { authorization: 'Bearer local' }, body: { method: 'tools/call', params: { name: 'prepare_purchase' } } },
+    outcome: { mode: 'oauth', claims: { client_id: 'mcpc_' + id, iss: issuer, aud: resource, sub: 'same-user',
+      jti: 'same-jti', scope: 'pivota.checkout', token_type: 'access' } },
+  });
+  const sids = await Promise.all(clients.map(id => bridge.withPurchaseIdentity(input(id), async ctx => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.stringify(ctx).includes('fixture-'), false);
+    assert.equal(ctx.agent_id, 'agent_' + id);
+    bridge.withPurchaseIdentity(input('unregistered'), () => assert.deepEqual(bridge.purchaseHeaders(() => assert.fail()), {}));
+    assert.equal(bridge.purchaseHeaders(() => assert.fail())['X-API-Key'], 'fixture-' + id);
+    return ctx.acp_session_id;
+  })));
+  assert.equal(new Set(sids).size, clients.length);
+  assert.deepEqual(bridge.purchaseHeaders(() => ({ partner: true })), { partner: true });
+});
