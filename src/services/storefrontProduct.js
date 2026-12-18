@@ -19,16 +19,26 @@ function isStorefrontId(value) {
 function isStorefrontPath(path) {
   if (typeof path !== 'string' || path.length > 200 || RESERVED.test(path)
     || !/^\/(?:[A-Za-z0-9_-]+\/){0,7}[A-Za-z0-9_-]+(?:\.(?:html?|phtml))?\/?$/.test(path)
-    || (path.includes('/products/') && !path.startsWith('/products/'))) return false;
-  return /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
-    || /\/(?:p|item|shop|store|products?|product-page|pd|dp|listing|buy|sku|product-detail|goods|catalog)\/[A-Za-z0-9_-]+/i.test(path)
+    || (path.toLowerCase().includes('/products/') && !/^\/products\/[A-Za-z0-9_-]+\/?$/.test(path))) return false;
+  // Preserve case through the canonical page check. A single descriptive
+  // category may precede the product slug. Mirror storefront_links.product_page.
+  if (/^\/(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\/)?[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\/?$/.test(path)) {
+    return !/\/(?:delete|update|remove|reset|unsubscribe|confirm|cancel|activate|sign-in|sign-out)(?:-|\/|$)/i.test(path);
+  }
+  return /\/(?:p|item|shop|store|products?|product-page|pd|dp|listing|buy|sku|product-detail|goods|catalog)\/[A-Za-z0-9_-]+/i.test(path)
     || /(?:\.(?:html?|phtml)|\/[^/]+\/p)\/?$/.test(path);
+}
+
+// Some non-Shopify sites use this route too. Only a literal, unmodified page
+// can carry a non-native SKU. The backend still has to prove Shopify is absent.
+function isSharedProductPage(path) {
+  return isStorefrontPath(path) && /^\/products\/[a-z0-9](?:[a-z0-9-]{0,198}[a-z0-9])?$/.test(path);
 }
 
 function isStorefrontSelection(path, id) {
   if (!isStorefrontId(id)) return false;
-  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) && !SHOPIFY_RESERVED.test(path);
-  return isStorefrontPath(path) && (!path.toLowerCase().includes('/products/') || NATIVE_ID.test(id));
+  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) ? !SHOPIFY_RESERVED.test(path) : isSharedProductPage(path);
+  return isStorefrontPath(path);
 }
 
-module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection };
+module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage };

@@ -70,12 +70,19 @@ first when rolling back.
 
 ## Private wire contract
 
-Only `POST /v1/inspect` and `POST /v1/open` are available. The signature is
+The private service accepts `POST /v1/discover`, `POST /v1/inspect` and
+`POST /v1/open`. Discovery and inspection use the inspect key. The signature is
 the lowercase hexadecimal HMAC-SHA256 of the action name, LF and exact JSON
 bytes using that action's key. Supply it as `X-Cart-Signature`. Requests include
 a fresh 128-bit nonce, Unix seconds, public host, pinned addresses, canonical
-path, exact item identifier and strategy. Storefront SKUs and UUIDs preserve
-case and leading zeros. Shopify product paths retain native numeric IDs.
+path and strategy. Discovery omits the item identifier. It reads an empty
+JavaScript shell in a fresh profile, requires a single verified item with
+no pickers, and returns only its variant and nonce. The backend must inspect
+that exact variant separately before quoting it. Neither read can open a cart.
+Inspection and open require the exact identifier. Storefront SKUs and UUIDs
+preserve case and leading zeros. A bare `/products/<handle>` may name a
+non-Shopify item only after the backend establishes Shopify API absence.
+An API denial, outage or negative variant response cannot establish absence.
 The open request adds the committed product
 digest, USD unit price in cents and SHA-256 of the checkout idempotency key.
 The service rejects replay, stale requests and extra fields. No reverse proxy
@@ -195,3 +202,31 @@ unrecognized cart mutations, external script dependencies, cross-origin
 checkout, ambiguous items and unverified totals remain outside this path.
 A browser failure never authorizes another purchase. The merchant may
 retain an abandoned cart.
+
+## Storefront preview regression checks
+
+The [50 synthetic selectors](../tests/fixtures/agenpaz-preview-50.json) exercise
+URL and ID preservation for hosted and partner credentials. Run
+`node --test tests/purchase_link.node.test.cjs` for mocked successes and
+refusals. No merchant or payment provider is contacted.
+
+The browser tests use intercepted requests. A quantity counter does
+not establish an option choice. The SKU, UUID and selected price must
+agree. A verified same-origin cart form remains mandatory. Native
+scripted cart protocols require separate evidence of the request,
+cart contents and checkout. Keep unsupported protocols disabled.
+
+## Isolated read-only service
+
+For private renderer evaluation set `AGENPAZ_BROWSER_READ_ONLY=1` on
+a separate service with only the inspect secret. Supplying the open key
+in this mode fails startup. The service rejects open before dispatch,
+including requests signed using the inspect key. Omit the mode or set
+it to `0` for the existing two-key contract.
+
+Keep the service private and the sandbox mandatory. Verify the deployed
+image digest, restricted egress, authenticated internal invocation and
+the sandbox health check before directing any diagnostic reads to it.
+Do not configure this instance as a checkout service or use a successful
+inspection as evidence of a portable checkout. No deployment, service
+identity or production switch is provided by this change.

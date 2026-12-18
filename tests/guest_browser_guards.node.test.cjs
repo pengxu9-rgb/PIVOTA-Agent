@@ -212,7 +212,13 @@ test('only exact identifiers and product pages reach the browser', () => {
   const path = '/product-page/serum';
   for (const variant of ['PRT-12043', '000135', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
     assert.doesNotThrow(() => validate({ ...input, path, variant }, false));
-    assert.throws(() => validate({ ...input, path: '/products/serum', variant }, false));
+    // The authenticated backend verifies Shopify API absence before signing
+    // the shared-page RPC. The browser checks the literal signed path and SKU.
+    assert.doesNotThrow(() => validate({ ...input, path: '/products/serum', variant }, false));
+    for (const value of ['/products/Serum', '/products/serum/', '/products/serum?variant=123',
+      '/products/serum#choice', '/products/cart-add', '/en-us/products/serum', '/collections/skin/products/serum']) {
+      assert.throws(() => validate({ ...input, path: value, variant }, false), /guest_browser_refused/, value);
+    }
   }
   for (const variant of ['0', '-_', '1&qty=2', 'x'.repeat(65), null, 12]) {
     assert.throws(() => validate({ ...input, path, variant }, false));
@@ -466,4 +472,34 @@ test('the readiness probe over /health and /healthz: one launch at a time, a suc
   now += 30000;
   assert.deepEqual(await probe(['/healthz']), [[200, HEALTHY]]);
   assert.equal(launches.length, 6);
+});
+
+test('read-only service has no open key and accepts only signed discovery and inspection', async t => {
+  const crypto = require('node:crypto');
+  const calls = [];
+  const runner = { run: async action => { calls.push(action); return {}; } };
+  const env = { AGENPAZ_BROWSER_READ_ONLY: '1', AGENPAZ_BROWSER_INSPECT_KEY: KEYS.AGENPAZ_BROWSER_INSPECT_KEY };
+  assert.throws(() => createBrowserServer(runner, { ...KEYS, ...env }));
+  assert.throws(() => createBrowserServer(runner, { ...KEYS, AGENPAZ_BROWSER_READ_ONLY: 'yes' }));
+  const server = createBrowserServer(runner, env);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const post = async (action, key) => {
+    const data = { ...input, nonce: crypto.randomBytes(16).toString('hex'), at: Math.floor(Date.now() / 1000) };
+    if (action === 'discover') delete data.variant;
+    if (action === 'open') Object.assign(data, { unit: 1500, store: 's', binding: 'b' });
+    const body = JSON.stringify(data);
+    const sig = crypto.createHmac('sha256', key).update(action + '\n').update(body).digest('hex');
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/v1/' + action, {
+      method: 'POST', body, headers: { 'content-type': 'application/json', 'x-cart-signature': sig },
+    });
+    await res.text();
+    return res.status;
+  };
+  for (const action of ['inspect', 'discover']) {
+    assert.equal(await post(action, KEYS.AGENPAZ_BROWSER_INSPECT_KEY), 200);
+    assert.equal(await post(action, KEYS.AGENPAZ_BROWSER_OPEN_KEY), 403);
+  }
+  for (const key of Object.values(KEYS)) assert.equal(await post('open', key), 403);
+  assert.deepEqual(calls, ['inspect', 'discover']);
 });

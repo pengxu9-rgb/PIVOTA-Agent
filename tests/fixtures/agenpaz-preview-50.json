@@ -1,0 +1,302 @@
+[
+  {
+    "case": "T01",
+    "platform": "WooCommerce",
+    "product_url": "https://shop1.example/product/item-01/",
+    "variant_id": "777701"
+  },
+  {
+    "case": "T02",
+    "platform": "WooCommerce",
+    "product_url": "https://shop1.example/product/item-02/",
+    "variant_id": "777702"
+  },
+  {
+    "case": "T03",
+    "platform": "WooCommerce",
+    "product_url": "https://shop1.example/product/item-03/",
+    "variant_id": "777703"
+  },
+  {
+    "case": "T04",
+    "platform": "WooCommerce",
+    "product_url": "https://shop2.example/product/item-04/",
+    "variant_id": "77704"
+  },
+  {
+    "case": "T05",
+    "platform": "WooCommerce",
+    "product_url": "https://shop3.example/product/item-05/",
+    "variant_id": "777705"
+  },
+  {
+    "case": "T06",
+    "platform": "WooCommerce",
+    "product_url": "https://shop1.example/product/item-06/",
+    "variant_id": "777706"
+  },
+  {
+    "case": "T07",
+    "platform": "BigCommerce",
+    "product_url": "https://shop4.example/item-07/",
+    "variant_id": "707"
+  },
+  {
+    "case": "T08",
+    "platform": "BigCommerce",
+    "product_url": "https://shop5.example/item-08/",
+    "variant_id": "77708"
+  },
+  {
+    "case": "T09",
+    "platform": "BigCommerce",
+    "product_url": "https://shop6.example/item-09/",
+    "variant_id": "709"
+  },
+  {
+    "case": "T10",
+    "platform": "BigCommerce",
+    "product_url": "https://shop7.example/item-10/",
+    "variant_id": "7710"
+  },
+  {
+    "case": "T11",
+    "platform": "BigCommerce",
+    "product_url": "https://shop4.example/item-11/",
+    "variant_id": "7711"
+  },
+  {
+    "case": "T12",
+    "platform": "Magento",
+    "product_url": "https://shop8.example/item-12.html",
+    "variant_id": "SKU-10112"
+  },
+  {
+    "case": "T13",
+    "platform": "Magento",
+    "product_url": "https://shop9.example/item-13",
+    "variant_id": "77713"
+  },
+  {
+    "case": "T14",
+    "platform": "Magento",
+    "product_url": "https://shop9.example/item-14",
+    "variant_id": "77714"
+  },
+  {
+    "case": "T15",
+    "platform": "Magento",
+    "product_url": "https://shop10.example/item-15.html",
+    "variant_id": "777715"
+  },
+  {
+    "case": "T16",
+    "platform": "Magento",
+    "product_url": "https://shop10.example/item-16.html",
+    "variant_id": "000716"
+  },
+  {
+    "case": "T17",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://shop11.example/p/item-17/77777717.html",
+    "variant_id": "77777717"
+  },
+  {
+    "case": "T18",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://shop12.example/en-us/shop/category/group/item-18-7777777777718.html",
+    "variant_id": "7777777777718"
+  },
+  {
+    "case": "T19",
+    "platform": "Salesforce Commerce Cloud",
+    "product_url": "https://shop13.example/p/item-19-777719.html",
+    "variant_id": "777719"
+  },
+  {
+    "case": "T20",
+    "platform": "Wix",
+    "product_url": "https://shop14.example/product-page/item-20",
+    "variant_id": "777777777777720"
+  },
+  {
+    "case": "T21",
+    "platform": "Wix",
+    "product_url": "https://shop15.example/product-page/item-21",
+    "variant_id": "ABC00021"
+  },
+  {
+    "case": "T22",
+    "platform": "Wix",
+    "product_url": "https://shop16.example/product-page/item-22",
+    "variant_id": "aaaaaaaa-bbbb-4ccc-8ddd-000000000022"
+  },
+  {
+    "case": "T23",
+    "platform": "Squarespace",
+    "product_url": "https://shop17.example/shop/p/item-23",
+    "variant_id": "77777777777777777723"
+  },
+  {
+    "case": "T24",
+    "platform": "Squarespace",
+    "product_url": "https://shop17.example/shop/p/item-24",
+    "variant_id": "77777777777777777724"
+  },
+  {
+    "case": "T25",
+    "platform": "Squarespace",
+    "product_url": "https://shop18.example/shop/p/item-25",
+    "variant_id": "SK1000025"
+  },
+  {
+    "case": "T26",
+    "platform": "Big Cartel",
+    "product_url": "https://shop19.example/product/item-26",
+    "variant_id": "777777726"
+  },
+  {
+    "case": "T27",
+    "platform": "Big Cartel",
+    "product_url": "https://shop20.example/product/item-27",
+    "variant_id": "777777727"
+  },
+  {
+    "case": "T28",
+    "platform": "Big Cartel",
+    "product_url": "https://shop21.example/product/item-28",
+    "variant_id": "777777728"
+  },
+  {
+    "case": "T29",
+    "platform": "Zen Cart",
+    "product_url": "https://shop22.example/product/729",
+    "variant_id": "729"
+  },
+  {
+    "case": "T30",
+    "platform": "Custom",
+    "product_url": "https://shop23.example/product/7730",
+    "variant_id": "7730"
+  },
+  {
+    "case": "T31",
+    "platform": "Shopify",
+    "product_url": "https://shop24.example/products/item-31",
+    "variant_id": "77777777777731"
+  },
+  {
+    "case": "T32",
+    "platform": "Shopify",
+    "product_url": "https://shop25.example/products/item-32",
+    "variant_id": "77777777777732"
+  },
+  {
+    "case": "T33",
+    "platform": "Shopify",
+    "product_url": "https://shop26.example/products/item-33",
+    "variant_id": "77777777777733"
+  },
+  {
+    "case": "T34",
+    "platform": "Shopify",
+    "product_url": "https://shop27.example/products/item-34",
+    "variant_id": "77777777777734"
+  },
+  {
+    "case": "T35",
+    "platform": "Shopify",
+    "product_url": "https://shop28.example/products/item-35",
+    "variant_id": "77777777777735"
+  },
+  {
+    "case": "T36",
+    "platform": "Shopify",
+    "product_url": "https://shop29.example/products/item-36",
+    "variant_id": "77777777777736"
+  },
+  {
+    "case": "T37",
+    "platform": "Shopify",
+    "product_url": "https://shop30.example/products/item-37",
+    "variant_id": "77777777777737"
+  },
+  {
+    "case": "T38",
+    "platform": "Shopify",
+    "product_url": "https://shop31.example/products/item-38",
+    "variant_id": "77777777777738"
+  },
+  {
+    "case": "T39",
+    "platform": "Shopify",
+    "product_url": "https://shop32.example/products/item-39",
+    "variant_id": "77777777777739"
+  },
+  {
+    "case": "T40",
+    "platform": "Shopify",
+    "product_url": "https://shop33.example/products/item-40",
+    "variant_id": "77777777777740"
+  },
+  {
+    "case": "T41",
+    "platform": "Shopify",
+    "product_url": "https://shop34.example/products/item-41",
+    "variant_id": "77777777777741"
+  },
+  {
+    "case": "T42",
+    "platform": "Shopify",
+    "product_url": "https://shop35.example/products/item-42",
+    "variant_id": "77777777777742"
+  },
+  {
+    "case": "T43",
+    "platform": "Shopify",
+    "product_url": "https://shop36.example/products/item-43",
+    "variant_id": "77777777777743"
+  },
+  {
+    "case": "T44",
+    "platform": "Shopify",
+    "product_url": "https://shop37.example/products/item-44",
+    "variant_id": "77777777777744"
+  },
+  {
+    "case": "T45",
+    "platform": "Shopify",
+    "product_url": "https://shop38.example/products/item-45",
+    "variant_id": "77777777777745"
+  },
+  {
+    "case": "T46",
+    "platform": "OpenCart",
+    "product_url": "https://shop39.example/Example-Item-4",
+    "variant_id": "ID-Blue-4"
+  },
+  {
+    "case": "T47",
+    "platform": "OpenCart",
+    "product_url": "https://shop39.example/item-category/item-47",
+    "variant_id": "SKU0047"
+  },
+  {
+    "case": "T48",
+    "platform": "Shift4Shop",
+    "product_url": "https://shop40.example/EXAMPLE-ITEM_p_7048.html",
+    "variant_id": "7748"
+  },
+  {
+    "case": "T49",
+    "platform": "Shift4Shop",
+    "product_url": "https://shop40.example/EXAMPLE-ITEM_p_7049.html",
+    "variant_id": "3141-123-4"
+  },
+  {
+    "case": "T50",
+    "platform": "Shift4Shop",
+    "product_url": "https://shop41.example/example-long-item-50.html",
+    "variant_id": "ID-Example-Extra-Long-Item-With-Option-50"
+  }
+]

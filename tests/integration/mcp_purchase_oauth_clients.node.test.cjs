@@ -32,6 +32,7 @@ const calls = [];
 const originalEnv = { ...process.env };
 let app;
 let sign;
+let refusal;
 
 test.before(async () => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
@@ -59,6 +60,9 @@ test.before(async () => {
   test.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push({ url, ...init });
     await new Promise(resolve => setImmediate(resolve));
+    if (refusal && (url === purchases || url === purchases + '/prepare')) {
+      return Response.json(refusal.body, { status: refusal.status });
+    }
     if (url === purchases + '/prepare') return Response.json({
       selection: {
         merchant_domain: item.merchant_domain, market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1,
@@ -77,18 +81,116 @@ test.before(async () => {
   app = require('../../src/server');
 });
 
-test.beforeEach(() => { calls.length = 0; Object.assign(process.env, config); });
+test.beforeEach(() => { calls.length = 0; refusal = null; Object.assign(process.env, config); });
 test.after(() => { test.mock.restoreAll(); process.env = originalEnv; });
 
-async function rpc(token, name, args) {
+async function rpcResult(token, name, args) {
   const res = await request(app).post('/mcp').set('Authorization', 'Bearer ' + token)
     .set('Mcp-Session-Id', 'same-untrusted-session').set('X-Agent-User-JWT', 'unused-partner-header')
     .send({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
       params: name ? { name, arguments: args } : {} }).expect(200);
   assert.ok(!res.text.includes(token) && !res.text.includes('X-API-Key'));
   assert.ok(!clients.some(id => res.text.includes('fixture-' + id)));
-  return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools;
+  return res.body.result;
 }
+
+async function rpc(token, name, args) {
+  const result = await rpcResult(token, name, args);
+  return name ? JSON.parse(result.content[0].text) : result.tools;
+}
+
+test('hosted previews expose only definite unverified and throttled outcomes even for clients hiding MCP errors', async () => {
+  const limit = { error: 'store_check_rate_limited', retry_after_seconds: 600 };
+  const invalid = { error: 'row_variant_unverified', verification_reason: 'checkout_unverified' };
+  for (const client of clients) {
+    const token = await sign(client);
+    const listed = (await rpc(token)).find(t => t.name === 'prepare_purchase');
+    assert.match(listed.description, /never call start_purchase/i);
+    for (const [status, code, detail, expected] of [
+      [429, 'RATE_LIMIT_EXCEEDED', limit, 'rate_limited'],
+      [409, 'CONFLICT', invalid, 'not_verified'],
+    ]) {
+      const wrapped = { status: 'error', error: { code, message: detail.error, details: detail }, detail };
+      for (const body of [detail, wrapped]) {
+        refusal = { status, body: { ...body, debug: 'private-debug-value' } };
+        const result = await rpcResult(token, 'prepare_purchase', prepare);
+        assert.ok(!result.isError);
+        const value = result.structuredContent;
+        assert.deepEqual(JSON.parse(result.content[0].text), value);
+        assert.equal(value.status, expected);
+        assert.equal(value.verified, false);
+        assert.equal(value.can_start_purchase, false);
+        assert.equal(value.reason, detail.verification_reason || detail.error);
+        assert.equal(value.retry_after_seconds, detail.retry_after_seconds);
+        assert.equal(value.retriable, status === 429);
+        assert.match(value.recovery, /do not start/i);
+        assert.doesNotMatch(JSON.stringify(result), /private-debug-value|shop\.example|consent_version|unit_price_minor|agenpas_url|"selection"/);
+      }
+    }
+  }
+  assert.equal(calls.length, 4 * clients.length);
+  assert.ok(calls.every(c => c.url.endsWith('/prepare')));
+});
+
+test('malformed, authorization and ambiguous failures stay MCP errors, including all write refusals', async () => {
+  const token = await sign('chatgpt');
+  const limit = { error: 'store_check_rate_limited', retry_after_seconds: 3 };
+  const invalid = { error: 'row_variant_unverified', verification_reason: 'out_of_stock' };
+  for (const [status, body] of [
+    [429, { error: 'proxy' }], [429, { ...limit, retry_after_seconds: 0 }],
+    [429, { status: 'error', error: { code: 'RATE_LIMIT_EXCEEDED', message: limit.error, details: limit },
+      detail: { ...limit, retry_after_seconds: 4 } }],
+    [503, limit], [403, invalid], [409, { error: 'seller_excluded' }],
+    [409, { ...invalid, verification_reason: 'private-debug-value' }],
+    [409, { status: 'error', error: { code: 'CONFLICT', message: invalid.error, details: invalid },
+      detail: { ...invalid, verification_reason: 'checkout_disabled' } }],
+  ]) {
+    refusal = { status, body };
+    const result = await rpcResult(token, 'prepare_purchase', prepare);
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private-debug-value|retry_after_seconds/);
+  }
+  for (const [status, body] of [[429, limit], [409, invalid]]) {
+    refusal = { status, body };
+    const result = await rpcResult(token, 'start_purchase', start);
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    if (status === 429) assert.match(result.content[0].text, /same idempotency_key/);
+  }
+});
+
+test('preview projection requires the purchase grant, preserves sandbox marking and leaves other calls alone', () => {
+  const context = {
+    door: 'mcp', session: { user_ref: 'buyer' },
+    req: { headers: { authorization: 'Bearer local' }, body: { method: 'tools/call', params: { name: 'prepare_purchase' } } },
+    outcome: { mode: 'oauth', claims: { client_id: 'mcpc_chatgpt', iss: issuer, aud: resource, sub: 'buyer',
+      jti: 'local', scope: 'pivota.checkout', token_type: 'access' } },
+  };
+  const error = { code: 'OPERATION_NOT_ALLOWED', message: 'private-debug-value',
+    detail: { reason: 'row_variant_unverified', verification_reason: 'out_of_stock' } };
+  const result = { isError: true, _meta: { sandbox: true },
+    content: [{ type: 'text', text: JSON.stringify({ error }) }] };
+  const out = { status: 200, body: { id: 1, jsonrpc: '2.0', result } };
+  const projected = bridge.hostedPreviewResult(out, context);
+  assert.equal(projected.body.result.structuredContent.reason, 'out_of_stock');
+  assert.equal(projected.body.result.structuredContent.sandbox, true);
+  assert.equal(projected.body.result._meta.sandbox, true);
+  assert.equal(JSON.parse(projected.body.result.content[0].text).sandbox, true);
+  assert.doesNotMatch(JSON.stringify(projected), /private-debug-value/);
+  assert.equal(out.body.result.isError, true);
+  for (const change of [{ door: 'ucp_mcp' }, { session: {} }, { outcome: { mode: 'api_key' } },
+    { req: { ...context.req, syntheticCaller: {} } },
+    { req: { ...context.req, body: { method: 'tools/call', params: { name: 'get_order' } } } },
+    { req: { ...context.req, body: { method: 'tools/list' } } }]) {
+    assert.equal(bridge.hostedPreviewResult(out, { ...context, ...change }), out);
+  }
+  for (const change of [{ isError: false }, { content: [] }, { content: [{ type: 'text', text: '{' }] },
+    { structuredContent: { selection: {} } }]) {
+    const other = { ...out, body: { ...out.body, result: { ...result, ...change } } };
+    assert.equal(bridge.hostedPreviewResult(other, context), other);
+  }
+});
 
 test('ChatGPT discovery and preparation tolerate whitespace in legacy settings only', async () => {
   process.env.MCP_PURCHASE_CLIENT_ID = ' mcpc_chatgpt\n';
