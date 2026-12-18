@@ -202,6 +202,40 @@ The partner's server keeps the key. Neither the public reader nor UCP lists this
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
+### Storefront product links and retry guidance
+
+With `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED=1`, the same URL checks apply to
+ChatGPT purchase OAuth and approved partners with signed buyer JWTs. Deploy the
+matching backend first. Refresh ChatGPT's connector tools after the gateway
+rollout so both schemas advertise `^[A-Za-z0-9_-]{1,64}$` for `variant_id`.
+
+For a supported product page use the exact public item ID, SKU or UUID as a
+string. Preserve case, leading zeros and punctuation. The ID must contain a
+letter or nonzero digit. Shopify variant IDs, native WooCommerce product IDs,
+native BigCommerce form IDs and catalog variants keep their numeric rules.
+The separate Shopify picker and basket tools retain their original selectors.
+New storefronts use one unit and US/USD. A valid URL and ID let the backend
+check an offer. The seller, item, price and checkout still need independent
+verification. No agent can pass a cart, checkout URL or session in the request.
+
+For example, an approved partner can check a product-page URL like this one.
+
+```json
+{"merchant_domain":"shop.example","product_url":"https://shop.example/product-page/soap-dish","variant_id":"KRP01076","quantity":1,"market_country":"US"}
+```
+
+- `STORE_CHECK_RATE_LIMITED` includes `error.detail.retry_after_seconds` (1 to
+  86400) for a verified store check cooldown. Wait at least that long. After an
+  uncertain earlier start, check `get_order` first. Retry only the exact same
+  attempt using its original idempotency key. The gateway never retries for you.
+- `row_variant_unverified` may include `error.detail.verification_reason` such
+  as `store_timeout`, `variant_mismatch`, `price_unverified` or `checkout_disabled`.
+  No purchase should start without an exact successful preview and buyer approval.
+  A generic HTTP 429 cannot establish that a start failed before a write.
+
+HTML cart building and private browser checkout have separate settings.
+See [the browser checklist](guest-browser.md) for controlled testing.
+
 ### `MARKET_NOT_SUPPORTED`
 
 A product-link call (`prepare_purchase`, `create_product_selection`, or `start_purchase` with `product_url`)

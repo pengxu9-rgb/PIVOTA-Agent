@@ -36,7 +36,7 @@
 // purchase id (`read_pending`), never an error.
 
 import { linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
-import { marketNotSupportedError } from "./toolValidationError.js";
+import { marketNotSupportedError, storeLimitError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { agentPurchaseOrder, AGENT_PURCHASE_RESULT } from "../../safety-kernel/src/protocol/canonicalExecutor.js";
@@ -180,9 +180,9 @@ export function startPurchaseArgumentProblems(args) {
   } else {
     need("merchant_id", nonEmpty(args.merchant_id), "is required");
     need("product_id", nonEmpty(args.product_id), "is required");
+    // URL selectors use linkProblems above. Catalog variants retain their numeric bound.
+    need("variant_id", args.variant_id === undefined || (typeof args.variant_id === "string" && /^[1-9][0-9]{0,19}$/.test(args.variant_id)), "must be a storefront variant id (a string of digits)");
   }
-  // The backend's own bound (StartPurchaseRequest.variant_id, 20 digits): a longer id is refused HERE, before the row read.
-  need("variant_id", args.variant_id === undefined || (typeof args.variant_id === "string" && /^[1-9][0-9]{0,19}$/.test(args.variant_id)), "must be a storefront variant id (a string of digits)");
   need("quantity", Number.isSafeInteger(args.quantity) && args.quantity >= 1 && args.quantity <= START_PURCHASE_MAX_QUANTITY, `must be an integer from 1 to ${START_PURCHASE_MAX_QUANTITY}`);
   need("expected_unit_price_minor", Number.isSafeInteger(args.expected_unit_price_minor) && args.expected_unit_price_minor >= 1, "must be a positive integer (minor units)");
   need("expected_currency", typeof args.expected_currency === "string" && /^[A-Z]{3}$/.test(args.expected_currency), "must be a three-letter currency code");
@@ -365,6 +365,10 @@ async function purchaseResult(created, readClient, log, body) {
       return pendingRead(created.purchaseId, created.rail);
     }
     case "refused":
+      if (body.product_url) {
+        const limited = storeLimitError(created, START_PURCHASE_TOOL);
+        if (limited) throw limited;
+      }
       if (created.code === "price_changed") {
         throw new PivotaCommerceError("PRICE_CHANGED", { op: START_PURCHASE_TOOL, reason: "purchase_price_changed" });
       }
@@ -399,6 +403,7 @@ async function purchaseResult(created, readClient, log, body) {
       }
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
+        ...(body.product_url && created.verification_reason ? { verification_reason: created.verification_reason } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
       });
     case "unauthenticated":

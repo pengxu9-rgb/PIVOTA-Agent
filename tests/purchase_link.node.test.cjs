@@ -880,7 +880,8 @@ test('registered purchase client sees the complete flat URL contract without cha
 
 test('approved storefront link previews and starts keep the exact URL and policy without a catalog call', async t => {
   const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
-  const paths = ['/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
+  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/en-us/collections/shoes/products/profile-sneaker/',
+    '/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
     '/catalog/product/fresh-shade.html', '/shade/p', '/shop/beauty/serum', '/beauty/serum.html'];
   for (const path of paths) {
     const product_url = 'https://shop.example' + path;
@@ -906,6 +907,21 @@ test('approved storefront link previews and starts keep the exact URL and policy
     }
   }
   assert.equal(state.calls.length, paths.length * 3);
+});
+
+test('Shopify handle prefixes do not open reserved endpoints, other storefronts or nonnumeric variants', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  for (const [tool, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+    for (const path of ['/products/user', '/products/Profile/', '/products/cart-add', '/products/checkout-now',
+      '/products/add_to_cart', '/session/products/item', '/collections/profile/products/item',
+      '/shop/profile-sneaker', '/item/user-manual-kit', '/products/user-manual-kit/checkout']) {
+      assert.equal((await error(tool, { ...args, product_url: 'https://shop.example' + path })).code,
+        'INVALID_ARGUMENTS', path);
+    }
+    assert.equal((await error(tool, { ...args, product_url: 'https://shop.example/products/user-manual-kit',
+      variant_id: 'SKU-11' })).code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(state.calls.length + state.reads, 0);
 });
 
 test('www-folded host match: bare or www seller x bare or www page, for every path kind; foreign and www.www hosts refused', async t => {
@@ -991,17 +1007,159 @@ test('guest-browser gateway flag on (1, true, on, yes, any case): the lane wordi
     assert.match(tool.description, /Guest checkout and card acceptance are verified later\./);
     assert.deepEqual(tool.annotations, { ...PRE_LANE_PREPARE.annotations, openWorldHint: true });
     assert.match(tool.inputSchema.properties.product_url.description, /^Canonical HTTPS storefront product page\./);
+    assert.equal(tool.inputSchema.properties.variant_id.pattern, '^[A-Za-z0-9_-]{1,64}$');
     assert.deepEqual({ ...tool, description: PRE_LANE_PREPARE.description, annotations: PRE_LANE_PREPARE.annotations,
-      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, product_url: PRE_LANE_LINK_FIELDS.product_url } } },
+      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, product_url: PRE_LANE_LINK_FIELDS.product_url,
+        variant_id: PRE_LANE_PREPARE.inputSchema.properties.variant_id } } },
     PRE_LANE_PREPARE);
     for (const hosted of ['1', '0']) {
       process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = hosted;
       assert.deepEqual(listed('start_purchase').inputSchema.properties.product_url, tool.inputSchema.properties.product_url, value + hosted);
+      assert.deepEqual(listed('start_purchase').inputSchema.properties.variant_id, tool.inputSchema.properties.variant_id, value + hosted);
     }
     for (const path of STOREFRONT_PATHS) {
       await call('prepare_purchase', { ...prepare, product_url: 'https://shop.example' + path });
       assert.equal(state.calls.at(-1).body.product_url, 'https://shop.example' + path, value + path);
       assert.equal(state.calls.at(-1).headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5', value + path);
+    }
+  }
+});
+
+test('ChatGPT and partner discovery, witnesses and signed calls retain exact storefront IDs on both operations', async t => {
+  const { state, surface } = await fixture(t, { ...collectFlags, ...GUEST_ON }, policyIdentity);
+  const { purchaseClientTools } = require('../src/services/mcpPurchaseIdentity');
+  const rpc = await nativeAdapter(surface);
+  const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_CLIENT_ID: 'registered',
+    MCP_PURCHASE_ISSUER: 'https://issuer.test', MCP_PURCHASE_RESOURCE: 'https://commerce.test/mcp' };
+  const claims = { client_id: 'registered', iss: env.MCP_PURCHASE_ISSUER, aud: env.MCP_PURCHASE_RESOURCE };
+  const context = { req: {}, door: 'mcp', outcome: { mode: 'oauth', claims } };
+  const partner = { body: { result: { tools: await rpc() } } };
+  const chatgpt = purchaseClientTools(partner, context, env);
+  const Ajv = require('ajv');
+  const ajv = new Ajv({ strict: false });
+  for (const listing of [partner, chatgpt]) {
+    const hosted = listing === chatgpt;
+    const ctx = { ...session, hosted_purchase: hosted };
+    const schema = name => listing.body.result.tools.find(tool => tool.name === name).inputSchema;
+    const validPrepare = ajv.compile(schema('prepare_purchase'));
+    const validStart = ajv.compile(schema('start_purchase'));
+    assert.equal(Boolean(schema('start_purchase').oneOf), !hosted);
+    const consent = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version } : {};
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    for (const [path, variant_id] of [
+      ['/breadboard-mini.html', 'PRT-12043'], ['/measuring-cup.htm', '000135'],
+      ['/product-page/honey-soap', '364215376135191'], ['/product-page/vinyl-decal-set', 'KRP01076'],
+      ['/product-page/soap-dish', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c'], ['/shop/p/sticker', 'SQ1200745'],
+      ['/a/b/c/d/e/f/pd/Kit', 'a_B-01'], ['/shop/Serum.phtml', 'A'.repeat(64)], ['/product/item/', 'aB-21'],
+    ]) {
+      const product_url = 'https://www.shop.example' + path;
+      const pre = { ...prepare, product_url, variant_id };
+      const buy = { ...start, product_url, variant_id };
+      assert.ok(validPrepare(pre), JSON.stringify(validPrepare.errors));
+      assert.ok(validStart(buy), JSON.stringify(validStart.errors));
+      state.prepare = [200, { selection: { ...selection, merchant_domain: 'www.shop.example', variant_id },
+        execution_rail: 'a2a', ...consent }];
+      const preview = await rpc('prepare_purchase', pre, ctx);
+      assert.equal(preview.selection.variant_id, variant_id);
+      assert.equal(preview.consent_version, consent.consent_version);
+      assert.equal((await rpc('start_purchase', buy, ctx)).order_id, pp);
+      for (const req of state.calls.slice(-3, -1)) {
+        assert.equal(req.headers[policyHeader], 'guest-browser-v5');
+        assert.equal(req.body.merchant_domain, 'www.shop.example');
+        assert.equal(req.body.product_url, product_url);
+        assert.equal(req.body.variant_id, variant_id);
+      }
+    }
+    assert.equal(validPrepare({ ...prepare, variant_id: 'x'.repeat(65) }), false);
+    assert.equal(validStart({ ...start, variant_id: 'x/other' }), false);
+  }
+  assert.equal(state.reads, 0);
+});
+
+test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric native selectors out', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const product_url = 'https://shop.example/product-page/test';
+  for (const [name, base] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+    for (const variant_id of [null, 12, [], '0', '_-00', ' leading', 'a.b', 'a/b', 'x\n', 'a'.repeat(65)]) {
+      assert.equal((await error(name, { ...base, product_url, variant_id })).code, 'INVALID_ARGUMENTS');
+    }
+    for (const path of ['/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
+      '/shop/GraphQL', '/session/item/x', '/product-page/ADD_TO_CART', '/profile/sku/1', '/item/login.htm',
+      '/catalog/PaymentS', '/product-page/x?variant=other', '/dp/name?token=x', '/listing/x#auth',
+      '/user/pd/a', '/catalog/a/b/c/d/e/f/g/h', '/goods/' + 'x'.repeat(194)]) {
+      assert.equal((await error(name, { ...base, product_url: 'https://shop.example' + path, variant_id: 'Sku-1' })).code,
+        'INVALID_ARGUMENTS', path);
+    }
+    assert.equal((await error(name, { ...base, product_url, quantity: 2 })).code, 'INVALID_ARGUMENTS');
+  }
+  const { product_url: _, merchant_domain: __, ...catalog } = start;
+  assert.equal((await error('start_purchase', { ...catalog, merchant_id: 'store', product_id: 'kit', variant_id: 'Sku-1' })).code,
+    'INVALID_ARGUMENTS');
+  assert.equal(state.calls.length + state.reads, 0);
+  for (const path of ['pd', 'DP', 'listing', 'buy', 'sku', 'product-detail', 'goods', 'catalog']) {
+    await call('prepare_purchase', { ...prepare, product_url: 'https://shop.example/' + path + '/test' });
+  }
+  for (const [sent, returned] of [['AbCd', 'abcd'], ['000135', '135']]) {
+    state.prepare = [200, { selection: { ...selection, variant_id: returned }, execution_rail: 'a2a' }];
+    assert.equal((await error('prepare_purchase', { ...prepare, product_url, variant_id: sent })).code, 'MERCHANT_UNAVAILABLE');
+  }
+});
+
+test('only bounded, consistent store check 429s carry retry guidance on a product link', async t => {
+  const { state, surface } = await fixture(t, GUEST_ON, policyIdentity);
+  const rpc = await nativeAdapter(surface);
+  const reason = 'store_check_rate_limited';
+  const body = { error: reason, retry_after_seconds: 600 };
+  const wrapped = { status: 'error', error: { code: 'RATE_LIMIT_EXCEEDED', message: reason, details: body }, detail: body };
+  for (const [name, key, args, unknown] of [['prepare_purchase', 'prepare', prepare, 'MERCHANT_UNAVAILABLE'],
+    ['start_purchase', 'create', start, 'CHECKOUT_OUTCOME_UNKNOWN']]) {
+    for (const payload of [body, wrapped]) {
+      state[key] = [429, payload];
+      const before = state.calls.length;
+      const { error } = await rpc(name, args);
+      assert.equal(error.code, 'STORE_CHECK_RATE_LIMITED');
+      assert.equal(error.retriable, true);
+      assert.deepEqual(error.detail, { reason, retry_after_seconds: 600 });
+      assert.match(error.recovery, /retry_after_seconds/);
+      if (key === 'create') assert.match(error.recovery, /get_order.*same idempotency_key/);
+      assert.equal(state.calls.length, before + 1);
+    }
+    for (const reply of [[502, wrapped], [429, { error: reason }], [429, { ...wrapped, status: 'success' }],
+      [429, { ...wrapped, detail: { ...body, retry_after_seconds: 1 } }], [429, { ...body, error: 'proxy' }],
+      [429, { ...wrapped, error: { ...wrapped.error, message: 'other' } }],
+      ...[0, -1, 86401, true, 1.5, '2'].map(retry_after_seconds => [429, { ...body, retry_after_seconds }])]) {
+      state[key] = reply;
+      const { error } = await rpc(name, args);
+      assert.equal(error.code, unknown);
+      assert.equal(error.detail?.retry_after_seconds, undefined);
+    }
+  }
+});
+
+test('verification reasons survive prepare and start without echoing untrusted backend explanations', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const reason = 'row_variant_unverified';
+  for (const [name, key, args] of [['prepare_purchase', 'prepare', prepare], ['start_purchase', 'create', start]]) {
+    for (const verification_reason of ['store_timeout', 'store_response_invalid', 'store_response_too_large', 'store_response_stale',
+      'product_metadata_invalid', 'product_ambiguous', 'product_url_mismatch', 'variant_mismatch', 'out_of_stock',
+      'price_unverified', 'payment_method_unsupported', 'checkout_unverified', 'checkout_disabled']) {
+      const detail = { error: reason, verification_reason };
+      const wrapped = { status: 'error', error: { code: 'CONFLICT', message: reason, details: detail }, detail };
+      for (const payload of [detail, wrapped]) {
+        state[key] = [409, payload];
+        const failure = await error(name, args);
+        assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
+        assert.equal(failure.detail.verification_reason, verification_reason);
+        assert.equal(failure.detail.refusal_code ?? failure.detail.reason, reason);
+        assert.match(failure.recovery, /prepare_purchase/);
+        if (key === 'create') assert.match(failure.recovery, /get_order/);
+      }
+    }
+    for (const verification_reason of ['constructor', 'unknown_detail', { secret: 'private' }, 'https://secret.example/']) {
+      state[key] = [409, { error: reason, verification_reason }];
+      const failure = await error(name, args);
+      assert.equal(failure.detail.verification_reason, undefined);
+      assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor/);
     }
   }
 });
