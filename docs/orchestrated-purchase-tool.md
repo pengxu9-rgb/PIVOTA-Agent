@@ -46,6 +46,11 @@ Never infer acceptance from a price confirmation.
 
 ### Additional approved OAuth clients
 
+**Never add a previously used client ID to `MCP_PURCHASE_CLIENTS_JSON`, even
+if the client is confidential.** Provision a fresh, dedicated confidential
+registration before its first grant. Otherwise earlier account-backed grants
+for that client could gain purchase access.
+
 Keep the existing ChatGPT settings. Leave `MCP_PURCHASE_CLIENTS_JSON` unset
 for a code-only release. Both services use the same optional list of
 `[client_id, agent_id, key_suffix]` tuples. These example IDs are fictional.
@@ -76,6 +81,13 @@ the list, prompts, logs and PRs.
    (`docs/mcp_purchase_oauth.md`). Use the exact HTTPS callback given by the
    host, S256 PKCE, the native resource and `pivota.checkout`. Only enable
    hosts that support the flow. Public registration alone is insufficient.
+   In production, an approved `agent_purchase_access` row (migration 333)
+   satisfies both A2A and dynamic purchase eligibility when the backend has
+   `AGENT_PURCHASE_ACCESS_READ_ENABLED=1` and a usable production snapshot.
+   The independent overrides are `A2A_RAIL_PILOT_AGENT_IDS` for A2A and
+   `AGENPAZ_DYNAMIC_PURCHASE_AGENT_IDS` for dynamic purchases. Without table
+   approval, dynamic purchases require membership in both lists. Agent status,
+   applicable caps and seller exclusions still apply.
    Existing partner JWT access is independent. Review caller limits for
    `oauth:https://api.pivota.cc#<client_id>` in
    `MCP_CALLER_LIMITS_OVERRIDES_JSON`. Without an exact entry, the client

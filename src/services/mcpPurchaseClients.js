@@ -5,10 +5,15 @@
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const validSlot = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(value);
 
+// Only the legacy environment settings tolerate surrounding whitespace.
+// JWT claims and supplemental registry rows must match exactly.
+const legacyId = value => typeof value === 'string' ? value.trim() : '';
+const legacyClientId = env => legacyId(env.MCP_PURCHASE_CLIENT_ID);
+
 function purchaseBindings(env = process.env) {
   const legacy = new Map();
-  const client = env.MCP_PURCHASE_CLIENT_ID;
-  const agent = env.MCP_PURCHASE_AGENT_ID;
+  const client = legacyClientId(env);
+  const agent = legacyId(env.MCP_PURCHASE_AGENT_ID);
   if (validId(client) && validId(agent)) legacy.set(client, { agentId: agent, slot: null });
 
   // Reject the entire supplement on any ambiguity. A malformed addition
@@ -60,4 +65,4 @@ function purchaseClient(clientId, env = process.env) {
   return { agentId, key };
 }
 
-module.exports = { purchaseBindings, purchaseClient };
+module.exports = { legacyClientId, purchaseBindings, purchaseClient };

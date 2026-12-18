@@ -90,6 +90,21 @@ async function rpc(token, name, args) {
   return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools;
 }
 
+test('ChatGPT discovery and preparation tolerate whitespace in legacy settings only', async () => {
+  process.env.MCP_PURCHASE_CLIENT_ID = ' mcpc_chatgpt\n';
+  process.env.MCP_PURCHASE_AGENT_ID = ' agent_chatgpt\n';
+  const token = await sign('chatgpt');
+  const tools = await rpc(token);
+  assert.ok(tools.some(t => t.name === 'prepare_purchase'));
+  const startTool = tools.find(t => t.name === 'start_purchase');
+  assert.equal(startTool.annotations.destructiveHint, false);
+  assert.ok(startTool.inputSchema.required.includes('shipping_address'));
+  assert.equal((await rpc(token, 'prepare_purchase', prepare)).selection.unit_price_minor, 1234);
+  assert.equal(calls[0].headers['X-API-Key'], 'fixture-chatgpt');
+  const paddedClaim = await rpc(await sign('chatgpt', { client_id: 'mcpc_chatgpt ' }));
+  assert.ok(!paddedClaim.some(t => ['prepare_purchase', 'start_purchase'].includes(t.name)));
+});
+
 test('signed discovery, prepare, simulated start and owner read isolate concurrent clients for the same buyer', async () => {
   await Promise.all(clients.map(async id => {
     const token = await sign(id);

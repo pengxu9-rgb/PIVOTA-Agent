@@ -2,7 +2,7 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
-const { purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
+const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -71,7 +71,7 @@ function purchaseToolsForSession(out, context, env = process.env) {
 // the oneOf branches, so project the hosted URL + full-address schema.
 function purchaseClientTools(out, context, env = process.env) {
   const client = nativePurchaseClient(context, env);
-  const legacy = client === env.MCP_PURCHASE_CLIENT_ID;
+  const legacy = client === legacyClientId(env);
   const result = out?.body?.result;
   if (!client || (!legacy && !purchaseBindings(env).has(client)) ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
