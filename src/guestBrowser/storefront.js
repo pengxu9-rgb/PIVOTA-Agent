@@ -5,6 +5,7 @@
 const crypto = require('node:crypto');
 const https = require('node:https');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
+const { isStorefrontSelection, isStorefrontPath, RESERVED: BLOCK } = require('../services/storefrontProduct');
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 function check(condition) {
@@ -15,20 +16,17 @@ const PARTNER = 'browsersession';
 const OPAQUE = /^\/checkouts?(?:\/|\?(?:session|key|token)=)[A-Za-z0-9_-]{12,256}$/;
 const CHECKOUT = path => /^\/checkout\/?$/.test(path) || OPAQUE.test(path);
 const ADD = /^\/(?:api\/)?(?:cart|basket)\/(?:add|add-item|add-to-cart)(?:\.js|\.json|\/)?$/;
-const BLOCK = /\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i;
 
 function validate(input, write) {
   const { host, path, variant, strategy } = input;
   check([PORTABLE, PARTNER].includes(strategy) && typeof host === 'string' && host.length <= 253
     && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)
-    && typeof path === 'string' && path.length <= 200 && !BLOCK.test(path)
-    && /^\/(?:[a-zA-Z0-9_-]+\/){0,4}[a-zA-Z0-9_-]+(?:\.html)?\/?$/.test(path)
-    && (/\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+/.test(path)
-      || /(?:\.html|\/[^/]+\/p)\/?$/.test(path) || /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path))
-    && typeof variant === 'string' && /^[1-9][0-9]{0,19}$/.test(variant));
+    && isStorefrontPath(path) && isStorefrontSelection(path, variant));
   if (write) {
     check(Number.isSafeInteger(input.unit) && input.unit > 0 && input.unit < 1e10
-      && /^[a-f0-9]{64}$/.test(input.binding) && input.store.startsWith(strategy + '.'));
+      && typeof input.binding === 'string' && /^[a-f0-9]{64}$/.test(input.binding)
+      && typeof input.store === 'string' && input.store.startsWith(strategy + '.')
+      && /^[a-f0-9]{64}$/.test(input.store.slice(strategy.length + 1)));
   }
 }
 
@@ -55,10 +53,19 @@ function validAdd(request, url, variant) {
   }
   let ids = 0, counts = 0;
   check(new Set(entries.map(([key]) => key)).size === entries.length);
+  if (url.pathname === '/cart') {
+    // Only the explicit Big Cartel add envelope. No cart edits, checkout or submit switches.
+    check(request.method() === 'POST' && type === 'application/x-www-form-urlencoded');
+    const fields = new Map(entries);
+    check(fields.get('cart[add][id]') === variant && entries.every(([key, value]) =>
+      key === 'cart[add][id]' || (key === 'cart[add][quantity]' && value === '1')
+      || (key === 'utf8' && value === '✓') || (key === 'submit' && value === '')));
+    return;
+  }
   for (const [key, value] of entries) {
     check(typeof value === 'string' || Number.isSafeInteger(value));
-    if (['id', 'product_id', 'variant_id', 'variantId', 'sku', 'add-to-cart'].includes(key)) {
-      check(String(value) === variant);
+    if (['id', 'product_id', 'productId', 'variant_id', 'variantId', 'sku', 'add-to-cart'].includes(key)) {
+      check(sameId(value, variant));
       ids++;
     } else if (['qty', 'quantity'].includes(key)) {
       check(String(value) === '1');
@@ -130,7 +137,8 @@ function controlledNetwork(page, input, entry, fetchResource) {
       const productApi = read && ['xhr', 'fetch'].includes(type)
         && /^\/(?:api\/)?(?:products?|items?)\/[a-zA-Z0-9_-]+(?:\.json)?$/.test(target);
       const cartRead = state.added && read && (CHECKOUT(target) || /^\/(?:api\/)?(?:basket|cart)(?:\.js|\.json|\/)?$/.test(target));
-      const add = !state.added && state.armed && ADD.test(url.pathname) && ['document', 'fetch', 'xhr'].includes(type);
+      const add = !state.added && state.armed && ['document', 'fetch', 'xhr'].includes(type)
+        && (ADD.test(url.pathname) || (url.pathname === '/cart' && request.method() === 'POST'));
       check(product || asset || productApi || cartRead || add);
       if (add) {
         validAdd(request, url, input.variant);
@@ -174,9 +182,79 @@ async function guard(page, state) {
 }
 
 function money(price) {
-  check(/^\d{1,8}(?:\.\d{1,2})?$/.test(String(price)));
+  check((typeof price === 'string' || typeof price === 'number') && /^\d{1,8}(?:\.\d{1,2}0{0,4})?$/.test(String(price)));
   const [whole, cents = ''] = String(price).split('.');
-  return Number(whole) * 100 + Number(cents.padEnd(2, '0'));
+  return Number(whole) * 100 + Number(cents.slice(0, 2).padEnd(2, '0'));
+}
+
+function sameId(value, expected) {
+  return value === expected || (Number.isSafeInteger(value) && value > 0 && String(value) === expected);
+}
+
+// JSON.parse discards earlier copies of duplicate keys. After parsing, the number of
+// surviving object fields must match the number of key separators outside strings.
+function readEvidence(text) {
+  check(text.length <= 2 * 1024 * 1024);
+  let fields = 0;
+  const result = JSON.parse(text, (_, value) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) fields += Object.keys(value).length;
+    return value;
+  });
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') fields--;
+  }
+  check(fields === 0);
+  return result;
+}
+
+// Accept a single Product from an array or @graph. Resolve bare references only
+// in that same script, never via a network request or by guessing from the URL.
+function productDocs(scripts, url) {
+  const docs = [];
+  const offers = [];
+  const fragment = id => typeof id === 'string' && id.startsWith(url + '#') ? id.slice(url.length) : id;
+  check(scripts.length <= 128 && scripts.reduce((size, text) => size + text.length, 0) <= 2 * 1024 * 1024);
+  for (const script of scripts) {
+    const nodes = [];
+    function collect(value, context, depth) {
+      check(depth <= 4);
+      if (Array.isArray(value)) {
+        check(value.length <= 128);
+        for (const node of value) collect(node, context, depth + 1);
+      } else if (value && typeof value === 'object') {
+        check(nodes.length < 128);
+        const schema = '@context' in value ? value['@context'] : context;
+        nodes.push({ value, schema });
+        if ('@graph' in value) collect(value['@graph'], schema, depth + 1);
+      }
+    }
+    collect(readEvidence(script), undefined, 0);
+    const resolve = ref => {
+      if (Array.isArray(ref)) {
+        check(ref.length === 1);
+        ref = ref[0];
+      }
+      if (typeof ref?.['@id'] !== 'string' || Object.keys(ref).length !== 1) return ref;
+      const key = fragment(ref['@id']);
+      check(/^#[A-Za-z0-9_.:-]{1,128}$/.test(key));
+      const match = nodes.filter(n => fragment(n.value['@id']) === key);
+      check(match.length === 1 && /^https?:\/\/schema\.org\/?$/.test(match[0].schema));
+      return match[0].value;
+    };
+    for (const { value, schema } of nodes) {
+      const types = [].concat(value['@type']);
+      check(!types.includes('ProductGroup') && !types.includes('AggregateOffer'));
+      if (types.includes('Offer')) offers.push(value);
+      if (!types.includes('Product')) continue;
+      check(types.length === 1);
+      docs.push({ ...value, '@context': schema, brand: resolve(value.brand), offers: resolve(value.offers) });
+    }
+  }
+  check(!offers.length || (offers.length === 1 && docs.length === 1 && docs[0].offers === offers[0]));
+  return docs;
 }
 
 async function product(page, state, input) {
@@ -184,28 +262,34 @@ async function product(page, state, input) {
   await button.first().waitFor({ state: 'visible', timeout: 1300 });
   await guard(page, state);
   const url = 'https://' + input.host + input.path;
+  const matches = value => value === url || value === input.path;
   check(page.url() === url && await button.count() === 1 && await button.isEnabled()
-    && await page.locator('link[rel=canonical]').getAttribute('href', { timeout: 200 }) === url
+    && matches(await page.locator('link[rel=canonical]').getAttribute('href', { timeout: 200 }))
     && !await page.locator('select:visible,input[type=radio]:visible,input[type=checkbox]:visible').count());
-  const docs = (await page.locator('script[type="application/ld+json"]').allTextContents())
-    .map(t => JSON.parse(t)).filter(d => d?.['@type'] === 'Product');
+  const docs = productDocs(await page.locator('script[type="application/ld+json"]').allTextContents(), url);
   let name, brand, unit;
   if (docs.length) {
     check(docs.length === 1);
     const p = docs[0];
-    const offer = Array.isArray(p.offers) && p.offers.length === 1 ? p.offers[0] : p.offers;
-    check(['https://schema.org', 'https://schema.org/'].includes(p['@context']) && p.sku === input.variant
-      && !p.hasVariant && !p.isVariantOf && (!('url' in p) || p.url === url)
-      && offer['@type'] === 'Offer' && !('eligibleQuantity' in offer)
-      && (!('sku' in offer) || offer.sku === p.sku) && (!('url' in offer) || offer.url === url)
-      && offer.availability === 'https://schema.org/InStock' && offer.priceCurrency === 'USD'
+    const offer = p.offers;
+    check(typeof p['@context'] === 'string' && /^https?:\/\/schema\.org\/?$/.test(p['@context'])
+      && offer && typeof offer === 'object'
+      && ('sku' in p || 'sku' in offer) && (!('sku' in p) || sameId(p.sku, input.variant))
+      && !p.hasVariant && !p.isVariantOf && (!('url' in p) || matches(p.url))
+      && offer['@type'] === 'Offer' && !('offers' in offer || 'lowPrice' in offer || 'highPrice' in offer)
+      && !('eligibleQuantity' in offer)
+      && (!('sku' in offer) || sameId(offer.sku, input.variant)) && (!('url' in offer) || matches(offer.url))
+      && ['https://schema.org/InStock', 'http://schema.org/InStock', 'InStock'].includes(offer.availability)
+      && offer.priceCurrency === 'USD'
       && !('priceSpecification' in offer));
-    if ('acceptedPaymentMethod' in offer) {
-      check([].concat(offer.acceptedPaymentMethod).some(v =>
-        /^(creditcard|debitcard|paymentcard|visa|mastercard|americanexpress|discover)$/i.test(String(v?.['@id'] || v?.['@type'] || v).split(/[/#]/).pop())));
+    for (const node of [p, offer]) {
+      if ('acceptedPaymentMethod' in node) {
+        check([].concat(node.acceptedPaymentMethod).some(v =>
+          /^(creditcard|debitcard|paymentcard|visa|mastercard|americanexpress|discover)$/i.test(String(v?.['@id'] || v?.['@type'] || v).split(/[/#]/).pop())));
+      }
     }
     name = p.name;
-    brand = p.brand?.name;
+    brand = typeof p.brand === 'string' ? p.brand : p.brand?.name;
     unit = money(offer.price);
   } else {
     // Hydrated product microdata. No price or variant guesses from prose.
@@ -243,11 +327,12 @@ async function checkout(page, state, input) {
   const lines = page.locator('[data-cart-line]');
   if (json.length) {
     check(json.length === 1 && !await lines.count());
-    const cart = JSON.parse(json[0]);
+    const cart = readEvidence(json[0]);
     const line = cart.items[0];
-    check(cart.items.length === 1 && cart.item_count === 1 && cart.currency === 'USD'
+    const identifiers = ['variant_id', 'variantId', 'sku'].filter(key => key in line);
+    check(Array.isArray(cart.items) && cart.items.length === 1 && cart.item_count === 1 && cart.currency === 'USD'
       && cart.items_subtotal_price === input.unit && line.quantity === 1 && line.final_price === input.unit
-      && String(line.variant_id) === input.variant && (!('sku' in line) || String(line.sku) === input.variant));
+      && identifiers.length > 0 && identifiers.every(key => sameId(line[key], input.variant)));
   } else {
     check(await lines.count() === 1 && await lines.isVisible()
       && await lines.getAttribute('data-variant-id') === input.variant && await lines.getAttribute('data-quantity') === '1'

@@ -2,10 +2,11 @@
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
 import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
+import storefront from "../../src/services/storefrontProduct.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import sandbox from "../../src/config/sandbox.js";
 import guestBrowserGateway from "../../src/config/agenpazGuestBrowserGateway.js";
-import { marketNotSupportedError } from "./toolValidationError.js";
+import { marketNotSupportedError, storeLimitError } from "./toolValidationError.js";
 
 // AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED, read per tools/list and per call. Off: the listing, the link gate and
 // the purchase hop are exactly as before the guest-browser lane. Both the listing and the call-time gate read it
@@ -49,16 +50,20 @@ const GUEST_LINK_FIELDS = {
   merchant_domain: LINK_FIELDS.merchant_domain,
   product_url: {
     type: "string", maxLength: 2048,
-    description: "Canonical HTTPS storefront product page. Supply the exact numeric variant ID or single-product SKU separately. Use quantity one for a new storefront. AgenPaz can render supported JavaScript stores and build a guest cart after approval. Never send checkout URLs, cookies, session IDs, scripts or form fields.",
+    description: "Canonical HTTPS storefront product page. Supply the exact variant_id separately. Use quantity one for a new storefront. AgenPaz can render supported JavaScript stores and build a guest cart after approval. Never send checkout URLs, cookies, session IDs, scripts or form fields.",
   },
 };
 const linkFields = guest => (guest ? GUEST_LINK_FIELDS : LINK_FIELDS);
-const prepareInput = fields => ({
+const storefrontId = {
+  type: "string", pattern: storefront.STOREFRONT_ID.source,
+  description: "Exact public item ID, SKU or UUID. Preserve case and leading zeros. Use a numeric variant ID for Shopify and a numeric product ID for native WooCommerce.",
+};
+const prepareInput = guest => ({
   type: "object", additionalProperties: false,
   required: ["merchant_domain", "product_url", "variant_id", "quantity", "market_country"],
   properties: {
-    ...fields,
-    variant_id: { type: "string", pattern: "^[1-9][0-9]{0,19}$" },
+    ...linkFields(guest),
+    variant_id: guest ? storefrontId : { type: "string", pattern: storefront.NATIVE_ID.source },
     quantity: { type: "integer", minimum: 1, maximum: 10 },
     market_country: { type: "string", const: "US" },
   },
@@ -67,13 +72,13 @@ export const PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
   description: "Check one known US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  inputSchema: prepareInput(LINK_FIELDS),
+  inputSchema: prepareInput(false),
 };
 const GUEST_PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
   description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  inputSchema: prepareInput(GUEST_LINK_FIELDS),
+  inputSchema: prepareInput(true),
 };
 /** prepare_purchase as listed now (read per tools/list and per call). */
 export function prepareTool(env = process.env) {
@@ -97,10 +102,11 @@ export function withProductLinks(tool, guest = false) {
     description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
     inputSchema: {
       ...schema,
-      properties: { ...schema.properties, ...linkFields(guest) },
+      properties: { ...schema.properties, ...linkFields(guest), ...(guest ? { variant_id: storefrontId } : {}) },
       required: schema.required.filter(k => !ids.includes(k)),
       oneOf: [
-        { required: ids, properties: { merchant_domain: false, product_url: false } },
+        { required: ids, properties: { merchant_domain: false, product_url: false,
+          ...(guest ? { variant_id: { pattern: storefront.NATIVE_ID.source } } : {}) } },
         { required: ["merchant_domain", "product_url", "variant_id"], properties: {
           merchant_id: false, product_id: false, expected_currency: expanded() ? { enum: Object.values(pairs) } : { const: "USD" },
           payment_preference: false,
@@ -178,9 +184,8 @@ function shopifyLinkSelector(args) {
 function guestLinkSelector(args) {
   const { merchant_domain: host, product_url: url, variant_id: id } = args;
   if (typeof host !== "string" || host.length > 253 || !HOST.test(host)
-      || typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)
       || typeof url !== "string" || url.length > 2048 || /[^!-~]/.test(url)) return null;
-  const match = /^https:\/\/([^/?#]+)(\/(?:[a-z0-9_-]+\/){0,4}[a-z0-9_-]+(?:\.html)?\/?)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
+  const match = /^https:\/\/([^/?#]+)(\/[^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i.exec(url);
   if (!match) return null;
   const urlHost = match[1].toLowerCase();
   // www-folded on BOTH sides: a seller named with or without www matches its page served from
@@ -189,15 +194,8 @@ function guestLinkSelector(args) {
   if (!HOST.test(hostKey(host)) || /^www\.www\./i.test(host) || !HOST.test(urlHost)
       || hostKey(urlHost) !== hostKey(host)) return null;
   const path = match[2];
-  if (/\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add-to-cart)(?:[-_./]|$)/i.test(path)) return null;
-  const shopify = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i.test(path);
-  const woo = /^\/product\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path);
-  const single = /^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/.test(path)
-    && !/^\/(?:wp|cart|basket|checkout|login|logout|account|admin|pay|payment|order|api)-/.test(path);
-  const structured = /\/(?:p|item|shop|store|products?)\/[a-zA-Z0-9_-]+/.test(path)
-    || /(?:\.html|\/[^/]+\/p)\/?$/.test(path);
-  if (!shopify && !woo && !single && !structured) return null;
-  if (!shopify && (path.length > 200 || args.quantity !== 1)) return null;
+  const shopify = storefront.SHOPIFY_PATH.test(path);
+  if (!storefront.isStorefrontSelection(path, id) || (!shopify && args.quantity !== 1)) return null;
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
@@ -338,6 +336,8 @@ export async function preparePurchase(args, client, hosted = false) {
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   const result = await client?.preparePurchase?.(body);
+  const limited = storeLimitError(result, PREPARE_PURCHASE);
+  if (limited) throw limited;
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
   // The backend's own market refusal (a market its A2A markets do not serve), with its data: the same code and shape
   // as this lane's own check. Data it did not send readably: the definite refusal below, by its code.
@@ -351,7 +351,10 @@ export async function preparePurchase(args, client, hosted = false) {
       : result?.kind === "rejected" ? "caller_credentials_rejected"
         : result?.kind === "forbidden" ? "prepare_not_authorized"
           : ["refused", "not_available"].includes(result?.kind) ? result.code : null;
-    if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: PREPARE_PURCHASE, reason });
+    if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
+      op: PREPARE_PURCHASE, reason,
+      ...(result.verification_reason ? { verification_reason: result.verification_reason } : {}),
+    });
     throw unavailable();
   }
   if (!Object.hasOwn(selector, "variant_id")) {
@@ -366,7 +369,7 @@ export async function preparePurchase(args, client, hosted = false) {
   if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
   const { product_name, variant_title, variants, ...core } = result.selection;
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
-  const selection = witness.readSelectionWitness(core);
+  const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
   const name = s => s === null || (typeof s === "string" && s.length <= 1024 && !/[\x00-\x1f\x7f]|:\/\//.test(s));
   if (!selection || !matchesPreparedHost(selection.merchant_domain, selector, guest)
       || (variants !== undefined && (!guest || !validVariantPage(variants, selection)))

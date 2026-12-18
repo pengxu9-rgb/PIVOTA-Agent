@@ -14,8 +14,8 @@
  *
  *   accepted         202 with a well-formed id on a known rail: `{ purchaseId, rail, state }`
  *   refused          a 400/409 whose reason is on CREATE_REFUSALS, in the backend's documented envelope: the backend
- *                    DEFINITELY opened nothing for this body (`{ code, http_status }`); also the create's one 429,
- *                    `agent_daily_limit_reached` (DAILY_LIMIT_REFUSAL below)
+ *                    DEFINITELY opened nothing for this body. Two recognized 429s are the agent allowance and
+ *                    the store check cooldown on a product link.
  *   unavailable      everything else: a 404 (dark door, or a rail choice it cannot honour), a 401/403, a 5xx, a
  *                    timeout, a malformed or oversized body. NEVER a statement that nothing was created: the caller
  *                    must treat the outcome as unknown and retry the SAME idempotency key, or read the purchase.
@@ -33,6 +33,8 @@
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
+const { NATIVE_ID, isStorefrontSelection } = require('./storefrontProduct');
+const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -149,9 +151,13 @@ const AGENPAZ_POLICY_HEADER = 'X-Pivota-AgenPaz-Policy';
 function isStorefrontPurchaseLink(body, prepare) {
   if (body.item_source !== 'cart_link' || typeof body.merchant_domain !== 'string'
     || typeof body.product_url !== 'string' || !body.product_url.startsWith('https://')
-    || (!(prepare && !Object.hasOwn(body, 'variant_id')) &&
-        (typeof body.variant_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.variant_id)))
+    || (!(prepare && !Object.hasOwn(body, 'variant_id')) && typeof body.variant_id !== 'string')
     || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
+  if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
+    const prefix = 'https://' + body.merchant_domain;
+    const path = body.product_url.slice(prefix.length);
+    if (!body.product_url.startsWith(prefix) || !isStorefrontSelection(path, body.variant_id) || body.quantity !== 1) return false;
+  }
   if (prepare) return Object.hasOwn(linkCurrencies, body.market_country) && body.payment_preference === undefined;
   const country = body.buyer?.shipping_address?.country ?? 'US';
   return Object.hasOwn(linkCurrencies, country) && linkCurrencies[country] === body.expected_currency && body.payment_preference?.rail === 'a2a'
@@ -334,6 +340,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('warn', { outcome: KIND.unavailable, code: 'malformed', http_status: status });
       return { kind: KIND.unavailable, code: 'malformed', http_status: status };
     }
+    if (linkRequest && status === 429) {
+      const delay = readStoreCheckDelay(parsed);
+      if (delay !== null) {
+        log('info', { outcome: KIND.refused, code: LIMIT, http_status: status });
+        return { kind: KIND.refused, code: LIMIT, http_status: status, retry_after_seconds: delay };
+      }
+    }
     const dailyLimit = prepare ? null : dailyLimitRefusal(status, parsed);
     const reason = dailyLimit || canonicalBackendReasonCode(status, parsed);
     if (status === 401) {
@@ -353,6 +366,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
       || dailyLimit !== null) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
+      if (linkRequest && reason === 'row_variant_unverified') {
+        const verification = readVerificationReason(parsed);
+        if (verification) refused.verification_reason = verification;
+      }
       // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
       // when it opened one. Read from the documented places only, and only a well-formed rail id.
       if (reason === 'idempotency_conflict') {

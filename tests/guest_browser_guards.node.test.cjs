@@ -208,6 +208,40 @@ test('E4: the merchant fetch connects only to the backend-pinned address, whatev
   }
 });
 
+test('only exact identifiers and product pages reach the browser', () => {
+  const path = '/product-page/serum';
+  for (const variant of ['PRT-12043', '000135', '188ad7e4-2424-f0d0-9e49-dbe57a2c786c']) {
+    assert.doesNotThrow(() => validate({ ...input, path, variant }, false));
+    assert.throws(() => validate({ ...input, path: '/products/serum', variant }, false));
+  }
+  for (const variant of ['0', '-_', '1&qty=2', 'x'.repeat(65), null, 12]) {
+    assert.throws(() => validate({ ...input, path, variant }, false));
+  }
+  for (const value of ['/product-page/orders', '/catalog/oauth', '/dp/p?qty=1', '/sku/add_to_cart/x']) {
+    assert.throws(() => validate({ ...input, path: value }, false));
+  }
+});
+
+test('only a bound, single-item add envelope may POST to /cart once', async () => {
+  for (const [values, ok] of [
+    [['cart[add][id]=123', 'cart[add][quantity]=1', 'utf8=%E2%9C%93', 'submit='], true],
+    [['cart[add][id]=123', 'cart[add][quantity]=2'], false],
+    [['cart[add][id]=123', 'cart[add][id]=123'], false],
+    [['cart[add][id]=123', 'checkout=true'], false],
+    [['cart[add][id]=123', 'submit=pay'], false],
+    [['cart[add][id]=00123'], false], [['id=123'], false],
+  ]) {
+    const { state, handler, fetched } = network();
+    state.armed = true;
+    const add = () => routeFor({ url: origin + '/cart', method: 'POST', type: 'fetch',
+      body: Buffer.from(values.join('&')), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    await handler(add().route);
+    assert.equal(state.refused, !ok);
+    await handler(add().route);
+    assert.equal(fetched.length, Number(ok));
+  }
+});
+
 test('E9: control, cart, checkout, account and payment paths are refused by validation', () => {
   for (const p of ['/shop/cart/add', '/shop/checkout', '/shop/checkouts/abc', '/p/admin-tools', '/store/login-now',
     '/item/account', '/shop/api/x', '/shop/payment_foo', '/shop/orders/1', '/product/add-to-cart', '/shop/wp/x', '/shop/basket']) {
