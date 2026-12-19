@@ -774,14 +774,14 @@ test('sandbox: the partner sandbox refuses the lane switch by name', () => {
 
 // --- review follow-ups ------------------------------------------------------------------------------------------
 
-test('wiring: the shadow view is outermost but one on both adapters, around the full composition each door serves', () => {
+test('wiring: the shadow view sits inside catalog and recall on both adapters, around the full composition each door serves', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
-  // /mcp: the adapter is handed the listed-agent serve view (mcp-server/src/globalCatalogServeDoor.js), which wraps the
+  // /mcp: the adapter receives the listed-agent recall and catalog views, which wrap the
   // shadow view, which wraps partner door ( empty reason ( storefront cart ( surface ))). The shadow therefore observes
   // the door's own answer, never the appended catalog items.
-  assert.match(src, /return createRemoteMcpAdapter\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
-  // /ucp/mcp: the same two views around the UCP projection of the shared surface.
-  assert.match(src, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);\s+rememberMcpToolNames\(surface\);\s+\/\/[^\n]*\n\s+const \{ globalCatalogServeSurface \} = await import\('\.\.\/mcp-server\/src\/globalCatalogServeDoor\.js'\);\s+return createRemoteMcpAdapter\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-ucp'/);
+  assert.match(src, /return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  // /ucp/mcp: the same three views around the UCP projection of the shared surface.
+  assert.match(src, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);\s+rememberMcpToolNames\(surface\);\s+\/\/[^\n]*\n\s+const \{ globalCatalogServeSurface \} = await import\('\.\.\/mcp-server\/src\/globalCatalogServeDoor\.js'\);\s+const \{ recallServeSurface \} = await import\('\.\.\/mcp-server\/src\/recallServeDoor\.js'\);\s+return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{\s+serverInfo: \{ name: 'pivota-commerce-ucp'/);
   // Each adapter function builds exactly one adapter, and its shadow options name its own dialect.
   for (const [name, dialect] of [['getCommerceRemoteMcpAdapter', 'mcp'], ['getCommerceUcpMcpAdapter', 'ucp']]) {
     const start = src.indexOf(`async function ${name}(`);
@@ -789,7 +789,7 @@ test('wiring: the shadow view is outermost but one on both adapters, around the 
     assert.equal((body.match(/createRemoteMcpAdapter\(/g) || []).length, 1, name);
     assert.ok(body.includes(`const shadowOptions = { dialect: '${dialect}', log: logger, isSynthetic: isSyntheticCall };`), name);
   }
-  // No view is applied outside the shadow on either door.
+  // The partner view stays on the native door, and the UCP projection stays on its own door.
   assert.equal((src.match(/partnerDoorSurface\(/g) || []).length, 1);
   assert.equal((src.match(/ucpDialectSurface\(/g) || []).length, 1);
 });
