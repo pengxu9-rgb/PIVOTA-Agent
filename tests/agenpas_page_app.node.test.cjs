@@ -2971,3 +2971,74 @@ test('a changed checkout returning to review between polls needs a fresh buyer t
   assert.equal(buttons(h, 'Pay $25.99').length, 1);
   assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 1);
 });
+
+test('an itemized answer without a live deadline never shows a Pay button, savings, or an expired-offer retry loop', async () => {
+  for (const pay_by of [null, undefined, 'invalid', new Date(T0).toISOString()]) {
+    const review = { currency: 'USD', total_minor: 1899, subtotal_minor: 1999, pay_by,
+      promotion_breakdown: require('../contracts/agenpaz-promotion-checkout-v1.json') };
+    const screen = view({ screen: 'shop_pay_review', wallet: 'shop_pay', action: null });
+    const h = harness({ answers: [{ status: 200, body: screen }, { status: 200, body: review }, { status: 200, body: screen }] });
+    h.start();
+    await settle();
+    h.runNext();
+    await settle();
+    assert.doesNotMatch(h.text(), /Pay \$18\.99|Item discount|Shipping discount|offer expired/i);
+    assert.match(h.text(), /couldn't get your total/i);
+    assert.equal(h.fetches.filter(f => /shop-review$/.test(f.url)).length, 1);
+    assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 0);
+  }
+});
+
+test('after Pay a pre-tap snapshot from a different instance cannot reopen the review, even after placing', async () => {
+  const screen = view({ screen: 'shop_pay_review', wallet: 'shop_pay', action: null });
+  const review = { currency: 'USD', total_minor: 1899, pay_with: 'Shop Pay', ship_to: {} };
+  const placing = view({ screen: 'placing', wallet: 'shop_pay', action: null });
+  const h = harness({ answers: [
+    { status: 200, body: screen }, { status: 200, body: review }, { status: 202, body: { accepted: true } },
+    { status: 200, body: screen, headers: { 'x-agenpas-review-age-ms': '2100' } },
+    { status: 200, body: placing },
+    { status: 200, body: screen, headers: { 'x-agenpas-review-age-ms': '15000' } },
+    { status: 200, body: screen, headers: { 'x-agenpas-review-age-ms': '100' } },
+    { status: 200, body: { ...review, total_minor: 2599 } },
+  ] });
+  h.start();
+  await settle();
+  click(buttons(h, 'Pay $18.99')[0]);
+  await settle();
+  for (let i = 0; i < 3; ++i) {
+    h.runNext();
+    await settle();
+    assert.equal(h.fetches.length, 4 + i, 'the regular poll only');
+    assert.doesNotMatch(h.text(), /store updated|Getting your total|Pay \$18\.99/i);
+  }
+  h.runNext();
+  await settle();
+  assert.equal(buttons(h, 'Pay $25.99').length, 1);
+  assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 1);
+});
+
+test('a browser poll already in flight when Pay is accepted cannot bring back the old review', async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const screen = view({ screen: 'shop_pay_review', wallet: 'shop_pay', action: null });
+  const review = { currency: 'USD', total_minor: 1899, pay_with: 'Shop Pay', ship_to: {} };
+  const h = harness({ answers: [
+    { status: 200, body: screen }, { status: 200, body: review }, { status: 200, body: screen, wait },
+    { status: 202, body: { accepted: true } }, { status: 200, body: view({ screen: 'placing', wallet: 'shop_pay', action: null }) },
+  ] });
+  h.start();
+  await settle();
+  h.runNext();
+  await settle();
+  click(buttons(h, 'Pay $18.99')[0]);
+  await settle();
+  release();
+  await settle();
+  assert.equal(h.fetches.length, 4);
+  assert.doesNotMatch(h.text(), /store updated|Getting your total|Pay \$18\.99/i);
+  h.runNext();
+  await settle();
+  assert.equal(h.fetches.length, 5);
+  assert.equal(h.fetches.filter(f => /shop-review$/.test(f.url)).length, 1);
+  assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 1);
+});

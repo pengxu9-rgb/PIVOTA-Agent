@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { createRunner, guardedLookup, dial } = require('../src/guestBrowser/runner');
+const { createRunner, guardedLookup, dial, inspectWithPromotions } = require('../src/guestBrowser/runner');
 const { createBrowserServer } = require('../src/guestBrowser/server');
 const { validate, controlledNetwork, fetchPinned, PORTABLE, PARTNER } = require('../src/guestBrowser/storefront');
 const { isPrivateIpAddress } = require('../src/photoBackendClient');
@@ -522,4 +522,45 @@ test('rendered banners are a closed projection with no free-form merchant text o
     { kind: 'arbitrary' }, { kind: 'coupon', restrictions: ['SECRET'] }]) {
     assert.equal(await inspectPromotions(page(() => [malformed])), undefined);
   }
+});
+
+const inspectedUrl = origin + input.path;
+const bannerPage = evaluateAll => ({ url: () => inspectedUrl, locator: () => ({ filter: () => ({ evaluateAll }) }) });
+const inspectedProof = Object.freeze({ unit: 1450, variant: input.variant });
+
+test('a stalled promotion read returns the original proof well before a full inspection expires', { timeout: 1000 }, async () => {
+  let called = false;
+  const page = bannerPage(() => { called = true; return new Promise(() => {}); });
+  const result = await inspectWithPromotions(page, {}, inspectedUrl, inspectedProof, Date.now() + 2250);
+  assert.equal(called, true);
+  assert.equal(result, inspectedProof);
+});
+
+test('skip hints without slack and discard late offers even if the event loop ran the DOM callback first', async t => {
+  let now = 1000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+  let calls = 0;
+  const offers = [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive' }];
+  const page = bannerPage(() => { calls++; now += 20; return offers; });
+  const inspect = remaining => inspectWithPromotions(page, {}, inspectedUrl, inspectedProof, now + remaining);
+  assert.equal(await inspect(150), inspectedProof);
+  assert.equal(calls, 0);
+  assert.equal(await inspect(160), inspectedProof);
+  assert.deepEqual(await inspect(500), { ...inspectedProof, promotion_hints: offers });
+  assert.equal(calls, 2);
+  const overrun = bannerPage(() => { now += 2500; return offers; });
+  assert.equal(await inspectWithPromotions(overrun, {}, inspectedUrl, inspectedProof, now + 2250), inspectedProof);
+});
+
+test('optional timeouts and evaluation errors cannot hide a refused request, write or navigation', async () => {
+  const inspect = (page, state = {}) => inspectWithPromotions(page, state, inspectedUrl, inspectedProof, Date.now() + 2250);
+  const failed = bannerPage(() => { throw new Error('unavailable'); });
+  assert.equal(await inspect(failed), inspectedProof);
+  for (const key of ['armed', 'added']) await assert.rejects(inspect(failed, { [key]: true }), /guest_browser_refused/);
+  await assert.rejects(inspect({ ...failed, url: () => origin + '/elsewhere' }), /guest_browser_refused/);
+  const state = {};
+  const stalled = bannerPage(() => { state.refused = true; return new Promise(() => {}); });
+  await assert.rejects(inspect(stalled, state), /guest_browser_refused/);
 });

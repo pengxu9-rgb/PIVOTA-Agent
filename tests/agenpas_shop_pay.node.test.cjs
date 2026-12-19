@@ -120,7 +120,7 @@ function fakeShopPay(over = {}) {
 
 function app({ env = ENV_ON, reader = fakeReader(), shopPay = fakeShopPay(), now = NOW } = {}) {
   const a = express();
-  a.use(createAgenpasRouter({ reader, env, now: () => now, shopPay, limits: { ip: { capacity: 1000 }, shopPay: { capacity: 1000 }, shopCallback: { capacity: 1000 } } }));
+  a.use(createAgenpasRouter({ reader, env, now: typeof now === 'function' ? now : () => now, shopPay, limits: { ip: { capacity: 1000 }, shopPay: { capacity: 1000 }, shopCallback: { capacity: 1000 } } }));
   a.use((req, res) => res.status(404).json({ error: 'NOT_FOUND' }));
   return a;
 }
@@ -386,6 +386,28 @@ test('review accepts reconciled discounts, including a full shipping waiver, onl
   assert.equal(response.body.total_minor, 1899);
   assert.equal(response.body.promotion_breakdown.shipping_minor, 0);
   assert.deepEqual(merchant.calls.map(x => x.op), ['review']);
+});
+
+test('an itemized review needs a usable future deadline at response time, including after a slow merchant read', async () => {
+  const promotion_breakdown = require('../contracts/agenpaz-promotion-checkout-v1.json');
+  const checkout = { ...REVIEW, subtotal_minor: 1999, shipping_minor: 500, tax_minor: 100,
+    total_minor: 1899, promotion_breakdown };
+  for (const pay_by of [null, undefined, 0, '', 'invalid', '2099', '2027-02-29T00:00:00Z',
+    new Date(NOW - 1).toISOString(), new Date(NOW).toISOString(), new Date(NOW + 1).toISOString()]) {
+    let time = NOW;
+    const shopPay = fakeShopPay({ review: () => {
+      time += 1;
+      return { kind: 'ok', body: { ...checkout, pay_by } };
+    } });
+    const res = await request(app({ shopPay, now: () => time })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
+    assert.equal(res.status, 503, String(pay_by));
+    assert.doesNotMatch(res.text, /promotion_breakdown|Placeholder|checkout_fingerprint/);
+    assert.deepEqual(shopPay.calls.map(x => x.op), ['review']);
+  }
+  const shopPay = fakeShopPay({ review: () => ({ kind: 'ok', body: { ...REVIEW, pay_by: null } }) });
+  const legacy = await request(app({ shopPay })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
+  assert.equal(legacy.status, 200);
+  assert.equal(legacy.body.pay_by, null);
 });
 
 test('review requires the buyer session and excludes promotion data from the pay request', async () => {
@@ -784,4 +806,48 @@ test('L3: the escalation page opens only with the Shop Pay flag on', () => {
   const b = body('placing', { next_action: { kind: 'authenticate', url: 'https://merchant.example/checkouts/c/1' } });
   assert.equal(view(b).action.url, 'https://merchant.example/checkouts/c/1');
   assert.equal(view(b, { shopPay: false }).action, null);
+});
+
+test('a review poll shared across a tap on another instance carries age from the original read start', async () => {
+  const path = `/agenpas/api/p/${PID}`;
+  const poll = a => request(a).get(path).set('X-Agenpas-Link', token());
+  const payer = app();
+  let time = NOW;
+  let notifyStart, finish, onJoin;
+  const started = new Promise(resolve => { notifyStart = resolve; });
+  const pending = new Promise(resolve => { finish = resolve; });
+  let reads = 0;
+  const replica = app({ now: () => {
+    if (onJoin) { onJoin(); onJoin = null; }
+    return time;
+  }, reader: { async read() {
+    if (++reads === 1) {
+      notifyStart();
+      await pending;
+      return { kind: 'accepted', purchase: body('awaiting_buyer_authorization') };
+    }
+    return { kind: 'accepted', purchase: body('placing') };
+  } } });
+  const beforeTap = Promise.resolve(poll(replica));
+  await started;
+  assert.equal((await post(payer, payPath, TAP)).status, 202);
+  time += 3100;
+  const joined = new Promise(resolve => { onJoin = resolve; });
+  const afterTap = Promise.resolve(poll(replica));
+  await joined;
+  finish();
+  assert.equal((await beforeTap).headers['x-agenpas-review-age-ms'], undefined);
+  const shared = await afterTap;
+  assert.equal(shared.body.screen, 'shop_pay_review');
+  assert.equal(shared.headers['x-agenpas-review-age-ms'], '3100');
+  time += 100;
+  const cached = await poll(replica);
+  assert.equal(cached.headers['x-agenpas-review-age-ms'], '3200');
+  assert.equal(reads, 1, 'no extra hop for a shared read');
+  time += 2000;
+  const fresh = await poll(replica);
+  assert.equal(fresh.body.screen, 'placing');
+  assert.equal(fresh.headers['x-agenpas-review-age-ms'], undefined);
+  assert.equal((await poll(replica)).headers['x-agenpas-review-age-ms'], undefined);
+  assert.equal(reads, 2);
 });

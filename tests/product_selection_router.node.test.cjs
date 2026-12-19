@@ -177,7 +177,7 @@ test('open -> choose -> verified offer -> approve -> AgenPas checkout, across tw
   assert.equal(again.body.state, 'checkout');
 });
 
-test('picker shows a conditional notice only on a current matching quote, separate from approval', async () => {
+test('picker ignores agent-only promotions even on an exact verified quote', async () => {
   const f = fixture();
   const opened = await f.post(f.a, { action: 'open', token: f.launch() });
   const picked = await f.post(f.b, { action: 'select', version: opened.body.version, variant_id: '102' }, opened.body.session);
@@ -187,16 +187,12 @@ test('picker shows a conditional notice only on a current matching quote, separa
     offers: [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'exclusive' }] };
   const read = async () => (await f.post(f.b, { action: 'read' }, picked.body.session)).body;
   const shown = await read();
-  assert.match(shown.promotion_notice, /free shipping .*over \$59\.00/);
+  assert.equal(shown.state, 'verified_offer');
   assert.equal(shown.unit_minor, 4200);
-  assert.equal(shown.promotion, undefined);
+  assert.doesNotMatch(JSON.stringify(shown), /promotion|threshold_minor|free_shipping/);
   quote.promotion.private = 'sensitive';
-  const unsafe = await read();
-  assert.equal(unsafe.promotion_notice, undefined);
-  assert.doesNotMatch(JSON.stringify(unsafe), /sensitive/);
-  delete quote.promotion.private;
-  f.clock.t += 901000;
-  assert.equal((await read()).promotion_notice, undefined);
+  quote.promotion_notice = 'untrusted notice';
+  assert.doesNotMatch(JSON.stringify(await read()), /promotion|sensitive|untrusted notice/);
   assert.equal(f.calls.some(c => c[0] === 'approve'), false);
 });
 

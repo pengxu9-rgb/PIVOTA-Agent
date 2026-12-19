@@ -311,7 +311,7 @@ function shopPromotionBreakdown(body) {
  * The review the page may show, or null when it cannot be trusted whole: the store's money in one ISO currency, the
  * total present, the instrument's label, the fingerprint and terms version the tap must echo, the tap's deadline.
  */
-function shopReviewFor(body) {
+function shopReviewFor(body, nowMs) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const currency = typeof body.currency === 'string' && /^[A-Z]{3}$/.test(body.currency) ? body.currency : null;
   const total = minorOrNull(body.total_minor);
@@ -324,7 +324,10 @@ function shopReviewFor(body) {
   if (!currency || total === null || !label || !fingerprint || !terms) return null;
   const hasBreakdown = Object.hasOwn(body, 'promotion_breakdown');
   const promotion = hasBreakdown && shopPromotionBreakdown(body);
-  if (hasBreakdown && !promotion) return null;
+  // An itemized offer must still be usable when the merchant read finishes. Round-trip
+  // the backend's UTC timestamp so Date.parse cannot silently fix an invalid day.
+  if (hasBreakdown && (!promotion || !payBy || Date.parse(payBy) <= nowMs ||
+      (payBy !== body.pay_by && payBy.replace('.000Z', 'Z') !== body.pay_by))) return null;
   const src = body.ship_to && typeof body.ship_to === 'object' && !Array.isArray(body.ship_to) ? body.ship_to : {};
   const shipTo = {};
   for (const key of SHOP_SHIP_TO_KEYS) {
@@ -748,17 +751,20 @@ function createAgenpasRouter(deps = {}) {
   // has its own bucket) and never delays the poll that follows it. Nor does the poll of a page that draws no address (it does
   // not want it), or of a purchase whose address is null. `fresh`: never a kept answer, never one under way (a write judges
   // what the buyer saw against the purchase as it is now).
-  function readOnce(reader, claims, fixture, { wantsAddress = false, poll = false, fresh = false } = {}) {
+  function readOnce(reader, claims, fixture, { wantsAddress = false, poll = false, fresh = false, onShared } = {}) {
     const key = readKey(claims, fixture);
     const t = now();
     const hit = reads.get(key);
-    if (hit && !fresh && (hit.pending || (t - hit.at < READ_CACHE_MS && !(wantsAddress && hit.hadAddress)))) return hit.promise;
+    if (hit && !fresh && (hit.pending || (t - hit.at < READ_CACHE_MS && !(wantsAddress && hit.hadAddress)))) {
+      if (onShared) onShared(Math.max(0, t - hit.startedAt));
+      return hit.promise;
+    }
     if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) return Promise.resolve({ kind: 'throttled' });
     if (reads.size >= READ_CACHE_MAX_KEYS) {
       for (const [k, v] of reads) if (!v.pending && t - v.at >= READ_CACHE_MS) reads.delete(k);
       if (reads.size >= READ_CACHE_MAX_KEYS) reads.clear();
     }
-    const entry = { pending: true, at: t, promise: null, hadAddress: false, polledAt: poll && wantsAddress ? t : hit ? hit.polledAt : -Infinity };
+    const entry = { pending: true, startedAt: t, at: t, promise: null, hadAddress: false, polledAt: poll && wantsAddress ? t : hit ? hit.polledAt : -Infinity };
     const reading = (async () => {
       try {
         return reader && typeof reader.read === 'function' ? await reader.read(claims) : { kind: 'unavailable', code: 'no_reader' };
@@ -885,10 +891,18 @@ function createAgenpasRouter(deps = {}) {
     }
     if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'api', 'rate_limited_token');
     const fixture = fixturesFor(req, env);
-    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, { wantsAddress: config.shipTo(env) && drawsShipTo(req), poll: true });
+    let sharedAgeMs = null;
+    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, {
+      wantsAddress: config.shipTo(env) && drawsShipTo(req), poll: true, onShared(age) { sharedAgeMs = age; },
+    });
     if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
       const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
+      // Another instance may have accepted Pay after this read began. Give the page
+      // only the age at poll start, including time spent in flight before the poll.
+      if (view.screen === 'shop_pay_review' && sharedAgeMs !== null) {
+        res.setHeader('X-Agenpas-Review-Age-Ms', String(sharedAgeMs));
+      }
       log('info', { surface: 'api', outcome: 'served', state: view.state, screen: view.screen });
       return res.status(200).json(view);
     }
@@ -1428,7 +1442,7 @@ function createAgenpasRouter(deps = {}) {
       answer = { kind: 'unavailable', code: 'threw' };
     }
     if (answer && answer.kind === 'ok') {
-      const review = shopReviewFor(answer.body);
+      const review = shopReviewFor(answer.body, now());
       if (!review) return shopUnavailable(res, surface, 'review_unusable');
       log('info', { surface, outcome: 'served' });
       return res.status(200).json(review);

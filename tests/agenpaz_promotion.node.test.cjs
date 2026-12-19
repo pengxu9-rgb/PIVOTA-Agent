@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readPromotion, promotionNotice } = require('../src/services/agenpazPromotion');
+const { readPromotion, promotionFields, GUIDANCE } = require('../src/services/agenpazPromotion');
 
 const shipping = { kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive', restrictions: ['region'] };
 const sample = { status: 'conditional', checkout_verified: false, currency: 'USD', offers: [shipping] };
@@ -51,35 +51,19 @@ test('a malformed entry invalidates the entire promotion hint', () => {
   }
 });
 
-test('hosted notices keep threshold boundaries and qualifications explicit', () => {
-  const notice = offer => promotionNotice(withOffer(offer), 'USD').promotion_notice;
-  assert.match(notice(shipping), /advertises free shipping .*\$59\.00 or more, select regions/);
-  assert.match(notice(shipping), /Discounts, destination and delivery method .* Unconfirmed at checkout\./);
-  assert.match(notice({ ...shipping, boundary: 'exclusive' }), /over \$59\.00/);
-  assert.match(notice({ ...shipping, boundary: 'unknown' }), /exact cutoff unconfirmed/);
-  assert.match(notice({ kind: 'percent_off', percent_bps: 1250, minimum_quantity: 3, restrictions: ['code'] }),
-    /12\.5% off .*minimum quantity 3, code required/);
-  assert.match(notice({ kind: 'amount_off', amount_minor: 5 }), /\$0\.05 off/);
-  for (const offer of [{ kind: 'gift' }, { kind: 'cashback' }, { kind: 'percent_off', restrictions: ['up_to'] },
-    { kind: 'amount_off', restrictions: ['noncash'] }]) {
-    assert.doesNotMatch(notice({ ...offer, amount_minor: 550, percent_bps: 1000 }), /\$|%/);
-  }
-  assert.deepEqual(promotionNotice(sample, 'JPY'), {});
-  assert.deepEqual(promotionNotice({ ...sample, currency: 'JPY' }, 'JPY'), {});
+test('only the MCP response carries conditional terms, including the unchanged guidance', () => {
+  const fixture = require('../contracts/agenpaz-promotion-v1.json');
+  assert.deepEqual(promotionFields(fixture, 'USD'), { promotion: fixture });
+  assert.deepEqual(promotionFields(fixture, 'JPY'), {});
+  assert.match(GUIDANCE, /Store promotions are conditional/);
+  assert.match(GUIDANCE, /Check the final delivered total with the buyer/);
 });
 
-test('a pre-discount gap never suggests changing a cart or promises shipping at the boundary', () => {
-  const notice = (value, boundary = 'inclusive', extra = {}) => promotionNotice(withOffer({
-    kind: 'free_shipping', threshold_minor: 5900, boundary, ...extra,
-  }), 'USD', value).promotion_notice;
-  assert.match(notice(5500), /\$4\.00 below that minimum before discounts/);
-  assert.match(notice(5899), /\$0\.01 below/);
-  assert.match(notice(5900, 'exclusive'), /\$0\.01 below/);
-  for (const text of [notice(5900), notice(5901), notice(5900, 'unknown'), notice(5500, 'unknown'),
-    notice(5500, 'inclusive', { restrictions: ['exclusions'] }), notice(5500, 'inclusive', { restrictions: ['region'] }),
-    notice(NaN), notice(null)]) {
-    assert.doesNotMatch(text, /below|qualif(y|ied)|add /i);
-    assert.match(text, /Unconfirmed/);
+test('buyer assets have no binding for conditional notices, including responses from older instances', () => {
+  const fs = require('node:fs');
+  for (const file of ['selection/assets/select.js', 'basket/assets/basket.js', 'agenpas/assets/app.js']) {
+    const js = fs.readFileSync(require.resolve('../src/' + file), 'utf8');
+    assert.doesNotMatch(js, /promotion_notice|store advertises|below that minimum|unconfirmed at checkout/i);
   }
 });
 

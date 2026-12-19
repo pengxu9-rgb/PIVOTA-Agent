@@ -56,7 +56,6 @@ const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
-const { promotionNotice } = require('../services/agenpazPromotion');
 
 const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
 const PAGE_PATH_RE = /^\/agenpaz\/s\/(sel_[0-9a-f]{24})$/;
@@ -145,7 +144,6 @@ const PAGE_HTML = `<!doctype html>
         <p id="hint" hidden></p>
         <div id="groups"></div>
         <p id="notice" hidden role="alert"></p>
-        <p id="promotion" hidden role="status"></p>
         <div id="summary">
           <div aria-live="polite" aria-atomic="true">
             <div class="barline">
@@ -426,12 +424,9 @@ function createSelectionRouter(deps = {}) {
     const quote = isPlainObject(row.data) && isPlainObject(row.data.quote) ? row.data.quote : null;
     const nowS = Math.floor(now() / 1000);
     if (row.phase === 'verified' && quote && row.offer_expires_at > nowS) {
-      const choice = product.choices.find(c => c.id === quote.variant_id);
       return {
         ...common, state: 'verified_offer', variant_id: quote.variant_id,
-        option: choice?.title || quote.variant_title,
-        ...(choice?.available && choice.amount === quote.unit_minor
-          ? promotionNotice(quote.promotion, quote.currency, quote.unit_minor) : {}),
+        option: (product.choices.find((c) => c.id === quote.variant_id) || {}).title || quote.variant_title,
         unit_minor: quote.unit_minor, currency: quote.currency, quantity: 1, offer_expires_at: row.offer_expires_at,
       };
     }

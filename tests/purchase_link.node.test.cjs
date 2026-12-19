@@ -501,6 +501,11 @@ test('direct and hosted previews preserve conditional offers separately from pri
     available: true, product_name: 'Sample', observed_price_minor: 1234 };
   for (const hosted of [false, true]) {
     const context = { ...session, hosted_purchase: hosted };
+    const listed = await rpc(null, {}, context);
+    const { GUIDANCE } = require('../src/services/agenpazPromotion');
+    for (const name of ['read_storefront_product', 'prepare_purchase']) {
+      assert.ok(listed.find(tool => tool.name === name).description.includes(GUIDANCE.trim()), name);
+    }
     state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
     const terms = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: 'offer-v1' } : {};
     for (const [operation, args, fields] of [

@@ -1633,7 +1633,8 @@
       referrerPolicy: 'no-referrer',
     }).then(readJson).then(function (r) {
       ui.shopReviewBusy = false;
-      if (r.status === 200 && r.body && Number.isSafeInteger(r.body.total_minor) && typeof r.body.currency === 'string') {
+      if (r.status === 200 && r.body && Number.isSafeInteger(r.body.total_minor) && typeof r.body.currency === 'string' &&
+          (!r.body.promotion_breakdown || (typeof r.body.pay_by === 'string' && Date.parse(r.body.pay_by) > Date.now()))) {
         ui.shopReview = r.body;
       } else if (r.status === 410) {
         showExpired(r.body && r.body.link_ttl_minutes);
@@ -1879,14 +1880,14 @@
     if (view.screen !== ui.lastScreen) {
       ui.waitingKind = null;
       ui.lastScreen = view.screen;
-      // A Shop Pay step left behind: nothing of it is kept (a review is read again whenever it is offered again).
+      // Forget the previous step, keeping the accepted tap time across placing
+      // until a newer review is actually offered.
       ui.shopLink = null;
       ui.shopWaiting = false;
       ui.shopMessage = null;
       ui.shopReview = null;
       ui.shopReviewFailed = false;
       ui.shopPaid = false;
-      ui.shopAcceptedAt = null;
     }
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
@@ -2320,6 +2321,7 @@
     ui.inFlight = true;
     ui.lastPollAt = Date.now();
     var startedAt = ui.lastPollAt;
+    var acceptedAt = ui.shopAcceptedAt;
     fetch('/agenpas/api/p/' + match[1], {
       method: 'GET',
       headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
@@ -2328,7 +2330,8 @@
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
       var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
-      return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after }; });
+      var sharedAge = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Agenpas-Review-Age-Ms') : null;
+      return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after, sharedAge: sharedAge }; });
     }).then(function (r) {
       ui.inFlight = false;
       ui.lastPollAt = Date.now(); // POLL_MIN counts from the answer: the server then never sees two reads closer than that
@@ -2338,6 +2341,15 @@
         return;
       }
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
+        if (ui.shopAcceptedAt !== null && r.body.screen === 'shop_pay_review') {
+          // Ignore a poll already in flight on Pay, or a read another instance
+          // started before Pay. Compare elapsed times only, never server clocks.
+          if (acceptedAt !== ui.shopAcceptedAt || (r.sharedAge != null && !(startedAt - acceptedAt > Number(r.sharedAge)))) {
+            schedule(r.body.poll_after_seconds);
+            return;
+          }
+          ui.shopAcceptedAt = null;
+        }
         syncConsent(r.body);
         trackAddressStep(r.body);
         var json = viewKey(r.body);
@@ -2346,10 +2358,8 @@
         var changed = followAddressNote(r.body) || json !== ui.lastJson;
         // A changed, unsent checkout can return to review between polls. Only a fresh
         // owner read after the accepted tap can offer it again. Never repeat a POST.
-        if (ui.shopPaid && ui.shopAcceptedAt !== null && startedAt > ui.shopAcceptedAt &&
-            r.body.screen === 'shop_pay_review') {
+        if (ui.shopPaid && r.body.screen === 'shop_pay_review') {
           ui.shopPaid = false;
-          ui.shopAcceptedAt = null;
           ui.shopReviewFailed = false;
           loadShopReview('The store updated your checkout. Review it before paying.');
           changed = true;

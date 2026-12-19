@@ -16,6 +16,8 @@ const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNe
 const DEFAULT_MAX_ACTIVE = 4;
 const DEFAULT_MAX_HELD = 4;
 const HEALTH_TTL_MS = 30000;
+const HINT_BUDGET_MS = 100;
+const INSPECT_RESERVE_MS = 150;
 
 function dial(value, fallback) {
   const n = Number(value);
@@ -52,6 +54,26 @@ function launchOptions(transport, executablePath, timeout = 1800) {
 }
 
 const CONTEXT_OPTIONS = Object.freeze({ serviceWorkers: 'block', acceptDownloads: false, userAgent: DECLARED_USER_AGENT });
+
+// The required product proof has already met the inspection deadline. Never
+// give an optional DOM evaluation the rest of the RPC. Closing this inspection's
+// browser in run() also interrupts a pending evaluation after a timeout.
+async function inspectWithPromotions(page, state, url, proof, deadline) {
+  const now = Date.now();
+  const until = Math.min(now + HINT_BUDGET_MS, deadline - INSPECT_RESERVE_MS);
+  if (until <= now) return proof;
+  let timer;
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, until - now); });
+    const hints = await Promise.race([inspectPromotions(page), timeout]);
+    // Timing out drops only the hints. A refused request, write or navigation
+    // during the read still invalidates the inspection.
+    check(!state.refused && !state.armed && !state.added && page.url() === url);
+    return hints && Date.now() < until ? { ...proof, promotion_hints: hints } : proof;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function createRunner({
   partner = false, chromium, fetchResource = fetchPinned, leaseMs = 30000, executablePath,
@@ -130,10 +152,8 @@ function createRunner({
       }
       const { proof, store, button, quantityControl } = await product(page, state, input);
       check(!state.refused && Date.now() < deadline);
-      if (action === 'inspect' && input.promotion_hints === true && Date.now() + 150 < deadline) {
-        const hints = await inspectPromotions(page);
-        check(!state.refused && !state.armed && !state.added && page.url() === origin + input.path && Date.now() < deadline);
-        if (hints) return { ...proof, promotion_hints: hints };
+      if (action === 'inspect' && input.promotion_hints === true) {
+        return await inspectWithPromotions(page, state, origin + input.path, proof, deadline);
       }
       if (!write) return proof;
       check(store === input.store && proof.unit === input.unit);
@@ -256,4 +276,4 @@ function createRunner({
   return { run, takeSession, health, capacity };
 }
 
-module.exports = { createRunner, launchOptions, guardedLookup, publicPins, dial, CONTEXT_OPTIONS };
+module.exports = { createRunner, launchOptions, guardedLookup, publicPins, dial, CONTEXT_OPTIONS, inspectWithPromotions };

@@ -72,7 +72,6 @@ const config = require('./config');
 const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken } = require('./token');
 const { SelectionUnavailable, StoreUnavailable, shopifyOptions } = require('../selection/productOptions');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
-const { promotionNotice } = require('../services/agenpazPromotion');
 
 // A store read that never got an answer: our timeout, or the network (DNS, a refused or reset connection, TLS).
 // Undici wraps the cause ("fetch failed" -> cause.code), so the chain is walked a few links deep.
@@ -409,9 +408,6 @@ function createBasketRouter(deps = {}) {
       })),
       variant_id: variant, option: choice ? choice.title : null,
       ...(priced && priced.variant_id === variant ? { unit_minor: priced.unit_minor } : {}),
-      ...(priced && priced.variant_id === variant && priced.quantity === x.line.quantity
-        && choice?.available && choice.amount === priced.unit_minor && check.checked_until > seconds()
-        ? promotionNotice(priced.promotion, check.currency, check.parts?.items_minor) : {}),
     };
   }
 
