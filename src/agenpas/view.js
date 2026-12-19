@@ -36,6 +36,8 @@
  */
 
 const { isAllowedHostedUrl } = require('./hostedUrl');
+const { hasA2aMarker, conflictsWithCompletion } = require('../services/orderTracking');
+const { normalize: normalizePath } = require('node:path').posix;
 const { ACTION_KIND: SHIPPING_STEP, STATE: SHIPPING_STATE, readAddressRequest } = require('./shippingAddress');
 const { productImageUrlFor } = require('./productImage');
 
@@ -983,6 +985,25 @@ function isoOrNull(value, nowMs) {
   return { iso: new Date(t).toISOString(), past: t <= nowMs };
 }
 
+function containsCardNumber(text) {
+  // Match the ledger's Luhn check without rejecting every long numeric order ID.
+  const candidates = text.match(/(?<!\d)\d(?:[ +\-]?\d){13,18}(?!\d)/g) || [];
+  return candidates.some(candidate => {
+    const digits = candidate.replace(/\D/g, '');
+    let sum = 0;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      const n = Number(digits[i]) * ((digits.length - i) % 2 ? 1 : 2);
+      sum += n > 9 ? n - 9 : n;
+    }
+    return sum % 10 === 0;
+  });
+}
+
+function inspectOrderUrl(value) {
+  const decoded = decodeURIComponent(value);
+  return (/%[0-9a-f]{2}/i.test(decoded) ? decodeURIComponent(decoded) : decoded).normalize('NFKC');
+}
+
 function merchantOrderUrlAllowed(url, merchantDomain) {
   if (typeof url !== 'string' || url.length > 2048 || !merchantDomain) return false;
   // Refuse a malformed authority before the URL parser can repair it (empty user info,
@@ -992,7 +1013,15 @@ function merchantOrderUrlAllowed(url, merchantDomain) {
   if (!authority) return false;
   let u;
   try {
+    encodeURI(url); // Reject lone surrogates before URL replaces them.
     u = new URL(url);
+    const decoded = inspectOrderUrl(url);
+    if (containsCardNumber(decoded) ||
+        /[?&#;](?:[di]?cv[cvn]2?|davv|dtvc|[df]?pan|card[_-]?number|security[_-]?code|(?:token|payment)?cryptogram)=/i.test(decoded)) return false;
+    const path = normalizePath(inspectOrderUrl(u.pathname).replace(/\\/g, '/')).toLowerCase();
+    if (/\/(?:cart|basket|pay|payment|payments)(?:\/|$)/.test(path)) return false;
+    if (/\/checkouts?(?:\/|$)/.test(path) &&
+        !/\/(?:thank[-_]you|order-received|order-status|status|confirmation)(?:\/|$)/.test(path)) return false;
   } catch {
     return false;
   }
@@ -1207,10 +1236,7 @@ function buildView(body, {
       .find((v) => typeof v === 'string');
     // Keep the receipt on contradictory responses, but never disclose a private merchant
     // destination if either part of the read indicates a hold or an unfinished payment.
-    const linkBlocked = rail === 'a2a' && (
-      [src.rail_state, detail.state].some(v => v != null && v !== 'completed') ||
-      [src, detail].some(v => v.reconciliation_required === true || v.retry_allowed === false ||
-        v.next_action || v.buyer_step || v.buyer_action || v.hosted_url));
+    const linkBlocked = hasA2aMarker(src, purchaseId) && (rail !== 'a2a' || conflictsWithCompletion(src));
     order = {
       reference: refRaw ? refRaw.trim() : null,
       status_url: !linkBlocked && merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,

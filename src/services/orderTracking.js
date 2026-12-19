@@ -61,20 +61,33 @@ function scalars(obj, fields) {
   return result;
 }
 
+// A conflicting rail must not turn off A2A privacy checks.
+function hasA2aMarker(out, purchaseId) {
+  return out.rail === 'a2a' || out.detail?.rail === 'a2a' ||
+    [out.rail_purchase_id, out.detail?.id, out.purchase_id, purchaseId].some(id => typeof id === 'string' && id.startsWith('ap_'));
+}
+
+function conflictsWithCompletion(out) {
+  return [out, out.detail].filter(record).some(v =>
+    (v.rail != null && v.rail !== 'a2a') ||
+    [v.state, v.status, v.rail_state].some(s => s != null && s !== 'completed') ||
+    v.reconciliation_required === true || v.retry_allowed === false ||
+    v.next_action || v.buyer_step || v.buyer_action || v.action || v.card_choice ||
+    v.card_choice_required || v.hosted_url || v.requires_action || v.shipping_address_required);
+}
+
 // Called after the existing owner read, hold check and link mint, on both start replay and get_order.
 function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   const raw = out.tracking;
   delete out.tracking;
   if (record(out.detail)) delete out.detail.tracking;
-  if (out.rail !== 'a2a') return out;
+  if (!hasA2aMarker(out)) return out;
   for (const obj of [out, out.detail].filter(record)) {
     delete obj.merchant_order_status_url;
     delete obj.merchant_order_url;
   }
-  if (!enabled || out.state !== 'completed' || out.status !== 'completed' || out.rail_state !== 'completed' ||
-      out.detail?.state !== 'completed' || (out.detail.rail && out.detail.rail !== 'a2a') ||
-      [out, out.detail].some(v => v.reconciliation_required === true || v.retry_allowed === false ||
-        v.next_action || v.buyer_step || v.buyer_action || v.action || v.card_choice || v.hosted_url)) return out;
+  if (!enabled || out.rail !== 'a2a' || out.state !== 'completed' || out.status !== 'completed' ||
+      out.rail_state !== 'completed' || out.detail?.state !== 'completed' || conflictsWithCompletion(out)) return out;
   const projected = scalars(out, ['order_id', 'purchase_id', 'status', 'source', 'state',
     'created_at', 'poll_after_seconds', 'order_reference', 'agenpas_url']);
   const amounts = scalars(out.totals, ['currency', 'our_price_minor', 'quoted_total_minor', 'final_total_minor',
@@ -98,4 +111,4 @@ function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   return projected;
 }
 
-module.exports = { trackingSummary, projectOrderTracking };
+module.exports = { trackingSummary, projectOrderTracking, hasA2aMarker, conflictsWithCompletion };

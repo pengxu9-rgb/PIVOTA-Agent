@@ -55,11 +55,18 @@ test('the confirmation keeps only a vetted generic store-order link', () => {
   const body = receipt();
   body.detail.merchant_order_status_url = 'https://orders.merchant.example:443/confirmed?key=abc';
   assert.equal(project(body).order.status_url, 'https://orders.merchant.example/confirmed?key=abc');
+  const signed = 'https://merchant.example/checkouts/cn/abc/thank-you?key=abc%2F123%3D';
+  body.detail.merchant_order_status_url = signed;
+  assert.equal(project(body).order.status_url, signed);
   for (const value of [
     undefined, 'http://merchant.example/1', 'https://merchant.example.evil.example/1', 'https://merchant.example:8443/',
     'https://me@merchant.example/', 'https://@merchant.example/', 'https://merchant.example:/', 'https:/merchant.example',
     'https://[bad/', 'https://.merchant.example', 'https://foo..merchant.example', 'https://merchant.example\\@elsewhere',
     'https://merch\tant.example/', 'https://merch%61nt.example/', 'https://merchant.example/a%xy',
+    'https://merchant.example/cart/100:1?checkout', 'https://merchant.example/en-US/%63art/100:1',
+    'https://merchant.example/checkout?pay', 'https://merchant.example/checkouts/cn/abc/payment',
+    'https://merchant.example/orders/a?cvv=123', 'https://merchant.example/orders/a?cvv%3D123',
+    'https://merchant.example/orders/a?key=4111%201111%201111%201111', 'https://merchant.example/\ud800',
   ]) {
     body.detail.merchant_order_status_url = value;
     assert.equal(project(body).order.status_url, null, value);
@@ -128,10 +135,27 @@ test('receipt link and tracking coverage do not depend on a partner reference', 
 
 test('a contradictory hold or unfinished rail hides the destination even on a completed envelope', () => {
   for (const change of [{reconciliation_required: true}, {retry_allowed: false}, {state: 'paying'},
-    {next_action: {kind: 'approval'}}]) {
+    {next_action: {kind: 'approval'}}, {action: {kind: 'approval'}}, {card_choice: {}}, {card_choice_required: {}},
+    {status: 'paying'}, {rail_state: 'paying'}, {rail: 'shop_pay'}, {rail: 'reap', reconciliation_required: true}]) {
     const body = receipt();
     Object.assign(body.detail, change);
     assert.equal(project(body).order.status_url, null);
   }
   assert.equal(project({ ...receipt(), rail_state: 'paying' }).order.status_url, null);
+  assert.equal(project({ ...receipt(), status: 'pending' }).order.status_url, null);
+  assert.equal(project({ ...receipt(), action: {kind: 'approval'} }).order.status_url, null);
+});
+
+test('conflicting rail markers cannot expose a private A2A link to the agent', () => {
+  const { projectOrderTracking } = require('../src/services/orderTracking');
+  for (const enabled of [false, true]) {
+    const body = receipt();
+    body.rail = 'shop_pay';
+    body.detail.rail = 'a2a';
+    body.merchant_order_url = body.detail.merchant_order_status_url;
+    body.tracking = rawCases[0];
+    assert.equal(project(body).order.status_url, null);
+    const answer = projectOrderTracking(body, enabled, { orderRead: true });
+    assert.doesNotMatch(JSON.stringify(answer), /merchant_order_(status_)?url|store_link/);
+  }
 });

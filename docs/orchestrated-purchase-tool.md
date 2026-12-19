@@ -174,6 +174,10 @@ The confirmation page always shows purchase facts only, even if the buyer reopen
 after delivery. A shipping charge is a payment fact. Never render a shipment state,
 package card, delivery estimate or unavailable message on confirmation or preview.
 A vetted generic store order link may still be present on the buyer’s receipt.
+On A2A, conflicting payment states or payment providers, reconciliation holds and
+pending buyer actions suppress this link even if the outer receipt says completed.
+The receipt can show a safe link without a checkout reference. Keep the destination
+private when answering in chat or replaying a purchase.
 
 A2A can return a checkout reference that differs from the number in the store email.
 Use **Checkout reference** for this untyped value, even if it looks numeric. Never
