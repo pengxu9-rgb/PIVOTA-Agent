@@ -32621,7 +32621,12 @@ function getUcpLiveSearchReader() {
 // The lean search answer's options (mcp-server/src/recallServeDoor.js). Its live prices are the ones the door's own
 // search overlay already read (overlayLiveMerchantSearchPrices, UCP_LIVE_SEARCH_READ_TOP_K): it makes no read itself.
 function recallServeOptions() {
-  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext };
+  // Keep one adapter per surface so a source outage opens its breaker across searches.
+  // Each source checks its own flag per call, after the recall agent allowlist.
+  const extraSources = [
+    require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
+  ];
+  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext, extraSources };
 }
 
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader
