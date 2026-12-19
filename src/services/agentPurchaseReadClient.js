@@ -28,6 +28,7 @@
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 
+const { historyQuery, historyPage } = require('./recentOrderHistory');
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
 // `pp_` is the rail-neutral id; `rp_` (Reap) and `ap_` (the A2A token rail) are rail purchase ids, which the
 // backend read also accepts (and heals their parent on first read). Kept identical to
@@ -91,11 +92,7 @@ function createAgentPurchaseReadClient(deps = {}) {
     return out;
   }
 
-  /** Read one purchase the calling agent + buyer own. Resolves a `{ kind, ... }`; never throws. */
-  async function getPurchase(purchaseId) {
-    if (typeof purchaseId !== 'string' || !AGENT_PURCHASE_ID_RE.test(purchaseId)) {
-      return { kind: KIND.notFound, code: 'invalid_id' };
-    }
+  async function read(path, history = false) {
     const headers = requestHeaders();
     if (!headers) {
       log('info', { outcome: KIND.unauthenticated });
@@ -106,13 +103,18 @@ function createAgentPurchaseReadClient(deps = {}) {
       return { kind: KIND.unavailable, code: 'unconfigured' };
     }
 
+    if (history) {
+      // Exactly one agent key and one verified buyer credential.
+      delete headers.Authorization;
+      headers['Cache-Control'] = 'no-store';
+    }
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let status;
     let body;
     try {
-      const res = await fetchImpl(`${baseUrl}${AGENT_PURCHASES_PATH}/${purchaseId}`, {
+      const res = await fetchImpl(`${baseUrl}${AGENT_PURCHASES_PATH}/${path}`, {
         method: 'GET', headers, signal: controller.signal, redirect: 'error',
       });
       status = Number(res && res.status);
@@ -131,6 +133,30 @@ function createAgentPurchaseReadClient(deps = {}) {
       clearTimeout(timer);
     }
 
+    return { status, body };
+  }
+
+  // Never treat a disabled route, missing parent, timeout or malformed page
+  // as an empty history. The backend groups invalid and foreign cursors.
+  async function listRecentOrders(input) {
+    const query = historyQuery(input);
+    if (!query) return { kind: 'invalid' };
+    const result = await read('history/recent?' + new URLSearchParams(query), true);
+    if (result.kind) return result;
+    if (result.status === 401) return { kind: 'rejected' };
+    if (result.status === 400) return { kind: 'invalid' };
+    const page = result.status === 200 && historyPage(result.body, query);
+    return page ? { kind: KIND.accepted, page } : { kind: KIND.unavailable };
+  }
+
+  /** Read one purchase the calling agent + buyer own. Resolves a `{ kind, ... }`; never throws. */
+  async function getPurchase(purchaseId) {
+    if (typeof purchaseId !== 'string' || !AGENT_PURCHASE_ID_RE.test(purchaseId)) {
+      return { kind: KIND.notFound, code: 'invalid_id' };
+    }
+    const result = await read(purchaseId);
+    if (result.kind) return result;
+    const { status, body } = result;
     if (status === 200) {
       if (isPlainObject(body) && typeof body.state === 'string'
         && (body.purchase_id === purchaseId || body.rail_purchase_id === purchaseId)
@@ -158,7 +184,7 @@ function createAgentPurchaseReadClient(deps = {}) {
     return { kind: KIND.unavailable, code, http_status: status };
   }
 
-  return { getPurchase, timeoutMs };
+  return { getPurchase, listRecentOrders, timeoutMs };
 }
 
 module.exports = {

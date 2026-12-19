@@ -307,3 +307,49 @@ test('mixed token and card diagnostics avoid merchant blame and preserve reconci
     assert.equal(outcome('money_result_seen', code).outcome_unknown, true);
   }
 });
+
+test('receipt inventory and execution reject conflicting identities or deployments even with a valid rollout', () => {
+  const bridge = require('../src/services/mcpPurchaseIdentity');
+  const env = { AGENPAZ_ORDER_HISTORY_ENABLED: '1', MCP_AGENT_ROLLOUT_JSON: '[["app","custom","pilot_open",60]]' };
+  const auth = { auth_mode: 'api_key', agent_id: 'app', raw_token: 'key' };
+  const headers = { 'x-agent-api-key': 'key', 'x-agent-user-jwt': 'jwt' };
+  const session = {
+    agent_id: 'app', acp_session_id: 's', user_ref: 'u', claims: { iss: 'https://id.example', sub: 'buyer' },
+    identity_diagnostics: { verified: true },
+  };
+  for (const method of ['tools/list', 'tools/call']) {
+    const req = { headers, invokeAuth: auth, body: { method, params: { name: 'list_recent_orders' } } };
+    const allowed = (context = {}, overrides = {}) => bridge.withPurchaseIdentity(
+      { door: 'mcp', outcome: { mode: 'disabled' }, req, session, ...context },
+      () => bridge.recentOrdersAllowed(), { ...env, ...overrides });
+    assert.equal(allowed(), true);
+    assert.equal(bridge.recentOrdersAllowed(), false);
+    for (const door of ['ucp_mcp', 'host_commerce_mcp', 'public_mcp']) assert.equal(allowed({ door }), false);
+    for (const bad of [
+      { syntheticCaller: { mode: 'observe' } },
+      { invokeAuth: { ...auth, auth_degraded: true } },
+      { headersDistinct: { 'x-agent-user-jwt': ['jwt', 'jwt'] } },
+      { headersDistinct: { 'x-agent-api-key': ['key', 'key'] } },
+      { headers: { ...headers, 'x-agent-api-key': 'key,key' } },
+      { headers: { ...headers, 'x-api-key': 'key' } },
+    ]) assert.equal(allowed({ req: { ...req, ...bad } }), false);
+    for (const bad of [
+      { agent_id: 'other' }, { acp_session_id: '' }, { identity_diagnostics: { verified: false } },
+      { identity_diagnostics: { verified: true, issuer_binding: { agent_id: 'app', iss: 'other' } } },
+    ]) assert.equal(allowed({ session: { ...session, ...bad } }), false);
+    assert.equal(allowed({}, { PIVOTA_ENV: 'sandbox' }), false);
+    assert.equal(allowed({}, { AGENPAZ_ORDER_HISTORY_ENABLED: 'true' }), false);
+  }
+});
+
+test('receipt enumeration is rate limited and never consumes the known-ID recovery exception', () => {
+  const profile = { agent: 'receipt_app', bucket: 'u', mode: 'pilot', pilot: true, checkout: true, rpm: 1 };
+  const call = (name, door = 'mcp', p = profile) => admit(p,
+    { method: 'tools/call', params: { name, arguments: name === 'get_order' ? { order_id: 'pp_' + '1'.repeat(24) } : {} } },
+    door, { info() {} }, Date.now());
+  assert.equal(call('list_recent_orders', 'ucp_mcp'), 'deny');
+  assert.equal(call('list_recent_orders', 'mcp', { ...profile, pilot: false }), 'deny');
+  assert.equal(call('list_recent_orders'), null);
+  assert.equal(call('list_recent_orders'), 'throttle');
+  assert.equal(call('get_order'), null);
+});

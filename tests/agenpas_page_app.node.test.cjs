@@ -678,8 +678,38 @@ test('completed with the order number withheld: "Your order is placed", the tota
   await settle();
   assert.match(h.text(), /Your order is placed/);
   assert.match(h.text(), /Your order number is in the store's confirmation email\./);
+  assert.doesNotMatch(h.text(), /Checkout reference|may be different/);
   assert.match(h.text(), /\$22\.97/);
   assert.equal(h.pollTimers().length, 0);
+});
+
+test('A2A references are labelled by source, never by their spelling, and the other rails keep their label', async () => {
+  const { projectPurchaseView } = require('../src/agenpas/view');
+  for (const [rail, prefix, reference] of [
+    ['a2a', 'ap_', 'QX42AB8N'], ['a2a', 'ap_', '1234'], ['a2a', 'ap_', '#1234'], ['a2a', 'ap_', null],
+    ['shop_pay', 'sp_', '1234'], ['reap', 'rp_', 'QX42AB8N'],
+  ]) {
+    const purchaseId = prefix + PID.slice(3);
+    const body = projectPurchaseView({
+      state: 'completed', rail, rail_purchase_id: purchaseId, order_reference: reference,
+      totals: { currency: 'USD', final_total_minor: 2297 },
+      detail: { id: purchaseId, merchant_domain: 'merchant.example', state: 'completed' },
+    }, { purchaseId, now: T0 });
+    const h = harness({ pathname: '/agenpaz/p/' + purchaseId, answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.match(h.text(), /Your order is placed/);
+    assert.equal(h.pollTimers().length, 0);
+    if (rail === 'a2a' && reference) {
+      assert.ok(h.text().includes('Checkout reference ' + reference));
+      assert.match(h.text(), /The store’s order number may be different\. Check your confirmation email\./);
+      assert.doesNotMatch(h.text(), /Order number /);
+    } else {
+      assert.doesNotMatch(h.text(), /Checkout reference|may be different/);
+      if (reference) assert.ok(h.text().includes('Order number ' + reference));
+      else assert.doesNotMatch(h.text(), /Order number/);
+    }
+  }
 });
 
 // ---- terms and privacy consent (AGENPAS_CONSENT_ENABLED; the API sends `consent`) ------------------------------
@@ -3041,4 +3071,40 @@ test('a browser poll already in flight when Pay is accepted cannot bring back th
   assert.equal(h.fetches.length, 5);
   assert.equal(h.fetches.filter(f => /shop-review$/.test(f.url)).length, 1);
   assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 1);
+});
+
+test('confirmation never renders shipping status, even if a response includes shipment data', async () => {
+  const order = { reference: '#1001', status_url: 'https://merchant.example/orders/1001', total_unparsed: false };
+  const completed = view({
+    state: 'completed', screen: 'done', terminal: true, action: null, poll_after_seconds: null, order,
+    amounts: { final_total_minor: 2297 },
+  });
+  async function render(body) {
+    const h = harness({ answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.equal(h.fetches.length, 1);
+    assert.equal(h.pollTimers().length, 0);
+    const links = h.app.all(n => n.tagName === 'A');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href, order.status_url);
+    assert.equal(links[0].rel, 'noopener noreferrer');
+    return h.text();
+  }
+  const expected = await render(completed);
+  assert.match(expected, /Your order is placed/);
+  assert.match(expected, /#1001/);
+  assert.match(expected, /View your order at merchant\.example/);
+  assert.doesNotMatch(expected, /tracking|shipment|delivery|shipping status|in transit|delivered|returned|exception|carrier/i);
+  for (const coverage of ['store_link', 'receipt_only', 'automatic']) {
+    for (const status of ['delivered', 'returned', 'exception', 'in_transit']) {
+      const tracking = {
+        order_state: 'placed', coverage, delivery_summary: coverage === 'automatic' ? status : 'unknown',
+        freshness: status === 'in_transit' ? 'stale' : 'current', last_checked_at: '2026-11-17T10:00:00Z',
+        packages: coverage === 'automatic' ? [{ package_id: 'pkg_01', status, source: 'carrier',
+          event_at: '2026-11-17T09:30:00Z', carrier: 'Sample Parcel', estimated_delivery_date: '2026-11-19' }] : [],
+      };
+      assert.equal(await render({ ...completed, tracking, order: { ...order, tracking } }), expected);
+    }
+  }
 });

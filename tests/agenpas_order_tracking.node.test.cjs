@@ -1,0 +1,105 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+const supertest = require('supertest');
+const { once } = require('node:events');
+const { createAgenpasRouter } = require('../src/agenpas/router');
+const { fixturePurchase, SCENARIOS } = require('../src/agenpas/devFixtures');
+const { mintLinkToken } = require('../src/agenpas/linkToken');
+const { mintPreviewToken } = require('../src/agenpas/preview');
+const { cardStepForPurchase } = require('../src/agenpas/cards');
+const { projectPurchaseView } = require('../src/agenpas/view');
+
+const now = Date.UTC(2026, 11, 19, 10);
+const purchaseId = SCENARIOS.happy.id;
+const env = {
+  AGENPAS_ENABLED: '1', AGENPAS_LINK_SECRET: 'synthetic-test-fixture-secret-for-receipt',
+  AGENPAS_PUBLIC_BASE_URL: 'https://checkout.example', AGENPAZ_ORDER_TRACKING_ENABLED: '1',
+};
+const receipt = () => fixturePurchase({ purchaseId, iat: now / 1000 - 90 }, { now });
+const project = body => projectPurchaseView(body, { purchaseId, now, orderTracking: true });
+const rawCases = [
+  ...['store_link', 'receipt_only'].map(coverage => ({
+    order_state: 'placed', coverage, delivery_summary: 'unknown', packages: [],
+  })),
+  ...['delivered', 'in_transit', 'returned', 'exception'].map(status => ({
+    order_state: 'placed', coverage: 'automatic', delivery_summary: status, revision: 3,
+    confirmed_package_count: 1, last_checked_at: '2026-12-19T09:50:00Z',
+    freshness: status === 'in_transit' ? 'stale' : 'current',
+    packages: [{ package_id: 'pkg_01', status, source: 'carrier', event_at: '2026-12-19T09:20:00Z',
+      carrier: 'Sample Parcel', tracking_number: 'PRIVATE-CODE', estimated_delivery_date: '2026-12-23' }],
+  })),
+];
+const shipmentFields = /tracking|Sample Parcel|pkg_01|PRIVATE-CODE|delivery_summary|estimated_delivery|in_transit|delivered|returned|exception|receipt_only|store_link/i;
+
+test('completed buyer projection and card stay identical with shipping data on either level', () => {
+  const baseline = projectPurchaseView(receipt(), { purchaseId, now });
+  assert.equal(baseline.screen, 'done');
+  assert.equal(baseline.order.reference, '#1001');
+  assert.equal(baseline.order.status_url, 'https://merchant.example/orders/1001');
+  assert.doesNotMatch(JSON.stringify(baseline), shipmentFields);
+  for (const tracking of rawCases) {
+    const body = receipt();
+    body.tracking = tracking;
+    body.detail.tracking = tracking;
+    assert.deepEqual(project(body), baseline);
+    assert.equal(cardStepForPurchase(body, { purchaseId, env }), 'done');
+    delete body.detail.merchant_order_status_url;
+    assert.deepEqual(project(body), { ...baseline, order: { ...baseline.order, status_url: null } });
+  }
+});
+
+test('the confirmation keeps only a vetted generic store-order link', () => {
+  const body = receipt();
+  body.detail.merchant_order_status_url = 'https://orders.merchant.example:443/confirmed?key=abc';
+  assert.equal(project(body).order.status_url, 'https://orders.merchant.example/confirmed?key=abc');
+  for (const value of [
+    undefined, 'http://merchant.example/1', 'https://merchant.example.evil.example/1', 'https://merchant.example:8443/',
+    'https://me@merchant.example/', 'https://@merchant.example/', 'https://merchant.example:/', 'https:/merchant.example',
+    'https://[bad/', 'https://.merchant.example', 'https://foo..merchant.example', 'https://merchant.example\\@elsewhere',
+    'https://merch\tant.example/', 'https://merch%61nt.example/', 'https://merchant.example/a%xy',
+  ]) {
+    body.detail.merchant_order_status_url = value;
+    assert.equal(project(body).order.status_url, null, value);
+  }
+  for (const host of ['127.0.0.1', 'shop.localhost', 'agent.internal']) {
+    body.detail.merchant_domain = host;
+    body.detail.merchant_order_status_url = 'https://' + host + '/orders/1';
+    assert.equal(project(body).order.status_url, null);
+  }
+});
+
+test('even with tracking enabled, the verified confirmation and public preview do not expose shipments', async t => {
+  const body = receipt();
+  const reader = { read: async () => ({ kind: 'accepted', purchase: body }) };
+  const app = express();
+  const readCache = new Map();
+  app.use(createAgenpasRouter({ env, reader, now: () => now, readCache }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const binding = { purchaseId, aud: env.AGENPAS_PUBLIC_BASE_URL, secret: env.AGENPAS_LINK_SECRET };
+  const token = mintLinkToken({ ...binding, agentId: 'agent_fixture', userRef: 'usr_fixtureFixtureFixture', now });
+  const get = path => supertest(server).get(path).set('Host', 'checkout.example');
+  const api = '/agenpas/api/p/' + purchaseId;
+  await get(api).expect(404);
+  const initial = await get(api).set('X-Agenpas-Link', token).expect(200);
+  for (const tracking of rawCases) {
+    readCache.clear();
+    body.tracking = tracking;
+    body.detail.tracking = tracking;
+    const preview = mintPreviewToken({
+      ...binding, issuedAt: now / 1000, expiresAt: now / 1000 + 600,
+      preview: { merchant: 'merchant.example', quantity: 1, step: 'done', tracking },
+    });
+    const shell = await get('/agenpaz/p/' + purchaseId + '?preview=' + preview).expect(200);
+    assert.match(shell.text, /merchant\.example · 1 item/);
+    assert.doesNotMatch(shell.text, shipmentFields);
+    const active = await get(api).set('X-Agenpas-Link', token).expect(200);
+    assert.match(active.headers['cache-control'], /no-store/);
+    assert.deepEqual(active.body, initial.body);
+    assert.doesNotMatch(active.text, shipmentFields);
+  }
+});

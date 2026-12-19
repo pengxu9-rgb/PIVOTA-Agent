@@ -985,6 +985,11 @@ function isoOrNull(value, nowMs) {
 
 function merchantOrderUrlAllowed(url, merchantDomain) {
   if (typeof url !== 'string' || url.length > 2048 || !merchantDomain) return false;
+  // Refuse a malformed authority before the URL parser can repair it (empty user info,
+  // missing slashes, backslashes, percent-encoded hosts or a stripped control character).
+  if (/[\x00-\x20\\\x7f]/.test(url) || /%(?![a-f0-9]{2})/i.test(url)) return false;
+  const authority = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:[/?#]|$)/i.exec(url);
+  if (!authority) return false;
   let u;
   try {
     u = new URL(url);
@@ -993,6 +998,8 @@ function merchantOrderUrlAllowed(url, merchantDomain) {
   }
   if (u.protocol !== 'https:' || u.username || u.password || (u.port !== '' && u.port !== '443')) return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (host !== authority[1].toLowerCase().replace(/\.$/, '') || host.length > 253 || !DOMAIN_RE.test(host)
+    || /\.(?:\d+|localhost|local|internal)$/.test(host)) return false;
   return host === merchantDomain || host.endsWith(`.${merchantDomain}`);
 }
 
@@ -1205,7 +1212,10 @@ function buildView(body, {
       // page then says "see your email receipt").
       total_unparsed: currencyConflict,
     };
-    // The order number was withheld (or invalid) and not kept: the page points to the store's confirmation email.
+    // A2A supplies an untyped checkout reference. Even a numeric value may differ from the
+    // order number the store issues later. Keep the reference verbatim and the rail private.
+    if (order.reference && rail === 'a2a') order.reference_kind = 'checkout';
+    // The reference was withheld (or invalid) and not kept: the page points to the store's confirmation email.
     if (!order.reference && codeSegments(codes).some((seg) => COMPLETED_REFERENCE_CODES.has(seg))) order.reference_withheld = true;
   }
 

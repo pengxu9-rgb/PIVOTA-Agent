@@ -1103,7 +1103,9 @@
       append(wrap, el('dt', null, label), el('dd', null, value));
       list.appendChild(wrap);
     }
-    row('Order number', order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
+    var checkoutReference = order.reference && !order.reference_withheld && order.reference_kind === 'checkout';
+    row(checkoutReference ? 'Checkout reference' : 'Order number',
+      order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
     // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
     // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
     var am = view.amounts || {};
@@ -1121,6 +1123,9 @@
     row('Store', view.merchant_domain);
     var extra = el('div');
     extra.appendChild(list);
+    if (checkoutReference) {
+      extra.appendChild(el('p', 'fine', 'The store’s order number may be different. Check your confirmation email.'));
+    }
     if (order.status_url && isHttps(order.status_url)) {
       var link = el('a', 'btn btn-secondary', 'View your order at ' + merchantName(view));
       link.href = order.status_url;

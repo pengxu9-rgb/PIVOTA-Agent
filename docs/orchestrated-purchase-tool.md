@@ -110,6 +110,7 @@ the list, prompts, logs and PRs.
 |---|---|
 | `ORCHESTRATED_PURCHASE_TOOL_ENABLED` (gateway, read per call) | Lists and serves `start_purchase` on the native MCP door (`/mcp`). Off: not listed, and a call is an unknown tool. The UCP door never lists it. |
 | `AGENT_PURCHASE_ORDER_READ_ENABLED` (gateway) | Lets `get_order` read the purchase back. **Required**: `start_purchase` stays dark unless this is on too, because a purchase it opened must be one the agent can poll. |
+| `AGENPAZ_ORDER_HISTORY_ENABLED=1` (gateway and backend) | Enables recent receipt lookup for eligible signed-in buyers. The gateway also requires `AGENT_PURCHASE_ORDER_READ_ENABLED`. |
 | `PAYMENT_ORCHESTRATOR_ENABLED`, `AGENT_PURCHASE_LEDGER_ENABLED` (backend) | The backend's create and read doors. Off: the create answers 404, which this tool reports as an unknown outcome. |
 | Backend rail dials (`A2A_RAIL_*`, `REAP_AGENTIC_*`) | Which rail may take the purchase; see the backend router. |
 
@@ -142,6 +143,59 @@ backend read's `rail`, `executor`, `rail_purchase_id` and `rail_state`, the rail
 the reconciliation hold) and dropped on the way out (`partnerPurchaseAnswer` in mcp-server/src/commerceToolSurface.js). When `next_action.action_url` is present, the
 buyer must open it (add a card, or approve the purchase). If the purchase was opened but could not be read back
 yet, the answer carries the rail id with `status: "accepted"` and `read_pending: true`; poll it with get_order.
+
+## Finding a receipt
+
+When the buyer has a purchase ID, call `get_order` directly. When they need help finding
+it, `list_recent_orders` on native `/mcp` reads completed A2A purchases for the current
+app and buyer. Both tool discovery and each call require a registered `pilot` or
+`pilot_open` partner and current buyer eligibility. Use the authenticated partner key
+and verified buyer JWT, or the bound native OAuth client with `pivota.checkout`.
+Review, guest, sandbox and discovery sessions cannot list receipts. Known-ID recovery
+keeps its existing permissions when history access is closed.
+
+Call with `{}` for the five most recent receipts. The only options are integer
+`limit` (1–10) and `before` (the last response's `next_before`, a `pp_` handle).
+A null cursor ends pagination. The gateway makes one uncached GET to
+`/agent/v2/commerce/purchases/history/recent`. The response has an `orders` array and
+`next_before`. Each receipt contains `order_id`, `status`, `merchant_domain`,
+`product_name`, `variant_title`, `quantity`, `currency`, `final_total_minor` and
+`placed_at` in UTC. Item names and variants can be null.
+
+`completed` confirms placement only. Ask the buyer to choose if several receipts
+match, then call `get_order` with the selected ID for current details and an eligible
+private receipt link. Restart at the first page if a cursor is invalid. An empty
+page or a failed lookup cannot establish that checkout failed. Never start another
+purchase to recover a receipt.
+
+## Confirmation and later shipping questions
+
+The confirmation page always shows purchase facts only, even if the buyer reopens it
+after delivery. A shipping charge is a payment fact. Never render a shipment state,
+package card, delivery estimate or unavailable message on confirmation or preview.
+A vetted generic store order link may still be present on the buyer’s receipt.
+
+A2A can return a checkout reference that differs from the number in the store email.
+Use **Checkout reference** for this untyped value, even if it looks numeric. Never
+convert identifiers or match orders by this value. [Shopify explains when the two
+numbers are assigned](https://help.shopify.com/en/manual/fulfillment/setup/order-status-page/order-confirmation-numbers).
+Use the original purchase handle to recover the receipt. A later store order number
+requires a verified mapping from the original checkout, store and stable order ID.
+
+Set `AGENPAZ_ORDER_TRACKING_ENABLED=1` on the gateway and backend for agent reads.
+This is independent of recent history and defaults off. For a completed A2A reply,
+the pilot marks an available `order_reference` as `order_reference_kind=checkout_reference`.
+Checkout and idempotent replay never include shipment data. Only use `get_order` to
+discuss shipment status when the buyer asks. If the buyer just completed payment,
+confirm placement and supply the eligible receipt.
+
+- With `receipt_only`, suggest the store confirmation email. With `store_link`,
+  the buyer can follow the store link from the private receipt. Both leave delivery
+  unknown. Never paste a merchant bearer URL into chat.
+- For a future approved `automatic` source, use only reported package facts. Quote
+  the last event time when stale, omit estimates and identify partial deliveries.
+  Never infer delivery from a completed purchase, a label or the passage of time.
+- No live shipment provider or outbound notification is configured in this change.
 
 ## Errors
 

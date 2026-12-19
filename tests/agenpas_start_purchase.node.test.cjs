@@ -779,3 +779,86 @@ test('start_purchase accepts payment_preference.rail shop_pay (the backend decid
   const bad = startPurchaseArgumentProblems({ ...args(), payment_preference: { rail: 'shoppay' } });
   assert.equal(bad.some((p) => p.field === 'payment_preference.rail'), true);
 });
+
+test('only get_order can answer shipping questions, while confirmation and replay carry receipt facts only', async () => {
+  const tracking = { order_state: 'placed', coverage: 'store_link', delivery_summary: 'unknown',
+    packages: [], private_note: 'private-SOURCE' };
+  const readBody = () => ({
+    ...unified(), next_action: null, state: 'completed', rail_state: 'completed',
+    order_reference: '1048', poll_after_seconds: null, private_marker: 'private-TOP', tracking,
+    agenpas_url: 'https://merchant.example/private-untrusted-link',
+    detail: { id: AP, state: 'completed', merchant_domain: 'merchant.example', order_reference: '1048',
+      merchant_order_status_url: 'https://merchant.example/private-URL', tracking: { note: 'private-NESTED' } },
+  });
+  const surface = await build({ readBody });
+  for (const [tool, params] of [['start_purchase', args()], ['get_order', { order_id: PP }]]) {
+    const call = async () => surface.callTool(tool, params, SESSION);
+    const result = await withEnv({ ...ON_ALL, AGENPAZ_ORDER_TRACKING_ENABLED: '1' }, call);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.order_reference, '1048');
+    assert.equal(result.order_reference_kind, 'checkout_reference');
+    assert.ok(result.agenpas_url);
+    assert.equal(result.poll_after_seconds, null);
+    if (tool === 'get_order') {
+      assert.deepEqual(result.tracking, { order_state: 'placed', coverage: 'store_link', delivery_summary: 'unknown', packages: [] });
+    } else {
+      assert.doesNotMatch(JSON.stringify(result), /tracking|delivery_summary|store_link|receipt_only|packages/);
+    }
+    assert.doesNotMatch(JSON.stringify(result), /private-|merchant_order_status_url/);
+    const noLink = await withEnv({ ...TOOL_ON, AGENPAS_ENABLED: '0', AGENPAZ_ORDER_TRACKING_ENABLED: '1' }, call);
+    assert.equal(noLink.tracking?.coverage, tool === 'get_order' ? 'receipt_only' : undefined);
+    assert.equal(noLink.agenpas_url, undefined);
+    const historyOnly = await withEnv({ ...ON_ALL, AGENPAZ_ORDER_TRACKING_ENABLED: '0', AGENPAZ_ORDER_HISTORY_ENABLED: '1' }, call);
+    assert.equal(historyOnly.tracking, undefined);
+    assert.doesNotMatch(JSON.stringify(historyOnly), /merchant_order_status_url|private-untrusted-link/);
+    const off = await withEnv({ ...ON_ALL, AGENPAZ_ORDER_TRACKING_ENABLED: '0' }, call);
+    assert.equal(Object.hasOwn(off, 'tracking'), false);
+    assert.equal(Object.hasOwn(off.detail, 'tracking'), false);
+  }
+});
+
+test('a hold, partial payload, unknown stage or mismatched package count cannot assert delivery', () => {
+  const { trackingSummary, projectOrderTracking } = require('../src/services/orderTracking');
+  const event_at = '2026-12-19T14:18:00Z';
+  const p = { package_id: 'pkg_01', status: 'delivered', event_at, source: 'carrier',
+    tracking_number: 'hidden', carrier: 'Northline', estimated_delivery_date: '2026-12-22' };
+  const raw = { order_state: 'placed', coverage: 'automatic', delivery_summary: 'delivered',
+    packages: [p], confirmed_package_count: 1, revision: 8, last_checked_at: event_at, freshness: 'current' };
+  assert.equal(trackingSummary(raw).delivery_summary, 'delivered');
+  assert.doesNotMatch(JSON.stringify(trackingSummary(raw)), /estimated_delivery_date|hidden/);
+  for (const change of [{ confirmed_package_count: 2 }, { revision: 0 }, { packages: [{ ...p, status: 'fulfilled' }] },
+    { last_checked_at: 'yesterday' }, { delivery_summary: 'in_transit' }, { packages: [{ ...p, source: 'click' }] }]) {
+    assert.equal(trackingSummary({ ...raw, ...change }), null);
+  }
+  const completed = { rail: 'a2a', state: 'completed', status: 'completed', rail_state: 'completed' };
+  for (const field of [{ next_action: {} }, { retry_allowed: false }, { reconciliation_required: true },
+    { hosted_url: 'https://example.test' }, { state: 'paying' }]) {
+    assert.equal(projectOrderTracking({ ...completed, tracking: raw,
+      detail: { state: 'completed', ...field } }, true, { orderRead: true }).tracking, undefined);
+  }
+});
+
+test('even an already delivered package is withheld on checkout replay and available on a later order read', async () => {
+  const event_at = '2026-12-18T10:15:00Z';
+  const tracking = {
+    order_state: 'placed', coverage: 'automatic', delivery_summary: 'delivered', revision: 3,
+    confirmed_package_count: 1, last_checked_at: event_at, freshness: 'current',
+    packages: [{ package_id: 'pkg_01', source: 'carrier', event_at, status: 'delivered', tracking_number: 'private-number' }],
+  };
+  const surface = await build({ readBody: () => ({
+    ...unified(), next_action: null, state: 'completed', rail_state: 'completed', poll_after_seconds: null,
+    tracking, detail: { id: AP, state: 'completed', tracking },
+  }) });
+  await withEnv({ ...ON_ALL, AGENPAZ_ORDER_TRACKING_ENABLED: '1' }, async () => {
+    const description = surface.tools.find(t => t.name === 'get_order').description;
+    assert.match(description, /later shipping question/);
+    assert.match(description, /checkout_reference can differ/);
+    const replay = await surface.callTool('start_purchase', args(), SESSION);
+    assert.equal(replay.status, 'completed');
+    assert.doesNotMatch(JSON.stringify(replay), /tracking|delivered|pkg_01|private-number/);
+    const read = await surface.callTool('get_order', { order_id: PP }, SESSION);
+    assert.equal(read.tracking.delivery_summary, 'delivered');
+    assert.equal(read.order_reference_kind, undefined);
+    assert.doesNotMatch(JSON.stringify(read), /private-number/);
+  });
+});
