@@ -19,6 +19,7 @@ import {
   guestBrowserGatewayOn, linkRail, PREPARE_PURCHASE, prepareTool, linkProblems, marketProblemsDetail, preparePurchase, usesProductLink,
   withHostedShipping, withProductLinks,
 } from "./purchaseLink.js";
+import { recentOrdersTool, listRecentOrders } from "./recentOrdersTool.js";
 import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
@@ -46,6 +47,7 @@ import {
   resolveBuyerName,
   surfaceableIntakeRefusal,
 } from "../../safety-kernel/src/protocol/buyerIntake.js";
+import orderTracking from "../../src/services/orderTracking.js";
 import { deriveUserRef } from "../auth/userRef.js";
 import {
   CREATE_PRODUCT_SELECTION, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
@@ -584,6 +586,12 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       if (!ctx.user_ref || !ctx.acp_session_id) throw new IdentityRequiredError();
       return sanitizeResult(await previewMerchantQuote(toolArgs, ctx), { handoffAllowed: false });
     }
+    if (toolName === recentOrdersTool.name) {
+      if (dialect !== TOOL_DIALECTS.mcp || !recentOrdersEnabled()) throw new UnknownToolError(toolName);
+      requireLinkPurchaseIdentity(buildContext(sessionContext), sessionContext);
+      const page = await listRecentOrders(toolArgs, orchestratedPurchase.readClient);
+      return sanitizeResult(page, { handoffAllowed: false });
+    }
     if (dialect === TOOL_DIALECTS.mcp && toolName === READ_PRODUCT && readEnabled(orchestratedPurchase?.createClient)) {
       if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
       assertDeclaredArguments({ id: READ_PRODUCT, mcp: READ_PRODUCT }, toolArgs, readTool.inputSchema);
@@ -959,12 +967,14 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // unchanged), so a buyer whose link ran out can be handed a new one. See withAgenpasUrl. Native door only, by
       // construction: the UCP vocabulary has no get_order (UCP_DIALECT_OPERATIONS), so `op.id === "get_order"` is a
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
+      // A receipt URL is issued by our minter for this caller, never copied from the upstream.
+      if (purchaseHandoff) delete sanitized.agenpas_url;
       if (purchaseHandoff && heldForReconciliation(sanitized)) return partnerPurchaseAnswer(sanitized);
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }
       // After the link and the hold, which read the rail: the partner's answer names no payment provider.
-      if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized);
+      if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized, { orderRead: true });
       // The door cache's price-freshness side channel survives the sanitizer (which rebuilds the value).
       return priceVerificationFacts.withDoorEarliest(sanitized, priceVerificationFacts.doorEarliestOf(result));
     };
@@ -1085,6 +1095,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       log: logger,
     });
     const out = sanitizeResult(result, { handoffAllowed: true });
+    delete out.agenpas_url;
     if (heldForReconciliation(out)) return partnerPurchaseAnswer(out);
     // Only for a purchase on a rail AgenPas serves (A2A; Reap too while AGENPAS_RAILS names it, which needs consent
     // on), the same rule as get_order; a pending read (`pendingRead`) names its rail too.
@@ -1305,7 +1316,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return basketToolEnabled(process.env) && productSelectionEnabled();
   }
 
+  function recentOrdersEnabled() {
+    return typeof orchestratedPurchase?.readClient?.listRecentOrders === "function" &&
+      orchestratedPurchase.recentOrdersAllowed?.() === true;
+  }
+
   function isCommerceTool(name, dialect) {
+    if (name === recentOrdersTool.name) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && recentOrdersEnabled();
     if (name === READ_PRODUCT) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && readEnabled(orchestratedPurchase?.createClient);
     if (name === CREATE_BASKET) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && basketEnabled();
     if (name === CREATE_PRODUCT_SELECTION) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productSelectionEnabled();
@@ -1330,7 +1347,16 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
       if (readEnabled(orchestratedPurchase?.createClient)) purchases.push(readTool);
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
-      const declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
+      if (recentOrdersEnabled()) purchases.push(recentOrdersTool);
+      let declared = withAgenpasDescriptions(purchases.length ? [...listed, ...purchases] : listed);
+      if (process.env.AGENPAZ_ORDER_TRACKING_ENABLED === "1") {
+        declared = declared.map(tool => {
+          if (![START_PURCHASE_TOOL, "get_order"].includes(tool.name)) return tool;
+          const receipt = " Completed means placed. On confirmation, give the receipt only. An order_reference marked checkout_reference can differ from the store order number in email. Use order_id for lookups.";
+          const shipping = " For a later shipping question, answer in chat from tracking evidence. For stale data give the date of the last report and flag missing updates. Without evidence suggest the store order link if available or the store email. Never reorder to find a receipt.";
+          return { ...tool, description: tool.description + receipt + (tool.name === "get_order" ? shipping : "") };
+        });
+      }
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
     },
     callTool,
@@ -1472,8 +1498,10 @@ export const PARTNER_HIDDEN_PURCHASE_FIELDS = Object.freeze(["rail", "executor",
 const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
 
 /** The purchase answer as a partner receives it, changed in place (the sanitizer's own fresh copy). */
-export function partnerPurchaseAnswer(out) {
+export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   if (!isPlainObject(out)) return out;
+  out = orderTracking.projectOrderTracking(out, process.env.AGENPAZ_ORDER_TRACKING_ENABLED === "1",
+    { orderRead });
   const railId = out.rail_purchase_id;
   const railState = out.rail_state;
   for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete out[field];

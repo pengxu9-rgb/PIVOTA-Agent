@@ -15,7 +15,7 @@ const titles = Object.freeze({
 });
 const reads = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives',
   'recommend_products', 'get_intel', 'read_storefront_product']);
-const purchases = new Set(['prepare_purchase', 'start_purchase']);
+const purchases = new Set(['prepare_purchase', 'start_purchase', 'list_recent_orders']);
 const agentBuckets = new Map();
 const MAX_KEYS_PER_AGENT = 10000;
 const warned = new Set();

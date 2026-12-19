@@ -34938,6 +34938,7 @@ async function getCommerceRemoteMcpAdapter() {
           }),
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          recentOrdersAllowed: () => isAgentPurchaseOrderReadEnabled() && mcpPurchaseIdentity.recentOrdersAllowed(),
           // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
           // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
           // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
@@ -35624,6 +35625,15 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.
     const liveLaneEvalHeader = liveLaneEvalScope.takeEvalHeader(req);
     const toolCallRecorder = logMcpToolCallOnFinish(req, res, door || 'commerce_mcp');
+    // Set before auth, admission and the heartbeat so even errors and a slow
+    // read cannot be stored with buyer-specific tools, receipts or links.
+    const name = req.body?.params?.name;
+    if (door === 'mcp' && (name === 'list_recent_orders' ||
+        (req.body?.method === 'tools/list' && process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') ||
+        ((process.env.AGENPAZ_ORDER_TRACKING_ENABLED === '1' || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1')
+          && ['get_order', 'start_purchase'].includes(name)))) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP
     // client (Claude/ChatGPT/Gemini) connect with an OAuth access token instead of a commerce
     // API key: the verified token is BOTH the channel credential and the user identity. Inert

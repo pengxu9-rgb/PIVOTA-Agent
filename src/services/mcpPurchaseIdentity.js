@@ -6,6 +6,7 @@ const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurch
 const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const policy = require('./mcpPlatformPolicy');
+const { isSandbox } = require('../config/platform');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -37,30 +38,71 @@ function purchaseGrant(context, env) {
   return binding && { ...binding, token };
 }
 
-// Only the two purchase clients consult this store. Never attach keys to the
-// session, shared invoke context, trace, tool arguments or ordinary checkout.
+// History enumerates receipts. A known order is still readable after pilot
+// access expires, but enumeration needs a current, explicitly registered
+// pilot grant. The same request-local decision gates inventory AND dispatch.
+// Reject mixed credentials before selecting any headers for the backend.
+function historyAllowed({ req, outcome, session, door }, grant, env) {
+  if (env.AGENPAZ_ORDER_HISTORY_ENABLED !== '1' || isSandbox(env) ||
+      door !== 'mcp' || req.syntheticCaller || !session?.user_ref) return false;
+  // Node can collapse duplicate Authorization headers. Use headersDistinct
+  // when available, and reject comma-joined credentials on proxied requests.
+  const count = name => req.headersDistinct?.[name]?.length ??
+    (req.headers?.[name] === undefined ? 0 : 1);
+  if (['authorization', 'x-agent-api-key', 'x-agent-user-jwt']
+    .some(name => String(req.headers?.[name] || '').includes(','))) return false;
+  if (['x-checkout-token', 'x-api-key', 'x-pivota-purchase-oauth', 'x-pivota-buyer-token', 'x-buyer-ref']
+    .some(count)) return false;
+  if (count('authorization') + count('x-agent-api-key') !== 1) return false;
+  const hosted = outcome?.mode === 'oauth';
+  const agent = hosted ? grant?.agentId : req.invokeAuth?.agent_id;
+  if (!policy.managedPartner(agent, env)) return false;
+  if (hosted) {
+    return count('authorization') === 1 && count('x-agent-user-jwt') === 0 &&
+      policy.access(outcome, env)?.pilot === true;
+  }
+  const auth = req.invokeAuth;
+  return auth.auth_mode === 'api_key' && !!auth.raw_token && !auth.auth_degraded &&
+    !['configured_service_key', 'emergency_fallback'].includes(auth.introspect_auth_source) &&
+    count('x-agent-user-jwt') === 1 && session.agent_id === agent && !!session.acp_session_id &&
+    policy.partnerAccess(agent, session, env)?.pilot === true;
+}
+
+// Never attach keys to the session, shared invoke context, trace, tool
+// arguments or ordinary checkout. An empty headers object, unlike null,
+// prohibits fallback to the direct partner channel.
 function withPurchaseIdentity(context, run, env = process.env) {
   const { req, outcome, session } = context;
-  // Ineligible OAuth callers can never fall through to partner credentials.
-  const ordinary = () => credentials.run(outcome?.mode === 'oauth' ? {} : null, () => run(session));
+  const ordinary = (historyGranted = false) => credentials.run(
+    { headers: outcome?.mode === 'oauth' ? {} : null, historyGranted }, () => run(session));
+  if (req.body?.method === 'tools/list' && env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') {
+    return ordinary(historyAllowed(context, purchaseGrant(context, env), env));
+  }
   if (req.body?.method !== 'tools/call') return ordinary();
   const { name, arguments: args } = req.body.params || {};
-  if (!['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name) ||
+  const history = name === 'list_recent_orders';
+  if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name)) ||
       (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
       (name === 'start_purchase' && (!args?.product_url || ['collect_shipping', 'merchant_id', 'product_id',
         'payment_preference'].some(field => Object.hasOwn(args, field))))) return ordinary();
   const grant = purchaseGrant(context, env);
-  if (!grant) return ordinary();
+  const historyGranted = history && historyAllowed(context, grant, env);
+  if (!grant || (history && !historyGranted)) return ordinary(historyGranted);
   const { agentId: agent, key, token } = grant;
   const c = outcome.claims;
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
-  return credentials.run({ 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token },
+  const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
+  return credentials.run({ headers, historyGranted },
     () => run({ ...session, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }
 
 function purchaseHeaders(fallback) {
-  return credentials.getStore() || fallback();
+  return credentials.getStore()?.headers || fallback();
+}
+
+function recentOrdersAllowed() {
+  return credentials.getStore()?.historyGranted === true;
 }
 
 // Hosted clients may collapse MCP tool errors into INVALID_ARGUMENT.
@@ -151,7 +193,9 @@ function purchaseClientTools(out, context, env = process.env) {
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
         'Use a fresh idempotency_key for each new attempt. Retry the same attempt only with identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
-        'If reconciliation_required is true or retry_allowed is false, only poll get_order.',
+        'If reconciliation_required is true or retry_allowed is false, only poll get_order.' +
+        (env.AGENPAZ_ORDER_TRACKING_ENABLED === '1'
+          ? ' On confirmation, give the receipt only. A checkout_reference can differ from the store order number in email. Use order_id for lookups.' : ''),
       inputSchema: {
         type: 'object', additionalProperties: false,
         required: [...new Set([...schema.required, 'merchant_domain', 'product_url', 'variant_id', 'shipping_address'])],
@@ -168,4 +212,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { withPurchaseIdentity, purchaseHeaders, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };

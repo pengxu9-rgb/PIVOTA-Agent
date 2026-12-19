@@ -193,3 +193,75 @@ test('server wiring: caller headers only, never the internal key; the dial gates
     else process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = prior;
   }
 });
+
+const receipt = {
+  order_id: PID, status: 'completed', merchant_domain: 'shop.example',
+  product_name: 'Crème légère', variant_title: null, quantity: 1, currency: 'EUR', final_total_minor: 4650,
+  placed_at: '2026-12-18T20:30:12.000001Z',
+};
+
+test('recent orders project only receipt fields and pass the last pp_ cursor to the next independent read', async () => {
+  const other = { ...receipt, order_id: 'pp_' + '0'.repeat(24), product_name: null, variant_title: '30 ml' };
+  const extra = { merchant_order_number: 'secret', detail: { email: 'buyer@store.example' },
+    next_action: { url: 'https://private.example' }, rail_purchase_id: 'ap_' + '1'.repeat(24) };
+  const { c, backend } = client(url => url.includes('before=')
+    ? { status: 200, body: { orders: [other], next_before: null } }
+    : { status: 200, body: { ...extra, orders: [{ ...receipt, ...extra }], next_before: PID } },
+    () => ({ ...FULL_AUTH(), Authorization: 'never-forward' }));
+  const first = await c.listRecentOrders({ limit: 1 });
+  assert.deepEqual(first, { kind: 'accepted', page: { orders: [receipt], next_before: PID } });
+  const last = await c.listRecentOrders({ limit: 1, before: first.page.next_before });
+  assert.deepEqual(last, { kind: 'accepted', page: { orders: [other], next_before: null } });
+  assert.equal(backend.calls.length, 2);
+  assert.equal(backend.calls[1].url, 'https://backend.example/agent/v2/commerce/purchases/history/recent?limit=1&before=' + PID);
+  for (const call of backend.calls) {
+    assert.equal(call.method, 'GET');
+    assert.equal(call.redirect, 'error');
+    assert.deepEqual(call.headers, { ...FULL_AUTH(), 'Cache-Control': 'no-store', Accept: 'application/json' });
+  }
+});
+
+test('recent orders refuse invalid arguments or absent and mixed credentials before any request', async () => {
+  const { c, backend } = client({});
+  for (const args of [null, [], '5', { buyer_id: 'x' }, { limit: 1.5 }, { limit: null }, { limit: 11 },
+    { before: '' }, { before: null }, { before: PID.toUpperCase() }, { before: [PID] }, { before: PID + '&override' }]) {
+    assert.equal((await c.listRecentOrders(args)).kind, 'invalid');
+  }
+  assert.equal(backend.calls.length, 0);
+  for (const supplied of [{}, { 'X-API-Key': API_KEY }, { 'X-Agent-User-JWT': USER_JWT },
+    { ...FULL_AUTH(), 'X-Pivota-Purchase-OAuth': 'other' }]) {
+    const missing = client({}, () => supplied);
+    assert.equal((await missing.c.listRecentOrders({})).kind, 'unauthenticated');
+    assert.equal(missing.backend.calls.length, 0);
+  }
+});
+
+test('recent orders preserve an authoritative zero total on a completed VIC receipt', async () => {
+  const page = { orders: [{ ...receipt, final_total_minor: 0 }], next_before: null };
+  const { c } = client({ status: 200, body: page });
+  assert.deepEqual(await c.listRecentOrders({}), { kind: 'accepted', page });
+});
+
+test('recent orders fail the whole page for malformed, incomplete, unsafe or repeated records', async () => {
+  const read = (body, query = {}) => client({ status: 200, body }).c.listRecentOrders(query);
+  const badRows = [
+    { order_id: 'ap_' + '0'.repeat(24) }, { order_id: [PID] }, { status: 'failed' },
+    { merchant_domain: 'shop.example/token' }, { merchant_domain: 'a..shop.example' },
+    { product_name: 'a@shop.example' }, { product_name: 'a'.repeat(161) }, { product_name: { url: 'hidden' } },
+    { variant_title: 'ＨＴＴＰＳ：／／bad' }, { variant_title: 'Buyer\u202e' }, { variant_title: 'https://bad' },
+    { variant_title: 'ap_' + '0'.repeat(24) }, { quantity: 0 }, { quantity: 100 }, { quantity: 0.1 },
+    { currency: 'usd' }, { final_total_minor: -1 }, { final_total_minor: '12' }, { final_total_minor: 2 ** 53 },
+    { placed_at: '2026-02-31T12:00:00Z' }, { placed_at: null }, { placed_at: '2026-12-19' },
+  ];
+  for (const changed of badRows) {
+    const malformed = { ...receipt, order_id: 'pp_' + '0'.repeat(24), ...changed };
+    assert.equal((await read({ orders: [receipt, malformed], next_before: null })).kind, 'unavailable', JSON.stringify(changed));
+  }
+  for (const body of ['not JSON', {}, { orders: [] }, { orders: [], next_before: PID },
+    { orders: [receipt], next_before: 'pp_' + '0'.repeat(24) }, { orders: [receipt, receipt], next_before: null },
+    { orders: [receipt], next_before: PID }]) {
+    assert.equal((await read(body)).kind, 'unavailable');
+  }
+  assert.equal((await read({ orders: [receipt], next_before: null }, { before: PID })).kind, 'unavailable');
+  assert.equal((await read({ orders: [receipt, receipt], next_before: null }, { limit: 1 })).kind, 'unavailable');
+});
