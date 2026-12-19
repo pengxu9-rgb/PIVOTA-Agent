@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
+const policy = require('./mcpPlatformPolicy');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -24,7 +25,14 @@ function purchaseGrant(context, env) {
   if (!token || Buffer.byteLength(token) > 8192 || c.token_type !== 'access' ||
       typeof c.sub !== 'string' || !c.sub.trim() || c.sub.startsWith('mcpguest_') ||
       typeof c.jti !== 'string' || !c.jti ||
-      typeof c.scope !== 'string' || !c.scope.split(/\s+/).includes('pivota.checkout')) return null;
+      typeof c.scope !== 'string') return null;
+  const p = policy.access(context.outcome, env);
+  const name = context.req.body?.params?.name;
+  const reading = context.req.body?.method === 'tools/list' || name === 'read_storefront_product';
+  if (!p || (!p.checkout && c.scope !== 'pivota.discovery') ||
+      (!reading && name !== 'get_order' && !p.pilot) ||
+      (name === 'get_order' && !p.checkout) ||
+      (p.mode === 'off' && name !== 'get_order' && context.req.body?.method !== 'tools/list')) return null;
   const binding = purchaseClient(client, env);
   return binding && { ...binding, token };
 }
@@ -101,6 +109,10 @@ function hostedPreviewResult(out, context, env = process.env) {
 // The route must filter discovery even if a general OAuth grant can list
 // ordinary commerce tools. Preserve get_order for ordinary non-purchase orders.
 function purchaseToolsForSession(out, context, env = process.env) {
+  return policy.filter(projectSession(out, context, env), policy.access(context.outcome, env));
+}
+
+function projectSession(out, context, env) {
   const tools = out?.body?.result?.tools;
   if (context.door !== 'mcp' || context.outcome?.mode !== 'oauth' || !Array.isArray(tools)) return out;
   const granted = purchaseGrant(context, env);

@@ -893,11 +893,21 @@
     // A choice still open: whatever an earlier approval on this page did, this one is not confirmed yet.
     if (!choice.confirmed) ui.cardConfirmed = false;
     var current = selectedCard(choice);
+    var addOnly = choice.choose_another === true && !current;
+    if (addOnly) {
+      ui.cardPickerOpen = false;
+      ui.cardDraft = NEW_CARD;
+    }
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
     // The buyer picked "Add a new card" here (or already asked for it): the card row says so, and Approve adds it.
     var wantsNew = !choice.confirmed && (ui.cardDraft === NEW_CARD || choice.new_card === true);
     var card = el('section', 'card step');
     append(card, el('h1', null, 'Approve your purchase'));
+    if (choice.choose_another) {
+      append(card, el('p', 'form-error', addOnly
+        ? 'That card is unavailable. Add another card to continue.'
+        : 'That card is unavailable. Choose another card to continue.'));
+    }
     append(card, el('p', 'muted', choice.confirmed
       ? "Next, confirm with Face ID or fingerprint on our payment partner's secure page."
       : "Check the card, then approve. You'll confirm with Face ID or fingerprint on our payment partner's secure page."));
@@ -909,7 +919,7 @@
     if (added) append(value, el('span', 'fine card-row-added', added));
     append(row, el('dt', null, 'Pay with'), value);
     // Change: with more than one card, or to add a new one (never once the new card is asked for).
-    if (!choice.confirmed && !choice.new_card && !ui.cardPickerOpen) {
+    if (!addOnly && !choice.confirmed && !choice.new_card && !ui.cardPickerOpen) {
       var change = el('button', 'btn-change', 'Change');
       change.type = 'button';
       change.setAttribute('aria-label', 'Change card');

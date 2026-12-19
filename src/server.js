@@ -32268,6 +32268,7 @@ function merchantVariantSourcingBrands() {
 // The rail-neutral purchase read behind get_order for `pp_` ids (pivota-backend payment orchestration P0,
 // docs/agent_purchases_routes.md). Built once; the dial is read per call in buildReadAgentPurchase, so it is
 // live. Same auth rule as the Reap client: the CALLER's agent key and buyer token, never the internal key.
+const mcpPlatformPolicy = require('./services/mcpPlatformPolicy');
 const mcpPurchaseIdentity = require('./services/mcpPurchaseIdentity');
 function purchaseAuthHeaders() {
   return mcpPurchaseIdentity.purchaseHeaders(() =>
@@ -35632,6 +35633,27 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           logger.info({ door, gateway_request_id: req.mcpGatewayRequestId, method: req.body?.method }, 'synthetic_classified');
         }
       }
+      let partnerSession = null;
+      if (mcpOAuthOutcome.mode !== 'oauth' && mcpPlatformPolicy.managedPartner(req.invokeAuth?.agent_id)) {
+        try {
+          partnerSession = await deriveStrictCommerceCtxAsync(req);
+        } catch {
+          return res.status(503).json({ error: 'identity_unavailable' });
+        }
+      }
+      const profile = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
+        : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
+      const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
+      if (refusal) {
+        const limited = refusal === 'throttle';
+        if (limited) res.setHeader('Retry-After', '60');
+        const code = limited ? 'RATE_LIMITED' : 'OPERATION_NOT_ALLOWED';
+        toolCallRecorder?.recordToolError(code);
+        return res.status(limited ? 429 : 200).json(mcpToolErrorBody({
+          id: req.body?.id ?? null, code,
+          message: limited ? 'Wait at least 60 seconds before another check.' : 'This operation is unavailable.',
+        }));
+      }
       // Identity is known only now, after the auth channel. Resolved BEFORE the invoke context is built so
       // the context (and through it every loopback call) carries it; admission happens below.
       attachMcpLimitCaller(req);
@@ -35724,7 +35746,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             const adapter = await getAdapter();
             const sessionContext = mcpOAuthOutcome.mode === 'oauth'
               ? buildOAuthCommerceCtx(req, mcpOAuthOutcome)
-              : await deriveStrictCommerceCtxAsync(req);
+              : partnerSession || await deriveStrictCommerceCtxAsync(req);
             let out = await mcpPurchaseIdentity.withPurchaseIdentity(
               { req, outcome: mcpOAuthOutcome, door, session: sessionContext },
               verified => adapter.handleJsonRpc(withMcpToolCallObserver({
@@ -35738,7 +35760,8 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
             if (req.body?.method === 'tools/list') {
-              out = mcpPurchaseIdentity.purchaseToolsForSession(out,
+              if (mcpOAuthOutcome.mode !== 'oauth') out = mcpPlatformPolicy.filter(out, profile);
+              else out = mcpPurchaseIdentity.purchaseToolsForSession(out,
                 { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
             }
             // Marked before the heartbeat can write it raw (a no-op outside the sandbox).

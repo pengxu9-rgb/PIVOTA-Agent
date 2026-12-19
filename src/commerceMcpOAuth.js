@@ -170,7 +170,11 @@ function authorizationServers() {
 
 function scopesSupported() {
   const raw = firstEnv('MCP_OAUTH_SCOPES');
-  return raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
+  const scopes = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
+  // Hosts can request every advertised scope. Discovery is an exclusive,
+  // explicit registration choice. Keep the default checkout flow compatible.
+  if (process.env.MCP_PURCHASE_OAUTH_ENABLED === '1') return ['pivota.checkout'];
+  return scopes;
 }
 
 function issuersConfig() {

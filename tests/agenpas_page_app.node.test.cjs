@@ -2898,3 +2898,15 @@ test('in an agent\'s app on /agenpaz/p/: the browser link keeps the path the pag
   const [input] = h.document.body.children[0].all((n) => n.tagName === 'INPUT');
   assert.equal(input.value, `https://agenpas.example/agenpaz/p/${PID}#t=${TOKEN}`);
 });
+
+test('a refused sole card needs a buyer tap to add another card', async () => {
+  const h = harness({answers:[{status:200, body:choiceView({card_choice:{choose_another:true, cards:[], confirmed:false}})},
+    {status:200, body:choiceView({card_choice:{...choiceView().card_choice, new_card:true}})}]});
+  h.start();
+  await settle();
+  assert.match(h.text(), /Add another card/);
+  assert.equal(cardPosts(h).length, 0);
+  click(buttons(h, 'Add card and approve')[0]);
+  await settle();
+  assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), {new_card:true});
+});

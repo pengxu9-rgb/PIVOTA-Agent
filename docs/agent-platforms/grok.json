@@ -1,0 +1,26 @@
+{
+  "host": "Grok Bot",
+  "channel": "Private MCP integration",
+  "reference": "https://docs.grok.com/grok-bot/mcp",
+  "status": "draft",
+  "name": "Pivota product lookup",
+  "summary": "Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.",
+  "endpoint": "https://commerce.mcp.pivota.cc/mcp",
+  "auth": "Dedicated confidential OAuth client with S256 PKCE",
+  "permission": "pivota.discovery",
+  "tool": "read_storefront_product",
+  "sample": {
+    "product_url": "https://shop.example/products/sample",
+    "market_country": "US",
+    "variant_id": "sample-1"
+  },
+  "reviewer": "Use a separate signed-in test account with a time-limited review grant. Never use a payment method.",
+  "privacy": "See README.md for the data disclosure and required operator sign-off.",
+  "before_submission": [
+    "Host access and exact callback or partner issuer confirmed",
+    "Distinct account and credential provisioned",
+    "Policy URL, support address, retention, deletion and icon approved",
+    "Signed-in host evidence passed",
+    "Owner approved submission"
+  ]
+}

@@ -1,0 +1,241 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const { isProduction } = require('../config/platform');
+const { purchaseBindings } = require('./mcpPurchaseClients');
+
+const titles = Object.freeze({
+  chatgpt: 'Check a product page for ChatGPT',
+  claude: 'Read product evidence for Claude',
+  gemini: 'Look up a product and variants for Gemini',
+  grok: 'Check an item for Grok',
+  muse: 'Preview a product for Meta AI',
+  chance: 'Read a storefront item for Chance.ai',
+  custom: 'Check a storefront product',
+});
+const reads = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives',
+  'recommend_products', 'get_intel', 'read_storefront_product']);
+const purchases = new Set(['prepare_purchase', 'start_purchase']);
+const agentBuckets = new Map();
+const MAX_KEYS_PER_AGENT = 10000;
+const warned = new Set();
+
+function warnOnce(message) {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(message);
+}
+
+function rows(raw, limit) {
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return null;
+  try {
+    const result = JSON.parse(raw);
+    return Array.isArray(result) && result.length <= limit ? result : null;
+  } catch { return null; }
+}
+
+function profile(agentId, env, binding) {
+  const off = { platform: 'custom', mode: 'off', rpm: 0 };
+  if (env.MCP_AGENT_ROLLOUT_JSON === undefined) {
+    // Only the exact validated primary OAuth pair inherits the pre-rollout
+    // checkout path. Supplemental clients never have a null key slot.
+    if (binding?.slot === null && binding.agentId === agentId) {
+      return { platform: 'chatgpt', mode: 'pilot_open', rpm: 0 };
+    }
+    return { ...off, mode: 'discovery' };
+  }
+  const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
+  if (!registry) return off;
+  let match;
+  for (const entry of registry) {
+    if (!Array.isArray(entry) || entry[0] !== agentId) continue;
+    const [id, platform, mode, rpm] = entry;
+    // Invalid or duplicate rows disable only the named registration.
+    if (match || entry.length !== 4 || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+        typeof platform !== 'string' || !Object.hasOwn(titles, platform) ||
+        !['off', 'review', 'discovery', 'pilot', 'pilot_open'].includes(mode) ||
+        !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
+    match = { platform, mode, rpm };
+  }
+  return match || { ...off, mode: 'discovery' };
+}
+
+// Derived only from verified identities, never from caller-supplied session IDs.
+// Keep the digest out of telemetry and expire inactive keys after one minute.
+function bucketKey(agent, claims) {
+  if (!claims?.iss || !claims.sub) return agent;
+  return createHash('sha256').update(JSON.stringify([agent, claims.iss, claims.client_id, claims.sub])).digest('hex');
+}
+
+function throttled(agent, key, rpm, now) {
+  // Only configured agents (up to 65) reach here. Both maps are ordered by
+  // last admission, so an idle agent can be dropped without scanning buyers.
+  for (const [id, state] of agentBuckets) {
+    if (state.last > now - 60000) break;
+    agentBuckets.delete(id);
+  }
+  const buckets = agentBuckets.get(agent)?.buckets || new Map();
+  for (const [id, calls] of buckets) {
+    if (calls[calls.length - 1] > now - 60000) break;
+    buckets.delete(id);
+  }
+  if (!buckets.has(key) && buckets.size >= MAX_KEYS_PER_AGENT) return true;
+  const recent = (buckets.get(key) || []).filter(t => t > now - 60000);
+  if (recent.length >= rpm) return true;
+  recent.push(now);
+  buckets.delete(key);
+  buckets.set(key, recent);
+  agentBuckets.delete(agent);
+  agentBuckets.set(agent, { last: now, buckets });
+  return false;
+}
+
+function isDigest(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+// Count even malformed copies before accepting any grant. A conflicting
+// revocation must never turn into an approval because of row ordering.
+function digestCounts(grants, slot) {
+  const counts = new Map();
+  for (const row of grants) {
+    if (!Array.isArray(row) || !isDigest(row[slot])) continue;
+    counts.set(row[slot], (counts.get(row[slot]) || 0) + 1);
+  }
+  return counts;
+}
+
+function approved(agent, c, env, now, reviewer = false) {
+  const raw = reviewer ? env.MCP_REVIEWERS_JSON : env.MCP_PILOT_BUYERS_JSON;
+  const grants = rows(raw, 350);
+  if (raw !== undefined && !grants) {
+    warnOnce(reviewer ? 'Invalid or oversized reviewer registry' : 'Invalid or oversized pilot registry');
+  }
+  if (!grants || ![c.iss, c.client_id, c.sub].every(v => typeof v === 'string' && v.trim())) return false;
+  const hash = createHash('sha256').update(JSON.stringify([reviewer ? 'review-v1' : 'buyer-v1', agent, c.iss, c.client_id, c.sub])).digest('hex');
+  const keys = digestCounts(grants, 0);
+  const owners = reviewer ? null : digestCounts(grants, 4);
+  let ok = false;
+  for (const entry of grants) {
+    const row = Array.isArray(entry) ? entry : [];
+    const [key, issued, expiry, allow, owner] = row;
+    const validShape = row.length === 4 || (row.length === 5 && owners?.get(owner) === 1);
+    if (!validShape || keys.get(key) !== 1 ||
+        !Number.isSafeInteger(issued) || issued < 0 || !Number.isSafeInteger(expiry) ||
+        expiry <= issued || expiry - issued > (reviewer ? 7 : 30) * 86400 || typeof allow !== 'boolean') {
+      warnOnce(reviewer ? 'Invalid or duplicate reviewer grant' : 'Invalid or duplicate pilot grant');
+      continue;
+    }
+    if (hash === key && issued <= now / 1000 && now / 1000 < expiry && allow) ok = true;
+  }
+  return ok;
+}
+
+function pilotBuyer(mode, agent, claims, env, now) {
+  // A verified agent key alone and a guest checkout scope are insufficient,
+  // even if somebody accidentally issued a grant to the guest subject.
+  if (![claims.iss, claims.client_id, claims.sub].every(v => typeof v === 'string' && v.trim()) ||
+      claims.sub.trim().startsWith('mcpguest_')) return false;
+  return mode === 'pilot_open' || (mode === 'pilot' && approved(agent, claims, env, now));
+}
+
+// Only verified OAuth outcomes enter this policy. Restrict the native OAuth
+// surface for dedicated clients and explicit read-only grants only.
+function access(outcome, env = process.env, now = Date.now()) {
+  if (outcome?.mode !== 'oauth') return null;
+  const c = outcome.claims || {};
+  const binding = purchaseBindings(env).get(c.client_id);
+  const scopes = typeof c.scope === 'string' ? c.scope.trim().split(/\s+/) : [];
+  const discovery = scopes.includes('pivota.discovery');
+  if (!binding && !discovery) return null;
+  const agent = binding?.agentId;
+  const config = agent ? profile(agent, env, binding) : { platform: 'custom', mode: 'discovery', rpm: 0 };
+  const checkout = !discovery && scopes.includes('pivota.checkout');
+  config.bucket = bucketKey(agent, c);
+  if (config.mode === 'review') {
+    // Hosts can take the advertised checkout scope. A review grant still
+    // permits reads only. Existing owners can poll a known purchase ID.
+    const authorized = (c.scope === 'pivota.discovery' || c.scope === 'pivota.checkout') &&
+      approved(agent, c, env, now, true);
+    return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false,
+      checkout, discovery: true, review: true };
+  }
+  const pilot = !!agent && checkout && pilotBuyer(config.mode, agent, c, env, now);
+  return { ...config, agent, pilot, checkout, discovery };
+}
+
+// Only use the API-key identity and the verified JWT result, never raw headers.
+function managedPartner(agent, env = process.env) {
+  if (!agent || env.MCP_AGENT_ROLLOUT_JSON === undefined) return false;
+  // Existing unrelated API-key clients keep their own dialects and policy.
+  const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
+  return !!registry && registry.some(r => Array.isArray(r) && r[0] === agent);
+}
+
+function partnerAccess(agent, session, env = process.env, now = Date.now()) {
+  if (!managedPartner(agent, env)) {
+    // Unset keeps the existing direct channel. When an explicit registry is
+    // invalid or omits a production partner, deny only new AgenPaz purchases.
+    if (env.MCP_AGENT_ROLLOUT_JSON !== undefined &&
+        (isProduction(env) || !rows(env.MCP_AGENT_ROLLOUT_JSON, 65))) return { denyPurchasesOnly: true };
+    return null;
+  }
+  const config = profile(agent, env);
+  const diagnostics = session?.identity_diagnostics;
+  const binding = diagnostics?.issuer_binding;
+  const c = diagnostics?.verified === true && (!session.agent_id || session.agent_id === agent) &&
+    (!binding || (binding.agent_id === agent && binding.iss === session.claims?.iss)) ? session.claims : null;
+  const claims = { iss: c?.iss, client_id: 'direct', sub: c?.sub };
+  const pilot = pilotBuyer(config.mode, agent, claims, env, now);
+  const review = config.mode === 'review';
+  if (config.mode === 'review' && !approved(agent, claims, env, now, true)) config.mode = 'off';
+  return { ...config, agent, pilot, checkout: !!c, review, discovery: !pilot, bucket: bucketKey(agent, claims) };
+}
+
+function allows(p, name) {
+  if (name === 'get_order') return p.checkout;
+  if (p.mode === 'off') return false;
+  if (purchases.has(name)) return p.pilot;
+  return reads.has(name);
+}
+
+function filter(out, p) {
+  const result = out?.body?.result;
+  if (!p || !Array.isArray(result?.tools)) return out;
+  if (p.denyPurchasesOnly) {
+    const tools = result.tools.filter(t => !purchases.has(t.name));
+    return { ...out, body: { ...out.body, result: { ...result, tools } } };
+  }
+  const tools = result.tools.filter(t => allows(p, t.name) && !(p.review && t.name === 'get_order')).map(t => {
+    if (t.name !== 'read_storefront_product') return t;
+    const title = titles[p.platform];
+    return { ...t, title, description: title + '. Observed prices do not authorize checkout. ' + t.description,
+      annotations: { ...t.annotations, readOnlyHint: true, destructiveHint: false } };
+  });
+  return { ...out, body: { ...out.body, result: { ...result, tools } } };
+}
+
+function admit(p, rpc, door, log, now = Date.now()) {
+  if (!p) return null;
+  if (p.denyPurchasesOnly) {
+    const requests = Array.isArray(rpc) ? rpc : [rpc];
+    return requests.some(r => r?.method === 'tools/call' && purchases.has(r.params?.name)) ? 'deny' : null;
+  }
+  if (!p.agent && !p.discovery && door !== 'mcp') return null;
+  const name = rpc?.params?.name;
+  const handshake = ['initialize', 'notifications/initialized', 'ping', 'tools/list'].includes(rpc?.method);
+  const owner = name === 'get_order' && p.checkout && /^(?:pp|ap)_[0-9a-f]{24}$/.test(rpc?.params?.arguments?.order_id || '');
+  // A client may negotiate another dialect, but native permissions never
+  // authorize its inventory or actions on that other resource.
+  const allowed = handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
+    : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner);
+  let decision = allowed ? 'allow' : 'deny';
+  // Independent of the shared caller limits. Never throttle owner recovery here.
+  if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner &&
+      throttled(p.agent, p.bucket || p.agent, p.rpm, now)) decision = 'throttle';
+  const tool = handshake ? rpc.method : reads.has(name) || purchases.has(name) || name === 'get_order' ? name : 'other';
+  log.info({ platform: p.platform, agent: p.agent || 'unbound', mode: p.mode, tool, decision }, 'mcp_platform_access');
+  return decision === 'allow' ? null : decision;
+}
+
+module.exports = { managedPartner, partnerAccess, access, filter, admit, profile, approved };

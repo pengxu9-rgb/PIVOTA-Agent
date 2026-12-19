@@ -574,3 +574,23 @@ test('view: the new-card write\'s answer (no consent block) is the waiting choic
   assert.equal(view(body('locking', { consent: undefined })).screen, 'unavailable');
   assert.equal(view(body('locking', { consent: OFFERED })).card_choice.consent_pending, true);
 });
+
+test('a refused card is removed and the buyer can choose an alternative or add one', () => {
+  for (const count of [1, 2]) {
+    const cards = choice().cards.slice(0, count);
+    const v = view(body('locking', {card_choice:choice({cards, choose_another:true})}));
+    assert.equal(v.screen, 'choose_card');
+    assert.equal(v.card_choice.choose_another, true);
+    assert.ok(!JSON.stringify(v).includes(H1));
+    assert.deepEqual(v.card_choice.cards.map(c => c.handle), count === 2 ? [H2] : []);
+    if (count === 2) assert.equal(v.card_choice.cards[0].selected, true);
+  }
+});
+
+test('an unavailable new card leaves only previously saved methods to choose from', () => {
+  const cards = choice().cards.map(c => ({...c, selected:false}));
+  const v = view(body('locking', {card_choice:choice({cards, choose_another:true})}));
+  assert.equal(v.screen, 'choose_card');
+  assert.equal(v.card_choice.cards.length, 2);
+  assert.equal(v.card_choice.cards[0].selected, true);
+});

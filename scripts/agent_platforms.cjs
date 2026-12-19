@@ -1,0 +1,125 @@
+'use strict';
+
+// Generate review drafts or validate redacted host evidence. Never accepts
+// passwords, sends credentials to a platform, submits a listing or invokes writes.
+const fs = require('node:fs');
+const path = require('node:path');
+const hosts = Object.freeze({
+  chatgpt: ['ChatGPT', 'Plugin submission', 'https://developers.openai.com/plugins/deploy/submission'],
+  claude: ['Claude', 'Remote connector review', 'https://claude.com/changelog/claude-directory-submission-portal'],
+  grok: ['Grok Bot', 'Private MCP integration', 'https://docs.grok.com/grok-bot/mcp'],
+  gemini: ['Gemini', 'Connected Apps Developer Mode', 'https://developers.google.com/connected-apps/mcp/dev-mode/usage'],
+  muse: ['Meta AI / Muse Spark', 'Partner access required. Consumer connector distribution unverified.', 'https://ai.meta.com/blog/introducing-muse-spark-meta-model-api'],
+  chance: ['Chance.ai', 'Direct partner sandbox. Verify the partner JWT issuer before production.', null],
+  custom: ['Approved partner', 'Private integration review', null],
+});
+const fixture = Object.freeze({
+  product_url: 'https://shop.example/products/sample',
+  market_country: 'US', variant_id: 'sample-1',
+});
+const catalog = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives', 'recommend_products',
+  'get_intel', 'read_storefront_product']);
+
+function check(ok) {
+  if (!ok) throw new Error('incomplete platform evidence or invalid registration');
+}
+
+function draft(id) {
+  check(Object.hasOwn(hosts, id));
+  const [host, channel, reference] = hosts[id];
+  return {
+    host, channel, reference, status: 'draft', name: 'Pivota product lookup',
+    summary: 'Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.',
+    endpoint: id === 'chance' ? 'https://sandbox.mcp.pivota.cc/mcp' : 'https://commerce.mcp.pivota.cc/mcp',
+    auth: id === 'chance' ? 'Dedicated agent key and verified buyer JWT' : 'Dedicated confidential OAuth client with S256 PKCE',
+    permission: id === 'chance' ? 'review' : 'pivota.discovery',
+    tool: 'read_storefront_product', sample: fixture,
+    reviewer: 'Use a separate signed-in test account with a time-limited review grant. Never use a payment method.',
+    privacy: 'See README.md for the data disclosure and required operator sign-off.',
+    before_submission: ['Host access and exact callback or partner issuer confirmed', 'Distinct account and credential provisioned',
+      'Policy URL, support address, retention, deletion and icon approved', 'Signed-in host evidence passed', 'Owner approved submission'],
+  };
+}
+
+// Existing ChatGPT settings remain separate. Emit settings to merge with
+// current configuration and never silently create production pilot grants.
+function plan(registrations) {
+  check(Array.isArray(registrations) && registrations.length > 0 && registrations.length <= 65);
+  const ids = new Set(), agents = new Set(), slots = new Set();
+  const overrides = {}, rollout = [], clients = [], bindings = [];
+  for (const row of registrations) {
+    check(Array.isArray(row) && row.length === 5);
+    const [host, agent, client, slot, rpm] = row;
+    check(typeof host === 'string' && Object.hasOwn(hosts, host) && typeof agent === 'string' &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(agent) && !agents.has(agent) && Number.isSafeInteger(rpm) && rpm > 0 && rpm <= 600);
+    agents.add(agent);
+    rollout.push([agent, host, 'review', rpm]);
+    let caller = 'agent:' + agent;
+    if (client === null) {
+      check(slot === null && ['chance','custom'].includes(host));
+    } else {
+      check(typeof client === 'string' && /^mcpc_[A-Za-z0-9_-]{1,120}$/.test(client) && !ids.has(client));
+      ids.add(client);
+      if (slot === null) {
+        check(host === 'chatgpt' && !slots.has(null));
+      } else {
+        check(typeof slot === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(slot) && !slots.has(slot));
+        clients.push([client, agent, slot]);
+      }
+      slots.add(slot);
+      caller = 'oauth:https://api.pivota.cc#' + client;
+      bindings.push([client, slot === null ? 'MCP_PURCHASE_AGENT_KEY' : 'MCP_PURCHASE_AGENT_KEY_' + slot]);
+    }
+    overrides[caller] = { rpm, concurrency: 2 };
+  }
+  check(clients.length <= 64);
+  return { MCP_AGENT_ROLLOUT_JSON: rollout, MCP_PURCHASE_CLIENTS_JSON: clients,
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: overrides, required_key_slots: bindings };
+}
+
+function verifiedCase(item) {
+  check(item && Object.keys(item).sort().join(',') === 'market_country,product_url,variant_id');
+  const url = new URL(item.product_url);
+  check(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+    item.market_country === 'US' && typeof item.variant_id === 'string' && item.variant_id.trim());
+  return item;
+}
+
+function verify(host, names, read, item = fixture) {
+  verifiedCase(item);
+  check(Object.hasOwn(hosts, host) && Array.isArray(names) && names.includes('read_storefront_product'));
+  check(names.every(name => catalog.has(name)));
+  const p = read?.product;
+  check(read?.readable === true && read.can_start_purchase === false && read.payment_readiness === 'not_checked' &&
+    read.checkout_readiness === 'not_checked' && p?.product_url === item.product_url && p.variant_id === item.variant_id &&
+    p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) && p.observed_price_minor > 0);
+  return { host, discovery: true, read: true, purchases: false };
+}
+
+// Bind this adapter to the host's actual signed-in tool inventory and invoker.
+// A direct MCP probe alone cannot attest that the host surfaced the connector.
+async function runHost(host, adapter, item = fixture) {
+  check(Object.hasOwn(hosts, host));
+  const names = await adapter.list();
+  check(Array.isArray(names) && names.includes('read_storefront_product') && names.every(n => catalog.has(n)));
+  const result = await adapter.call('read_storefront_product', verifiedCase(item));
+  return verify(host, names, result, item);
+}
+
+if (require.main === module) {
+  try {
+    const op = process.argv[2];
+    if (op === 'drafts') {
+      for (const id of Object.keys(hosts)) fs.writeFileSync(path.join(__dirname, '../docs/agent-platforms', id + '.json'),
+        JSON.stringify(draft(id), null, 2) + '\n');
+    } else {
+      const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+      check(op === 'plan' || op === 'verify');
+      console.log(JSON.stringify(op === 'plan' ? plan(input) : verify(input.host, input.names, input.read, input.item)));
+    }
+  } catch {
+    console.error('Validation failed. Check the registration or read-only host record.');
+    process.exitCode = 1;
+  }
+}
+module.exports = { hosts, draft, fixture, plan, verify, runHost };
