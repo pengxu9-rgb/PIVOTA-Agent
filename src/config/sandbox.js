@@ -442,6 +442,7 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'GET_OFFERS_LIVE_CART' },
   // Search's live merchant price overlay (src/server.js, parseBooleanEnv default false).
   { name: 'SERVE_LIVE_MERCHANT_PRICE' },
+  { name: 'RECALL_INVOKE_OVERLAY' },
   // Cafe24 Global Catalog search lane (src/services/cafe24GlobalCatalog.js readMode).
   { name: 'CAFE24_CATALOG_SEARCH' },
   // Shopify Global Catalog shadow lane on the partner doors (src/services/shopifyGlobalCatalogLane.js readMode).

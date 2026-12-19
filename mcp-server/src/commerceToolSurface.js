@@ -108,6 +108,7 @@ import priceVerificationFacts from "../../src/observability/priceVerificationFac
 // THE NO-MARKET RULE (decision D-10): one shared helper, CommonJS so the gateway's own routes read the same one.
 import requestMarket from "../../src/services/requestMarket.js";
 import listPriceTiers from "../../src/services/listPriceTiers.js";
+import recallProjection from "../../src/services/recallProjection.js";
 import recommendIngredientExclusionFlag from "../../src/agentSignals/recommendIngredientExclusionFlag.js";
 // P5: get_offers names a product by gtin / product_url / product while GET_OFFERS_PARTNER_INPUT=on (read per call).
 import getOffersPartnerInput from "../../src/agentSignals/getOffersPartnerInput.js";
@@ -1015,8 +1016,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       }
       return changed ? sanitizeResult(value, { handoffAllowed: false }) : value;
     };
-    if (!cache || !CACHEABLE_TOOLS.includes(op.id) || (typeof bypassReadCache === "function" && bypassReadCache() === true)) {
-      const fresh = await attributeOwn(await execute());
+    // The listed caller's evidence must never be served to or joined by a second caller.
+    const recall = op.id === "search_catalog" && options.searchRows instanceof WeakMap;
+    if (recall || !cache || !CACHEABLE_TOOLS.includes(op.id) || (typeof bypassReadCache === "function" && bypassReadCache() === true)) {
+      const fresh = await attributeOwn(await (recall ? recallProjection.run(options.searchRows, execute) : execute()));
       if (CACHEABLE_TOOLS.includes(op.id)) noteToolCall(observe, () => describeUpstreamEnvelope(fresh));
       noteToolCall(observe, () => servedPriceFacts(op.id, fresh, dialect));
       return label(shape(doorListPriceTiers(op.id, fresh, dialect, callStartedAtMs)));

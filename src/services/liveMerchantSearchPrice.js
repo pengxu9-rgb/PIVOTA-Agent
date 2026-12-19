@@ -55,6 +55,7 @@ const THROTTLE_REASON = /^(?:http_429|http_430|http_5\d\d|host_backoff|host_budg
 // shopify.dev/docs/agents/catalog, read 2026-11-23): the window is capped by the cache's own constant, which no
 // env var reaches.
 const { MAX_PRICE_WINDOW_MS } = require('./priceCache');
+const recallProjection = require('./recallProjection');
 const { listPriceTiersActive } = require('./listPriceTiers');
 // When a UCP lookup answer arrived (ucpLiveOfferRead's lookup core; a symbol on the read).
 const UCP_ANSWERED_AT = Symbol.for('pivota.ucp.answeredAtMs');
@@ -530,6 +531,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
           if (k in next && !(Number(next[k]) > 0)) delete next[k];
         }
       }
+      recallProjection.mark(next, read);
       cards[index] = next;
       settled.add(index);
       liveSettled.add(index);
