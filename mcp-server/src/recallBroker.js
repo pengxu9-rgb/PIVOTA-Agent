@@ -30,6 +30,8 @@
 // items returned, items kept after dedupe, and live checks noted by the caller (`noteLiveCheck`). Derived: recall share
 // (kept / all kept), timeout rate, error rate, live-check pass rate. Counts only: no query, title, URL or price.
 
+import listing from "../../src/services/recallListing.js";
+
 export const DEFAULT_TOTAL_BUDGET_MS = 5000;
 export const DEFAULT_SOURCE_TIMEOUT_MS = 400;
 export const BREAKER_FAILURES = 3;
@@ -48,7 +50,7 @@ function isRateLimited(err) {
   return Boolean(err) && (err.status === 429 || err.statusCode === 429 || err.code === "rate_limited");
 }
 
-/** Host and path of a product page, lower-cased, no query, fragment or trailing slash; "" if it is not an http URL. */
+/** Host and path of a product page, lower-cased, retaining only seller listing keys; "" if it is not an http URL. */
 export function pageKeyOf(url) {
   if (typeof url !== "string" || !url) return "";
   let u;
@@ -60,7 +62,8 @@ export function pageKeyOf(url) {
   if (u.protocol !== "https:" && u.protocol !== "http:") return "";
   const host = u.hostname.toLowerCase().replace(/^www\./, "");
   const path = u.pathname.replace(/\/+$/, "").toLowerCase();
-  return host ? `${host}${path}` : "";
+  const keys = listing.listingParams(host, u);
+  return host && keys ? host + path + (keys.size ? "?" + keys.toString() : "") : "";
 }
 
 function str(v) {

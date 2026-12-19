@@ -45,8 +45,10 @@ test("affiliate: eligible in-market seller links require a feed stamp but no pub
     { RECALL_SOURCE_AFFILIATE: "on" });
   await source.search({ query: "10%_off", market: "US" });
   const [[sql, binds, options]] = calls;
-  assert.deepEqual(binds, ["%10\\%\\_off%", "US", "USD"]);
+  assert.deepEqual(binds, ["%10\\%\\_off%", "US", "USD", "10%_off"]);
   assert.equal(options.timeoutMs, source.timeoutMs);
+  assert.match(sql, /similarity\(lower\(p.title\), lower\(\$4\)\) AS relevance/);
+  assert.match(sql, /ORDER BY relevance DESC[\s\S]*LIMIT 20[\s\S]*ORDER BY c.relevance DESC/);
   assert.match(sql, /starts_with\(o.offer_payload->>'validated_at', 'affiliate_feed:'\)/);
   assert.match(sql, /o.offer_payload->>'canonical_url' AS product_url/);
   assert.doesNotMatch(sql, /JOIN catalog_row_trust|\.serving_decision/);
@@ -56,7 +58,11 @@ test("affiliate: eligible in-market seller links require a feed stamp but no pub
   assert.match(sql, /o.market = \$2 AND o.currency = \$3/);
   for (const alias of ["p", "s", "o"]) assert.ok(sql.includes(alias + ".suppressed_at IS NULL"));
   assert.match(sql, /p.excluded_by_admission_id IS NULL AND o.excluded_by_admission_id IS NULL/);
-  assert.match(sql, /seller_exclusion_for_row\(o.source_domain, p.brand, o.market, o.merchant_id\) IS NULL/);
+  assert.match(sql, /SELECT DISTINCT merchant_domain, brand, market, merchant_id FROM matches/);
+  assert.match(sql, /seller_exclusion_for_row\(merchant_domain, brand, market, merchant_id\) IS NULL/);
+  assert.match(sql, /a.merchant_id IS NOT DISTINCT FROM p.merchant_id AND a.brand IS NOT DISTINCT FROM p.brand/);
+  assert.match(sql, /external_product_id IN \(SELECT source_product_id FROM candidates\)\s+OR attached_product_key IN \(SELECT product_key FROM candidates\)/);
+  assert.match(sql, /policy_inputs AS MATERIALIZED/);
   assert.match(sql, /NULL::boolean AS row_has_priced_offer/);
   assert.match(sql, /pdp_identity_listing/);
   assert.match(sql, /catalog_source_quarantine/);
