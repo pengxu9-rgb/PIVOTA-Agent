@@ -33,14 +33,16 @@ WITH matches AS MATERIALIZED (
 ), sellers AS MATERIALIZED (
   -- This stable check is identical for offers with the same four admission inputs.
   SELECT DISTINCT merchant_domain, brand, market, merchant_id FROM matches
-), admitted AS MATERIALIZED (
-  SELECT * FROM sellers
-  WHERE public.seller_exclusion_for_row(merchant_domain, brand, market, merchant_id) IS NULL
 ), candidates AS (
   SELECT DISTINCT p.product_key, p.source_product_id, p.title, p.merchant_domain, p.product_url,
          similarity(lower(p.title), lower($4)) AS relevance
-  FROM matches p JOIN admitted a ON a.merchant_domain = p.merchant_domain AND a.market = p.market
-    AND a.merchant_id IS NOT DISTINCT FROM p.merchant_id AND a.brand IS NOT DISTINCT FROM p.brand
+  FROM matches p
+  -- Hash the admitted tuples once. Arrays preserve NULL brands and merchant ids
+  -- without equating them to empty strings or exposing a partial seller match.
+  WHERE (ARRAY[p.merchant_domain, p.brand, p.market, p.merchant_id]::text[] IN (
+    SELECT ARRAY[merchant_domain, brand, market, merchant_id]::text[] FROM sellers
+    WHERE public.seller_exclusion_for_row(merchant_domain, brand, market, merchant_id) IS NULL
+  )) IS TRUE
   ORDER BY relevance DESC, p.title, p.merchant_domain, p.product_url, p.product_key
   LIMIT 20
 ), external_product_seeds AS MATERIALIZED (
@@ -48,8 +50,8 @@ WITH matches AS MATERIALIZED (
   -- identity routes before picking a winner, including all minted siblings.
   SELECT id, external_product_id, status, domain, attached_product_key, updated_at, created_at, seed_kind
   FROM external_product_seeds
-  WHERE external_product_id IN (SELECT source_product_id FROM candidates)
-     OR attached_product_key IN (SELECT product_key FROM candidates)
+  WHERE external_product_id = ANY(ARRAY(SELECT source_product_id FROM candidates))
+     OR attached_product_key = ANY(ARRAY(SELECT product_key FROM candidates))
 ), policy_inputs AS MATERIALIZED (
   ${LINK_TRUST_JOIN_SQL}
   WHERE cp.product_key IN (SELECT product_key FROM candidates)

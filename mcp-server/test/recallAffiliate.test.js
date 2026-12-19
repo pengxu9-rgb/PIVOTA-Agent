@@ -60,8 +60,10 @@ test("affiliate: eligible in-market seller links require a feed stamp but no pub
   assert.match(sql, /p.excluded_by_admission_id IS NULL AND o.excluded_by_admission_id IS NULL/);
   assert.match(sql, /SELECT DISTINCT merchant_domain, brand, market, merchant_id FROM matches/);
   assert.match(sql, /seller_exclusion_for_row\(merchant_domain, brand, market, merchant_id\) IS NULL/);
-  assert.match(sql, /a.merchant_id IS NOT DISTINCT FROM p.merchant_id AND a.brand IS NOT DISTINCT FROM p.brand/);
-  assert.match(sql, /external_product_id IN \(SELECT source_product_id FROM candidates\)\s+OR attached_product_key IN \(SELECT product_key FROM candidates\)/);
+  assert.match(sql, /ARRAY\[p.merchant_domain, p.brand, p.market, p.merchant_id\]::text\[\] IN/);
+  assert.match(sql, /SELECT ARRAY\[merchant_domain, brand, market, merchant_id\]::text\[\] FROM sellers/);
+  assert.match(sql, /external_product_id = ANY\(ARRAY\(SELECT source_product_id FROM candidates\)\)/);
+  assert.match(sql, /OR attached_product_key = ANY\(ARRAY\(SELECT product_key FROM candidates\)\)/);
   assert.match(sql, /policy_inputs AS MATERIALIZED/);
   assert.match(sql, /NULL::boolean AS row_has_priced_offer/);
   assert.match(sql, /pdp_identity_listing/);
