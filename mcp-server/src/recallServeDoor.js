@@ -162,7 +162,6 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     if (!isList(inner) || recalled.sources[0]?.status !== "ok") return { innerCall, served: null };
 
     const reader = projection?.reader;
-    const positions = new Map();
     const finished = now();
     const rows = byRelevance(recalled.items.map((item) => {
       const result = linkOf(item, market);
@@ -170,10 +169,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       if (!reader && projection?.authenticated !== false && item.source === "own_index" && item.live_read) {
         broker.noteLiveCheck(item.source, applyLive(result, item, market, started, finished));
       }
-      const position = positions.get(item.source) || 0;
-      positions.set(item.source, position + 1);
-      return { item, result, position };
-    }), query);
+      return { item, result };
+    }));
     await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
     // Stable sort preserves cross-source relevance within each group.
     ranked = rows.sort((a, b) => groupOf(a) - groupOf(b)).slice(0, MAX_RESULTS)

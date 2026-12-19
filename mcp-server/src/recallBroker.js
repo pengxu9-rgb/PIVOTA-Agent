@@ -16,7 +16,7 @@
 // A source that misses its deadline is counted as a timeout and its late answer is dropped. The broker never waits past
 // the budget.
 //
-// BREAKERS. Per source: BREAKER_FAILURES errors or timeouts in a row, or one rate-limit answer (an error with status
+// BREAKERS. Only secondary sources can open. Per secondary source: BREAKER_FAILURES errors or timeouts in a row, or one rate-limit answer (an error with status
 // 429 or code "rate_limited"), open the breaker for BREAKER_OPEN_MS. An open source is skipped (status "open") and
 // costs nothing. The first call after the open time is a trial: a success closes it, a failure opens it again.
 //
@@ -64,7 +64,7 @@ export function pageKeyOf(url, variantId = null) {
     /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?(\/products\/[^/]+)$/i, "$1");
   const keys = new URLSearchParams();
   // Keep in step with ingestion._LISTING_QUERY_KEYS. Other parameters such as tracking ids never identify a listing.
-  if (host === "global.oliveyoung.com") {
+  if (host === "listing.example") {
     const ids = u.searchParams.getAll("prdtNo");
     if (ids.length !== 1 || !ids[0].trim()) return "";
     keys.set("prdtNo", ids[0].trim());
@@ -152,7 +152,7 @@ export function createRecallBroker({
 
   function settle(name, ticket, ok, err) {
     // Replacing the ticket when opening or closing prevents an older, overlapping request undoing a trip.
-    if (breakers.get(name) !== ticket) return;
+    if (!ticket || breakers.get(name) !== ticket) return;
     if (ok) {
       if (ticket.probing) breakers.set(name, { failures: 0, openUntil: 0, probing: false });
       else ticket.failures = 0;
@@ -180,13 +180,13 @@ export function createRecallBroker({
     const perSource = await Promise.all(selected.map(async (source) => {
       const h = health.get(source.name);
       const t0 = now();
-      if (breakerOpen(source.name, t0)) {
+      if (!source.primary && breakerOpen(source.name, t0)) {
         h.skipped_open += 1;
         return { source, status: "open", ms: 0, items: [] };
       }
       h.calls += 1;
-      const ticket = breakers.get(source.name);
-      ticket.probing = ticket.openUntil > 0;
+      const ticket = source.primary ? null : breakers.get(source.name);
+      if (ticket) ticket.probing = ticket.openUntil > 0;
       const remaining = totalBudgetMs - (t0 - started);
       const own = source.primary ? remaining : Math.min(source.timeoutMs ?? defaultTimeoutMs, remaining);
       try {
@@ -211,7 +211,7 @@ export function createRecallBroker({
     const merged = [];
     const kept = new Map();
     for (const { source, items } of perSource) {
-      for (const item of items) {
+      for (const [position, item] of items.entries()) {
         const key = offerKeyOf(item, source.name);
         if (!key) continue;
         const existing = byKey.get(key);
@@ -231,6 +231,7 @@ export function createRecallBroker({
           ...item,
           source: source.name,
           source_kind: source.kind,
+          source_position: position,
           offer_key: key,
           also_from: [],
         };

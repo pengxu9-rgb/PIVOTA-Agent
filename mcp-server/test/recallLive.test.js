@@ -79,13 +79,13 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
   for (let i = 1; i <= 2; i += 1) {
     const value = await run();
     assert.deepEqual(value.results.map((r) => r.merchant_domain),
-      ["catalog.example", "feed.example", "own.example", "sold.example"]);
+      ["own.example", "catalog.example", "feed.example", "sold.example"]);
     assert.equal(value.counts.buyable, 3);
     assert.equal(value.results.at(-1).availability, "out_of_stock");
-    assert.equal(value.results[2].shcgid, "duplicate");
-    assert.equal(value.results[2].catalog_variants[0].shopify_variant_id, "gid://shopify/ProductVariant/123456");
-    assert.equal(value.results[2].offer_id, "off-1");
-    assert.equal(value.results[0].shclid, "xyz");
+    assert.equal(value.results[0].shcgid, "duplicate");
+    assert.equal(value.results[0].catalog_variants[0].shopify_variant_id, "gid://shopify/ProductVariant/123456");
+    assert.equal(value.results[0].offer_id, "off-1");
+    assert.equal(value.results[1].shclid, "xyz");
     assert.ok(!JSON.stringify(value).includes("catalog_list_price"));
     for (const row of value.results) {
       assert.deepEqual(row.price, { amount: 12, currency: "USD" });
@@ -212,4 +212,22 @@ test("an explicit currency mismatch or conflicting variant cannot be overwritten
   });
   assert.equal(pageReads, 0);
   assert.deepEqual(result, products);
+});
+
+test("producer position interleaves semantic and literal matches before live selection", async () => {
+  const probes = [];
+  const run = search({
+    answer: { products: [listing("z", "Moisturizer", 123456), listing("b", "Night treatment", 123457)],
+      shopify_catalog_results: [listing("y", "Hydrating lotion", 123458)] },
+    extras: ["shopline", "affiliate"].map((name) => ({ name, kind: "stored", search: () => [
+      listing(name, "Cream jar", 123459), listing(name + "2", "Cream", 123460),
+    ] })),
+    reader: { topK: 4, liveBudgetMs: 200, read(cards) { probes.push(...cards); return []; } },
+  });
+  const out = await run();
+  assert.deepEqual(probes.map((p) => new URL(p.destination_url).hostname),
+    ["z.example", "y.example", "shopline.example", "affiliate.example"]);
+  assert.deepEqual(out.results.map((p) => p.merchant_domain), [
+    "z.example", "y.example", "shopline.example", "affiliate.example", "b.example", "shopline2.example", "affiliate2.example",
+  ]);
 });

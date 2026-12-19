@@ -9,24 +9,10 @@ import seedLane from "../../src/services/externalSeedLane.js";
 export const DEFER_OVERLAY = Symbol.for("pivota.recall.deferOverlay");
 const MAX_PER_STORE = 2;
 
-function normalized(value) {
-  return typeof value === "string"
-    ? value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim() : "";
-}
-
-// Source scores are incomparable. Score the same title and brand fields against the same query
-// across sources. Use source-local position only to break a relevance tie.
-export function byRelevance(rows, query) {
-  const q = normalized(query);
-  const terms = new Set(q.split(" ").filter(Boolean));
-  for (const r of rows) {
-    const title = normalized(r.result.title);
-    const words = new Set((title + " " + normalized(r.item.brand)).split(" "));
-    r.score = !q ? 0 : title === q ? 3 : title.includes(q) ? 2
-      : [...terms].filter((word) => words.has(word)).length / terms.size;
-  }
-  return rows.sort((a, b) => b.score - a.score || a.position - b.position
-    || a.item.offer_key.localeCompare(b.item.offer_key));
+// Compare the same signal from each producer. Equal positions keep broker arrival-independent
+// order. Exact title containment is a feed retrieval constraint, not cross-source relevance.
+export function byRelevance(rows) {
+  return rows.sort((a, b) => a.item.source_position - b.item.source_position);
 }
 
 export function groupOf({ item, result }) {

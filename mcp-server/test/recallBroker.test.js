@@ -236,3 +236,17 @@ test("a delayed success cannot close a newer breaker", async () => {
   await early;
   assert.equal(broker.health().feed.breaker, "open");
 });
+
+test("primary failures and rate limits never suppress the next own-index call", async () => {
+  let calls = 0;
+  const broker = createRecallBroker({ sources: [{
+    name: "own_index", kind: "stored", primary: true, search() {
+      if (++calls <= 4) throw Object.assign(new Error("retry"), { status: calls === 1 ? 429 : 500 });
+      return [{ product_url: "https://own.example/item" }];
+    },
+  }] });
+  for (let i = 0; i < 4; i++) await broker.recall();
+  assert.equal((await broker.recall()).items.length, 1);
+  assert.equal(broker.health().own_index.breaker, "closed");
+  assert.equal(calls, 5);
+});

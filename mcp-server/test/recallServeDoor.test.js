@@ -343,7 +343,7 @@ test("unverified links rank by relevance across sources with integrated rows las
   const view = recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx(), now, extraSources });
   const out = await view.callTool("search_catalog", { query: "tee", market: "US" });
   assert.deepEqual(out.results.map((r) => r.product_id || r.source),
-    ["shopify_global_catalog", "feed", "p4", "p3", "p1", "p2"]);
+    ["shopify_global_catalog", "feed", "p3", "p4", "p1", "p2"]);
   assert.ok(out.results.slice(0, -1).every((r) => r.price === null && r.availability === null));
   assert.equal(out.counts.buyable, 0);
   assert.equal(out.results.at(-1).availability, "out_of_stock");
