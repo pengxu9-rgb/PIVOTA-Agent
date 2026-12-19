@@ -6,7 +6,7 @@ import { checkStoredSource } from "./fixtures/recallStoredChecks.js";
 const { createAffiliateSource } = affiliate;
 checkStoredSource("affiliate", createAffiliateSource);
 
-test("affiliate: in-market public catalog rows, stamped offers, seller page instead of tracking redirect", async () => {
+test("affiliate: eligible in-market seller links require a feed stamp but no public price decision", async () => {
   const calls = [];
   const source = createAffiliateSource(async (...args) => { calls.push(args); return { rows: [] }; },
     { RECALL_SOURCE_AFFILIATE: "on" });
@@ -16,7 +16,7 @@ test("affiliate: in-market public catalog rows, stamped offers, seller page inst
   assert.equal(options.timeoutMs, source.timeoutMs);
   assert.match(sql, /starts_with\(o.offer_payload->>'validated_at', 'affiliate_feed:'\)/);
   assert.match(sql, /o.offer_payload->>'canonical_url' AS product_url/);
-  assert.match(sql, /t.serving_decision = 'public'/);
+  assert.doesNotMatch(sql, /catalog_row_trust|serving_decision/);
   assert.match(sql, /ips.serving_eligible/);
   assert.match(sql, /external_product_seeds eps_unavailable/);
   assert.match(sql, /transaction_readiness_blocker_v1/);

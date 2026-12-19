@@ -7,12 +7,12 @@ const { storedSource } = require('./recallStoredSource');
 // other retailer jobs. Only the offer's validated_at stamp identifies a feed
 // row. Its canonical_url is the seller page and dedupe key. destination_url
 // is a network redirect, never the seller identity or a product page.
+// A feed stamp is not a live read, so it cannot supply public price evidence
+// to catalog_row_trust. Keep pipeline eligibility and seller checks for links.
 const SQL = `
   SELECT DISTINCT p.title, o.source_domain AS merchant_domain,
          o.offer_payload->>'canonical_url' AS product_url
   FROM catalog_products p
-  JOIN catalog_row_trust t ON t.subject_type = 'product' AND t.subject_key = p.product_key
-    AND t.serving_decision = 'public'
   JOIN index_pipeline_state ips ON ips.content_key = p.content_key AND ips.serving_eligible
   LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id
   JOIN catalog_skus s ON s.product_key = p.product_key AND s.suppressed_at IS NULL

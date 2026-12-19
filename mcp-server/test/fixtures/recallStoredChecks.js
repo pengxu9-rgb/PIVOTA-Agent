@@ -74,7 +74,7 @@ export function checkStoredSource(name, factory, config = {}) {
       { product_url: "https://other.example/stored" },
       { product_url: "https://other.example/live", price_source: "live", price: 1, currency: "USD" },
     ])();
-    const row = out.results[1];
+    const row = out.results.find((r) => r.source === name);
     assert.deepEqual([row.source, row.product_url, row.buy_status, row.price, row.availability],
       [name, link.product_url, "link_only", null, null]);
     assert.doesNotMatch(JSON.stringify(logs), /balm|shop\.example|private|9876/i);
@@ -82,15 +82,58 @@ export function checkStoredSource(name, factory, config = {}) {
     assert.deepEqual([s.status, s.returned, s.kept], ["ok", 1, 1]);
   });
 
+  test(name + ": strips tracking and keeps an unambiguous storefront variant internal", async () => {
+    const logs = [];
+    const source = factory(async () => ({ rows: [
+      { ...link, source_variant_id: "feed-sku", product_url: link.product_url + "?utm_source=x&variant=456789123&aff_id=y#ref" },
+      ...["?variant=xx", "?variant=1", "?variant=123456&variant=654321", "?variant=", "?selling_plan=123456", "#/detail", "#!detail"]
+        .map((suffix) => ({ ...link, product_url: link.product_url + suffix })),
+    ] }), enabled);
+    assert.deepEqual(await source.search(request), [{ ...link, source_variant_id: "456789123" }]);
+    const out = await door(source, logs)();
+    assert.equal(out.results.find((r) => r.source === name).product_url, link.product_url);
+    assert.doesNotMatch(JSON.stringify([out, logs]), /utm_source|456789123|variant_id|feed-sku|aff_id|#ref/);
+  });
+
+  test(name + ": keeps exactly the listing keys required by the seller", async () => {
+    const listing = { ...link, merchant_domain: "global.oliveyoung.com",
+      product_url: "https://global.oliveyoung.com/product/detail" };
+    const source = factory(async () => ({ rows: [
+      { ...link, source_variant_id: "123", product_url: link.product_url + "?prdtNo=42&next=redirect&clickid=123" },
+      ...["?clickid=x&prdtNo=GA123&utm_id=y#fragment", "?prdtNo=GA2&prdtNo=GA3", "?prdtNo=%20", ""]
+        .map((suffix) => ({ ...listing, product_url: listing.product_url + suffix })),
+    ] }), enabled);
+    assert.deepEqual(await source.search(request), [link, { ...listing, product_url: listing.product_url + "?prdtNo=GA123" }]);
+  });
+
   test(name + ": duplicate keeps the own-index row and credits also_from", async () => {
     const source = factory(async () => ({ rows: [link] }), enabled);
-    const own = { ...link, title: "Own", product_url: link.product_url + "?variant=1" };
+    const own = { ...link, title: "Own", product_url: link.product_url + "?utm_source=own" };
     const broker = createRecallBroker({ sources: [
       source, { name: "own_index", kind: "stored", primary: true, search: async () => [own] },
     ] });
     const { items, sources } = await broker.recall(request);
     assert.deepEqual(items.map((r) => [r.title, r.also_from]), [["Own", [name]]]);
     assert.deepEqual([sources[1].returned, sources[1].kept], [1, 0]);
+  });
+
+  test(name + ": catalog and own rows share the inner search budget beyond the adapter deadline", async () => {
+    const source = factory(async () => ({ rows: [link] }), enabled);
+    let calls = 0;
+    const catalog = { title: "Other balm", merchant_domain: "catalog.example",
+      product_url: "https://catalog.example/products/other", source: "shopify_global_catalog" };
+    const view = recallServeSurface({ async callTool() {
+      calls++;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return { products: [], shopify_catalog_results: [catalog] };
+    } }, {
+      env: { RECALL_SERVE_AGENT_IDS: agent }, extraSources: [source],
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: agent }),
+    });
+    const out = await view.callTool("search_catalog", request);
+    assert.equal(calls, 1);
+    assert.equal(out.results.find((r) => r.source === catalog.source).product_url, catalog.product_url);
+    assert.equal(out.results.find((r) => r.source === name).product_url, link.product_url);
   });
 
   test(name + ": drops a late result at the adapter deadline", async () => {
