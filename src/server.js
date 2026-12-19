@@ -32655,6 +32655,7 @@ function recallServeOptions() {
     getLiveReader: recallLiveReader,
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
+      require('./services/recallAffiliate').createAffiliateSource(dbModuleForLaneDeadlines.queryWithBudget),
     ],
   };
 }

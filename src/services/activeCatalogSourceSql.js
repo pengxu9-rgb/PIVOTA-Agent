@@ -97,7 +97,37 @@ function activeCatalogProductSourceWhere(productAlias = 'cp', merchantAlias = 'c
   `;
 }
 
+// ADR-009: filter unavailable external seeds by platform so the rule covers
+// both legacy rows and per-brand observed sellers. The lookup uses the
+// source product ID and idx_eps_source_unavailable_epid (migration 055).
+const externalSeedUnavailableWhere = `
+        AND NOT (
+          COALESCE(p.platform, '') = 'external_seed'
+          AND (
+            lower(coalesce(p.product_payload #>> '{source_unavailable_v1,status}', '')) = 'source_unavailable'
+            OR coalesce(p.product_payload #>> '{source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+            OR lower(coalesce(p.product_payload #>> '{transaction_readiness_blocker_v1,status}', '')) = 'source_unavailable'
+            OR coalesce(p.product_payload #>> '{transaction_readiness_blocker_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+            OR EXISTS (
+              SELECT 1
+              FROM external_product_seeds eps_unavailable
+              WHERE eps_unavailable.external_product_id = p.source_product_id
+                AND (
+                  lower(coalesce(eps_unavailable.seed_data #>> '{source_unavailable_v1,status}', '')) = 'source_unavailable'
+                  OR coalesce(eps_unavailable.seed_data #>> '{source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+                  OR lower(coalesce(eps_unavailable.seed_data #>> '{snapshot,source_unavailable_v1,status}', '')) = 'source_unavailable'
+                  OR coalesce(eps_unavailable.seed_data #>> '{snapshot,source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+                  OR lower(coalesce(eps_unavailable.seed_data #>> '{transaction_readiness_blocker_v1,status}', '')) = 'source_unavailable'
+                  OR coalesce(eps_unavailable.seed_data #>> '{transaction_readiness_blocker_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+                  OR lower(coalesce(eps_unavailable.seed_data #>> '{snapshot,transaction_readiness_blocker_v1,status}', '')) = 'source_unavailable'
+                  OR coalesce(eps_unavailable.seed_data #>> '{snapshot,transaction_readiness_blocker_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+                )
+            )
+          )
+        )`;
+
 module.exports = {
+  externalSeedUnavailableWhere,
   EXTERNAL_SEED_MERCHANT_ID,
   activeCatalogProductSourceWhere,
   activeProductsCacheSourceWhere,
