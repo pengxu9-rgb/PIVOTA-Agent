@@ -38,6 +38,17 @@ function isList(value) {
     && value.ucp?.status !== "error";
 }
 
+// Only a search outage can be answered by the other sources. Validation, auth,
+// policy and rate-limit refusals must still reach the caller unchanged.
+function searchOutage(error) {
+  const status = Number(error?.statusCode ?? error?.status ?? error?.http_status);
+  if (status >= 400 && status < 500) return false;
+  if (error?.name === "ToolValidationError" || error?.retriable === false) return false;
+  if (error?.code) return ["MERCHANT_UNAVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE",
+    "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN"].includes(error.code);
+  return status >= 500 || error?.name === "Error" || error?.name === "TimeoutError";
+}
+
 // The UCP shaper drops live marks and merchant URLs, converts money to minor units and omits some rows.
 // Pair only the products it actually served with their original rows. Keep its public id and PDP fallback
 // without treating the Pivota PDP host as the merchant or a price_range as a merchant read.
@@ -150,20 +161,28 @@ function brokerFor(extraSources, budgetMs, now) {
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
   searchRows, projection, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
-  let inner;
+  let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
-  // An open breaker can skip both projections. The caller still owns the original answer or error.
-  innerCall.catch(() => {});
+  // Observe even a rejection after the deadline. Never await a timed-out call a second time.
+  innerCall.catch((err) => { failure = err; });
   const ucp = Boolean(searchRows);
-  let recalled, ranked, health;
+  let recalled, ranked, health, page, partial;
   try {
     const broker = brokerFor(extraSources, budgetMs, now);
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
-    if (!isList(inner) || recalled.sources[0]?.status !== "ok") return { innerCall, served: null };
+    const status = recalled.sources[0]?.status;
+    partial = status !== "ok" || !isList(inner);
+    if (partial && status !== "timeout" && !searchOutage(failure || inner?.error || inner)) {
+      return { innerCall, served: null };
+    }
+    // Late results cannot change the rows or pagination while the shortlist runs.
+    page = partial ? {} : inner;
 
     const reader = projection?.reader;
     const finished = now();
-    const rows = byRelevance(recalled.items.map((item) => {
+    const items = partial ? recalled.items.filter((item) => item.source !== "own_index" && item.source !== SERVE_SOURCE)
+      : recalled.items;
+    const rows = byRelevance(items.map((item) => {
       const result = linkOf(item, market);
       // With no handoff the inner overlay is the only possible producer of live evidence.
       if (!reader && projection?.authenticated !== false && item.source === "own_index" && item.live_read) {
@@ -171,7 +190,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       }
       return { item, result };
     }));
-    await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
+    if (!partial) await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
     // Stable sort preserves cross-source relevance within each group.
     ranked = rows.sort((a, b) => groupOf(a) - groupOf(b)).slice(0, MAX_RESULTS)
       .map(({ result }, i) => ({ rank: i + 1, ...result }));
@@ -192,12 +211,12 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       link_only: ranked.filter((r) => r.buy_status !== "buyable").length,
     },
     has_more: ucp
-      ? inner.pagination?.has_next_page === true
-      : inner.has_more === true || inner.pagination?.has_more === true,
+      ? page.pagination?.has_next_page === true
+      : page.has_more === true || page.pagination?.has_more === true,
     // Only UCP supplies an opaque continuation cursor and dialect warnings (e.g. an unapplied filter).
-    ...(ucp && inner.pagination ? { pagination: inner.pagination } : {}),
-    ...(ucp && inner.messages ? { messages: inner.messages } : {}),
-    note: NOTE,
+    ...(ucp && page.pagination ? { pagination: page.pagination } : {}),
+    ...(ucp && page.messages ? { messages: page.messages } : {}),
+    note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE : NOTE,
   };
 
   try {
@@ -287,8 +306,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         ...(now ? { now } : {}),
         ...(newTraceId ? { newTraceId } : {}),
       });
-      // Not served (not a list, a broker failure, or the inner search outran the budget): the inner answer as it is,
-      // however long it takes, and its own failure rethrown untouched.
+      // Keep explicit refusals and unrelated envelopes intact.
       return served || innerCall;
     },
   });
