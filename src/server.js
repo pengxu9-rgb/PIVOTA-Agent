@@ -36062,9 +36062,10 @@ async function getCommerceUcpMcpAdapter() {
       const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
       const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
       rememberMcpToolNames(surface);
-      // OUTERMOST, as on /mcp: the Global Catalog served to LISTED partner agents (mcp-server/src/globalCatalogServeDoor.js).
+      // As on /mcp, recall wraps the Global Catalog view. Each checks its own list of authenticated agents.
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-      return createRemoteMcpAdapter(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), {
+      const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
+      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), { ...recallServeOptions(), dialect: 'ucp' }), {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {

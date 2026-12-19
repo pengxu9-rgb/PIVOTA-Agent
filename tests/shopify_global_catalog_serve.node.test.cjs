@@ -526,7 +526,7 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
 });
 
-test('wiring: outermost on exactly the /mcp and /ucp/mcp adapters, with the door\'s own auth context, never elsewhere', () => {
+test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with the door\'s own auth context, never elsewhere', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
   const calls = [...src.matchAll(/globalCatalogServeSurface\(/g)].map((m) => m.index);
   assert.equal(calls.length, 2);
@@ -535,10 +535,10 @@ test('wiring: outermost on exactly the /mcp and /ucp/mcp adapters, with the door
     return names[names.length - 1][1];
   };
   assert.deepEqual(calls.map(fnOf), ['getCommerceRemoteMcpAdapter', 'getCommerceUcpMcpAdapter']);
-  // On /mcp the lean search view (mcp-server/src/recallServeDoor.js) wraps it, to read the catalog rows it added.
+  // On both doors the lean search view (mcp-server/src/recallServeDoor.js) wraps it, to read the catalog rows it added.
   assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(/);
-  assert.equal((src.match(/recallServeSurface\(/g) || []).length, 1);
-  assert.match(src, /createRemoteMcpAdapter\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{/);
+  assert.equal((src.match(/recallServeSurface\(/g) || []).length, 2);
+  assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
   assert.match(opts, /invokeContext: getInvokeAuthContext,/);

@@ -768,7 +768,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     ucpCheckoutEscalation.js for the classification rule and the wire shape.
     // 7-early) DIALECT RESULT SHAPING — see step 7 below. Defined here so the Reap lane's answer (3a-i) leaves
     //     through the SAME shaper every other result of this call does.
-    const shape = (value) => (dialect === TOOL_DIALECTS.ucp ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs }) : value);
+    const shape = (value) => (dialect === TOOL_DIALECTS.ucp
+      ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows })
+      : value);
 
     let resolveVariantsForThisCall = resolveDefaultVariants;
     if (dialect === TOOL_DIALECTS.ucp && op.capability === "checkout") {
@@ -2360,10 +2362,10 @@ export function ucpDialectSurface(surface) {
         inputSchema:UCP_REAP_RECOVER_INPUT_SCHEMA,
       }] : tools;
     },
-    // `options.observe` (measurement only) is the one caller option forwarded; the dialect and Reap-mode flags
-    // are this projection's own and are never taken from the caller.
+    // Forward only measurement and the per-search product map. The projection owns the dialect and Reap flags.
     callTool: async (name, args, sessionContext, options) => {
       const measure = options && typeof options.observe === "function" ? { observe: options.observe } : {};
+      if (name === "search_catalog" && options?.searchRows instanceof WeakMap) measure.searchRows = options.searchRows;
       return name === "resume_checkout"
         ? surface.callTool("create_checkout", args, sessionContext, { ...measure, dialect: TOOL_DIALECTS.ucp, reapResumeOnly: true })
         : name === "prepare_checkout"
