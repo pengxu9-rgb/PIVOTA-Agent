@@ -15,8 +15,15 @@ const titles = Object.freeze({
 const reads = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives',
   'recommend_products', 'get_intel', 'read_storefront_product']);
 const purchases = new Set(['prepare_purchase', 'start_purchase']);
-const buckets = new Map();
+const agentBuckets = new Map();
+const MAX_KEYS_PER_AGENT = 10000;
 const warned = new Set();
+
+function warnOnce(message) {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(message);
+}
 
 function rows(raw, limit) {
   if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return null;
@@ -51,45 +58,65 @@ function bucketKey(agent, claims) {
   return createHash('sha256').update(JSON.stringify([agent, claims.iss, claims.client_id, claims.sub])).digest('hex');
 }
 
-function throttled(key, rpm, now) {
-  // Map order tracks last admission, so pruning is amortized constant time.
+function throttled(agent, key, rpm, now) {
+  // Only configured agents (up to 65) reach here. Both maps are ordered by
+  // last admission, so an idle agent can be dropped without scanning buyers.
+  for (const [id, state] of agentBuckets) {
+    if (state.last > now - 60000) break;
+    agentBuckets.delete(id);
+  }
+  const buckets = agentBuckets.get(agent)?.buckets || new Map();
   for (const [id, calls] of buckets) {
     if (calls[calls.length - 1] > now - 60000) break;
     buckets.delete(id);
   }
-  if (!buckets.has(key) && buckets.size >= 10000) return true;
+  if (!buckets.has(key) && buckets.size >= MAX_KEYS_PER_AGENT) return true;
   const recent = (buckets.get(key) || []).filter(t => t > now - 60000);
   if (recent.length >= rpm) return true;
   recent.push(now);
   buckets.delete(key);
   buckets.set(key, recent);
+  agentBuckets.delete(agent);
+  agentBuckets.set(agent, { last: now, buckets });
   return false;
+}
+
+function isDigest(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+// Count even malformed copies before accepting any grant. A conflicting
+// revocation must never turn into an approval because of row ordering.
+function digestCounts(grants, slot) {
+  const counts = new Map();
+  for (const row of grants) {
+    if (!Array.isArray(row) || !isDigest(row[slot])) continue;
+    counts.set(row[slot], (counts.get(row[slot]) || 0) + 1);
+  }
+  return counts;
 }
 
 function approved(agent, c, env, now, reviewer = false) {
   const raw = reviewer ? env.MCP_REVIEWERS_JSON : env.MCP_PILOT_BUYERS_JSON;
   const grants = rows(raw, 350);
-  if (raw !== undefined && !grants && !warned.has(reviewer)) {
-    warned.add(reviewer);
-    console.warn(reviewer ? 'Invalid or oversized reviewer registry' : 'Invalid or oversized pilot registry');
+  if (raw !== undefined && !grants) {
+    warnOnce(reviewer ? 'Invalid or oversized reviewer registry' : 'Invalid or oversized pilot registry');
   }
   if (!grants || ![c.iss, c.client_id, c.sub].every(v => typeof v === 'string' && v.trim())) return false;
   const hash = createHash('sha256').update(JSON.stringify([reviewer ? 'review-v1' : 'buyer-v1', agent, c.iss, c.client_id, c.sub])).digest('hex');
-  const seen = new Set();
-  const owners = new Set();
+  const keys = digestCounts(grants, 0);
+  const owners = reviewer ? null : digestCounts(grants, 4);
   let ok = false;
-  for (const row of grants) {
-    if (!Array.isArray(row) || !(row.length === 4 || (!reviewer && row.length === 5))) return false;
-    if (row.length === 5) {
-      const owner = row[4];
-      if (typeof owner !== 'string' || !/^[0-9a-f]{64}$/.test(owner) || owners.has(owner)) return false;
-      owners.add(owner);
-    }
-    const [key, issued, expiry, allow] = row;
-    if (typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key) || seen.has(key) ||
+  for (const entry of grants) {
+    const row = Array.isArray(entry) ? entry : [];
+    const [key, issued, expiry, allow, owner] = row;
+    const validShape = row.length === 4 || (row.length === 5 && owners?.get(owner) === 1);
+    if (!validShape || keys.get(key) !== 1 ||
         !Number.isSafeInteger(issued) || issued < 0 || !Number.isSafeInteger(expiry) ||
-        expiry <= issued || expiry - issued > (reviewer ? 7 : 30) * 86400 || typeof allow !== 'boolean') return false;
-    seen.add(key);
+        expiry <= issued || expiry - issued > (reviewer ? 7 : 30) * 86400 || typeof allow !== 'boolean') {
+      warnOnce(reviewer ? 'Invalid or duplicate reviewer grant' : 'Invalid or duplicate pilot grant');
+      continue;
+    }
     if (hash === key && issued <= now / 1000 && now / 1000 < expiry && allow) ok = true;
   }
   return ok;
@@ -171,7 +198,7 @@ function admit(p, rpc, door, log, now = Date.now()) {
   let decision = allowed ? 'allow' : 'deny';
   // Independent of the shared caller limits. Never throttle owner recovery here.
   if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner &&
-      throttled(p.bucket || p.agent, p.rpm, now)) decision = 'throttle';
+      throttled(p.agent, p.bucket || p.agent, p.rpm, now)) decision = 'throttle';
   const tool = handshake ? rpc.method : reads.has(name) || purchases.has(name) || name === 'get_order' ? name : 'other';
   log.info({ platform: p.platform, agent: p.agent || 'unbound', mode: p.mode, tool, decision }, 'mcp_platform_access');
   return decision === 'allow' ? null : decision;

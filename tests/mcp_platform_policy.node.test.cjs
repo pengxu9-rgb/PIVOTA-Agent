@@ -131,6 +131,44 @@ test('runtime rejects excessive grant lifetimes even shortly before expiry', () 
   }
 });
 
+test('pilot and reviewer grants isolate bad rows and deny every ambiguous identity', () => {
+  const claims = { iss: 'https://issuer.example', client_id: 'bound', scope: 'pivota.checkout' };
+  for (const review of [false, true]) {
+    const mode = review ? 'review' : 'pilot';
+    const setting = review ? 'MCP_REVIEWERS_JSON' : 'MCP_PILOT_BUYERS_JSON';
+    const env = { MCP_PURCHASE_CLIENT_ID: 'bound', MCP_PURCHASE_AGENT_ID: 'a',
+      MCP_AGENT_ROLLOUT_JSON: JSON.stringify([['a', 'chatgpt', mode, 30]]) };
+    const grant = sub => [createHash('sha256').update(JSON.stringify([
+      review ? 'review-v1' : 'buyer-v1', 'a', claims.iss, claims.client_id, sub,
+    ])).digest('hex'), 1, 20, true];
+    const allowed = sub => {
+      const p = access({ mode: 'oauth', claims: { ...claims, sub } }, env, 2000);
+      return review ? p.mode === 'review' && !p.pilot : p.pilot;
+    };
+    const good = grant('good');
+    const bad = grant('bad');
+    const owner = 'c'.repeat(64);
+    for (const conflict of [
+      [null, {}, [], [[]], [bad[0], 1, 32 * 86400, true]],
+      [bad, [bad[0]]], [bad, [bad[0], 1, 20, false]], [bad, bad],
+      [[...bad, {}]], [[...bad, owner], [...grant('other'), owner]],
+      [[...bad, owner], [null, 1, 20, true, owner]],
+    ]) {
+      for (const rows of [[good, ...conflict], [...conflict].reverse().concat([good])]) {
+        env[setting] = JSON.stringify(rows);
+        assert.equal(allowed('good'), true);
+        assert.equal(allowed('bad'), false);
+        assert.equal(allowed('other'), false);
+      }
+    }
+    for (const raw of ['[', '{}', JSON.stringify([good, ...Array(350).fill(null)]),
+      JSON.stringify([good]) + ' '.repeat(32768)]) {
+      env[setting] = raw;
+      assert.equal(allowed('good'), false);
+    }
+  }
+});
+
 test('repeated payment codes produce one AgenPaz message without internal program names', () => {
   const id = 'ap_' + '1'.repeat(24);
   for (const code of ['vic_card_ineligible','vic_eligibility_unknown']) {
@@ -168,6 +206,25 @@ test('rate limiting separates verified buyers and survives a new session without
   assert.equal(call('private_two', 'second', 3), null);
   assert.equal(call('private_one', 'third', 60001), null);
   assert.doesNotMatch(JSON.stringify(logs), /private_|bucket|issuer.example/);
+});
+
+test('a full agent table cannot throttle or reset another agent’s buyers', () => {
+  const call = (agent, bucket, now, name = 'get_product') => admit(
+    { agent, bucket, mode: 'pilot', pilot: true, checkout: true, rpm: 1 },
+    { method: 'tools/call', params: { name, arguments: { order_id: 'ap_' + '0'.repeat(24) } } },
+    'mcp', { info() {} }, now);
+  const t = 200000;
+  assert.equal(call('quiet', 'existing', t), null);
+  for (let i = 0; i < 10000; i++) assert.equal(call('busy', String(i), t), null);
+  assert.equal(call('busy', 'new', t + 1), 'throttle');
+  assert.equal(call('busy', 'new', t + 1, 'get_order'), null);
+  assert.equal(call('quiet', 'existing', t + 1), 'throttle');
+  assert.equal(call('quiet', 'new', t + 1, 'start_purchase'), null);
+  assert.equal(call('quiet', 'new', t + 2, 'start_purchase'), 'throttle');
+  assert.equal(call('busy', 'new', t + 59999), 'throttle');
+  assert.equal(call('busy', 'new', t + 60000), null);
+  assert.equal(call('quiet', 'new', t + 60000), 'throttle');
+  assert.equal(call('quiet', 'new', t + 60001), null);
 });
 
 test('mixed token and card diagnostics avoid merchant blame and preserve reconciliation', () => {
