@@ -327,6 +327,32 @@ test('a store that changed after the check sends the buyer back before anything 
   assert.equal(f.calls.filter((c) => c[0] === 'presence' || c[0] === 'approve').length, 0, 'no passkey for terms that moved');
 });
 
+test('promotions stay on matching basket lines and leave each store limit unchanged', async () => {
+  const f = fixture();
+  let v = await f.opened();
+  v = (await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session)).body;
+  v = (await f.post(f.a, { action: 'check', version: v.version }, v.session)).body;
+  assert.equal(v.state, 'approve');
+  const line = f.b.checks[2].lines[0];
+  line.promotion = { status: 'conditional', currency: 'USD', checkout_verified: false,
+    offers: [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive' }] };
+  const read = async () => (await f.post(f.a, { action: 'read' }, v.session)).body;
+  const shown = await read();
+  assert.equal(lineOf(shown, 1).promotion_notice, undefined);
+  assert.equal(lineOf(shown, 3).promotion_notice, undefined);
+  assert.match(lineOf(shown, 2).promotion_notice, /\$59\.00 or more/);
+  assert.deepEqual(shown.stores.map(s => s.limit_minor), [2840, 3760]);
+  assert.equal(shown.total_limit_minor, 6600);
+  line.promotion.currency = 'JPY';
+  assert.equal(lineOf(await read(), 2).promotion_notice, undefined);
+  line.promotion.currency = 'USD';
+  line.variant_id = '201';
+  assert.equal(lineOf(await read(), 2).promotion_notice, undefined);
+  line.variant_id = '202';
+  f.clock.t += 901000;
+  assert.equal(lineOf(await read(), 2).promotion_notice, undefined);
+});
+
 test('an expired check is checked again before the approval', async () => {
   const f = fixture();
   let v = await f.opened();

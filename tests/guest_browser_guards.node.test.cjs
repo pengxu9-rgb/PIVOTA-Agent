@@ -484,8 +484,8 @@ test('read-only service has no open key and accepts only signed discovery and in
   const server = createBrowserServer(runner, env);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const post = async (action, key) => {
-    const data = { ...input, nonce: crypto.randomBytes(16).toString('hex'), at: Math.floor(Date.now() / 1000) };
+  const post = async (action, key, extras = {}) => {
+    const data = { ...input, ...extras, nonce: crypto.randomBytes(16).toString('hex'), at: Math.floor(Date.now() / 1000) };
     if (action === 'discover') delete data.variant;
     if (action === 'open') Object.assign(data, { unit: 1500, store: 's', binding: 'b' });
     const body = JSON.stringify(data);
@@ -501,5 +501,25 @@ test('read-only service has no open key and accepts only signed discovery and in
     assert.equal(await post(action, KEYS.AGENPAZ_BROWSER_OPEN_KEY), 403);
   }
   for (const key of Object.values(KEYS)) assert.equal(await post('open', key), 403);
-  assert.deepEqual(calls, ['inspect', 'discover']);
+  const key = KEYS.AGENPAZ_BROWSER_INSPECT_KEY;
+  assert.equal(await post('inspect', key, { promotion_hints: true }), 200);
+  for (const value of [false, 'true', 1, {}]) assert.equal(await post('inspect', key, { promotion_hints: value }), 403);
+  assert.equal(await post('discover', key, { promotion_hints: true }), 403);
+  assert.deepEqual(calls, ['inspect', 'discover', 'inspect']);
+});
+
+test('rendered banners are a closed projection with no free-form merchant text or coupon codes', async () => {
+  const { inspectPromotions } = require('../src/guestBrowser/promotions');
+  const page = evaluateAll => ({ locator: () => ({ filter: () => ({ evaluateAll }) }) });
+  const lines = ['Free shipping over US$59', 'Free shipping over $59+', 'Buy one get one free', '13.5% off',
+    'No free shipping', 'Free delivery on CA$19+', 'Free gift with purchase', 'Use code SECRET10', '10% off for members'];
+  const offers = await inspectPromotions(page(fn => fn(lines.map(innerText => ({ innerText, closest: () => null })))));
+  assert.deepEqual(offers, [
+    { kind: 'free_shipping', threshold_minor: 5900, boundary: 'exclusive' }, { kind: 'bogo', minimum_quantity: 1 },
+    { kind: 'percent_off', percent_bps: 1350 }, { kind: 'gift', restrictions: ['noncash'] },
+  ]);
+  for (const malformed of [{ kind: 'coupon', code: 'SECRET' }, { kind: 'percent_off', percent_bps: -1 },
+    { kind: 'arbitrary' }, { kind: 'coupon', restrictions: ['SECRET'] }]) {
+    assert.equal(await inspectPromotions(page(() => [malformed])), undefined);
+  }
 });

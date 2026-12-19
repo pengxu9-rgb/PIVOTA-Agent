@@ -352,6 +352,11 @@
             ? 'Offer needs a fresh check'
             : ''
     byId('status').parentElement.hidden = !byId('status').textContent
+    const promotion = byId('promotion')
+    if (promotion) {
+      promotion.textContent = verified ? data.promotion_notice || '' : ''
+      promotion.hidden = !promotion.textContent
+    }
     byId('amount').textContent = verified ? money(data.unit_minor) : ''
     byId('option').textContent = exact()
       ? picks.map(label).join(' · ') + ' × 1'

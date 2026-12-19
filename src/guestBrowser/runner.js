@@ -6,6 +6,7 @@ const net = require('node:net');
 const { createPublicOnlyConnectProxy } = require('../services/publicOnlyConnectProxy');
 const { isPrivateIpAddress } = require('../photoBackendClient');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
+const { inspectPromotions } = require('./promotions');
 const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, discover, product, checkout } = require('./storefront');
 
 // Capacity dials. Rendering work (inspect and open while they run) and retained partner
@@ -73,6 +74,7 @@ function createRunner({
     const write = action === 'open';
     const discovery = action === 'discover';
     check(write || discovery || action === 'inspect');
+    check(!Object.hasOwn(input, 'promotion_hints') || (action === 'inspect' && input.promotion_hints === true));
     validate(input, write, discovery);
     check(input.strategy === (partner ? PARTNER : PORTABLE));
     check(publicPins(input.pins));
@@ -128,6 +130,11 @@ function createRunner({
       }
       const { proof, store, button, quantityControl } = await product(page, state, input);
       check(!state.refused && Date.now() < deadline);
+      if (action === 'inspect' && input.promotion_hints === true && Date.now() + 150 < deadline) {
+        const hints = await inspectPromotions(page);
+        check(!state.refused && !state.armed && !state.added && page.url() === origin + input.path && Date.now() < deadline);
+        if (hints) return { ...proof, promotion_hints: hints };
+      }
       if (!write) return proof;
       check(store === input.store && proof.unit === input.unit);
       if (quantityControl) {

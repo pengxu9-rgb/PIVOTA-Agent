@@ -645,6 +645,28 @@ test('collection off: the "add it in the chat" screen, no form', async () => {
   assert.equal(h.app.all((n) => n.tagName === 'FORM' || n.tagName === 'INPUT').length, 0);
 });
 
+test('itemized Shop Pay uses the refreshed total, subtracts each discount once and sends the original tap shape', async () => {
+  const screen = view({ state: 'awaiting_buyer_authorization', screen: 'shop_pay_review', wallet: 'shop_pay', action: null,
+    amounts: { unit_price_minor: 1800, quoted_total_minor: 2349, shipping_minor: 399, tax_minor: 150 } });
+  const review = { currency: 'USD', total_minor: 1790, subtotal_minor: 1800, shipping_minor: 399, tax_minor: 150,
+    pay_with: 'Shop Pay', ship_to: {}, terms_version: 'v1', checkout_fingerprint: 'a'.repeat(64),
+    pay_by: new Date(T0 + 120000).toISOString(),
+    promotion_breakdown: { items_minor: 1800, item_discount_minor: 180, shipping_discount_minor: 399,
+      shipping_minor: 0, tax_minor: 150, fees_minor: 20, total_minor: 1790 } };
+  const h = harness({ answers: [{ status: 200, body: screen }, { status: 200, body: review }] });
+  h.start();
+  await settle();
+  assert.match(h.text(), /Items \$18\.00 Item discount −\$1\.80 Shipping before discount \$3\.99 Shipping discount −\$3\.99 Tax \$1\.50 Fees \$0\.20/);
+  assert.doesNotMatch(h.text(), /\$23\.49|allowance|approve up to/i);
+  assert.equal(h.fetches.length, 2);
+  assert.equal(h.fetches[1].url, '/agenpas/api/p/' + PID + '/shop-review');
+  assert.equal(h.fetches[1].init.method, 'GET');
+  click(buttons(h, 'Pay $17.90')[0]);
+  assert.deepEqual(JSON.parse(h.fetches[2].init.body), { total_minor: 1790, currency: 'USD',
+    instrument_label: 'Shop Pay', checkout_fingerprint: review.checkout_fingerprint, terms_version: 'v1' });
+  await settle();
+});
+
 test('completed with the order number withheld: "Your order is placed", the total, and the confirmation-email line', async () => {
   const done = view({
     state: 'completed', screen: 'done', terminal: true, action: null, poll_after_seconds: null,
@@ -2909,4 +2931,43 @@ test('a refused sole card needs a buyer tap to add another card', async () => {
   click(buttons(h, 'Add card and approve')[0]);
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), {new_card:true});
+});
+
+test('expired discount fetches a fresh review instead of sending the old tap', async () => {
+  const review = { currency: 'USD', total_minor: 1899, subtotal_minor: 1999, shipping_minor: 500, tax_minor: 100,
+    pay_by: new Date(T0 + 1000).toISOString(), ship_to: {}, pay_with: 'Shop Pay',
+    promotion_breakdown: require('../contracts/agenpaz-promotion-checkout-v1.json') };
+  const h = harness({ answers: [
+    { status: 200, body: view({ screen: 'shop_pay_review', wallet: 'shop_pay', action: null }) },
+    { status: 200, body: review }, { status: 409, body: { error: 'checkout_changed' } },
+  ] });
+  h.start();
+  await settle();
+  h.clock.t += 1500;
+  click(buttons(h, 'Pay $18.99')[0]);
+  await settle();
+  assert.equal(h.fetches.length, 3);
+  assert.match(h.fetches[2].url, /shop-review$/);
+  assert.equal(h.fetches[2].init.method, 'GET');
+  assert.equal(buttons(h, 'Pay $18.99').length, 0);
+});
+
+test('a changed checkout returning to review between polls needs a fresh buyer tap', async () => {
+  const screen = view({ screen: 'shop_pay_review', wallet: 'shop_pay', action: null });
+  const review = { currency: 'USD', total_minor: 1899, subtotal_minor: 1999, shipping_minor: 500, tax_minor: 100,
+    pay_by: new Date(T0 + 60000).toISOString(), ship_to: {}, pay_with: 'Shop Pay',
+    promotion_breakdown: require('../contracts/agenpaz-promotion-checkout-v1.json') };
+  const h = harness({ answers: [
+    { status: 200, body: screen }, { status: 200, body: review }, { status: 202, body: { accepted: true } },
+    { status: 200, body: screen }, { status: 200, body: { ...review, promotion_breakdown: undefined, total_minor: 2599 } },
+  ] });
+  h.start();
+  await settle();
+  click(buttons(h, 'Pay $18.99')[0]);
+  await settle();
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /store updated your checkout/i);
+  assert.equal(buttons(h, 'Pay $25.99').length, 1);
+  assert.equal(h.fetches.filter(f => f.init.method === 'POST').length, 1);
 });

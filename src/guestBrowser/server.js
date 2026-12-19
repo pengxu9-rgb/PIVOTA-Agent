@@ -57,7 +57,8 @@ function createBrowserServer(runner, env = process.env) {
       const fields = ['nonce', 'at', 'host', 'path', 'strategy', 'pins'];
       if (action !== 'discover') fields.push('variant');
       if (action === 'open') fields.push('unit', 'store', 'binding');
-      check(Object.keys(input).sort().join('|') === fields.sort().join('|')
+      if (action === 'inspect' && input.promotion_hints === true) fields.push('promotion_hints');
+      check(Object.keys(input).length === fields.length && fields.every(k => Object.hasOwn(input, k))
         && Number.isInteger(input.at) && Math.abs(Date.now() - input.at * 1000) < 10000
         && /^[a-f0-9]{32}$/.test(input.nonce));
       for (const [key, until] of seen) if (until <= Date.now()) seen.delete(key);

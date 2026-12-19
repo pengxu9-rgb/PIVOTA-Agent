@@ -237,6 +237,7 @@
     if (line.quantity > 1) item.appendChild(el('p', 'qty', 'Quantity ' + line.quantity + (price ? ' · ' + money(price) + ' each' : '')));
     if (store.state === 'skipped' || view.state !== 'choose') {
       if (line.option && line.option !== 'Default Title') item.appendChild(el('p', 'option', line.option));
+      if (view.state === 'approve' && line.promotion_notice) item.appendChild(el('p', 'option', line.promotion_notice));
       return outer;
     }
     line.model.axes.forEach(function (axis, i) {

@@ -139,6 +139,7 @@
     shopReviewFailed: false,
     shopPaying: false,
     shopPaid: false,
+    shopAcceptedAt: null,
   };
 
   // ---- tiny DOM helpers ----------------------------------------------------------------------------------------
@@ -217,7 +218,11 @@
     var qty = view.quantity || 1;
     var unit = money(a.unit_price_minor, view.currency);
     var items = typeof a.unit_price_minor === 'number' ? money(a.unit_price_minor * qty, view.currency) : null;
-    var quoted = money(a.quoted_total_minor, view.currency);
+    // Only the itemized review on this buyer's Shop Pay screen may replace
+    // the earlier quote. Keep every line and the Pay button on the same read.
+    var review = view.screen === 'shop_pay_review' && ui.shopReview;
+    var partsNow = review && review.promotion_breakdown;
+    var quoted = partsNow ? money(partsNow.total_minor, review.currency) : money(a.quoted_total_minor, view.currency);
 
     // Shop Pay: the store's own total, exactly what the buyer pays (never a maximum they approve).
     if (open && quoted && view.wallet !== 'shop_pay') {
@@ -238,7 +243,16 @@
     }
     if (!done) {
       var cp = a.ceiling_parts;
-      if (quoted && cp) {
+      if (partsNow) {
+        append(card, breakdown([
+          ['Items', money(partsNow.items_minor, review.currency)],
+          ['Item discount', partsNow.item_discount_minor && '−' + money(partsNow.item_discount_minor, review.currency)],
+          [partsNow.shipping_discount_minor ? 'Shipping before discount' : 'Shipping', money(review.shipping_minor, review.currency)],
+          ['Shipping discount', partsNow.shipping_discount_minor && '−' + money(partsNow.shipping_discount_minor, review.currency)],
+          ['Tax', money(partsNow.tax_minor, review.currency)],
+          ['Fees', partsNow.fees_minor && money(partsNow.fees_minor, review.currency)],
+        ]));
+      } else if (quoted && cp) {
         // A maximum we built: what it holds, one line each, adding up to it (the view keeps them only then). The
         // allowances are not the store's shipping and tax: those are in the final total, which may be lower.
         append(card, breakdown([
@@ -1647,7 +1661,12 @@
   }
 
   function submitShopPay(review) {
-    if (ui.shopPaying) return;
+    if (ui.shopPaying || ui.shopPaid || ui.shopReview !== review) return;
+    if (review.promotion_breakdown && !(Date.parse(review.pay_by) > Date.now())) {
+      loadShopReview('The offer expired. Review the updated total before paying.');
+      render();
+      return;
+    }
     ui.shopPaying = true;
     ui.shopMessage = null;
     render();
@@ -1665,6 +1684,7 @@
       ui.shopPaying = false;
       if (r.status === 202) {
         ui.shopPaid = true;
+        ui.shopAcceptedAt = Date.now();
         render();
         pollNow();
         return;
@@ -1866,6 +1886,7 @@
       ui.shopReview = null;
       ui.shopReviewFailed = false;
       ui.shopPaid = false;
+      ui.shopAcceptedAt = null;
     }
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
@@ -2323,6 +2344,16 @@
         // An unchanged answer is not re-rendered: a re-render would reload a framed hosted page (embed mode) and
         // drop a focused button.
         var changed = followAddressNote(r.body) || json !== ui.lastJson;
+        // A changed, unsent checkout can return to review between polls. Only a fresh
+        // owner read after the accepted tap can offer it again. Never repeat a POST.
+        if (ui.shopPaid && ui.shopAcceptedAt !== null && startedAt > ui.shopAcceptedAt &&
+            r.body.screen === 'shop_pay_review') {
+          ui.shopPaid = false;
+          ui.shopAcceptedAt = null;
+          ui.shopReviewFailed = false;
+          loadShopReview('The store updated your checkout. Review it before paying.');
+          changed = true;
+        }
         ui.errors = 0;
         ui.view = r.body;
         ui.lastJson = json;

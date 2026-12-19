@@ -3,6 +3,7 @@
 // Shared by the partner surface and the hosted OAuth projection. Hosted clients
 // always receive the exact-selection contract, including the consent instruction.
 const storefront = require('./storefrontProduct');
+const { GUIDANCE } = require('./agenpazPromotion');
 const PREPARE_PURCHASE = 'prepare_purchase';
 const PREPARE_SAFETY = ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.';
 // Off: the original Shopify-only wording. On: the guest-browser lane's storefront wording.
@@ -43,7 +44,7 @@ const PREPARE_TOOL = {
 };
 const GUEST_PREPARE_TOOL = {
   name: PREPARE_PURCHASE,
-  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas." + PREPARE_SAFETY,
+  description: "Check one US storefront URL and variant for the signed-in buyer. Returns the selected item and unit price in USD cents, before tax and shipping. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas." + PREPARE_SAFETY + GUIDANCE,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: prepareInput(true),
 };

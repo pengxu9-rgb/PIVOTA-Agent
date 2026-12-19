@@ -372,6 +372,56 @@ test('review: a valid link and the review offered: the store\'s money, the addre
   assert.equal(res.body.ship_to.unknown_key, undefined);
   assert.equal(res.body.ship_to.postal_code, '90001');
   assert.equal(res.body.purchase_id, undefined);
+  assert.equal(Object.hasOwn(res.body, 'promotion_breakdown'), false);
+});
+
+test('review accepts reconciled discounts, including a full shipping waiver, only in a buyer session', async () => {
+  const fixture = require('../contracts/agenpaz-promotion-checkout-v1.json');
+  const checkout = { ...REVIEW, subtotal_minor: 1999, shipping_minor: 500, tax_minor: 100,
+    total_minor: 1899, promotion_breakdown: fixture };
+  const merchant = fakeShopPay({ review: () => ({ kind: 'ok', body: checkout }) });
+  const response = await request(app({ shopPay: merchant })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.promotion_breakdown, fixture);
+  assert.equal(response.body.total_minor, 1899);
+  assert.equal(response.body.promotion_breakdown.shipping_minor, 0);
+  assert.deepEqual(merchant.calls.map(x => x.op), ['review']);
+});
+
+test('review requires the buyer session and excludes promotion data from the pay request', async () => {
+  const promotion_breakdown = { items_minor: 1800, item_discount_minor: 180,
+    shipping_discount_minor: 399, shipping_minor: 0, tax_minor: 150, fees_minor: 20, total_minor: 1790 };
+  const shopPay = fakeShopPay({ review: () => ({ kind: 'ok', body: { ...REVIEW,
+    total_minor: 1790, promotion_breakdown, promo_code: 'PRIVATE' } }) });
+  const a = app({ shopPay });
+  const read = () => request(a).get(reviewPath).set('X-Agenpas-Link', token());
+  assert.equal((await read()).status, 403);
+  const res = await read().set('Cookie', SESSION);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.promotion_breakdown, promotion_breakdown);
+  assert.equal(res.body.total_minor, 1790);
+  assert.equal(res.body.checkout_fingerprint, FP);
+  assert.doesNotMatch(res.text, /PRIVATE/);
+  assert.deepEqual(shopPay.calls.map(x => x.op), ['review']);
+  assert.equal((await post(a, payPath, { ...TAP, promotion_breakdown })).status, 400);
+  assert.deepEqual(shopPay.calls.map(x => x.op), ['review']);
+});
+
+test('review refuses inconsistent, incomplete or untrusted promotion breakdowns', async () => {
+  const ok = { items_minor: 1800, item_discount_minor: 0, shipping_discount_minor: 0,
+    shipping_minor: 399, tax_minor: 150, fees_minor: 0, total_minor: 2349 };
+  const { fees_minor, ...incomplete } = ok;
+  for (const promotion_breakdown of [null, [], 'free shipping', incomplete, { ...ok, code: 'PRIVATE' },
+    { ...ok, item_discount_minor: true }, { ...ok, item_discount_minor: '0' }, { ...ok, item_discount_minor: 1 },
+    { ...ok, shipping_minor: 400 }, { ...ok, shipping_discount_minor: 1 }, { ...ok, total_minor: 2350 },
+    { ...ok, fees_minor: Number.MAX_SAFE_INTEGER + 1 }, { ...ok, fees_minor: -1 },
+    { ...ok, items_minor: 1801, item_discount_minor: 1 }, { ...ok, item_discount_minor: 1801, fees_minor: 1801 },
+    { ...ok, tax_minor: 149, fees_minor: 1 }, { ...ok, shipping_minor: 0, fees_minor: 399 }]) {
+    const shopPay = fakeShopPay({ review: () => ({ kind: 'ok', body: { ...REVIEW, promotion_breakdown } }) });
+    const res = await request(app({ shopPay })).get(reviewPath).set('Cookie', SESSION).set('X-Agenpas-Link', token());
+    assert.equal(res.status, 503, JSON.stringify(promotion_breakdown));
+    assert.doesNotMatch(res.text, /PRIVATE|promotion_breakdown|Placeholder/);
+  }
 });
 
 test('review: refused without a valid link, or when the fresh read does not offer it; a review that cannot be trusted whole is 503', async () => {

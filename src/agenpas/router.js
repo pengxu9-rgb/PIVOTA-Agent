@@ -288,6 +288,25 @@ function clearShopBindingCookie(res) {
 
 const minorOrNull = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
 
+// An itemized Shop Pay review is authoritative for this buyer and fingerprint.
+// Gross shipping is on the review, net shipping in the breakdown. Refuse a
+// partial or inconsistent breakdown rather than falling back to a total alone.
+const SHOP_PARTS = ['items_minor', 'item_discount_minor', 'shipping_discount_minor',
+  'shipping_minor', 'tax_minor', 'fees_minor', 'total_minor'];
+function shopPromotionBreakdown(body) {
+  const parts = body.promotion_breakdown;
+  if (!parts || typeof parts !== 'object' || Array.isArray(parts)
+      || Object.keys(parts).length !== SHOP_PARTS.length
+      || !SHOP_PARTS.every(k => Object.hasOwn(parts, k) && minorOrNull(parts[k]) !== null)) return null;
+  if (parts.items_minor !== body.subtotal_minor || parts.item_discount_minor > parts.items_minor
+      || minorOrNull(body.shipping_minor) === null
+      || parts.shipping_minor !== body.shipping_minor - parts.shipping_discount_minor
+      || parts.tax_minor !== body.tax_minor || parts.total_minor !== body.total_minor
+      || parts.items_minor - parts.item_discount_minor + parts.shipping_minor + parts.tax_minor + parts.fees_minor
+        !== parts.total_minor) return null;
+  return Object.fromEntries(SHOP_PARTS.map(k => [k, parts[k]]));
+}
+
 /**
  * The review the page may show, or null when it cannot be trusted whole: the store's money in one ISO currency, the
  * total present, the instrument's label, the fingerprint and terms version the tap must echo, the tap's deadline.
@@ -303,6 +322,9 @@ function shopReviewFor(body) {
   const terms = typeof body.terms_version === 'string' && SHOP_TERMS_VERSION_RE.test(body.terms_version) ? body.terms_version : null;
   const payBy = typeof body.pay_by === 'string' && Number.isFinite(Date.parse(body.pay_by)) ? new Date(Date.parse(body.pay_by)).toISOString() : null;
   if (!currency || total === null || !label || !fingerprint || !terms) return null;
+  const hasBreakdown = Object.hasOwn(body, 'promotion_breakdown');
+  const promotion = hasBreakdown && shopPromotionBreakdown(body);
+  if (hasBreakdown && !promotion) return null;
   const src = body.ship_to && typeof body.ship_to === 'object' && !Array.isArray(body.ship_to) ? body.ship_to : {};
   const shipTo = {};
   for (const key of SHOP_SHIP_TO_KEYS) {
@@ -317,6 +339,7 @@ function shopReviewFor(body) {
     subtotal_minor: minorOrNull(body.subtotal_minor),
     shipping_minor: minorOrNull(body.shipping_minor),
     tax_minor: minorOrNull(body.tax_minor),
+    ...(promotion ? { promotion_breakdown: promotion } : {}),
     item: { name: text(item.name), variant: text(item.variant), quantity: Number.isSafeInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99 ? item.quantity : null },
     ship_to: shipTo,
     pay_with: label,
