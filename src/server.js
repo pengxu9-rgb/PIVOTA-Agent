@@ -32618,10 +32618,33 @@ function getUcpLiveSearchReader() {
   return _ucpLiveSearchReader;
 }
 
-// The lean search answer's options (mcp-server/src/recallServeDoor.js). Its live prices are the ones the door's own
-// search overlay already read (overlayLiveMerchantSearchPrices, UCP_LIVE_SEARCH_READ_TOP_K): it makes no read itself.
+// A listed first-page search can transfer its existing live budget to the merged shortlist.
+// A producer without the authenticated request marker continues to run its usual overlay.
+function recallLiveReader() {
+  if (process.env.RECALL_LIVE_READ !== 'on' || process.env.LIST_ROW_PRICE_AS_OF !== 'on'
+      || !parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) || !syntheticLiveReadsAllowed()) return null;
+  const ucpSearchReader = getUcpLiveSearchReader();
+  const { topK, liveBudgetMs } = searchTopKSettings(process.env, ucpSearchReader?.mode);
+  if (!topK) return null;
+  return {
+    topK, liveBudgetMs,
+    async read(products, market, ms) {
+      const page = await overlayLiveMerchantSearchPrices({ products }, {
+        market, ucpSearchReader, topK, liveBudgetMs: ms, pageDeadlineMs: ms, recallLive: true,
+        priceCache: priceCacheHooks, hostGate: priceHostGate,
+        ...(_searchOverlayFetchForTest ? { fetchImpl: _searchOverlayFetchForTest } : {}),
+      });
+      return page.products;
+    },
+  };
+}
+
+let _recallServeOptions;
 function recallServeOptions() {
-  return { log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext };
+  return _recallServeOptions ||= {
+    log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext,
+    getLiveReader: recallLiveReader,
+  };
 }
 
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader

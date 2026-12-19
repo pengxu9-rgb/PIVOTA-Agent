@@ -15,7 +15,7 @@ const ctx = (agent_id = AGENT, extra = {}) => () => ({ auth_mode: "api_key", age
 function card(i, extra = {}) {
   return {
     product_id: `p${i}`, merchant_id: `m${i}`, title: `Item ${i}`, price: 10 + i, currency: "USD",
-    destination_url: `https://shop${i}.com/products/item-${i}?variant=${100 + i}`, image_url: `https://cdn.shop${i}.com/${i}.jpg`,
+    destination_url: `https://shop${i}.example/products/item-${i}?variant=${100 + i}`, image_url: `https://cdn.shop${i}.example/${i}.jpg`,
     ...extra,
   };
 }
@@ -59,24 +59,28 @@ test("unlisted agents, other tools, synthetic and degraded calls get the inner a
 });
 
 const LIVE = "2026-12-18T15:00:00.000Z";
+const now = () => Date.parse(LIVE);
+const verified = (variant_in_stock = true) => ({
+  price_source: "live", price_as_of: LIVE,
+  live_read: { status: "verified", market: "US", currency: "USD", checked_at: LIVE, variant_in_stock },
+});
 
 test("listed agent: lean v1, live-verified first with the live price, the rest link-only with no price", async () => {
   const products = [
     card(1, { price_source: "catalog_offer" }),
-    card(2, { price: 11.5, price_source: "live", price_as_of: LIVE }),
-    card(3, { price: 13, price_source: "merchant_live", price_as_of: LIVE,
-      live_read: { status: "verified", variant_in_stock: false } }),
+    card(2, { price: 11.5, ...verified() }),
+    card(3, { price: 13, ...verified(false) }),
     card(4, { price: 0 }),
-    card(5, { price: 9, price_source: "cache", price_as_of: LIVE }),
+    card(5, { price: 9, ...verified(), price_source: "cache" }),
     card(6, { price: 8, price_source: "stored", price_as_of: LIVE }),
   ];
   const inner = innerSurface({ status: "success", products, has_more: true, [ "shopify_catalog_results" ]: [
-    { source: "shopify_global_catalog", title: "Cat", merchant_domain: "cat.com", product_url: "https://cat.com/products/x",
+    { source: "shopify_global_catalog", title: "Cat", merchant_domain: "cat.example", product_url: "https://cat.example/products/x",
       catalog_list_price: { amount: 5 }, price_is_informational: true },
-    { source: "shopify_global_catalog", title: "Dup", product_url: "https://shop1.com/products/item-1" },
+    { source: "shopify_global_catalog", title: "Dup", product_url: "https://shop1.example/products/item-1?variant=101" },
   ] });
   const log = logger();
-  const view = recallServeSurface(inner, { env: ENV, invokeContext: ctx(), log, newTraceId: () => "trace-1" });
+  const view = recallServeSurface(inner, { env: ENV, invokeContext: ctx(), log, now, newTraceId: () => "trace-1" });
   const out = await view.callTool("search_catalog", { query: "secret tee", market: "us" });
 
   assert.equal(out.contract, CONTRACT);
@@ -85,44 +89,44 @@ test("listed agent: lean v1, live-verified first with the live price, the rest l
   assert.equal(out.has_more, true);
   assert.deepEqual(out.results.map((r) => [r.rank, r.title, r.buy_status, r.check]), [
     [1, "Item 2", "buyable", "live_verified"],
-    [2, "Item 5", "buyable", "live_recent"],
+    [2, "Cat", "link_only", "not_checked"],
     [3, "Item 1", "link_only", "not_checked"],
     [4, "Item 4", "link_only", "not_checked"],
-    [5, "Item 6", "link_only", "not_checked"],
-    [6, "Cat", "link_only", "not_checked"],
+    [5, "Item 5", "link_only", "not_checked"],
+    [6, "Item 6", "link_only", "not_checked"],
     [7, "Item 3", "link_only", "live_verified"],
   ]);
-  const [buyable, recent, stored, unpriced, storedToken, cat, oos] = out.results;
+  const [buyable, cat, stored, unpriced, recent, storedToken, oos] = out.results;
   assert.deepEqual(buyable.price, { amount: 11.5, currency: "USD" });
   assert.equal(buyable.price_as_of, LIVE);
   assert.equal(buyable.availability, "in_stock");
   assert.equal(buyable.product_id, "p2");
-  assert.deepEqual(recent.price, { amount: 9, currency: "USD" });
+  assert.equal(recent.price, null);
   assert.equal(stored.price, null, "a stored price is never shown");
   assert.deepEqual(stored.reasons, ["no_live_price"]);
   assert.deepEqual(unpriced.reasons, ["no_live_price"]);
   assert.equal(storedToken.price, null, "the list contract's `stored` token is not a live price");
   assert.equal(cat.source, "shopify_global_catalog");
   assert.equal(cat.price, null);
-  assert.deepEqual(cat.reasons, ["shopify_catalog_terms_pending"]);
+  assert.deepEqual(cat.reasons, ["not_live_checked"]);
   assert.ok(!("catalog_list_price" in cat));
   assert.equal(oos.availability, "out_of_stock");
   assert.deepEqual(oos.reasons, ["out_of_stock"]);
-  assert.deepEqual(out.counts, { total: 7, buyable: 2, link_only: 5 });
+  assert.deepEqual(out.counts, { total: 7, buyable: 1, link_only: 6 });
   // The catalog duplicate of shop1's page was merged into the own-index row.
-  assert.equal(out.results.filter((r) => (r.product_url || "").includes("shop1.com")).length, 1);
+  assert.equal(out.results.filter((r) => (r.product_url || "").includes("shop1.example")).length, 1);
 
   assert.equal(log.lines.length, 1);
   const line = JSON.stringify(log.lines[0]);
   assert.equal(log.lines[0].event, "recall_serve");
   assert.equal(log.lines[0].trace_id, "trace-1");
-  assert.deepEqual(log.lines[0].checks, { live_verified: 2, live_recent: 1, not_checked: 4 });
-  for (const secret of ["secret", "shop1.com", "Item 2", "11.5", "p2"]) assert.ok(!line.includes(secret), secret);
+  assert.deepEqual(log.lines[0].checks, { live_verified: 2, not_checked: 5 });
+  for (const secret of ["secret", "shop1.example", "Item 2", "11.5", "p2"]) assert.ok(!line.includes(secret), secret);
 });
 
 test("this view makes no live read of its own: a card the overlay did not mark stays a link", async () => {
-  const products = Array.from({ length: 13 }, (_, i) => card(i, i < 10 ? { price_source: "merchant_live", price_as_of: LIVE } : {}));
-  const view = recallServeSurface(innerSurface({ products }), { env: ENV, invokeContext: ctx() });
+  const products = Array.from({ length: 13 }, (_, i) => card(i, i < 10 ? verified() : {}));
+  const view = recallServeSurface(innerSurface({ products }), { env: ENV, invokeContext: ctx(), now });
   const out = await view.callTool("search_catalog", { query: "q", market: "US" });
   assert.equal(out.counts.buyable, 10);
   assert.deepEqual(out.results.at(-1).reasons, ["no_live_price"]);
@@ -139,7 +143,7 @@ test("no market stated: nothing is buyable, even a card the overlay marked", asy
 });
 
 test("a live mark with no usable amount or currency is not buyable", async () => {
-  const products = [card(1, { price: 0, price_source: "merchant_live" }), card(2, { currency: "", price_source: "merchant_live" })];
+  const products = [card(1, { ...verified(), price: 0 }), card(2, { ...verified(), currency: "" })];
   const view = recallServeSurface(innerSurface({ products }), { env: ENV, invokeContext: ctx() });
   const out = await view.callTool("search_catalog", { query: "q", market: "US" });
   assert.deepEqual(out.results.map((r) => [r.buy_status, r.price]), [["link_only", null], ["link_only", null]]);
@@ -156,10 +160,10 @@ test("an inner answer that is not a list, or an inner failure, comes back untouc
 });
 
 test("an extra stored source joins as link-only and never as buyable", async () => {
-  const feed = { name: "shoplazza_feed", kind: "stored", search: async () => [{ title: "Feed", product_url: "https://f.com/products/a", price: 9 }] };
+  const feed = { name: "sample_feed", kind: "stored", search: async () => [{ title: "Feed", product_url: "https://f.example/products/a", price: 9 }] };
   const view = recallServeSurface(innerSurface({ products: [] }), { env: ENV, invokeContext: ctx(), extraSources: [feed] });
   const out = await view.callTool("search_catalog", { query: "q", market: "US" });
-  assert.deepEqual(out.results.map((r) => [r.source, r.buy_status, r.price, r.reasons[0]]), [["shoplazza_feed", "link_only", null, "not_live_checked"]]);
+  assert.deepEqual(out.results.map((r) => [r.source, r.buy_status, r.price, r.reasons[0]]), [["sample_feed", "link_only", null, "not_live_checked"]]);
 });
 
 const ucpArgs = {
@@ -228,7 +232,7 @@ test("UCP: the broker gets native arguments, only accepted products and their or
     dialect: "ucp", env: ENV, invokeContext: ctx(),
     extraSources: [{ name: "other", kind: "stored", search: ({ query, market }) => {
       extra.push({ query, market });
-      return [{ product_url: "https://shop.example/products/tee" }];
+      return [{ product_url: "https://shop.example/products/tee?variant=123" }];
     } }],
   });
   const out = await view.callTool("search_catalog", ucpArgs);
@@ -271,4 +275,77 @@ test("UCP: catalog rows already in a slow inner answer get the same budget as th
   const view = recallServeSurface(inner, { dialect: "ucp", env: ENV, invokeContext: ctx() });
   const out = await view.callTool("search_catalog", ucpArgs);
   assert.deepEqual(out.results.map((r) => r.title).sort(), ["One", "Two"]);
+});
+
+test("pagination bypasses both surfaces without consulting sources or changing the options", async () => {
+  const { encodeSearchCursor } = await import("../src/ucpResponseShaper.js");
+  const answer = { products: [card(1)] };
+  const opts = { trace: true };
+  const inner = { async callTool(_name, _args, _ctx, options) { assert.equal(options, opts); return answer; } };
+  let reads = 0;
+  for (const [dialect, args] of [
+    ["mcp", { query: "shirt", page: 2 }], ["mcp", { query: "shirt", offset: 40 }],
+    ["ucp", { ...ucpArgs, catalog: { ...ucpArgs.catalog, pagination: { cursor: encodeSearchCursor(2) } } }],
+  ]) {
+    const view = recallServeSurface(inner, { dialect, env: ENV, invokeContext: ctx(),
+      extraSources: [{ name: "feed", kind: "stored", search: () => { reads += 1; } }] });
+    assert.equal(await view.callTool("search_catalog", args, {}, opts), answer);
+  }
+  assert.equal(reads, 0);
+});
+
+test("an invalid source configuration preserves the original answer or error", async () => {
+  const answer = { products: [card(1)] };
+  const err = new Error("inner broke");
+  const view = (v) => recallServeSurface(innerSurface(v), {
+    env: ENV, invokeContext: ctx(), extraSources: [{ name: "invalid" }],
+  });
+  assert.equal(await view(answer).callTool("search_catalog", {}), answer);
+  await assert.rejects(view(err).callTool("search_catalog", {}), (e) => e === err);
+});
+
+test("one registry keeps the breaker across doors, applies request predicates and isolates overlapping searches", async () => {
+  const calls = [];
+  const extraSources = [{ name: "feed", kind: "stored", enabled: (args) => args.market === "US",
+    search(...args) { calls.push(args); throw new Error("feed unavailable"); } }];
+  const log = logger();
+  const opts = { env: ENV, invokeContext: ctx(), extraSources, log };
+  const native = recallServeSurface(innerSurface(async (_, args) => {
+    if (args.query === "first") await new Promise((resolve) => setTimeout(resolve, 20));
+    return { products: [card(1, { title: args.query })] };
+  }), opts);
+  const ucp = recallServeSurface(innerSurface({ products: [] }), { ...opts, dialect: "ucp" });
+  const search = (query, market = "US") => native.callTool("search_catalog", { query, market });
+  await search("excluded", "CA");
+  const pair = await Promise.all([search("first"), search("second")]);
+  assert.deepEqual(pair.map((a) => a.results[0].title), ["first", "second"]);
+  await search("third");
+  await ucp.callTool("search_catalog", { ...ucpArgs, catalog: { query: "abc", context: { address_country: "US" } } });
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((args) => args.length === 1 && !args[0].innerCall));
+  assert.ok(!log.lines[0].sources.some((s) => s.name === "feed"));
+  const feed = log.lines.at(-1).sources.find((s) => s.name === "feed");
+  assert.deepEqual([feed.calls, feed.errors, feed.status, feed.skipped_open], [3, 3, "open", 1]);
+});
+
+test("unverified links rank by relevance across sources with integrated rows last, before sold-out", async () => {
+  const answer = { products: [
+    card(1, { title: "Tee", buyable: true, in_stock: true, price_source: "live", price_as_of: LIVE }),
+    card(2, { title: "Tee", ...verified(false) }),
+    card(3, { title: "Other", merchant_id: "merch_obs_example" }),
+    card(4, { title: "White tee", source: "external" }),
+  ], shopify_catalog_results: [
+    { title: "Tee", product_url: "https://ext.example/products/tee", catalog_available: true, ...verified() },
+  ] };
+  const extraSources = [{ name: "feed", kind: "stored", search: () => [
+    { title: "Blue tee", product_url: "https://feed.example/products/blue", ...verified(), buyable: true },
+  ] }];
+  const view = recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx(), now, extraSources });
+  const out = await view.callTool("search_catalog", { query: "tee", market: "US" });
+  assert.deepEqual(out.results.map((r) => r.product_id || r.source),
+    ["shopify_global_catalog", "feed", "p3", "p4", "p1", "p2"]);
+  assert.ok(out.results.slice(0, -1).every((r) => r.price === null && r.availability === null));
+  assert.equal(out.counts.buyable, 0);
+  assert.equal(out.results.at(-1).availability, "out_of_stock");
+  assert.match(out.note, /presumed purchasable/);
 });
