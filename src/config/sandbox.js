@@ -449,9 +449,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   // The Shopify Global Catalog served to listed partner agents (mcp-server/src/globalCatalogServeDoor.js): a list of
   // agent ids, not a mode; any value but empty or an off spelling is refused here.
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
-  // The lean search answer for listed agents, with its own live read (mcp-server/src/recallServeDoor.js): a list of
-  // agent ids, not a mode; any value but empty or an off spelling is refused here.
+  // Lean search for listed agents and the optional handoff of the existing live search budget.
   { name: 'RECALL_SERVE_AGENT_IDS' },
+  { name: 'RECALL_LIVE_READ' },
   // First-party US Shopping Agent catalog search.
   { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },
   // Production-only observation and purchase-intent writes.

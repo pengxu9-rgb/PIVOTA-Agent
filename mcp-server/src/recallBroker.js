@@ -1,7 +1,7 @@
 // THE RECALL BROKER (commerce index build plan, Phase 0: "a recall broker fans out in parallel with per-source timeouts,
 // circuit breakers and source health, merges and dedupes").
 //
-// A pure module: no flag, no I/O of its own, no caller yet. Each source is a function the caller supplies; the broker
+// A pure module: no flag or I/O of its own. Each source is a function the caller supplies; the broker
 // runs them side by side, each with its own deadline, and merges what came back in time.
 //
 // SOURCES. `{ name, kind, primary?, timeoutMs?, search }`.
@@ -21,7 +21,7 @@
 // costs nothing. The first call after the open time is a trial: a success closes it, a failure opens it again.
 //
 // MERGE AND DEDUPE. One item per seller's offer, not per product: the key is the product page (host and path,
-// lower-cased, no query or fragment), else the seller's domain and variant id, else the source and the item's own id.
+// plus the store's listing and variant keys), else the seller's domain and variant id, else the source and the item's own id.
 // Sources are taken in the order given, primary first; the first copy of an offer wins and the others are named in its
 // `also_from`. A GTIN does not merge offers from different sellers; it is kept as `product_group` so the caller can
 // group the same product across sellers.
@@ -48,8 +48,8 @@ function isRateLimited(err) {
   return Boolean(err) && (err.status === 429 || err.statusCode === 429 || err.code === "rate_limited");
 }
 
-/** Host and path of a product page, lower-cased, no query, fragment or trailing slash; "" if it is not an http URL. */
-export function pageKeyOf(url) {
+/** Normalize storefront aliases while preserving path case and seller-specific listing identities. */
+export function pageKeyOf(url, variantId = null) {
   if (typeof url !== "string" || !url) return "";
   let u;
   try {
@@ -58,9 +58,22 @@ export function pageKeyOf(url) {
     return "";
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return "";
-  const host = u.hostname.toLowerCase().replace(/^www\./, "");
-  const path = u.pathname.replace(/\/+$/, "").toLowerCase();
-  return host ? `${host}${path}` : "";
+  if (u.username || u.password || u.port) return "";
+  const host = u.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  const path = u.pathname.replace(/\/+$/, "").replace(
+    /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?(\/products\/[^/]+)$/i, "$1");
+  const keys = new URLSearchParams();
+  // Keep in step with ingestion._LISTING_QUERY_KEYS. Other parameters such as tracking ids never identify a listing.
+  if (host === "global.oliveyoung.com") {
+    const ids = u.searchParams.getAll("prdtNo");
+    if (ids.length !== 1 || !ids[0].trim()) return "";
+    keys.set("prdtNo", ids[0].trim());
+  }
+  const variants = u.searchParams.getAll("variant");
+  if (variants.length > 1) return "";
+  const variant = str(variants[0] || variantId).replace(/^gid:\/\/shopify\/ProductVariant\//, "");
+  if (variant) keys.set("variant", variant);
+  return host ? host + path + (keys.size ? "?" + keys.toString() : "") : "";
 }
 
 function str(v) {
@@ -77,10 +90,13 @@ function domainOf(item) {
 /** The dedupe key of one offer (see MERGE AND DEDUPE above). */
 export function offerKeyOf(item, sourceName) {
   if (!item || typeof item !== "object") return "";
-  const page = pageKeyOf(item.product_url || item.destination_url || item.merchant_canonical_url || item.source_url);
+  const lead = Array.isArray(item.catalog_variants)
+    ? item.catalog_variants.find((v) => v?.product_url === item.product_url) : null;
+  const variant = str(item.source_variant_id ?? item.variant_id ?? item.shopify_variant_id ?? lead?.shopify_variant_id);
+  const page = pageKeyOf(item.product_url || item.destination_url || item.merchant_canonical_url || item.url || item.source_url,
+    /^(?:gid:\/\/shopify\/ProductVariant\/)?\d+$/.test(variant) ? variant : null);
   if (page) return `page:${page}`;
   const domain = domainOf(item);
-  const variant = str(item.variant_id ?? item.source_variant_id ?? item.shopify_variant_id);
   if (domain && variant) return `variant:${domain}:${variant}`;
   const id = str(item.product_id ?? item.id);
   return id ? `id:${sourceName}:${id}` : "";
@@ -94,7 +110,7 @@ function gtinOf(item) {
 function emptyHealth() {
   return {
     calls: 0, ok: 0, errors: 0, timeouts: 0, skipped_open: 0, rate_limited: 0,
-    items: 0, kept: 0, live_checks: 0, live_passed: 0,
+    items: 0, kept: 0, live_checks: 0, live_passed: 0, live_failures: 0,
   };
 }
 
@@ -126,27 +142,26 @@ export function createRecallBroker({
   validateSources(sources);
   // Primary first, then the order given.
   const ordered = [...sources].sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
-  const breakers = new Map(ordered.map((s) => [s.name, { failures: 0, openUntil: 0 }]));
+  const breakers = new Map(ordered.map((s) => [s.name, { failures: 0, openUntil: 0, probing: false }]));
   let health = new Map(ordered.map((s) => [s.name, emptyHealth()]));
 
   function breakerOpen(name, t) {
     const b = breakers.get(name);
-    return b.openUntil > t;
+    return b.openUntil > t || b.probing;
   }
 
-  function noteFailure(name, err, t) {
-    const b = breakers.get(name);
-    b.failures += 1;
-    if (isRateLimited(err) || b.failures >= breakerFailures) b.openUntil = t + breakerOpenMs;
+  function settle(name, ticket, ok, err) {
+    // Replacing the ticket when opening or closing prevents an older, overlapping request undoing a trip.
+    if (breakers.get(name) !== ticket) return;
+    if (ok) {
+      if (ticket.probing) breakers.set(name, { failures: 0, openUntil: 0, probing: false });
+      else ticket.failures = 0;
+    } else if (ticket.probing || isRateLimited(err) || ++ticket.failures >= breakerFailures) {
+      breakers.set(name, { failures: 0, openUntil: now() + breakerOpenMs, probing: false });
+    }
   }
 
-  function noteSuccess(name) {
-    const b = breakers.get(name);
-    b.failures = 0;
-    b.openUntil = 0;
-  }
-
-  function runOne(source, args, deadlineMs) {
+  function runOne(source, args, deadlineMs, context) {
     const controller = new AbortController();
     let timer;
     const timeout = new Promise((_, reject) => {
@@ -155,13 +170,14 @@ export function createRecallBroker({
         reject(new SourceTimeout());
       }, Math.max(0, deadlineMs));
     });
-    const work = Promise.resolve().then(() => source.search({ ...args, signal: controller.signal }));
+    const work = Promise.resolve().then(() => source.search({ ...args, signal: controller.signal }, context));
     return Promise.race([work, timeout]).finally(() => clearTimer(timer));
   }
 
-  async function recall({ query, market } = {}) {
+  async function recall({ query, market } = {}, context) {
     const started = now();
-    const perSource = await Promise.all(ordered.map(async (source) => {
+    const selected = ordered.filter((s) => !s.enabled || s.enabled(context?.args));
+    const perSource = await Promise.all(selected.map(async (source) => {
       const h = health.get(source.name);
       const t0 = now();
       if (breakerOpen(source.name, t0)) {
@@ -169,21 +185,23 @@ export function createRecallBroker({
         return { source, status: "open", ms: 0, items: [] };
       }
       h.calls += 1;
+      const ticket = breakers.get(source.name);
+      ticket.probing = ticket.openUntil > 0;
       const remaining = totalBudgetMs - (t0 - started);
       const own = source.primary ? remaining : Math.min(source.timeoutMs ?? defaultTimeoutMs, remaining);
       try {
-        const out = await runOne(source, { query, market }, own);
+        const out = await runOne(source, { query, market }, own, context);
         const items = Array.isArray(out) ? out.filter((x) => x && typeof x === "object") : [];
         h.ok += 1;
         h.items += items.length;
-        noteSuccess(source.name);
+        settle(source.name, ticket, true);
         return { source, status: "ok", ms: now() - t0, items };
       } catch (err) {
         const t = now();
         if (err instanceof SourceTimeout) h.timeouts += 1;
         else h.errors += 1;
         if (isRateLimited(err)) h.rate_limited += 1;
-        noteFailure(source.name, err, t);
+        settle(source.name, ticket, false, err);
         const status = err instanceof SourceTimeout ? "timeout" : isRateLimited(err) ? "rate_limited" : "error";
         return { source, status, ms: t - t0, items: [] };
       }
@@ -198,6 +216,12 @@ export function createRecallBroker({
         if (!key) continue;
         const existing = byKey.get(key);
         if (existing) {
+          // A catalog match carries attribution even when the primary copy wins.
+          if (source.name === "shopify_global_catalog") {
+            existing.catalog_variants = item.catalog_variants;
+            existing.shcgid = item.shcgid;
+            existing.shclid = item.shclid;
+          }
           if (existing.source !== source.name && !existing.also_from.includes(source.name)) {
             existing.also_from.push(source.name);
           }
@@ -234,6 +258,7 @@ export function createRecallBroker({
     if (!h) return;
     h.live_checks += 1;
     if (passed) h.live_passed += 1;
+    h.live_failures = passed ? 0 : h.live_failures + 1;
   }
 
   function healthSnapshot() {

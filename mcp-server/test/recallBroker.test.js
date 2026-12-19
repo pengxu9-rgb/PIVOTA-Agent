@@ -25,11 +25,11 @@ function src(name, items, { kind = "stored", primary = false, delay = 0, fail = 
 }
 
 test("pageKeyOf and offerKeyOf", () => {
-  assert.equal(pageKeyOf("https://WWW.Shop.com/products/Tee/?variant=1#x"), "shop.com/products/tee");
+  assert.equal(pageKeyOf("https://WWW.Shop.example/products/Tee/?variant=1#x"), "shop.example/products/Tee?variant=1");
   assert.equal(pageKeyOf("javascript:alert(1)"), "");
   assert.equal(pageKeyOf(""), "");
-  assert.equal(offerKeyOf({ product_url: "https://shop.com/p/a" }, "s"), "page:shop.com/p/a");
-  assert.equal(offerKeyOf({ merchant_domain: "shop.com", variant_id: 7 }, "s"), "variant:shop.com:7");
+  assert.equal(offerKeyOf({ product_url: "https://shop.example/p/a" }, "s"), "page:shop.example/p/a");
+  assert.equal(offerKeyOf({ merchant_domain: "shop.example", variant_id: 7 }, "s"), "variant:shop.example:7");
   assert.equal(offerKeyOf({ product_id: "x1" }, "s"), "id:s:x1");
   assert.equal(offerKeyOf({}, "s"), "");
 });
@@ -44,12 +44,12 @@ test("validates its sources", () => {
 
 test("runs sources side by side and merges, primary first, with also_from and kind", async () => {
   const own = src("own_index", [
-    { product_url: "https://a.com/p/1", title: "A1", gtin: "0012345678905" },
-    { product_url: "https://b.com/p/2", title: "B2" },
+    { product_url: "https://a.example/p/1", title: "A1", gtin: "0012345678905" },
+    { product_url: "https://b.example/p/2", title: "B2" },
   ], { primary: true, delay: 30 });
   const gc = src("shopify_global_catalog", [
-    { product_url: "https://a.com/p/1?variant=9", title: "A1 from catalog" },
-    { product_url: "https://c.com/p/3", title: "C3", gtin: "0012345678905" },
+    { product_url: "https://a.example/p/1?ref=9", title: "A1 from catalog" },
+    { product_url: "https://c.example/p/3", title: "C3", gtin: "0012345678905" },
   ], { kind: "query_only", delay: 30 });
   const broker = createRecallBroker({ sources: [gc, own] });
   const t0 = Date.now();
@@ -69,8 +69,8 @@ test("runs sources side by side and merges, primary first, with also_from and ki
 });
 
 test("a slow secondary source times out at its own deadline; the primary gets the whole budget", async () => {
-  const own = src("own_index", [{ product_url: "https://a.com/p/1" }], { primary: true, delay: 120 });
-  const slow = src("affiliate", [{ product_url: "https://z.com/p/9" }], { delay: 200 });
+  const own = src("own_index", [{ product_url: "https://a.example/p/1" }], { primary: true, delay: 120 });
+  const slow = src("affiliate", [{ product_url: "https://z.example/p/9" }], { delay: 200 });
   const broker = createRecallBroker({ sources: [own, slow], defaultTimeoutMs: 50, totalBudgetMs: 1000 });
   const t0 = Date.now();
   const out = await broker.recall({ query: "q" });
@@ -84,7 +84,7 @@ test("a slow secondary source times out at its own deadline; the primary gets th
 });
 
 test("the total budget bounds the primary too", async () => {
-  const own = src("own_index", [{ product_url: "https://a.com/p/1" }], { primary: true, delay: 300 });
+  const own = src("own_index", [{ product_url: "https://a.example/p/1" }], { primary: true, delay: 300 });
   const broker = createRecallBroker({ sources: [own], totalBudgetMs: 60 });
   const t0 = Date.now();
   const out = await broker.recall({ query: "q" });
@@ -94,7 +94,7 @@ test("the total budget bounds the primary too", async () => {
 });
 
 test("a per-source timeoutMs overrides the default", async () => {
-  const s = src("feed", [{ product_url: "https://a.com/p/1" }], { delay: 80, timeoutMs: 150 });
+  const s = src("feed", [{ product_url: "https://a.example/p/1" }], { delay: 80, timeoutMs: 150 });
   const broker = createRecallBroker({ sources: [s], defaultTimeoutMs: 20 });
   const out = await broker.recall({ query: "q" });
   assert.equal(out.sources[0].status, "ok");
@@ -108,7 +108,7 @@ test("breaker opens after failures in a row, skips while open, and a trial succe
     async search() {
       this.calls += 1;
       if (failing) throw new Error("boom");
-      return [{ product_url: "https://a.com/p/1" }];
+      return [{ product_url: "https://a.example/p/1" }];
     },
   };
   const broker = createRecallBroker({ sources: [flaky], breakerFailures: 3, breakerOpenMs: 10_000, now: () => t });
@@ -136,7 +136,7 @@ test("one rate-limit answer opens the breaker at once", async () => {
 });
 
 test("an error in one source never fails the call", async () => {
-  const own = src("own_index", [{ product_url: "https://a.com/p/1" }], { primary: true });
+  const own = src("own_index", [{ product_url: "https://a.example/p/1" }], { primary: true });
   const bad = src("feed", [], { fail: new Error("x") });
   const junk = src("other", () => "not an array");
   const broker = createRecallBroker({ sources: [own, bad, junk] });
@@ -147,10 +147,10 @@ test("an error in one source never fails the call", async () => {
 
 test("health: recall share, rates and live-check pass rate; counts only", async () => {
   const own = src("own_index", [
-    { product_url: "https://a.com/p/1" }, { product_url: "https://a.com/p/2" }, { product_url: "https://a.com/p/3" },
+    { product_url: "https://a.example/p/1" }, { product_url: "https://a.example/p/2" }, { product_url: "https://a.example/p/3" },
   ], { primary: true });
   const gc = src("shopify_global_catalog", [
-    { product_url: "https://a.com/p/1" }, { product_url: "https://d.com/p/4" },
+    { product_url: "https://a.example/p/1" }, { product_url: "https://d.example/p/4" },
   ], { kind: "query_only" });
   const broker = createRecallBroker({ sources: [own, gc] });
   await broker.recall({ query: "secret query" });
@@ -175,7 +175,7 @@ test("a late answer after a timeout is dropped and the source was told to stop",
     name: "feed", kind: "stored",
     search: ({ signal }) => new Promise((resolve) => {
       signal.addEventListener("abort", () => { aborted = true; });
-      setTimeout(() => resolve([{ product_url: "https://late.com/p" }]), 80);
+      setTimeout(() => resolve([{ product_url: "https://late.example/p" }]), 80);
     }),
   };
   const broker = createRecallBroker({ sources: [s], defaultTimeoutMs: 20 });
@@ -183,4 +183,56 @@ test("a late answer after a timeout is dropped and the source was told to stop",
   assert.equal(out.items.length, 0);
   assert.equal(aborted, true);
   await sleep(90);
+});
+
+test("listing identities keep path case and selected variants through locale and collection aliases", () => {
+  const key = "shop.example/products/Tee?variant=123456";
+  const url = "https://www.shop.example/en-au/collections/summer/products/Tee/?utm_medium=partner&variant=123456";
+  assert.equal(pageKeyOf(url), key);
+  assert.notEqual(pageKeyOf(url.replace("Tee", "tee")), key);
+  assert.notEqual(pageKeyOf(url.replace("123456", "123457")), key);
+  assert.equal(pageKeyOf(url + "&variant=999999"), "");
+  assert.equal(offerKeyOf({ product_url: "https://shop.example/products/Tee", source_variant_id: "123456" }), "page:" + key);
+  assert.equal(offerKeyOf({ product_url: "https://shop.example/products/Tee",
+    catalog_variants: [{ product_url: "https://shop.example/products/Tee",
+      shopify_variant_id: "gid://shopify/ProductVariant/123456" }] }), "page:" + key);
+});
+
+test("a failed half-open probe reopens immediately and is exclusive across overlapping requests", async () => {
+  let t = 100;
+  let complete;
+  let attempts = 0;
+  const source = src("feed", async () => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new Error(), { status: 429 });
+    if (attempts === 2) await new Promise((_, reject) => { complete = reject; });
+    return [];
+  });
+  const broker = createRecallBroker({ sources: [source], breakerOpenMs: 30, now: () => t });
+  const status = () => broker.recall().then((r) => r.sources[0].status);
+  assert.equal(await status(), "rate_limited");
+  t += 31;
+  const trial = status();
+  assert.equal(await status(), "open");
+  complete(new Error());
+  assert.equal(await trial, "error");
+  assert.equal(await status(), "open");
+  assert.equal(attempts, 2);
+  t += 31;
+  assert.equal(await status(), "ok");
+  assert.equal(broker.health().feed.breaker, "closed");
+});
+
+test("a delayed success cannot close a newer breaker", async () => {
+  let finish;
+  const feed = src("feed", ({ query }) => {
+    if (query === "early") return new Promise((resolve) => { finish = resolve; });
+    throw Object.assign(new Error(), { status: 429 });
+  });
+  const broker = createRecallBroker({ sources: [feed] });
+  const early = broker.recall({ query: "early" });
+  await broker.recall({ query: "late" });
+  finish([]);
+  await early;
+  assert.equal(broker.health().feed.breaker, "open");
 });
