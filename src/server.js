@@ -33491,6 +33491,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       break;
   }
 
+  const recallHop = selfInvoked && op === 'find_products_multi' ? recallProjection.hopHeaders(url) : {};
   const axiosConfig = {
     method: orderStatusRead ? 'GET' : 'POST',
     url,
@@ -33531,7 +33532,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       // Marks this hop as a door's search (src/invokeEgress.js isKernelSearchHop). The invoke route records it on its
       // request store; the Cafe24 catalog shadow observes ONLY such searches, never another caller's query.
       ...(selfInvoked && op === 'find_products_multi' ? kernelSearchHopHeaders() : {}),
-      ...(selfInvoked && op === 'find_products_multi' ? recallProjection.hopHeaders(url) : {}),
+      ...recallHop,
       // Decision D-10: a search this gateway answered for an ASSUMED US vouches for its own `search.market_assumed`
       // (the invoke route strips the flag from every request that cannot): see loopbackCallerAssertion.js.
       ...(url.startsWith(`${selfInvokeBase()}/`) ? loopbackMarketAssumedHeaders(payload) : {}),
@@ -33619,7 +33620,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   // D-06: the kernel's merchant-scoped find_products goes to the backend, outside the invoke egress, so the
   // search projection runs here too (idempotent on a body the loopback egress already projected).
   const projected = projectInvokeResponse(
-    op === 'find_products_multi' || op === 'find_products' ? recallProjection.received(result) : result,
+    op === 'find_products_multi' || op === 'find_products' ? recallProjection.received(result, recallHop) : result,
     { operation: op, door: 'commerce_kernel' },
   );
   if (!COMMERCE_CACHED_READ_OPS.has(op)) return projected;

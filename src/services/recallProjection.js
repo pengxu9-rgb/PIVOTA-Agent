@@ -13,31 +13,35 @@ const DEFER = Symbol.for('pivota.recall.deferOverlay');
 const pending = new Map();
 
 async function run(searchRows, execute) {
-  const key = randomUUID();
-  const scope = { key, searchRows, delivered: false };
-  pending.set(key, scope);
+  const scope = { searchRows, hops: new Map(), active: true };
   try {
     return await INVOKE_AUTH_CONTEXT.run({ ...INVOKE_AUTH_CONTEXT.getStore(), [OUTBOUND]: scope }, execute);
   } finally {
-    pending.delete(key);
+    scope.active = false;
+    for (const key of scope.hops.keys()) pending.delete(key);
+    scope.hops.clear();
   }
 }
 
 function hopHeaders(url) {
   const scope = INVOKE_AUTH_CONTEXT.getStore()?.[OUTBOUND];
-  if (!scope || !pending.has(scope.key)) return {};
+  if (!scope?.active) return {};
   if (!['127.0.0.1', '[::1]', 'localhost'].includes(new URL(url).hostname)) return {};
-  return { [HEADER]: scope.key };
+  const key = randomUUID();
+  const hop = { searchRows: scope.searchRows, delivered: false };
+  scope.hops.set(key, hop);
+  pending.set(key, hop);
+  return { [HEADER]: key };
 }
 
 function requestContext(req) {
   const key = req?.headers?.[HEADER];
-  const scope = pending.get(key);
-  if (!scope || !require('../invokeEgress').isKernelSearchHop(req)) return {};
+  const hop = pending.get(key);
+  if (!hop || !require('../invokeEgress').isKernelSearchHop(req)) return {};
   pending.delete(key); // Single use, even for a repeated hop.
-  const defer = scope.searchRows[DEFER];
+  const defer = hop.searchRows[DEFER];
   return { [INBOUND]: {
-    scope, defer, deferred: typeof defer === 'function' && defer(true) === true,
+    hop, defer, deferred: typeof defer === 'function' && defer(true) === true,
     // Only the real merchant response for this invocation can add to these weak collections.
     answers: new WeakSet(), reads: new WeakMap(), marks: new WeakMap(),
   } };
@@ -91,15 +95,20 @@ function evidenceOf({ read, at }) {
 function finish(body) {
   const ctx = current();
   if (!ctx || !Array.isArray(body?.products)) return body;
-  ctx.scope.delivered = true;
+  ctx.hop.delivered = true;
   return filterEvidence(body, ctx);
 }
 
 // A direct backend search, a remote SELF_INVOKE_BASE or an older process did not run this
 // invocation's verifier. Treat its rows as candidates, even if they claim a fresh live_read.
-function received(body) {
+function received(body, headers) {
   const scope = INVOKE_AUTH_CONTEXT.getStore()?.[OUTBOUND];
-  if (!scope || scope.delivered || !Array.isArray(body?.products)) return body;
+  if (!scope) return body;
+  const key = headers?.[HEADER];
+  const hop = scope.hops.get(key);
+  scope.hops.delete(key);
+  if (hop) pending.delete(key);
+  if (hop?.delivered || !Array.isArray(body?.products)) return body;
   return filterEvidence(body);
 }
 

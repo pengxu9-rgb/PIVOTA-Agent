@@ -157,3 +157,19 @@ test('transport carries only matching evidence and never trusts a reconstructed 
     });
   });
 });
+
+test('delivery on one hop cannot authenticate a sibling or a second response', async () => {
+  await projection.run(new WeakMap(), async () => {
+    const first = projection.hopHeaders(loopback);
+    const second = projection.hopHeaders(loopback);
+    const ctx = projection.requestContext({ socket, headers: { ...first, ...hop } });
+    await doors.app._debug.__agentCheckoutStrict.runInInvokeAuthContextForTest(ctx, async () => {
+      projection.finish({ products: [] });
+    });
+    const replay = { products: [fixture] };
+    assert.equal(projection.received(replay, second).products[0].live_read, undefined);
+    assert.equal(projection.received(replay).products[0].live_read, undefined);
+    assert.strictEqual(projection.received(replay, first), replay);
+    assert.equal(projection.received(replay, first).products[0].live_read, undefined);
+  });
+});
