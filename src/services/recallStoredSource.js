@@ -9,7 +9,7 @@ const { parsePublicHttpUrl } = require('./publicUrlFetch');
 // Match retailer_listing_identity in the backend's catalog_enrichment_agent/ingestion.py.
 // Only these fields name a listing. A redirect, tracking parameter or fragment
 // must never be copied into the public link.
-const LISTING_QUERY_KEYS = new Map([['global.oliveyoung.com', ['prdtNo']]]);
+const LISTING_QUERY_KEYS = new Map([['listing.example', ['prdtNo']]]);
 
 function linkOf(row) {
   const { title, merchant_domain: domain, product_url: page } = row;
@@ -21,6 +21,13 @@ function linkOf(row) {
   if (url.protocol !== 'https:' || url.port || url.href.length > 2048 || isIP(host) || !host.includes('.')
       || !url.pathname.replace(/\/+$/, '') || /^#[!/]/.test(url.hash)
       || host !== domain.toLowerCase().replace(/^www\./, '')) return null;
+  // Keep the escaped product path intact. Never decode a delimiter into a new route.
+  const path = url.pathname
+    .replace(/%3futm_[\s\S]*$/i, '')
+    .replace(/;jsessionid=[^/;]*/gi, '')
+    .replace(/\/ref=[^/]*(?=\/|$)/gi, '');
+  if (!path.replace(/\/+$/, '') || path.startsWith('//')) return null;
+  url.pathname = path;
   const listing = new URLSearchParams();
   for (const key of LISTING_QUERY_KEYS.get(host) || []) {
     const values = url.searchParams.getAll(key).map((v) => v.trim()).filter(Boolean);

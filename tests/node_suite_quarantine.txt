@@ -75,7 +75,6 @@ tests/aurora_routine_legacy_chat_hotfix.node.test.cjs
 tests/aurora_routine_livepath_cut1.node.test.cjs
 tests/aurora_routine_store.node.test.cjs
 tests/aurora_undefined_symbol_guard.node.test.cjs
-tests/catalog_row_trust_upserter.node.test.cjs
 tests/diagnosis_artifact_store_persistence.node.test.cjs
 tests/diagnosis_v2_orchestrator.node.test.cjs
 tests/diagnosis_v2_routes.node.test.cjs

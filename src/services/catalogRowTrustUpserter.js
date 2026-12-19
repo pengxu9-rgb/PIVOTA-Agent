@@ -41,7 +41,7 @@ const { OFFER_UNAVAILABLE_AVAILABILITIES } = require('./offerAvailabilitySql');
 // Any change here must be mirrored in the Python upserter and Node backfill.
 // ---------------------------------------------------------------------------
 
-const PRODUCT_JOIN_SQL = `
+const productJoinSql = (priceEvidence) => `
   WITH external_seed_one AS (
     SELECT DISTINCT ON (external_product_id)
       id, external_product_id, status, domain, attached_product_key, updated_at, seed_kind
@@ -154,7 +154,7 @@ const PRODUCT_JOIN_SQL = `
     -- merchant_effective_price and estimated_best_price ALL NULL and no
     -- suppression. index_pipeline_state's has_price was never wrong — it was
     -- answering about a different row.
-    ` + pricedOfferExistsSql('cp.product_key') + ` AS row_has_priced_offer,
+    ` + priceEvidence + ` AS row_has_priced_offer,
 
     -- c1.v0.7 canonical-election input. THE grain bridge, and the reason the
     -- OFFER_PRICE_MISSING gate above is a backstop rather than the fix.
@@ -232,6 +232,10 @@ const PRODUCT_JOIN_SQL = `
   LEFT JOIN identity_override_one pio
     ON pio.source_listing_ref = pil.source_listing_ref AND pio.active = TRUE
 `;
+
+const PRODUCT_JOIN_SQL = productJoinSql(pricedOfferExistsSql('cp.product_key'));
+// A recall-only link has no price evidence. Retain every other policy input.
+const LINK_TRUST_JOIN_SQL = productJoinSql('NULL::boolean');
 
 const SELECT_BY_KEY_SQL = PRODUCT_JOIN_SQL + '  WHERE cp.product_key = $1\n';
 
@@ -961,6 +965,8 @@ module.exports = {
   // Exported for tests: the compiled join must keep carrying the c1.v0.5
   // seed-route EXISTS. Swapping it for TRUE was an invisible mutation.
   PRODUCT_JOIN_SQL,
+  LINK_TRUST_JOIN_SQL,
+  QUARANTINE_SQL,
   CRAWL_FRESH_ENV,
   CRAWL_FRESH_DAYS_ENV,
   CRAWL_ROW_PRICE_READ_SQL,
