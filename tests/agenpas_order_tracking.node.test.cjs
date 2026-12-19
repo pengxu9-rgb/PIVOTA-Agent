@@ -103,3 +103,35 @@ test('even with tracking enabled, the verified confirmation and public preview d
     assert.doesNotMatch(active.text, shipmentFields);
   }
 });
+
+test('receipt link and tracking coverage do not depend on a partner reference', () => {
+  const { projectOrderTracking } = require('../src/services/orderTracking');
+  for (const code of ['vic_order_number_missing', 'checkout_order_reference_invalid', 'checkout_order_reference_withheld']) {
+    const body = receipt();
+    delete body.order_reference;
+    delete body.detail.order_reference;
+    body.detail.last_error_code = code;
+    const link = 'https://merchant.example/orders/opaque?key=private-test%2Fx&lang=en';
+    body.detail.merchant_order_status_url = link;
+    const projected = project(body);
+    assert.equal(projected.screen, 'done');
+    assert.equal(projected.order.reference, null);
+    assert.equal(projected.order.status_url, link);
+    assert.equal(projected.order.reference_withheld, true);
+    assert.doesNotMatch(JSON.stringify(projected), shipmentFields);
+    const answer = projectOrderTracking({ ...body, status: 'completed', tracking: rawCases[0],
+      agenpas_url: 'https://checkout.example/private-receipt' }, true, {orderRead: true});
+    assert.equal(answer.tracking.coverage, 'store_link');
+    assert.doesNotMatch(JSON.stringify(answer), /private-test|merchant_order_status_url|order_reference_kind/);
+  }
+});
+
+test('a contradictory hold or unfinished rail hides the destination even on a completed envelope', () => {
+  for (const change of [{reconciliation_required: true}, {retry_allowed: false}, {state: 'paying'},
+    {next_action: {kind: 'approval'}}]) {
+    const body = receipt();
+    Object.assign(body.detail, change);
+    assert.equal(project(body).order.status_url, null);
+  }
+  assert.equal(project({ ...receipt(), rail_state: 'paying' }).order.status_url, null);
+});

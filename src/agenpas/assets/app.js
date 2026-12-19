@@ -1104,8 +1104,12 @@
       list.appendChild(wrap);
     }
     var checkoutReference = order.reference && !order.reference_withheld && order.reference_kind === 'checkout';
-    row(checkoutReference ? 'Checkout reference' : 'Order number',
-      order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
+    if (order.reference_withheld && order.status_url) {
+      row('Order number', 'Check the store’s order page or confirmation email.');
+    } else {
+      row(checkoutReference ? 'Checkout reference' : 'Order number',
+        order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
+    }
     // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
     // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
     var am = view.amounts || {};

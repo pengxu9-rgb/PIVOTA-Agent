@@ -3108,3 +3108,19 @@ test('confirmation never renders shipping status, even if a response includes sh
     }
   }
 });
+
+test('completed receipt keeps a private store link when the number is unavailable', async () => {
+  const url = 'https://merchant.example/orders/opaque?key=private-test%2Fx&lang=en';
+  const body = view({ state: 'completed', screen: 'done', terminal: true, action: null,
+    poll_after_seconds: null, order: {reference: null, reference_withheld: true, status_url: url},
+    amounts: {final_total_minor: 2297} });
+  const h = harness({answers:[{status:200, body}]});
+  h.start();
+  await settle();
+  const links = h.app.all(n => n.tagName === 'A');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].href, url);
+  assert.equal(links[0].rel, 'noopener noreferrer');
+  assert.match(h.text(), /Check the store’s order page or confirmation email/);
+  assert.doesNotMatch(h.text(), /private-test|tracking|shipment|delivery status|shipping status/i);
+});

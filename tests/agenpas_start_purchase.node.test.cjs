@@ -814,6 +814,7 @@ test('only get_order can answer shipping questions, while confirmation and repla
     const off = await withEnv({ ...ON_ALL, AGENPAZ_ORDER_TRACKING_ENABLED: '0' }, call);
     assert.equal(Object.hasOwn(off, 'tracking'), false);
     assert.equal(Object.hasOwn(off.detail, 'tracking'), false);
+    assert.doesNotMatch(JSON.stringify(off), /merchant_order_status_url|private-URL/);
   }
 });
 

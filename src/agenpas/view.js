@@ -283,7 +283,7 @@ const HELD_CODES = new Set([
 /** On a COMPLETED purchase: the order IS placed, but the merchant's order number was not kept (withheld because it
  * looked card-shaped, or invalid): `merchant_order_id` is null. Neither a hold nor a failure. */
 const COMPLETED_REFERENCE_CODES = new Set(['checkout_order_reference_withheld', 'checkout_order_reference_invalid',
-  'vic_order_reference_invalid']);
+  'vic_order_reference_invalid', 'vic_order_number_missing']);
 
 /** The worker's ordinary progress codes (routine retries and reconciliation; not holds): the screen is the state's own.
  * `checkout_placing` is written while the checkout is being placed, and also after a lookup finds it in progress.
@@ -1205,9 +1205,15 @@ function buildView(body, {
       .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()));
     const statusRaw = [detail.merchant_order_status_url, src.merchant_order_status_url, src.merchant_order_url]
       .find((v) => typeof v === 'string');
+    // Keep the receipt on contradictory responses, but never disclose a private merchant
+    // destination if either part of the read indicates a hold or an unfinished payment.
+    const linkBlocked = rail === 'a2a' && (
+      [src.rail_state, detail.state].some(v => v != null && v !== 'completed') ||
+      [src, detail].some(v => v.reconciliation_required === true || v.retry_allowed === false ||
+        v.next_action || v.buyer_step || v.buyer_action || v.hosted_url));
     order = {
       reference: refRaw ? refRaw.trim() : null,
-      status_url: merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
+      status_url: !linkBlocked && merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
       // A completed purchase always carries a verified final total; only two disagreeing currencies hide it (the
       // page then says "see your email receipt").
       total_unparsed: currencyConflict,

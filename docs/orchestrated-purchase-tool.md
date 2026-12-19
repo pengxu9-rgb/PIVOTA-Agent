@@ -190,8 +190,10 @@ discuss shipment status when the buyer asks. If the buyer just completed payment
 confirm placement and supply the eligible receipt.
 
 - With `receipt_only`, suggest the store confirmation email. With `store_link`,
-  the buyer can follow the store link from the private receipt. Both leave delivery
-  unknown. Never paste a merchant bearer URL into chat.
+  the buyer can follow the store link from the private receipt, even when a
+  checkout reference is missing or withheld. Both leave delivery unknown.
+  Never paste a merchant bearer URL into chat. The agent response filters
+  A2A merchant destinations even with the tracking and history flags off.
 - For a future approved `automatic` source, use only reported package facts. Quote
   the last event time when stale, omit estimates and identify partial deliveries.
   Never infer delivery from a completed purchase, a label or the passage of time.

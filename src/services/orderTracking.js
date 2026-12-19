@@ -62,11 +62,11 @@ function scalars(obj, fields) {
 }
 
 // Called after the existing owner read, hold check and link mint, on both start replay and get_order.
-function projectOrderTracking(out, enabled, { historyEnabled = false, orderRead = false } = {}) {
+function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   const raw = out.tracking;
   delete out.tracking;
   if (record(out.detail)) delete out.detail.tracking;
-  if ((!enabled && !historyEnabled) || out.rail !== 'a2a') return out;
+  if (out.rail !== 'a2a') return out;
   for (const obj of [out, out.detail].filter(record)) {
     delete obj.merchant_order_status_url;
     delete obj.merchant_order_url;

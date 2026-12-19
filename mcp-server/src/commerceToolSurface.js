@@ -1496,7 +1496,7 @@ const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
 export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   if (!isPlainObject(out)) return out;
   out = orderTracking.projectOrderTracking(out, process.env.AGENPAZ_ORDER_TRACKING_ENABLED === "1",
-    { orderRead, historyEnabled: process.env.AGENPAZ_ORDER_HISTORY_ENABLED === "1" });
+    { orderRead });
   const railId = out.rail_purchase_id;
   const railState = out.rail_state;
   for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete out[field];
