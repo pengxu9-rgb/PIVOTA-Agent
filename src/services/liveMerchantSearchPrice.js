@@ -211,11 +211,11 @@ function unverifiedPriceReason(body, variantId) {
   return 'unverifiable_price';
 }
 
-async function fetchPrice(target, fetchImpl, timeoutMs, pageSignal, backoffHost = null, requestTag = null, hostGate = null) {
+async function fetchPrice(target, fetchImpl, timeoutMs, pageSignal, backoffHost = null, requestTag = null, hostGate = null, fresh = false) {
   const now = Date.now();
   const cached = cache.get(target.url);
   // ownRead: this request filled the entry (an overlay that ran twice in one request); log only.
-  if (cached && cached.expires > now) {
+  if (!fresh && cached && cached.expires > now) {
     return { ...cached.value, cacheHit: true, ownRead: Boolean(requestTag) && cached.by === requestTag };
   }
   const gone = storefrontProductPage.knownGone(target.url, now);
@@ -273,12 +273,15 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
   if (!response || !Array.isArray(response.products) || !response.products.length) return response;
   const fetchImpl = options.fetchImpl || publicFetch;
   const env = options.env || process.env;
-  const dropGone = /^(1|true|yes|on|enabled)$/i.test(String(env[DROP_GONE_FLAG] || '').trim());
+  // Recall checks an unpriced shortlist. Preserve the exact positions for the caller, bypass
+  // completed answers, and require explicit stock evidence on the returned price.
+  const recallLive = options.recallLive === true;
+  const dropGone = !recallLive && /^(1|true|yes|on|enabled)$/i.test(String(env[DROP_GONE_FLAG] || '').trim());
   const backoff = /^(1|true|yes|on|enabled)$/i.test(String(env[HOST_BACKOFF_FLAG] || '').trim());
   const requestTag = searchOverlayRequestTag();
   const priceCache = options.priceCache && typeof options.priceCache === 'object' ? options.priceCache : null;
   const hostGate = options.hostGate && typeof options.hostGate.admit === 'function' ? options.hostGate : null;
-  const readShared = Boolean(priceCache && typeof priceCache.lookupRecentPrices === 'function'
+  const readShared = Boolean(!recallLive && priceCache && typeof priceCache.lookupRecentPrices === 'function'
     && typeof priceCache.priceCacheReadEnabled === 'function' && priceCache.priceCacheReadEnabled());
   let sharedCacheHits = 0;
   const goneIndexes = new Set();
@@ -289,6 +292,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : TIMEOUT_MS;
   const basePageDeadlineMs = Number(options.pageDeadlineMs) > 0 ? Number(options.pageDeadlineMs) : PAGE_DEADLINE_MS;
   const pageDeadlineMs = topK ? Math.min(basePageDeadlineMs, liveBudgetMs) : basePageDeadlineMs;
+  const readContext = { market: options.market, ...(recallLive ? { recallLive, deadline: Date.now() + pageDeadlineMs } : {}) };
   const pageController = new AbortController();
   let expirePage;
   const pageExpired = new Promise((resolve) => { expirePage = resolve; });
@@ -313,7 +317,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
   const getProductJson = (target) => {
     if (!pageFetches.has(target.url)) {
       const cached = cache.get(target.url);
-      const fresh = (cached && cached.expires > Date.now()) || storefrontProductPage.knownGone(target.url);
+      const fresh = (!recallLive && cached && cached.expires > Date.now()) || storefrontProductPage.knownGone(target.url);
       const host = backoff ? hostKey(target.url) : null;
       const wouldRead = !fresh && !(host && hostBackedOff(host));
       let refused = null;
@@ -324,7 +328,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
       }
       if (wouldRead && !refused) attempted += 1;
       pageFetches.set(target.url, refused ? Promise.resolve({ reason: refused }) : fetchPrice(
-        target, fetchImpl, timeoutMs, pageController.signal, host, requestTag, hostGate,
+        target, fetchImpl, timeoutMs, pageController.signal, host, requestTag, hostGate, recallLive,
       ));
     }
     return pageFetches.get(target.url);
@@ -337,7 +341,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
     const card = cards[index];
     if (!card || typeof card !== 'object') continue;
     const target = targetOf(card);
-    if (!target || !(Number(card.price) > 0) || !/^[A-Z]{3}$/.test(String(card.currency || ''))) continue;
+    if (!target || (!recallLive && !(Number(card.price) > 0)) || !/^[A-Z]{3}$/.test(String(card.currency || ''))) continue;
     jsonTargets.set(index, { card, target });
   }
   // TOP-K: the fleet's answer for a top-K card is kept as its FALLBACK (the card is read live first); a card past
@@ -413,7 +417,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
   const reader = given && given.mode !== 'shadow' ? given : null;
   let planned = new Map();
   try {
-    if (reader) planned = reader.plan(cards, { market: options.market }) || new Map();
+    if (reader) planned = reader.plan(cards, readContext) || new Map();
   } catch {
     planned = new Map();
   }
@@ -474,11 +478,22 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         liveSettled.add(index);
         if (fetched.cacheHit && !fetched.ownRead) cachedAnswerStamps.push(fetched.asOf);
         if (priceCache && !fetched.cacheHit) recordJsonAnswer(priceCache, target, fetched.body, options.market, fetched.asOf);
+        // Matching prices across variants are insufficient to establish the selected variant's stock.
+        let live_read;
+        if (recallLive && !fetched.cacheHit) {
+          const matches = fetched.body.product.variants.filter((v) => !target.variant
+            || String(v?.id) === target.variant || v?.admin_graphql_api_id === target.variant);
+          if (matches.length === 1 && typeof matches[0].available === 'boolean') {
+            live_read = { status: 'verified', source: 'merchant_storefront', market: options.market,
+              variant_in_stock: matches[0].available, currency: price.currency, checked_at: fetched.asOf };
+          }
+        }
         if (Math.abs(Number(card.price) - price.amount) > 0.01) drifted += 1;
         cards[index] = {
           ...card, price: price.amount, price_amount: price.amount,
           currency: price.currency, price_currency: price.currency,
           price_source: 'merchant_live', price_as_of: fetched.asOf,
+          ...(recallLive ? { live_read } : {}),
         };
       }
     } finally {
@@ -489,7 +504,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
     if (!planned.size) return;
     let reads = null;
     try {
-      reads = await reader.readCards(cards, { market: options.market }, planned);
+      reads = await reader.readCards(cards, readContext, planned);
     } catch {
       reads = null;
     }
@@ -503,13 +518,18 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
       const status = read.status === 'verified' && json && storefrontProductPage.knownGone(json.target.url)
         ? 'known_gone' : read.status;
       ucp.byStatus[status] = (ucp.byStatus[status] || 0) + 1;
+      // A direct negative or conflicting catalog answer cannot be replaced by an unscoped page read.
+      if (recallLive && (status === 'currency_mismatch'
+          || ['variant_not_answered', 'other_product', 'handle_unknown', 'unreadable_variant'].includes(read.reason))) {
+        jsonTargets.delete(index);
+      }
       if (!card || typeof card !== 'object' || status !== 'verified') continue;
       ucp.verified += 1;
       if (Math.abs(Number(card.price) - read.amount) > 0.01) ucp.drifted += 1;
       // With the list price tiers on, a memoized lookup (another request's, <=30 s) is dated by when the merchant
       // answered, so it can never pass for this request's read. Off: stamped at settle time, as always.
       const answeredAt = Number(read[UCP_ANSWERED_AT]);
-      const readAsOf = listPriceTiersActive() && Number.isFinite(answeredAt) ? new Date(answeredAt).toISOString() : asOf;
+      const readAsOf = (recallLive || listPriceTiersActive()) && Number.isFinite(answeredAt) ? new Date(answeredAt).toISOString() : asOf;
       const raise = read.available === true && card.in_stock !== true;
       if (raise) ucp.stockRaised += 1;
       const next = {
@@ -519,6 +539,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         // (any shade), so a false answer is reported here and never written over the card.
         live_read: {
           status: read.status, market: read.market || null, market_basis: read.market_basis || null,
+          ...(recallLive ? { currency: read.currency } : {}),
           variant_in_stock: read.available, source: 'merchant_ucp_lookup_catalog', checked_at: readAsOf,
         },
       };
