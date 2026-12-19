@@ -18,6 +18,8 @@ test("affiliate: in-market public catalog rows, stamped offers, seller page inst
   assert.match(sql, /o.offer_payload->>'canonical_url' AS product_url/);
   assert.match(sql, /t.serving_decision = 'public'/);
   assert.match(sql, /ips.serving_eligible/);
+  assert.match(sql, /external_product_seeds eps_unavailable/);
+  assert.match(sql, /transaction_readiness_blocker_v1/);
   assert.match(sql, /o.market = \$2 AND o.currency = \$3/);
   for (const alias of ["p", "s", "o"]) assert.ok(sql.includes(alias + ".suppressed_at IS NULL"));
   assert.match(sql, /p.excluded_by_admission_id IS NULL AND o.excluded_by_admission_id IS NULL/);

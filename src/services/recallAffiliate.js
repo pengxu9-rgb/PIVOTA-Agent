@@ -1,6 +1,6 @@
 'use strict';
 
-const { activeCatalogProductSourceWhere } = require('./activeCatalogSourceSql');
+const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { storedSource } = require('./recallStoredSource');
 
 // The backend's retailer_ingest/affiliate_feed.py writes the same catalog as
@@ -21,6 +21,7 @@ const SQL = `
   WHERE lower(coalesce(p.title, '')) LIKE lower($1)
     AND p.suppressed_at IS NULL AND coalesce(p.sync_status, 'live') = 'live'
     AND ${activeCatalogProductSourceWhere('p', 'm')}
+    ${externalSeedUnavailableWhere}
     AND o.offer_type = 'retailer' AND o.offer_mode = 'redirect'
     AND starts_with(o.offer_payload->>'validated_at', 'affiliate_feed:')
     AND o.market = $2 AND o.currency = $3

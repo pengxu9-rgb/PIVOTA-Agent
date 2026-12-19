@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createRecallBroker } from "../../src/recallBroker.js";
+import { SEARCH_CURSOR_EXAMPLE, ucpToNativeToolArgs } from "../../src/ucpArgumentAdapter.js";
 import { recallServeSurface } from "../../src/recallServeDoor.js";
 
 const request = { query: "balm", market: "US" };
@@ -15,7 +16,7 @@ function door(source, logs = [], products = []) {
     extraSources: [source],
     log: { info: (line) => logs.push(line) },
   });
-  return () => view.callTool("search_catalog", request);
+  return (args = request) => view.callTool("search_catalog", args);
 }
 
 export function checkStoredSource(name, factory, config = {}) {
@@ -41,6 +42,23 @@ export function checkStoredSource(name, factory, config = {}) {
     env[flag] = "off";
     await search();
     assert.equal(calls, 1);
+  });
+
+  test(name + ": no read on scoped, filtered or paginated native and mapped UCP searches", async () => {
+    let calls = 0;
+    const search = door(factory(async () => { calls++; return { rows: [link] }; }, enabled));
+    for (const filter of [
+      { merchant_id: "specific" }, { category: "a" }, { price_min: 0 }, { price_max: 1 }, { currency: "GBP" },
+      { in_stock_only: true }, { page: 2 }, { page_size: 1 }, { cursor: "next" },
+    ]) await search({ ...request, ...filter });
+    for (const filter of [{ filters: { available: true } }, { pagination: { limit: 1 } },
+      { pagination: { cursor: SEARCH_CURSOR_EXAMPLE } }]) {
+      await search(ucpToNativeToolArgs({ id: "search_catalog" }, {
+        meta: { "ucp-agent": { profile: "https://agent.example/.well-known/ucp-agent" } },
+        catalog: { query: "balm", context: { address_country: "US" }, ...filter },
+      }));
+    }
+    assert.equal(calls, 0);
   });
 
   test(name + ": only safe same-seller links, no price or private payload in the answer or log", async () => {
