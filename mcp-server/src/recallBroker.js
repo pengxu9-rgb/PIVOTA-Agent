@@ -119,6 +119,7 @@ export function createRecallBroker({
   defaultTimeoutMs = DEFAULT_SOURCE_TIMEOUT_MS,
   breakerFailures = BREAKER_FAILURES,
   breakerOpenMs = BREAKER_OPEN_MS,
+  sourceStates = new WeakMap(),
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -126,8 +127,16 @@ export function createRecallBroker({
   validateSources(sources);
   // Primary first, then the order given.
   const ordered = [...sources].sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
-  const breakers = new Map(ordered.map((s) => [s.name, { failures: 0, openUntil: 0 }]));
-  let health = new Map(ordered.map((s) => [s.name, emptyHealth()]));
+  // A request-scoped broker may reuse an adapter's breaker and counters.
+  // A WeakMap keyed by adapter object never retains a request-local source.
+  const breakers = new Map();
+  const health = new Map();
+  for (const source of ordered) {
+    const state = sourceStates.get(source) || { breaker: { failures: 0, openUntil: 0 }, health: emptyHealth() };
+    sourceStates.set(source, state);
+    breakers.set(source.name, state.breaker);
+    health.set(source.name, state.health);
+  }
 
   function breakerOpen(name, t) {
     const b = breakers.get(name);
@@ -255,7 +264,7 @@ export function createRecallBroker({
   }
 
   function resetHealth() {
-    health = new Map(ordered.map((s) => [s.name, emptyHealth()]));
+    for (const h of health.values()) Object.assign(h, emptyHealth());
   }
 
   return Object.freeze({ recall, noteLiveCheck, health: healthSnapshot, resetHealth });

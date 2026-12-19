@@ -28,7 +28,7 @@
 //     while LIST_ROW_PRICE_AS_OF=on (src/services/listPriceTiers.js). Anything else kept its stored price and is
 //     served here as a link with no price;
 //   - ORDER: results the live read verified in stock (`buy_status: "buyable"`, the live price and its `price_as_of`),
-//     then every other own-index result as a link with NO price, then query-only rows (the Shopify Global Catalog:
+//     then stored feed links and own-index links with NO price, then query-only rows (the Shopify Global Catalog:
 //     link only, no price, reason `shopify_catalog_terms_pending`, ADR-031 Amendment 4), then results the live read
 //     found out of stock;
 //   - a stored price is never shown: the only price in this answer is one the store's live door just gave. That is
@@ -65,6 +65,10 @@ export const NOTE = "Prices are the store's live price at search time. A link-on
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const idText = (v) => (typeof v === "string" || (typeof v === "number" && Number.isFinite(v)) ? String(v).slice(0, 200) : null);
+
+// Only reusable extra sources keep their breaker and counters across calls. The two closures
+// over the current inner answer are new for every request.
+const sourceStates = new WeakMap();
 
 let parsedRaw = null;
 let parsedIds = new Set();
@@ -178,12 +182,13 @@ function storedResult(item, sourceName) {
   return { ...queryOnlyResult(item, sourceName), reasons: ["not_live_checked"] };
 }
 
-/** Rank: buyable, own-index links, query-only links, out of stock. Stable within each band. */
+/** Rank: buyable, external stored links, own-index links, query-only links, out of stock. */
 function band(r) {
   if (r.buy_status === "buyable") return 0;
-  if (r.availability === "out_of_stock") return 3;
-  if (r.source === "own_index") return 1;
-  return 2;
+  if (r.availability === "out_of_stock") return 4;
+  if (r.reasons.includes("not_live_checked")) return 1;
+  if (r.source === "own_index") return 2;
+  return 3;
 }
 
 /**
@@ -197,12 +202,13 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
   const broker = createRecallBroker({
     totalBudgetMs: budgetMs,
+    sourceStates,
     sources: [
       { name: "own_index", kind: "stored", primary: true,
         search: async () => { const v = await innerCall; return isList(v) ? v.products : []; } },
       { name: SERVE_SOURCE, kind: "query_only",
         search: async () => { const v = await innerCall; return isObj(v) && Array.isArray(v[CATALOG_RESULTS_FIELD]) ? v[CATALOG_RESULTS_FIELD] : []; } },
-      ...extraSources,
+      ...extraSources.filter((s) => !s.enabled || s.enabled()),
     ],
     now,
   });
@@ -245,12 +251,18 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
   try {
     if (log && typeof log.info === "function") {
       const checks = {};
+      const health = broker.health();
       for (const r of ranked) checks[r.check] = (checks[r.check] || 0) + 1;
       log.info({
         event: "recall_serve",
         trace_id: traceId,
         agent_id: agentId,
-        sources: recalled.sources.map((s) => ({ name: s.name, status: s.status, returned: s.returned, kept: s.kept, ms: s.ms })),
+        sources: recalled.sources.map(({ name, status, returned, kept, ms }) => {
+          const counts = { name, status, returned, kept, ms };
+          if (!extraSources.some((s) => s.name === name)) return counts;
+          const { calls, errors, timeouts, skipped_open } = health[name];
+          return { ...counts, calls, errors, timeouts, skipped_open };
+        }),
         checks,
         counts: served.counts,
         latency_ms: now() - started,
