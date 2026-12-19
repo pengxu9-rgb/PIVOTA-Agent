@@ -82,6 +82,19 @@ export function checkStoredSource(name, factory, config = {}) {
     assert.deepEqual([s.status, s.returned, s.kept], ["ok", 1, 1]);
   });
 
+  test(name + ": removes path tracking without changing the listing or its case", async () => {
+    const rows = [
+      "/Products/Balm;jsessionid=abc/detail?utm_campaign=x",
+      "/ref=promo/Products/Balm/ref=source/detail",
+      "/Products/Balm/detail%3Futm_source%3Daffiliate%26click%3Did",
+      "/Products/Balm;JSESSIONID=ABC/detail%3fUTM_medium=link#frag",
+      "/ref=only", "/;jsessionid=only", "/%3Futm_source=only",
+    ].map((path) => ({ ...link, product_url: "https://shop.example" + path }));
+    const source = factory(async () => ({ rows }), enabled);
+    assert.deepEqual(await source.search(request),
+      Array(4).fill({ ...link, product_url: "https://shop.example/Products/Balm/detail" }));
+  });
+
   test(name + ": strips tracking and keeps an unambiguous storefront variant internal", async () => {
     const logs = [];
     const source = factory(async () => ({ rows: [
@@ -96,8 +109,8 @@ export function checkStoredSource(name, factory, config = {}) {
   });
 
   test(name + ": keeps exactly the listing keys required by the seller", async () => {
-    const listing = { ...link, merchant_domain: "global.oliveyoung.com",
-      product_url: "https://global.oliveyoung.com/product/detail" };
+    const listing = { ...link, merchant_domain: "listing.example",
+      product_url: "https://listing.example/product/detail" };
     const source = factory(async () => ({ rows: [
       { ...link, source_variant_id: "123", product_url: link.product_url + "?prdtNo=42&next=redirect&clickid=123" },
       ...["?clickid=x&prdtNo=GA123&utm_id=y#fragment", "?prdtNo=GA2&prdtNo=GA3", "?prdtNo=%20", ""]
