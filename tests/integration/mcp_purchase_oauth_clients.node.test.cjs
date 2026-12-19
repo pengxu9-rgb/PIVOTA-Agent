@@ -17,7 +17,7 @@ const config = {
   MCP_AGENT_ROLLOUT_JSON: JSON.stringify(clients.map(id => ['agent_' + id, id === 'future' ? 'custom' : id, 'pilot', 600])),
   MCP_PILOT_BUYERS_JSON: JSON.stringify(clients.flatMap(id => ['same-buyer', 'buyer', 'same-user'].map(sub => [
     require('node:crypto').createHash('sha256').update(JSON.stringify(['buyer-v1', 'agent_' + id,
-      issuer, 'mcpc_' + id, sub])).digest('hex'), 2147483647, true]))),
+      issuer, 'mcpc_' + id, sub])).digest('hex'), Math.floor(Date.now() / 1000) - 30, Math.floor(Date.now() / 1000) + 3600, true]))),
   MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: issuer, MCP_PURCHASE_RESOURCE: resource,
   MCP_PURCHASE_CLIENT_ID: 'mcpc_chatgpt', MCP_PURCHASE_AGENT_ID: 'agent_chatgpt',
   MCP_PURCHASE_AGENT_KEY: 'fixture-chatgpt', MCP_PURCHASE_CLIENTS_JSON: registry,
@@ -446,4 +446,13 @@ test('discovery grants and signed-in non-pilots cannot use cached write names on
     assert.ok((await rpc(token, 'start_purchase', start)).error);
     assert.ok(!(await rpc(token, 'get_order', { order_id: pp })).error);
   } finally { process.env = previous; }
+});
+
+test('the default OAuth request is one compatible scope and unbound clients retain commerce', async () => {
+  const md = await request(app).get('/.well-known/oauth-protected-resource/mcp').set('Host', 'commerce.example').expect(200);
+  assert.deepEqual(md.body.scopes_supported, ['pivota.checkout']);
+  const ordinary = await rpc(await sign('unbound'));
+  assert.ok(ordinary.some(t => t.name === 'get_order'));
+  assert.ok(ordinary.some(t => t.name === 'create_checkout_session'));
+  assert.ok(!ordinary.some(t => t.name === 'start_purchase'));
 });

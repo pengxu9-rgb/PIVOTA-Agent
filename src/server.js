@@ -35603,27 +35603,6 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     }
 
     const runMcp = async () => {
-      let partnerSession = null;
-      if (mcpOAuthOutcome.mode !== 'oauth' && mcpPlatformPolicy.managedPartner(req.invokeAuth?.agent_id)) {
-        try {
-          partnerSession = await deriveStrictCommerceCtxAsync(req);
-        } catch {
-          return res.status(401).json({ error: 'identity_unavailable' });
-        }
-      }
-      const profile = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
-        : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
-      const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
-      if (refusal) {
-        const limited = refusal === 'throttle';
-        if (limited) res.setHeader('Retry-After', '60');
-        const code = limited ? 'RATE_LIMITED' : 'OPERATION_NOT_ALLOWED';
-        toolCallRecorder?.recordToolError(code);
-        return res.status(limited ? 429 : 200).json(mcpToolErrorBody({
-          id: req.body?.id ?? null, code,
-          message: limited ? 'Wait at least 60 seconds before another check.' : 'This operation is unavailable.',
-        }));
-      }
       // A LISTED synthetic caller (src/guardrails/syntheticCallers.js) is restricted in every mode, before
       // any resolver, adapter or name-routed handler reads the body: handshake methods and the five read
       // tools only, on the mcp dialect only. A synthetic call whose marker could not reach every hop is refused
@@ -35653,6 +35632,27 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         if (req.syntheticCaller.mode === 'observe') {
           logger.info({ door, gateway_request_id: req.mcpGatewayRequestId, method: req.body?.method }, 'synthetic_classified');
         }
+      }
+      let partnerSession = null;
+      if (mcpOAuthOutcome.mode !== 'oauth' && mcpPlatformPolicy.managedPartner(req.invokeAuth?.agent_id)) {
+        try {
+          partnerSession = await deriveStrictCommerceCtxAsync(req);
+        } catch {
+          return res.status(503).json({ error: 'identity_unavailable' });
+        }
+      }
+      const profile = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
+        : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
+      const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
+      if (refusal) {
+        const limited = refusal === 'throttle';
+        if (limited) res.setHeader('Retry-After', '60');
+        const code = limited ? 'RATE_LIMITED' : 'OPERATION_NOT_ALLOWED';
+        toolCallRecorder?.recordToolError(code);
+        return res.status(limited ? 429 : 200).json(mcpToolErrorBody({
+          id: req.body?.id ?? null, code,
+          message: limited ? 'Wait at least 60 seconds before another check.' : 'This operation is unavailable.',
+        }));
       }
       // Identity is known only now, after the auth channel. Resolved BEFORE the invoke context is built so
       // the context (and through it every loopback call) carries it; admission happens below.

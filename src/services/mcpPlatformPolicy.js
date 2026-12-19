@@ -16,6 +16,7 @@ const reads = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alter
   'recommend_products', 'get_intel', 'read_storefront_product']);
 const purchases = new Set(['prepare_purchase', 'start_purchase']);
 const buckets = new Map();
+const warned = new Set();
 
 function rows(raw, limit) {
   if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return null;
@@ -26,8 +27,8 @@ function rows(raw, limit) {
 }
 
 function profile(agentId, env) {
-  const off = { platform: 'custom', mode: 'off', rpm: 1 };
-  if (env.MCP_AGENT_ROLLOUT_JSON === undefined) return { ...off, mode: 'discovery', rpm: 30 };
+  const off = { platform: 'custom', mode: 'off', rpm: 0 };
+  if (env.MCP_AGENT_ROLLOUT_JSON === undefined) return { ...off, mode: 'discovery' };
   const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
   if (!registry) return off;
   const result = new Map();
@@ -39,37 +40,49 @@ function profile(agentId, env) {
         !['off', 'review', 'discovery', 'pilot'].includes(mode) || !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
     result.set(id, { platform, mode, rpm });
   }
-  return result.get(agentId) || off;
+  return result.get(agentId) || { ...off, mode: 'discovery' };
 }
 
 function approved(agent, c, env, now, reviewer = false) {
-  const grants = rows(reviewer ? env.MCP_REVIEWERS_JSON : env.MCP_PILOT_BUYERS_JSON, 350);
+  const raw = reviewer ? env.MCP_REVIEWERS_JSON : env.MCP_PILOT_BUYERS_JSON;
+  const grants = rows(raw, 350);
+  if (raw !== undefined && !grants && !warned.has(reviewer)) {
+    warned.add(reviewer);
+    console.warn(reviewer ? 'Invalid or oversized reviewer registry' : 'Invalid or oversized pilot registry');
+  }
   if (!grants || ![c.iss, c.client_id, c.sub].every(v => typeof v === 'string' && v.trim())) return false;
   const hash = createHash('sha256').update(JSON.stringify([reviewer ? 'review-v1' : 'buyer-v1', agent, c.iss, c.client_id, c.sub])).digest('hex');
   const seen = new Set();
+  const owners = new Set();
   let ok = false;
   for (const row of grants) {
-    if (!Array.isArray(row) || row.length !== 3) return false;
-    const [key, expiry, allow] = row;
+    if (!Array.isArray(row) || !(row.length === 4 || (!reviewer && row.length === 5))) return false;
+    if (row.length === 5) {
+      const owner = row[4];
+      if (typeof owner !== 'string' || !/^[0-9a-f]{64}$/.test(owner) || owners.has(owner)) return false;
+      owners.add(owner);
+    }
+    const [key, issued, expiry, allow] = row;
     if (typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key) || seen.has(key) ||
-        !Number.isSafeInteger(expiry) || expiry <= 0 || typeof allow !== 'boolean') return false;
+        !Number.isSafeInteger(issued) || issued < 0 || !Number.isSafeInteger(expiry) ||
+        expiry <= issued || expiry - issued > (reviewer ? 7 : 30) * 86400 || typeof allow !== 'boolean') return false;
     seen.add(key);
-    if (hash === key && now / 1000 < expiry && allow) ok = true;
+    if (hash === key && issued <= now / 1000 && now / 1000 < expiry && allow) ok = true;
   }
   return ok;
 }
 
 // Only verified OAuth outcomes enter this policy. Restrict the native OAuth
-// surface even for a removed registration. A stale list never grants a call.
+// surface for dedicated clients and explicit read-only grants only.
 function access(outcome, env = process.env, now = Date.now()) {
   if (outcome?.mode !== 'oauth') return null;
   const c = outcome.claims || {};
   const binding = purchaseBindings(env).get(c.client_id);
   const scopes = typeof c.scope === 'string' ? c.scope.trim().split(/\s+/) : [];
   const discovery = scopes.includes('pivota.discovery');
-  if (!binding && !discovery && env.MCP_PURCHASE_OAUTH_ENABLED !== '1') return null;
+  if (!binding && !discovery) return null;
   const agent = binding?.agentId;
-  const config = agent ? profile(agent, env) : { platform: 'custom', mode: 'discovery', rpm: 30 };
+  const config = agent ? profile(agent, env) : { platform: 'custom', mode: 'discovery', rpm: 0 };
   if (config.mode === 'review') {
     const authorized = c.scope === 'pivota.discovery' && approved(agent, c, env, now, true);
     return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false, checkout: false, discovery: true };
@@ -84,7 +97,7 @@ function managedPartner(agent, env = process.env) {
   if (!agent || env.MCP_AGENT_ROLLOUT_JSON === undefined) return false;
   // Existing unrelated API-key clients keep their own dialects and policy.
   const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
-  return !registry || registry.some(r => Array.isArray(r) && r[0] === agent);
+  return !!registry && registry.some(r => Array.isArray(r) && r[0] === agent);
 }
 
 function partnerAccess(agent, session, env = process.env, now = Date.now()) {
@@ -123,11 +136,13 @@ function admit(p, rpc, door, log, now = Date.now()) {
   const name = rpc?.params?.name;
   const handshake = ['initialize', 'notifications/initialized', 'ping', 'tools/list'].includes(rpc?.method);
   const owner = name === 'get_order' && p.checkout && /^(?:pp|ap)_[0-9a-f]{24}$/.test(rpc?.params?.arguments?.order_id || '');
-  const allowed = door === 'mcp' && (handshake || (rpc?.method === 'tools/call' && allows(p, name) &&
-    (name !== 'get_order' || owner)));
+  // A client may negotiate another dialect, but native permissions never
+  // authorize its inventory or actions on that other resource.
+  const allowed = handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
+    : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner);
   let decision = allowed ? 'allow' : 'deny';
   // Per-process ceiling in addition to shared caller admission. No buyer keys.
-  if (allowed && p.agent && rpc.method === 'tools/call' && !owner) {
+  if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner) {
     const recent = (buckets.get(p.agent) || []).filter(t => t > now - 60000);
     if (recent.length >= p.rpm) decision = 'throttle';
     else recent.push(now);

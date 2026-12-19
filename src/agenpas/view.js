@@ -737,11 +737,11 @@ function outcomeFor(state, codes) {
     }
     // Only when no other FAILED code is there: some of those follow a confirm, where "we did not ask" would be false.
     const failedSegs = segments.filter((seg) => FAILED_CODES.has(seg));
-    const paymentIssue = segments.length === 1 && segments[0];
+    const paymentIssue = new Set(segments).size === 1 && segments[0];
     if (paymentIssue === 'vic_card_ineligible') return { ...NOT_SUBMITTED_COPY,
-      title: 'This card is ineligible', message: 'This card cannot be used for Visa Intelligent Commerce. No order was sent.' };
+      title: 'This card is ineligible', message: 'This card cannot be used for AgenPaz. No order was sent.' };
     if (paymentIssue === 'vic_eligibility_unknown') return { ...NOT_SUBMITTED_COPY,
-      title: 'Card eligibility unconfirmed', message: 'We could not verify this card for Visa Intelligent Commerce. No order was sent.' };
+      title: 'Card eligibility unconfirmed', message: 'We could not verify this card for AgenPaz. No order was sent.' };
     if (paymentIssue === 'token_request_unresolved') return { ...NOT_SUBMITTED_COPY,
       title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.' };
     if (failedSegs.every((seg) => NOT_ASKED_CODES.has(seg))) return { ...NOT_ASKED_COPY };

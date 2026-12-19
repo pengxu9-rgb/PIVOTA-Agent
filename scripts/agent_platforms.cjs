@@ -14,8 +14,8 @@ const hosts = Object.freeze({
   custom: ['Approved partner', 'Private integration review', null],
 });
 const fixture = Object.freeze({
-  product_url: 'https://www.clay-king.com/product/silicone-jelly-roller-rolling-pin-with-contoured-handles/',
-  market_country: 'US', variant_id: '200388',
+  product_url: 'https://shop.example/products/sample',
+  market_country: 'US', variant_id: 'sample-1',
 });
 const catalog = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives', 'recommend_products',
   'get_intel', 'read_storefront_product']);
@@ -77,24 +77,33 @@ function plan(registrations) {
     MCP_CALLER_LIMITS_OVERRIDES_JSON: overrides, required_key_slots: bindings };
 }
 
-function verify(host, names, read) {
+function verifiedCase(item) {
+  check(item && Object.keys(item).sort().join(',') === 'market_country,product_url,variant_id');
+  const url = new URL(item.product_url);
+  check(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+    item.market_country === 'US' && typeof item.variant_id === 'string' && item.variant_id.trim());
+  return item;
+}
+
+function verify(host, names, read, item = fixture) {
+  verifiedCase(item);
   check(Object.hasOwn(hosts, host) && Array.isArray(names) && names.includes('read_storefront_product'));
   check(names.every(name => catalog.has(name)));
   const p = read?.product;
   check(read?.readable === true && read.can_start_purchase === false && read.payment_readiness === 'not_checked' &&
-    read.checkout_readiness === 'not_checked' && p?.product_url === fixture.product_url && p.variant_id === fixture.variant_id &&
-    p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) && p.observed_price_minor >= 0);
+    read.checkout_readiness === 'not_checked' && p?.product_url === item.product_url && p.variant_id === item.variant_id &&
+    p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) && p.observed_price_minor > 0);
   return { host, discovery: true, read: true, purchases: false };
 }
 
 // Bind this adapter to the host's actual signed-in tool inventory and invoker.
 // A direct MCP probe alone cannot attest that the host surfaced the connector.
-async function runHost(host, adapter) {
+async function runHost(host, adapter, item = fixture) {
   check(Object.hasOwn(hosts, host));
   const names = await adapter.list();
   check(Array.isArray(names) && names.includes('read_storefront_product') && names.every(n => catalog.has(n)));
-  const result = await adapter.call('read_storefront_product', fixture);
-  return verify(host, names, result);
+  const result = await adapter.call('read_storefront_product', verifiedCase(item));
+  return verify(host, names, result, item);
 }
 
 if (require.main === module) {
@@ -106,7 +115,7 @@ if (require.main === module) {
     } else {
       const input = JSON.parse(fs.readFileSync(0, 'utf8'));
       check(op === 'plan' || op === 'verify');
-      console.log(JSON.stringify(op === 'plan' ? plan(input) : verify(input.host, input.names, input.read)));
+      console.log(JSON.stringify(op === 'plan' ? plan(input) : verify(input.host, input.names, input.read, input.item)));
     }
   } catch {
     console.error('Validation failed. Check the registration or read-only host record.');

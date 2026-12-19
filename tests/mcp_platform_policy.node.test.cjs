@@ -9,7 +9,7 @@ test('expired, revoked, mixed and malformed grants cannot promote a buyer', () =
   const outcome = { mode: 'oauth', claims: { iss: 'https://issuer.example', client_id: 'client', sub: 'abc', scope: 'pivota.checkout' } };
   const key = createHash('sha256').update(JSON.stringify(['buyer-v1', 'agent', 'https://issuer.example', 'client', 'abc'])).digest('hex');
   const env = { MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'agent',
-    MCP_PILOT_BUYERS_JSON: JSON.stringify([[key, 100, true]]) };
+    MCP_PILOT_BUYERS_JSON: JSON.stringify([[key, 0, 100, true]]) };
   assert.equal(access(outcome, env, 0).pilot, false);
   env.MCP_AGENT_ROLLOUT_JSON = '[["agent","claude","pilot",1]]';
   assert.equal(access(outcome, env, 0).pilot, true);
@@ -17,7 +17,7 @@ test('expired, revoked, mixed and malformed grants cannot promote a buyer', () =
   outcome.claims.scope += ' pivota.discovery';
   assert.equal(access(outcome, env, 0).pilot, false);
   outcome.claims.scope = 'pivota.checkout';
-  for (const data of [null, 'broken', [[key, 100, false]], [[key, 100, true], [key, 100, true]]]) {
+  for (const data of [null, 'broken', [[key, 0, 100, false]], [[key, 0, 100, true], [key, 0, 100, true]]]) {
     env.MCP_PILOT_BUYERS_JSON = JSON.stringify(data);
     assert.equal(access(outcome, env, 0).pilot, false);
   }
@@ -67,7 +67,7 @@ test('a verified direct partner JWT is scoped to its agent and issuer', () => {
   const session = { identity_diagnostics: { verified: true }, claims: { iss: 'https://id.example', sub: 'user' } };
   const digest = createHash('sha256').update(JSON.stringify(['buyer-v1','a','https://id.example','direct','user'])).digest('hex');
   const env = { MCP_AGENT_ROLLOUT_JSON: '[["a","chance","pilot",30],["b","custom","pilot",20]]',
-    MCP_PILOT_BUYERS_JSON: JSON.stringify([[digest, 2147483647, true]]) };
+    MCP_PILOT_BUYERS_JSON: JSON.stringify([[digest, Math.floor(Date.now() / 1000) - 30, Math.floor(Date.now() / 1000) + 3600, true]]) };
   assert.equal(partnerAccess('a', session, env).pilot, true);
   assert.equal(partnerAccess('b', session, env).pilot, false);
   assert.equal(partnerAccess('a', { claims: session.claims }, env).pilot, false);
@@ -78,11 +78,61 @@ test('reviewers have an expiring discovery-only registration', () => {
   const claims = { iss: 'https://example.com', client_id: 'r', sub: 'review', scope: 'pivota.discovery' };
   const digest = createHash('sha256').update(JSON.stringify(['review-v1','a',claims.iss,'r','review'])).digest('hex');
   const env = { MCP_PURCHASE_CLIENT_ID: 'r', MCP_PURCHASE_AGENT_ID: 'a',
-    MCP_AGENT_ROLLOUT_JSON: '[["a","claude","review",30]]', MCP_REVIEWERS_JSON: JSON.stringify([[digest, 7, true]]) };
+    MCP_AGENT_ROLLOUT_JSON: '[["a","claude","review",30]]', MCP_REVIEWERS_JSON: JSON.stringify([[digest, 0, 7, true]]) };
   const config = ms => access({mode:'oauth', claims}, env, ms);
   assert.equal(config(1).mode, 'review');
   assert.equal(config(1).pilot, false);
   assert.equal(config(7000).mode, 'off');
   claims.scope = 'pivota.checkout';
   assert.equal(config(1).mode, 'off');
+});
+
+test('default policy leaves ordinary OAuth, API keys and other dialect handshakes intact', () => {
+  const { managedPartner } = require('../src/services/mcpPlatformPolicy');
+  const env = { MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_CLIENT_ID: 'bound', MCP_PURCHASE_AGENT_ID: 'access_test' };
+  const consent = (id, scope = 'pivota.checkout') => access({ mode: 'oauth', claims: { client_id: id, scope } }, env);
+  assert.equal(consent('unbound'), null);
+  assert.equal(consent('unbound', 'pivota.discovery').pilot, false);
+  const p = consent('bound');
+  const log = { info() {} };
+  for (let i = 0; i < 100; i++) assert.equal(admit(p, {method:'tools/call', params:{name:'get_product'}}, 'mcp', log), null);
+  for (const door of ['host_commerce','ucp_mcp']) {
+    for (const method of ['initialize','notifications/initialized','ping']) {
+      assert.equal(admit(p, {method}, door, log), null);
+    }
+    assert.equal(admit(p, {method:'tools/call', params:{name:'start_purchase'}}, door, log), 'deny');
+  }
+  for (const raw of ['null', 'bad', 'x'.repeat(32769), JSON.stringify(Array(66).fill(['x','chance','pilot',1]))]) {
+    env.MCP_AGENT_ROLLOUT_JSON = raw;
+    assert.equal(managedPartner('other', env), false);
+    assert.equal(consent('bound').pilot, false);
+  }
+});
+
+test('runtime rejects excessive grant lifetimes even shortly before expiry', () => {
+  const { approved } = require('../src/services/mcpPlatformPolicy');
+  const c = { iss: 'https://issuer.example', client_id: 'client', sub: 'abc' };
+  for (const review of [true, false]) {
+    const key = createHash('sha256').update(JSON.stringify([review ? 'review-v1' : 'buyer-v1','a',c.iss,c.client_id,c.sub])).digest('hex');
+    const ttl = (review ? 7 : 30) * 86400;
+    const testGrant = (row, now) => approved('a', c, { [review ? 'MCP_REVIEWERS_JSON' : 'MCP_PILOT_BUYERS_JSON']: JSON.stringify([row]) }, now*1000, review);
+    assert.equal(testGrant([key, 1, ttl + 1, true], ttl), true);
+    assert.equal(testGrant([key, 1, ttl + 2, true], ttl), false);
+    assert.equal(testGrant([key, 5, 9, true], 3), false);
+    const row = [key, 1, 10, true, 'a'.repeat(64)];
+    assert.equal(testGrant(row, 2), !review);
+    assert.equal(testGrant([...row.slice(0,4), 'bad'], 2), false);
+    const duplicate = ['b'.repeat(64), ...row.slice(1)];
+    assert.equal(approved('a', c, { MCP_PILOT_BUYERS_JSON: JSON.stringify([row, duplicate]) }, 2000), false);
+  }
+});
+
+test('repeated payment codes produce one AgenPaz message without internal program names', () => {
+  const id = 'ap_' + '1'.repeat(24);
+  for (const code of ['vic_card_ineligible','vic_eligibility_unknown']) {
+    const v = projectPurchaseView({ purchase_id: 'pp_' + '2'.repeat(24), rail: 'a2a', rail_purchase_id: id,
+      state: 'failed', last_error_code: code, detail: { id, last_error_code: code } }, { purchaseId: id });
+    assert.match(v.outcome.message, /AgenPaz/);
+    assert.doesNotMatch(v.outcome.message, /Visa Intelligent Commerce|store's checkout/);
+  }
 });

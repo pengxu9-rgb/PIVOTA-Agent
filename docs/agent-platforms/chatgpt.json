@@ -10,9 +10,9 @@
   "permission": "pivota.discovery",
   "tool": "read_storefront_product",
   "sample": {
-    "product_url": "https://www.clay-king.com/product/silicone-jelly-roller-rolling-pin-with-contoured-handles/",
+    "product_url": "https://shop.example/products/sample",
     "market_country": "US",
-    "variant_id": "200388"
+    "variant_id": "sample-1"
   },
   "reviewer": "Use a separate signed-in test account with a time-limited review grant. Never use a payment method.",
   "privacy": "See README.md for the data disclosure and required operator sign-off.",
