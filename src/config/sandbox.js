@@ -442,6 +442,7 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'GET_OFFERS_LIVE_CART' },
   // Search's live merchant price overlay (src/server.js, parseBooleanEnv default false).
   { name: 'SERVE_LIVE_MERCHANT_PRICE' },
+  { name: 'RECALL_INVOKE_OVERLAY' },
   // Cafe24 Global Catalog search lane (src/services/cafe24GlobalCatalog.js readMode).
   { name: 'CAFE24_CATALOG_SEARCH' },
   // Shopify Global Catalog shadow lane on the partner doors (src/services/shopifyGlobalCatalogLane.js readMode).
@@ -449,6 +450,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   // The Shopify Global Catalog served to listed partner agents (mcp-server/src/globalCatalogServeDoor.js): a list of
   // agent ids, not a mode; any value but empty or an off spelling is refused here.
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
+  // The lean search answer for listed agents, with its own live read (mcp-server/src/recallServeDoor.js): a list of
+  // agent ids, not a mode; any value but empty or an off spelling is refused here.
+  { name: 'RECALL_SERVE_AGENT_IDS' },
   // First-party US Shopping Agent catalog search.
   { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },
   // Production-only observation and purchase-intent writes.

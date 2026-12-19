@@ -79,10 +79,10 @@ const mcpSearch = (headers = {}) => () => {
   for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
   return r.send(rpc('search_catalog', { query: QUERY, market: 'US' }));
 };
-const ucpSearch = (headers = {}) => () => {
+const ucpSearch = (headers = {}, catalog = { query: 'tint' }) => () => {
   let r = requestTo(doors.server).post('/ucp/mcp');
   for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
-  return r.send(rpc('search_catalog', { meta: AGENT_META, catalog: { query: 'tint' } }));
+  return r.send(rpc('search_catalog', { meta: AGENT_META, catalog }));
 };
 const mcpGetOffers = (headers = {}) => () => {
   let r = requestTo(doors.server).post('/mcp');
@@ -258,4 +258,43 @@ test('get_offers is unchanged for the listed agent: no catalog call, the same an
   assert.equal(maskIds(listed.text), maskIds(unset.text));
   assert.equal(listed.catalog.length, 0);
   assert.equal(listed.serveLines.length, 0);
+});
+
+test('recall on /ucp/mcp: only a listed agent gets lean results, with one own search and one catalog search', async () => {
+  const request = ucpSearch(AUTH, { query: QUERY, context: { address_country: 'US' } });
+  const original = process.env.RECALL_SERVE_AGENT_IDS;
+  try {
+    delete process.env.RECALL_SERVE_AGENT_IDS;
+    const unset = await send(request, { listed: LISTED });
+    assertStrictUcpProducts(toolValue(unset.text));
+    process.env.RECALL_SERVE_AGENT_IDS = OTHER;
+    const other = await send(request, { listed: LISTED });
+    assert.equal(maskIds(other.text), maskIds(unset.text));
+    assert.equal(other.lines.some((l) => l.event === 'recall_serve'), false);
+
+    process.env.RECALL_SERVE_AGENT_IDS = LISTED;
+    const out = await send(request, { listed: LISTED });
+    const value = toolValue(out.text);
+    assert.equal(value.contract, 'pivota.search_results.v1');
+    assert.equal(value.market, 'US');
+    assert.equal(out.headers.filter((h) => h.operation === 'find_products_multi').length, 1);
+    assert.equal(out.catalog.length, 1);
+    assert.equal(out.lines.filter((l) => l.event === 'recall_serve').length, 1);
+    const live = value.results.find((r) => r.product_id === 'sig_live');
+    assert.equal(live.buy_status, 'link_only', 'no variant stock confirmation on this fixture');
+    assert.equal(live.price, null);
+    assert.equal(live.product_url, 'https://agent.pivota.cc/products/sig_live');
+    assert.equal(live.merchant_domain, null);
+    assert.equal(value.results.some((r) => r.product_id === 'sig_held'), false);
+    const catalog = value.results.filter((r) => r.source === 'shopify_global_catalog');
+    assert.equal(catalog.length, 2);
+    assert.ok(catalog.every((r) => r.buy_status === 'link_only' && r.price === null));
+    assert.equal(catalog[0].shcgid, 'cat-1');
+    assert.equal(catalog[0].shclid, 'clk-11');
+    assert.equal(catalog[0].catalog_variants[0].shopify_variant_id, CATALOG_PRODUCTS[0].variants[0].id);
+    assert.equal(JSON.stringify(catalog).includes('catalog_list_price'), false);
+  } finally {
+    if (original === undefined) delete process.env.RECALL_SERVE_AGENT_IDS;
+    else process.env.RECALL_SERVE_AGENT_IDS = original;
+  }
 });

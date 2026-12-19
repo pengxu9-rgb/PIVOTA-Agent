@@ -39,6 +39,7 @@ const { currencyExponent, majorUnitsOf, isRestatedProductId } = require('./merch
 const { unwrapToolPayload } = require('./ucpBuyerAgentClient');
 // The epoch ms a UCP lookup answer arrived (createLookupCore), carried on the payload object.
 const UCP_ANSWERED_AT = Symbol.for('pivota.ucp.answeredAtMs');
+const recallProjection = require('./recallProjection');
 
 const { currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 const { priceVerificationLogEnabled } = require('../observability/priceVerificationFacts');
@@ -509,6 +510,7 @@ function createLookupCore({
       // reader that does not ask). A memoized answer handed to a later caller keeps the time it was read, so
       // that caller can tell its read from another request's (the list price tiers' `live` vs `cache`).
       if (payload && typeof payload === 'object') {
+        recallProjection.current()?.answers.add(payload);
         try { payload[UCP_ANSWERED_AT] = now(); } catch { /* a frozen payload is simply undated */ }
       }
       return payload;
@@ -1347,12 +1349,16 @@ function createUcpLiveSearchReader(deps = {}) {
         const ids = [...new Set(g.items.map((it) => it.id))];
         const chunks = [];
         for (let i = 0; i < ids.length; i += MAX_IDS_PER_LOOKUP) chunks.push(ids.slice(i, i + MAX_IDS_PER_LOOKUP));
+        // A memo hit can have the same timestamp as a fresh lookup. Only certify answers
+        // from this loopback's own merchant calls, including when two requests overlap.
+        let recall = recallProjection.current();
         let answeredAtMs = null;
         const parsed = await withDeadline(
           Promise.all(chunks.map((chunk) => core.lookup(g.host, endpoint, chunk, g.country, { deadline }).then((payload) => {
             const at = payload && typeof payload === 'object' ? Number(payload[UCP_ANSWERED_AT]) : NaN;
             // The group is as old as its OLDEST chunk answer.
             if (Number.isFinite(at)) answeredAtMs = answeredAtMs === null ? at : Math.min(answeredAtMs, at);
+            if (recall && !recall.answers.has(payload)) recall = null;
             return parseLookup(payload);
           }))),
           deadline,
@@ -1385,6 +1391,7 @@ function createUcpLiveSearchReader(deps = {}) {
               // (a symbol key: the read's string keys, which build answers, are unchanged).
               ...(answeredAtMs !== null ? { [UCP_ANSWERED_AT]: answeredAtMs } : {}),
             });
+            if (recall && answeredAtMs !== null) recall.reads.set(reads.get(it.index), it.id);
           }
         }
       } catch (e) {
