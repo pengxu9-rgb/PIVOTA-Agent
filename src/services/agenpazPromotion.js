@@ -12,6 +12,27 @@ const OFFER_KEYS = new Set(['kind', 'boundary', 'restrictions', ...Object.keys(L
 const plain = value => value !== null && typeof value === 'object' &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
+// An advertised benefit has at most one value. Never reinterpret a threshold
+// or a bundle price as money saved, or a gift or future credit as cash.
+function coherentOffer(offer) {
+  const percent = Object.hasOwn(offer, 'percent_bps');
+  const amount = Object.hasOwn(offer, 'amount_minor');
+  if (percent && amount) return false;
+  const valued = percent || amount;
+  const restrictions = offer.restrictions || [];
+  switch (offer.kind) {
+    case 'percent_off': return percent;
+    case 'amount_off': return amount;
+    case 'free_shipping': return !valued;
+    case 'quantity': return Object.hasOwn(offer, 'minimum_quantity');
+    case 'bundle': return valued || Object.hasOwn(offer, 'minimum_quantity');
+    case 'member': return restrictions.includes('member');
+    case 'gift': return !valued && restrictions.includes('noncash');
+    case 'cashback': return valued && restrictions.includes('noncash');
+    default: return true;
+  }
+}
+
 /** Drop the entire optional block on any malformed offer. Never strip a
  * restriction from an offer or return free-form merchant strings. */
 function readPromotion(value, currency) {
@@ -42,6 +63,7 @@ function readPromotion(value, currency) {
           || new Set(r).size !== r.length || ![...r].every(key => RESTRICTIONS.has(key))) return null;
       offer.restrictions = [...r];
     }
+    if (!coherentOffer(offer)) return null;
     offers.push(offer);
   }
   return { status: 'conditional', currency, offers, checkout_verified: false };
@@ -52,4 +74,10 @@ function promotionFields(value, currency) {
   return promotion ? { promotion } : {};
 }
 
-module.exports = { GUIDANCE, readPromotion, promotionFields };
+// A dated product observation can be shown with its age, but cannot
+// establish that an advertised offer is still current.
+function productPromotionFields(value, product) {
+  return Object.hasOwn(product, 'observation_age_seconds') ? {} : promotionFields(value, product.currency);
+}
+
+module.exports = { GUIDANCE, readPromotion, promotionFields, productPromotionFields };

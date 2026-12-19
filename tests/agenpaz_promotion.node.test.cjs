@@ -13,18 +13,38 @@ test('all supported kinds and restrictions are bounded data, copied without sell
   assert.deepEqual(readPromotion(fixture, 'USD'), fixture);
   const restrictions = ['code', 'first_order', 'member', 'payment', 'subscription',
     'region', 'exclusions', 'limited_time', 'noncash', 'up_to'];
-  for (const kind of ['free_shipping', 'shipping_discount', 'percent_off', 'amount_off', 'quantity',
-    'bundle', 'bogo', 'gift', 'coupon', 'member', 'cashback']) {
-    const value = withOffer({ kind, restrictions });
+  for (const fields of [
+    { kind: 'free_shipping' }, { kind: 'shipping_discount' }, { kind: 'percent_off', percent_bps: 1500 },
+    { kind: 'amount_off', amount_minor: 500 }, { kind: 'quantity', minimum_quantity: 4 },
+    { kind: 'bundle', minimum_quantity: 3 }, { kind: 'bundle', percent_bps: 1000 },
+    { kind: 'bogo' }, { kind: 'gift' }, { kind: 'coupon' }, { kind: 'member' },
+    { kind: 'cashback', amount_minor: 100 }, { kind: 'cashback', percent_bps: 400 },
+  ]) {
+    const value = withOffer({ ...fields, restrictions });
     const result = readPromotion(value, 'USD');
     assert.deepEqual(result, value);
     assert.notEqual(result.offers[0].restrictions, restrictions);
   }
-  const bounds = { kind: 'quantity', threshold_minor: 1e9, boundary: 'unknown',
-    minimum_quantity: 10000, percent_bps: 10000, amount_minor: 1e9 };
+  const bounds = { kind: 'quantity', threshold_minor: 1e9, boundary: 'unknown', minimum_quantity: 10000 };
   for (const currency of ['USD', 'CAD', 'JPY', 'HKD']) {
-    const value = { ...sample, currency, offers: Array(8).fill(bounds) };
+    const value = { ...sample, currency, offers: Array.from({ length: 8 }, (_, i) => i % 2
+      ? { ...bounds, percent_bps: 10000 - i + 1 } : { ...bounds, amount_minor: 1e9 - i }) };
     assert.deepEqual(readPromotion(value, currency), value);
+  }
+});
+
+test('inconsistent benefits invalidate the entire optional block without thinning restrictions', () => {
+  for (const offer of [
+    { kind: 'percent_off' }, { kind: 'percent_off', amount_minor: 500 },
+    { kind: 'amount_off', percent_bps: 1000 }, { kind: 'amount_off' },
+    { kind: 'quantity', percent_bps: 1000 }, { kind: 'bundle' }, { kind: 'member', restrictions: ['code'] },
+    { kind: 'shipping_discount', amount_minor: 100, percent_bps: 200 },
+    { ...shipping, amount_minor: 500 }, { ...shipping, percent_bps: 10000 },
+    { kind: 'gift' }, { kind: 'gift', restrictions: ['noncash'], amount_minor: 500 },
+    { kind: 'cashback', restrictions: ['noncash'] }, { kind: 'cashback', percent_bps: 200 },
+    { kind: 'cashback', restrictions: ['noncash'], percent_bps: 500, amount_minor: 100 },
+  ]) {
+    assert.deepEqual(promotionFields({ ...sample, offers: [shipping, offer] }, 'USD'), {});
   }
 });
 

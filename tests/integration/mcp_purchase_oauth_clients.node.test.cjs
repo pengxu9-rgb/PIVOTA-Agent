@@ -39,6 +39,7 @@ const originalEnv = { ...process.env };
 let app;
 let sign;
 let refusal;
+let promotion;
 
 test.before(async () => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
@@ -69,7 +70,7 @@ test.before(async () => {
     calls.push({ url, ...init });
     if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
       const { merchant_domain, product_url, variant_id } = JSON.parse(init.body);
-      return Response.json({ product_read: {
+      return Response.json({ promotion, product_read: {
         merchant_domain, product_url, variant_id,
         market: 'US', currency: 'USD', observed_price_minor: 1234, available: true, product_name: 'Sample',
         ...(variant_id === item.variant_id ? { source: 'structured_page', observation_age_seconds: 570 } : { source: 'ucp' }),
@@ -80,6 +81,7 @@ test.before(async () => {
       return Response.json(refusal.body, { status: refusal.status });
     }
     if (url === purchases + '/prepare') return Response.json({
+      promotion,
       selection: {
         merchant_domain: item.merchant_domain, market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1,
         product_key: 'private-product-key', variant_key: 'private-variant-key', variant_id: item.variant_id,
@@ -100,7 +102,7 @@ test.before(async () => {
   await require('node:events').once(app, 'listening');
 });
 
-test.beforeEach(() => { calls.length = 0; refusal = null; Object.assign(process.env, config); });
+test.beforeEach(() => { calls.length = 0; refusal = null; promotion = undefined; Object.assign(process.env, config); });
 test.after(() => { app?.close(); test.mock.restoreAll(); process.env = originalEnv; });
 
 async function rpcResult(token, name, args) {
@@ -323,14 +325,15 @@ test('unset rollout preserves signed ChatGPT only, and explicit pilot_open follo
   assert.equal((await rpc(grok, 'get_order', { order_id: pp })).order_id, pp);
 });
 
+async function direct(token, name, args = name === 'prepare_purchase' ? prepare : start) {
+  const req = request(app).post('/mcp').set('X-Agent-API-Key', directKey);
+  if (token) req.set('X-Agent-User-JWT', token);
+  const res = await req.send({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
+    params: name ? { name, arguments: args } : {} }).expect(200);
+  return res.body.result;
+}
+
 test('direct buyer JWT works before rollout and in pilot_open, an API key alone cannot buy', async () => {
-  const direct = async (token, name) => {
-    const req = request(app).post('/mcp').set('X-Agent-API-Key', directKey);
-    if (token) req.set('X-Agent-User-JWT', token);
-    const res = await req.send({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list',
-      params: name ? { name, arguments: name === 'prepare_purchase' ? prepare : start } : {} }).expect(200);
-    return res.body.result;
-  };
   delete process.env.MCP_AGENT_ROLLOUT_JSON;
   delete process.env.MCP_PILOT_BUYERS_JSON;
   const token = await sign('direct', { iss: directIssuer, sub: 'fresh-buyer', aud: 'partner', acp_session_id: 'session' });
@@ -537,6 +540,58 @@ test('product reads require a bound OAuth grant and work without a buyer page fo
     }));
     assert.equal(calls.length, 2 * clients.length);
   } finally { process.env = saved; }
+});
+
+test('all approved OAuth and direct clients receive the same fresh offers without changing price or consent', async t => {
+  const previous = { ...process.env };
+  t.after(() => { process.env = previous; });
+  Object.assign(process.env, {
+    AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1', AGENPAZ_PRODUCT_READ_ENABLED: '1',
+    MCP_AGENT_ROLLOUT_JSON: JSON.stringify([...JSON.parse(config.MCP_AGENT_ROLLOUT_JSON),
+      ['agent_direct', 'custom', 'pilot_open', 60]]),
+  });
+  promotion = require('../../contracts/agenpaz-promotion-v1.json');
+  const read = 'read_storefront_product';
+  const fresh = { product_url: item.product_url, variant_id: '000716' };
+  const cached = { ...fresh, variant_id: item.variant_id };
+  await Promise.all([...clients, 'direct'].map(async id => {
+    const hosted = id !== 'direct';
+    const token = hosted ? await sign(id) : await sign(id, {
+      iss: directIssuer, sub: 'fresh-buyer', aud: 'partner', acp_session_id: 'session',
+    });
+    const invoke = (hosted ? rpcResult : direct).bind(null, token);
+    const { tools } = await invoke();
+    for (const name of [read, 'prepare_purchase']) {
+      const tool = tools.find(t => t.name === name);
+      assert.match(tool.description, /Never assume eligibility, combine offers/);
+      assert.equal(tool.annotations.readOnlyHint, true);
+    }
+    const listing = JSON.parse((await invoke(read, fresh)).content[0].text);
+    assert.deepEqual(listing.promotion, promotion);
+    assert.equal(listing.product.variant_id, '000716');
+    assert.equal(listing.product.observed_price_minor, 1234);
+    assert.equal(listing.can_start_purchase, false);
+    assert.equal(listing.checkout_readiness, 'not_checked');
+    assert.equal(listing.payment_readiness, 'not_checked');
+    const old = JSON.parse((await invoke(read, cached)).content[0].text);
+    assert.equal(old.cached_observation, true);
+    assert.equal(old.product.observation_age_seconds, 570);
+    assert.equal(old.promotion, undefined);
+    const preview = JSON.parse((await invoke('prepare_purchase', prepare)).content[0].text);
+    assert.deepEqual(preview.promotion, promotion);
+    assert.equal(preview.selection.unit_price_minor, 1234);
+    assert.equal(preview.selection.quantity, 1);
+    assert.equal(preview.consent_version, hosted ? start.consent_version : undefined);
+    assert.equal(preview.consent_required, hosted ? true : undefined);
+    for (const [name, args] of [[read, fresh], ['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.equal((await invoke(name, { ...args, promotion })).isError, true);
+    }
+    const own = calls.filter(c => c.headers[hosted ? 'X-Pivota-Purchase-OAuth' : 'X-Agent-User-JWT'] === token);
+    assert.equal(own.length, 3);
+    assert.ok(own.every(c => c.headers['X-API-Key'] === (hosted ? 'fixture-' + id : directKey)));
+  }));
+  assert.equal(calls.length, 3 * (clients.length + 1));
+  assert.ok(calls.every(c => c.url.endsWith('/prepare') && !Object.hasOwn(JSON.parse(c.body), 'promotion')));
 });
 
 test('discovery grants and signed-in non-pilots cannot use cached write names on any platform', async () => {

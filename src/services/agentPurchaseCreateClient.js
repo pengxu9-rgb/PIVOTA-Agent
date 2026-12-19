@@ -35,7 +35,7 @@ const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken }
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { NATIVE_ID, isStorefrontSelection, isStorefrontPath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
-const { promotionFields } = require('./agenpazPromotion');
+const { promotionFields, productPromotionFields } = require('./agenpazPromotion');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -329,7 +329,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     if (prepare && status === 200 && body.purpose === 'product_read') {
       return isPlainObject(parsed) && Object.keys(parsed).length === 1 + extra && isPlainObject(parsed.product_read)
         ? { kind: KIND.accepted, product_read: parsed.product_read,
-          ...promotionFields(parsed.promotion, parsed.product_read.currency) }
+          ...productPromotionFields(parsed.promotion, parsed.product_read) }
         : { kind: KIND.unavailable, code: 'invalid_product_read' };
     }
     if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2

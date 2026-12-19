@@ -513,11 +513,22 @@ test('rendered banners are a closed projection with no free-form merchant text o
   const page = evaluateAll => ({ locator: () => ({ filter: () => ({ evaluateAll }) }) });
   const lines = ['Free shipping over US$59', 'Free shipping over $59+', 'Buy one get one free', '13.5% off',
     'No free shipping', 'Free delivery on CA$19+', 'Free gift with purchase', 'Use code SECRET10', '10% off for members'];
-  const offers = await inspectPromotions(page(fn => fn(lines.map(innerText => ({ innerText, closest: () => null })))));
+  const render = labels => inspectPromotions(page(fn => fn(labels.map(innerText => ({
+    innerText, textContent: innerText, contains: () => false, closest: () => null, querySelector: () => null,
+    querySelectorAll: () => [], checkVisibility: () => true,
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ textDecorationLine: 'none' }) } },
+  })))));
+  const offers = await render(lines);
   assert.deepEqual(offers, [
     { kind: 'free_shipping', threshold_minor: 5900, boundary: 'exclusive' }, { kind: 'bogo', minimum_quantity: 1 },
     { kind: 'percent_off', percent_bps: 1350 }, { kind: 'gift', restrictions: ['noncash'] },
   ]);
+  assert.deepEqual(await render(['Free shipping over $59', 'Free shipping on $59+']),
+    [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'unknown' }]);
+  assert.equal(await render(['Free shipping over $59', 'Free shipping on $60+']), undefined);
+  assert.equal(await render(Array(41).fill('Free gift with purchase')), undefined);
+  const tiers = Array.from({ length: 8 }, (_, i) => 'Buy ' + (i + 1) + ', get 15% off');
+  assert.deepEqual(await render(['Free shipping on $59+', ...tiers, 'Free shipping on $60+']), await render(tiers));
   for (const malformed of [{ kind: 'coupon', code: 'SECRET' }, { kind: 'percent_off', percent_bps: -1 },
     { kind: 'arbitrary' }, { kind: 'coupon', restrictions: ['SECRET'] }]) {
     assert.equal(await inspectPromotions(page(() => [malformed])), undefined);
