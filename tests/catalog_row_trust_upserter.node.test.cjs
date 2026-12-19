@@ -320,7 +320,7 @@ test('Path-C minted row stays PUBLIC with the gate off (what prod does today)', 
   const res = await decisionFor(mintedRow(), { renderableGate: undefined });
   assert.equal(res.decision, 'public');
   assert.ok(!res.reasons.includes('PDP_ROUTE_UNRESOLVABLE'));
-  assert.equal(res.policyVersion, 'c1.v0.7');
+  assert.equal(res.policyVersion, 'c1.v0.9');
 });
 
 test('a producer that never learned the column keeps c1.v0.4 output exactly', async () => {
@@ -487,8 +487,7 @@ test('the five identity/trust suites are actually discovered by the gate', () =>
   // not asserted here: it is transient state that the runner already ratchets — it
   // executes quarantined suites and fails the job if one passes, so a suite that gets
   // fixed cannot stay excluded. Asserting it here would duplicate that ratchet and, at
-  // the moment of writing, assert something false: this very file is quarantined, over
-  // an unrelated pre-existing failure ("Path-C minted row stays PUBLIC").
+  // the time this check was introduced, assert something false.
   const {
     discoverSuites,
   } = require('../scripts/run_node_test_suites.cjs');
@@ -501,10 +500,17 @@ test('the five identity/trust suites are actually discovered by the gate', () =>
     'priced_offer_sql.node.test.cjs',
     'merge_tool_election_anchor.node.test.cjs',
   ]) {
-    assert.ok(discovered.has(f), `${f} is not discovered by the node:test gate — it never runs`);
+    assert.ok(discovered.has(`tests/${f}`), `${f} is not discovered by the node:test gate — it never runs`);
   }
 });
 
+
+test('recall shares the complete catalog join except for the price projection', () => {
+  const { PRODUCT_JOIN_SQL, LINK_TRUST_JOIN_SQL } = require('../src/services/catalogRowTrustUpserter');
+  const { pricedOfferExistsSql } = require('../src/services/pricedOfferSql');
+  assert.equal(LINK_TRUST_JOIN_SQL,
+    PRODUCT_JOIN_SQL.replace(pricedOfferExistsSql('cp.product_key'), 'NULL::boolean'));
+});
 
 test('both product joins select the c1.v0.7 canonical-election input', () => {
   // MUTATION PIN (e): drop this column from either join and the policy input
