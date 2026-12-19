@@ -32648,9 +32648,14 @@ function recallLiveReader() {
 
 let _recallServeOptions;
 function recallServeOptions() {
+  // Keep one adapter per surface so a source outage opens its breaker across searches.
+  // Each source checks its own flag per call, after the recall agent allowlist.
   return _recallServeOptions ||= {
     log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext,
     getLiveReader: recallLiveReader,
+    extraSources: [
+      require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
+    ],
   };
 }
 
