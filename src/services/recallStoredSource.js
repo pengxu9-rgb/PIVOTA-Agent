@@ -6,8 +6,11 @@ const { resolveSearchQueryMaxChars } = require('../findProductsMulti/queryLength
 const { resolveServingCurrency } = require('./buyerMarket');
 const { parsePublicHttpUrl } = require('./publicUrlFetch');
 
-// A stored source contributes only an identified merchant's product page. Never
-// return raw SQL rows, feed payloads, tracking hosts, prices or purchasable ids.
+// Match retailer_listing_identity in the backend's catalog_enrichment_agent/ingestion.py.
+// Only these fields name a listing. A redirect, tracking parameter or fragment
+// must never be copied into the public link.
+const LISTING_QUERY_KEYS = new Map([['global.oliveyoung.com', ['prdtNo']]]);
+
 function linkOf(row) {
   const { title, merchant_domain: domain, product_url: page } = row;
   if (typeof title !== 'string' || !title.trim() || typeof domain !== 'string'
@@ -15,9 +18,27 @@ function linkOf(row) {
   let url;
   try { url = parsePublicHttpUrl(page); } catch { return null; }
   const host = url.hostname.replace(/^www\./, '');
-  if (url.protocol !== 'https:' || url.port || url.href.length > 2048 || isIP(host) || !host.includes('.') || url.pathname === '/'
+  if (url.protocol !== 'https:' || url.port || url.href.length > 2048 || isIP(host) || !host.includes('.')
+      || !url.pathname.replace(/\/+$/, '') || /^#[!/]/.test(url.hash)
       || host !== domain.toLowerCase().replace(/^www\./, '')) return null;
-  return { title: title.trim().slice(0, 300), merchant_domain: host, product_url: url.href };
+  const listing = new URLSearchParams();
+  for (const key of LISTING_QUERY_KEYS.get(host) || []) {
+    const values = url.searchParams.getAll(key).map((v) => v.trim()).filter(Boolean);
+    if (values.length !== 1 || /[\x00-\x1f\x7f]/.test(values[0])) return null;
+    listing.set(key, values[0]);
+  }
+  // A storefront variant travels separately for dedupe and live reads. Never
+  // infer it from the feed SKU or publish it as part of the listing link.
+  if (url.searchParams.has('selling_plan')) return null;
+  const variants = /\/products\/[^/]+\/?$/i.test(url.pathname) ? url.searchParams.getAll('variant') : [];
+  if (variants.length > 1 || (variants.length && !/^[1-9]\d{5,19}$/.test(variants[0]))) return null;
+  url.search = listing.toString();
+  url.hash = '';
+  if (url.href.length > 2048) return null;
+  return {
+    title: title.trim().slice(0, 300), merchant_domain: host, product_url: url.href,
+    ...(variants.length ? { source_variant_id: variants[0] } : {}),
+  };
 }
 
 function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {

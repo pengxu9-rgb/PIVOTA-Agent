@@ -206,7 +206,7 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
     sources: [
       { name: "own_index", kind: "stored", primary: true,
         search: async () => { const v = await innerCall; return isList(v) ? v.products : []; } },
-      { name: SERVE_SOURCE, kind: "query_only",
+      { name: SERVE_SOURCE, kind: "query_only", timeoutMs: budgetMs,
         search: async () => { const v = await innerCall; return isObj(v) && Array.isArray(v[CATALOG_RESULTS_FIELD]) ? v[CATALOG_RESULTS_FIELD] : []; } },
       ...extraSources,
     ],
