@@ -97,12 +97,9 @@ function activeCatalogProductSourceWhere(productAlias = 'cp', merchantAlias = 'c
   `;
 }
 
-// Suppress source-unavailable / discontinued external-seed products from
-// recall. ADR-009: gate on platform, NOT the legacy merchant_id='external_seed'
-// bucket — external seeds now mirror under per-brand observed sellers
-// (merch_obs_…), so a merchant_id check let every source-unavailable merch_obs_
-// seed slip through and stay citable. The inner EXISTS (unchanged) still keys
-// by source_product_id and uses idx_eps_source_unavailable_epid (mig 055).
+// ADR-009: filter unavailable external seeds by platform so the rule covers
+// both legacy rows and per-brand observed sellers. The lookup uses the
+// source product ID and idx_eps_source_unavailable_epid (migration 055).
 const externalSeedUnavailableWhere = `
         AND NOT (
           COALESCE(p.platform, '') = 'external_seed'
