@@ -110,6 +110,7 @@ import priceVerificationFacts from "../../src/observability/priceVerificationFac
 // THE NO-MARKET RULE (decision D-10): one shared helper, CommonJS so the gateway's own routes read the same one.
 import requestMarket from "../../src/services/requestMarket.js";
 import listPriceTiers from "../../src/services/listPriceTiers.js";
+import recallProjection from "../../src/services/recallProjection.js";
 import recommendIngredientExclusionFlag from "../../src/agentSignals/recommendIngredientExclusionFlag.js";
 // P5: get_offers names a product by gtin / product_url / product while GET_OFFERS_PARTNER_INPUT=on (read per call).
 import getOffersPartnerInput from "../../src/agentSignals/getOffersPartnerInput.js";
@@ -776,7 +777,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     ucpCheckoutEscalation.js for the classification rule and the wire shape.
     // 7-early) DIALECT RESULT SHAPING — see step 7 below. Defined here so the Reap lane's answer (3a-i) leaves
     //     through the SAME shaper every other result of this call does.
-    const shape = (value) => (dialect === TOOL_DIALECTS.ucp ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs }) : value);
+    const shape = (value) => (dialect === TOOL_DIALECTS.ucp
+      ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows })
+      : value);
 
     let resolveVariantsForThisCall = resolveDefaultVariants;
     if (dialect === TOOL_DIALECTS.ucp && op.capability === "checkout") {
@@ -1023,8 +1026,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       }
       return changed ? sanitizeResult(value, { handoffAllowed: false }) : value;
     };
-    if (!cache || !CACHEABLE_TOOLS.includes(op.id) || (typeof bypassReadCache === "function" && bypassReadCache() === true)) {
-      const fresh = await attributeOwn(await execute());
+    // The listed caller's evidence must never be served to or joined by a second caller.
+    const recall = op.id === "search_catalog" && options.searchRows instanceof WeakMap;
+    if (recall || !cache || !CACHEABLE_TOOLS.includes(op.id) || (typeof bypassReadCache === "function" && bypassReadCache() === true)) {
+      const fresh = await attributeOwn(await (recall ? recallProjection.run(options.searchRows, execute) : execute()));
       if (CACHEABLE_TOOLS.includes(op.id)) noteToolCall(observe, () => describeUpstreamEnvelope(fresh));
       noteToolCall(observe, () => servedPriceFacts(op.id, fresh, dialect));
       return label(shape(doorListPriceTiers(op.id, fresh, dialect, callStartedAtMs)));
@@ -2388,10 +2393,10 @@ export function ucpDialectSurface(surface) {
         inputSchema:UCP_REAP_RECOVER_INPUT_SCHEMA,
       }] : tools;
     },
-    // `options.observe` (measurement only) is the one caller option forwarded; the dialect and Reap-mode flags
-    // are this projection's own and are never taken from the caller.
+    // Forward only measurement and the per-search product map. The projection owns the dialect and Reap flags.
     callTool: async (name, args, sessionContext, options) => {
       const measure = options && typeof options.observe === "function" ? { observe: options.observe } : {};
+      if (name === "search_catalog" && options?.searchRows instanceof WeakMap) measure.searchRows = options.searchRows;
       return name === "resume_checkout"
         ? surface.callTool("create_checkout", args, sessionContext, { ...measure, dialect: TOOL_DIALECTS.ucp, reapResumeOnly: true })
         : name === "prepare_checkout"

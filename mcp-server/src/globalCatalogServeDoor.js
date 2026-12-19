@@ -310,10 +310,16 @@ export function ownPageKeys(rows) {
  * SERVE_MAX_ITEMS are kept. An answer that is not a successful product list is returned as it is.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
-export function withCatalogItems(value, items) {
+export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
   const listed = isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error"
     && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
+  // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
+  if (deferDedupe) {
+    const selected = items.slice(0, SERVE_MAX_ITEMS);
+    return { value: { ...value, [CATALOG_RESULTS_FIELD]: selected, [CATALOG_NOTE_FIELD]: HOW_TO_BUY },
+      appended: selected.length, duplicates: 0, listed };
+  }
   const seen = ownPageKeys(value.products);
   const kept = [];
   let duplicates = 0;
@@ -427,13 +433,13 @@ export function createGlobalCatalogServe({
   }
 
   /** The inner answer with the catalog items beside its products (a new object), or the inner answer itself. Never throws. */
-  async function finish(value, p, pending) {
+  async function finish(value, p, pending, options) {
     let r;
     try { r = await pending; } catch { r = { reason: "error", latencyMs: null }; }
     try {
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       const items = catalogItemsOf(r.products, { observedAt: new Date(now()).toISOString() });
-      const merged = withCatalogItems(value, items);
+      const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
       return merged.value;
@@ -500,7 +506,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
       if (!p) return surface.callTool(toolName, toolArgs, ...rest);
       const pending = step.start(p);
       const value = await surface.callTool(toolName, toolArgs, ...rest);
-      return step.finish(value, p, pending);
+      return step.finish(value, p, pending, { deferDedupe: rest[1]?.searchRows instanceof WeakMap });
     },
   });
   return Object.freeze(view);
