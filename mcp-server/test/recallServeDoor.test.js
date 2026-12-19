@@ -161,3 +161,114 @@ test("an extra stored source joins as link-only and never as buyable", async () 
   const out = await view.callTool("search_catalog", { query: "q", market: "US" });
   assert.deepEqual(out.results.map((r) => [r.source, r.buy_status, r.price, r.reasons[0]]), [["shoplazza_feed", "link_only", null, "not_live_checked"]]);
 });
+
+const ucpArgs = {
+  meta: { "ucp-agent": { profile: "https://agent.example/.well-known/ucp-agent" } },
+  catalog: { query: " tee ", context: { address_country: " ca " }, pagination: { limit: 9 } },
+};
+
+test("UCP: off and unlisted calls preserve the same answer, arguments and options without consulting another source", async () => {
+  const answer = { ucp: { status: "success" }, products: [] };
+  const options = { observe() {} };
+  const session = {};
+  let reads = 0;
+  const surface = {
+    async callTool(name, args, ctx, opts) {
+      assert.equal(name, "search_catalog");
+      assert.equal(args, ucpArgs);
+      assert.equal(ctx, session);
+      assert.equal(opts, options);
+      return answer;
+    },
+  };
+  for (const env of [{}, { RECALL_SERVE_AGENT_IDS: OTHER }]) {
+    const view = recallServeSurface(surface, { dialect: "ucp", invokeContext: ctx(), env,
+      extraSources: [{ name: "other", kind: "stored", search: () => { reads += 1; return []; } }] });
+    assert.equal(await view.callTool("search_catalog", ucpArgs, session, options), answer);
+  }
+  assert.equal(reads, 0);
+});
+
+test("UCP: the broker gets native arguments, only accepted products and their original live marks", async () => {
+  const { createCommerceToolSurface, ucpDialectSurface } = await import("../src/commerceToolSurface.js");
+  const { overlayLiveMerchantSearchPrices } = await import("../../src/services/liveMerchantSearchPrice.js");
+  const { applyListPriceTiers } = await import("../../src/services/listPriceTiers.js");
+  const calls = [];
+  const extra = [];
+  const native = createCommerceToolSurface({
+    async execute(op, params) {
+      calls.push({ op, search: params.payload.search });
+      const product = { product_id: "p", title: "Tee", price: 5, currency: "CAD", in_stock: true,
+        destination_url: "https://shop.example/products/tee?variant=123", image_url: "https://shop.example/tee.jpg",
+        pivota_signature_id: "sig_live", source_variant_id: "123", offer_id: "offer" };
+      const page = await overlayLiveMerchantSearchPrices({ products: [product] }, {
+        market: "CA", ucpSearchReader: {
+          mode: "enforce", plan: () => new Map([[0, {}]]),
+          readCards: async () => new Map([[0, { status: "verified", market: "CA", amount: 12.35, available: true }]]),
+        },
+        fetchImpl: async () => { throw new Error("unexpected storefront call"); },
+      });
+      const [live] = applyListPriceTiers(page.products, { env: { LIST_ROW_PRICE_AS_OF: "on" } }).rows;
+      const copy = (id, fields) => ({ ...live, pivota_signature_id: id,
+        destination_url: `https://shop.example/products/${id}`, ...fields });
+      return { total: 12, products: [
+        copy("held", { commerce_verification: { required: true } }),
+        copy("stored", { price_source: "stored" }),
+        copy("cache", { price_source: "cache" }),
+        copy("stale", { price_as_of: "2001-01-01T00:00:00Z", live_read: { ...live.live_read, checked_at: "2001-01-01T00:00:00Z" } }),
+        copy("no_read", { live_read: undefined }),
+        copy("unknown", { live_read: { ...live.live_read, variant_in_stock: null } }),
+        copy("other_market", { live_read: { ...live.live_read, market: "US" } }),
+        copy("sold_out", { live_read: { ...live.live_read, variant_in_stock: false } }),
+        { ...live, price_amount: 90, price_currency: "USD" },
+      ] };
+    },
+  }, { cache: false });
+  const view = recallServeSurface(ucpDialectSurface(native), {
+    dialect: "ucp", env: ENV, invokeContext: ctx(),
+    extraSources: [{ name: "other", kind: "stored", search: ({ query, market }) => {
+      extra.push({ query, market });
+      return [{ product_url: "https://shop.example/products/tee" }];
+    } }],
+  });
+  const out = await view.callTool("search_catalog", ucpArgs);
+  assert.deepEqual(extra, [{ query: "tee", market: "CA" }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].op, "search_catalog");
+  assert.equal(calls[0].search.query, "tee");
+  assert.equal(calls[0].search.page_size, 9);
+  assert.equal(out.contract, CONTRACT);
+  assert.equal(out.market, "CA");
+  assert.equal(out.has_more, true);
+  assert.ok(out.pagination.cursor);
+  assert.deepEqual(out.results.map((r) => [r.product_id, r.buy_status, r.price]), [
+    ["sig_live", "buyable", { amount: 12.35, currency: "CAD" }],
+    ...["stored", "cache", "stale", "no_read", "unknown", "other_market"].map((id) => [id, "link_only", null]),
+    ["sold_out", "link_only", { amount: 12.35, currency: "CAD" }],
+  ]);
+  assert.equal(out.results.at(-1).availability, "out_of_stock");
+  assert.ok(out.results[0].price_as_of);
+  assert.equal(out.results[0].merchant_domain, "shop.example");
+  assert.equal(out.results[0].product_url, "https://shop.example/products/tee?variant=123");
+  assert.equal(out.results[0].image_url, "https://shop.example/tee.jpg");
+  assert.equal(out.results[0].offer_id, "offer");
+  assert.equal(out.results[0].variant_id, "123");
+  assert.ok(out.messages.some((m) => m.code === "products.deferred_live_quote_required"));
+  await assert.rejects(view.callTool("search_catalog", { query: "invalid" }),
+    (error) => error.detail?.reason === "ucp_query_must_nest_under_catalog");
+  assert.equal(calls.length, 1);
+  assert.equal(extra.length, 1);
+});
+
+test("UCP: catalog rows already in a slow inner answer get the same budget as the search", async () => {
+  const inner = innerSurface(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return {
+      ucp: { status: "success" }, products: [{ id: "p1", title: "One" }],
+      shopify_catalog_results: [{ title: "Two", product_url: "https://shop.example/products/two" }],
+    };
+  });
+  const view = recallServeSurface(inner, { dialect: "ucp", env: ENV, invokeContext: ctx() });
+  const out = await view.callTool("search_catalog", ucpArgs);
+  assert.deepEqual(out.results.map((r) => r.title).sort(), ["One", "Two"]);
+});

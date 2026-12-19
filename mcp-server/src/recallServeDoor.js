@@ -11,8 +11,7 @@
 // API-key identity, not degraded; never a header, an argument or a session field). A synthetic call is never served.
 // Unset or empty: this view calls the inner surface and returns its answer as it is (the same object).
 //
-// WHERE AND WHAT. The /mcp door, OUTERMOST (src/server.js), `search_catalog` only; every other tool, and the /ucp/mcp
-// door, pass through. For a served call:
+// WHERE AND WHAT. Outermost at /mcp and /ucp/mcp (src/server.js), `search_catalog` only. For a served call:
 //   - the recall broker (./recallBroker.js) runs the door's own search as the PRIMARY source (`own_index`), with the
 //     whole Phase 0 budget (BUDGET_MS, 5 s). The Shopify Global Catalog rows come from the answer the inner Global
 //     Catalog serve door already built (`shopify_catalog_results`), so this view makes NO Shopify call of its own and
@@ -26,7 +25,7 @@
 //     what it marked, as the served row names it (LIVE_PRICE_SOURCES): `price_source: "live"` (read in this request)
 //     or `"cache"` (an earlier merchant answer), each with its `price_as_of`. The /mcp row carries those tokens only
 //     while LIST_ROW_PRICE_AS_OF=on (src/services/listPriceTiers.js). Anything else kept its stored price and is
-//     served here as a link with no price;
+//     served here as a link with no price. UCP additionally requires verified variant stock from this request;
 //   - ORDER: results the live read verified in stock (`buy_status: "buyable"`, the live price and its `price_as_of`),
 //     then every other own-index result as a link with NO price, then query-only rows (the Shopify Global Catalog:
 //     link only, no price, reason `shopify_catalog_terms_pending`, ADR-031 Amendment 4), then results the live read
@@ -42,6 +41,7 @@
 import { randomUUID } from "node:crypto";
 
 import { createRecallBroker } from "./recallBroker.js";
+import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
 import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
 
 export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
@@ -81,7 +81,34 @@ export function recallAgentIds(env = process.env) {
 }
 
 function isList(value) {
-  return isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error";
+  return isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error"
+    && value.ucp?.status !== "error";
+}
+
+// The UCP shaper drops live marks and merchant URLs, converts money to minor units and omits some rows.
+// Pair only the products it actually served with their original rows. Keep its public id and PDP fallback
+// without treating the Pivota PDP host as the merchant or a price_range as a merchant read.
+const UCP_PDP = Symbol("ucpPdp");
+function ucpCard(product, searchRows, market, started, finished) {
+  const row = searchRows.get(product);
+  const read = row?.live_read;
+  const at = Date.parse(row?.price_as_of);
+  // A projected product's stock can describe a different variant. Require this request's verified answer
+  // for this variant and market. Missing evidence, replays and price-only reads stay links.
+  const verified = row?.price_source === "live" && at >= started && at <= finished
+    && read?.status === "verified" && read.market === market && read.checked_at === row.price_as_of
+    && typeof read.variant_in_stock === "boolean";
+  return {
+    ...row,
+    price_source: verified ? "live" : null,
+    product_id: product.id,
+    // Use the same major-unit fields as shapeUcpProduct, even when legacy aliases are present.
+    price_amount: row?.price,
+    price_currency: row?.currency,
+    title: product.title,
+    image_url: product.media?.[0]?.url,
+    [UCP_PDP]: httpsUrl(product.url),
+  };
 }
 
 function httpsUrl(v) {
@@ -113,7 +140,7 @@ function baseResult(card) {
     title: text(card.title) || text(card.name),
     merchant_name: text(card.merchant_name, 200),
     merchant_domain: domainOf(card, page),
-    product_url: page,
+    product_url: page || card[UCP_PDP] || null,
     image_url: httpsUrl(card.image_url) || httpsUrl(card.image),
   };
 }
@@ -125,12 +152,13 @@ function liveInStock(card) {
   return true;
 }
 
-function ownResult(card, { market }) {
+function ownResult(card, { market, ucp }) {
   const out = {
     ...baseResult(card),
     source: "own_index",
     product_id: idText(card.product_id ?? card.id),
     merchant_id: idText(card.merchant_id),
+    ...(ucp ? { offer_id: idText(card.offer_id), variant_id: idText(card.variant_id ?? card.source_variant_id) } : {}),
     price: null,
     price_as_of: null,
     availability: null,
@@ -162,9 +190,19 @@ function ownResult(card, { market }) {
   return out;
 }
 
-function queryOnlyResult(item, sourceName) {
+function queryOnlyResult(item, sourceName, ucp = false) {
+  // Keep the catalog's attribution and exact variant references on UCP without passing through list prices.
+  const attribution = ucp && sourceName === SERVE_SOURCE ? {
+    shcgid: item.shcgid,
+    shclid: item.shclid,
+    catalog_variants: Array.isArray(item.catalog_variants)
+      ? item.catalog_variants.filter(isObj).map(({ shopify_variant_id, title, product_url, shcgid, shclid }) =>
+        ({ shopify_variant_id, title, product_url, shcgid, shclid }))
+      : undefined,
+  } : {};
   return {
     ...baseResult(item),
+    ...attribution,
     source: sourceName,
     price: null,
     availability: null,
@@ -190,7 +228,7 @@ function band(r) {
  * The served answer for one call. Exported for tests. Never throws: any failure returns `null` and the caller returns
  * the inner answer as it is.
  */
-export async function serveRecall({ callInner, query, market, extraSources = [], log, agentId,
+export async function serveRecall({ callInner, query, market, extraSources = [], log, agentId, searchRows,
   budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner = null;
@@ -199,8 +237,15 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
     totalBudgetMs: budgetMs,
     sources: [
       { name: "own_index", kind: "stored", primary: true,
-        search: async () => { const v = await innerCall; return isList(v) ? v.products : []; } },
-      { name: SERVE_SOURCE, kind: "query_only",
+        search: async () => {
+          const v = await innerCall;
+          if (!isList(v)) return [];
+          if (!searchRows) return v.products;
+          const finished = now();
+          return v.products.map((p) => ucpCard(p, searchRows, market, started, finished));
+        } },
+      // Both sources await the same search. Its catalog rows need the same deadline as its own rows.
+      { name: SERVE_SOURCE, kind: "query_only", timeoutMs: budgetMs,
         search: async () => { const v = await innerCall; return isObj(v) && Array.isArray(v[CATALOG_RESULTS_FIELD]) ? v[CATALOG_RESULTS_FIELD] : []; } },
       ...extraSources,
     ],
@@ -216,9 +261,10 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
   if (!isList(inner)) return { innerCall, served: null };
 
   const results = [];
+  const ucp = Boolean(searchRows);
   for (const it of recalled.items) {
-    if (it.source === "own_index") results.push(ownResult(it, { market }));
-    else if (it.source_kind === "query_only") results.push(queryOnlyResult(it, it.source));
+    if (it.source === "own_index") results.push(ownResult(it, { market, ucp }));
+    else if (it.source_kind === "query_only") results.push(queryOnlyResult(it, it.source, ucp));
     else results.push(storedResult(it, it.source));
   }
   const ranked = results
@@ -238,7 +284,12 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
       buyable: ranked.filter((r) => r.buy_status === "buyable").length,
       link_only: ranked.filter((r) => r.buy_status !== "buyable").length,
     },
-    has_more: inner.has_more === true || (isObj(inner.pagination) && inner.pagination.has_more === true),
+    has_more: ucp
+      ? inner.pagination?.has_next_page === true
+      : inner.has_more === true || inner.pagination?.has_more === true,
+    // Only UCP supplies an opaque continuation cursor and dialect warnings (e.g. an unapplied filter).
+    ...(ucp && inner.pagination ? { pagination: inner.pagination } : {}),
+    ...(ucp && inner.messages ? { messages: inner.messages } : {}),
     note: NOTE,
   };
 
@@ -265,7 +316,7 @@ export async function serveRecall({ callInner, query, market, extraSources = [],
  * The door view (see the header). For every call it does not serve, it calls the inner surface and returns its answer
  * as it is; an inner failure is rethrown untouched.
  */
-export function recallServeSurface(surface, { log, invokeContext, isSynthetic, extraSources, env = process.env, now, newTraceId } = {}) {
+export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, env = process.env, now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
@@ -290,10 +341,19 @@ export function recallServeSurface(surface, { log, invokeContext, isSynthetic, e
         agentId = null;
       }
       if (!agentId) return surface.callTool(toolName, toolArgs, ...rest);
-      const args = isObj(toolArgs) ? toolArgs : {};
+      let args = isObj(toolArgs) ? toolArgs : {};
+      let searchRows;
+      if (dialect === "ucp") {
+        // The broker needs the flat query and market. Keep the original UCP envelope for validation,
+        // filters, pagination and cache lookup. A malformed request stays entirely on the original path.
+        try { args = ucpToNativeToolArgs({ id: SERVED_TOOL }, toolArgs); }
+        catch { return surface.callTool(toolName, toolArgs, ...rest); }
+        searchRows = new WeakMap();
+        rest[1] = { ...rest[1], searchRows };
+      }
       const callInner = () => surface.callTool(toolName, toolArgs, ...rest);
       const { innerCall, served } = await serveRecall({
-        callInner,
+        callInner, searchRows,
         query: typeof args.query === "string" ? args.query : "",
         market: typeof args.market === "string" && /^[A-Za-z]{2}$/.test(args.market) ? args.market.toUpperCase() : "",
         extraSources: Array.isArray(extraSources) ? extraSources : [],

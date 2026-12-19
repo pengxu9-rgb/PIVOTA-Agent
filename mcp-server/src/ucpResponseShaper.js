@@ -312,7 +312,7 @@ export function shapeUcpProduct(row, { pdpBase = DEFAULT_PDP_BASE, withVariants 
  * @param {object} native   the SANITIZED native result (products, total?, page?)
  * @param {object} ctx      { params: the allowlisted native params (payload.search), ucpArgs: the raw UCP args }
  */
-export function shapeUcpSearchResponse(native, { params, ucpArgs, pdpBase = DEFAULT_PDP_BASE } = {}) {
+export function shapeUcpSearchResponse(native, { params, ucpArgs, pdpBase = DEFAULT_PDP_BASE, searchRows } = {}) {
   const body = isPlainObject(native) ? native : {};
   const search = isPlainObject(own(params, "payload")) ? own(own(params, "payload"), "search") : undefined;
   const requested = isPlainObject(search) ? search : {};
@@ -323,8 +323,12 @@ export function shapeUcpSearchResponse(native, { params, ucpArgs, pdpBase = DEFA
   let droppedNoId = 0;
   for (const row of arr(body.products)) {
     const { product, dropped } = shapeUcpProduct(row, { pdpBase });
-    if (product) products.push(product);
-    else if (dropped === "live_quote_required") deferredLiveQuoteRequired += 1;
+    if (product) {
+      products.push(product);
+      // A listed search can recover the sanitized row's price provenance by product identity. Nothing is
+      // attached to the public product or the cache, and omitted rows never enter the request-local map.
+      searchRows?.set(product, row);
+    } else if (dropped === "live_quote_required") deferredLiveQuoteRequired += 1;
     else if (dropped === "no_price") droppedNoPrice += 1;
     else if (dropped === "no_id" || dropped === "not_a_row") droppedNoId += 1;
   }
@@ -558,7 +562,8 @@ const SHAPERS = Object.freeze({
 export const UCP_SHAPED_OPERATION_IDS = Object.freeze(Object.keys(SHAPERS));
 
 /**
- * Shape a native tool result for the UCP dialect. Pure; safe to call on a cache CLONE.
+ * Shape a native tool result for the UCP dialect. Never mutates the native result.
+ * Optionally pairs accepted products with sanitized rows in the caller's per-request searchRows map.
  * @param {{id:string}} op   canonical operation
  * @param {object} native    sanitized native result
  * @param {object} ctx       { params, ucpArgs }
