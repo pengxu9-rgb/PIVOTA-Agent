@@ -8,7 +8,7 @@ const { access, admit } = require('../src/services/mcpPlatformPolicy');
 test('expired, revoked, mixed and malformed grants cannot promote a buyer', () => {
   const outcome = { mode: 'oauth', claims: { iss: 'https://issuer.example', client_id: 'client', sub: 'abc', scope: 'pivota.checkout' } };
   const key = createHash('sha256').update(JSON.stringify(['buyer-v1', 'agent', 'https://issuer.example', 'client', 'abc'])).digest('hex');
-  const env = { MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'agent',
+  const env = { MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'agent', MCP_AGENT_ROLLOUT_JSON: '[]',
     MCP_PILOT_BUYERS_JSON: JSON.stringify([[key, 0, 100, true]]) };
   assert.equal(access(outcome, env, 0).pilot, false);
   env.MCP_AGENT_ROLLOUT_JSON = '[["agent","claude","pilot",1]]';
@@ -72,6 +72,75 @@ test('a verified direct partner JWT is scoped to its agent and issuer', () => {
   assert.equal(partnerAccess('b', session, env).pilot, false);
   assert.equal(partnerAccess('a', { claims: session.claims }, env).pilot, false);
   assert.equal(partnerAccess('a', null, env).pilot, false);
+  const guest = { ...session, claims: { ...session.claims, sub: 'mcpguest_fixture' } };
+  const guestKey = createHash('sha256').update(JSON.stringify(
+    ['buyer-v1', 'a', guest.claims.iss, 'direct', guest.claims.sub])).digest('hex');
+  env.MCP_PILOT_BUYERS_JSON = JSON.stringify([[guestKey, 0, 100, true]]);
+  assert.equal(partnerAccess('a', guest, env, 1).pilot, false);
+});
+
+test('pilot_open is explicit per agent and the unset OAuth fallback is limited to the primary pair', () => {
+  const env = { MCP_PURCHASE_CLIENT_ID: ' primary ', MCP_PURCHASE_AGENT_ID: ' agent ',
+    MCP_PURCHASE_CLIENTS_JSON: '[["supplement","other","OTHER"]]' };
+  const claims = { iss: 'https://issuer.example', client_id: 'primary', sub: 'buyer', scope: 'pivota.checkout' };
+  const policy = changes => access({ mode: 'oauth', claims: { ...claims, ...changes } }, env);
+  assert.equal(policy().mode, 'pilot_open');
+  assert.equal(policy().pilot, true);
+  assert.equal(policy({ client_id: 'supplement' }).pilot, false);
+  assert.equal(policy({ client_id: ' primary ' }), null);
+  assert.equal(policy({ client_id: 'unbound' }), null);
+  for (const raw of ['[]', '', 'null', 'bad', '[["agent","chatgpt","pilot_open",0]]',
+    '[["agent","chatgpt","pilot_open",30],["agent","chatgpt","off",30]]']) {
+    env.MCP_AGENT_ROLLOUT_JSON = raw;
+    assert.equal(policy().pilot, false);
+  }
+  env.MCP_AGENT_ROLLOUT_JSON = '[["agent","chatgpt","pilot",30],["other","grok","pilot_open",1]]';
+  env.MCP_PILOT_BUYERS_JSON = 'malformed';
+  assert.equal(policy().pilot, false);
+  const other = changes => policy({ client_id: 'supplement', ...changes });
+  assert.equal(other().pilot, true);
+  for (const changes of [{ sub: '' }, { sub: 'mcpguest_demo' }, { sub: ' ' }, { iss: null },
+    { scope: 'pivota.discovery' }, { scope: 'pivota.discovery pivota.checkout' }]) {
+    assert.equal(other(changes).pilot, false);
+  }
+  const canStart = (sub, now) => admit(other({ sub }), { method: 'tools/call', params: { name: 'start_purchase' } },
+    'mcp', { info() {} }, now);
+  assert.equal(canStart('one', 1), null);
+  assert.equal(canStart('one', 2), 'throttle');
+  assert.equal(canStart('two', 2), null);
+});
+
+test('direct pilot_open requires a verified buyer bound to the caller, and preserves ordinary partner tools', () => {
+  const { partnerAccess, filter } = require('../src/services/mcpPlatformPolicy');
+  const env = { PIVOTA_ENV: 'production' };
+  const claims = { iss: 'https://issuer.example', sub: 'buyer' };
+  const session = { agent_id: 'direct', identity_diagnostics: { verified: true }, claims };
+  const policy = s => partnerAccess('direct', s, env);
+  assert.equal(policy(session), null);
+  for (const raw of ['[]', 'bad', '[["other","custom","pilot_open",30]]']) {
+    env.MCP_AGENT_ROLLOUT_JSON = raw;
+    const p = policy(session);
+    const names = ['create_checkout_session', 'get_order', 'read_storefront_product', 'prepare_purchase', 'start_purchase'];
+    const out = filter({ body: { result: { tools: names.map(name => ({ name })) } } }, p);
+    assert.deepEqual(out.body.result.tools.map(t => t.name), names.slice(0, 3));
+    for (const [i, name] of names.entries()) {
+      assert.equal(admit(p, { method: 'tools/call', params: { name } }, 'mcp', { info() {} }), i < 3 ? null : 'deny');
+    }
+    assert.equal(admit(p, [{ method: 'tools/call', params: { name: 'start_purchase' } }], 'mcp', { info() {} }), 'deny');
+  }
+  env.PIVOTA_ENV = 'sandbox';
+  assert.equal(policy(session), null);
+  env.MCP_AGENT_ROLLOUT_JSON = 'bad';
+  assert.equal(policy(session).denyPurchasesOnly, true);
+  env.MCP_AGENT_ROLLOUT_JSON = '[["direct","custom","pilot_open",30]]';
+  assert.equal(policy(session).pilot, true);
+  for (const bad of [null, {}, { claims }, { ...session, agent_id: 'other' },
+    { ...session, claims: { ...claims, sub: 'mcpguest_demo' } },
+    { ...session, claims: { ...claims, iss: '' } }, { ...session, claims: { ...claims, sub: '' } },
+    { ...session, identity_diagnostics: { verified: false } },
+    { ...session, identity_diagnostics: { verified: true, issuer_binding: { agent_id: 'other', iss: claims.iss } } }]) {
+    assert.equal(policy(bad).pilot, false);
+  }
 });
 
 test('reviewers have an expiring discovery-only registration', () => {

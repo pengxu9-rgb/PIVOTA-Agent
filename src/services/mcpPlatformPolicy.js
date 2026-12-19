@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { isProduction } = require('../config/platform');
 const { purchaseBindings } = require('./mcpPurchaseClients');
 
 const titles = Object.freeze({
@@ -33,9 +34,16 @@ function rows(raw, limit) {
   } catch { return null; }
 }
 
-function profile(agentId, env) {
+function profile(agentId, env, binding) {
   const off = { platform: 'custom', mode: 'off', rpm: 0 };
-  if (env.MCP_AGENT_ROLLOUT_JSON === undefined) return { ...off, mode: 'discovery' };
+  if (env.MCP_AGENT_ROLLOUT_JSON === undefined) {
+    // Only the exact validated primary OAuth pair inherits the pre-rollout
+    // checkout path. Supplemental clients never have a null key slot.
+    if (binding?.slot === null && binding.agentId === agentId) {
+      return { platform: 'chatgpt', mode: 'pilot_open', rpm: 0 };
+    }
+    return { ...off, mode: 'discovery' };
+  }
   const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
   if (!registry) return off;
   let match;
@@ -45,7 +53,8 @@ function profile(agentId, env) {
     // Invalid or duplicate rows disable only the named registration.
     if (match || entry.length !== 4 || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
         typeof platform !== 'string' || !Object.hasOwn(titles, platform) ||
-        !['off', 'review', 'discovery', 'pilot'].includes(mode) || !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
+        !['off', 'review', 'discovery', 'pilot', 'pilot_open'].includes(mode) ||
+        !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
     match = { platform, mode, rpm };
   }
   return match || { ...off, mode: 'discovery' };
@@ -122,6 +131,14 @@ function approved(agent, c, env, now, reviewer = false) {
   return ok;
 }
 
+function pilotBuyer(mode, agent, claims, env, now) {
+  // A verified agent key alone and a guest checkout scope are insufficient,
+  // even if somebody accidentally issued a grant to the guest subject.
+  if (![claims.iss, claims.client_id, claims.sub].every(v => typeof v === 'string' && v.trim()) ||
+      claims.sub.trim().startsWith('mcpguest_')) return false;
+  return mode === 'pilot_open' || (mode === 'pilot' && approved(agent, claims, env, now));
+}
+
 // Only verified OAuth outcomes enter this policy. Restrict the native OAuth
 // surface for dedicated clients and explicit read-only grants only.
 function access(outcome, env = process.env, now = Date.now()) {
@@ -132,7 +149,7 @@ function access(outcome, env = process.env, now = Date.now()) {
   const discovery = scopes.includes('pivota.discovery');
   if (!binding && !discovery) return null;
   const agent = binding?.agentId;
-  const config = agent ? profile(agent, env) : { platform: 'custom', mode: 'discovery', rpm: 0 };
+  const config = agent ? profile(agent, env, binding) : { platform: 'custom', mode: 'discovery', rpm: 0 };
   const checkout = !discovery && scopes.includes('pivota.checkout');
   config.bucket = bucketKey(agent, c);
   if (config.mode === 'review') {
@@ -143,7 +160,7 @@ function access(outcome, env = process.env, now = Date.now()) {
     return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false,
       checkout, discovery: true, review: true };
   }
-  const pilot = !!agent && checkout && config.mode === 'pilot' && approved(agent, c, env, now);
+  const pilot = !!agent && checkout && pilotBuyer(config.mode, agent, c, env, now);
   return { ...config, agent, pilot, checkout, discovery };
 }
 
@@ -156,11 +173,20 @@ function managedPartner(agent, env = process.env) {
 }
 
 function partnerAccess(agent, session, env = process.env, now = Date.now()) {
-  if (!managedPartner(agent, env)) return null;
+  if (!managedPartner(agent, env)) {
+    // Unset keeps the existing direct channel. When an explicit registry is
+    // invalid or omits a production partner, deny only new AgenPaz purchases.
+    if (env.MCP_AGENT_ROLLOUT_JSON !== undefined &&
+        (isProduction(env) || !rows(env.MCP_AGENT_ROLLOUT_JSON, 65))) return { denyPurchasesOnly: true };
+    return null;
+  }
   const config = profile(agent, env);
-  const c = session?.identity_diagnostics?.verified === true ? session.claims : null;
+  const diagnostics = session?.identity_diagnostics;
+  const binding = diagnostics?.issuer_binding;
+  const c = diagnostics?.verified === true && (!session.agent_id || session.agent_id === agent) &&
+    (!binding || (binding.agent_id === agent && binding.iss === session.claims?.iss)) ? session.claims : null;
   const claims = { iss: c?.iss, client_id: 'direct', sub: c?.sub };
-  const pilot = config.mode === 'pilot' && approved(agent, claims, env, now);
+  const pilot = pilotBuyer(config.mode, agent, claims, env, now);
   const review = config.mode === 'review';
   if (config.mode === 'review' && !approved(agent, claims, env, now, true)) config.mode = 'off';
   return { ...config, agent, pilot, checkout: !!c, review, discovery: !pilot, bucket: bucketKey(agent, claims) };
@@ -176,6 +202,10 @@ function allows(p, name) {
 function filter(out, p) {
   const result = out?.body?.result;
   if (!p || !Array.isArray(result?.tools)) return out;
+  if (p.denyPurchasesOnly) {
+    const tools = result.tools.filter(t => !purchases.has(t.name));
+    return { ...out, body: { ...out.body, result: { ...result, tools } } };
+  }
   const tools = result.tools.filter(t => allows(p, t.name) && !(p.review && t.name === 'get_order')).map(t => {
     if (t.name !== 'read_storefront_product') return t;
     const title = titles[p.platform];
@@ -187,6 +217,10 @@ function filter(out, p) {
 
 function admit(p, rpc, door, log, now = Date.now()) {
   if (!p) return null;
+  if (p.denyPurchasesOnly) {
+    const requests = Array.isArray(rpc) ? rpc : [rpc];
+    return requests.some(r => r?.method === 'tools/call' && purchases.has(r.params?.name)) ? 'deny' : null;
+  }
   if (!p.agent && !p.discovery && door !== 'mcp') return null;
   const name = rpc?.params?.name;
   const handshake = ['initialize', 'notifications/initialized', 'ping', 'tools/list'].includes(rpc?.method);

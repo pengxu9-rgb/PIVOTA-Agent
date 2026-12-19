@@ -35760,7 +35760,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
             if (req.body?.method === 'tools/list') {
-              if (partnerSession) out = mcpPlatformPolicy.filter(out, profile);
+              if (mcpOAuthOutcome.mode !== 'oauth') out = mcpPlatformPolicy.filter(out, profile);
               else out = mcpPurchaseIdentity.purchaseToolsForSession(out,
                 { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
             }
