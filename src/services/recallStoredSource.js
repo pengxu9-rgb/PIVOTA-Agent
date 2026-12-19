@@ -2,6 +2,7 @@
 
 const { isIP } = require('node:net');
 const { isSandbox } = require('../config/platform');
+const { resolveSearchQueryMaxChars } = require('../findProductsMulti/queryLengthLimit');
 const { resolveServingCurrency } = require('./buyerMarket');
 const { parsePublicHttpUrl } = require('./publicUrlFetch');
 
@@ -21,11 +22,15 @@ function linkOf(row) {
 
 function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {
   const timeoutMs = 400;
-  const enabled = () => env[`RECALL_SOURCE_${name.toUpperCase()}`] === 'on' && !isSandbox(env);
+  // Only a plain query and market. A source that cannot honor filters, a
+  // merchant scope or pagination must never supplement that narrower search.
+  const enabled = (args = {}) => env[`RECALL_SOURCE_${name.toUpperCase()}`] === 'on' && !isSandbox(env)
+    && Object.keys(args).every((key) => key === 'query' || key === 'market');
   return {
     name, kind: 'stored', timeoutMs, enabled,
     async search({ query, market, signal }) {
-      if (!enabled() || signal?.aborted || typeof query !== 'string' || !query.trim() || query.length > 300
+      if (!enabled() || signal?.aborted || typeof query !== 'string' || !query.trim()
+          || query.trim().length > resolveSearchQueryMaxChars(env)
           || typeof market !== 'string' || !/^[A-Z]{2}$/.test(market)) return [];
       const currency = resolveServingCurrency(market);
       const extra = scope();
