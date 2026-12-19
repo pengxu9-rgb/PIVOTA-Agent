@@ -17,7 +17,7 @@ const noNetwork = async () => { throw new Error('guest browser tests resolve no 
 const keyFor = i => 'pvt-ap_0123456789abcdef0123456' + i + '-checkout';
 const fixture = ({ portable = false, wrong = false, sku = variant, variantSent = sku, login = false, prewrite = false,
   productPath = path, graph = false, duplicate = false, cartId = sku, conflictingId = false,
-  htmlForm = false, leaseMs = 30000 } = {}) => {
+  htmlForm = false, banners = false, leaseMs = 30000 } = {}) => {
   const records = [];
   const checkout = portable ? '/checkout/portable_key_123' : '/checkout';
   async function fetchResource(req, input, headers) {
@@ -35,6 +35,9 @@ const fixture = ({ portable = false, wrong = false, sku = variant, variantSent =
       return reply(`<link rel="canonical" href="https://${host}${productPath}"><body><div id="app"></div><script>
       const product=document.createElement('script'); product.type='application/ld+json';
       product.textContent=JSON.stringify(${JSON.stringify(metadata)}); document.head.appendChild(product);
+      ${banners ? `document.body.insertAdjacentHTML('beforeend',
+        '<aside class="announcement">Free Shipping On $59+</aside><aside class="announcement">Buy 4, Get 10% Off</aside>'
+        + '<div data-promotion>Use code PRIVATE15</div><div class="promo-banner" hidden>26% off</div>');` : ''}
       document.querySelector('#app').innerHTML='${htmlForm
         ? `<form method="post" action="/cart/add"><input type="hidden" name="id" value="${sku}"><button>Add to cart</button></form>`
         : '<button>Add to cart</button>'}';
@@ -116,6 +119,19 @@ browserTest('portable checkout is checked twice in separate browser contexts', a
   const f = fixture({ portable: true });
   assert.deepEqual(await f.open(await f.inspect()), { url: 'https://' + host + '/checkout/portable_key_123' });
   assert.equal(f.records.filter(([, p]) => p.startsWith('/checkout')).length, 2);
+});
+browserTest('JS-only offers require opt-in inspect and expose no page text or additional requests', async () => {
+  const f = fixture({ portable: true, banners: true });
+  const plain = await f.inspect();
+  assert.equal(Object.hasOwn(plain, 'promotion_hints'), false);
+  const proof = await f.runner.run('inspect', { ...base, strategy: PORTABLE, promotion_hints: true });
+  assert.deepEqual(proof.promotion_hints, [
+    { kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive' },
+    { kind: 'quantity', minimum_quantity: 4, percent_bps: 1000 },
+  ]);
+  assert.equal(proof.control, plain.control);
+  assert.doesNotMatch(JSON.stringify(proof), /PRIVATE15|shipping on/i);
+  assert.deepEqual(f.records, [['GET', path], ['GET', path]]);
 });
 browserTest('rendered SKU, UUID and leading zeros survive inspect, one add and portable recheck', async () => {
   const productPath = '/product-page/serum';

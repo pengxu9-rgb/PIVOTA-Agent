@@ -35,6 +35,7 @@ const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken }
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { NATIVE_ID, isStorefrontSelection, isStorefrontPath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
+const { promotionFields } = require('./agenpazPromotion');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -322,18 +323,25 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
+    // Only reads and exact A2A previews can carry conditional offers. Never
+    // extend the strict selection witness, options response or create request.
+    const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;
     if (prepare && status === 200 && body.purpose === 'product_read') {
-      return isPlainObject(parsed) && Object.keys(parsed).length === 1 && isPlainObject(parsed.product_read)
-        ? { kind: KIND.accepted, product_read: parsed.product_read }
+      return isPlainObject(parsed) && Object.keys(parsed).length === 1 + extra && isPlainObject(parsed.product_read)
+        ? { kind: KIND.accepted, product_read: parsed.product_read,
+          ...promotionFields(parsed.promotion, parsed.product_read.currency) }
         : { kind: KIND.unavailable, code: 'invalid_product_read' };
     }
     if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === 2
       && !Object.hasOwn(body, 'variant_id') && parsed.execution_rail === 'a2a' && isPlainObject(parsed.options)) {
       return { kind: KIND.accepted, options: parsed.options, execution_rail: parsed.execution_rail };
     }
-    if (prepare && status === 200 && isPlainObject(parsed) && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2)
+    if (prepare && status === 200 && isPlainObject(parsed)
+      && (!extra || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
+      && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2) + extra
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
       return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,
+        ...promotionFields(parsed.promotion, parsed.selection.currency),
         ...(headers['X-Pivota-Purchase-OAuth'] ? {
           consent_mode: parsed.consent_mode, consent_required: parsed.consent_required, consent_version: parsed.consent_version,
         } : {}) };

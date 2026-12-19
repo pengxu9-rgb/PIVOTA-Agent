@@ -177,6 +177,25 @@ test('open -> choose -> verified offer -> approve -> AgenPas checkout, across tw
   assert.equal(again.body.state, 'checkout');
 });
 
+test('picker ignores agent-only promotions even on an exact verified quote', async () => {
+  const f = fixture();
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  const picked = await f.post(f.b, { action: 'select', version: opened.body.version, variant_id: '102' }, opened.body.session);
+  assert.equal(picked.body.promotion_notice, undefined);
+  const quote = f.row.data.quote;
+  quote.promotion = { status: 'conditional', currency: 'USD', checkout_verified: false,
+    offers: [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'exclusive' }] };
+  const read = async () => (await f.post(f.b, { action: 'read' }, picked.body.session)).body;
+  const shown = await read();
+  assert.equal(shown.state, 'verified_offer');
+  assert.equal(shown.unit_minor, 4200);
+  assert.doesNotMatch(JSON.stringify(shown), /promotion|threshold_minor|free_shipping/);
+  quote.promotion.private = 'sensitive';
+  quote.promotion_notice = 'untrusted notice';
+  assert.doesNotMatch(JSON.stringify(await read()), /promotion|sensitive|untrusted notice/);
+  assert.equal(f.calls.some(c => c[0] === 'approve'), false);
+});
+
 test('the backend quote must agree exactly with the store: otherwise the buyer chooses again', async () => {
   const f = fixture({ quoteUnit: 4100 });
   const opened = await f.post(f.a, { action: 'open', token: f.launch() });

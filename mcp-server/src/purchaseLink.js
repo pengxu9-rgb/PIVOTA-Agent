@@ -1,6 +1,7 @@
 // A product URL is a lookup key only. Neither the seller nor a payment provider is contacted here.
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
 import schemas from "../../src/services/purchaseLinkSchemas.js";
+import promotions from "../../src/services/agenpazPromotion.js";
 import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
 import storefront from "../../src/services/storefrontProduct.js";
@@ -46,7 +47,7 @@ export function prepareTool(env = process.env, hosted = false) {
   if (hosted || sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY,
+    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
     inputSchema: { ...schema, required: ["product_url"], properties: {
       ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options." },
       market_country: { type: "string", enum: Object.keys(pairs) },
@@ -372,8 +373,12 @@ export async function preparePurchase(args, client, hosted = false) {
   // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||
       typeof result.consent_version !== "string" || !/^[!-~]{1,32}$/.test(result.consent_version))) throw unavailable();
-  return { ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}), selection: {
-    merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
-    product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,
-  } };
+  return {
+    ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}),
+    ...(result.execution_rail === LINK_PILOT_RAIL ? promotions.promotionFields(result.promotion, selection.currency) : {}),
+    selection: {
+      merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
+      product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,
+    },
+  };
 }

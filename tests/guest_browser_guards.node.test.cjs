@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { createRunner, guardedLookup, dial } = require('../src/guestBrowser/runner');
+const { createRunner, guardedLookup, dial, inspectWithPromotions } = require('../src/guestBrowser/runner');
 const { createBrowserServer } = require('../src/guestBrowser/server');
 const { validate, controlledNetwork, fetchPinned, PORTABLE, PARTNER } = require('../src/guestBrowser/storefront');
 const { isPrivateIpAddress } = require('../src/photoBackendClient');
@@ -484,8 +484,8 @@ test('read-only service has no open key and accepts only signed discovery and in
   const server = createBrowserServer(runner, env);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const post = async (action, key) => {
-    const data = { ...input, nonce: crypto.randomBytes(16).toString('hex'), at: Math.floor(Date.now() / 1000) };
+  const post = async (action, key, extras = {}) => {
+    const data = { ...input, ...extras, nonce: crypto.randomBytes(16).toString('hex'), at: Math.floor(Date.now() / 1000) };
     if (action === 'discover') delete data.variant;
     if (action === 'open') Object.assign(data, { unit: 1500, store: 's', binding: 'b' });
     const body = JSON.stringify(data);
@@ -501,5 +501,66 @@ test('read-only service has no open key and accepts only signed discovery and in
     assert.equal(await post(action, KEYS.AGENPAZ_BROWSER_OPEN_KEY), 403);
   }
   for (const key of Object.values(KEYS)) assert.equal(await post('open', key), 403);
-  assert.deepEqual(calls, ['inspect', 'discover']);
+  const key = KEYS.AGENPAZ_BROWSER_INSPECT_KEY;
+  assert.equal(await post('inspect', key, { promotion_hints: true }), 200);
+  for (const value of [false, 'true', 1, {}]) assert.equal(await post('inspect', key, { promotion_hints: value }), 403);
+  assert.equal(await post('discover', key, { promotion_hints: true }), 403);
+  assert.deepEqual(calls, ['inspect', 'discover', 'inspect']);
+});
+
+test('rendered banners are a closed projection with no free-form merchant text or coupon codes', async () => {
+  const { inspectPromotions } = require('../src/guestBrowser/promotions');
+  const page = evaluateAll => ({ locator: () => ({ filter: () => ({ evaluateAll }) }) });
+  const lines = ['Free shipping over US$59', 'Free shipping over $59+', 'Buy one get one free', '13.5% off',
+    'No free shipping', 'Free delivery on CA$19+', 'Free gift with purchase', 'Use code SECRET10', '10% off for members'];
+  const offers = await inspectPromotions(page(fn => fn(lines.map(innerText => ({ innerText, closest: () => null })))));
+  assert.deepEqual(offers, [
+    { kind: 'free_shipping', threshold_minor: 5900, boundary: 'exclusive' }, { kind: 'bogo', minimum_quantity: 1 },
+    { kind: 'percent_off', percent_bps: 1350 }, { kind: 'gift', restrictions: ['noncash'] },
+  ]);
+  for (const malformed of [{ kind: 'coupon', code: 'SECRET' }, { kind: 'percent_off', percent_bps: -1 },
+    { kind: 'arbitrary' }, { kind: 'coupon', restrictions: ['SECRET'] }]) {
+    assert.equal(await inspectPromotions(page(() => [malformed])), undefined);
+  }
+});
+
+const inspectedUrl = origin + input.path;
+const bannerPage = evaluateAll => ({ url: () => inspectedUrl, locator: () => ({ filter: () => ({ evaluateAll }) }) });
+const inspectedProof = Object.freeze({ unit: 1450, variant: input.variant });
+
+test('a stalled promotion read returns the original proof well before a full inspection expires', { timeout: 1000 }, async () => {
+  let called = false;
+  const page = bannerPage(() => { called = true; return new Promise(() => {}); });
+  const result = await inspectWithPromotions(page, {}, inspectedUrl, inspectedProof, Date.now() + 2250);
+  assert.equal(called, true);
+  assert.equal(result, inspectedProof);
+});
+
+test('skip hints without slack and discard late offers even if the event loop ran the DOM callback first', async t => {
+  let now = 1000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+  let calls = 0;
+  const offers = [{ kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive' }];
+  const page = bannerPage(() => { calls++; now += 20; return offers; });
+  const inspect = remaining => inspectWithPromotions(page, {}, inspectedUrl, inspectedProof, now + remaining);
+  assert.equal(await inspect(150), inspectedProof);
+  assert.equal(calls, 0);
+  assert.equal(await inspect(160), inspectedProof);
+  assert.deepEqual(await inspect(500), { ...inspectedProof, promotion_hints: offers });
+  assert.equal(calls, 2);
+  const overrun = bannerPage(() => { now += 2500; return offers; });
+  assert.equal(await inspectWithPromotions(overrun, {}, inspectedUrl, inspectedProof, now + 2250), inspectedProof);
+});
+
+test('optional timeouts and evaluation errors cannot hide a refused request, write or navigation', async () => {
+  const inspect = (page, state = {}) => inspectWithPromotions(page, state, inspectedUrl, inspectedProof, Date.now() + 2250);
+  const failed = bannerPage(() => { throw new Error('unavailable'); });
+  assert.equal(await inspect(failed), inspectedProof);
+  for (const key of ['armed', 'added']) await assert.rejects(inspect(failed, { [key]: true }), /guest_browser_refused/);
+  await assert.rejects(inspect({ ...failed, url: () => origin + '/elsewhere' }), /guest_browser_refused/);
+  const state = {};
+  const stalled = bannerPage(() => { state.refused = true; return new Promise(() => {}); });
+  await assert.rejects(inspect(stalled, state), /guest_browser_refused/);
 });

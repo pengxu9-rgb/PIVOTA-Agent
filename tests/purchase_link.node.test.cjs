@@ -489,6 +489,57 @@ async function nativeAdapter(surface) {
   };
 }
 
+test('direct and hosted previews preserve conditional offers separately from price, consent and discovery', async t => {
+  const { state, surface } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const rpc = await nativeAdapter(surface);
+  const promotion = { status: 'conditional', currency: 'USD', checkout_verified: false, offers: [
+    { kind: 'free_shipping', threshold_minor: 5900, boundary: 'unknown', restrictions: ['region'] },
+    { kind: 'quantity', minimum_quantity: 4, percent_bps: 1000 },
+  ] };
+  const read = { product_url: pdp, variant_id: '111' };
+  const product_read = { ...read, merchant_domain: link.merchant_domain, market: 'US', currency: 'USD', source: 'ucp',
+    available: true, product_name: 'Sample', observed_price_minor: 1234 };
+  for (const hosted of [false, true]) {
+    const context = { ...session, hosted_purchase: hosted };
+    const listed = await rpc(null, {}, context);
+    const { GUIDANCE } = require('../src/services/agenpazPromotion');
+    for (const name of ['read_storefront_product', 'prepare_purchase']) {
+      assert.ok(listed.find(tool => tool.name === name).description.includes(GUIDANCE.trim()), name);
+    }
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    const terms = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: 'offer-v1' } : {};
+    for (const [operation, args, fields] of [
+      ['prepare_purchase', prepare, { selection, execution_rail: 'a2a', ...terms }],
+      ['read_storefront_product', read, { product_read }],
+    ]) {
+      state.prepare = [200, fields];
+      const legacy = await rpc(operation, args, context);
+      assert.equal(legacy.error, undefined);
+      assert.equal(legacy.promotion, undefined);
+      if (operation === 'prepare_purchase') {
+        assert.equal(legacy.selection.unit_price_minor, 1234);
+        assert.equal(legacy.consent_version, terms.consent_version);
+      } else assert.equal(legacy.can_start_purchase, false);
+      state.prepare = [200, { ...fields, promotion }];
+      assert.deepEqual(await rpc(operation, args, context), { ...legacy, promotion });
+      for (const bad of [{ ...promotion, currency: 'CAD' }, { ...promotion, checkout_verified: true },
+        { ...promotion, offers: [{ kind: 'coupon', code: 'PRIVATE' }] }, null]) {
+        state.prepare = [200, { ...fields, promotion: bad }];
+        assert.deepEqual(await rpc(operation, args, context), legacy);
+      }
+      state.prepare = [200, { ...fields, promotion, extra: true }];
+      assert.ok((await rpc(operation, args, context)).error);
+    }
+    const before = state.calls.length;
+    for (const [name, args] of [['prepare_purchase', prepare], ['read_storefront_product', read], ['start_purchase', start]]) {
+      assert.ok((await rpc(name, { ...args, promotion }, context)).error);
+    }
+    assert.equal(state.calls.length, before, 'caller-provided promotions never reach the backend');
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare' && !Object.hasOwn(c.body, 'promotion')));
+  assert.doesNotMatch(JSON.stringify(state.logs), /PRIVATE|threshold_minor/);
+});
+
 test('hosted contact is a separate live gate for URL purchases and preserves both existing address contracts', async t => {
   const { state, surface, error } = await fixture(t, collectFlags);
   const rpc = await nativeAdapter(surface);
@@ -1117,6 +1168,7 @@ test('ChatGPT and partner discovery, witnesses and signed calls retain exact sto
     const hosted = listing === chatgpt;
     const ctx = { ...session, hosted_purchase: hosted };
     const schema = name => listing.body.result.tools.find(tool => tool.name === name).inputSchema;
+    assert.match(listing.body.result.tools.find(tool => tool.name === 'prepare_purchase').description, /promotions are conditional/);
     const validPrepare = ajv.compile(schema('prepare_purchase'));
     const validStart = ajv.compile(schema('start_purchase'));
     assert.equal(Boolean(schema('start_purchase').oneOf), !hosted);

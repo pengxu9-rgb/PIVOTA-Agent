@@ -6,6 +6,7 @@ const net = require('node:net');
 const { createPublicOnlyConnectProxy } = require('../services/publicOnlyConnectProxy');
 const { isPrivateIpAddress } = require('../photoBackendClient');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
+const { inspectPromotions } = require('./promotions');
 const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, discover, product, checkout } = require('./storefront');
 
 // Capacity dials. Rendering work (inspect and open while they run) and retained partner
@@ -15,6 +16,8 @@ const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNe
 const DEFAULT_MAX_ACTIVE = 4;
 const DEFAULT_MAX_HELD = 4;
 const HEALTH_TTL_MS = 30000;
+const HINT_BUDGET_MS = 100;
+const INSPECT_RESERVE_MS = 150;
 
 function dial(value, fallback) {
   const n = Number(value);
@@ -52,6 +55,26 @@ function launchOptions(transport, executablePath, timeout = 1800) {
 
 const CONTEXT_OPTIONS = Object.freeze({ serviceWorkers: 'block', acceptDownloads: false, userAgent: DECLARED_USER_AGENT });
 
+// The required product proof has already met the inspection deadline. Never
+// give an optional DOM evaluation the rest of the RPC. Closing this inspection's
+// browser in run() also interrupts a pending evaluation after a timeout.
+async function inspectWithPromotions(page, state, url, proof, deadline) {
+  const now = Date.now();
+  const until = Math.min(now + HINT_BUDGET_MS, deadline - INSPECT_RESERVE_MS);
+  if (until <= now) return proof;
+  let timer;
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, until - now); });
+    const hints = await Promise.race([inspectPromotions(page), timeout]);
+    // Timing out drops only the hints. A refused request, write or navigation
+    // during the read still invalidates the inspection.
+    check(!state.refused && !state.armed && !state.added && page.url() === url);
+    return hints && Date.now() < until ? { ...proof, promotion_hints: hints } : proof;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function createRunner({
   partner = false, chromium, fetchResource = fetchPinned, leaseMs = 30000, executablePath,
   lookup = dns.promises.lookup, env = process.env,
@@ -73,6 +96,7 @@ function createRunner({
     const write = action === 'open';
     const discovery = action === 'discover';
     check(write || discovery || action === 'inspect');
+    check(!Object.hasOwn(input, 'promotion_hints') || (action === 'inspect' && input.promotion_hints === true));
     validate(input, write, discovery);
     check(input.strategy === (partner ? PARTNER : PORTABLE));
     check(publicPins(input.pins));
@@ -128,6 +152,9 @@ function createRunner({
       }
       const { proof, store, button, quantityControl } = await product(page, state, input);
       check(!state.refused && Date.now() < deadline);
+      if (action === 'inspect' && input.promotion_hints === true) {
+        return await inspectWithPromotions(page, state, origin + input.path, proof, deadline);
+      }
       if (!write) return proof;
       check(store === input.store && proof.unit === input.unit);
       if (quantityControl) {
@@ -249,4 +276,4 @@ function createRunner({
   return { run, takeSession, health, capacity };
 }
 
-module.exports = { createRunner, launchOptions, guardedLookup, publicPins, dial, CONTEXT_OPTIONS };
+module.exports = { createRunner, launchOptions, guardedLookup, publicPins, dial, CONTEXT_OPTIONS, inspectWithPromotions };

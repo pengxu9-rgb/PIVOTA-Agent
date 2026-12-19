@@ -1,0 +1,82 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readPromotion, promotionFields, GUIDANCE } = require('../src/services/agenpazPromotion');
+
+const shipping = { kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive', restrictions: ['region'] };
+const sample = { status: 'conditional', checkout_verified: false, currency: 'USD', offers: [shipping] };
+const withOffer = offer => ({ ...sample, offers: [offer] });
+
+test('all supported kinds and restrictions are bounded data, copied without seller text', () => {
+  const fixture = require('../contracts/agenpaz-promotion-v1.json');
+  assert.deepEqual(readPromotion(fixture, 'USD'), fixture);
+  const restrictions = ['code', 'first_order', 'member', 'payment', 'subscription',
+    'region', 'exclusions', 'limited_time', 'noncash', 'up_to'];
+  for (const kind of ['free_shipping', 'shipping_discount', 'percent_off', 'amount_off', 'quantity',
+    'bundle', 'bogo', 'gift', 'coupon', 'member', 'cashback']) {
+    const value = withOffer({ kind, restrictions });
+    const result = readPromotion(value, 'USD');
+    assert.deepEqual(result, value);
+    assert.notEqual(result.offers[0].restrictions, restrictions);
+  }
+  const bounds = { kind: 'quantity', threshold_minor: 1e9, boundary: 'unknown',
+    minimum_quantity: 10000, percent_bps: 10000, amount_minor: 1e9 };
+  for (const currency of ['USD', 'CAD', 'JPY', 'HKD']) {
+    const value = { ...sample, currency, offers: Array(8).fill(bounds) };
+    assert.deepEqual(readPromotion(value, currency), value);
+  }
+});
+
+test('a malformed entry invalidates the entire promotion hint', () => {
+  for (const value of [undefined, null, [], true, 'discount', {}, { ...sample, status: 'applied' },
+    { ...sample, checkout_verified: true }, { ...sample, checkout_verified: 0 }, { ...sample, currency: 'CAD' },
+    { ...sample, currency: 'usd' }, { ...sample, offers: [] }, { ...sample, offers: Array(9).fill(shipping) },
+    { ...sample, offers: [shipping, { ...shipping, code: 'SECRET' }] },
+    { ...sample, promotion_url: 'https://example.test/' }, { ...sample, offers: [null] }]) {
+    assert.equal(readPromotion(value, 'USD'), null);
+  }
+  for (const offer of [{ kind: 'percent_off', percent_bps: 10001 }, { kind: 'percent_off', percent_bps: 1.2 },
+    { kind: 'coupon', amount_minor: 1e9 + 1 }, { kind: 'coupon', amount_minor: true },
+    { kind: 'quantity', minimum_quantity: 10001 }, { kind: 'quantity', minimum_quantity: 0 },
+    { kind: 'free_shipping', threshold_minor: 1 }, { kind: 'gift', boundary: 'unknown' },
+    { ...shipping, boundary: 'at_least' }, { ...shipping, threshold_minor: '5900' },
+    { ...shipping, threshold_minor: -10 }, { ...shipping, threshold_minor: 1e9 + 1 },
+    { ...shipping, restrictions: [] }, { ...shipping, restrictions: ['member', 'member'] },
+    { ...shipping, restrictions: ['code', 'other'] }, { ...shipping, restrictions: ['toString'] },
+    { ...shipping, restrictions: [null] }, { ...shipping, restrictions: 'code' },
+    { kind: 'constructor' }, { kind: ['coupon'] }, { kind: 'cash' }, { kind: 'gift', html: '<img>' },
+    JSON.parse('{"kind":"gift","__proto__":{"claimed":true}}')]) {
+    assert.equal(readPromotion(withOffer(offer), 'USD'), null);
+  }
+});
+
+test('only the MCP response carries conditional terms, including the unchanged guidance', () => {
+  const fixture = require('../contracts/agenpaz-promotion-v1.json');
+  assert.deepEqual(promotionFields(fixture, 'USD'), { promotion: fixture });
+  assert.deepEqual(promotionFields(fixture, 'JPY'), {});
+  assert.match(GUIDANCE, /Store promotions are conditional/);
+  assert.match(GUIDANCE, /Check the final delivered total with the buyer/);
+});
+
+test('buyer assets have no binding for conditional notices, including responses from older instances', () => {
+  const fs = require('node:fs');
+  for (const file of ['selection/assets/select.js', 'basket/assets/basket.js', 'agenpas/assets/app.js']) {
+    const js = fs.readFileSync(require.resolve('../src/' + file), 'utf8');
+    assert.doesNotMatch(js, /promotion_notice|store advertises|below that minimum|unconfirmed at checkout/i);
+  }
+});
+
+test('shared output contracts reject mixed evidence, duplicate qualifiers and raw codes', () => {
+  const Ajv = require('ajv');
+  const validate = new Ajv().compile(require('../contracts/agenpaz-promotion-v1.schema.json'));
+  const preview = require('../contracts/agenpaz-promotion-v1.json');
+  const review = require('../contracts/agenpaz-promotion-checkout-v1.json');
+  assert.ok(validate(preview));
+  assert.ok(validate(review));
+  for (const invalid of [{ ...review, code: 'raw' }, { ...preview, checkout_verified: true },
+    { ...preview, ...review }, withOffer({ kind: 'gift', restrictions: ['member', 'member'] }),
+    withOffer({ kind: 'free_shipping', threshold_minor: 5900 }), withOffer({ kind: 'gift', title: 'free' })]) {
+    assert.equal(validate(invalid), false);
+  }
+});
