@@ -10,7 +10,7 @@ const { fixturePurchase, SCENARIOS } = require('../src/agenpas/devFixtures');
 const { mintLinkToken } = require('../src/agenpas/linkToken');
 const { mintPreviewToken } = require('../src/agenpas/preview');
 const { cardStepForPurchase } = require('../src/agenpas/cards');
-const { projectPurchaseView } = require('../src/agenpas/view');
+const { projectPurchaseView, projectReceipt } = require('../src/agenpas/view');
 
 const now = Date.UTC(2026, 11, 19, 10);
 const purchaseId = SCENARIOS.happy.id;
@@ -158,4 +158,58 @@ test('conflicting rail markers cannot expose a private A2A link to the agent', (
     const answer = projectOrderTracking(body, enabled, { orderRead: true });
     assert.doesNotMatch(JSON.stringify(answer), /merchant_order_(status_)?url|store_link/);
   }
+});
+
+test('pending purchases and other rails have no merchant link diagnostic', () => {
+  const pending = { ...receipt(), state: 'paying' };
+  const other = { rail: 'reap', state: 'completed', detail: { state: 'completed' } };
+  for (const purchase of [pending, other]) {
+    const { view, linkDiagnostic } = projectReceipt(purchase, { now });
+    assert.equal(linkDiagnostic, null);
+    assert.deepEqual(view, projectPurchaseView(purchase, { now }));
+  }
+});
+
+test('only authenticated receipt reads log link decisions, never identifiers or upstream values', async t => {
+  const lines = [];
+  const body = receipt();
+  const readCache = new Map();
+  const reader = { read: async () => ({ kind: 'accepted', purchase: body }) };
+  const logger = { info: fields => lines.push(fields) };
+  const app = express();
+  app.use(createAgenpasRouter({ env, reader, logger, now: () => now, readCache }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const token = mintLinkToken({ purchaseId, aud: env.AGENPAS_PUBLIC_BASE_URL, secret: env.AGENPAS_LINK_SECRET,
+    agentId: 'agent_fixture', userRef: 'usr_fixtureFixtureFixture', now });
+  const get = () => supertest(server).get('/agenpas/api/p/' + purchaseId).set('Host', 'checkout.example');
+  await get().expect(404);
+  assert.equal(lines.some(line => line.merchant_link_receipt), false);
+  const url = 'https://merchant.example/orders/secret-order?key=private-token';
+  delete body.detail.order_reference;
+  delete body.order_reference;
+  for (const [candidate, reason, ref] of [
+    [url, null, null], [url, null, 'WRONGREF'], [undefined, 'missing', null],
+    ['https://other.example/orders/private-token', 'invalid_destination', 'WRONGREF'],
+    [url, 'payment_state', null],
+  ]) {
+    readCache.clear();
+    Object.assign(body.detail, { merchant_order_status_url: candidate, order_reference: ref,
+      reconciliation_required: reason === 'payment_state' });
+    const res = await get().set('X-Agenpas-Link', token).expect(200);
+    assert.equal(res.body.order.status_url, reason ? null : url);
+    assert.doesNotMatch(res.text, /merchant_link_receipt|status_url_visible_on_receipt|rejection_reason/);
+    assert.deepEqual(lines.at(-1).merchant_link_receipt, {
+      status_url_received_by_gateway: Boolean(candidate), status_url_visible_on_receipt: !reason,
+      status_url_rejection_reason: reason, order_reference_present: Boolean(ref),
+    });
+  }
+  assert.doesNotMatch(JSON.stringify(lines), /private-token|merchant\.example|secret-order|WRONGREF|fixtureFixture/);
+  assert.ok(!JSON.stringify(lines).includes(purchaseId) && !JSON.stringify(lines).includes(token));
+  logger.info = () => { throw new Error('logger unavailable'); };
+  readCache.clear();
+  body.detail.reconciliation_required = false;
+  const res = await get().set('X-Agenpas-Link', token).expect(200);
+  assert.equal(res.body.order.status_url, url);
 });

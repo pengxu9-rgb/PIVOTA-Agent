@@ -64,7 +64,7 @@ const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./li
 const { readPreviewCard } = require('./preview');
 const cards = require('./cards');
 const { hostedOrigins } = require('./hostedUrl');
-const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
+const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, projectReceipt, shippingConsentPending } = require('./view');
 const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 const { clientIpFromRequest } = require('../guardrails/gatewayGuardrails');
@@ -897,13 +897,14 @@ function createAgenpasRouter(deps = {}) {
     });
     if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
+      const { view, linkDiagnostic } = projectReceipt(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
       // Another instance may have accepted Pay after this read began. Give the page
       // only the age at poll start, including time spent in flight before the poll.
       if (view.screen === 'shop_pay_review' && sharedAgeMs !== null) {
         res.setHeader('X-Agenpas-Review-Age-Ms', String(sharedAgeMs));
       }
-      log('info', { surface: 'api', outcome: 'served', state: view.state, screen: view.screen });
+      log('info', { surface: 'api', outcome: 'served', state: view.state, screen: view.screen,
+        ...(!fixture && linkDiagnostic ? { merchant_link_receipt: linkDiagnostic } : {}) });
       return res.status(200).json(view);
     }
     if (answer && answer.kind === 'not_found') {

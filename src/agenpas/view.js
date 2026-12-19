@@ -1229,6 +1229,7 @@ function buildView(body, {
     src.failure_code, src.refusal_code, src.error_code];
 
   let order = null;
+  let linkDiagnostic = null;
   if (state === 'completed') {
     const refRaw = [src.order_reference, detail.order_reference, src.merchant_order_id, detail.merchant_order_id]
       .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()));
@@ -1247,6 +1248,16 @@ function buildView(body, {
     // A2A supplies an untyped checkout reference. Even a numeric value may differ from the
     // order number the store issues later. Keep the reference verbatim and the rail private.
     if (order.reference && rail === 'a2a') order.reference_kind = 'checkout';
+    // Keep operational facts outside the buyer view. Never spread upstream fields into logs.
+    if (hasA2aMarker(src, purchaseId)) {
+      linkDiagnostic = {
+        status_url_received_by_gateway: Boolean(statusRaw),
+        status_url_visible_on_receipt: Boolean(order.status_url),
+        status_url_rejection_reason: linkBlocked ? 'payment_state' :
+          !statusRaw ? 'missing' : order.status_url ? null : 'invalid_destination',
+        order_reference_present: Boolean(order.reference),
+      };
+    }
     // The reference was withheld (or invalid) and not kept: the page points to the store's confirmation email.
     if (!order.reference && codeSegments(codes).some((seg) => COMPLETED_REFERENCE_CODES.has(seg))) order.reference_withheld = true;
   }
@@ -1428,7 +1439,12 @@ function buildView(body, {
   // THE PRODUCT IMAGE (productImage.js): only a flag. The page never learns the store's URL; it asks
   // /agenpas/api/p/:id/image, which fetches the URL the backend names (top level only, never `detail`) server-side.
   if (productImageUrlFor(src.product_image_url)) view.product_image = true;
-  return { view, record, shippingConsentPending: shippingGated };
+  return { view, record, shippingConsentPending: shippingGated, linkDiagnostic };
+}
+
+function projectReceipt(body, opts) {
+  const { view, linkDiagnostic } = buildView(body, opts);
+  return { view, linkDiagnostic };
 }
 
 /**
@@ -1462,6 +1478,7 @@ function shippingConsentPending(body, opts = {}) {
 }
 
 module.exports = {
+  projectReceipt,
   SHIP_TO_FIELDS,
   ACTION_KIND_FOR_STATE,
   CONSENT_STEP_FOR_STATE,

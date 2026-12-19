@@ -174,6 +174,17 @@ The confirmation page always shows purchase facts only, even if the buyer reopen
 after delivery. A shipping charge is a payment fact. Never render a shipment state,
 package card, delivery estimate or unavailable message on confirmation or preview.
 A vetted generic store order link may still be present on the buyer’s receipt.
+
+The gateway records `merchant_link_receipt` on successful authenticated API reads
+of completed A2A receipts outside development fixtures. It includes only
+`status_url_received_by_gateway`, `status_url_visible_on_receipt`,
+`order_reference_present` and `status_url_rejection_reason` (null, `missing`,
+`payment_state` or `invalid_destination`). Visibility means the private response
+offers the link. It cannot prove a click, page load, shipment or order identity.
+Reopening or polling a receipt can produce additional reads. These fields are
+absent from the response. Compare with backend `merchant_link_capture` events
+in a controlled time window. There is no identifier to join across services.
+
 On A2A, conflicting payment states or payment providers, reconciliation holds and
 pending buyer actions suppress this link even if the outer receipt says completed.
 The receipt can show a safe link without a checkout reference. Keep the destination
