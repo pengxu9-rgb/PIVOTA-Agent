@@ -737,13 +737,17 @@ function outcomeFor(state, codes) {
     }
     // Only when no other FAILED code is there: some of those follow a confirm, where "we did not ask" would be false.
     const failedSegs = segments.filter((seg) => FAILED_CODES.has(seg));
-    const paymentIssue = new Set(segments).size === 1 && segments[0];
-    if (paymentIssue === 'vic_card_ineligible') return { ...NOT_SUBMITTED_COPY,
-      title: 'This card is ineligible', message: 'This card cannot be used for AgenPaz. No order was sent.' };
-    if (paymentIssue === 'vic_eligibility_unknown') return { ...NOT_SUBMITTED_COPY,
-      title: 'Card eligibility unconfirmed', message: 'We could not verify this card for AgenPaz. No order was sent.' };
-    if (paymentIssue === 'token_request_unresolved') return { ...NOT_SUBMITTED_COPY,
+    // Keep hold and post-checkout precedence. Additional diagnostics do
+    // not turn a card setup issue into a claim about the merchant.
+    if (segments.includes('token_request_unresolved')) return { ...NOT_SUBMITTED_COPY,
       title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.' };
+    if (segments.includes('vic_eligibility_unknown')) return { ...NOT_SUBMITTED_COPY,
+      title: 'Card eligibility unconfirmed', message: 'We could not verify this card for AgenPaz. No order was sent.' };
+    if (segments.includes('vic_card_ineligible')) return { ...NOT_SUBMITTED_COPY,
+      title: 'This card is ineligible', message: 'Choose another card for AgenPaz. No order was sent.' };
+    if (segments.some(seg => ['token_refused', 'token_failed', 'token_method_unavailable', 'token_answer_unrecognised',
+      'token_mismatch', 'checkout_card_unavailable', 'checkout_token_unavailable'].includes(seg))) return {
+      ...NOT_SUBMITTED_COPY, title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.' };
     if (failedSegs.every((seg) => NOT_ASKED_CODES.has(seg))) return { ...NOT_ASKED_COPY };
     // The card step ran out (and nothing else failed): say so, not "the store's checkout".
     if (failedSegs.every((seg) => CARD_STEP_ENDED_CODES.has(seg))) return { ...CARD_STEP_ENDED_COPY };
@@ -872,11 +876,19 @@ function cardChoiceFor(raw, nowMs) {
       selected: c.selected === true,
     });
   }
-  if (cards.filter((c) => c.selected).length !== 1) return null;
+  const selectedCount = cards.filter((c) => c.selected).length;
+  // A newly added method can be absent from the previous saved-card list.
+  if (selectedCount !== 1 && !(raw.choose_another === true && selectedCount === 0)) return null;
   const confirmed = raw.confirmed === true;
   if (!confirmed) {
     const expires = isoOrNull(raw.expires_at, nowMs);
     if (!expires.iso || expires.past) return null;
+  }
+  if (raw.choose_another === true) {
+    if (confirmed || raw.new_card === true) return null;
+    const alternatives = cards.filter(c => !c.selected);
+    if (alternatives.length) alternatives[0].selected = true;
+    return { confirmed, choose_another: true, cards: alternatives };
   }
   // The buyer asked to add a new card (the backend's `new_card`): the page waits for the card page.
   return raw.new_card === true && !confirmed ? { confirmed, new_card: true, cards } : { confirmed, cards };

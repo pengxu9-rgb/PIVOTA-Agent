@@ -456,3 +456,28 @@ test('the default OAuth request is one compatible scope and unbound clients reta
   assert.ok(ordinary.some(t => t.name === 'create_checkout_session'));
   assert.ok(!ordinary.some(t => t.name === 'start_purchase'));
 });
+
+test('review grants work with default checkout scope, while purchase calls stay dark', async () => {
+  const previous = { ...process.env };
+  try {
+    const sub = 'reviewer';
+    const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(
+      ['review-v1','agent_chatgpt',issuer,'mcpc_chatgpt',sub])).digest('hex');
+    const now = Math.floor(Date.now()/1000);
+    Object.assign(process.env, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED:'1', AGENPAZ_PRODUCT_READ_ENABLED:'1',
+      MCP_AGENT_ROLLOUT_JSON:'[["agent_chatgpt","chatgpt","review",60],["other","custom","pilot",0]]',
+      MCP_REVIEWERS_JSON: JSON.stringify([[hash, now - 5, now + 3600, true]]) });
+    for (const scope of ['pivota.checkout', 'pivota.discovery']) {
+      const token = await sign('chatgpt', {sub, scope});
+      const tools = await rpc(token);
+      assert.ok(tools.some(t => t.name === 'read_storefront_product'));
+      assert.ok(!tools.some(t => /purchase|checkout|payment|get_order/.test(t.name)));
+      assert.equal((await rpc(token, 'read_storefront_product', {product_url:item.product_url, variant_id:'111'})).product.observed_price_minor, 1234);
+      assert.ok((await rpc(token, 'start_purchase', start)).error);
+    }
+    const owner = await sign('chatgpt');
+    assert.deepEqual(await rpc(owner), []);
+    assert.ok(!(await rpc(owner, 'get_order', { order_id:pp })).error);
+    assert.ok((await rpc(owner, 'start_purchase', start)).error);
+  } finally { process.env = previous; }
+});

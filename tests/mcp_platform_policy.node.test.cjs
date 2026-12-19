@@ -84,6 +84,10 @@ test('reviewers have an expiring discovery-only registration', () => {
   assert.equal(config(1).pilot, false);
   assert.equal(config(7000).mode, 'off');
   claims.scope = 'pivota.checkout';
+  assert.equal(config(1).mode, 'review');
+  assert.equal(config(1).pilot, false);
+  assert.equal(config(7000).mode, 'off');
+  claims.scope += ' pivota.discovery';
   assert.equal(config(1).mode, 'off');
 });
 
@@ -134,5 +138,46 @@ test('repeated payment codes produce one AgenPaz message without internal progra
       state: 'failed', last_error_code: code, detail: { id, last_error_code: code } }, { purchaseId: id });
     assert.match(v.outcome.message, /AgenPaz/);
     assert.doesNotMatch(v.outcome.message, /Visa Intelligent Commerce|store's checkout/);
+  }
+});
+
+test('one malformed or duplicate agent cannot disable another registration', () => {
+  const { profile } = require('../src/services/mcpPlatformPolicy');
+  const a = ['a', 'chatgpt', 'pilot', 20];
+  const b = ['b', 'custom', 'pilot', 20];
+  for (const invalid of [null, {}, [], ['b'], ['b','custom','pilot',0], ['b','custom','bad',30]]) {
+    const env = { MCP_AGENT_ROLLOUT_JSON: JSON.stringify([invalid, a]) };
+    assert.equal(profile('a', env).mode, 'pilot');
+    assert.notEqual(profile('b', env).mode, 'pilot');
+  }
+  const env = { MCP_AGENT_ROLLOUT_JSON: JSON.stringify([b, a, b]) };
+  assert.equal(profile('a', env).mode, 'pilot');
+  assert.equal(profile('b', env).mode, 'off');
+});
+
+test('rate limiting separates verified buyers and survives a new session without logging identity', () => {
+  const env = { MCP_PURCHASE_CLIENT_ID: 'r', MCP_PURCHASE_AGENT_ID: 'rate',
+    MCP_AGENT_ROLLOUT_JSON: '[["rate","chatgpt","discovery",1]]' };
+  const logs = [];
+  const call = (sub, jti, now) => {
+    const p = access({ mode:'oauth', claims:{ iss:'https://issuer.example', client_id:'r', sub, jti, scope:'pivota.discovery' } }, env);
+    return admit(p, { method:'tools/call', params:{ name:'get_product' } }, 'mcp', { info:e => logs.push(e) }, now);
+  };
+  assert.equal(call('private_one', 'first', 1), null);
+  assert.equal(call('private_one', 'second', 2), 'throttle');
+  assert.equal(call('private_two', 'second', 3), null);
+  assert.equal(call('private_one', 'third', 60001), null);
+  assert.doesNotMatch(JSON.stringify(logs), /private_|bucket|issuer.example/);
+});
+
+test('mixed token and card diagnostics avoid merchant blame and preserve reconciliation', () => {
+  const id = 'ap_' + '1'.repeat(24);
+  const outcome = (a, b) => projectPurchaseView({ purchase_id: 'pp_' + '2'.repeat(24), rail:'a2a',
+    rail_purchase_id:id, state:'failed', last_error_code:a, detail:{id, last_error_code:b} }, {purchaseId:id}).outcome;
+  for (const code of ['token_request_unresolved','vic_card_ineligible','token_failed','checkout_card_unavailable']) {
+    const mixed = outcome('checkout_form_error', code);
+    assert.doesNotMatch(mixed.message, /store's checkout|declined/i);
+    assert.equal(mixed.retry_hint, false);
+    assert.equal(outcome('money_result_seen', code).outcome_unknown, true);
   }
 });

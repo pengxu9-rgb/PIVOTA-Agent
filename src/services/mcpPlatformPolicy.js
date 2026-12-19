@@ -31,16 +31,39 @@ function profile(agentId, env) {
   if (env.MCP_AGENT_ROLLOUT_JSON === undefined) return { ...off, mode: 'discovery' };
   const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
   if (!registry) return off;
-  const result = new Map();
+  let match;
   for (const entry of registry) {
-    if (!Array.isArray(entry) || entry.length !== 4) return off;
+    if (!Array.isArray(entry) || entry[0] !== agentId) continue;
     const [id, platform, mode, rpm] = entry;
-    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || result.has(id) ||
+    // Invalid or duplicate rows disable only the named registration.
+    if (match || entry.length !== 4 || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
         typeof platform !== 'string' || !Object.hasOwn(titles, platform) ||
         !['off', 'review', 'discovery', 'pilot'].includes(mode) || !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
-    result.set(id, { platform, mode, rpm });
+    match = { platform, mode, rpm };
   }
-  return result.get(agentId) || { ...off, mode: 'discovery' };
+  return match || { ...off, mode: 'discovery' };
+}
+
+// Derived only from verified identities, never from caller-supplied session IDs.
+// Keep the digest out of telemetry and expire inactive keys after one minute.
+function bucketKey(agent, claims) {
+  if (!claims?.iss || !claims.sub) return agent;
+  return createHash('sha256').update(JSON.stringify([agent, claims.iss, claims.client_id, claims.sub])).digest('hex');
+}
+
+function throttled(key, rpm, now) {
+  // Map order tracks last admission, so pruning is amortized constant time.
+  for (const [id, calls] of buckets) {
+    if (calls[calls.length - 1] > now - 60000) break;
+    buckets.delete(id);
+  }
+  if (!buckets.has(key) && buckets.size >= 10000) return true;
+  const recent = (buckets.get(key) || []).filter(t => t > now - 60000);
+  if (recent.length >= rpm) return true;
+  recent.push(now);
+  buckets.delete(key);
+  buckets.set(key, recent);
+  return false;
 }
 
 function approved(agent, c, env, now, reviewer = false) {
@@ -83,11 +106,16 @@ function access(outcome, env = process.env, now = Date.now()) {
   if (!binding && !discovery) return null;
   const agent = binding?.agentId;
   const config = agent ? profile(agent, env) : { platform: 'custom', mode: 'discovery', rpm: 0 };
-  if (config.mode === 'review') {
-    const authorized = c.scope === 'pivota.discovery' && approved(agent, c, env, now, true);
-    return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false, checkout: false, discovery: true };
-  }
   const checkout = !discovery && scopes.includes('pivota.checkout');
+  config.bucket = bucketKey(agent, c);
+  if (config.mode === 'review') {
+    // Hosts can take the advertised checkout scope. A review grant still
+    // permits reads only. Existing owners can poll a known purchase ID.
+    const authorized = (c.scope === 'pivota.discovery' || c.scope === 'pivota.checkout') &&
+      approved(agent, c, env, now, true);
+    return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false,
+      checkout, discovery: true, review: true };
+  }
   const pilot = !!agent && checkout && config.mode === 'pilot' && approved(agent, c, env, now);
   return { ...config, agent, pilot, checkout, discovery };
 }
@@ -108,7 +136,7 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
   const pilot = config.mode === 'pilot' && approved(agent, claims, env, now);
   const review = config.mode === 'review';
   if (config.mode === 'review' && !approved(agent, claims, env, now, true)) config.mode = 'off';
-  return { ...config, agent, pilot, checkout: !!c && !review, discovery: !pilot };
+  return { ...config, agent, pilot, checkout: !!c, review, discovery: !pilot, bucket: bucketKey(agent, claims) };
 }
 
 function allows(p, name) {
@@ -121,7 +149,7 @@ function allows(p, name) {
 function filter(out, p) {
   const result = out?.body?.result;
   if (!p || !Array.isArray(result?.tools)) return out;
-  const tools = result.tools.filter(t => allows(p, t.name)).map(t => {
+  const tools = result.tools.filter(t => allows(p, t.name) && !(p.review && t.name === 'get_order')).map(t => {
     if (t.name !== 'read_storefront_product') return t;
     const title = titles[p.platform];
     return { ...t, title, description: title + '. Observed prices do not authorize checkout. ' + t.description,
@@ -141,13 +169,9 @@ function admit(p, rpc, door, log, now = Date.now()) {
   const allowed = handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
     : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner);
   let decision = allowed ? 'allow' : 'deny';
-  // Per-process ceiling in addition to shared caller admission. No buyer keys.
-  if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner) {
-    const recent = (buckets.get(p.agent) || []).filter(t => t > now - 60000);
-    if (recent.length >= p.rpm) decision = 'throttle';
-    else recent.push(now);
-    buckets.set(p.agent, recent);
-  }
+  // Independent of the shared caller limits. Never throttle owner recovery here.
+  if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner &&
+      throttled(p.bucket || p.agent, p.rpm, now)) decision = 'throttle';
   const tool = handshake ? rpc.method : reads.has(name) || purchases.has(name) || name === 'get_order' ? name : 'other';
   log.info({ platform: p.platform, agent: p.agent || 'unbound', mode: p.mode, tool, decision }, 'mcp_platform_access');
   return decision === 'allow' ? null : decision;
