@@ -35645,6 +35645,16 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
       const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
       if (refusal) {
+        // ChatGPT probes server/discover before initialize. Match the native
+        // adapter's unsupported-method error so clients can fall back safely.
+        // A tool result (result.isError) is only valid for tools/call.
+        const rpc = req.body;
+        if (refusal === 'deny' && rpc?.jsonrpc === '2.0' && typeof rpc.method === 'string' &&
+            rpc.method !== 'tools/call' && (typeof rpc.id === 'string' || Number.isFinite(rpc.id))) {
+          return res.status(200).json({
+            jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not found.' },
+          });
+        }
         const limited = refusal === 'throttle';
         if (limited) res.setHeader('Retry-After', '60');
         const code = limited ? 'RATE_LIMITED' : 'OPERATION_NOT_ALLOWED';

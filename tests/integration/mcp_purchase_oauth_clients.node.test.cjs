@@ -248,6 +248,41 @@ test('ChatGPT discovery and preparation tolerate whitespace in legacy settings o
   assert.ok(!paddedClaim.some(t => ['prepare_purchase', 'start_purchase'].includes(t.name)));
 });
 
+test('signed server/discover falls back to initialize and the permitted tools before preparation', async () => {
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  delete process.env.MCP_PILOT_BUYERS_JSON;
+  const token = await sign('chatgpt', { sub: 'signed-buyer' });
+  const post = body => request(app).post('/mcp').set('Host', 'commerce.example')
+    .set('Authorization', 'Bearer ' + token).send({ jsonrpc: '2.0', ...body });
+  for (const [id, method] of [['probe', 'server/discover'], [0, 'resources/list'], [7, 'prompts/list']]) {
+    const probe = await post({ id, method, params: {} }).expect(200);
+    assert.deepEqual(probe.body, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found.' } });
+  }
+  const init = await post({ id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }).expect(200);
+  assert.ok(init.body.result.capabilities.tools);
+  await post({ method: 'notifications/initialized' }).expect(202);
+  const names = (await rpc(token)).map(t => t.name);
+  assert.ok(names.includes('prepare_purchase') && names.includes('start_purchase'));
+  assert.ok(!names.includes('create_checkout_session'));
+  assert.equal(calls.length, 0);
+  assert.equal((await rpc(token, 'prepare_purchase', prepare)).selection.unit_price_minor, 1234);
+  assert.equal(calls.length, 1);
+});
+
+test('unsupported protocol requests cannot expose tools or bypass discovery-only access', async () => {
+  const token = await sign('grok', { scope: 'pivota.discovery' });
+  const probe = await request(app).post('/mcp').set('Authorization', 'Bearer ' + token)
+    .send({ jsonrpc: '2.0', id: 'read', method: 'server/discover',
+      params: { name: 'start_purchase', arguments: start } }).expect(200);
+  assert.equal(probe.body.error?.code, -32601);
+  assert.equal(probe.body.result, undefined);
+  assert.ok(!(await rpc(token)).some(t => ['prepare_purchase', 'start_purchase'].includes(t.name)));
+  const denied = await rpcResult(token, 'start_purchase', start);
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /OPERATION_NOT_ALLOWED/);
+  assert.equal(calls.length, 0);
+});
+
 test('unset rollout preserves signed ChatGPT only, and explicit pilot_open follows verified checkout identity', async () => {
   delete process.env.MCP_AGENT_ROLLOUT_JSON;
   delete process.env.MCP_PILOT_BUYERS_JSON;
