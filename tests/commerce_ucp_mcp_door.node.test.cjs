@@ -156,6 +156,29 @@ test('the rule itself is keyed on the canonical operation, for every dialect', (
 
 // ---- 1b. the UCP door is the SAME money surface, not a lookalike -------------------------------------------
 
+test('supplemental search declines ambiguous credentials without reading lazy distinct headers', () => {
+  const check = (rawHeaders, headers = { authorization: 'one' }) => {
+    let distinctRead = false;
+    const result = buildExternalInvokeContext({
+      path: '/mcp', header: () => undefined, headers, rawHeaders,
+      get headersDistinct() { distinctRead = true; throw new TypeError('malformed header'); },
+    });
+    assert.equal(distinctRead, false);
+    assert.equal(result.surface, 'mcp');
+    return result.ambiguous_credentials;
+  };
+  assert.equal(check(['Authorization', 'one', undefined, 'bad']), true);
+  assert.equal(check(['Authorization', 'one', 'X-Invalid']), true);
+  assert.equal(check(['Authorization', 'one', 'AUTHORIZATION', 'two']), true);
+  assert.equal(check(['Authorization', 'one'], { 'x-agent-api-key': 'two' }), true);
+  assert.equal(check([], { 'X-API-Key': ['one', 'two'] }), true);
+  assert.equal(check([], { 'x-api-key': 'one, two' }), true);
+  assert.equal(check(undefined, { 'x-api-key': 'one', authorization: 'two' }), true);
+  assert.equal(check(undefined), false);
+  assert.equal(check(['Authorization', 'one', 'host', 'example.invalid']), false);
+  assert.equal(check([], {}), false);
+});
+
 test('the UCP door reports surface `mcp`, so its charges keep the hosted-payment defaults', () => {
   const header = () => undefined;
   const ucp = buildExternalInvokeContext({ path: '/ucp/mcp', header });
@@ -605,4 +628,16 @@ test('/ucp/mcp tools/list advertises checkout.reap only with the Reap lane on; /
   // Lane off, the documents change nothing; lane on without them changes nothing either (withheld, not partial).
   assert.equal(profiles['lane off + docs'], profiles['all off']);
   assert.equal(profiles['lane on, no docs'], profiles['all off']);
+});
+
+test('only distinct, well-formed channels can retain legacy discovery', () => {
+  const { invokeCredentials, credentialHeaders } = require('../src/services/credentialHeaders');
+  const headers = { authorization: 'one', 'x-api-key': 'two' };
+  const rawHeaders = ['Authorization', 'one', 'X-Api-Key', 'two'];
+  const req = { headers, rawHeaders, get headersDistinct() { throw new Error('lazy header'); } };
+  assert.equal(invokeCredentials(req).dual_credentials, true);
+  for (const raw of [[...rawHeaders, undefined, 'bad'], [...rawHeaders, 'Authorization', 'one'], ['X-Api-Key', 'other']]) {
+    assert.equal(credentialHeaders({ headers, rawHeaders: raw }), null);
+    assert.equal(invokeCredentials({ headers, rawHeaders: raw }).dual_credentials, false);
+  }
 });

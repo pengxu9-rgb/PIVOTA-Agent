@@ -23,6 +23,7 @@ import { recentOrdersTool, listRecentOrders } from "./recentOrdersTool.js";
 import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
+import { carryPrimaryDecision } from "./catalogPrimaryDecision.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -335,7 +336,7 @@ function commerceCacheEnabled() {
 function isCacheableSearchResult(value) {
   if (!isPlainObject(value)) return false;
   if (value.ok === false) return false;
-  if (value.success === false || discovery.seedTimedOut(value.metadata)) return false;
+  if (value.success === false || discovery.seedStatus(value.metadata)) return false;
   if (value.error !== undefined && value.error !== null) return false;
   if (typeof value.status === "string" && value.status.toLowerCase() === "error") return false;
   return true;
@@ -792,9 +793,16 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     ucpCheckoutEscalation.js for the classification rule and the wire shape.
     // 7-early) DIALECT RESULT SHAPING — see step 7 below. Defined here so the Reap lane's answer (3a-i) leaves
     //     through the SAME shaper every other result of this call does.
-    const shape = (value) => (dialect === TOOL_DIALECTS.ucp
-      ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows })
-      : value);
+    const shape = (value) => {
+      if (dialect !== TOOL_DIALECTS.ucp) return value;
+      const result = shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows });
+      // Keep the public response unchanged for unenrolled partial searches.
+      if (op.id === "search_catalog" && options.federatedSearch !== true && discovery.seedStatus(value?.metadata)) return result;
+      const status = op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
+      const shaped = status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
+        status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : result;
+      return op.id === "search_catalog" ? carryPrimaryDecision(value, shaped) : shaped;
+    };
 
     let resolveVariantsForThisCall = resolveDefaultVariants;
     if (dialect === TOOL_DIALECTS.ucp && op.capability === "checkout") {
@@ -2411,6 +2419,7 @@ export function ucpDialectSurface(surface) {
     // Forward only measurement and request-local discovery hooks. The projection owns the dialect and Reap flags.
     callTool: async (name, args, sessionContext, options) => {
       const measure = options && typeof options.observe === "function" ? { observe: options.observe } : {};
+      if (name === "search_catalog" && options?.federatedSearch === true) measure.federatedSearch = true;
       if (name === "search_catalog" && options?.searchRows instanceof WeakMap) measure.searchRows = options.searchRows;
       if (name === "get_offers" && typeof options?.checkSellerOffers === "function") measure.checkSellerOffers = options.checkSellerOffers;
       return name === "resume_checkout"

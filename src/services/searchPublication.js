@@ -13,7 +13,7 @@ const validVersion = (row) => Number.isSafeInteger(row._seq_no) && row._seq_no >
   && Number.isSafeInteger(row._primary_term) && row._primary_term > 0;
 
 async function publishDocuments({
-  docs, priorDocumentIds, sourceRefs, config, httpClient = axios, verifyOwner,
+  docs, priorDocumentIds, sourceRefs, withdrawnRefs = [], priorMemberships, config, httpClient = axios, verifyOwner,
 }) {
   const index = config.index_name;
   const headers = config.api_key ? { Authorization: `ApiKey ${config.api_key}` } : {};
@@ -21,12 +21,15 @@ async function publishDocuments({
   const post = async (path, body, type) => {
     // Don't propagate axios request config, source data or credentials to job logs.
     const response = await httpClient.post(url + path, body, {
-      timeout: 8000, maxRedirects: 0, headers: { ...headers, 'Content-Type': type },
+      timeout: 8000, maxRedirects: 0, proxy: false, maxContentLength: 8 * 1024 * 1024, headers: { ...headers, 'Content-Type': type },
     }).catch(() => { throw new Error('Search publication transport failed'); });
-    requireComplete(response?.status === 200);
+    requireComplete(response?.status === 200 && !response.data?.error);
     return response.data;
   };
-  requireComplete(Array.isArray(docs) && docs.length > 0);
+  requireComplete(Array.isArray(docs) && Array.isArray(priorDocumentIds) && Array.isArray(sourceRefs)
+    && Array.isArray(withdrawnRefs) && (docs.length || (withdrawnRefs.length && priorDocumentIds.length))
+    && new Set(priorDocumentIds).size === priorDocumentIds.length
+    && priorDocumentIds.every(key => typeof key === 'string' && /^sellable:\S/.test(key)));
   const next = new Map();
   const pending = new Set(sourceRefs);
   for (const doc of docs) {
@@ -40,17 +43,40 @@ async function publishDocuments({
   const retired = priorDocumentIds.filter(id => !next.has(id));
   const ids = [...next.keys(), ...retired];
   const records = await post('/_mget?_source_includes=doc_id,source_refs,publish_state', { ids }, 'application/json');
-  requireComplete(Array.isArray(records?.docs) && records.docs.length === ids.length);
+  requireComplete(!records?.errors && Array.isArray(records?.docs) && records.docs.length === ids.length);
   const versions = new Map();
-  const allowed = new Set(sourceRefs);
+  const allowed = new Set([...sourceRefs, ...withdrawnRefs]);
+  requireComplete(allowed.size === sourceRefs.length + withdrawnRefs.length);
+  // The drain supplies the exact previous and proposed coverage. An old
+  // attempt may already have written a subset of documents. Each existing
+  // document must still belong wholly to one of these two snapshots.
+  const previousRefs = new Map();
+  if (priorMemberships !== undefined || withdrawnRefs.length) {
+    requireComplete(Array.isArray(priorMemberships) && priorMemberships.length === allowed.size);
+    const remaining = new Set(allowed);
+    for (const [ref, id] of priorMemberships) {
+      requireComplete(remaining.delete(ref));
+      if (id === null) continue;
+      if (!previousRefs.has(id)) previousRefs.set(id, new Set());
+      previousRefs.get(id).add(ref);
+    }
+    requireComplete(previousRefs.size === priorDocumentIds.length && priorDocumentIds.every(id => previousRefs.has(id)));
+  }
   for (const [i, row] of records.docs.entries()) {
     const id = ids[i];
     requireComplete(row && !row.error && row._id === id && row._index === index && typeof row.found === 'boolean');
     if (row.found) {
       const previous = row._source;
       requireComplete(validVersion(row) && previous?.doc_id === id && Array.isArray(previous.source_refs)
-        && (previous.source_refs.length || previous.publish_state === 'retired')
+        && (previous.publish_state === 'retired' ? !previous.source_refs.length : previous.source_refs.length)
+        && new Set(previous.source_refs).size === previous.source_refs.length
         && previous.source_refs.every(ref => allowed.has(ref)));
+      if (priorMemberships !== undefined && previous.publish_state !== 'retired') {
+        const same = refs => refs && refs.size === previous.source_refs.length
+          && previous.source_refs.every(ref => refs.has(ref));
+        requireComplete(previous.publish_state === 'public' && (same(previousRefs.get(id))
+          || same(new Set(next.get(id)?.source_refs || []))));
+      }
     }
     versions.set(id, row);
   }
@@ -73,11 +99,13 @@ async function publishDocuments({
     for (const [i, operation] of operations.entries()) {
       const receipt = result.items[i];
       const row = receipt?.[operation.action];
+      const prior = versions.get(operation.doc.doc_id);
       requireComplete(row && Object.keys(receipt).length === 1 && !row.error
         && row._index === index && row._id === operation.doc.doc_id
         && row.status === (operation.action === 'create' ? 201 : 200)
         && row.result === (operation.action === 'create' ? 'created' : 'updated')
-        && validVersion(row) && row._shards?.failed === 0 && row._shards.successful > 0);
+        && validVersion(row) && (!prior.found || (row._seq_no > prior._seq_no && row._primary_term >= prior._primary_term))
+        && row._shards?.failed === 0 && Number.isSafeInteger(row._shards.successful) && row._shards.successful > 0);
     }
   }
 

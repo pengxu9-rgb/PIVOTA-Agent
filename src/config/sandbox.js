@@ -452,6 +452,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
   // Lean search for listed agents and the optional handoff of the existing live search budget.
   { name: 'RECALL_SERVE_AGENT_IDS' },
+  { name: 'MCP_FEDERATED_DISCOVERY_AGENT_IDS' },
+  { name: 'RECALL_AFFILIATE_GRANTS_JSON' },
+  { name: 'RECALL_SOURCE_AFFILIATE' },
   { name: 'RECALL_LIVE_READ' },
   // First-party US Shopping Agent catalog search.
   { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },

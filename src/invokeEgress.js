@@ -32,7 +32,7 @@
 const crypto = require('crypto');
 const logger = require('./logger');
 const { isLoopbackSelfCall } = require('./attribution/callerLogFields');
-const { emptyTimedOutSearch } = require('./services/catalogDiscovery');
+const { emptySeedFailure } = require('./services/catalogDiscovery');
 const { projectSeedDataFailClosed } = require('./services/seedDataEgressProjection');
 const {
   dropUnopenableLegacySeedRows,
@@ -275,7 +275,14 @@ function installInvokeEgress(
       // Currency, availability or the async legacy lookup can remove the
       // final result after the early timeout check. Set status and headers
       // here so the deferred writer cannot restore an earlier HTTP 200.
-      if (res.statusCode === 200 && emptyTimedOutSearch(ctx?.operation, body)) {
+      const incomplete = res.statusCode === 200 && emptySeedFailure(ctx?.operation, body);
+      if (incomplete === 'overloaded' || incomplete === 'unavailable') {
+        res.statusCode = 503;
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Retry-After', '1');
+        return send({ success: false, error: 'CATALOG_BUSY', retriable: true });
+      }
+      if (incomplete === 'timeout') {
         res.statusCode = 504;
         res.setHeader('Cache-Control', 'no-store');
         return send({ success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });

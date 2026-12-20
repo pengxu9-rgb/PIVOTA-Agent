@@ -141,8 +141,9 @@ function markClientForDestroy(client) {
 const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
+const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, emptyTimedOutSearch, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -13506,6 +13507,36 @@ function projectFindProductsMultiTransportResponse(rawResponseBody, { operation 
   };
 }
 
+const catalogReadTiming = require('./services/catalogReadTiming');
+
+// Only copy the failure contract. The nested or supplemental page does not
+// own attribution, counts, the primary lane, or other route diagnostics.
+function carrySeedFailure(metadata, source, secondary = false) {
+  const timing = catalogReadTiming.readTiming(source);
+  if (Object.keys(timing).length) {
+    const markers = secondary ? { external_seed_secondary: timing } : timing;
+    metadata = { ...metadata, route_health: { ...metadata?.route_health, ...markers } };
+  }
+  const status = seedStatus(source);
+  if (!status || (seedStatus(metadata) && status !== 'overloaded')) return metadata;
+  const states = [source, source?.route_health];
+  const reason = states.map(s => s?.external_seed_budget_reason).find(v =>
+    ['capacity', 'agent_capacity', 'refresh_capacity', 'duplicate', 'pool',
+      'sql_timeout', 'deadline', 'build_incomplete', 'unavailable'].includes(v));
+  const buildFailure = states.some(s => s?.external_seed_skip_reason === 'build_incomplete');
+  const markers = {
+    external_seed_incomplete: true,
+    external_seed_query_timeout: status === 'timeout',
+    external_seed_skip_reason: status === 'overloaded' ? 'overloaded' : status === 'timeout' ? 'query_timeout'
+      : buildFailure || reason === 'build_incomplete' ? 'build_incomplete' : 'source_unavailable',
+    ...(reason ? { external_seed_budget_reason: reason } : {}),
+  };
+  const health = metadata?.route_health;
+  return { ...metadata, ...markers, route_health: {
+    ...(health && typeof health === 'object' && !Array.isArray(health) ? health : {}), ...markers,
+  } };
+}
+
 function normalizeAgentProductsListResponse(raw, ctx = {}) {
   if (!raw) return raw;
 
@@ -13573,10 +13604,13 @@ function normalizeAgentProductsListResponse(raw, ctx = {}) {
       ? Math.floor(offset / limit) + 1
       : base.page || pagination.page || 1;
 
-  const mergedMetadata =
+  let mergedMetadata =
     base.metadata && typeof base.metadata === 'object' && !Array.isArray(base.metadata)
       ? { ...base.metadata }
       : {};
+  if (guardedSeed(base.data?.metadata) && [base.data.products, base.data.items, base.data.results].includes(products)) {
+    mergedMetadata = carrySeedFailure(mergedMetadata, base.data.metadata);
+  }
 
   if (!mergedMetadata.query_source) mergedMetadata.query_source = 'agent_products_search';
   if (!mergedMetadata.fetched_at) mergedMetadata.fetched_at = nowIso;
@@ -15578,6 +15612,12 @@ function getPivotBeautyContractSignals({ req = null, responseBody = null } = {})
   };
 }
 
+function ownsExplicitBeautyRequest(signals) {
+  return signals.explicitBeautyBatch || ['beauty', 'skincare'].includes(signals.explicitDomain) ||
+    signals.hasNormalizedNeed || String(signals.creatorView || '').trim().toUpperCase() === 'GLOBAL_BEAUTY' ||
+    signals.hasProfileSignal;
+}
+
 function isPivotBeautyContractInvokeRequest({ operation = '', req = null, responseBody = null } = {}) {
   if (!PIVOT_BEAUTY_CONTRACT_V1_ENABLED) return false;
   if (String(operation || '').trim().toLowerCase() !== 'find_products_multi') return false;
@@ -15702,8 +15742,19 @@ function applyPivotBeautyContractToInvokeSearchResponse({
   req,
   operation,
   gatewayRequestId = null,
+  generalCatalogHop = false,
+  literalCatalogDecision = null,
 } = {}) {
   if (!body || !isPlainObject(body)) return body;
+  if (generalCatalogHop && generalCatalogEnabled() && isKernelSearchHop(req)) {
+    const signals = getPivotBeautyContractSignals({ req, responseBody: body });
+    // A literal title can contain e.g. "face serum". Only suppress the
+    // query heuristic. Explicit requests and actual beauty results retain
+    // the original owner. Never consume or modify a decision lock.
+    if (body.metadata?.search_decision?.decision_locked) return body;
+    if (literalCatalogDecision && body.metadata?.search_decision?.catalog_match === literalCatalogDecision &&
+        !signals.responseAlreadyBeautyMainline && !ownsExplicitBeautyRequest(signals)) return body;
+  }
   if (!isPivotBeautyContractInvokeRequest({ operation, req, responseBody: body })) return body;
 
   const queryText = getPivotBeautyContractQueryText({ req, responseBody: body });
@@ -33689,7 +33740,11 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       ? normalizedBody.data
       : normalizedBody;
   if ((op === 'find_products_multi' || op === 'find_products') && Array.isArray(result?.products)) {
-    if (seedTimedOut(result.metadata)) {
+    if (['overloaded', 'unavailable'].includes(emptySeedFailure(op, result))) {
+      const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
+      throw new PivotaCommerceError('CATALOG_BUSY', { operation: op });
+    }
+    if (seedStatus(result.metadata) === 'timeout') {
       if (!result.products.length) {
         const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
         throw new PivotaCommerceError('CATALOG_SEARCH_TIMEOUT', { operation: op, upstream_timeout: true });
@@ -34209,6 +34264,8 @@ function isCommerceMcpJsonRpcPath(path) {
   return COMMERCE_MCP_JSON_RPC_PATHS.has(normalized);
 }
 
+const { invokeCredentials } = require('./services/credentialHeaders');
+
 function buildExternalInvokeContext(req) {
   return {
     // The path as RECEIVED (this is a diagnostic field); only the surface decision is normalized.
@@ -34219,6 +34276,8 @@ function buildExternalInvokeContext(req) {
     auth_mode: req?.invokeAuth?.auth_mode || null,
     auth_source: req?.invokeAuth?.auth_source || null,
     auth_degraded: req?.invokeAuth?.auth_degraded === true,
+    auth_replayed: req?.invokeAuth?.auth_replayed === true,
+    ...invokeCredentials(req),
     auth_degraded_reason: req?.invokeAuth?.auth_degraded_reason || null,
     introspect_auth_source: req?.invokeAuth?.introspect_auth_source || null,
     // The OAuth client an MCP access token was issued to (mcp_oauth only). Read by the issuing-agent
@@ -35041,7 +35100,15 @@ async function getCommerceRemoteMcpAdapter() {
       // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
       // no Shopify call of its own.
       const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
-      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), recallServeOptions()), {
+      const primary = partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger });
+      const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
+      const legacy = recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(primary, shadowOptions),
+        globalCatalogServeOptions('mcp')), recallServeOptions());
+      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+        ...globalCatalogServeOptions('mcp'), primary,
+        rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
+        queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
+      }), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -36207,12 +36274,20 @@ async function getCommerceUcpMcpAdapter() {
       // answers are returned as they are (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
-      const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
+      const primary = ucpDialectSurface(await getCommerceToolSurface());
+      const surface = globalCatalogShadowSurface(primary, shadowOptions);
       rememberMcpToolNames(surface);
       // As on /mcp, recall wraps the Global Catalog view. Each checks its own list of authenticated agents.
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
       const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
-      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), { ...recallServeOptions(), dialect: 'ucp' }), {
+      const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
+      const legacy = recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')),
+        { ...recallServeOptions(), dialect: 'ucp' });
+      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+        ...globalCatalogServeOptions('ucp'), primary,
+        rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), dialect: 'ucp', extraSources: [], requirePrimary: true }),
+        queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
+      }), {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -44742,6 +44817,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
   let routingQueryLogFields = {};
   let routingQueryState = null;
   let routingOriginalQuery = null;
+  // Local to this invoke and its egress. A caller's metadata/response lane
+  // label cannot turn a profile or beauty decision into general retrieval.
+  let generalCatalogHop = false;
+  let literalCatalogDecision = null;
   // What the caller asked for, what the door bound, what it served -- filled in when the
   // response body is known (res.json below) and emitted on the completion log line. Nothing
   // reads it; it exists because no data exists on how often callers name a market.
@@ -44903,6 +44982,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     if (operation !== 'find_products_multi') return body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
     if (body.beauty_expert_v1 && typeof body.beauty_expert_v1 === 'object') return body;
+    if (literalCatalogDecision && body.metadata?.search_decision?.catalog_match === literalCatalogDecision) return body;
     const querySource = String(body.metadata?.query_source || body.meta?.query_source || '').trim().toLowerCase();
     const responseAlreadyBeautyMainline =
       /beauty_external_seed_mainline|beauty_discovery_mainline/.test(querySource);
@@ -45111,9 +45191,14 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       return originalJson(body);
     }
     const searchOp = debugRuntime.operation || req?.body?.operation;
+    // Capture bounded phase timings before the typed empty error removes
+    // the search envelope. Never record the query, products or caller.
+    if (searchOp === 'find_products_multi' || searchOp === 'find_products') {
+      catalogReadTiming.recordTiming(body?.metadata, logger);
+    }
     // Skip clarification overlays on an exhausted page. The final egress
     // checks again after all product filters, including deferred probes.
-    if (res.statusCode === 200 && emptyTimedOutSearch(searchOp, body)) return originalJson(body);
+    if (res.statusCode === 200 && emptySeedFailure(searchOp, body)) return originalJson(body);
     let finalBody = body;
     try {
       const operation = String(debugRuntime.operation || req?.body?.operation || '')
@@ -45393,6 +45478,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         .toLowerCase();
       finalBody = applyPivotBeautyContractToInvokeSearchResponse({
         body: finalBody,
+        generalCatalogHop,
+        literalCatalogDecision,
         req,
         operation,
         gatewayRequestId,
@@ -45484,6 +45571,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       // Report the final list; an empty result must not retain pre-filter success.
       finalBody = applyPivotBeautyContractToInvokeSearchResponse({
         body: finalBody,
+        generalCatalogHop,
+        literalCatalogDecision,
         req,
         operation: finalOperation,
         gatewayRequestId,
@@ -45908,7 +45997,6 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     // guard also admits find_products, whose cache lane otherwise returns with an EMPTY breakdown.
     recordFpmStage('route_entry', invokeStartedAtMs);
     const kernelCatalogHop = operation === 'find_products_multi' && isKernelSearchHop(req);
-    let generalCatalogHop = false;
     if (operation === 'find_products_multi') {
       const earlySearch =
         sourceContractPayload?.search &&
@@ -45940,7 +46028,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       const earlyBeautyIntent = inferBeautyMainlineIntent(earlyQueryText);
       generalCatalogHop = kernelCatalogHop && !canonicalSigEntityMode && !earlyHasMerchantScope &&
         !earlyStrictDecision.enabled && !earlyIngredientIntentIds.length &&
-        generalCatalogSearch(earlySearch, earlyBeautyIntent.beautyLike);
+        generalCatalogSearch(earlySearch, earlyBeautyIntent.beautyLike) &&
+        (!routingOriginalQuery || generalCatalogSearch({ ...earlySearch, query: routingOriginalQuery }, earlyBeautyIntent.beautyLike)) &&
+        !ownsExplicitBeautyRequest(getPivotBeautyContractSignals({ req })) &&
+        !metadata?.search_decision?.decision_locked && !metadata?.semantic_contract && !metadata?.search_quality_contract;
       const earlyPivotBeautyContractRequest = isPivotBeautyContractInvokeRequest({
         operation,
         req,
@@ -54979,6 +55070,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
 	      const disableSecondaryFallbackForPublicBeautyCompound =
 	        publicBeautyUnifiedSearch && Boolean(publicBeautyCompoundIntent);
 	      const shouldFallback =
+	        !(guardedSeed(upstreamData?.metadata) && seedStatus(upstreamData?.metadata)) &&
 	        !disableSecondaryFallbackForPublicBeautyCompound &&
 	        (primaryUnusable ||
 	          primaryIrrelevant ||
@@ -55006,8 +55098,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         response.status < 300 &&
         !publicBeautyUnifiedSearch &&
         !shouldFallback &&
-        !seedTimedOut(upstreamData?.metadata) &&
-        !(generalCatalogHop && primaryProducts.some(p => exactProductRank(queryText, p) > 0)) &&
+        !seedStatus(upstreamData?.metadata) &&
+        !(generalCatalogHop && primaryProducts.some(p => strongCatalogMatch(queryText, p))) &&
         primaryUsableCount < requestedLimit &&
         FIND_PRODUCTS_MULTI_SECOND_STAGE_EXPANSION_MODE !== 'off'
       ) {
@@ -55118,6 +55210,14 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
                 limit: secondStageLimit,
                 offset: 0,
               });
+              // A partial expansion must not turn the primary into a cacheable
+              // page even when none of the secondary rows survive filtering.
+              if (guardedSeed(secondaryNormalized?.metadata) && seedStatus(secondaryNormalized?.metadata)) {
+                upstreamData = {
+                  ...upstreamData,
+                  metadata: carrySeedFailure(upstreamData?.metadata, secondaryNormalized.metadata, true),
+                };
+              }
               const secondaryProducts = Array.isArray(secondaryNormalized?.products)
                 ? secondaryNormalized.products
                 : [];
@@ -55982,9 +56082,20 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             intent: effectiveIntent,
             requestPayload: effectivePayload,
             generalCatalogHop,
+            // Compatibility normalization can synthesize products:[] from
+            // an invalid envelope. Only an actual page supports a clean miss.
+            confirmedCatalogPage: response.status === 200 && Array.isArray(response.data?.products),
+            exhaustedCatalogPage: generalCatalogHop && completeCatalogPage(response.data) &&
+              response.data.products.length === upstreamData?.products?.length,
             metadata: policyMetadata,
             rawUserQuery,
           });
+      // Only this invocation's policy may identify a literal hit or miss.
+      // A similarly named upstream field or caller argument has no authority.
+      if (generalCatalogHop && !skipPolicyForLookupSoftFallback &&
+          maybePolicy?.metadata?.search_decision !== upstreamMetadata.search_decision) {
+        literalCatalogDecision = maybePolicy?.metadata?.search_decision?.catalog_match || null;
+      }
       recordFpmStage('policy_apply', policyApplyStartedAt, {
         skipped: skipPolicyForLookupSoftFallback || undefined,
       });
@@ -56261,11 +56372,17 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         typeof existingMeta.search_decision === 'object'
           ? existingMeta.search_decision
           : null;
+      // A complete page with no matching model or shade is an ordinary
+      // negative lookup. Keep all pre-existing strict and failed responses.
+      const completeCatalogMiss = literalCatalogDecision === 'specific_miss' &&
+        searchDecision?.final_decision === 'empty' && !searchDecision.decision_locked &&
+        !existingMeta.strict_empty && !existingMeta.strict_empty_reason && !fallbackMeta?.applied &&
+        !seedStatus(existingMeta);
       const isStrictEmpty =
         SEARCH_STRICT_EMPTY_ENABLED &&
         queryText.length > 0 &&
         products.length === 0 &&
-        !hasClarification;
+        !hasClarification && !completeCatalogMiss;
       const existingStrictEmptyReason =
         typeof existingMeta?.strict_empty_reason === 'string' &&
         existingMeta.strict_empty_reason.trim()
@@ -56532,7 +56649,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     }
 
       const { attachBeautyExpertV1ToResponse } = require('./modules/orchestration/aurora_beauty/beautyExpertV1');
-      const enrichedWithBeautyExpert = attachBeautyExpertV1ToResponse(enriched, {
+      const enrichedWithBeautyExpert = literalCatalogDecision && enriched?.metadata?.search_decision?.catalog_match === literalCatalogDecision
+        ? enriched : attachBeautyExpertV1ToResponse(enriched, {
         source: metadata?.source || 'shopping_agent',
         entryLayer: 'orchestration',
         taskType: 'discovery',

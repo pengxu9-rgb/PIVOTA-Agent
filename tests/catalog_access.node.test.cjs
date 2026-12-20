@@ -16,6 +16,7 @@ Object.assign(process.env, {
   COMMERCE_READ_CACHE_ENABLED: '1',
 });
 delete process.env.PUBLIC_READ_MCP_ENABLED;
+delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
 // Throw from a non-catalog dependency after a successful primary response.
 const policy = require('../src/findProductsMulti/policy');
 const originalPolicy = policy.applyFindProductsMultiPolicy;
@@ -56,6 +57,7 @@ function assertRefusal(result) {
   assert.equal(result?.isError, true, JSON.stringify(result)?.slice(0, 300));
   const error = JSON.parse(result.content[0].text).error;
   assert.equal(error.code, 'CATALOG_ACCESS_DENIED');
+  assert.equal(result.structuredContent, undefined);
   assert.equal(error.retriable, false);
   assert.doesNotMatch(JSON.stringify(result), /fixture|clarification|Invalid API Key|products|private-response/i);
 }
@@ -198,7 +200,9 @@ test('a busy optional expansion preserves the authorized primary page', async ()
   upstream.done();
 });
 
-test('REST and UCP report the same empty external timeout as MCP, without a clarification', async () => {
+test('REST and UCP report the same empty external timeout as MCP, without a clarification', async t => {
+  process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = '1';
+  t.after(() => { delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED; });
   const upstream = nock(base).post('/agent/v2/products/search').query(true).times(2)
     .reply(200, { products: [], total: 0, metadata: { external_seed_cache_status: 'query_timeout' } });
   const query = 'teal mixing bowl';
@@ -210,6 +214,9 @@ test('REST and UCP report the same empty external timeout as MCP, without a clar
   assert.equal(ucp?.isError, true);
   const error = JSON.parse(ucp.content[0].text).error;
   assert.equal(error.code, 'CATALOG_SEARCH_TIMEOUT');
+  assert.deepEqual(ucp.structuredContent.error, error);
+  assert.ok(error.message);
+  assert.equal(ucp.structuredContent.retriable, true);
   assert.equal(error.retriable, true);
   upstream.done();
 });
@@ -271,4 +278,18 @@ test('a partial page preserves measured work, marks the timeout and stays out of
   assert.equal(result.metadata.external_seed_rows_built, 2);
   assertRefusal(await search(q));
   upstream.done();
+});
+
+test('empty guarded results reach REST as busy without timeout, negative caching or retry', async () => {
+  const query = 'charcoal glazed serving platter';
+  for (const reason of ['overloaded', 'source_unavailable', 'build_incomplete']) {
+    const upstream = nock(base).post('/agent/v2/products/search').query(true)
+      .reply(200, { products: [], total: 0, metadata: { external_seed_incomplete: true, external_seed_skip_reason: reason } });
+    const r = await request(ingress).post('/agent/shop/v1/invoke')
+      .send({ operation: 'find_products_multi', payload: { search: { query } } }).expect(503);
+    assert.equal(r.body.error, 'CATALOG_BUSY');
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.headers['retry-after'], '1');
+    upstream.done();
+  }
 });

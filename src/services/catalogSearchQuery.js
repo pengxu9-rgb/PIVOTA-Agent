@@ -107,4 +107,15 @@ function hasProductWords(text) {
   return (String(text).match(/[\p{L}\p{N}]/gu) || []).length >= 2;
 }
 
-module.exports = { MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords };
+// Shared by first-party and federated catalog searches before provider egress.
+function hasSensitiveCatalogText(text) {
+  if (/\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu.test(text)) return true;
+  if (/\b(?:address|password|passcode|e-?mail|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
+  if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
+  if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|security|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details)|(?:live|living) at)\b/i.test(text)) return true;
+  if (/\b(?:patient|date of birth|birth ?date|dob|born on|(?:order|tracking|customer)[ _-]?(?:id|number|no|ref(?:erence)?)|private input hidden)\b/i.test(text)) return true;
+  if (/\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text)) return true;
+  return false;
+}
+
+module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords };

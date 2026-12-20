@@ -1,13 +1,20 @@
 // The drain is prod's real backfill invocation: it must never be the run that refuses for want of a market.
 jest.mock('../../src/db', () => ({ query: jest.fn(), closePool: jest.fn(async () => {}) }));
 jest.mock('../../src/services/catalogServingIndex', () => ({
-  backfillCatalogServingIndex: jest.fn(),
+  buildStrictPublicationDocs: jest.fn(),
   getCatalogServingIndexConfig: jest.fn(() => ({ enabled: true, base_url: 'https://index.example', index_name: 'i', api_key: 'fixture' })),
+}));
+
+jest.mock('../../src/services/searchPublication', () => ({
+  publishDocuments: async ({ verifyOwner }) => {
+    await verifyOwner();
+    return { source: 'opensearch_compatible', indexed: 1, retired: 0 };
+  },
 }));
 
 const { query } = require('../../src/db');
 const acquire = fn => fn({ query });
-const { backfillCatalogServingIndex } = require('../../src/services/catalogServingIndex');
+const { buildStrictPublicationDocs } = require('../../src/services/catalogServingIndex');
 const drain = require('../../scripts/drain-commerce-index-search-index');
 
 const FLAG = 'CATALOG_SERVING_INDEX_NO_DEFAULT_MARKET_ENABLED';
@@ -15,12 +22,12 @@ const FLAG = 'CATALOG_SERVING_INDEX_NO_DEFAULT_MARKET_ENABLED';
 function fakeQuery(sql) {
   const text = String(sql);
   if (text.includes('pg_try_advisory_xact_lock')) return { rows: [{ acquired: true }] };
-  if (text.includes('SKIP LOCKED')) return { rows: [{ job_id: 'j1', merchant_id: 'm1', scope_json: { entity_type: 'product', entity_id: 'pk1' } }] };
+  if (text.includes('SKIP LOCKED') || text.includes('job_id, change_id, merchant_id, scope_json')) return { rows: [{ job_id: 'j1', merchant_id: 'm1', scope_json: { entity_type: 'product', entity_id: 'pk1' } }] };
   if (text.includes('commerce_index_field_changes')) return { rows: [{ job_id: 'j1', product_key: 'pk1' }] };
   if (text.includes('affected_refs')) return { rows: [{ ref: 'm1:1', product_key: 'pk1' }] };
   if (text.includes('jsonb_agg')) {
     return { rows: [{ product_key: 'pk1', merchant_id: 'm1', source_product_id: '1',
-      source_listing_ref: 'm1:1', title: 'Item', offers: [] }] };
+      source_listing_ref: 'm1:1', sellable_item_group_id: 'g', authority_source_id: 'src', title: 'Item', offers: [{ offer_id: 'o' }] }] };
   }
   if (text.includes('INSERT INTO commerce_index_search_memberships')) return { rows: [{ source_ref: 'm1:1', document_id: 'sellable:g' }] };
   if (text.includes('SELECT job_id FROM commerce_index_publication_jobs')) return { rows: [{ job_id: 'j1' }] };
@@ -31,49 +38,46 @@ function fakeQuery(sql) {
 describe('drain -> backfill market', () => {
   const guard = 'CATALOG_SERVING_INDEX_DRAIN_ONLY';
   const indexName = 'CATALOG_SERVING_INDEX_NAME';
+  const url = 'CATALOG_SERVING_INDEX_WRITER_BASE_URL';
+  const key = 'CATALOG_SERVING_INDEX_WRITER_API_KEY';
   const saved = { flag: process.env[FLAG], apply: process.env[drain.APPLY_ENV],
-    guard: process.env[guard], name: process.env[indexName] };
+    guard: process.env[guard], name: process.env[indexName], url: process.env[url], key: process.env[key] };
   beforeEach(() => {
     query.mockReset().mockImplementation(async (sql) => fakeQuery(sql));
-    backfillCatalogServingIndex.mockReset().mockImplementation(async (options) => {
+    buildStrictPublicationDocs.mockReset().mockImplementation(async (options) => {
       // the real refusal, so a flag-on call without a market fails here exactly as it would in prod
       if (String(process.env[FLAG] || '').trim().toLowerCase() === 'true' && !options.market) {
         const error = new Error('catalog serving backfill needs an explicit market');
         error.code = 'catalog_serving_backfill_market_required';
         throw error;
       }
-      return { source: 'opensearch_compatible', indexed: 1, document_memberships: [{ doc_id: 'sellable:g', source_refs: ['m1:1'] }] };
+      return [{ doc_id: 'sellable:g', source_refs: ['m1:1'] }];
     });
     process.env[drain.APPLY_ENV] = 'true';
     process.env[guard] = '1';
     process.env[indexName] = 'i';
+    process.env[url] = 'https://writer.invalid';
+    process.env[key] = 'fixture-key';
   });
   afterEach(() => {
-    for (const [key, value] of [[FLAG, saved.flag], [drain.APPLY_ENV, saved.apply], [guard, saved.guard], [indexName, saved.name]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    for (const [setting, value] of [[FLAG, saved.flag], [drain.APPLY_ENV, saved.apply], [guard, saved.guard], [indexName, saved.name], [url, saved.url], [key, saved.key]]) {
+      if (value === undefined) delete process.env[setting]; else process.env[setting] = value;
     }
   });
 
-  test.each([guard, indexName])('require %s before claiming', async key => {
+  test.each([guard, indexName, url, key])('require %s before claiming', async key => {
     delete process.env[key];
     await expect(drain.main([], { acquire })).rejects.toThrow(/exclusive HTTPS index/);
     expect(query).not.toHaveBeenCalled();
   });
 
-  test('flag off: preserve the default scope (no market argument)', async () => {
-    delete process.env[FLAG];
-    await drain.main(['--limit', '5'], { acquire });
-    expect(backfillCatalogServingIndex).toHaveBeenCalledTimes(1);
-    const [options] = backfillCatalogServingIndex.mock.calls[0];
-    expect(options).toEqual({ limit: 1, includeNonPublic: true, refresh: true, strictPublication: true, queryFn: expect.any(Function) });
-    expect(options).not.toHaveProperty('market');
-  });
-
-  test("flag on: called with '*' and never refused for want of a market", async () => {
-    process.env[FLAG] = 'true';
-    await expect(drain.main(['--limit', '5'], { acquire })).resolves.toMatchObject({ claimed: 1 });
-    const [options] = backfillCatalogServingIndex.mock.calls[0];
-    expect(options).toEqual({ limit: 1, includeNonPublic: true, refresh: true, strictPublication: true, queryFn: expect.any(Function), market: '*' });
+  test.each([['false', 'US'], ['true', '*']])('market mode %s uses %s in every snapshot', async (flag, market) => {
+    process.env[FLAG] = flag;
+    await expect(drain.main(['--limit', '5'], { acquire })).resolves.toMatchObject({ claimed: 1, completed: 1 });
+    expect(buildStrictPublicationDocs).toHaveBeenCalledTimes(3);
+    for (const [options] of buildStrictPublicationDocs.mock.calls) {
+      expect(options).toMatchObject({ market, sourceRows: [expect.any(Object)], queryFn: expect.any(Function) });
+    }
   });
 });
 
