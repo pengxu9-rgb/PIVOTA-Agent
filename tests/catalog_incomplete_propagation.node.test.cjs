@@ -101,7 +101,8 @@ test('healthy expanded results stay cacheable and never promote row-level diagno
 });
 
 test('unbudgeted timeouts retain the original empty-page status', () => {
-  const { guardedSeed, emptySeedFailure } = require('../src/services/catalogDiscovery');
+  const { guardedSeed } = require('../src/services/guardedSeed');
+  const { emptySeedFailure } = require('../src/services/catalogDiscovery');
   const metadata = { external_seed_query_timeout: true };
   assert.equal(guardedSeed(metadata), false);
   assert.equal(emptySeedFailure('find_products', { success: false, products: [], metadata }), 'timeout');

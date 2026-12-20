@@ -795,7 +795,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const shape = (value) => {
       if (dialect !== TOOL_DIALECTS.ucp) return value;
       const result = shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows });
-      const status = options.federatedSearch === true && op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
+      // Keep the public response unchanged for unenrolled partial searches.
+      if (op.id === "search_catalog" && options.federatedSearch !== true && discovery.seedStatus(value?.metadata)) return result;
+      const status = op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
       return status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
         status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : result;
     };

@@ -38,6 +38,15 @@ function fixture(options = {}) {
   return { run, calls, env, surface, kinds: () => calls.map(c => c.kind) };
 }
 
+test("dual channels keep the ordinary verified stack without any new grants", async () => {
+  for (const dual of [true, false]) {
+    const f = fixture({ context: { ...direct, ambiguous_credentials: true, dual_credentials: dual } });
+    assert.equal(await f.run(), cached);
+    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }));
+    assert.deepEqual(f.kinds(), [dual ? "legacy" : "base"]);
+  }
+});
+
 test("explicit currency, title and market survive host and direct search without identity leakage", async () => {
   for (const context of [direct, { auth_mode: "mcp_oauth", hostedAgentId: () => agent }]) {
     const f = fixture({ context });
@@ -255,14 +264,5 @@ test("numeric shade and scale controls respect the primary budget parser in both
       await f.run({ ...args, query });
       assert.equal(f.kinds().includes("global"), mode === "1" && !query.includes("$"));
     }
-  }
-});
-
-test("dual channels keep the ordinary verified stack without any new grants", async () => {
-  for (const dual of [true, false]) {
-    const f = fixture({ context: { ...direct, ambiguous_credentials: true, dual_credentials: dual } });
-    assert.equal(await f.run(), cached);
-    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }));
-    assert.deepEqual(f.kinds(), [dual ? "legacy" : "base"]);
   }
 });
