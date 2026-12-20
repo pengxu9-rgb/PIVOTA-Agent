@@ -89,12 +89,11 @@ function shopOrderGid(value) {
 function safeOrderReference(value, allowShopGid) {
   if (typeof value !== 'string') return false;
   if (allowShopGid && shopOrderGid(value)) return true;
-  if (value.length > 64 || /[^A-Za-z0-9#._ /-]/.test(value)) return false;
-  const ref = value.trim();
-  // Printed references may include spaces or a numeric series separator
-  // (e.g. "Order #123", "INV-2026/456"). Never allow hosts or arbitrary paths.
-  return /^[A-Za-z0-9#._-]+(?: +[A-Za-z0-9#._-]+)*$/.test(ref) ||
-    /^(?:[A-Z]{1,8}[- ]?)?#?[0-9]{1,16} *\/ *[0-9]{1,16}$/.test(ref);
+  if (value.length > 64 || !/[0-9]/.test(value) || /[^A-Za-z0-9#_ /-]/.test(value)) return false;
+  // A printed prefix can precede a numbered reference. Never render
+  // merchant prose, domain names or arbitrary paths in a receipt.
+  return /^(?:[A-Za-z]{1,12} )?#?[A-Za-z0-9_-]+$/.test(value) ||
+    /^(?:[A-Z]{1,8}[- ]?)?#?[0-9]{1,16} ?\/ ?[0-9]{1,16}$/.test(value);
 }
 
 // Called after the existing owner read, hold check and link mint, on both start replay and get_order.

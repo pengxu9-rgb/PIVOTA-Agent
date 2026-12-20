@@ -63,7 +63,8 @@ test('a verified Shop Pay receipt still requires an unambiguous completed order 
   for (const ref of ['Order #123', 'INV-2026/456', '123 / 456']) {
     assert.equal(project({ ...body, detail: { ...body.detail, order_reference: ref } }).order.reference, ref);
   }
-  for (const ref of ['host/77', 'shop.example/123', 'shop.example / 77', 'INV-2026/access',
+  for (const ref of ['Pay now at evil.example', 'Visit evil1.example', 'pay now', 'Pay now 77', 'Order  #123',
+    'evil1.example', 'ABC', 'INV-22/evil', 'host/77', 'shop.example/123', 'shop.example / 77', 'INV-2026/access',
     '123/456/789', '123\\456', 'order\n123', 'gid://shopify/Order/0', 'gid://shopify/Order/01', 'gid://shopify/Order/1?key=x',
     'gid://shopify/Order/7/secret', 'gid://shopify/Order/1 ', 'gid://shopify/Order/' + '7'.repeat(21),
     'host/path?key=x', 'host.example/orders/77', '/orders/access', 'host%2Fopaque', 'gid://shopify/Product/77', 'gid://merchant.example/Order/77', 'https://merchant.example/orders/77']) {

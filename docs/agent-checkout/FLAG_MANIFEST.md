@@ -19,6 +19,8 @@ is worse than none.
 
 | Flag | Prod value | Gates | Notes |
 |---|---|---|---|
+| `MCP_GENERAL_CATALOG_SEARCH_ENABLED` | Unverified, default off | General catalog search routing, ranking and budget parsing | Exact `1` opts in. Check bare numbers and explicit budget phrases separately before rollout. No client enrollment. |
+| `AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED` | Unverified, default off | Eligible plain listing fields in gateway discovery answers | Exact `1` opts in. Independent of the backend switch. Disable gateway first to withdraw these fields. |
 | `AGENT_CHECKOUT_STRICT` | `1` | Master door: `/mcp` commerce surface + strict lanes | ON — the commerce MCP door is live |
 | `AGENT_CHECKOUT_STRICT_SUBMIT_PAYMENT_ENABLED` | `1` | The actual charge op (`complete_checkout_session` / `submit_payment`) | **ON — charges are enabled in prod** |
 | `MCP_OAUTH_ENABLED` | `1` | Keyless OAuth front door for frontier MCP clients | ON; pairs with backend `MCP_OAUTH_AS_ENABLED=1` — the AS↔RS seam is in production use |
