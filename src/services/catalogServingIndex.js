@@ -643,7 +643,7 @@ function buildCatalogServingDoc(input = {}, options = {}) {
       : [],
     8,
   );
-  const updatedAt = asString(input.updated_at || input.updatedAt || options.updated_at);
+  const updatedAt = indexTimestamp(input.updated_at || input.updatedAt || options.updated_at);
   const subtitle =
     asString(input.card_subtitle) ||
     asString(input.shopping_card?.subtitle) ||
@@ -791,11 +791,18 @@ function mergeOffers(entries = []) {
   return out;
 }
 
+// pg returns native Dates. String(date) loses milliseconds and isn't a valid
+// strict_date_optional_time value. Keep already serialized input unchanged.
+function indexTimestamp(value) {
+  if (value instanceof Date) return value.toISOString();
+  return asString(value);
+}
+
 function maxTimestamp(values = []) {
   let bestRaw = '';
   let bestMs = Number.NEGATIVE_INFINITY;
   for (const value of asArray(values)) {
-    const normalized = asString(value);
+    const normalized = indexTimestamp(value);
     if (!normalized) continue;
     const ms = Date.parse(normalized);
     if (Number.isFinite(ms) && ms > bestMs) {
@@ -1393,24 +1400,29 @@ async function backfillCatalogServingIndex(
   };
 }
 
+// OpenSearch defaults to INT64_MIN for missing dates on descending sorts.
+// JSON.parse rounds it beyond the signed 64-bit range, breaking search_after.
+// Year 0001 in epoch milliseconds stays exact through the JS cursor round trip.
+const MISSING_UPDATED_AT = -62135596800000;
+
 function buildCatalogServingSearchSort(sort = 'popular') {
   if (sort === 'price_desc') {
     return [
       { price_max: 'desc' },
-      { updated_at: 'desc' },
+      { updated_at: { order: 'desc', missing: MISSING_UPDATED_AT } },
       { sellable_item_group_id: 'asc' },
     ];
   }
   if (sort === 'price_asc') {
     return [
       { price_min: 'asc' },
-      { updated_at: 'desc' },
+      { updated_at: { order: 'desc', missing: MISSING_UPDATED_AT } },
       { sellable_item_group_id: 'asc' },
     ];
   }
   return [
     { browse_score: 'desc' },
-    { updated_at: 'desc' },
+    { updated_at: { order: 'desc', missing: MISSING_UPDATED_AT } },
     { sellable_item_group_id: 'asc' },
   ];
 }
@@ -1434,7 +1446,7 @@ function buildCatalogServingSearchBody({
   limit = 24,
   cursor = null,
   sort = 'popular',
-} = {}) {
+} = {}, { requireAllProductTerms = false } = {}) {
   const safeLimit = Math.max(1, Math.min(Number(limit || 24) || 24, 100));
   const filter = [
     { term: { publish_state: 'public' } },
@@ -1455,14 +1467,15 @@ function buildCatalogServingSearchBody({
     must.push({
       multi_match: {
         query: queryText,
-        fields: [
-          'title^4',
-          'subtitle^2',
-          'brand_name^3',
-          'facet_tokens^2',
-          'pivota_insight_summary',
-        ],
-        type: 'best_fields',
+        // Internal comparison only. Published facet_tokens includes the brand
+        // and category. Both text fields must share an analyzer. Descriptions
+        // and insight summaries cannot supply a missing identity term here.
+        ...(requireAllProductTerms === true
+          ? { fields: ['title', 'facet_tokens'], type: 'cross_fields', operator: 'and' }
+          : {
+              fields: ['title^4', 'subtitle^2', 'brand_name^3', 'facet_tokens^2', 'pivota_insight_summary'],
+              type: 'best_fields',
+            }),
       },
     });
   }
@@ -1480,6 +1493,8 @@ function buildCatalogServingSearchBody({
   };
   const searchAfter = decodeCatalogServingCursor(cursor);
   if (searchAfter) {
+    // A cursor issued by an earlier reader may already contain rounded INT64_MIN.
+    if (searchAfter[1] === -(2 ** 63)) searchAfter[1] = MISSING_UPDATED_AT;
     body.search_after = searchAfter;
   }
   return body;
@@ -1625,6 +1640,7 @@ async function searchCatalogServingIndex(params = {}, {
   identityRowsResolverFn = listLivePdpIdentityRowsForRefs,
   productIntelSummariesResolverFn = fetchCatalogServingProductIntelSummaries,
   allowLocalShadow = false,
+  requireAllProductTerms = false,
   // When true, filter local shadow results to only serving_eligible=TRUE products
   // (as determined by index_pipeline_state). Requires migrations 098+099 to be applied.
   servingEligibleOnly = false,
@@ -1749,7 +1765,7 @@ async function searchCatalogServingIndex(params = {}, {
     };
   }
 
-  const body = buildCatalogServingSearchBody(params);
+  const body = buildCatalogServingSearchBody(params, { requireAllProductTerms });
   const timeoutMs = Math.max(100, Math.min(Number(params.timeout_ms || 0) || 800, 5000));
   const response = await httpClient.post(
     `${config.base_url}/${encodeURIComponent(config.index_name)}/_search`,

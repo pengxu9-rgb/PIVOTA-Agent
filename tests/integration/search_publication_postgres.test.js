@@ -116,9 +116,11 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
     await run('UPDATE commerce_index_field_changes SET entity_type=$1, entity_id=$2', [type, id]);
     await run('UPDATE commerce_index_publication_jobs SET scope_json=scope_json || $1::jsonb',
       [JSON.stringify({ entity_type: type, entity_id: id })]);
+    const stamp = await run("UPDATE catalog_products SET updated_at='2026-01-19 09:25:12.345' RETURNING updated_at");
     const { start, writes } = fixture();
     await expect(start()).resolves.toMatchObject({ claimed: 1, completed: 1, indexed: 1, stale_documents_retired: 1 });
     expect(writes[0]).toMatchObject({ doc_id: 'sellable:new', price_min: 12, publish_state: 'public' });
+    expect(writes[0].updated_at).toBe(stamp.rows[0].updated_at.toISOString());
     expect(JSON.stringify(writes[0])).not.toContain('withdrawn');
     expect(writes[1]).toEqual({ doc_id: 'sellable:old', publish_state: 'retired', source_refs: [] });
     expect((await run('SELECT document_id FROM commerce_index_search_memberships')).rows).toEqual([{ document_id: 'sellable:new' }]);
