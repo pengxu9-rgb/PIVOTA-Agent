@@ -210,6 +210,39 @@ describe('catalog serving index', () => {
     ).toBeNull();
   });
 
+  test('native database timestamps retain UTC and millisecond precision', () => {
+    const when = new Date('2026-12-19T19:45:09.617+08:00');
+    const doc = buildCatalogServingDoc({ product_id: 'x', updated_at: when });
+    expect(doc.updated_at).toBe('2026-12-19T11:45:09.617Z');
+    expect(doc.sort_keys.updated_at).toBe(doc.updated_at);
+    expect(() => buildCatalogServingDoc({ updated_at: new Date(NaN) })).toThrow(RangeError);
+  });
+
+  test.each(['popular', 'price_asc', 'price_desc'])('%s missing dates round trip through JSON', (sort) => {
+    const cursor = encodeCatalogServingCursor([21, -(2 ** 63), 'a']);
+    const body = buildCatalogServingSearchBody({ sort, cursor });
+    const sentinel = body.sort[1].updated_at.missing;
+    expect(Number.isSafeInteger(sentinel)).toBe(true);
+    expect(body.search_after).toEqual([21, -62135596800000, 'a']);
+    expect(decodeCatalogServingCursor(encodeCatalogServingCursor(body.search_after))).toEqual(body.search_after);
+  });
+
+  test('all-term comparison keeps filters and paging, and cannot be requested by user input', () => {
+    const params = { query_text: 'Maple mug', market: 'CA', categories: ['Home'],
+      brand_names: ['Maple'], sort: 'price_desc', cursor: encodeCatalogServingCursor([8, 100, 'g']) };
+    const options = { requireAllProductTerms: true };
+    const normal = buildCatalogServingSearchBody({ ...params, ...options });
+    const strict = buildCatalogServingSearchBody(params, options);
+    expect(normal.query.bool.must[0].multi_match.type).toBe('best_fields');
+    expect(strict.query.bool.must[0].multi_match).toEqual({
+      query: 'Maple mug', fields: ['title', 'facet_tokens'], type: 'cross_fields', operator: 'and',
+    });
+    expect(strict.query.bool.filter).toEqual(normal.query.bool.filter);
+    expect(strict.sort).toEqual(normal.sort);
+    expect(strict.search_after).toEqual(normal.search_after);
+    expect(buildCatalogServingSearchBody({}, options)).toEqual(buildCatalogServingSearchBody({}));
+  });
+
   test('buildCatalogServingSearchBody emits public exact-item search filters and search_after', () => {
     const cursor = encodeCatalogServingCursor([42.5, '2026-04-12T00:00:00Z', 'sig_123']);
     const body = buildCatalogServingSearchBody({
@@ -229,7 +262,7 @@ describe('catalog serving index', () => {
         search_after: [42.5, '2026-04-12T00:00:00Z', 'sig_123'],
         sort: [
           { browse_score: 'desc' },
-          { updated_at: 'desc' },
+          { updated_at: { order: 'desc', missing: -62135596800000 } },
           { sellable_item_group_id: 'asc' },
         ],
       }),
@@ -256,11 +289,18 @@ describe('catalog serving index', () => {
   test('searchCatalogServingIndex queries the OpenSearch-compatible endpoint and returns cursor_info', async () => {
     const httpClient = {
       post: jest.fn(async () => ({
+        status: 200,
         data: {
+          timed_out: false,
+          _shards: { total: 1, successful: 1, failed: 0 },
           hits: {
             hits: [
               {
+                _id: 'sellable:sig_1',
                 _source: {
+                  doc_id: 'sellable:sig_1',
+                  publish_state: 'public',
+                  market: 'US',
                   sellable_item_group_id: 'sig_1',
                   title: 'Doc 1',
                 },
@@ -296,7 +336,10 @@ describe('catalog serving index', () => {
         }),
       }),
     );
-    expect(result.items).toEqual([{ sellable_item_group_id: 'sig_1', title: 'Doc 1' }]);
+    expect(result.items).toEqual([{
+      doc_id: 'sellable:sig_1', publish_state: 'public', market: 'US',
+      sellable_item_group_id: 'sig_1', title: 'Doc 1',
+    }]);
     expect(result.cursor_info).toEqual(
       expect.objectContaining({
         has_next_page: true,
@@ -431,9 +474,17 @@ describe('catalog serving index', () => {
   });
 
   test('bulkUpsertCatalogServingDocs emits ndjson bulk payloads', async () => {
+    const receipt = { _index: 'catalog_public_v1', _shards: { failed: 0, successful: 1 } };
     const httpClient = {
       post: jest.fn(async () => ({
-        data: { errors: false },
+        status: 200,
+        data: {
+          errors: false,
+          items: [
+            { index: { ...receipt, _id: 'sellable:sig_1', status: 201, result: 'created' } },
+            { index: { ...receipt, _id: 'sellable:sig_2', status: 200, result: 'updated' } },
+          ],
+        },
       })),
     };
 

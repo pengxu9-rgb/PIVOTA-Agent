@@ -10,8 +10,9 @@
  * OpenSearch is disabled or the exact scoped rebuild fails.
  */
 
-const axios = require('axios');
-const { closePool, query } = require('../src/db');
+const { randomUUID } = require('node:crypto');
+const { publishDocuments } = require('../src/services/searchPublication');
+const { closePool, query, withClient, markClientForDestroy } = require('../src/db');
 const {
   backfillCatalogServingIndex,
   getCatalogServingIndexConfig,
@@ -48,35 +49,41 @@ function asObject(value) {
 }
 
 function asNumber(value) {
+  if (value == null || typeof value === 'boolean' || String(value).trim() === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function buildOffer(row) {
+function buildOffer(row, strict = false) {
   const payload = asObject(row.offer_payload);
   return {
-    ...payload,
+    ...(strict ? { market: payload.market } : payload),
     offer_id: String(row.offer_id || payload.offer_id || ''),
     id: String(row.offer_id || payload.id || ''),
     sku_id: String(row.sku_key || payload.sku_id || ''),
-    availability: row.availability || payload.availability || 'unknown',
-    inventory_quantity: row.inventory_quantity ?? payload.inventory_quantity ?? null,
-    currency: row.currency || payload.currency || null,
+    availability: row.availability || (strict ? 'unknown' : payload.availability || 'unknown'),
+    inventory_quantity: row.inventory_quantity ?? (strict ? null : payload.inventory_quantity ?? null),
+    currency: strict ? row.currency : row.currency || payload.currency || null,
     list_price: asNumber(row.list_price) ?? payload.list_price ?? null,
-    price: asNumber(row.merchant_effective_price) ?? payload.price ?? asNumber(row.list_price) ?? null,
+    price: strict
+      ? asNumber(row.merchant_effective_price ?? row.list_price)
+      : asNumber(row.merchant_effective_price) ?? payload.price ?? asNumber(row.list_price) ?? null,
     merchant_effective_price: asNumber(row.merchant_effective_price) ?? payload.merchant_effective_price ?? null,
     offer_mode: row.offer_mode || payload.offer_mode || 'merchant_checkout',
-    // Flag on only: the catalog_offers.market column, kept apart from offer_payload.market (see resolveOfferMarket).
-    ...(noDefaultMarketEnabled() && row.column_market !== undefined ? { column_market: row.column_market } : {}),
+    // Strict publication also requires the column to detect conflicts with the payload.
+    ...((strict || noDefaultMarketEnabled()) && row.column_market !== undefined ? { column_market: row.column_market } : {}),
   };
 }
 
-function buildSourceRows(rows = []) {
+function buildSourceRows(rows = [], strict = false) {
   return (rows || []).map((row) => {
     const payload = asObject(row.product_payload);
-    const offers = Array.isArray(row.offers) ? row.offers.map(buildOffer) : [];
+    const offers = Array.isArray(row.offers) ? row.offers.map(offer => buildOffer(offer, strict)) : [];
     const product = {
-      ...payload,
+      ...(strict ? {
+        market: payload.market, region: payload.region, locale_market: payload.locale_market,
+        external_seed: { market: payload.external_seed?.market },
+      } : payload),
       merchant_id: row.merchant_id,
       product_id: row.source_product_id,
       id: row.source_product_id,
@@ -107,11 +114,18 @@ function buildSourceRows(rows = []) {
   }).filter((row) => row.merchant_id && row.product_id);
 }
 
-async function claimBatch({ workerId, limit }) {
-  const result = await query(
+async function claimBatch({ workerId, limit }, run = query) {
+  const result = await run(
     `
+      WITH oldest AS (
+        SELECT attempts > 0 AS retry
+        FROM commerce_index_publication_jobs
+        WHERE target = 'search_index' AND status = 'pending'
+        ORDER BY updated_at, job_id LIMIT 1
+      )
       UPDATE commerce_index_publication_jobs
       SET status = 'processing', claimed_by = $1, claimed_at = NOW(),
+          error_message = 'search_publication_unconfirmed',
           -- Search has a 15-minute Cloud Run timeout. The extra headroom keeps
           -- overlapping 5-minute scheduler ticks from duplicating a slow bulk
           -- index publication after its worker has already claimed the batch.
@@ -120,9 +134,10 @@ async function claimBatch({ workerId, limit }) {
       WHERE job_id IN (
         SELECT job_id FROM commerce_index_publication_jobs
         WHERE target = 'search_index'
-          AND (status = 'pending' OR (status = 'processing' AND lease_until < NOW()))
-        ORDER BY created_at ASC
-        LIMIT $2
+          AND status = 'pending'
+          AND (attempts > 0) = (SELECT retry FROM oldest)
+        ORDER BY updated_at, job_id
+        LIMIT CASE WHEN (SELECT retry FROM oldest) THEN 1 ELSE $2::integer END
         FOR UPDATE SKIP LOCKED
       )
       RETURNING job_id, change_id, merchant_id, scope_json
@@ -132,260 +147,264 @@ async function claimBatch({ workerId, limit }) {
   return result.rows || [];
 }
 
-async function finishBatch({ jobIds, workerId, error = null }) {
-  if (!jobIds.length) return 0;
-  const result = await query(
-    `
-      UPDATE commerce_index_publication_jobs
-      SET status = $3, error_message = $4,
-          published_at = CASE WHEN $5::boolean THEN NOW() ELSE NULL END,
-          claimed_by = NULL, claimed_at = NULL, lease_until = NULL, updated_at = NOW()
-      WHERE job_id = ANY($1::text[]) AND status = 'processing' AND claimed_by = $2
-      RETURNING job_id
-    `,
-    [
-      jobIds,
-      workerId,
-      error ? 'pending' : 'completed',
-      error ? String(error).slice(0, 1000) : null,
-      !error,
-    ],
-  );
-  return (result.rows || []).length;
+const MAX_LISTINGS = 5000;
+const sourcePolicy = `src.integration_layer = 'catalog' AND src.status = 'active'
+  AND NULLIF(btrim(src.consent_ref), '') IS NOT NULL
+  AND src.capabilities_json->'catalog_pull' = 'true'::jsonb
+  AND src.provider = replace(lower(btrim(cp.platform)), '-', '_')`;
+
+function requireExact(actual, expected, what) {
+  const wanted = new Set(expected);
+  if (!wanted.size || wanted.size !== expected.length || actual.length !== expected.length
+      || actual.some(id => !id || !wanted.delete(id))) {
+    throw new Error(`Search publication incomplete: ${what}`);
+  }
 }
 
-async function resolveScopedProductKeys(jobs) {
-  const productKeys = dedupe(
-    jobs.filter((job) => job.scope_json?.entity_type === 'product').map((job) => job.scope_json?.entity_id),
-  );
-  const offerIds = dedupe(
-    jobs.filter((job) => job.scope_json?.entity_type === 'offer').map((job) => job.scope_json?.entity_id),
-  );
-  const skuKeys = dedupe(
-    jobs.filter((job) => job.scope_json?.entity_type === 'sku').map((job) => job.scope_json?.entity_id),
-  );
-  const result = await query(
-    `
-      SELECT product_key FROM catalog_products WHERE product_key = ANY($1::text[])
-      UNION
-      SELECT product_key FROM catalog_offers WHERE offer_id = ANY($2::text[])
-      UNION
-      SELECT product_key FROM catalog_skus WHERE sku_key = ANY($3::text[])
-    `,
-    [productKeys, offerIds, skuKeys],
-  );
-  return dedupe((result.rows || []).map((row) => row.product_key));
+async function verifyClaim({ jobIds, workerId }, run, finish = false) {
+  // NOW() is the start of the transaction. Lease validity needs the wall clock.
+  const filter = `target = 'search_index' AND job_id = ANY($1::text[]) AND status = 'processing'
+    AND claimed_by = $2 AND lease_until > clock_timestamp()`;
+  const sql = finish ? `UPDATE commerce_index_publication_jobs
+    SET status = 'completed', error_message = NULL, published_at = clock_timestamp(),
+        claimed_by = NULL, claimed_at = NULL, lease_until = NULL, updated_at = clock_timestamp()
+    WHERE ${filter} RETURNING job_id` :
+    `SELECT job_id FROM commerce_index_publication_jobs WHERE ${filter} FOR UPDATE`;
+  const result = await run(sql, [jobIds, workerId]);
+  requireExact(result.rows.map(row => row.job_id), jobIds, 'lost or expired claim');
 }
 
-async function resolveGroupProductRows(productKeys) {
-  const result = await query(
-    `
-      WITH changed_groups AS (
-        SELECT DISTINCT pil.sellable_item_group_id
-        FROM catalog_products cp
-        JOIN pdp_identity_listing pil
+async function resolveScopedProductKeys(jobs, run = query) {
+  const jobIds = jobs.map(job => job.job_id);
+  // Bind each job to its original immutable field change and its current
+  // consented catalog source. A resolved sibling cannot cover a failed job.
+  const result = await run(`
+    SELECT j.job_id, cp.product_key
+    FROM commerce_index_publication_jobs j
+    JOIN commerce_index_field_changes c ON c.change_id = j.change_id AND c.merchant_id = j.merchant_id
+      AND c.entity_type = j.scope_json->>'entity_type' AND c.entity_id = j.scope_json->>'entity_id'
+      AND c.field_path = j.scope_json->>'field_path' AND c.source_system = j.scope_json->>'source_system'
+      AND c.review_required IS FALSE
+    LEFT JOIN catalog_offers o ON c.entity_type = 'offer' AND o.offer_id = c.entity_id AND o.merchant_id = j.merchant_id
+    LEFT JOIN catalog_skus s ON c.entity_type = 'sku' AND s.sku_key = c.entity_id AND s.merchant_id = j.merchant_id AND s.suppressed_at IS NULL
+    JOIN catalog_products cp ON cp.merchant_id = j.merchant_id
+      AND cp.product_key = CASE c.entity_type WHEN 'product' THEN c.entity_id WHEN 'offer' THEN o.product_key
+                                              WHEN 'sku' THEN s.product_key END
+    JOIN commerce_index_sources src ON src.source_id = c.source_id AND src.merchant_id = cp.merchant_id
+    WHERE j.job_id = ANY($1::text[]) AND cp.suppressed_at IS NULL AND ${sourcePolicy}
+    FOR SHARE OF cp, src, c`, [jobIds]);
+  requireExact(result.rows.map(row => row.job_id), jobIds, 'unresolved or unauthorized job');
+  if (result.rows.some(row => !row.product_key)) throw new Error('Missing canonical product');
+  return dedupe(result.rows.map(row => row.product_key));
+}
+
+// A split or merge can affect both the old and the new groups. Follow both
+// sets to closure, refusing an oversized or unresolved component as a unit.
+async function resolvePublishedMembershipRepair(initialKeys, run = query) {
+  const keys = new Set(initialKeys);
+  const prior = new Set();
+  for (let depth = 0; depth < 8; depth++) {
+    const { rows } = await run(`
+      WITH changed AS (
+        SELECT cp.merchant_id || ':' || cp.source_product_id AS ref, pil.sellable_item_group_id AS gid
+        FROM catalog_products cp JOIN pdp_identity_listing pil
           ON pil.source_listing_ref = cp.merchant_id || ':' || cp.source_product_id
         WHERE cp.product_key = ANY($1::text[])
-          AND COALESCE(pil.sellable_item_group_id, '') <> ''
-      ), affected_products AS (
-        SELECT product_key FROM catalog_products WHERE product_key = ANY($1::text[])
+      ), affected_refs AS (
+        SELECT pil.source_listing_ref AS ref
+          FROM pdp_identity_listing pil WHERE pil.sellable_item_group_id IN (SELECT gid FROM changed)
         UNION
-        SELECT cp.product_key
-        FROM catalog_products cp
-        JOIN pdp_identity_listing pil
-          ON pil.source_listing_ref = cp.merchant_id || ':' || cp.source_product_id
-        JOIN changed_groups cg ON cg.sellable_item_group_id = pil.sellable_item_group_id
+        SELECT m.source_ref FROM commerce_index_search_memberships m
+          WHERE m.document_id IN (SELECT document_id FROM commerce_index_search_memberships
+                                   WHERE source_ref IN (SELECT ref FROM changed))
       )
-      SELECT cp.product_key, cp.merchant_id, cp.platform, cp.source_product_id,
-             cp.title, cp.description, cp.brand, cp.product_type, cp.category,
-             cp.canonical_url, cp.image_url, cp.product_payload, cp.content_key,
-             cp.pivota_signature_id, cp.updated_at,
-             COALESCE(
-               jsonb_agg(
-                 jsonb_build_object(
-                   'offer_id', co.offer_id, 'sku_key', co.sku_key, 'offer_mode', co.offer_mode,
-                   'availability', co.availability, 'inventory_quantity', co.inventory_quantity,
-                   'currency', co.currency, 'list_price', co.list_price,
-                   'merchant_effective_price', co.merchant_effective_price,
-                   'offer_payload', co.offer_payload${noDefaultMarketEnabled() ? ", 'column_market', co.market" : ''}
-                 ) ORDER BY co.offer_id
-               ) FILTER (WHERE co.offer_id IS NOT NULL),
-               '[]'::jsonb
-             ) AS offers
+      SELECT a.ref, cp.product_key, m.document_id
+        FROM affected_refs a
+        LEFT JOIN catalog_products cp ON cp.merchant_id = split_part(a.ref, ':', 1)
+         AND cp.source_product_id = substr(a.ref, strpos(a.ref, ':') + 1)
+        LEFT JOIN commerce_index_search_memberships m ON m.source_ref = a.ref
+      LIMIT 5001`, [[...keys]]);
+    const before = keys.size;
+    if (!rows.length || rows.length > MAX_LISTINGS || new Set(rows.map(row => row.ref)).size !== rows.length) {
+      throw new Error('Unresolved or oversized publication group');
+    }
+    for (const row of rows) {
+      if (!row.product_key) throw new Error('Unresolved prior membership');
+      keys.add(row.product_key);
+      if (row.document_id) prior.add(row.document_id);
+    }
+    if (before === keys.size) {
+      requireExact(rows.map(row => row.product_key), [...keys], 'incomplete publication group');
+      return { productKeys: [...keys], priorDocumentIds: [...prior] };
+    }
+    if (keys.size > MAX_LISTINGS) break;
+  }
+  throw new Error('Publication group expansion exceeded its bounds');
+}
+
+async function resolveGroupProductRows(productKeys, run = query, strict = false) {
+  const result = await run(`
+    SELECT cp.product_key, cp.merchant_id, cp.platform, cp.source_product_id,
+           cp.title, cp.description, cp.brand, cp.product_type, cp.category,
+           cp.canonical_url, cp.image_url, cp.product_payload, cp.content_key,
+           cp.pivota_signature_id, cp.updated_at, pil.source_listing_ref,
+           COALESCE((
+             SELECT jsonb_agg(
+               jsonb_build_object(
+                 'offer_id', co.offer_id, 'sku_key', co.sku_key, 'offer_mode', co.offer_mode,
+                 'availability', co.availability, 'inventory_quantity', co.inventory_quantity,
+                 'currency', co.currency, 'list_price', co.list_price,
+                 'merchant_effective_price', co.merchant_effective_price,
+                 'offer_payload', co.offer_payload${strict || noDefaultMarketEnabled() ? ", 'column_market', co.market" : ''}
+               ) ORDER BY co.offer_id
+             ) FROM (
+               SELECT o.* FROM catalog_offers o
+               JOIN catalog_skus sk ON sk.sku_key = o.sku_key AND sk.product_key = o.product_key
+                 AND sk.merchant_id = o.merchant_id AND sk.suppressed_at IS NULL
+               WHERE o.product_key = cp.product_key AND o.merchant_id = cp.merchant_id
+                 AND o.excluded_by_admission_id IS NULL
+                 AND public.seller_exclusion_for_offer(o.source_domain, o.offer_payload, o.currency, o.product_key, o.merchant_id) IS NULL
+                 AND public.seller_exclusion_for_row(cp.source_domain, cp.brand, o.market, o.merchant_id) IS NULL
+                 AND o.suppressed_at IS NULL AND COALESCE(o.merchant_effective_price, o.list_price) > 0
+               FOR SHARE OF o, sk
+             ) co
+           ), '[]'::jsonb) AS offers
       FROM catalog_products cp
-      LEFT JOIN catalog_offers co ON co.product_key = cp.product_key
-      WHERE cp.product_key IN (SELECT product_key FROM affected_products)
-      GROUP BY cp.product_key, cp.merchant_id, cp.platform, cp.source_product_id,
-               cp.title, cp.description, cp.brand, cp.product_type, cp.category,
-               cp.canonical_url, cp.image_url, cp.product_payload, cp.content_key,
-               cp.pivota_signature_id, cp.updated_at
-    `,
-    [productKeys],
-  );
-  return result.rows || [];
+      JOIN commerce_index_sources src ON src.merchant_id = cp.merchant_id AND ${sourcePolicy}
+      JOIN catalog_row_trust crt ON crt.subject_type = 'product' AND crt.subject_key = cp.product_key
+        AND crt.serving_decision = 'public'
+      JOIN pdp_identity_listing pil ON pil.source_listing_ref = crt.source_listing_ref
+        AND pil.source_listing_ref = cp.merchant_id || ':' || cp.source_product_id
+      WHERE cp.product_key = ANY($1::text[]) AND cp.suppressed_at IS NULL
+        AND cp.excluded_by_admission_id IS NULL
+        AND public.seller_exclusion_for_product(cp.source_domain, cp.brand, cp.merchant_id) IS NULL
+      ORDER BY cp.product_key
+      FOR SHARE OF cp, src, crt, pil`, [productKeys]);
+  if (strict) requireExact(result.rows.map(row => row.product_key), productKeys, 'missing group publication rights');
+  return result.rows;
 }
 
-async function resolvePublishedMembershipRepair(productKeys) {
-  const sourceRefsResult = await query(
-    `SELECT merchant_id || ':' || source_product_id AS source_ref
-       FROM catalog_products
-      WHERE product_key = ANY($1::text[])`,
-    [productKeys],
-  );
-  const changedSourceRefs = dedupe((sourceRefsResult.rows || []).map((row) => row.source_ref));
-  if (!changedSourceRefs.length) return { priorDocumentIds: [], productKeys: [] };
-  const priorDocuments = await query(
-    `SELECT DISTINCT document_id
-       FROM commerce_index_search_memberships
-      WHERE source_ref = ANY($1::text[])`,
-    [changedSourceRefs],
-  );
-  const priorDocumentIds = dedupe((priorDocuments.rows || []).map((row) => row.document_id));
-  if (!priorDocumentIds.length) return { priorDocumentIds, productKeys: [] };
-  const priorSourceRefs = await query(
-    `SELECT source_ref
-       FROM commerce_index_search_memberships
-      WHERE document_id = ANY($1::text[])`,
-    [priorDocumentIds],
-  );
-  const sourceRefs = dedupe((priorSourceRefs.rows || []).map((row) => row.source_ref));
-  if (!sourceRefs.length) return { priorDocumentIds, productKeys: [] };
-  const priorProducts = await query(
-    `SELECT product_key
-       FROM catalog_products
-      WHERE merchant_id || ':' || source_product_id = ANY($1::text[])`,
-    [sourceRefs],
-  );
-  return {
-    priorDocumentIds,
-    productKeys: dedupe((priorProducts.rows || []).map((row) => row.product_key)),
-  };
+async function replacePublishedMemberships({ priorDocumentIds, memberships }, run) {
+  if (priorDocumentIds.length) {
+    await run('DELETE FROM commerce_index_search_memberships WHERE document_id = ANY($1::text[])', [priorDocumentIds]);
+  }
+  const refs = memberships.flatMap(entry => entry.source_refs);
+  const docIds = memberships.flatMap(entry => entry.source_refs.map(() => entry.doc_id));
+  const { rows } = await run(`
+    INSERT INTO commerce_index_search_memberships (source_ref, document_id, updated_at)
+    SELECT source_ref, document_id, clock_timestamp()
+    FROM UNNEST($1::text[], $2::text[]) AS t(source_ref, document_id)
+    RETURNING source_ref, document_id`, [refs, docIds]);
+  requireExact(rows.map(row => row.source_ref), refs, 'membership write');
+  const expected = new Map(refs.map((ref, i) => [ref, docIds[i]]));
+  if (rows.some(row => row.document_id !== expected.get(row.source_ref))) throw new Error('Incorrect group assignment');
 }
 
-async function replacePublishedMemberships({ priorDocumentIds = [], memberships = [] }) {
-  const documentIds = dedupe(priorDocumentIds);
-  if (documentIds.length) {
-    await query(
-      `DELETE FROM commerce_index_search_memberships WHERE document_id = ANY($1::text[])`,
-      [documentIds],
-    );
+// A client crash after a remote write must survive the SQL rollback. Commit
+// a claim first. A later drain cannot guess which documents reached the
+// remote index, even if a source has since moved to a different group.
+async function claimExclusive(workerId, limit, run) {
+  const lock = await run("SELECT pg_try_advisory_xact_lock(hashtextextended('pivota:catalog-search-drain', 0)) AS acquired");
+  if (lock.rows[0]?.acquired !== true) return null;
+  const prior = await run(`
+    SELECT lease_until > clock_timestamp() AS active
+    FROM commerce_index_publication_jobs WHERE target = 'search_index' AND status = 'processing'
+    ORDER BY lease_until NULLS FIRST LIMIT 1`);
+  if (prior.rows.length) {
+    if (prior.rows[0].active) return null;
+    throw new Error('Expired search publication requires reconciliation');
   }
-  const sourceRefs = [];
-  const nextDocumentIds = [];
-  for (const membership of memberships || []) {
-    const documentId = String(membership?.doc_id || '').trim();
-    for (const sourceRef of dedupe(membership?.source_refs)) {
-      sourceRefs.push(sourceRef);
-      nextDocumentIds.push(documentId);
-    }
-  }
-  if (!sourceRefs.length) return 0;
-  const result = await query(
-    `INSERT INTO commerce_index_search_memberships (source_ref, document_id, updated_at)
-     SELECT source_ref, document_id, NOW()
-       FROM UNNEST($1::text[], $2::text[]) AS t(source_ref, document_id)
-     ON CONFLICT (source_ref) DO UPDATE
-       SET document_id = EXCLUDED.document_id, updated_at = EXCLUDED.updated_at`,
-    [sourceRefs, nextDocumentIds],
-  );
-  return Number(result.rowCount || sourceRefs.length);
+  return claimBatch({ workerId, limit }, run);
 }
 
-async function deleteStaleDocuments({ documentIds = [], currentDocumentIds = [], config, httpClient = axios }) {
-  const current = new Set(dedupe(currentDocumentIds));
-  const stale = dedupe(documentIds).filter((documentId) => !current.has(documentId));
-  if (!stale.length) return 0;
-  const response = await httpClient.post(
-    `${config.base_url}/${encodeURIComponent(config.index_name)}/_delete_by_query?conflicts=proceed&refresh=true`,
-    { query: { ids: { values: stale } } },
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(config.api_key ? { Authorization: `ApiKey ${config.api_key}` } : {}),
-      },
-    },
-  );
-  if (response?.data?.timed_out === true || (response?.data?.failures || []).length) {
-    throw new Error('OpenSearch stale-document deletion was incomplete');
-  }
-  return Number(response?.data?.deleted || 0);
+async function drain({ jobs, claim, config, run, httpClient, beforeWrite }) {
+  await verifyClaim(claim, run);
+  const keys = await resolveScopedProductKeys(jobs, run);
+  const { productKeys, priorDocumentIds } = await resolvePublishedMembershipRepair(keys, run);
+  const rows = await resolveGroupProductRows(productKeys, run, true);
+  const sourceRefs = rows.map(row => row.source_listing_ref);
+  const result = await backfillCatalogServingIndex({
+    limit: rows.length, includeNonPublic: true, refresh: true, strictPublication: true,
+    queryFn: run, ...(noDefaultMarketEnabled() ? { market: '*' } : {}),
+  }, {
+    fetchBackfillProductsFn: async () => buildSourceRows(rows, true),
+    bulkUpsertFn: docs => publishDocuments({
+      docs, priorDocumentIds, sourceRefs, config, httpClient,
+      verifyOwner: async () => { await verifyClaim(claim, run); beforeWrite(); },
+    }),
+  });
+  const memberships = result.document_memberships;
+  if (result.source !== 'opensearch_compatible' || !Array.isArray(memberships)
+      || !memberships.length || result.indexed !== memberships.length) throw new Error('Incomplete index receipts');
+  requireExact(memberships.flatMap(entry => entry.source_refs), sourceRefs, 'source coverage');
+  await replacePublishedMemberships({ priorDocumentIds, memberships }, run);
+  await verifyClaim(claim, run, true);
+  return { claimed: jobs.length, completed: jobs.length, product_keys: productKeys,
+    indexed: result.indexed, stale_documents_retired: result.retired };
 }
 
-async function main(argv = process.argv.slice(2)) {
-  if (!enabled(process.env[APPLY_ENV])) {
-    throw new Error(`${APPLY_ENV}=true is required; refusing to claim or complete search publication jobs`);
-  }
+async function main(argv = process.argv.slice(2), { acquire = withClient, httpClient } = {}) {
+  if (!enabled(process.env[APPLY_ENV])) throw new Error(`${APPLY_ENV}=true is required`);
   const config = getCatalogServingIndexConfig(process.env);
-  if (!config.enabled) {
-    throw new Error('Catalog Serving/OpenSearch is not configured; refusing to acknowledge search publication jobs');
+  if (!config.enabled) throw new Error('Catalog Serving/OpenSearch is not configured');
+  const endpoint = new URL(config.base_url);
+  if (process.env.CATALOG_SERVING_INDEX_DRAIN_ONLY !== '1' || process.env.CATALOG_SERVING_INDEX_NAME !== config.index_name
+      || !/^[a-z0-9][a-z0-9_.-]{0,254}$/.test(config.index_name)
+      || !config.api_key || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+      || endpoint.search || endpoint.hash) {
+    throw new Error('Search publication requires an explicit, authenticated, exclusive HTTPS index');
   }
-  const workerId = argValue(argv, 'worker-id', `search-ci-${process.pid}`);
+  const prefix = argValue(argv, 'worker-id', 'search-ci').slice(0, 64);
+  const workerId = `${prefix}-${randomUUID()}`;
   const limit = numberArg(argValue(argv, 'limit', '50'), 50, { min: 1, max: 500 });
-  const jobs = await claimBatch({ workerId, limit });
-  if (!jobs.length) return { claimed: 0, completed: 0 };
-  const jobIds = jobs.map((job) => job.job_id);
-  try {
-    const scopedProductKeys = await resolveScopedProductKeys(jobs);
-    if (!scopedProductKeys.length) throw new Error('search-index product resolution returned no canonical products');
-    const membershipRepair = await resolvePublishedMembershipRepair(scopedProductKeys);
-    const productKeys = dedupe([...scopedProductKeys, ...membershipRepair.productKeys]);
-    const rows = await resolveGroupProductRows(productKeys);
-    if (!rows.length) throw new Error('search-index group expansion returned no catalog rows');
-    const result = await backfillCatalogServingIndex(
-      // The drain publishes every market's rows. With CATALOG_SERVING_INDEX_NO_DEFAULT_MARKET_ENABLED on it must say
-      // so ('*'): each doc keeps its source's market and none is stamped US. Off: today's call, unchanged.
-      {
-        limit: rows.length,
-        includeNonPublic: true,
-        refresh: true,
-        ...(noDefaultMarketEnabled() ? { market: '*' } : {}),
-      },
-      { fetchBackfillProductsFn: async () => buildSourceRows(rows), queryFn: query },
-    );
-    if (result.source !== 'opensearch_compatible') {
-      throw new Error(`search-index publication did not reach OpenSearch: source=${result.source}`);
+  return acquire(async client => {
+    const run = client.query.bind(client);
+    async function transaction(begin, fn) {
+      await run(begin);
+      try {
+        await run("SET LOCAL lock_timeout = '1s'");
+        await run("SET LOCAL statement_timeout = '10s'");
+        await run("SET LOCAL idle_in_transaction_session_timeout = '20s'");
+        const result = await fn();
+        await run('COMMIT');
+        return result;
+      } catch (error) {
+        try { await run('ROLLBACK'); } catch { markClientForDestroy(client); }
+        throw error;
+      }
     }
-    const memberships = result.document_memberships || [];
-    const deleted = await deleteStaleDocuments({
-      documentIds: membershipRepair.priorDocumentIds,
-      currentDocumentIds: memberships.map((membership) => membership.doc_id),
-      config,
-    });
-    await replacePublishedMemberships({
-      priorDocumentIds: membershipRepair.priorDocumentIds,
-      memberships,
-    });
-    const completed = await finishBatch({ jobIds, workerId });
-    return {
-      claimed: jobs.length,
-      completed,
-      product_keys: productKeys,
-      indexed: result.indexed,
-      stale_documents_deleted: deleted,
-    };
-  } catch (error) {
-    await finishBatch({ jobIds, workerId, error: error?.message || String(error) });
-    throw error;
-  }
+    const jobs = await transaction('BEGIN ISOLATION LEVEL READ COMMITTED', () => claimExclusive(workerId, limit, run));
+    if (!jobs) return { claimed: 0, completed: 0, busy: true };
+    if (!jobs.length) return { claimed: 0, completed: 0 };
+    const claim = { jobIds: jobs.map(job => job.job_id), workerId };
+    let possiblyWritten = false;
+    try {
+      return await transaction('BEGIN ISOLATION LEVEL REPEATABLE READ', () => drain({
+        jobs, claim, config, run, httpClient, beforeWrite: () => { possiblyWritten = true; },
+      }));
+    } catch (error) {
+      // Only known pre-write failures may be retried automatically. Failed
+      // jobs have their own single-item turn in oldest-update order.
+      if (!possiblyWritten) {
+        await run(`UPDATE commerce_index_publication_jobs SET status = 'pending',
+            claimed_by = NULL, claimed_at = NULL, lease_until = NULL, updated_at = clock_timestamp(),
+            error_message = 'search_preflight_failed'
+          WHERE job_id = ANY($1::text[]) AND target = 'search_index' AND status = 'processing'
+            AND claimed_by = $2 AND lease_until > clock_timestamp()`, [claim.jobIds, workerId]);
+      }
+      throw error;
+    }
+  });
 }
 
 if (require.main === module) {
   main()
-    .then((result) => process.stdout.write(`${JSON.stringify(result)}\n`))
-    .catch((error) => { process.stderr.write(`${error.stack || error.message}\n`); process.exitCode = 1; })
+    .then(result => process.stdout.write(`${JSON.stringify(result)}\n`))
+    .catch(error => { process.stderr.write(`Search publication held (${error.code || 'incomplete'})\n`); process.exitCode = 1; })
     .finally(() => closePool().catch(() => {}));
 }
 
 module.exports = {
-  APPLY_ENV,
-  buildOffer,
-  buildSourceRows,
-  claimBatch,
-  finishBatch,
-  main,
-  deleteStaleDocuments,
-  replacePublishedMemberships,
-  resolvePublishedMembershipRepair,
-  resolveGroupProductRows,
-  resolveScopedProductKeys,
+  APPLY_ENV, buildOffer, buildSourceRows, main, verifyClaim,
+  replacePublishedMemberships, resolvePublishedMembershipRepair, resolveGroupProductRows, resolveScopedProductKeys,
 };
