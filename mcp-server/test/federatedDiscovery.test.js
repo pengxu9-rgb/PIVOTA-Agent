@@ -240,3 +240,20 @@ test("no broad results survive an unsuccessful primary or a scoped policy revoca
   await assert.rejects(f.run(scoped));
   assert.deepEqual(f.kinds(), ["base", "policy"]);
 });
+
+test("numeric shade and scale controls respect the primary budget parser in both configurations", async t => {
+  const setting = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const prior = process.env[setting];
+  t.after(() => {
+    if (prior === undefined) delete process.env[setting];
+    else process.env[setting] = prior;
+  });
+  for (const mode of ["0", "1"]) {
+    process.env[setting] = mode;
+    for (const query of ["Liquid Blush Serum • #01 Fig", "McLaren Senna Jada 1/32", "blush under $50"]) {
+      const f = fixture();
+      await f.run({ ...args, query });
+      assert.equal(f.kinds().includes("global"), mode === "1" && !query.includes("$"));
+    }
+  }
+});
