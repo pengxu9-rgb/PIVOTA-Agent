@@ -5,8 +5,11 @@ const {
 } = require('./intentLlm');
 const { injectPivotaAttributes, buildProductText, isToyLikeText } = require('./productTagger');
 const { isExternalSeedRow } = require('../externalSeedIdentity');
-const { requestedMarketOf } = require('../services/servingCurrencyGuard');
-const { exactProductRank, generalCatalogEnabled } = require('../services/catalogDiscovery');
+const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = require('../services/servingCurrencyGuard');
+const {
+  generalCatalogEnabled, firstCatalogPage, productSearchText, seedStatus,
+  specificProductText, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow,
+} = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
@@ -2002,6 +2005,16 @@ function isBeautyExactTitleLookupQuery(rawQuery = '', intent = null) {
     ((raw.match(/\b[A-Z][A-Za-z0-9'’+-]*\b/g) || []).length >= 2);
   if (hasStrongTitleSignal) return informativeTokens.length >= 1;
   return informativeTokens.length >= 2;
+}
+
+// The lookup heuristic also accepts capitalized categories such as
+// "Liquid Blush Serum". These still need normal category handling unless
+// a brand, model or shade independently identifies a specific reference.
+function specificBeautyTitle(rawQuery, intent) {
+  if (!isBeautyExactTitleLookupQuery(rawQuery, intent)) return false;
+  const first = String(rawQuery).toLowerCase().match(/[\p{L}\p{N}]+/u)?.[0];
+  return !!first && !BEAUTY_EXACT_TITLE_GENERIC_TOKENS.has(first) &&
+    !/^(?:liquid|blush|powder|matte|tinted|sheer|clear|nude|pink|red|brown|glow|natural|organic|water|light|deep|rich|spf\d*)$/.test(first);
 }
 
 function buildBeautyDiscoverySemanticContract({
@@ -4666,7 +4679,7 @@ async function buildFindProductsMultiContext({
     market: requestedMarketOf(payload, metadata),
     source: metadata?.source || search?.source || payload?.source,
   });
-  const searchQualityContract = buildSearchQualityContract({
+  const inferredQualityContract = buildSearchQualityContract({
     rawQuery: rawLatestUserQuery,
     conversationMessages: recentMessages,
     sessionRecentQueries,
@@ -4678,6 +4691,23 @@ async function buildFindProductsMultiContext({
     declaredTargetStepFamily:
       String(search?.target_step_family || search?.targetStepFamily || '').trim(),
   });
+  // A category inferred solely from a literal title is not a request for
+  // beauty advice. Keep declared contracts and all actual constraints.
+  const literalBeautyTitle = generalCatalogHop && inferredQualityContract?.target_domain === 'beauty' &&
+    !search.search_quality_contract && !metadata?.search_quality_contract &&
+    !search.semantic_contract && !metadata?.semantic_contract &&
+    !search.target_step_family && !search.targetStepFamily &&
+    productSearchText(rawLatestUserQuery) && firstCatalogPage(search) &&
+    (specificBeautyTitle(rawLatestUserQuery, { primary_domain: 'beauty' }) ||
+      specificProductText(rawLatestUserQuery, queryUnderstanding?.brand_candidates)) &&
+    !queryUnderstanding?.risk_flags?.length && !queryUnderstanding?.context_binding &&
+    !Object.values(queryUnderstanding?.hard_negatives || {}).some(Boolean) &&
+    !inferredQualityContract.hard_constraints?.exclusions?.length &&
+    !inferredQualityContract.soft_preferences?.concerns?.length &&
+    !inferredQualityContract.soft_preferences?.ingredient_tokens?.length &&
+    !inferredQualityContract.soft_preferences?.local_destination?.length &&
+    !inferredQualityContract.soft_preferences?.skin_type;
+  const searchQualityContract = literalBeautyTitle ? null : inferredQualityContract;
   const latestUserQuery = queryUnderstanding?.effective_query || rawLatestUserQuery;
   const recentQueries =
     queryUnderstanding?.context_scope === 'session_explicit'
@@ -5541,7 +5571,10 @@ async function buildFindProductsMultiContext({
   return { intent: replyIntent, adjustedPayload, rawUserQuery: latestUserQuery, expansion_meta: expansionMeta };
 }
 
-function applyFindProductsMultiPolicy({ response, intent, requestPayload, metadata, rawUserQuery, generalCatalogHop = false }) {
+function applyFindProductsMultiPolicy({
+  response, intent, requestPayload, metadata, rawUserQuery, generalCatalogHop = false,
+  confirmedCatalogPage = Array.isArray(response?.products),
+}) {
   const gateTrace = [];
   const pushGateTrace = (gateId, applied, decision, reason, costMsEstimate, queryClassValue = null) => {
     gateTrace.push({
@@ -5907,6 +5940,36 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
     40,
     queryClass,
   );
+  // Decide only after the actual risk, domain and constraint filters.
+  // Keep strict empties, partial upstream failures, scoped searches and
+  // previous decisions on their original paths. Only an explicit product
+  // reference may turn a complete page of unrelated candidates into a miss.
+  const catalogSearch = requestPayload?.search;
+  const catalogDecision = generalCatalogHop && generalCatalogEnabled() &&
+    !beautyDiscoveryMainline && !['scenario', 'mission', 'gift', 'non_shopping'].includes(queryClass) &&
+    confirmedCatalogPage && firstCatalogPage(catalogSearch) && productSearchText(rawQuery) &&
+    !seedStatus(response?.metadata) && eligibleCatalogResponse(response) &&
+    !metadata?.search_quality_contract_applied && !metadata?.semantic_contract &&
+    !catalogSearch?.category && !catalogSearch?.merchant_id && !catalogSearch?.merchant_ids?.length &&
+    !catalogSearch?.in_stock_only && !['price_min', 'price_max', 'min_price', 'max_price'].some(k => catalogSearch?.[k] != null) &&
+    !metadata?.search_decision?.decision_locked && !diversityDebug?.strict_empty;
+  const precise = catalogDecision && (specificBeautyTitle(rawQuery, intent) || specificProductText(rawQuery, [
+    ...brandEntities, ...(Array.isArray(metadata?.query_understanding?.brand_candidates)
+      ? metadata.query_understanding.brand_candidates : []),
+  ]));
+  const currency = catalogDecision && servingCurrencyFor({ payload: requestPayload, metadata });
+  const eligible = currency ? filtered.filter(row =>
+    isPricedInServingCurrency(row, currency) && eligibleCatalogRow(row)) : [];
+  const matches = eligible.filter(row => strongCatalogMatch(rawQuery, row));
+  const namedMatch = matches.length > 0;
+  // A nonmatching page may lose irrelevant rows during domain filtering.
+  // Never reinterpret a *filtered-out exact hit*, an entirely suppressed
+  // page or an unpriced row as evidence the requested product is missing.
+  const specificMiss = precise && currency && !namedMatch && Array.isArray(response?.products) &&
+    (response.status === 'success' || response.success === true) &&
+    (before === 0 ? !Number(response.total) : eligible.length > 0 && list.every(row =>
+      eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row)));
+  if (precise && (namedMatch || specificMiss)) filtered = matches;
   const scenarioDerivedAnchorActive =
     SEARCH_SCENARIO_ANCHOR_MODE === 'derived' &&
     ['scenario', 'mission'].includes(String(queryClass || ''));
@@ -5924,13 +5987,9 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
     anchorMode: postAnchorBasis.mode,
   });
 
-  // Only consider rows surviving the actual product, risk, market and
-  // constraint filters. A small set of explicit matches needs no clarification.
-  const namedMatch = generalCatalogHop && generalCatalogEnabled() &&
-    filtered.some(p => exactProductRank(rawQuery, p) > 0);
   const ambiguitySensitiveClass = isAmbiguitySensitiveQueryClass(queryClass);
   const clarifyEligible =
-    !namedMatch &&
+    !namedMatch && !specificMiss &&
     SEARCH_AMBIGUITY_GATE_ENABLED &&
     SEARCH_CLARIFY_ON_MEDIUM_AMBIGUITY &&
     ambiguitySensitiveClass;
@@ -6043,7 +6102,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
   );
 
   let clarification = null;
-  let finalDecision = 'products_returned';
+  let finalDecision = specificMiss ? 'empty' : 'products_returned';
   let clarifyBudgetExhausted = false;
   let contextFailOpenApplied = false;
   if (clarifyByAmbiguity) {
@@ -6177,7 +6236,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
   }
 
   const reasonCodes = new Set([...(filterReasonCodes || [])]);
-  if (intent?.ambiguity?.needs_clarification) {
+  if (!namedMatch && !specificMiss && intent?.ambiguity?.needs_clarification) {
     reasonCodes.add('NEEDS_CLARIFICATION');
     const scen = intent?.scenario?.name || '';
     if (scen === 'discovery') reasonCodes.add('CHITCHAT_ROUTED');
@@ -6450,7 +6509,11 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
     return [header, ...kitLines, ...qLines].join('\n');
   })();
 
-  const reply = toolFirstReply
+  // A literal product answer carries item evidence, or an empty list. A
+  // generic scenario script can ask for a budget or invent an unrelated need.
+  const reply = namedMatch || specificMiss
+    ? null
+    : toolFirstReply
     ? toolFirstReply
     : clarification &&
       String(intent?.scenario?.name || '').toLowerCase() === 'discovery' &&
@@ -6529,10 +6592,14 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
           hard_constraints: policySearchQualityContract.hard_constraints || {},
           soft_preferences: policySearchQualityContract.soft_preferences || {},
         },
-        search_quality_contract_applied: policySearchQualityContractApplied,
+        search_quality_contract_applied: policySearchQualityContractApplied ||
+          Boolean(generalCatalogHop && response?.metadata?.search_quality_contract_applied),
       }
     : {};
 
+  const priorDecision = response?.metadata?.search_decision;
+  const protectedDecision = generalCatalogHop && priorDecision &&
+    !eligibleCatalogResponse({ metadata: { search_decision: priorDecision } }) ? priorDecision : null;
   const responsePayload = {
     ...augmented,
     ...(mergedMetadata !== existingMeta
@@ -6554,7 +6621,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
             brand_query_bypass_ambiguity: Boolean(brandQueryBypassAmbiguity),
             ...policyQueryUnderstandingMetadata,
             ...policySearchQualityMetadata,
-            search_decision: {
+            search_decision: protectedDecision || {
               query_class: queryClass,
               query_semantic_class: querySemanticClass,
               brand_query_detected: Boolean(brandQueryDetected),
@@ -6566,6 +6633,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
               clarify_triggered: Boolean(clarification),
               strict_empty_triggered: Boolean(strictEmptyByAmbiguity),
               final_decision: finalDecision,
+              ...(namedMatch || specificMiss ? { catalog_match: namedMatch ? 'named' : 'specific_miss' } : {}),
               query_understanding_decision: policyQueryUnderstanding?.decision || null,
               domain_condenser: domainCondenserResult?.debug || null,
               post_quality: postQuality,
@@ -6601,7 +6669,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
             brand_query_bypass_ambiguity: Boolean(brandQueryBypassAmbiguity),
             ...policyQueryUnderstandingMetadata,
             ...policySearchQualityMetadata,
-            search_decision: {
+            search_decision: protectedDecision || {
               query_class: queryClass,
               query_semantic_class: querySemanticClass,
               brand_query_detected: Boolean(brandQueryDetected),
@@ -6613,6 +6681,7 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
               clarify_triggered: Boolean(clarification),
               strict_empty_triggered: Boolean(strictEmptyByAmbiguity),
               final_decision: finalDecision,
+              ...(namedMatch || specificMiss ? { catalog_match: namedMatch ? 'named' : 'specific_miss' } : {}),
               query_understanding_decision: policyQueryUnderstanding?.decision || null,
               domain_condenser: domainCondenserResult?.debug || null,
               post_quality: postQuality,

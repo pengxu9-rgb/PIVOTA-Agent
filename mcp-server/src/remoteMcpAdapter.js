@@ -96,10 +96,23 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value) }));
           return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
         } catch (error) {
-          const result = marked(toToolError(error));
+          const formatted = toToolError(error);
+          // Preserve typed catalog failures through hosts that otherwise
+          // infer an invalid argument from a text-only tool error. Mirror only
+          // the existing curated code and retry bit, never exception details.
+          const fields = toolErrorFieldsOf(formatted);
+          if (params.name === "search_catalog" &&
+              ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"].includes(fields.error_code)
+              && typeof fields.error_retriable === "boolean") {
+            formatted.structuredContent = {
+              error_code: fields.error_code, retriable: fields.error_retriable,
+              error: { code: fields.error_code, retriable: fields.error_retriable },
+            };
+          }
+          const result = marked(formatted);
           noteToolCall(observe, () => ({
             tool_registered: !(error instanceof UnknownToolError),
-            ...toolErrorFieldsOf(result),
+            ...fields,
             ...describeToolError(error),
             ...describeToolErrorReason(error),
           }));

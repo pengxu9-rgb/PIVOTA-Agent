@@ -1,5 +1,6 @@
 // Outside both shared caches. A request is enrolled only by the verified
 // identity available on this invocation. Host credentials never reach a source.
+import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { AGENT_ID_RE, servedAgentIdOf, serveAgentIds } from "./globalCatalogServeDoor.js";
 import { pageKeyOf } from "./recallBroker.js";
 import { recallAgentIds } from "./recallServeDoor.js";
@@ -97,7 +98,8 @@ function planOf(args, dialect, grant) {
   const sellerHost = shops ? domain(shops[0]) : !ucp && Object.hasOwn(args, "store_domain") ? domain(args.store_domain) : undefined;
   const enriched = brand && !query.toLowerCase().startsWith(brand.toLowerCase() + " ") &&
     query.toLowerCase() !== brand.toLowerCase() ? cleanText(brand + " " + query) : query;
-  if (!enriched || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
+  if (!enriched || !discovery.productSearchText(query) || !discovery.productSearchText(enriched)
+    || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
   if (scoped && !grant.shopify) reject();
   return { query, enriched, sellerHost, market, currency, brand, scoped, primaryArgs,
     limit: Math.min(native.page_size || 10, 10) };
@@ -151,14 +153,8 @@ function sourceBudget(maxMs) {
 }
 
 function isSuccessful(value) {
-  return obj(value) && (Array.isArray(value.products) ||
-    (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)))
-    && value.success !== false && value.ok !== false && !value.error && !value.isError
-    && (!value.status || ["success", "ok"].includes(value.status))
-    && (!value.ucp || value.ucp.status === "success")
-    && !value.messages?.some?.(m => m?.type === "error")
-    && ![value.metadata?.upstream_status, value.metadata?.proxy_search_fallback?.upstream_status,
-      value.metadata?.route_health?.upstream_status].some(s => Number(s) >= 400);
+  return primaryAllowsSupplement(value) && (Array.isArray(value.products) ||
+    (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)));
 }
 
 function scopedAnswer(value) {

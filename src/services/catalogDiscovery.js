@@ -1,6 +1,7 @@
 'use strict';
 
-const { generalCatalogEnabled } = require('../findProductsMulti/intent');
+const { generalCatalogEnabled, parseBudgetToPriceConstraint } = require('../findProductsMulti/intent');
+const { MAX_QUERY_LENGTH, scrubQuery, hasSensitiveCatalogText, hasProductWords } = require('./catalogSearchQuery');
 
 // These deployments are independent. Routing must never grant permission to
 // return the plain listing URL, and neither switch is a client argument.
@@ -46,15 +47,49 @@ function terms(value) {
   return value.slice(0, 512).normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[./]\p{N}+)?/gu) || [];
 }
 
+// Advice, personal questions and exclusions belong with the intent owner.
+// A negative search must never become a positive match for an excluded term.
+const contextualText = [
+  /^(?:is|are|does|do|would|can|may|will|what|where|when|who)\b/i,
+  /\b(?:recommend(?:ed|ations?|ing)?|suggest(?:ions?)?|compare|versus|vs|best|better|alternatives?|reviews?|how|which|why|should|routine|advice|compatible|instead)\b/i,
+  /\b(?:i|me|my|our|your|without|excluding|except|avoid|no|not|non[- ]comedogenic|free)\b|(?:^|\s)-[\p{N}\p{L}]/iu,
+  /\b(?:safe(?:ty)?|allerg(?:y|ies|ic)|hypoallergenic|sensitive|irritation|contraindications?|pregnan(?:cy|t)|nursing|breastfeeding|ingredients?|drug interactions?)\b/i,
+  /\b(?:treat(?:ment|ing)?|medicine|medication|diagnosis|prescription|dosage|doses?|symptoms?|rash|dermatitis|eczema|rosacea|acne|anxiety|diabetes|depression)\b/i,
+  /\bfor (?:a|an|the|my|oily|dry|sensitive|itchy|mature|normal|combination|damaged|irritated|skin|redness|face|wrinkles)\b/i,
+  /适合|適合|过敏|過敏|敏感|孕妇|孕婦|怀孕|懷孕|治疗|治療|成分|推荐|推薦|不含|如何|比較|比较|사용법|추천|성분|임산부|おすすめ|妊娠|アレルギー/u,
+];
+
+// A literal search can include a size, shade or model. This routing check
+// grants no permission to contact another source.
+function productSearchText(query) {
+  if (typeof query !== 'string' || query.length > MAX_QUERY_LENGTH || /\p{C}/u.test(query)) return false;
+  const { text, redactions } = scrubQuery(query);
+  return !redactions && !hasSensitiveCatalogText(text) && hasProductWords(text) &&
+    /\p{L}/u.test(text) && !/[?<>@=\\]|\bhttps?:/iu.test(text) &&
+    !parseBudgetToPriceConstraint(text, { requireMarker: true }) && !contextualText.some(re => re.test(text));
+}
+
+function firstCatalogPage(search) {
+  return (search?.page == null || [1, '1'].includes(search.page)) &&
+    (search?.offset == null || [0, '0'].includes(search.offset)) &&
+    !search?.cursor && !search?.page_token && !search?.pageToken && !search?.pagination;
+}
+
 // Use the general product index for unconstrained product names, even if a
 // cosmetics term occurs in them. Leave advice, ingredient and scope contracts
 // with their dedicated paths. The caller verifies the private search hop.
 function generalCatalogSearch(search, beautyLike) {
   if (!generalCatalogEnabled() || !search || search.merchant_id || search.merchant_ids?.length || search.category ||
       (search.catalog_surface && search.catalog_surface !== 'all') ||
-      search.search_quality_contract || search.semantic_contract || search.in_stock_only === true ||
+      search.search_quality_contract || search.semantic_contract ||
       search.min_price != null || search.max_price != null ||
       search.price_min != null || search.price_max != null) return false;
+  if (!firstCatalogPage(search) || !productSearchText(search.query) ||
+      search.semanticContract || search.searchQualityContract || search.merchantId || search.merchantIds?.length ||
+      search.target_step_family || search.targetStepFamily || search.semantic_family || search.concern_class ||
+      search.brand || search.store_domain || search.filters || search.inStockOnly || search.in_stock_only ||
+      (search.catalogSurface && search.catalogSurface !== 'all') ||
+      (search.commerce_surface && search.commerce_surface !== 'all')) return false;
   const words = terms(search.query);
   if (!words.length) return false;
   if (!beautyLike) return true;
@@ -62,9 +97,23 @@ function generalCatalogSearch(search, beautyLike) {
     /^(?:for|without|with|best|recommend|compare|versus|vs|under|free|how|should|sensitive)$/.test(w));
 }
 
-// Rank explicit whole product names, never infer variants, prices or stock.
-// All option tokens must come from the same variant. Numeric tokens keep
-// leading zeros, so a model or shade number cannot match another by prefix.
+// All tokens of a coded shade must occur together and on one selectable
+// option. Do not combine values from different variants, captions and titles.
+// When a seller provided selected options, a contradictory title cannot win.
+function optionLabels(variant) {
+  const attrs = variant?.variant_attributes || variant;
+  const options = attrs?.selected_options ?? variant?.selected_options;
+  if (options == null || (Array.isArray(options) && options.length === 0)) {
+    return [attrs?.title || variant?.title].filter(Boolean);
+  }
+  if (!Array.isArray(options) || options.length > 8 ||
+      options.some(o => typeof o?.value !== 'string' || !o.value.trim())) return [];
+  return options.map(o => o.value);
+}
+
+// 3 indicates a whole title, optionally with the brand or an exact variant.
+// 2 is a contiguous title phrase or a complete reordered model name. Loose
+// matches are ordering hints only. Nothing here assigns a selected variant.
 function exactProductRank(query, row) {
   const q = terms(query);
   if (q.length < 2 || !row) return 0;
@@ -73,22 +122,97 @@ function exactProductRank(query, row) {
   const brand = terms(row.brand || row.vendor);
   const bases = [title, [...brand, ...title], [...title, ...brand]];
   const key = q.join(' ');
-  if (bases.some(tokens => tokens.join(' ') === key)) return 3;
-  const fits = tokens => (' ' + tokens.join(' ') + ' ').includes(' ' + key + ' ');
-  const partial = bases.some(fits);
+  const includes = (tokens, phrase) => (' ' + tokens.join(' ') + ' ').includes(' ' + phrase + ' ');
+  const codes = (query.normalize('NFKC').match(/#\d+[\p{L}\p{N}]*(?:\s+[\p{L}\p{M}]+)?/gu) || [])
+    .map(code => terms(code).join(' '));
   const variants = Array.isArray(row.variants) ? row.variants : [];
+  if (codes.length && variants.length > 100) return 0;
+  const whole = bases.some(tokens => tokens.join(' ') === key);
+  if (whole && !codes.length) return 3;
   for (const v of variants.slice(0, 100)) {
-    const attrs = v?.variant_attributes || v;
-    const options = Array.isArray(attrs?.selected_options)
-      ? attrs.selected_options.slice(0, 8).map(o => typeof o?.value === 'string' ? o.value : '').join(' ') : '';
-    for (const label of [attrs?.title, options]) {
-      const option = terms(label);
-      if (option.length && bases.some(tokens => [...tokens, ...option].join(' ') === key)) return 3;
-    }
+    if (v?.available === false || v?.in_stock === false || v?.available_for_sale === false ||
+        v?.availability?.available === false) continue;
+    const labels = optionLabels(v).map(terms).filter(tokens => tokens.length);
+    if (codes.length && !codes.every(code => labels.some(tokens => includes(tokens, code)))) continue;
+    if (whole || labels.some(option => bases.some(tokens => [...tokens, ...option].join(' ') === key)) ||
+        (labels.length && bases.some(tokens => [...tokens, ...labels.flat()].join(' ') === key))) return 3;
   }
-  if (partial) return 2;
+  if (codes.length && (variants.length || !codes.every(code => includes(title, code)))) return 0;
+  if (whole) return 3;
+  if (bases.some(tokens => includes(tokens, key))) return 2;
   const available = new Set([...title, ...brand]);
-  return new Set(q).size > 1 && q.every(t => available.has(t)) && title.some(t => q.includes(t)) ? 1 : 0;
+  if (new Set(q).size < 2 || !q.every(t => available.has(t)) || !title.some(t => q.includes(t))) return 0;
+  // A manufacturer can precede or follow a model. Require equality of the
+  // full token multiset, preserving fractions and repeated terms.
+  if (q.some(t => /\d/.test(t)) && q.length >= 3) {
+    const sorted = q.slice().sort().join(' ');
+    if (bases.some(tokens => tokens.slice().sort().join(' ') === sorted)) return 2;
+  }
+  return 1;
+}
+
+function eligibleCatalogRow(row) {
+  return !!row && row.in_stock !== false && row.available !== false &&
+    row.available_for_sale !== false && row.availability?.available !== false &&
+    !row.suppressed_at && !row.suppression_reason && !row.excluded_by_admission_id &&
+    row.serving_eligible !== false && !!terms(row.title || row.canonical_title || row.name).length;
+}
+
+const accessoryTerms = /^(?:for|compatible|fits?|replacement|accessories|accessory|parts?|refills?|cases?|covers?|holders?|lids?|straps?|stands?)$/i;
+
+function strongCatalogMatch(query, row) {
+  if (!eligibleCatalogRow(row)) return false;
+  const rank = exactProductRank(query, row);
+  if (rank < 2) return false;
+  if (rank === 3) return true;
+  // A short category phrase can describe a spare part or a compatibility
+  // target. Keep the normal clarification in the absence of stronger evidence.
+  const name = row.title || row.canonical_title || row.name;
+  const words = terms(query);
+  return words.length >= 3 && !terms(name).some(t => accessoryTerms.test(t) && !words.includes(t));
+}
+
+// A precise reference can legitimately miss the primary catalog. A broad
+// category, repeated search terms or the mere presence of a number cannot
+// establish that intent. The brand must also be in the original query.
+function specificProductText(query, brands = []) {
+  const words = terms(query);
+  if (words.length < 3 || new Set(words).size < 3) return false;
+  if (/(?:^|\s)#\d+[a-z]*\b|(?:^|\s)\d+\/\d+(?:\s|$)/i.test(query) ||
+      words.some(w => /^(?!spf|pa)[a-z]{1,8}\d{2,}[a-z]*$/i.test(w))) return true;
+  return brands.some(brand => {
+    const name = terms(brand);
+    return name.length && words.length >= name.length + 2 &&
+      words.slice(0, name.length).join(' ') === name.join(' ');
+  });
+}
+
+// Used both before the gateway decides whether a plain product title needs
+// clarification, and before a hosted caller considers another source. Never
+// reinterpret an earlier decision or a constraint as a successful empty page.
+// Callers check seedStatus separately as timeout recovery is source-specific.
+const ordinaryDecisions = new Set(['products_returned', 'empty', 'no_candidates']);
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function eligibleCatalogResponse(value) {
+  if (!record(value) || value.success === false || value.ok === false || value.market_assumed ||
+      value.error || value.isError || value.clarification ||
+      (value.status && !['success', 'ok'].includes(value.status)) ||
+      (value.ucp && value.ucp.status !== 'success') ||
+      (value.messages != null && (!Array.isArray(value.messages) ||
+        value.messages.some(m => !m || m.type !== 'info'))) ||
+      (value.safety && (!record(value.safety) || value.safety.contraindications_blocked?.length ||
+        value.safety.rules_applied?.length || (value.safety.risk_level && value.safety.risk_level !== 'info')))) return false;
+  const m = value.metadata;
+  for (const fields of [value, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision]) {
+    if (fields == null) continue;
+    if (!record(fields) || fields.decision_locked || fields.strict_empty_triggered || fields.strict_empty ||
+        fields.strict_empty_reason || fields.clarify_triggered || fields.failure_class || fields.degraded_reason ||
+        fields.search_quality_contract_applied || fields.pivot_contract_version || fields.low_quality_nonempty_detected ||
+        (fields.final_decision && !ordinaryDecisions.has(fields.final_decision)) ||
+        (fields.upstream_status != null && !(Number(fields.upstream_status) >= 200 && Number(fields.upstream_status) < 300))) return false;
+  }
+  return true;
 }
 
 function rankCatalogPage(query, products) {
@@ -116,5 +240,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, eligibleCatalogRow, strongCatalogMatch, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

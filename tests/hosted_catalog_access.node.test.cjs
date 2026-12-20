@@ -219,3 +219,56 @@ test('signed-in product names reach the general index with the service credentia
     });
   }
 });
+
+test('literal buyer product intent on the signed general lane precedes implicit beauty classification', async t => {
+  loopback(t, '1', '0');
+  delete process.env.RECALL_SERVE_AGENT_IDS;
+  for (const [query, products, decision, match] of [
+    ['Frostvale Liquid Blush Serum', [], 'empty', 'specific_miss'],
+    ['Frostvale Face Serum • #03 Plum', [], 'empty', 'specific_miss'],
+    ['Frostvale Liquid Blush Serum • #03 Plum', [
+      { title: 'Liquid Blush Serum', brand: 'Frostvale' }, { title: 'Plum Lip Balm', brand: 'Frostvale' },
+      { title: 'Liquid Blush Serum • #03 Plum', brand: 'Meadowvale' },
+    ], 'empty', 'specific_miss'],
+    ['Frostvale Daily Face Serum', [{ title: 'Daily Face Serum', brand: 'Frostvale' }], 'products_returned', 'named'],
+    ['Cobalt Racer 1/32', [{ title: 'Cobalt Racer 1/320' }], 'empty', 'specific_miss'],
+    ['Quillcast Night Racer 1/32', [{ title: 'Night Racer Quillcast 1/32' }], 'products_returned', 'named'],
+    ['Steel vessel', [{ title: 'Replacement lid for steel vessel' }], 'clarify', undefined],
+  ]) {
+    await t.test(query, async () => {
+      const requests = [];
+      nock('https://backend.example').persist().post('/agent/v2/products/search').query(true)
+        .reply((uri, body) => {
+          requests.push(body);
+          return [200, { success: true, status: 'success', products: products.map((p, i) => ({
+            canonical_title: p.title, brand: p.brand, product_id: 'sku_' + i,
+            offers: [{ merchant_id: 'm1', currency: 'USD', price: 21 }],
+          })), total: products.length }];
+        });
+      const result = await rpc(grant(other), query);
+      nock.cleanAll();
+      const meta = result.metadata;
+      const summary = JSON.stringify({ requests: requests.map(r => [r.query, r.catalog_surface]),
+        status: result.status, success: result.success, products: result.products?.map(p => p.title),
+        error: result.error, primary: meta?.primary_lane, final: meta?.search_decision?.final_decision,
+        locked: meta?.search_decision?.decision_locked, match: meta?.search_decision?.catalog_match,
+        why: meta?.search_decision?.query_class, quality: meta?.primary_quality_gate_passed });
+      assert.equal(requests[0]?.query, query, summary);
+      assert.equal(requests[0]?.catalog_surface, 'all', summary);
+      assert.equal(meta?.primary_lane, 'general_catalog', summary);
+      assert.notEqual(meta?.search_decision?.decision_locked, true, summary);
+      assert.equal(meta?.search_decision?.final_decision, decision, summary);
+      assert.equal(meta?.search_decision?.catalog_match, match, summary);
+      assert.equal(result.products?.length, decision === 'products_returned' ? 1 : 0, summary);
+      const { primaryAllowsSupplement } = await import('../mcp-server/src/catalogPrimaryDecision.js');
+      assert.equal(primaryAllowsSupplement(result), Boolean(match), summary);
+      if (match) assert.equal(result.reply ?? null, null);
+      if (decision === 'empty') {
+        assert.equal(result.clarification, undefined);
+        assert.equal(result.status, 'success', summary);
+        assert.notEqual(meta.strict_empty, true);
+        assert.equal(meta.strict_empty_reason, undefined);
+      }
+    });
+  }
+});

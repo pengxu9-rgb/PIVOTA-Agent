@@ -23,6 +23,7 @@ import { recentOrdersTool, listRecentOrders } from "./recentOrdersTool.js";
 import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
+import { carryPrimaryDecision } from "./catalogPrimaryDecision.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
@@ -798,8 +799,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // Keep the public response unchanged for unenrolled partial searches.
       if (op.id === "search_catalog" && options.federatedSearch !== true && discovery.seedStatus(value?.metadata)) return result;
       const status = op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
-      return status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
+      const shaped = status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
         status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : result;
+      return op.id === "search_catalog" ? carryPrimaryDecision(value, shaped) : shaped;
     };
 
     let resolveVariantsForThisCall = resolveDefaultVariants;

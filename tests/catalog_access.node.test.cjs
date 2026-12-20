@@ -56,6 +56,8 @@ function assertRefusal(result) {
   assert.equal(result?.isError, true, JSON.stringify(result)?.slice(0, 300));
   const error = JSON.parse(result.content[0].text).error;
   assert.equal(error.code, 'CATALOG_ACCESS_DENIED');
+  assert.equal(result.structuredContent.error_code, error.code);
+  assert.equal(result.structuredContent.retriable, false);
   assert.equal(error.retriable, false);
   assert.doesNotMatch(JSON.stringify(result), /fixture|clarification|Invalid API Key|products|private-response/i);
 }
@@ -210,6 +212,8 @@ test('REST and UCP report the same empty external timeout as MCP, without a clar
   assert.equal(ucp?.isError, true);
   const error = JSON.parse(ucp.content[0].text).error;
   assert.equal(error.code, 'CATALOG_SEARCH_TIMEOUT');
+  assert.equal(ucp.structuredContent.error.code, error.code);
+  assert.equal(ucp.structuredContent.retriable, true);
   assert.equal(error.retriable, true);
   upstream.done();
 });
