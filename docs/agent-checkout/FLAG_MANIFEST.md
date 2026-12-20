@@ -19,6 +19,7 @@ is worse than none.
 
 | Flag | Prod value | Gates | Notes |
 |---|---|---|---|
+| `MCP_OPEN_DISCOVERY_ENABLED` | Proposed, default off | Only `1` on the gateway enables the two isolated discovery paths, registration directory and independent limits. Existing public aliases receive telemetry only. Backend enables a separate discovery issuer and self-service registration independently. | Requires dedicated `MCP_OPEN_DISCOVERY_RESOURCE`, pinned issuer and both stores. No change to pilot or other source grants. See [rollout and rollback](../open-discovery.md). |
 | `MCP_GENERAL_CATALOG_SEARCH_ENABLED` | Unverified, default off | General catalog search routing, ranking and budget parsing | Exact `1` opts in. Check bare numbers and explicit budget phrases separately before rollout. No client enrollment. |
 | `AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED` | Unverified, default off | Eligible plain listing fields in gateway discovery answers | Exact `1` opts in. Independent of the backend switch. Disable gateway first to withdraw these fields. |
 | `AGENT_CHECKOUT_STRICT` | `1` | Master door: `/mcp` commerce surface + strict lanes | ON — the commerce MCP door is live |

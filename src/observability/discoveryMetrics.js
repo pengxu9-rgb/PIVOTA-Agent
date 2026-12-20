@@ -183,6 +183,27 @@ function getLastDiscoverySnapshot(surface = null) {
   return Object.fromEntries(Array.from(lastSnapshotBySurface.entries()).sort((a, b) => a[0].localeCompare(b[0])));
 }
 
+const openRequests = new Map();
+const openLatency = new Map();
+const openTiers = new Set(['anonymous', 'registered', 'legacy']);
+const openTools = new Set(['search_catalog', 'get_product', 'get_alternatives', 'read_storefront_product',
+  'get_intel', 'protocol']);
+const openOutcomes = new Set(['ok', 'empty', 'denied', 'invalid', 'unauthorized', 'caller_rate',
+  'caller_concurrency', 'tier_rate', 'tier_concurrency', 'global_rate', 'global_concurrency',
+  'configuration', 'identity', 'local_pressure', 'pool_pressure', 'clock', 'store',
+  'catalog_error', 'catalog_timeout', 'release_failed', 'unavailable']);
+const openBuckets = [25, 50, 100, 250, 500, 1000, 1500, 2000, 3000, 5000, 10000, Infinity];
+
+function observeOpenDiscovery(tier, tool, outcome, latencyMs) {
+  const labels = { tier: openTiers.has(tier) ? tier : 'other', tool: openTools.has(tool) ? tool : 'other' };
+  const result = openOutcomes.has(outcome) ? outcome : 'other';
+  incCounter(openRequests, { ...labels, outcome: result });
+  if (['ok', 'empty', 'catalog_error', 'catalog_timeout'].includes(result)) {
+    observeHistogram(openLatency, labels, latencyMs, openBuckets);
+  }
+  return { ...labels, outcome: result };
+}
+
 function renderDiscoveryMetricsPrometheus() {
   const lines = [];
   lines.push('# HELP discovery_feed_requests_total Total discovery feed requests by surface/status/strategy/source.');
@@ -217,10 +238,18 @@ function renderDiscoveryMetricsPrometheus() {
     LATENCY_BUCKETS_MS,
   );
 
+  if (openRequests.size) {
+    lines.push('# HELP open_discovery_total Discovery outcomes and separate lease release failures.');
+    lines.push('# TYPE open_discovery_total counter');
+    renderCounter(lines, 'open_discovery_total', openRequests);
+    renderHistogram(lines, 'open_discovery_latency_ms', 'Admitted discovery latency in ms.', openLatency, openBuckets);
+  }
   return `${lines.join('\n')}\n`;
 }
 
 function resetDiscoveryMetricsForTest() {
+  openRequests.clear();
+  openLatency.clear();
   requestsCounter.clear();
   latencyHistogramBySurface.clear();
   candidateHistogramByStage.clear();
@@ -230,6 +259,7 @@ function resetDiscoveryMetricsForTest() {
 }
 
 module.exports = {
+  observeOpenDiscovery,
   getLastDiscoverySnapshot,
   observeDiscoveryCandidateCount,
   observeDiscoveryFeedLatency,

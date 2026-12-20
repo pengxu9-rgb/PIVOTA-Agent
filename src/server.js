@@ -35565,6 +35565,8 @@ async function handlePublicReadMcp(req, res) {
   if (!isPublicReadMcpEnabled()) {
     return res.status(404).json({ error: 'not_found' });
   }
+  // Observe existing aliases without changing their admission, request or response.
+  openDiscovery.observePublicAlias(req, res);
   const contentLength = Number(req?.headers?.['content-length']);
   if (Number.isFinite(contentLength) && contentLength > PUBLIC_READ_MCP_MAX_BODY_BYTES) {
     return res.status(413).json({ error: 'payload_too_large' });
@@ -35615,6 +35617,9 @@ function runPublicReadMcpDispatch(req, res, toolCallRecorder) {
         const out = markSandboxRpcOutcome(await adapter.handleJsonRpc(
           withMcpToolCallObserver({ headers: req.headers || {}, body: req.body }, toolCallRecorder),
         ));
+        if (res.locals.openDiscoveryAlias && (out.body?.error || out.body?.result?.isError)) {
+          res.locals.openDiscoveryAlias.result = 'catalog_error';
+        }
         toolCallRecorder?.recordRpcResponse(out);
         logMcpToolCallPriceVerification(req, out);
         // finish() returns true when the heartbeat already committed the wire (slow path) and wrote the
@@ -39538,6 +39543,13 @@ const AURORA_CHATBOX_ORIGINS = new Set([
 // middleware and route; a no-op while AGENPAS_ENABLED is off or on any other host (src/agenpas/router.js).
 const agenpasHostGuard = require('./agenpas/router').createAgenpasHostGuard();
 app.use(agenpasHostGuard.front);
+
+// Parse the isolated discovery endpoints before the broad CORS and 10 MB
+// invoke parser. They have a separate, non-inflating 32 KiB JSON contract.
+const openDiscovery = require('./services/openDiscovery').createOpenDiscovery({
+  clientIp: clientIpFromRequest, publicEnabled: isPublicReadMcpEnabled, logger,
+});
+openDiscovery.mount(app);
 
 // Give this one read the portal's narrow, non-credentialed CORS rules before general CORS.
 if (require('./config/sandbox').isSandbox()) {
