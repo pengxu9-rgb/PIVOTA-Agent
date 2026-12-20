@@ -156,6 +156,29 @@ test('the rule itself is keyed on the canonical operation, for every dialect', (
 
 // ---- 1b. the UCP door is the SAME money surface, not a lookalike -------------------------------------------
 
+test('supplemental search declines ambiguous credentials without reading lazy distinct headers', () => {
+  const check = (rawHeaders, headers = { authorization: 'one' }) => {
+    let distinctRead = false;
+    const result = buildExternalInvokeContext({
+      path: '/mcp', header: () => undefined, headers, rawHeaders,
+      get headersDistinct() { distinctRead = true; throw new TypeError('malformed header'); },
+    });
+    assert.equal(distinctRead, false);
+    assert.equal(result.surface, 'mcp');
+    return result.ambiguous_credentials;
+  };
+  assert.equal(check(['Authorization', 'one', undefined, 'bad']), true);
+  assert.equal(check(['Authorization', 'one', 'X-Invalid']), true);
+  assert.equal(check(['Authorization', 'one', 'AUTHORIZATION', 'two']), true);
+  assert.equal(check(['Authorization', 'one'], { 'x-agent-api-key': 'two' }), true);
+  assert.equal(check([], { 'X-API-Key': ['one', 'two'] }), true);
+  assert.equal(check([], { 'x-api-key': 'one, two' }), true);
+  assert.equal(check(undefined, { 'x-api-key': 'one', authorization: 'two' }), true);
+  assert.equal(check(undefined), false);
+  assert.equal(check(['Authorization', 'one', 'host', 'example.invalid']), false);
+  assert.equal(check([], {}), false);
+});
+
 test('the UCP door reports surface `mcp`, so its charges keep the hosted-payment defaults', () => {
   const header = () => undefined;
   const ucp = buildExternalInvokeContext({ path: '/ucp/mcp', header });

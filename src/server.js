@@ -34239,6 +34239,39 @@ function isCommerceMcpJsonRpcPath(path) {
   return COMMERCE_MCP_JSON_RPC_PATHS.has(normalized);
 }
 
+const FEDERATED_CREDENTIAL_NAMES = new Set(['authorization', 'x-api-key', 'x-agent-api-key']);
+
+function hasAmbiguousInvokeCredentials(req) {
+  // Express may already have collapsed repeated authorization headers. Count
+  // raw names as well, without invoking Node's lazy headersDistinct getter.
+  // A proxy can also change the parsed map independently of the wire view.
+  try {
+    const raw = req?.rawHeaders;
+    const names = new Set();
+    if (raw != null) {
+      if (!Array.isArray(raw) || raw.length % 2 !== 0) return true;
+      for (let i = 0; i < raw.length; i += 2) {
+        if (typeof raw[i] !== 'string' || typeof raw[i + 1] !== 'string') return true;
+        const name = raw[i].toLowerCase();
+        if (!FEDERATED_CREDENTIAL_NAMES.has(name)) continue;
+        if (names.has(name)) return true;
+        names.add(name);
+      }
+    }
+    const parsed = new Set();
+    for (const [key, value] of Object.entries(req?.headers ?? {})) {
+      const name = key.toLowerCase();
+      if (!FEDERATED_CREDENTIAL_NAMES.has(name)) continue;
+      if (parsed.has(name) || typeof value !== 'string' || !value.trim() || value.includes(',')) return true;
+      parsed.add(name);
+      names.add(name);
+    }
+    return names.size > 1;
+  } catch {
+    return true;
+  }
+}
+
 function buildExternalInvokeContext(req) {
   return {
     // The path as RECEIVED (this is a diagnostic field); only the surface decision is normalized.
@@ -34250,8 +34283,7 @@ function buildExternalInvokeContext(req) {
     auth_source: req?.invokeAuth?.auth_source || null,
     auth_degraded: req?.invokeAuth?.auth_degraded === true,
     auth_replayed: req?.invokeAuth?.auth_replayed === true,
-    ambiguous_credentials: ['authorization', 'x-api-key', 'x-agent-api-key'].reduce((n, key) =>
-      n + (req?.headersDistinct?.[key]?.length ?? (req?.headers?.[key] ? 1 : 0)), 0) > 1,
+    ambiguous_credentials: hasAmbiguousInvokeCredentials(req),
     auth_degraded_reason: req?.invokeAuth?.auth_degraded_reason || null,
     introspect_auth_source: req?.invokeAuth?.introspect_auth_source || null,
     // The OAuth client an MCP access token was issued to (mcp_oauth only). Read by the issuing-agent
