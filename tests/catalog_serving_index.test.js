@@ -256,11 +256,18 @@ describe('catalog serving index', () => {
   test('searchCatalogServingIndex queries the OpenSearch-compatible endpoint and returns cursor_info', async () => {
     const httpClient = {
       post: jest.fn(async () => ({
+        status: 200,
         data: {
+          timed_out: false,
+          _shards: { total: 1, successful: 1, failed: 0 },
           hits: {
             hits: [
               {
+                _id: 'sellable:sig_1',
                 _source: {
+                  doc_id: 'sellable:sig_1',
+                  publish_state: 'public',
+                  market: 'US',
                   sellable_item_group_id: 'sig_1',
                   title: 'Doc 1',
                 },
@@ -296,7 +303,10 @@ describe('catalog serving index', () => {
         }),
       }),
     );
-    expect(result.items).toEqual([{ sellable_item_group_id: 'sig_1', title: 'Doc 1' }]);
+    expect(result.items).toEqual([{
+      doc_id: 'sellable:sig_1', publish_state: 'public', market: 'US',
+      sellable_item_group_id: 'sig_1', title: 'Doc 1',
+    }]);
     expect(result.cursor_info).toEqual(
       expect.objectContaining({
         has_next_page: true,
@@ -431,9 +441,17 @@ describe('catalog serving index', () => {
   });
 
   test('bulkUpsertCatalogServingDocs emits ndjson bulk payloads', async () => {
+    const receipt = { _index: 'catalog_public_v1', _shards: { failed: 0, successful: 1 } };
     const httpClient = {
       post: jest.fn(async () => ({
-        data: { errors: false },
+        status: 200,
+        data: {
+          errors: false,
+          items: [
+            { index: { ...receipt, _id: 'sellable:sig_1', status: 201, result: 'created' } },
+            { index: { ...receipt, _id: 'sellable:sig_2', status: 200, result: 'updated' } },
+          ],
+        },
       })),
     };
 

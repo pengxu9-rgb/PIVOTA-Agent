@@ -78,6 +78,157 @@ function markCatalogServingSourceRowEligible(row = {}) {
   };
 }
 
+// Discovery can tolerate a missing identity lookup. A publication cannot: a
+// guessed group could replace a live document and retire its old membership.
+// Bind the trust decision to the exact canonical product and listing together.
+// Never deduplicate case-sensitive IDs with the case-folding text helper.
+async function publicationIdentities(rows, queryFn) {
+  if (typeof queryFn !== 'function' || !Array.isArray(rows) || !rows.length) {
+    throw new Error('Catalog publication requires scoped products and an authoritative query');
+  }
+  const products = new Map();
+  const refs = new Set();
+  for (const row of rows) {
+    const key = asString(row?.source_meta?.product_key);
+    const ref = buildSourceListingRef({ merchantId: row?.merchant_id, productId: row?.product_id });
+    if (!key || !ref || products.has(key) || refs.has(ref)) {
+      throw new Error('Catalog publication has missing or ambiguous product keys');
+    }
+    products.set(key, row);
+    refs.add(ref);
+  }
+  const identities = [];
+  for (const keys of chunkArray([...products.keys()], 500)) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await queryFn(
+      `SELECT cp.product_key, pil.source_listing_ref, pil.merchant_id, pil.product_id,
+              pil.live_read_enabled, pil.review_required, pil.identity_status,
+              pil.sellable_item_group_id, pil.product_line_id, pil.review_family_id, pil.variant_axes
+         FROM catalog_products cp
+         JOIN catalog_row_trust crt
+           ON crt.subject_key = cp.product_key AND crt.subject_type = 'product'
+          AND crt.serving_decision = 'public'
+         JOIN pdp_identity_listing pil
+           ON pil.source_listing_ref = crt.source_listing_ref
+          AND pil.merchant_id = cp.merchant_id AND pil.product_id = cp.source_product_id
+        WHERE cp.product_key = ANY($1::text[])
+          AND pil.identity_status = 'approved' AND pil.live_read_enabled AND NOT pil.review_required`,
+      [keys],
+    );
+    const outstanding = new Set(keys);
+    for (const identity of result?.rows || []) {
+      const source = products.get(identity?.product_key);
+      if (!source || !outstanding.delete(identity.product_key)
+          || identity.merchant_id !== source.merchant_id || identity.product_id !== source.product_id
+          || identity.source_listing_ref !== buildSourceListingRef({
+            merchantId: source.merchant_id, productId: source.product_id,
+          })
+          || !asString(identity.sellable_item_group_id) || identity.identity_status !== 'approved'
+          || identity.live_read_enabled !== true || identity.review_required !== false) {
+        throw new Error('Catalog publication received an invalid listing identity');
+      }
+      identities.push(identity);
+    }
+    if (outstanding.size) throw new Error('Catalog publication lacks trusted identity coverage');
+  }
+  return identities;
+}
+
+// Validate before merging offers: after grouping, a currency or market from
+// one merchant could otherwise appear to qualify a sibling merchant's price.
+function publicationSource(row, scope, offerIds) {
+  const product = row.product;
+  if (!Array.isArray(product?.offers) || !product.offers.length) {
+    throw new Error('Catalog publication requires a canonical offer per listing');
+  }
+  const info = resolveEntryMarket(row);
+  const currency = currencyForBuyerRegion(info.market);
+  const conflicts = (values, required) => values.some((value) =>
+    value != null && (typeof value !== 'string' || value.trim().toUpperCase() !== required));
+  if (info.state !== 'stated' || !currency || (!noDefaultMarket() && info.market !== 'US')
+      || (scope !== '*' && asString(scope).toUpperCase() !== info.market)
+      || conflicts([row.source_meta.market, product.market, product.region, product.locale_market,
+        product.external_seed?.market], info.market)) {
+    throw new Error('Catalog publication requires a consistent stated market');
+  }
+  const amount = (value, currencies) => {
+    const price = value?.amount ?? value;
+    if (!(typeof price === 'number' || (typeof price === 'string' && /^\d+(?:\.\d+)?$/.test(price)))
+        || !Number.isFinite(Number(price)) || Number(price) <= 0
+        || !currencies.some(Boolean) || conflicts(currencies, currency)) {
+      throw new Error('Catalog publication requires a positive price in the market currency');
+    }
+    return Number(price);
+  };
+  // The drain supplies numeric amounts. The shared builder expects an amount
+  // object. An old price or default offer on the product is never evidence.
+  const offers = product.offers.map((offer) => {
+    const id = offer?.offer_id;
+    if (typeof id !== 'string' || !id.trim() || id.trim() !== id || offerIds.has(id)) {
+      throw new Error('Catalog publication requires distinct canonical offer IDs');
+    }
+    offerIds.add(id);
+    return {
+      ...offer,
+      price: { amount: amount(offer.price, [offer.currency, offer.price?.currency]), currency },
+    };
+  });
+  return markCatalogServingSourceRowEligible({
+    ...row,
+    product: { ...product, market: info.market, price: null, default_offer_id: null, offers },
+  });
+}
+
+// A group can span sellers. Use canonical stock and prices from the same
+// offers. The product-level availability and default may describe a withdrawn
+// sibling. Do not associate a sold-out sibling's low price with available stock.
+function applyPublicationOffers(docs, rows) {
+  const byRef = new Map(rows.map((row) => [
+    buildSourceListingRef({ merchantId: row.merchant_id, productId: row.product_id }), row.product.offers,
+  ]));
+  for (const doc of docs) {
+    const offers = doc.source_refs.flatMap((ref) => byRef.get(ref));
+    const available = [];
+    const unknown = [];
+    for (const offer of offers) {
+      const state = normalizeAvailability(offer.availability);
+      const quantity = offer.inventory_quantity;
+      if (state === AVAILABILITY_OUT_OF_STOCK || (Number.isInteger(quantity) && quantity <= 0)) continue;
+      if (state === AVAILABILITY_IN_STOCK && (quantity == null || Number.isInteger(quantity))) {
+        available.push(offer);
+      } else {
+        unknown.push(offer);
+      }
+    }
+    const priced = available.length ? available : unknown.length ? unknown : offers;
+    const cheapest = priced.reduce((a, b) => a.price.amount <= b.price.amount ? a : b);
+    doc.availability_state = available.length ? 'available' : unknown.length ? 'unknown' : 'out_of_stock';
+    doc.default_offer_id = available.length ? cheapest.offer_id : null;
+    doc.price_min = cheapest.price.amount;
+    doc.price_max = priced.reduce((max, offer) => Math.max(max, offer.price.amount), 0);
+    doc.sort_keys.price_min = doc.price_min;
+    doc.sort_keys.price_max = doc.price_max;
+  }
+}
+
+function requirePublicationCoverage(docs, identities) {
+  const remaining = new Map(identities.map((row) => [
+    row.source_listing_ref, `sellable:${row.sellable_item_group_id}`,
+  ]));
+  const ids = new Set();
+  for (const doc of docs) {
+    if (!doc.doc_id || ids.has(doc.doc_id) || doc.publish_state !== 'public' || !doc.source_refs?.length) {
+      throw new Error('Catalog publication built an invalid or incomplete document');
+    }
+    ids.add(doc.doc_id);
+    for (const ref of doc.source_refs) {
+      if (remaining.get(ref) !== doc.doc_id) throw new Error('Catalog publication membership mismatch');
+      remaining.delete(ref);
+    }
+  }
+  if (remaining.size) throw new Error('Catalog publication omitted a source listing');
+}
+
 function hydrateCatalogServingSourceRowsWithEligibility(sourceRows = [], eligibleSet, { filterToEligible = false } = {}) {
   const rows = [];
   for (const row of asArray(sourceRows)) {
@@ -1128,6 +1279,7 @@ async function backfillCatalogServingIndex(
     refresh = false,
     includeNonPublic = true,
     queryFn,
+    strictPublication = false,
   } = {},
   {
     fetchBackfillProductsFn = fetchBackfillProducts,
@@ -1151,7 +1303,9 @@ async function backfillCatalogServingIndex(
     brandFilter: brand,
     ...(typeof queryFn === 'function' ? { queryFn } : {}),
   });
-  if (typeof queryFn === 'function' && rawSourceRows.length > 0) {
+  const publishing = strictPublication === true;
+  const trustedIdentities = publishing ? await publicationIdentities(rawSourceRows, queryFn) : null;
+  if (!publishing && typeof queryFn === 'function' && rawSourceRows.length > 0) {
     try {
       const eligibleSet = await fetchCatalogServingEligibleSourceSet(queryFn);
       rawSourceRows = hydrateCatalogServingSourceRowsWithEligibility(rawSourceRows, eligibleSet);
@@ -1165,22 +1319,18 @@ async function backfillCatalogServingIndex(
       );
     }
   }
-  const sourceRows = await hydrateCatalogServingSourceRowsWithProductIntel(rawSourceRows, {
-    queryFn,
-    env,
-    productIntelSummariesResolverFn,
-  });
-  const sourceListingRefs = uniqStrings(
-    sourceRows.map((row) =>
-      buildSourceListingRef({
-        merchantId: row?.merchant_id,
-        productId: row?.product_id,
-      }),
-    ),
-    5000,
-  );
-  const identityRows = await identityRowsResolverFn({
-    sourceListingRefs,
+  // The optional KB lookup only keys by product ID. Do not import another
+  // seller's summary into the strictly scoped publication.
+  const offerIds = new Set();
+  const sourceRows = publishing
+    ? rawSourceRows.map((row) => publicationSource(row, market, offerIds))
+    : await hydrateCatalogServingSourceRowsWithProductIntel(rawSourceRows, {
+        queryFn, env, productIntelSummariesResolverFn,
+      });
+  const identityRows = trustedIdentities || await identityRowsResolverFn({
+    sourceListingRefs: uniqStrings(sourceRows.map((row) =>
+      buildSourceListingRef({ merchantId: row?.merchant_id, productId: row?.product_id }),
+    ), 5000),
     ...(typeof queryFn === 'function' ? { queryFn } : {}),
   });
   const backfillStats = {};
@@ -1190,6 +1340,10 @@ async function backfillCatalogServingIndex(
     market,
     stats: backfillStats,
   });
+  if (publishing) {
+    requirePublicationCoverage(docs, identityRows);
+    applyPublicationOffers(docs, sourceRows);
+  }
   const publishStateBreakdown = docs.reduce((acc, doc) => {
     const key = asString(doc?.publish_state) || 'unknown';
     acc[key] = Number(acc[key] || 0) + 1;
@@ -1203,6 +1357,11 @@ async function backfillCatalogServingIndex(
           source: 'dry_run',
         }
       : await bulkUpsertFn(docs, { httpClient, env, refresh });
+
+  if (publishing && !dryRun &&
+      (writeResult?.source !== 'opensearch_compatible' || writeResult.indexed !== docs.length)) {
+    throw new Error('Catalog publication write count mismatch');
+  }
 
   return {
     dry_run: dryRun === true,
@@ -1228,7 +1387,7 @@ async function backfillCatalogServingIndex(
     // to another sellable-item group, without persisting the full document.
     document_memberships: docs.map((doc) => ({
       doc_id: asString(doc?.doc_id),
-      source_refs: uniqStrings(doc?.source_refs || [], 5000),
+      source_refs: publishing ? doc.source_refs : uniqStrings(doc?.source_refs || [], 5000),
     })).filter((entry) => entry.doc_id && entry.source_refs.length > 0),
     ...writeResult,
   };
@@ -1431,6 +1590,33 @@ function filterLocalCatalogServingDocs(docs = [], params = {}) {
   });
 }
 
+// Never issue a pagination cursor into an incomplete result. Even a successful
+// HTTP response can contain a timeout, a failed shard or a malformed hit.
+function completeSearchHits(data, body) {
+  const shards = data?._shards;
+  const hits = data?.hits?.hits;
+  if (data?.timed_out !== false || data.error || data.terminated_early
+      || !Number.isSafeInteger(shards?.total) || shards.total < 1
+      || shards.failed !== 0 || shards.successful !== shards.total
+      || (shards.failures != null && (!Array.isArray(shards.failures) || shards.failures.length))
+      || !Array.isArray(hits) || hits.length > body.size) {
+    throw new Error('Catalog search returned an incomplete response');
+  }
+  const market = body.query.bool.filter.find((entry) => entry.term?.market)?.term.market;
+  const seen = new Set();
+  for (const hit of hits) {
+    const doc = hit?._source;
+    if (!doc || typeof hit._id !== 'string' || !hit._id.trim() || hit._id !== doc.doc_id
+        || doc.publish_state !== 'public' || doc.market !== market || seen.has(hit._id)
+        || !Array.isArray(hit.sort) || hit.sort.length !== body.sort.length
+        || !hit.sort.every((part) => part === null || typeof part === 'string' || Number.isFinite(part))) {
+      throw new Error('Catalog search returned an invalid or out-of-scope hit');
+    }
+    seen.add(hit._id);
+  }
+  return hits;
+}
+
 async function searchCatalogServingIndex(params = {}, {
   httpClient = axios,
   env = process.env,
@@ -1570,13 +1756,16 @@ async function searchCatalogServingIndex(params = {}, {
     body,
     {
       timeout: timeoutMs,
+      maxRedirects: 0,
+      params: { allow_partial_search_results: false },
       headers: {
         'Content-Type': 'application/json',
         ...(config.api_key ? { Authorization: `ApiKey ${config.api_key}` } : {}),
       },
     },
   );
-  const hits = Array.isArray(response?.data?.hits?.hits) ? response.data.hits.hits : [];
+  if (response?.status !== 200) throw new Error('Catalog search returned an incomplete response');
+  const hits = completeSearchHits(response?.data, body);
   const lastSort = Array.isArray(hits[hits.length - 1]?.sort) ? hits[hits.length - 1].sort : null;
   const nextCursor = hits.length >= Number(body.size || 0) && lastSort
     ? encodeCatalogServingCursor(lastSort)
@@ -1596,6 +1785,11 @@ async function searchCatalogServingIndex(params = {}, {
 
 async function bulkUpsertCatalogServingDocs(docs = [], { httpClient = axios, env = process.env, refresh = false } = {}) {
   const config = getCatalogServingIndexConfig(env);
+  // A drain-managed index must never accept an unconditional CLI or admin
+  // overwrite. Dry runs never enter this writer.
+  if (isTruthyEnvFlag(env.CATALOG_SERVING_INDEX_DRAIN_ONLY)) {
+    throw new Error('Catalog direct writes are disabled for a drain-managed index');
+  }
   if (!config.enabled) {
     return {
       indexed: 0,
@@ -1603,13 +1797,16 @@ async function bulkUpsertCatalogServingDocs(docs = [], { httpClient = axios, env
     };
   }
 
-  const normalizedDocs = (Array.isArray(docs) ? docs : [])
-    .filter((doc) => doc && typeof doc === 'object')
-    .map((doc) => ({
-      ...doc,
-      doc_id: asString(doc.doc_id),
-    }))
-    .filter((doc) => doc.doc_id);
+  if (!Array.isArray(docs)) throw new Error('Catalog bulk write requires an array of documents');
+  const ids = new Set();
+  const normalizedDocs = docs.map((doc) => {
+    const id = doc?.doc_id;
+    if (typeof id !== 'string' || !id.trim() || id !== id.trim() || ids.has(id)) {
+      throw new Error('Catalog bulk write requires distinct valid document IDs');
+    }
+    ids.add(id);
+    return { ...doc };
+  });
 
   if (!normalizedDocs.length) {
     return {
@@ -1629,12 +1826,34 @@ async function bulkUpsertCatalogServingDocs(docs = [], { httpClient = axios, env
     `${config.base_url}/_bulk${refresh ? '?refresh=true' : ''}`,
     body,
     {
+      timeout: 30000,
+      maxRedirects: 0,
       headers: {
         'Content-Type': 'application/x-ndjson',
         ...(config.api_key ? { Authorization: `ApiKey ${config.api_key}` } : {}),
       },
     },
   );
+
+  // Bulk returns receipts in submission order. The target can be a write
+  // alias, so its concrete index name can differ from the configured name.
+  const data = response?.data;
+  if (response?.status !== 200 || data?.errors !== false || data.error || !Array.isArray(data.items)
+      || data.items.length !== normalizedDocs.length) {
+    throw new Error('Catalog bulk write returned an incomplete response');
+  }
+  const concreteIndex = data.items[0]?.index?._index;
+  for (const [i, item] of data.items.entries()) {
+    const receipt = item?.index;
+    if (!receipt || Object.keys(item).length !== 1 || receipt.error
+        || typeof concreteIndex !== 'string' || !concreteIndex.trim() || receipt._index !== concreteIndex
+        || ![200, 201].includes(receipt.status) || receipt._id !== normalizedDocs[i].doc_id
+        || receipt.result !== (receipt.status === 201 ? 'created' : 'updated')
+        || receipt._shards?.failed !== 0
+        || !Number.isSafeInteger(receipt._shards.successful) || receipt._shards.successful < 1) {
+      throw new Error('Catalog bulk write returned an invalid item receipt');
+    }
+  }
 
   return {
     indexed: normalizedDocs.length,
