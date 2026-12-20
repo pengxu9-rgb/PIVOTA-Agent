@@ -281,9 +281,8 @@ test("an explicit primary lock, safety rule, denial or clarification prevents a 
     const f = fixture({ base });
     assert.equal(await f.run(), base);
     const scoped = f.run({ ...args, store_domain: "store.example.com" });
-    if (deny.search_decision?.final_decision === "clarify" || deny.search_quality_contract_applied) {
-      assert.deepEqual((await scoped).products, []);
-    } else await assert.rejects(scoped, { code: "CATALOG_ACCESS_DENIED" });
+    if (deny.route_health) await assert.rejects(scoped, { code: "CATALOG_BUSY" });
+    else assert.deepEqual((await scoped).products, []);
     assert.deepEqual(f.kinds(), ["base", "base"]);
   }
   for (const query of ["tint without shimmer", "which balm for my rash", "safe serum for pregnancy",
@@ -343,7 +342,7 @@ test("scoped beauty decisions preserve scope and typed errors through native and
     const scoped = dialect === "mcp" ? { ...args, store_domain: "store.example.com" }
       : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
         filters: { shops: ["store.example.com"] } } };
-    for (const status of [200, 403, 503]) {
+    for (const status of [200, 403, 500, 503, "504"]) {
       const primary = { ...cached, metadata: { search_quality_contract_applied: true, upstream_status: status } };
       const base = dialect === "mcp" ? primary :
         carryPrimaryDecision(primary, { ucp: { status: "success" }, products: cached.products });
@@ -356,5 +355,51 @@ test("scoped beauty decisions preserve scope and typed errors through native and
       } else await assert.rejects(f.run(scoped), { code: status === 403 ? "CATALOG_ACCESS_DENIED" : "CATALOG_BUSY" });
       assert.deepEqual(f.kinds(), ["base"]);
     }
+  }
+});
+
+test("scoped vetoes with or without rows preserve the cause and close every supplemental path", async () => {
+  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
+  for (const dialect of ["mcp", "ucp"]) {
+    const scoped = dialect === "mcp" ? { ...args, brand: "Example" }
+      : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
+        filters: { shops: ["store.example.com"] } } };
+    for (const [fields, code] of [
+      [{ pivot_contract_version: "internal-only" }],
+      [{ low_quality_nonempty_detected: true }],
+      [{ failure_class: "internal-only" }],
+      [{ search_quality_contract_applied: "true" }],
+      [{ error_code: "CATALOG_SEARCH_TIMEOUT" }, "CATALOG_SEARCH_TIMEOUT"],
+      [{ error: { code: "CATALOG_AUTH_UNAVAILABLE" } }, "CATALOG_AUTH_UNAVAILABLE"],
+      [{ upstream_status: 401 }, "CATALOG_ACCESS_DENIED"],
+      [{ upstream_status: "403", failure_class: "internal-only" }, "CATALOG_ACCESS_DENIED"],
+      ...[429, "500", 502, 503, 504, "599"].map(upstream_status => [{ upstream_status }, "CATALOG_BUSY"]),
+    ]) {
+      for (const products of [[], cached.products]) {
+        for (const layer of ["root", "metadata", "search_decision", "route_health", "proxy_search_fallback"]) {
+          const primary = { ...cached, products, ...(layer === "root" ? fields :
+            { metadata: layer === "metadata" ? fields : { [layer]: fields } }) };
+          const base = dialect === "mcp" ? primary :
+            carryPrimaryDecision(primary, { ucp: { status: "success" }, products });
+          const f = fixture({ dialect, base });
+          if (code) await assert.rejects(f.run(scoped), { code });
+          else {
+            const answer = await f.run(scoped);
+            assert.deepEqual(answer.products, []);
+            assert.equal(answer.metadata.search_decision.final_decision, "clarify");
+            assert.doesNotMatch(JSON.stringify(answer), /internal-only|Base|ACCESS_DENIED/);
+          }
+          assert.deepEqual(f.kinds(), ["base"]);
+        }
+      }
+    }
+  }
+});
+
+test("typed catalog errors survive a primary veto even with a generic 5xx", async () => {
+  for (const code of ["CATALOG_SEARCH_TIMEOUT", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_ACCESS_DENIED"]) {
+    const f = fixture({ base: { ...cached, error: { code }, metadata: { upstream_status: 504 } } });
+    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }), { code });
+    assert.deepEqual(f.kinds(), ["base"]);
   }
 });

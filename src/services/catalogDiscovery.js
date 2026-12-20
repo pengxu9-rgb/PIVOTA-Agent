@@ -119,23 +119,45 @@ function shadeTokens(value) {
     ? tokens.slice(1) : tokens;
 }
 
+const sizeLabel = /^(?:default title|one size|full size|travel size|standard|mini|small|medium|large|xx?s|xx?l|pack of [1-9]\d*)$/;
+const measureLabel = /^\d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm)(?: \d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm))*$/;
+const finishLabel = /^(?:matte|satin|glossy|shimmer|metallic|sheer|cream|dewy|radiant)$/;
+
+// The entire requested shade is already on the listing. A variant may
+// corroborate it or describe a different dimension. Never assemble a shade
+// out of multiple fields, or use a partial label to complete a short title.
 function titleShadeCompatible(variant, labels, code, title) {
-  const attrs = variant?.variant_attributes || variant;
-  const options = attrs?.selected_options ?? variant?.selected_options;
-  if (!labels.length || (options != null && !Array.isArray(options))) return false;
-  const suffix = title.slice(title.indexOf(code));
-  return labels.every((value, i) => {
-    const name = String(options?.[i]?.name || '').trim().toLowerCase();
-    if (/^(?:size|volume|weight|capacity|pack size)$/.test(name) &&
-        !/(?:#|\b(?:shade|no\.?|color|colour)\s*)\d/i.test(value)) return true;
-    const tokens = shadeTokens(value);
+  const attrs = variant?.variant_attributes ?? variant;
+  if (!record(variant) || !record(attrs) || attrs.available === false || attrs.in_stock === false ||
+      attrs.available_for_sale === false || attrs.availability?.available === false) return false;
+  const options = attrs.selected_options ?? variant.selected_options;
+  if (!labels.length) {
+    return (options == null || (Array.isArray(options) && !options.length)) &&
+      [attrs.title, variant.title].every(t => t == null || t === '');
+  }
+  const shade = title.slice(title.indexOf(code) + 1).join(' ');
+  let hasShade = false;
+  for (const [i, value] of labels.entries()) {
+    if (typeof value !== 'string' || value.length > 512) return false;
+    const role = String(options?.[i]?.name || '').trim().toLowerCase();
+    const tokens = terms(value);
     const text = tokens.join(' ');
-    if (/^(?:default title|one size|standard|mini|small|medium|large|xx?s|s|m|l|xx?l|\d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm))$/.test(text)) return true;
-    if (tokens[0] !== code) return false;
-    // A code-only query can match "Shade 02 Fig". When the query also
-    // names the shade, require all of it on one option, not across labels.
-    return suffix.length === 1 ? !tokens.slice(1).some(t => /^\d/.test(t)) : text === suffix.join(' ');
-  });
+    if (!text) return false;
+    if (!value.normalize('NFKC').includes('#') && !/^(?:shade|color|colour)$/.test(role)) {
+      if (sizeLabel.test(text) || measureLabel.test(text)) continue;
+      if (/^(?:size|volume|weight|capacity|pack size)$/.test(role) &&
+          /^(?:[sml]|[1-9]\d*(?:\.\d+)?)$/.test(text)) continue;
+      if (finishLabel.test(text) || (role === 'finish' && /^[\p{L} ]{2,}$/u.test(text))) continue;
+    }
+    if (hasShade) return false;
+    hasShade = true;
+    const shadeParts = shadeTokens(value);
+    if (shadeParts[0] === code) {
+      const name = shadeParts.slice(1).join(' ');
+      if (name && (/\d/.test(name) || (shade && name !== shade))) return false;
+    } else if (/\d/.test(text) || text.length < 2 || (shade && text !== shade)) return false;
+  }
+  return true;
 }
 
 // 3 indicates a whole title, optionally with the brand or an exact variant.

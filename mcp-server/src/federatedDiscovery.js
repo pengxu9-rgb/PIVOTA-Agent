@@ -1,6 +1,6 @@
 // Outside both shared caches. A request is enrolled only by the verified
 // identity available on this invocation. Host credentials never reach a source.
-import { primaryAllowsSupplement, scopedContractOutcome } from "./catalogPrimaryDecision.js";
+import { primaryAllowsSupplement, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { AGENT_ID_RE, servedAgentIdOf, serveAgentIds } from "./globalCatalogServeDoor.js";
 import { pageKeyOf } from "./recallBroker.js";
 import { recallAgentIds } from "./recallServeDoor.js";
@@ -215,19 +215,10 @@ export function federatedCatalogSurface(legacy, {
         value = { success: true, products: [], has_more: false };
       }
       if (!isSuccessful(value)) {
-        const contract = scoped && scopedContractOutcome(value);
-        if (contract === "clarify") return scopedClarification(dialect === "ucp");
-        if (contract) throw new PivotaCommerceError(contract);
-        if (scoped && (value?.products?.length || value?.results?.length)) {
-          // The input was valid. Do not return unrelated rows, invalidate
-          // the arguments, or consult another source after a primary veto.
-          const decision = value.metadata?.search_decision;
-          if (value.clarification || decision?.clarify_triggered || decision?.final_decision === "clarify") {
-            return scopedClarification(dialect === "ucp");
-          }
-          throw new PivotaCommerceError("CATALOG_ACCESS_DENIED");
-        }
-        return value;
+        if (!scoped) return value;
+        const outcome = scopedVetoOutcome(value);
+        if (outcome === "clarify") return scopedClarification(dialect === "ucp");
+        throw new PivotaCommerceError(outcome);
       }
       const primaryStatus = timeout ? "timeout" : discovery.seedStatus(value.metadata) || "ok";
       if (primaryStatus === "overloaded" || primaryStatus === "unavailable") {

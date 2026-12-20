@@ -361,3 +361,45 @@ test('brand with descriptive terms cannot empty a relevant page or discard a sec
     }
   }
 });
+
+test('whole coded listings survive partial labels and sizes in the actual first-page decision', async t => {
+  setFlag(t, ROUTING, '1');
+  for (const title of ['Lipstick #02 Fig', 'Lipstick #02']) {
+    const query = 'Frostvale ' + title;
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    for (const variant of [
+      {}, { variant_attributes: { selected_options: [] } },
+      ...['#02', '02', 'Shade 02', 'Matte', 'Full Size', 'Travel Size', 'Pack of 2',
+        '3.5g / 0.12oz', title.endsWith('Fig') ? 'Fig' : 'Red'].map(title => ({ title })),
+      { selected_options: [{ name: 'Shade', value: '02' }, { name: 'Finish', value: 'Satin' }] },
+      { variant_attributes: { selected_options: [{ name: 'Size', value: 'S' }] } },
+    ]) {
+      const item = { title, brand: 'Frostvale', product_id: 'item', price: 18, currency: 'USD', variants: [variant] };
+      assert.equal(exactProductRank(query, item), 3, JSON.stringify(variant));
+      const result = applyFindProductsMultiPolicy({
+        intent, requestPayload: adjustedPayload, generalCatalogHop: true, rawUserQuery: query, metadata: {},
+        response: { success: true, total: 1, products: [item] },
+      });
+      assert.deepEqual(result.products.map(p => p.product_id), ['item'], JSON.stringify(variant));
+      assert.notEqual(result.metadata.search_decision.catalog_match, 'specific_miss');
+      assert.equal(result.products[0].variant_id, undefined);
+    }
+  }
+});
+
+test('an absent label is different from invalid data or a conflicting code, shade or size', () => {
+  const title = 'Lipstick #02 Fig';
+  for (const variant of [
+    null, [], 'Fig', { title: 2 }, { selected_options: {} }, { selected_options: [{}] },
+    { title: 'Peach' }, { title: '02 Peach' }, { title: '03 Fig' }, { title: 'Fig #04' },
+    { title: 'S' }, { title: '05' }, { available_for_sale: false }, { title: 'Shade 03 ml' },
+    { variant_attributes: { available: false } },
+    { selected_options: [{ name: 'Size', value: '05' }] },
+    { selected_options: [{ name: 'Size', value: 'B' }] },
+    { selected_options: [{ name: 'Shade', value: 'Matte' }] },
+    { selected_options: [{ value: '#02' }, { value: 'Fig' }] },
+  ]) assert.equal(exactProductRank(title, { title, variants: [variant] }), 0, JSON.stringify(variant));
+  assert.equal(exactProductRank(title, { title: 'Lipstick', variants: [{ title: '02' }] }), 0);
+});
