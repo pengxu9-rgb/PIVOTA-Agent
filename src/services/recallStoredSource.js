@@ -5,11 +5,7 @@ const { isSandbox } = require('../config/platform');
 const { resolveSearchQueryMaxChars } = require('../findProductsMulti/queryLengthLimit');
 const { resolveServingCurrency } = require('./buyerMarket');
 const { parsePublicHttpUrl } = require('./publicUrlFetch');
-
-// Match retailer_listing_identity in the backend's catalog_enrichment_agent/ingestion.py.
-// Only these fields name a listing. A redirect, tracking parameter or fragment
-// must never be copied into the public link.
-const LISTING_QUERY_KEYS = new Map([['listing.example', ['prdtNo']]]);
+const { listingParams } = require('./recallListing');
 
 function linkOf(row) {
   const { title, merchant_domain: domain, product_url: page } = row;
@@ -23,17 +19,13 @@ function linkOf(row) {
       || host !== domain.toLowerCase().replace(/^www\./, '')) return null;
   // Keep the escaped product path intact. Never decode a delimiter into a new route.
   const path = url.pathname
-    .replace(/%3futm_[\s\S]*$/i, '')
-    .replace(/;jsessionid=[^/;]*/gi, '')
+    .replace(/%3f(?:utm_|gclid(?:%3d|=))[\s\S]*$/i, '')
+    .replace(/;(?:jsessionid|sid)=[^/;]*/gi, '')
     .replace(/\/ref=[^/]*(?=\/|$)/gi, '');
   if (!path.replace(/\/+$/, '') || path.startsWith('//')) return null;
   url.pathname = path;
-  const listing = new URLSearchParams();
-  for (const key of LISTING_QUERY_KEYS.get(host) || []) {
-    const values = url.searchParams.getAll(key).map((v) => v.trim()).filter(Boolean);
-    if (values.length !== 1 || /[\x00-\x1f\x7f]/.test(values[0])) return null;
-    listing.set(key, values[0]);
-  }
+  const listing = listingParams(host, url);
+  if (!listing) return null;
   // A storefront variant travels separately for dedupe and live reads. Never
   // infer it from the feed SKU or publish it as part of the listing link.
   if (url.searchParams.has('selling_plan')) return null;
@@ -66,7 +58,7 @@ function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {
       // Bind a literal substring, including %, _ and backslash. The database
       // budget bounds pool checkout and the query even if the caller moves on.
       const pattern = '%' + query.trim().replace(/[\\%_]/g, '\\$&') + '%';
-      const { rows } = await queryWithBudget(sql, [pattern, market, currency, ...extra], { timeoutMs });
+      const { rows } = await queryWithBudget(sql, [pattern, market, currency, query.trim(), ...extra], { timeoutMs });
       return signal?.aborted ? [] : rows.map(linkOf).filter(Boolean);
     },
   };
