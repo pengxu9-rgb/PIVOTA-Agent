@@ -8,6 +8,7 @@ const { normalizeAvailability, IN_STOCK, OUT_OF_STOCK } = require('./availabilit
 const { seedRoutedLaneSql } = require('./pdpRenderability');
 const { activeCatalogProductSourceWhere } = require('./activeCatalogSourceSql');
 const { rowToPolicyInputs } = require('./catalogRowTrustUpserter');
+const { lastOfferSuppressedSql } = require('./catalogWithdrawal');
 const { deriveTrust } = require('./catalogTrustPolicy');
 
 // Internal catalog-pull storefronts only. Keep aligned with the backend's
@@ -20,8 +21,10 @@ const MAX_DOCS = 24;
 const MAX_MEMBERS = 96;
 const MAX_OFFERS = 16;
 
+class IncompleteAuthority extends Error {}
+
 function requireEvidence(ok) {
-  if (!ok) throw new Error('Catalog authority incomplete or changed');
+  if (!ok) throw new IncompleteAuthority('Catalog authority incomplete or changed');
 }
 
 function id(value) {
@@ -60,7 +63,12 @@ const AUTHORITY_SQL = `
     LIMIT ${MAX_MEMBERS + 1}
   ), members AS MATERIALIZED (
     SELECT source_ref, document_id FROM commerce_index_search_memberships
-    WHERE document_id = ANY($2::text[]) LIMIT ${MAX_MEMBERS + 1}
+    WHERE document_id = ANY($2::text[])
+    UNION ALL
+    SELECT links.source_ref, links.document_id FROM identities i
+    JOIN commerce_index_search_memberships links ON links.source_ref = i.source_listing_ref
+    WHERE (links.document_id = ANY($2::text[])) IS NOT TRUE
+    LIMIT ${MAX_MEMBERS + 1}
   ), resolved AS MATERIALIZED (
     SELECT pil.sellable_item_group_id AS gid, pil.source_listing_ref AS ref,
            m.source_ref, m.document_id, cp.product_key,
@@ -105,6 +113,8 @@ const AUTHORITY_SQL = `
            (src.status = 'disabled' OR cp.suppressed_at IS NOT NULL
              OR public.seller_exclusion_for_product(cp.source_domain, cp.brand, cp.merchant_id) IS NOT NULL
            ) AS withdrawn,
+           CASE WHEN $3::boolean AND m.source_ref IS NULL
+             THEN ${lastOfferSuppressedSql()} ELSE false END AS last_offer_suppressed,
            cp.merchant_id, cp.source_domain, cp.brand,
            ARRAY[cp.product_payload->>'market',cp.product_payload->>'region',
                  cp.product_payload->>'locale_market',cp.product_payload#>>'{external_seed,market}'] AS markets
@@ -148,7 +158,9 @@ const AUTHORITY_SQL = `
     FROM resolved r
    WHERE NOT EXISTS (
      SELECT 1 FROM commerce_index_publication_jobs
-     WHERE target = 'search_index' AND status = 'processing'
+     WHERE target = 'search_index'
+       AND (status = 'processing' OR (status IN ('pending','failed')
+         AND (starts_with(error_message, 'search_dispatched_v2:') OR error_message = 'search_publication_unconfirmed')))
    )`;
 
 async function resolve(groups, run, includeOffers) {
@@ -159,10 +171,18 @@ async function resolve(groups, run, includeOffers) {
   const keys = new Set();
   for (const row of result.rows) {
     const group = groups.get(row.gid);
-    requireEvidence(group && group.refs.delete(row.ref) && row.ref === row.source_ref
-      && row.document_id === 'sellable:' + row.gid && id(row.product_key)
-      && row.registered === true && id(row.source_id) && !keys.has(row.product_key));
+    requireEvidence(group && id(row.ref) && id(row.product_key) && row.registered === true
+      && id(row.source_id) && !keys.has(row.product_key));
     keys.add(row.product_key);
+    // A withdrawn listing may still have an identity. Ignore it only if it
+    // is absent from BOTH the candidate and the durable published group.
+    // Reinstatement, ambiguity or a new sibling invalidates the old group.
+    const retired = row.withdrawn === true
+      || (row.last_offer_suppressed === true && row.granted === true && row.trusted === true);
+    if (includeOffers && retired && row.source_ref === null
+        && row.document_id === null && !group.refs.has(row.ref)) continue;
+    requireEvidence(group.refs.delete(row.ref) && row.ref === row.source_ref
+      && row.document_id === 'sellable:' + row.gid);
     group.rows.push(row);
   }
   for (const group of groups.values()) requireEvidence(group.refs.size === 0);
@@ -205,17 +225,29 @@ function currentOffers(row, market, currency, seen) {
   return available;
 }
 
-async function revalidateCatalogHits({ items, market, run }) {
+async function revalidateCatalogPage({ items, market, run }) {
   const multiMarket = String(process.env.CATALOG_SERVING_INDEX_NO_DEFAULT_MARKET_ENABLED || '')
     .trim().toLowerCase() === 'true';
   requireEvidence(market === 'US' || multiMarket);
   const currency = currencyForBuyerRegion(market);
   requireEvidence(typeof market === 'string' && /^[A-Z]{2}$/.test(market) && currency);
   const groups = expectedGroups(items);
-  if (!groups.size) return [];
+  if (!groups.size) return { items: [], partial: false, withheld: 0 };
   await resolve(groups, run, true);
-  const seen = new Set();
-  return items.map(item => {
+  // Resolve structural consistency and cross-group duplicates across the
+  // whole page before dropping an individually stale price or stock row.
+  const identifiers = new Set();
+  for (const group of groups.values()) {
+    for (const row of group.rows) {
+      if (!Array.isArray(row.offers)) continue;
+      for (const offer of row.offers) {
+        requireEvidence(id(offer?.offer_id) && !identifiers.has(offer.offer_id));
+        identifiers.add(offer.offer_id);
+      }
+    }
+  }
+  const project = item => {
+    const seen = new Set();
     const group = groups.get(item.sellable_item_group_id);
     const offers = group.rows.flatMap(row => currentOffers(row, market, currency, seen));
     requireEvidence(offers.length && item.publish_state === 'public' && item.market === market
@@ -233,7 +265,24 @@ async function revalidateCatalogHits({ items, market, run }) {
       market, currency, price_min: min, price_max: max,
       default_offer_id: selected.offer_id, availability_state: 'available',
     };
-  });
+  };
+  const verified = [];
+  for (const item of items) {
+    try { verified.push(project(item)); }
+    catch (error) {
+      if (!(error instanceof IncompleteAuthority)) throw error;
+    }
+  }
+  const withheld = items.length - verified.length;
+  return { items: verified, partial: withheld > 0, withheld };
+}
+
+// Preserve the strict comparison oracle. Callers that explicitly understand
+// non-exhaustive pages can use revalidateCatalogPage instead.
+async function revalidateCatalogHits(options) {
+  const result = await revalidateCatalogPage(options);
+  requireEvidence(!result.partial);
+  return result.items;
 }
 
 async function withdrawCatalogDocument({
@@ -304,4 +353,4 @@ async function withdrawCatalogDocument({
   return { doc_id:docId, retired:true, seqNo:receipt._seq_no, primaryTerm:receipt._primary_term };
 }
 
-module.exports = { revalidateCatalogHits, withdrawCatalogDocument };
+module.exports = { revalidateCatalogHits, revalidateCatalogPage, withdrawCatalogDocument };
