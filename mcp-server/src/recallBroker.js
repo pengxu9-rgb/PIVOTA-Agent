@@ -30,6 +30,8 @@
 // items returned, items kept after dedupe, and live checks noted by the caller (`noteLiveCheck`). Derived: recall share
 // (kept / all kept), timeout rate, error rate, live-check pass rate. Counts only: no query, title, URL or price.
 
+import listing from "../../src/services/recallListing.js";
+
 export const DEFAULT_TOTAL_BUDGET_MS = 5000;
 export const DEFAULT_SOURCE_TIMEOUT_MS = 400;
 export const BREAKER_FAILURES = 3;
@@ -62,13 +64,8 @@ export function pageKeyOf(url, variantId = null) {
   const host = u.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
   const path = u.pathname.replace(/\/+$/, "").replace(
     /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?(\/products\/[^/]+)$/i, "$1");
-  const keys = new URLSearchParams();
-  // Keep in step with ingestion._LISTING_QUERY_KEYS. Other parameters such as tracking ids never identify a listing.
-  if (host === "listing.example") {
-    const ids = u.searchParams.getAll("prdtNo");
-    if (ids.length !== 1 || !ids[0].trim()) return "";
-    keys.set("prdtNo", ids[0].trim());
-  }
+  const keys = listing.listingParams(host, u);
+  if (!keys) return "";
   const variants = u.searchParams.getAll("variant");
   if (variants.length > 1) return "";
   const variant = str(variants[0] || variantId).replace(/^gid:\/\/shopify\/ProductVariant\//, "");

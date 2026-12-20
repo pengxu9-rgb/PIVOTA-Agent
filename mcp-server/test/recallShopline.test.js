@@ -16,9 +16,10 @@ test("shopline: only an explicitly configured active copy, active merchant, mark
   env.RECALL_SHOPLINE_SOURCE = "granted-copy";
   await source.search(request);
   const [[sql, binds, options]] = calls;
-  assert.deepEqual(binds, ["%10\\%\\_off%", "US", "USD", "granted-copy"]);
+  assert.deepEqual(binds, ["%10\\%\\_off%", "US", "USD", "10%_off", "granted-copy"]);
   assert.equal(options.timeoutMs, source.timeoutMs);
-  assert.match(sql, /p.source = \$4 AND p.mode = 'on'/);
+  assert.match(sql, /ORDER BY similarity\(lower\(r.title\), lower\(\$4\)\) DESC[\s\S]*LIMIT 20/);
+  assert.match(sql, /p.source = \$5 AND p.mode = 'on'/);
   assert.match(sql, /s.active AND NOT s.merchant_feed/);
   assert.match(sql, /r.snapshot_id = s.snapshot_id/);
   assert.match(sql, /ms.active AND ms.merchant_feed/);

@@ -24,6 +24,15 @@ function src(name, items, { kind = "stored", primary = false, delay = 0, fail = 
   };
 }
 
+test("a retailer listing id distinguishes products even when the path is the same", () => {
+  const base = "https://global.oliveyoung.com/product/detail";
+  const key = query => pageKeyOf(base + query);
+  assert.notEqual(key("?prdtNo=GA1"), key("?prdtNo=GA2"));
+  assert.equal(key("?utm_campaign=test&prdtNo=GA1"), key("?prdtNo=GA1"));
+  assert.equal(key("?prdtNo=GA1&prdtNo=GA2"), "");
+  assert.equal(key(""), "");
+});
+
 test("pageKeyOf and offerKeyOf", () => {
   assert.equal(pageKeyOf("https://WWW.Shop.example/products/Tee/?variant=1#x"), "shop.example/products/Tee?variant=1");
   assert.equal(pageKeyOf("javascript:alert(1)"), "");

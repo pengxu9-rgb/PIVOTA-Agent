@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { CONTRACT, recallServeSurface } from "../src/recallServeDoor.js";
+import { CONTRACT, recallServeSurface, serveRecall } from "../src/recallServeDoor.js";
 
 const AGENT = "agent_0123456789abcdef";
 const OTHER = "agent_fedcba9876543210";
@@ -149,14 +149,58 @@ test("a live mark with no usable amount or currency is not buyable", async () =>
   assert.deepEqual(out.results.map((r) => [r.buy_status, r.price]), [["link_only", null], ["link_only", null]]);
 });
 
-test("an inner answer that is not a list, or an inner failure, comes back untouched", async () => {
+test("explicit refusals, bad arguments and non-search envelopes pass through", async () => {
   const notList = { status: "error", error: { code: "X" } };
   const view = recallServeSurface(innerSurface(notList), { env: ENV, invokeContext: ctx() });
   assert.equal(await view.callTool("search_catalog", { query: "q", market: "US" }), notList);
 
-  const err = new Error("inner broke");
-  const failing = recallServeSurface(innerSurface(err), { env: ENV, invokeContext: ctx() });
-  await assert.rejects(failing.callTool("search_catalog", { query: "q" }), (e) => e === err);
+  for (const detail of [{ code: "USER_AUTH_REQUIRED" }, { name: "ToolValidationError" },
+    { code: "OPERATION_NOT_ALLOWED" }, { status: 403 }, { status: 429 }]) {
+    const err = Object.assign(new Error("declined"), detail);
+    const failing = recallServeSurface(innerSurface(err), { env: ENV, invokeContext: ctx() });
+    await assert.rejects(failing.callTool("search_catalog", { query: "q" }), (e) => e === err);
+  }
+});
+
+test("listed search keeps its contract and safe links on a primary outage, and recovers next call", async () => {
+  const feed = { name: "affiliate", kind: "stored", search: () => [
+    { title: "Balm", product_url: "https://shop.example/1", price: 99, buyable: true },
+  ] };
+  for (const dialect of ["mcp", "ucp"]) {
+    let calls = 0;
+    const inner = innerSurface(() => {
+      if (++calls === 1) throw new Error("private detail");
+      if (calls === 2) return { status: "error", error: { code: "MERCHANT_UNAVAILABLE" } };
+      return { products: [dialect === "ucp" ? { id: "p1", title: "One" } : card(1)] };
+    });
+    const view = recallServeSurface(inner, { env: ENV, invokeContext: ctx(), dialect, extraSources: [feed] });
+    const search = () => view.callTool("search_catalog", dialect === "ucp" ? ucpArgs : { query: "balm" });
+    for (let i = 0; i < 2; ++i) {
+      const out = await search();
+      assert.equal(out.contract, CONTRACT);
+      assert.match(out.note, /incomplete/);
+      assert.deepEqual(out.results.map(r => [r.source, r.price, r.buy_status]), [["affiliate", null, "link_only"]]);
+      assert.doesNotMatch(JSON.stringify(out), /private detail/);
+    }
+    assert.equal((await search()).counts.total, 2);
+    assert.equal(calls, 3);
+  }
+});
+
+test("deadline returns the lean contract without waiting for a late UCP page", { timeout: 1000 }, async () => {
+  let finish;
+  const inner = new Promise(resolve => { finish = resolve; });
+  const log = logger();
+  const { served } = await serveRecall({ callInner: () => inner, query: "balm", market: "US",
+    budgetMs: 15, log, searchRows: new WeakMap() });
+  finish({ products: [card(1)], pagination: { has_next_page: true }, messages: ["late"] });
+  await inner;
+  assert.equal(served.contract, CONTRACT);
+  assert.deepEqual(served.counts, { total: 0, buyable: 0, link_only: 0 });
+  assert.equal(served.has_more, false);
+  assert.equal(served.pagination, undefined);
+  assert.equal(served.messages, undefined);
+  assert.equal(log.lines[0].sources[0].status, "timeout");
 });
 
 test("an extra stored source joins as link-only and never as buyable", async () => {

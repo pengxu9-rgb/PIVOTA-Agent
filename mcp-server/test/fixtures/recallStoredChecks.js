@@ -88,11 +88,13 @@ export function checkStoredSource(name, factory, config = {}) {
       "/ref=promo/Products/Balm/ref=source/detail",
       "/Products/Balm/detail%3Futm_source%3Daffiliate%26click%3Did",
       "/Products/Balm;JSESSIONID=ABC/detail%3fUTM_medium=link#frag",
-      "/ref=only", "/;jsessionid=only", "/%3Futm_source=only",
+      "/Products/Balm;sid=abc/detail%3Fgclid%3Dabc%26utm_source%3Dx",
+      "/Products/Balm/detail;SID=abc", "/Products/Balm/detail%3fgclid=abc",
+      "/;sid=only", "/%3fgclid%3Donly", "/ref=only", "/;jsessionid=only", "/%3Futm_source=only",
     ].map((path) => ({ ...link, product_url: "https://shop.example" + path }));
     const source = factory(async () => ({ rows }), enabled);
     assert.deepEqual(await source.search(request),
-      Array(4).fill({ ...link, product_url: "https://shop.example/Products/Balm/detail" }));
+      Array(7).fill({ ...link, product_url: "https://shop.example/Products/Balm/detail" }));
   });
 
   test(name + ": strips tracking and keeps an unambiguous storefront variant internal", async () => {
@@ -109,14 +111,23 @@ export function checkStoredSource(name, factory, config = {}) {
   });
 
   test(name + ": keeps exactly the listing keys required by the seller", async () => {
-    const listing = { ...link, merchant_domain: "listing.example",
-      product_url: "https://listing.example/product/detail" };
+    const listing = { ...link, merchant_domain: "global.oliveyoung.com",
+      product_url: "https://global.oliveyoung.com/product/detail" };
     const source = factory(async () => ({ rows: [
       { ...link, source_variant_id: "123", product_url: link.product_url + "?prdtNo=42&next=redirect&clickid=123" },
-      ...["?clickid=x&prdtNo=GA123&utm_id=y#fragment", "?prdtNo=GA2&prdtNo=GA3", "?prdtNo=%20", ""]
+      ...["?clickid=x&prdtNo=GA123&utm_id=y#fragment", "?prdtNo=GA456", "?prdtNo=GA2&prdtNo=GA3", "?prdtNo=GA4&prdtNo=", "?prdtNo=%20", ""]
         .map((suffix) => ({ ...listing, product_url: listing.product_url + suffix })),
     ] }), enabled);
-    assert.deepEqual(await source.search(request), [link, { ...listing, product_url: listing.product_url + "?prdtNo=GA123" }]);
+    const pages = ["GA123", "GA456"].map(id => listing.product_url + "?prdtNo=" + id);
+    assert.deepEqual(await source.search(request), [link, ...pages.map(product_url => ({ ...listing, product_url }))]);
+    const own = { ...listing, product_url: pages[0] + "&utm_source=own" };
+    const broker = createRecallBroker({ sources: [
+      source, { name: "own_index", kind: "stored", primary: true, search: async () => [own] },
+    ] });
+    const { items } = await broker.recall(request);
+    assert.deepEqual(items.map(r => [r.product_url, r.also_from]), [
+      [own.product_url, [name]], [link.product_url, []], [pages[1], []],
+    ]);
   });
 
   test(name + ": duplicate keeps the own-index row and credits also_from", async () => {

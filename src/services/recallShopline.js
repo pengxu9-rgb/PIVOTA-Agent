@@ -16,7 +16,7 @@ const SQL = `
   JOIN public.ucp_feed_snapshots ms ON ms.source = s.source AND ms.active AND ms.merchant_feed
   JOIN public.ucp_feed_merchants m ON m.source = ms.source AND m.feed = ms.feed
     AND m.snapshot_id = ms.snapshot_id AND m.merchant_id = r.merchant_id
-  WHERE p.source = $4 AND p.mode = 'on' AND p.last_status IN ('published', 'unchanged')
+  WHERE p.source = $5 AND p.mode = 'on' AND p.last_status IN ('published', 'unchanged')
     AND p.last_success = p.updated_at AND p.next_at > now()
     AND s.market = $2 AND r.market = $2 AND s.currency = $3 AND r.currency = $3
     AND r.title ILIKE $1
@@ -25,7 +25,7 @@ const SQL = `
          CASE WHEN jsonb_typeof(r.body->'brand') = 'string' THEN r.body->>'brand'
               WHEN jsonb_typeof(r.body #> '{brand,name}') = 'string' THEN r.body #>> '{brand,name}' END,
          r.market, NULL) d)
-  ORDER BY r.title, r.feed, r.product_id
+  ORDER BY similarity(lower(r.title), lower($4)) DESC, r.title, r.feed, r.product_id
   LIMIT 20`;
 
 function createShoplineSource(queryWithBudget, env = process.env) {
