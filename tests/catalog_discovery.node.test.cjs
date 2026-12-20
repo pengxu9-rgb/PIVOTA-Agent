@@ -317,3 +317,47 @@ test('title routing preserves every inferred hard constraint and upstream decisi
     }
   }
 });
+
+test('an exact title shade survives neutral variants but not conflicting or unavailable options', () => {
+  const base = { title: 'Lipstick #02', brand: 'Frostvale' };
+  const q = 'Frostvale Lipstick #02';
+  for (const variant of [
+    { title: 'Default Title' }, { title: '10 ml' }, { title: 'XL' }, { title: 'Small' },
+    { title: 'Shade 02' }, { title: 'No. 02' }, { title: '#02 Fig' },
+    { selected_options: [{ name: 'Size', value: '12' }] },
+    { selected_options: [{ name: 'Color', value: 'Shade 02' }, { name: 'Size', value: 'Mini' }] },
+  ]) {
+    assert.equal(exactProductRank(q, { ...base, variants: [variant] }), 3, JSON.stringify(variant));
+    assert.equal(variant.variant_id, undefined);
+  }
+  for (const variant of [
+    { title: '#2' }, { title: 'No. 03' }, { title: 'Default Title', available: false },
+    { title: '#02', selected_options: [{ name: 'Shade', value: '#03' }] },
+    { selected_options: [{ name: 'Shade' }] }, { title: '#02 / #04' },
+    { selected_options: [{ name: 'Size', value: '#04' }] },
+  ]) assert.equal(exactProductRank(q, { ...base, variants: [variant] }), 0, JSON.stringify(variant));
+  assert.equal(exactProductRank('Frostvale Lipstick #02 Fig',
+    { ...base, title: 'Lipstick #02 Fig', variants: [{ title: '#02 Peach' }] }), 0);
+});
+
+test('brand with descriptive terms cannot empty a relevant page or discard a second finish', async t => {
+  setFlag(t, ROUTING, '1');
+  for (const query of ['Frostvale Lipstick Red', 'Frostvale Liquid Blush Serum']) {
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    for (const first of ['Matte ', '']) {
+      const products = [first, 'Satin '].map((prefix, i) => ({
+        title: prefix + query.slice('Frostvale '.length), brand: 'Frostvale', product_id: 'item' + i,
+        price: 18, currency: 'USD', in_stock: true,
+      }));
+      const result = applyFindProductsMultiPolicy({
+        intent, requestPayload: adjustedPayload, generalCatalogHop: true, rawUserQuery: query,
+        metadata: { brand_entities: ['Frostvale'], brand_query_detected: true },
+        response: { success: true, total: 2, products },
+      });
+      assert.notEqual(result.metadata.search_decision.catalog_match, 'specific_miss');
+      assert.deepEqual(result.products.map(p => p.product_id).sort(), ['item0', 'item1'], query);
+    }
+  }
+});

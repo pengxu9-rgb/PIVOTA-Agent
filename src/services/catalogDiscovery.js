@@ -111,6 +111,33 @@ function optionLabels(variant) {
   return options.map(o => o.value);
 }
 
+// Product-level shade evidence survives neutral variant labels. Only
+// normalize a prefix attached to a number, never a different option value.
+function shadeTokens(value) {
+  const tokens = terms(value);
+  return /^(?:shade|no|number|colour|color)$/.test(tokens[0]) && /^\d/.test(tokens[1])
+    ? tokens.slice(1) : tokens;
+}
+
+function titleShadeCompatible(variant, labels, code, title) {
+  const attrs = variant?.variant_attributes || variant;
+  const options = attrs?.selected_options ?? variant?.selected_options;
+  if (!labels.length || (options != null && !Array.isArray(options))) return false;
+  const suffix = title.slice(title.indexOf(code));
+  return labels.every((value, i) => {
+    const name = String(options?.[i]?.name || '').trim().toLowerCase();
+    if (/^(?:size|volume|weight|capacity|pack size)$/.test(name) &&
+        !/(?:#|\b(?:shade|no\.?|color|colour)\s*)\d/i.test(value)) return true;
+    const tokens = shadeTokens(value);
+    const text = tokens.join(' ');
+    if (/^(?:default title|one size|standard|mini|small|medium|large|xx?s|s|m|l|xx?l|\d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm))$/.test(text)) return true;
+    if (tokens[0] !== code) return false;
+    // A code-only query can match "Shade 02 Fig". When the query also
+    // names the shade, require all of it on one option, not across labels.
+    return suffix.length === 1 ? !tokens.slice(1).some(t => /^\d/.test(t)) : text === suffix.join(' ');
+  });
+}
+
 // 3 indicates a whole title, optionally with the brand or an exact variant.
 // 2 is a contiguous title phrase or a complete reordered model name. Loose
 // matches are ordering hints only. Nothing here assigns a selected variant.
@@ -131,7 +158,7 @@ function exactProductRank(query, row) {
   for (const v of variants.slice(0, 100)) {
     if (v?.available === false || v?.in_stock === false || v?.available_for_sale === false ||
         v?.availability?.available === false) continue;
-    const labels = optionLabels(v).map(terms).filter(tokens => tokens.length);
+    const rawLabels = optionLabels(v);
     if (codes.length) {
       // Match the product words separately so a code before the title cannot
       // swallow its next word. A supplied shade name must be on the same label.
@@ -139,19 +166,22 @@ function exactProductRank(query, row) {
       const code = codes[0];
       const pos = q.indexOf(code);
       if (pos < 0) continue;
-      for (const label of labels) {
+      if (whole && title.includes(code)) {
+        if (titleShadeCompatible(v, rawLabels, code, title)) return 3;
+        continue;
+      }
+      for (const label of rawLabels.map(shadeTokens)) {
         if (label[0] !== code) continue;
         for (const count of [label.length, 1]) {
           const option = label.slice(0, count);
           if (!option.every((token, i) => q[pos + i] === token)) continue;
           const rest = [...q.slice(0, pos), ...q.slice(pos + count)].join(' ');
           if (bases.some(tokens => tokens.join(' ') === rest)) return 3;
-          // A seller can include the shade in the title itself.
-          if (whole && title.slice(title.indexOf(code)).join(' ') === label.join(' ')) return 3;
         }
       }
       continue;
     }
+    const labels = rawLabels.map(terms).filter(tokens => tokens.length);
     if (whole || labels.some(option => bases.some(tokens => [...tokens, ...option].join(' ') === key)) ||
         (labels.length && bases.some(tokens => [...tokens, ...labels.flat()].join(' ') === key))) return 3;
   }

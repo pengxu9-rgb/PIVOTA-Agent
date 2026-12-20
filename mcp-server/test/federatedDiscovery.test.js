@@ -281,8 +281,9 @@ test("an explicit primary lock, safety rule, denial or clarification prevents a 
     const f = fixture({ base });
     assert.equal(await f.run(), base);
     const scoped = f.run({ ...args, store_domain: "store.example.com" });
-    if (deny.search_decision?.final_decision === "clarify") assert.deepEqual((await scoped).products, []);
-    else await assert.rejects(scoped, { code: "CATALOG_ACCESS_DENIED" });
+    if (deny.search_decision?.final_decision === "clarify" || deny.search_quality_contract_applied) {
+      assert.deepEqual((await scoped).products, []);
+    } else await assert.rejects(scoped, { code: "CATALOG_ACCESS_DENIED" });
     assert.deepEqual(f.kinds(), ["base", "base"]);
   }
   for (const query of ["tint without shimmer", "which balm for my rash", "safe serum for pregnancy",
@@ -333,5 +334,27 @@ test("a valid scoped clarification never broadens the search or blames the argum
       assert.doesNotMatch(JSON.stringify(answer), /unscoped advice|Base/);
     }
     assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("scoped beauty decisions preserve scope and typed errors through native and projected UCP", async () => {
+  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
+  for (const dialect of ["mcp", "ucp"]) {
+    const scoped = dialect === "mcp" ? { ...args, store_domain: "store.example.com" }
+      : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
+        filters: { shops: ["store.example.com"] } } };
+    for (const status of [200, 403, 503]) {
+      const primary = { ...cached, metadata: { search_quality_contract_applied: true, upstream_status: status } };
+      const base = dialect === "mcp" ? primary :
+        carryPrimaryDecision(primary, { ucp: { status: "success" }, products: cached.products });
+      const f = fixture({ dialect, base });
+      if (status === 200) {
+        const answer = await f.run(scoped);
+        assert.deepEqual(answer.products, []);
+        assert.equal(answer.metadata.search_decision.final_decision, "clarify");
+        assert.doesNotMatch(JSON.stringify(answer), /Base|ACCESS_DENIED|search_quality_contract/);
+      } else await assert.rejects(f.run(scoped), { code: status === 403 ? "CATALOG_ACCESS_DENIED" : "CATALOG_BUSY" });
+      assert.deepEqual(f.kinds(), ["base"]);
+    }
   }
 });
