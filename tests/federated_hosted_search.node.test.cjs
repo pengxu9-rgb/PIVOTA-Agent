@@ -22,11 +22,13 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
   t.after(() => held.server.close());
   const invoke = 'http://127.0.0.1:' + held.port;
   const original = process.env;
+  const internalKey = 'ak_' + require('node:crypto').randomBytes(32).toString('hex');
   process.env = {
     ...original, NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
     CONFIRMATION_SECRET: 'confirmation-fixture-0123456789', PAYMENT_WEBHOOK_SECRET: 'webhook-fixture-0123456789',
     INVOKE_AUTH_BYPASS_IN_TEST: '0', COMMERCE_READ_CACHE_ENABLED: '1', COMMERCE_READ_CACHE_TTL_MS: '300000', SELF_INVOKE_BASE: invoke,
-    PIVOTA_API_BASE: 'https://backend.example', PIVOTA_API_KEY: 'catalog-service-fixture',
+    PIVOTA_API_BASE: 'https://backend.example', PIVOTA_API_KEY: internalKey,
+    AGENT_AUTH_SERVICE_FALLBACK_AGENT_ID: 'agent_2222222222222222',
     MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: resource, MCP_OAUTH_AUTHORIZATION_SERVERS: issuer,
     MCP_OAUTH_ISSUERS_JSON: JSON.stringify([{ iss: issuer, jwks: { keys: [jwk] }, algs: ['RS256'] }]),
     MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: issuer, MCP_PURCHASE_RESOURCE: resource,
@@ -61,6 +63,16 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
     assert.equal(url, 'https://catalog.shopify.com/api/ucp/mcp');
     const body = JSON.parse(options.body);
     calls.push({ headers: options.headers, params: body.params });
+    if (body.params.arguments.catalog.query === 'Frostvale Face Serum • #03 Plum') {
+      return Response.json({ result: { structuredContent: { ucp: { status: 'success' }, products: [{
+        id: 'gid://shopify/p/variantprobe', title: 'Face Serum', variants: ['#03 Peach', '#03 Plum', '#30 Plum'].map((shade, i) => ({
+          id: 'gid://shopify/ProductVariant/' + (500 + i), title: shade,
+          seller: { name: 'Frostvale', domain: 'store.example.com' },
+          url: 'https://store.example.com/products/serum?variant=' + (500 + i),
+          price: { amount: 1480, currency: 'USD' }, availability: { available: true },
+        })),
+      }] } } });
+    }
     return Response.json({ result: { structuredContent: { ucp: { status: 'success' }, products: [{
       id: 'gid://shopify/p/probe', title: 'Garden Tray', variants: [{
         id: 'gid://shopify/ProductVariant/42',
@@ -75,7 +87,7 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
   process.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS = agent;
   process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;
   const primary = nock(invoke).post('/agent/shop/v1/invoke')
-    .matchHeader('x-api-key', 'catalog-service-fixture').reply(200, {
+    .matchHeader('x-api-key', internalKey).reply(200, {
       success: true, status: 'success', products: [{ product_id: 'sig_probe', merchant_id: 'm1',
         title: 'Base item', price: 10, currency: 'USD', destination_url: 'https://base.example/p/tray' }],
     });
@@ -111,4 +123,33 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
   assert.equal(calls[0].params.arguments.catalog.query, 'garden tray');
   assert.doesNotMatch(JSON.stringify(calls), /fixture_buyer|purchase-fixture|catalog-service-fixture|Bearer|mcpc_catalog_host/);
   primary.done();
+
+  // Exercise the real private primary hop, with synthetic upstreams. A
+  // literal miss can consult its provider before the final result is sent.
+  process.env.SELF_INVOKE_BASE = 'http://127.0.0.1:' + server.address().port;
+  process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = '1';
+  process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;
+  allowed = true;
+  const upstream = nock('https://backend.example').persist()
+    .post('/agent/v2/products/search').query(true).reply(200, { status: 'success', success: true, products: [], total: 0 });
+  const exact = { query: 'Frostvale Face Serum • #03 Plum', page_size: 5, market: 'US' };
+  const hit = await rpc('tools/call', exact);
+  assert.equal(hit.metadata?.search_decision?.catalog_match, 'specific_miss');
+  assert.equal(hit.metadata?.search_decision?.decision_locked, undefined);
+  assert.equal(hit.metadata?.discovery?.returned, 1);
+  const list = hit.shopify_catalog_results[0];
+  assert.deepEqual(list.catalog_variants.map(o => o.title), ['#03 Plum']);
+  assert.equal(list.price_is_informational, true);
+  assert.equal(hit.reply ?? null, null);
+  assert.equal(hit.clarification, undefined);
+  assert.equal(calls.length, 3);
+  allowed = false;
+  assert.equal((await rpc('tools/call', exact)).shopify_catalog_results, undefined);
+  assert.equal(calls.length, 4);
+  const broad = await rpc('tools/call', { ...exact, query: 'Steel vessel' });
+  assert.equal(broad.shopify_catalog_results, undefined);
+  assert.equal(calls.length, 4);
+  assert.doesNotMatch(JSON.stringify(calls), /fixture_buyer|purchase-fixture|catalog-service-fixture|Bearer|mcpc_catalog_host/);
+  assert.equal(JSON.stringify(calls).includes(internalKey), false);
+  upstream.done();
 });

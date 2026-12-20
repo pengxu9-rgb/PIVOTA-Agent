@@ -1,5 +1,6 @@
 // Outside both shared caches. A request is enrolled only by the verified
 // identity available on this invocation. Host credentials never reach a source.
+import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { AGENT_ID_RE, servedAgentIdOf, serveAgentIds } from "./globalCatalogServeDoor.js";
 import { pageKeyOf } from "./recallBroker.js";
 import { recallAgentIds } from "./recallServeDoor.js";
@@ -99,6 +100,11 @@ function planOf(args, dialect, grant) {
     query.toLowerCase() !== brand.toLowerCase() ? cleanText(brand + " " + query) : query;
   if (!enriched || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
   if (scoped && !grant.shopify) reject();
+  if (!discovery.productSearchText(query) || !discovery.productSearchText(enriched)) {
+    // A valid store constraint must not turn an advice query into an
+    // unscoped lookup or a validation failure. Ask for a literal title.
+    return scoped ? { clarifyScope: true } : null;
+  }
   return { query, enriched, sellerHost, market, currency, brand, scoped, primaryArgs,
     limit: Math.min(native.page_size || 10, 10) };
 }
@@ -151,14 +157,8 @@ function sourceBudget(maxMs) {
 }
 
 function isSuccessful(value) {
-  return obj(value) && (Array.isArray(value.products) ||
-    (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)))
-    && value.success !== false && value.ok !== false && !value.error && !value.isError
-    && (!value.status || ["success", "ok"].includes(value.status))
-    && (!value.ucp || value.ucp.status === "success")
-    && !value.messages?.some?.(m => m?.type === "error")
-    && ![value.metadata?.upstream_status, value.metadata?.proxy_search_fallback?.upstream_status,
-      value.metadata?.route_health?.upstream_status].some(s => Number(s) >= 400);
+  return primaryAllowsSupplement(value) && (Array.isArray(value.products) ||
+    (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)));
 }
 
 function scopedAnswer(value) {
@@ -167,6 +167,15 @@ function scopedAnswer(value) {
     counts: { total: 0, buyable: 0, link_only: 0 }, note: NOTE,
   };
   return value.ucp ? { ucp: value.ucp, products: [] } : { success: true, products: [], has_more: false };
+}
+
+function scopedClarification(ucp) {
+  const question = "Which product name or model should I look for at that store or brand?";
+  return {
+    ...(ucp ? { ucp: { status: "success" } } : { success: true }),
+    products: [], has_more: false, clarification: { question },
+    metadata: { search_decision: { final_decision: "clarify", clarify_triggered: true, decision_locked: true } },
+  };
 }
 
 export function federatedCatalogSurface(legacy, {
@@ -189,6 +198,7 @@ export function federatedCatalogSurface(legacy, {
       }
       if (dialect === "ucp") rest[0] = { ...rest[0], federatedSearch: true };
       const plan = planOf(args, dialect, grant);
+      if (plan?.clarifyScope) return scopedClarification(dialect === "ucp");
       // A merchant-scoped query cannot request ranked live checks on unrelated stores.
       const base = grant.ranked && !plan?.scoped ? rankedPrimary : primary;
       if (!plan) return base.callTool(name, args, session, ...rest);
@@ -205,7 +215,15 @@ export function federatedCatalogSurface(legacy, {
         value = { success: true, products: [], has_more: false };
       }
       if (!isSuccessful(value)) {
-        if (scoped && (value?.products?.length || value?.results?.length)) reject();
+        if (scoped && (value?.products?.length || value?.results?.length)) {
+          // The input was valid. Do not return unrelated rows, invalidate
+          // the arguments, or consult another source after a primary veto.
+          const decision = value.metadata?.search_decision;
+          if (value.clarification || decision?.clarify_triggered || decision?.final_decision === "clarify") {
+            return scopedClarification(dialect === "ucp");
+          }
+          throw new PivotaCommerceError("CATALOG_ACCESS_DENIED");
+        }
         return value;
       }
       const primaryStatus = timeout ? "timeout" : discovery.seedStatus(value.metadata) || "ok";

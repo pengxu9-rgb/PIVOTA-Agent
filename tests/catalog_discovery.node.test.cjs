@@ -177,3 +177,143 @@ test('models and shades never invent dollar limits, even in scoped lookups, whil
     }
   }
 });
+
+test('literal intent excludes context, sensitive information, filters and subsequent pages', t => {
+  const { productSearchText } = require('../src/services/catalogDiscovery');
+  setFlag(t, ROUTING, '1');
+  for (const query of [
+    'serum for dry skin', 'is face cream safe', 'daily cream during pregnancy', 'allergic to fragrance',
+    'face serum？', 'my medical prescription', 'bottle without straw', 'sun lotion -scented',
+    'skin serum under $20', 'bottle below 25 dollars', 'ローション おすすめ', '敏感肌面霜', '임산부 크림',
+    'phone 555-012-3456 case', 'bottle jane@example.org', 'https://shop.example/serum', 'phone case token abc',
+  ]) {
+    assert.equal(productSearchText(query), false, query);
+    assert.equal(generalCatalogSearch({ query }, false), false, query);
+  }
+  for (const query of ['Racing Model 1/32', 'Blush Serum • #03 Plum', 'Rolling pin with contoured handles']) {
+    assert.equal(productSearchText(query), true, query);
+  }
+  for (const fields of [{ page: 2 }, { offset: 1 }, { cursor: 'x' }, { page_token: 'next' },
+    { merchantId: 'm' }, { filters: {} }, { store_domain: 'shop.example' }, { targetStepFamily: 'serum' },
+    { semanticContract: {} }, { searchQualityContract: {} }]) {
+    assert.equal(generalCatalogSearch({ query: 'Racing Model 1/32', ...fields }, false), false);
+  }
+});
+
+test('only a whole product or one consistent option can qualify a precise lookup', () => {
+  const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  const query = 'Frostvale Face Serum • #03 Plum';
+  const title = 'Frostvale Face Serum';
+  const option = (...values) => ({ title: '#03 Plum', selected_options: values.map(value => ({ value })) });
+  assert.equal(strongCatalogMatch(query, { title, variants: [option('#03 Plum')] }), true);
+  for (const variants of [
+    [option('#03 Peach'), option('#04 Plum')], [option('#03', 'Plum')], [option('#3 Plum')],
+    [option('#03 Peach')], [{ title: '#03 Plum', selected_options: [{}] }],
+    [{ ...option('#03 Plum'), available: false }],
+  ]) {
+    assert.equal(strongCatalogMatch(query, { title, variants }), false);
+    assert.equal(strongCatalogMatch(query, { title: query, variants }), false);
+  }
+  for (const row of [
+    { title: 'Cobalt Racer 1/320' }, { title: 'Replacement wheels for Cobalt Racer 1/32' },
+    { title: 'Cobalt parts 1/32 Racer' }, { title: 'Cobalt Racer 1/32', in_stock: false },
+    { title: 'Cobalt Racer 1/32 carry case' },
+    { title: 'Cobalt Racer 1/32', serving_eligible: false }, { title: 'Cobalt Racer 1/32', suppressed_at: 1 },
+  ]) assert.equal(strongCatalogMatch('Cobalt Racer 1/32', row), false, row.title);
+  assert.equal(strongCatalogMatch('Cobalt Racer 1/32', { title: '1/32 Racer Cobalt' }), true);
+  assert.equal(strongCatalogMatch('steel vessel', { title: 'Replacement lid for steel vessel' }), false);
+});
+
+test('locked, constrained, incomplete or malformed primary responses never establish a specific miss', async t => {
+  setFlag(t, ROUTING, '1');
+  const query = 'Cobalt Racer 1/32';
+  const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+    payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+  });
+  const policy = (override, opts = {}) => applyFindProductsMultiPolicy({
+    response: { products: [], status: 'success', success: true, ...override }, requestPayload: adjustedPayload,
+    intent, metadata: {}, rawUserQuery: query, generalCatalogHop: true, ...opts,
+  }).metadata.search_decision;
+  const lock = { decision_locked: true, final_decision: 'strict_empty' };
+  assert.deepEqual(policy({ metadata: { search_decision: lock } }), lock);
+  const clarify = { final_decision: 'clarify', clarify_triggered: true };
+  assert.deepEqual(policy({ metadata: { search_decision: clarify } }), clarify);
+  assert.equal(policy({ total: 0 }).catalog_match, 'specific_miss');
+  const other = { title: 'Cobalt Racer 1/320', price: 10, currency: 'USD' };
+  for (const evidence of [
+    { total: 2 }, { total: 1, has_more: true }, { pagination: { total_count: 1, total_pages: 8, has_more: true } },
+    { total: 1, metadata: { next_cursor: 'next' } }, { total: 1, truncated: true }, { has_more: 'false' }, {},
+  ]) assert.equal(policy({ products: [other], ...evidence }).catalog_match, undefined);
+  assert.equal(policy({ total: 0, pagination: { total_count: 0, total_pages: 8, has_more: true } }).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { exhaustedCatalogPage: false }).catalog_match, undefined);
+  assert.equal(policy({}).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { confirmedCatalogPage: false }).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { generalCatalogHop: false, metadata: { generalCatalogHop: true } }).catalog_match, undefined);
+  for (const override of [
+    { status: 'error' }, { success: false }, { total: 3 }, { safety: { rules_applied: ['constraint'] } },
+    { metadata: { route_health: { external_seed_query_timeout: true } } },
+    { metadata: { external_seed_skip_reason: 'overloaded' } }, { metadata: { external_seed_incomplete: true } },
+    { metadata: { strict_empty: true } }, { metadata: { strict_empty_reason: 'no_candidates' } },
+    { metadata: { search_quality_contract_applied: true } }, { metadata: { upstream_status: 503 } },
+    { metadata: { search_decision: { final_decision: 'clarify' } } }, { metadata: { failure_class: 'denied' } },
+    { products: [{ title: query, price: 10, currency: 'CAD' }] }, { products: [{ title: query, price: null }] },
+  ]) assert.equal(policy({ total: 0, ...override }).catalog_match, undefined, JSON.stringify(override));
+  process.env[ROUTING] = '0';
+  assert.equal(policy({}).catalog_match, undefined);
+});
+
+test('implicit beauty classification is suppressed only for literal titles on an authorized general request', async t => {
+  setFlag(t, ROUTING, '1');
+  const quality = async (query, opts = {}) => (await buildFindProductsMultiContext({
+    payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true, ...opts,
+  })).expansion_meta.search_quality_contract_applied;
+  const title = 'Frostvale Liquid Blush Serum';
+  assert.equal(await quality(title), false);
+  assert.equal(await quality(title, { kernelCatalogHop: false }), true);
+  assert.equal(await quality('Liquid Blush Serum'), true);
+  assert.equal(await quality('sensitive skin face serum'), true);
+  assert.equal(await quality(title, { metadata: { search_quality_contract: {} } }), true);
+  process.env[ROUTING] = '0';
+  assert.equal(await quality(title), true);
+});
+
+test('a code before or after the title matches one option and never selects a variant', () => {
+  const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  const row = { title: 'Lipstick', brand: 'Frostvale', variants: [{ title: '#02 Fig' }] };
+  for (const q of ['#02 Lipstick', 'Frostvale #02 Lipstick', 'Lipstick #02', 'Lipstick #02 Fig']) {
+    assert.equal(strongCatalogMatch(q, row), true, q);
+  }
+  for (const q of ['Lipstick #02 Plum', '#2 Lipstick', 'Frostvale #03 Lipstick']) {
+    assert.equal(strongCatalogMatch(q, row), false, q);
+  }
+  assert.equal(row.variant_id, undefined);
+  for (const q of ['Frostvale Daily Face Serum', 'Cobalt Racer 1/32']) {
+    assert.equal(strongCatalogMatch(q, { title: q + ' limited edition' }), false);
+  }
+});
+
+test('title routing preserves every inferred hard constraint and upstream decision', async t => {
+  setFlag(t, ROUTING, '1');
+  const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+  for (const query of ['Frostvale Liquid Blush Serum', 'Frostvale #02 Lipstick', 'Frostvale Face Serum #03 Plum']) {
+    const { adjustedPayload, expansion_meta, intent } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const expected = buildSearchQualityContract({ rawQuery: query, market: 'US' }).hard_constraints;
+    assert.deepEqual(expansion_meta.search_quality_contract.hard_constraints, expected);
+    assert.deepEqual(adjustedPayload.search.search_quality_contract.hard_constraints, expected);
+    for (const reason of ['clarify', 'strict_empty']) {
+      const decision = { final_decision: reason, decision_locked: true };
+      const reply = applyFindProductsMultiPolicy({
+        response: { products: [{ title: query, price: 9, currency: 'USD' }], total: 1,
+          metadata: { search_decision: decision }, ...(reason === 'clarify' ? { clarification: { question: 'Which one?' } } : {}) },
+        requestPayload: adjustedPayload, intent, metadata: {}, rawUserQuery: query, generalCatalogHop: true,
+      });
+      assert.deepEqual(reply.products, []);
+      assert.equal(reply.total, 0);
+      assert.deepEqual(reply.metadata.search_decision, decision);
+      assert.equal(reply.clarification?.question, reason === 'clarify' ? 'Which one?' : undefined);
+      assert.equal(reply.reply, undefined);
+    }
+  }
+});
