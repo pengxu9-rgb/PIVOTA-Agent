@@ -141,6 +141,7 @@ function markClientForDestroy(client) {
 const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
+const recallProjection = require('./services/recallProjection');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
@@ -13023,6 +13024,7 @@ function projectSearchTransportProduct(product, stats = null) {
     'payment_offer_summary',
     'payment_offer_evidence',
   ]);
+  recallProjection.project(projected, product);
   // The list contract's provenance token and staleness label (services/listPriceTiers.js), projected only as the
   // contract spells them: an internal price_source (merchant_live, catalog_offer, ...) is never projected.
   // The internal price provenance the allowlist drops, kept beside the projected row for the final exit's list
@@ -14620,6 +14622,8 @@ function finalizeSearchListPriceTiers(body, { req = null, res = null, startedAtM
 }
 
 function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, budgetConstraint = null, buyerMarket = undefined } = {}) {
+  const recall = recallProjection.current();
+  if (recall) recall.overlaySeen = true;
   // trackSearchOverlay: the price_verification_served line's record of this run (log only; it returns its
   // argument unchanged, and with PRICE_VERIFICATION_LOG off does nothing at all).
   if (!parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false)) return trackSearchOverlay(response, { skipped: 'flag_off' });
@@ -14633,6 +14637,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
     search, intent, queryText: extractSearchQueryText(search),
   });
   if (resolvedBudget && (resolvedBudget.min != null || resolvedBudget.max != null)) {
+    recallProjection.cancelDeferredRead();
     trackSearchOverlay(null, { skipped: 'budget_constraint' });
     return {
       ...response,
@@ -14642,6 +14647,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
       },
     };
   }
+  if (recall?.deferred) return response;
   const ucpSearchReader = getUcpLiveSearchReader();
   // D-16: under UCP_LIVE_SEARCH_READ=enforce, UCP_LIVE_SEARCH_READ_TOP_K (default 0 = today) live-reads only the
   // first K shown cards inside UCP_LIVE_SEARCH_READ_BUDGET_MS (default 600, 100..1500); see liveMerchantSearchPrice.
@@ -32619,6 +32625,41 @@ function getUcpLiveSearchReader() {
   return _ucpLiveSearchReader;
 }
 
+// A listed first-page search can transfer its existing live budget to the merged shortlist.
+// A producer without the authenticated request marker continues to run its usual overlay.
+function recallLiveReader() {
+  if (process.env.RECALL_LIVE_READ !== 'on' || process.env.LIST_ROW_PRICE_AS_OF !== 'on'
+      || !parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) || !syntheticLiveReadsAllowed()) return null;
+  const ucpSearchReader = getUcpLiveSearchReader();
+  const { topK, liveBudgetMs } = searchTopKSettings(process.env, ucpSearchReader?.mode);
+  if (!topK) return null;
+  return {
+    topK, liveBudgetMs,
+    async read(products, market, ms) {
+      const page = await overlayLiveMerchantSearchPrices({ products }, {
+        market, ucpSearchReader, topK, liveBudgetMs: ms, pageDeadlineMs: ms, recallLive: true,
+        priceCache: priceCacheHooks, hostGate: priceHostGate,
+        ...(_searchOverlayFetchForTest ? { fetchImpl: _searchOverlayFetchForTest } : {}),
+      });
+      return page.products;
+    },
+  };
+}
+
+let _recallServeOptions;
+function recallServeOptions() {
+  // Keep one adapter per surface so a source outage opens its breaker across searches.
+  // Each source checks its own flag per call, after the recall agent allowlist.
+  return _recallServeOptions ||= {
+    log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext,
+    getLiveReader: recallLiveReader,
+    extraSources: [
+      require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
+      require('./services/recallAffiliate').createAffiliateSource(dbModuleForLaneDeadlines.queryWithBudget),
+    ],
+  };
+}
+
 // UCP live product read (get_product variants). Same lazy, off-by-default construction as the offer reader
 // below, with its own flag so the two roll out independently.
 let _ucpLiveProductReader;
@@ -33480,6 +33521,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       break;
   }
 
+  const recallHop = selfInvoked && op === 'find_products_multi' ? recallProjection.hopHeaders(url) : {};
   const axiosConfig = {
     method: orderStatusRead ? 'GET' : 'POST',
     url,
@@ -33520,6 +33562,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       // Marks this hop as a door's search (src/invokeEgress.js isKernelSearchHop). The invoke route records it on its
       // request store; the Cafe24 catalog shadow observes ONLY such searches, never another caller's query.
       ...(selfInvoked && op === 'find_products_multi' ? kernelSearchHopHeaders() : {}),
+      ...recallHop,
       // Decision D-10: a search this gateway answered for an ASSUMED US vouches for its own `search.market_assumed`
       // (the invoke route strips the flag from every request that cannot): see loopbackCallerAssertion.js.
       ...(url.startsWith(`${selfInvokeBase()}/`) ? loopbackMarketAssumedHeaders(payload) : {}),
@@ -33606,7 +33649,10 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       : normalizedBody;
   // D-06: the kernel's merchant-scoped find_products goes to the backend, outside the invoke egress, so the
   // search projection runs here too (idempotent on a body the loopback egress already projected).
-  const projected = projectInvokeResponse(result, { operation: op, door: 'commerce_kernel' });
+  const projected = projectInvokeResponse(
+    op === 'find_products_multi' || op === 'find_products' ? recallProjection.received(result, recallHop) : result,
+    { operation: op, door: 'commerce_kernel' },
+  );
   if (!COMMERCE_CACHED_READ_OPS.has(op)) return projected;
   // Review GD-2: the loopback hop's own invoke egress already asked the database about this page (it says so
   // in LEGACY_SEED_PROBE_HEADER), so asking again here would only pay the probe twice for the same rows.
@@ -34892,6 +34938,7 @@ async function getCommerceRemoteMcpAdapter() {
           }),
           createClient: buildAgentPurchaseCreateClient(logger),
           readClient: buildAgentPurchaseReadClient(logger),
+          recentOrdersAllowed: () => isAgentPurchaseOrderReadEnabled() && mcpPurchaseIdentity.recentOrdersAllowed(),
           // The live door read of the chosen variant (START_PURCHASE_DOOR_READ_ENABLED, read per call; default OFF):
           // built here, used only while the flag is on. Its own lookup pool (4), at most ONE lookup per store in
           // flight, and the host budget's reserved `cart` class: a purchase's read is not queued behind browsing.
@@ -34930,7 +34977,12 @@ async function getCommerceRemoteMcpAdapter() {
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
       // observes the door's own answer, never the catalog items (shopify_catalog_results).
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-      return createRemoteMcpAdapter(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), {
+      // OUTSIDE EVEN THAT: the lean `pivota.search_results.v1` answer for LISTED agents (RECALL_SERVE_AGENT_IDS, default
+      // empty, read per call; mcp-server/src/recallServeDoor.js). Empty, or any agent not on it, or any tool but
+      // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
+      // no Shopify call of its own.
+      const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
+      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), recallServeOptions()), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -35573,6 +35625,15 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.
     const liveLaneEvalHeader = liveLaneEvalScope.takeEvalHeader(req);
     const toolCallRecorder = logMcpToolCallOnFinish(req, res, door || 'commerce_mcp');
+    // Set before auth, admission and the heartbeat so even errors and a slow
+    // read cannot be stored with buyer-specific tools, receipts or links.
+    const name = req.body?.params?.name;
+    if (door === 'mcp' && (name === 'list_recent_orders' ||
+        (req.body?.method === 'tools/list' && process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') ||
+        ((process.env.AGENPAZ_ORDER_TRACKING_ENABLED === '1' || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1')
+          && ['get_order', 'start_purchase'].includes(name)))) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP
     // client (Claude/ChatGPT/Gemini) connect with an OAuth access token instead of a commerce
     // API key: the verified token is BOTH the channel credential and the user identity. Inert
@@ -36084,9 +36145,10 @@ async function getCommerceUcpMcpAdapter() {
       const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
       const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
       rememberMcpToolNames(surface);
-      // OUTERMOST, as on /mcp: the Global Catalog served to LISTED partner agents (mcp-server/src/globalCatalogServeDoor.js).
+      // As on /mcp, recall wraps the Global Catalog view. Each checks its own list of authenticated agents.
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-      return createRemoteMcpAdapter(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), {
+      const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
+      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), { ...recallServeOptions(), dialect: 'ucp' }), {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -45348,6 +45410,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       // with their flags off).
       if (finalOperation === 'find_products_multi') {
         finalBody = finalizeSearchListPriceTiers(finalBody, { req, res, startedAtMs: invokeStartedAtMs });
+        finalBody = recallProjection.finish(finalBody);
       }
       // Last, so no step above can put a caller value back. Cannot throw on any body shape.
       if (callerEchoValues) {
@@ -56380,8 +56443,20 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           : [],
       });
 
+    // The upstream-proxy lane ordinarily has no overlay. A listed recall search can use
+    // the same bounded first-page overlay as the beauty lanes, before projection. A
+    // cross-source reader takes precedence and this lane must never start a second read.
+    const recall = recallProjection.current();
+    const recallSearch = payload?.search;
+    const recallPage = recall && !recall.overlaySeen && operation === 'find_products_multi' &&
+      (recall.deferred || process.env.RECALL_INVOKE_OVERLAY === 'on') &&
+      response.status === 200 && recallSearch?.market && !recallSearch.market_assumed &&
+      listPriceTiers.listPriceTiersActive() &&
+      searchTopKSettings(process.env, process.env.UCP_LIVE_SEARCH_READ).topK > 0
+      ? await maybeOverlayLiveSearchPriceRaw(enrichedWithBeautyExpert, recallSearch)
+      : enrichedWithBeautyExpert;
     return res.status(response.status).json(
-      projectFindProductsMultiTransportResponse(enrichedWithBeautyExpert, { operation, search: queryParams }),
+      projectFindProductsMultiTransportResponse(recallPage, { operation, search: queryParams }),
     );
 
 	  } catch (err) {
@@ -56652,6 +56727,7 @@ function registerExternalInvokeRoute(path, clientChannel) {
         // A door's search_catalog arriving over the kernel's own loopback hop (src/invokeEgress.js). Read by the
         // Cafe24 catalog shadow, which observes no other search.
         kernel_search_hop: isKernelSearchHop(req),
+        ...recallProjection.requestContext(req),
       },
       () =>
         handleInvokeRequest(req, res, {

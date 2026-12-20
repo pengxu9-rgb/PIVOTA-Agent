@@ -34,6 +34,10 @@ const start = {
 };
 const ap = 'ap_' + '1'.repeat(24);
 const pp = 'pp_' + '2'.repeat(24);
+const receipt = {
+  order_id: pp, status: 'completed', merchant_domain: 'shop.example', product_name: 'Serum', variant_title: null,
+  quantity: 1, currency: 'USD', final_total_minor: 1234, placed_at: '2026-12-19T10:42:52.000123Z',
+};
 const calls = [];
 const originalEnv = { ...process.env };
 let app;
@@ -52,6 +56,7 @@ test.before(async () => {
 
   Object.assign(process.env, config, {
     NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
+    AGENT_AUTH_INTROSPECT_INTERNAL_KEY: 'test-only',
     PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'unused', CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789',
     PAYMENT_WEBHOOK_SECRET: 'strict-webhook-secret-0123456789',
     MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: resource, MCP_OAUTH_AUTHORIZATION_SERVERS: issuer,
@@ -77,6 +82,12 @@ test.before(async () => {
       } });
     }
     await new Promise(resolve => setImmediate(resolve));
+    if (url.startsWith(purchases + '/history/recent?')) {
+      if (refusal) return Response.json(refusal.body, { status: refusal.status });
+      const extra = { merchant_order_status_url: 'https://private.example/t', buyer_email: 'buyer@example.test',
+        payment_token: 'private-token', rail_purchase_id: ap, next_action: { url: 'https://secret.example' } };
+      return Response.json({ orders: [{ ...receipt, ...extra }], next_before: null, ...extra });
+    }
     if (refusal && (url === purchases || url === purchases + '/prepare')) {
       return Response.json(refusal.body, { status: refusal.status });
     }
@@ -640,12 +651,14 @@ test('review grants work with default checkout scope, while purchase calls stay 
       ['review-v1','agent_chatgpt',issuer,'mcpc_chatgpt',sub])).digest('hex');
     const now = Math.floor(Date.now()/1000);
     Object.assign(process.env, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED:'1', AGENPAZ_PRODUCT_READ_ENABLED:'1',
+      AGENPAZ_ORDER_HISTORY_ENABLED: '1',
       MCP_AGENT_ROLLOUT_JSON:'[["agent_chatgpt","chatgpt","review",60],["other","custom","pilot",0]]',
       MCP_REVIEWERS_JSON: JSON.stringify([[hash, now - 5, now + 3600, true]]) });
     for (const scope of ['pivota.checkout', 'pivota.discovery']) {
       const token = await sign('chatgpt', {sub, scope});
       const tools = await rpc(token);
       assert.ok(tools.some(t => t.name === 'read_storefront_product'));
+      await historyBlocked({ Authorization: 'Bearer ' + token });
       assert.ok(!tools.some(t => /purchase|checkout|payment|get_order/.test(t.name)));
       assert.equal((await rpc(token, 'read_storefront_product', {product_url:item.product_url, variant_id:'111'})).product.observed_price_minor, 1234);
       assert.ok((await rpc(token, 'start_purchase', start)).error);
@@ -655,4 +668,154 @@ test('review grants work with default checkout scope, while purchase calls stay 
     assert.ok(!(await rpc(owner, 'get_order', { order_id:pp })).error);
     assert.ok((await rpc(owner, 'start_purchase', start)).error);
   } finally { process.env = previous; }
+});
+
+// Unlike the existing known-ID test helper, use exactly one identity.
+// An extraneous JWT alongside OAuth must prevent listing even for a pilot.
+const historyName = 'list_recent_orders';
+async function historyRpc(headers, args) {
+  const res = await request(app).post('/mcp').set('Host', 'commerce.example').set(headers)
+    .send({ jsonrpc: '2.0', id: 3, method: args === undefined ? 'tools/list' : 'tools/call',
+      params: args === undefined ? {} : { name: historyName, arguments: args } }).expect(200);
+  if (args !== undefined || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') {
+    assert.match(res.headers['cache-control'], /no-store/);
+  }
+  assert.doesNotMatch(res.text, /private-token|private\.example|secret\.example|buyer@example|fixture-|payment_token|rail_purchase_id/);
+  if (res.body.result.structuredContent !== undefined) {
+    assert.deepEqual(res.body.result.structuredContent, JSON.parse(res.body.result.content[0].text));
+  }
+  return res.body.result;
+}
+
+test('tracking flags prevent caching known order reads and purchase replies without changing off behavior', async t => {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  const headers = { Authorization: 'Bearer ' + await sign('chatgpt') };
+  delete process.env.AGENPAZ_ORDER_HISTORY_ENABLED;
+  for (const enabled of ['0', '1']) {
+    process.env.AGENPAZ_ORDER_TRACKING_ENABLED = enabled;
+    const inventory = (await historyRpc(headers)).tools;
+    for (const name of ['start_purchase', 'get_order']) {
+      const description = inventory.find(tool => tool.name === name).description;
+      assert.equal(/checkout_reference can differ/.test(description), enabled === '1');
+    }
+    for (const [name, args] of [['get_order', { order_id: pp }], ['start_purchase', start]]) {
+      const res = await request(app).post('/mcp').set('Host', 'commerce.example').set(headers)
+        .send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: args } }).expect(200);
+      assert.equal(/no-store/.test(res.headers['cache-control']), enabled === '1');
+      assert.equal(JSON.parse(res.body.result.content[0].text).order_id, pp);
+    }
+  }
+});
+
+async function historyBlocked(headers) {
+  const count = calls.length;
+  assert.ok(!(await historyRpc(headers)).tools.some(t => t.name === historyName));
+  assert.equal((await historyRpc(headers, {})).isError, true);
+  assert.equal(calls.length, count);
+}
+
+test('recent receipts require an explicit current grant on each native call and cannot reuse a cached inventory', async t => {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  const headers = { Authorization: 'Bearer ' + await sign('chatgpt') };
+  delete process.env.AGENPAZ_ORDER_HISTORY_ENABLED;
+  await historyBlocked(headers);
+  process.env.AGENPAZ_ORDER_HISTORY_ENABLED = '1';
+  const tool = (await historyRpc(headers)).tools.find(t => t.name === historyName);
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.equal(tool.inputSchema.additionalProperties, false);
+  assert.equal(tool.inputSchema.properties.limit.maximum, 10);
+  assert.match(tool.description, /get_order/);
+  const differentSession = { Authorization: 'Bearer ' + await sign('chatgpt', { jti: 'new-chat' }) };
+  const before = 'pp_' + 'a'.repeat(24);
+  const result = await historyRpc(differentSession, { limit: 1, before });
+  assert.deepEqual(JSON.parse(result.content[0].text), { orders: [receipt], next_before: null });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, base + '/agent/v2/commerce/purchases/history/recent?limit=1&before=' + before);
+  assert.equal(calls[0].headers['X-Pivota-Purchase-OAuth'], differentSession.Authorization.slice(7));
+  assert.equal(calls[0].headers['X-API-Key'], 'fixture-chatgpt');
+  assert.equal(calls[0].headers['X-Agent-User-JWT'], undefined);
+  assert.equal(calls[0].headers.Authorization, undefined);
+  assert.equal(calls[0].method, 'GET');
+  for (const args of [{ limit: 0 }, { limit: '3' }, { limit: 11 }, { before: ap }, { agent_id: 'agent_chatgpt' },
+    { user_ref: 'another-buyer' }, { before: '3&admin=true' }, { order_id: pp }]) {
+    assert.equal((await historyRpc(headers, args)).isError, true);
+  }
+  assert.equal(calls.length, 1);
+  for (const bad of [{ sub: 'other-buyer' }, { sub: 'mcpguest_unbound' }, { scope: 'pivota.discovery' },
+    { scope: 'pivota.discovery pivota.checkout' }, { jti: '' }, { token_type: 'refresh' }]) {
+    await historyBlocked({ Authorization: 'Bearer ' + await sign('chatgpt', bad) });
+  }
+  for (const extra of ['X-Agent-User-JWT', 'X-Checkout-Token', 'X-Pivota-Purchase-OAuth', 'X-Pivota-Buyer-Token', 'X-Buyer-Ref']) {
+    await historyBlocked({ ...headers, [extra]: 'other' });
+  }
+  await historyBlocked({ Authorization: [headers.Authorization, headers.Authorization] });
+  await historyBlocked({ Authorization: 'Bearer ' + await sign('unbound') });
+  process.env.MCP_PILOT_BUYERS_JSON = '[]';
+  await historyBlocked(headers);
+  for (const mode of ['review', 'off', 'discovery']) {
+    process.env.MCP_AGENT_ROLLOUT_JSON = JSON.stringify([['agent_chatgpt', 'chatgpt', mode, 100]]);
+    await historyBlocked(headers);
+  }
+  assert.equal((await rpc(headers.Authorization.slice(7), 'get_order', { order_id: pp })).order_id, pp);
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  await historyBlocked(headers);
+  process.env.MCP_AGENT_ROLLOUT_JSON = '[["agent_chatgpt","chatgpt","pilot_open",100]]';
+  process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = '0';
+  await historyBlocked(headers);
+});
+
+test('recent receipts keep concurrent buyer credentials separate and distinguish an outage from no orders', async t => {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  process.env.AGENPAZ_ORDER_HISTORY_ENABLED = '1';
+  const tokens = await Promise.all(clients.map(id => sign(id)));
+  await Promise.all(tokens.map(async (token, i) => {
+    const headers = { Authorization: 'Bearer ' + token };
+    const result = await historyRpc(headers, {});
+    assert.deepEqual(JSON.parse(result.content[0].text), { orders: [receipt], next_before: null });
+    const request = calls.find(c => c.headers['X-Pivota-Purchase-OAuth'] === token);
+    assert.equal(request.headers['X-API-Key'], 'fixture-' + clients[i]);
+    assert.ok(request.url.endsWith('/history/recent?limit=5'));
+  }));
+  assert.equal(calls.length, tokens.length);
+  const headers = { Authorization: 'Bearer ' + tokens[0] };
+  refusal = { status: 200, body: { orders: [], next_before: null } };
+  assert.deepEqual(JSON.parse((await historyRpc(headers, {})).content[0].text), refusal.body);
+  for (const status of [200, 400, 401, 404, 503]) {
+    refusal = { status, body: { orders: [{}], diagnostic: 'private-token' } };
+    const output = await historyRpc(headers, {});
+    assert.equal(output.isError, true);
+    const error = JSON.parse(output.content[0].text).error;
+    if (status === 503 || status === 200) assert.equal(error.retriable, true);
+  }
+});
+
+test('only an authenticated, registered direct partner and verified buyer may list receipts', async t => {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  const partnerKey = 'ak_' + 'b'.repeat(64);
+  t.mock.method(require('axios'), 'post', async (url, body) => {
+    assert.equal(url, base + '/agent/internal/auth/introspect');
+    assert.equal(body.api_key, partnerKey);
+    return { status: 200, data: { valid: true, agent_id: 'agent_direct', auth_source: 'db' } };
+  });
+  const jwt = await sign('direct', { iss: directIssuer, aud: 'partner', acp_session_id: 'direct-session' });
+  const headers = { 'X-Agent-API-Key': partnerKey, 'X-Agent-User-JWT': jwt };
+  process.env.AGENPAZ_ORDER_HISTORY_ENABLED = '1';
+  await historyBlocked(headers);
+  process.env.MCP_AGENT_ROLLOUT_JSON = '[["agent_direct","custom","pilot_open",100]]';
+  await historyBlocked({ 'X-Agent-API-Key': partnerKey });
+  await historyBlocked({ ...headers, 'X-Agent-API-Key': directKey }); // service key fallback
+  await historyBlocked({ ...headers, 'X-Agent-User-JWT': 'invalid' });
+  await historyBlocked({ ...headers, 'X-Pivota-Buyer-Token': 'other' });
+  await historyBlocked({ ...headers, Authorization: 'Bearer ' + await sign('chatgpt') });
+  assert.ok((await historyRpc(headers)).tools.some(t => t.name === historyName));
+  assert.deepEqual(JSON.parse((await historyRpc(headers, {})).content[0].text), { orders: [receipt], next_before: null });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers['X-API-Key'], partnerKey);
+  assert.equal(calls[0].headers['X-Agent-User-JWT'], jwt);
+  assert.equal(calls[0].headers['X-Pivota-Purchase-OAuth'], undefined);
+  assert.equal(calls[0].headers.Authorization, undefined);
 });

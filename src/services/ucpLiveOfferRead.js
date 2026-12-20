@@ -39,6 +39,7 @@ const { currencyExponent, majorUnitsOf, isRestatedProductId } = require('./merch
 const { unwrapToolPayload } = require('./ucpBuyerAgentClient');
 // The epoch ms a UCP lookup answer arrived (createLookupCore), carried on the payload object.
 const UCP_ANSWERED_AT = Symbol.for('pivota.ucp.answeredAtMs');
+const recallProjection = require('./recallProjection');
 
 const { currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 const { priceVerificationLogEnabled } = require('../observability/priceVerificationFacts');
@@ -473,9 +474,10 @@ function createLookupCore({
   }
 
   /** One lookup per (host, country, ids) at a time: concurrent callers share the in-flight promise. */
-  function lookup(host, endpoint, ids, country, { deadline, retried = false, freshMerchantRead = false } = {}) {
+  function lookup(host, endpoint, ids, country, { deadline, retried = false, freshMerchantRead = false, requestOnly = false } = {}) {
     const key = `${host}|${country}|${ids.join(',')}`;
-    const hit = memo.get(key);
+    // The listed recall shortlist requires a lookup of its own, even during a concurrent search.
+    const hit = requestOnly ? null : memo.get(key);
     if (hit && hit.until > now() && (!freshMerchantRead || hit.pending)) {
       if (retried || !Number.isFinite(deadline)) return hit.promise;
       // The shared promise may still be QUEUED for a slot under another caller's earlier deadline. When it
@@ -509,6 +511,7 @@ function createLookupCore({
       // reader that does not ask). A memoized answer handed to a later caller keeps the time it was read, so
       // that caller can tell its read from another request's (the list price tiers' `live` vs `cache`).
       if (payload && typeof payload === 'object') {
+        recallProjection.current()?.answers.add(payload);
         try { payload[UCP_ANSWERED_AT] = now(); } catch { /* a frozen payload is simply undated */ }
       }
       return payload;
@@ -521,6 +524,7 @@ function createLookupCore({
       };
       promise.then(done, done);
     }
+    if (requestOnly) return promise;
     // Checkout revalidation can share work still in flight, never a prior completed lookup.
     const entry = { promise, until: now() + memoTtlMs, pending: true };
     memo.set(key, entry);
@@ -556,12 +560,13 @@ function cacheRecorder(deps, writer) {
   const cache = deps && deps.priceCache;
   if (!cache || typeof cache.recordVerifiedPrice !== 'function') return null;
   return {
-    verified(host, market, id, live) {
+    verified(host, market, id, live, readAt) {
       try {
         if (!live || live.amount === null) return;
         cache.recordVerifiedPrice({
           host, market, variant_id: id, currency: live.currency, amount: live.amount,
           available: live.available, handle: live.handle, source: 'merchant_ucp', writer,
+          ...(readAt != null ? { read_at: new Date(readAt) } : {}),
         });
       } catch {
         /* the record is optional */
@@ -1304,7 +1309,8 @@ function createUcpLiveSearchReader(deps = {}) {
     if (!declared || !(/^[A-Z]{2}$/.test(declared) && currencyForBuyerRegion(declared))) return planned;
     cards.slice(0, maxCards).forEach((card, index) => {
       if (!card || typeof card !== 'object' || searchCardHeld(card)) return;
-      if (!(Number(card.price) > 0)) return; // as the `.json` read: a $0 card is a held or unpriced one
+      // The recall path starts with unpriced links, with the same merchant, variant and market checks.
+      if (!ctx.recallLive && !(Number(card.price) > 0)) return;
       const id = searchCardVariantId(card);
       const host = cardHost(card);
       const handle = searchCardHandle(card); // no handle, no "same product" check: not read
@@ -1317,7 +1323,7 @@ function createUcpLiveSearchReader(deps = {}) {
   }
 
   /** @returns {Promise<Map<number, object>>} index -> read, for planned cards. Never throws. */
-  async function readAll(planned) {
+  async function readAll(planned, ctx = {}) {
     const reads = new Map();
     // LOG-ONLY diagnostics, beside `reads` and never in them: what builds an answer is unchanged.
     const meta = new Map(); // index -> { host, httpStatus }
@@ -1329,7 +1335,7 @@ function createUcpLiveSearchReader(deps = {}) {
       if (!groups.has(key)) groups.set(key, { host: p.host, country: p.country, items: [] });
       groups.get(key).items.push({ index, ...p });
     }
-    const deadline = now() + budgetMs;
+    const deadline = ctx.recallLive ? Math.min(ctx.deadline, now() + budgetMs) : now() + budgetMs;
     await Promise.all([...groups.values()].map(async (g) => {
       try {
         let endpoint;
@@ -1347,12 +1353,18 @@ function createUcpLiveSearchReader(deps = {}) {
         const ids = [...new Set(g.items.map((it) => it.id))];
         const chunks = [];
         for (let i = 0; i < ids.length; i += MAX_IDS_PER_LOOKUP) chunks.push(ids.slice(i, i + MAX_IDS_PER_LOOKUP));
+        // A memo hit can have the same timestamp as a fresh lookup. Only certify answers
+        // from this loopback's own merchant calls, including when two requests overlap.
+        let recall = recallProjection.current();
         let answeredAtMs = null;
         const parsed = await withDeadline(
-          Promise.all(chunks.map((chunk) => core.lookup(g.host, endpoint, chunk, g.country, { deadline }).then((payload) => {
+          Promise.all(chunks.map((chunk) => core.lookup(g.host, endpoint, chunk, g.country, {
+            deadline, requestOnly: ctx.recallLive === true,
+          }).then((payload) => {
             const at = payload && typeof payload === 'object' ? Number(payload[UCP_ANSWERED_AT]) : NaN;
             // The group is as old as its OLDEST chunk answer.
             if (Number.isFinite(at)) answeredAtMs = answeredAtMs === null ? at : Math.min(answeredAtMs, at);
+            if (recall && !recall.answers.has(payload)) recall = null;
             return parseLookup(payload);
           }))),
           deadline,
@@ -1370,8 +1382,9 @@ function createUcpLiveSearchReader(deps = {}) {
         }
         for (const it of g.items) {
           const v = live.get(it.id);
-          if (record && v && v.handle && v.handle === it.handle && v.available !== null) record.verified(g.host, g.country, it.id, v);
-          else if (record && !v && notFound.has(it.id)) record.gone(g.host, g.country, it.id);
+          if (record && v && v.handle && v.handle === it.handle && v.available !== null) {
+            record.verified(g.host, g.country, it.id, v, ctx.recallLive ? answeredAtMs : undefined);
+          } else if (record && !v && notFound.has(it.id)) record.gone(g.host, g.country, it.id);
           const base = { market: it.country, market_basis: it.basis };
           if (!v) reads.set(it.index, { status: STATUS.ERROR, ...base, reason: 'variant_not_answered' });
           else if (!it.handle || !v.handle) reads.set(it.index, { status: STATUS.ERROR, ...base, reason: 'handle_unknown' });
@@ -1385,6 +1398,7 @@ function createUcpLiveSearchReader(deps = {}) {
               // (a symbol key: the read's string keys, which build answers, are unchanged).
               ...(answeredAtMs !== null ? { [UCP_ANSWERED_AT]: answeredAtMs } : {}),
             });
+            if (recall && answeredAtMs !== null) recall.reads.set(reads.get(it.index), it.id);
           }
         }
       } catch (e) {
@@ -1453,7 +1467,7 @@ function createUcpLiveSearchReader(deps = {}) {
       return null;
     }
     const before = cards.slice();
-    const reads = await readAll(planned);
+    const reads = await readAll(planned, ctx);
     try {
       log('search_ucp_live_read', summarize(before, reads));
     } catch {

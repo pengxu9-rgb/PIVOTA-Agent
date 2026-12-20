@@ -36,6 +36,8 @@
  */
 
 const { isAllowedHostedUrl } = require('./hostedUrl');
+const { hasA2aMarker, conflictsWithCompletion } = require('../services/orderTracking');
+const { normalize: normalizePath } = require('node:path').posix;
 const { ACTION_KIND: SHIPPING_STEP, STATE: SHIPPING_STATE, readAddressRequest } = require('./shippingAddress');
 const { productImageUrlFor } = require('./productImage');
 
@@ -283,7 +285,7 @@ const HELD_CODES = new Set([
 /** On a COMPLETED purchase: the order IS placed, but the merchant's order number was not kept (withheld because it
  * looked card-shaped, or invalid): `merchant_order_id` is null. Neither a hold nor a failure. */
 const COMPLETED_REFERENCE_CODES = new Set(['checkout_order_reference_withheld', 'checkout_order_reference_invalid',
-  'vic_order_reference_invalid']);
+  'vic_order_reference_invalid', 'vic_order_number_missing']);
 
 /** The worker's ordinary progress codes (routine retries and reconciliation; not holds): the screen is the state's own.
  * `checkout_placing` is written while the checkout is being placed, and also after a lookup finds it in progress.
@@ -983,16 +985,50 @@ function isoOrNull(value, nowMs) {
   return { iso: new Date(t).toISOString(), past: t <= nowMs };
 }
 
+function containsCardNumber(text) {
+  // Match the ledger's Luhn check without rejecting every long numeric order ID.
+  const candidates = text.match(/(?<!\d)\d(?:[ +\-]?\d){13,18}(?!\d)/g) || [];
+  return candidates.some(candidate => {
+    const digits = candidate.replace(/\D/g, '');
+    let sum = 0;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      const n = Number(digits[i]) * ((digits.length - i) % 2 ? 1 : 2);
+      sum += n > 9 ? n - 9 : n;
+    }
+    return sum % 10 === 0;
+  });
+}
+
+function inspectOrderUrl(value) {
+  const decoded = decodeURIComponent(value);
+  return (/%[0-9a-f]{2}/i.test(decoded) ? decodeURIComponent(decoded) : decoded).normalize('NFKC');
+}
+
 function merchantOrderUrlAllowed(url, merchantDomain) {
   if (typeof url !== 'string' || url.length > 2048 || !merchantDomain) return false;
+  // Refuse a malformed authority before the URL parser can repair it (empty user info,
+  // missing slashes, backslashes, percent-encoded hosts or a stripped control character).
+  if (/[\x00-\x20\\\x7f]/.test(url) || /%(?![a-f0-9]{2})/i.test(url)) return false;
+  const authority = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:[/?#]|$)/i.exec(url);
+  if (!authority) return false;
   let u;
   try {
+    encodeURI(url); // Reject lone surrogates before URL replaces them.
     u = new URL(url);
+    const decoded = inspectOrderUrl(url);
+    if (containsCardNumber(decoded) ||
+        /[?&#;](?:[di]?cv[cvn]2?|davv|dtvc|[df]?pan|card[_-]?number|security[_-]?code|(?:token|payment)?cryptogram)=/i.test(decoded)) return false;
+    const path = normalizePath(inspectOrderUrl(u.pathname).replace(/\\/g, '/')).toLowerCase();
+    if (/\/(?:cart|basket|pay|payment|payments)(?:\/|$)/.test(path)) return false;
+    if (/\/checkouts?(?:\/|$)/.test(path) &&
+        !/\/(?:thank[-_]you|order-received|order-status|status|confirmation)(?:\/|$)/.test(path)) return false;
   } catch {
     return false;
   }
   if (u.protocol !== 'https:' || u.username || u.password || (u.port !== '' && u.port !== '443')) return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (host !== authority[1].toLowerCase().replace(/\.$/, '') || host.length > 253 || !DOMAIN_RE.test(host)
+    || /\.(?:\d+|localhost|local|internal)$/.test(host)) return false;
   return host === merchantDomain || host.endsWith(`.${merchantDomain}`);
 }
 
@@ -1198,14 +1234,20 @@ function buildView(body, {
       .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()));
     const statusRaw = [detail.merchant_order_status_url, src.merchant_order_status_url, src.merchant_order_url]
       .find((v) => typeof v === 'string');
+    // Keep the receipt on contradictory responses, but never disclose a private merchant
+    // destination if either part of the read indicates a hold or an unfinished payment.
+    const linkBlocked = hasA2aMarker(src, purchaseId) && (rail !== 'a2a' || conflictsWithCompletion(src));
     order = {
       reference: refRaw ? refRaw.trim() : null,
-      status_url: merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
+      status_url: !linkBlocked && merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
       // A completed purchase always carries a verified final total; only two disagreeing currencies hide it (the
       // page then says "see your email receipt").
       total_unparsed: currencyConflict,
     };
-    // The order number was withheld (or invalid) and not kept: the page points to the store's confirmation email.
+    // A2A supplies an untyped checkout reference. Even a numeric value may differ from the
+    // order number the store issues later. Keep the reference verbatim and the rail private.
+    if (order.reference && rail === 'a2a') order.reference_kind = 'checkout';
+    // The reference was withheld (or invalid) and not kept: the page points to the store's confirmation email.
     if (!order.reference && codeSegments(codes).some((seg) => COMPLETED_REFERENCE_CODES.has(seg))) order.reference_withheld = true;
   }
 
