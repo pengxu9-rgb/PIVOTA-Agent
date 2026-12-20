@@ -14,11 +14,11 @@ const expectedTerms = query => ({
 
 describe('remote catalog comparison query', () => {
   test.each([
-    ['Cloudfoam Mitt please', 'Cloudfoam Mitt'],
-    ['Cloudfoam Mitt, PLEASE!', 'Cloudfoam Mitt'],
-    ['Please find me Cloudfoam Mitt', 'Cloudfoam Mitt'],
-    ['Could you please show me Cloudfoam Mitt?', 'Cloudfoam Mitt?'],
-    ['Can you search for Cloudfoam Mitt, please?', 'Cloudfoam Mitt'],
+    ['Nimbrelle Mitt please', 'Nimbrelle Mitt'],
+    ['Nimbrelle Mitt, PLEASE!', 'Nimbrelle Mitt'],
+    ['Please find me Nimbrelle Mitt', 'Nimbrelle Mitt'],
+    ['Could you please show me Nimbrelle Mitt?', 'Nimbrelle Mitt?'],
+    ['Can you search for Nimbrelle Mitt, please?', 'Nimbrelle Mitt'],
     ['Would you find Frostveil Tint Fig', 'Frostveil Tint Fig'],
     ['Please find Asteridge Lantern', 'Asteridge Lantern'],
     ['Zephyrica Sling', 'Zephyrica Sling'],
@@ -27,15 +27,15 @@ describe('remote catalog comparison query', () => {
   });
 
   test.each([
-    'Pleats Please',
-    'Please Please Me',
-    'Cloudfoam Please Mitt',
-    'Cloudfoam Mitt unknown-value',
-    'Cloudfoam Mitt size XL 2-pack',
+    'Zorvella Please',
+    'Please Please Quiltra',
+    'Nimbrelle Please Mitt',
+    'Nimbrelle Mitt unknown-value',
+    'Nimbrelle Mitt size XL 2-pack',
     'Frostveil Tint “Fig Please”',
     '口红 01 无花果',
     'SPF 50+ Face Stick 0.45 oz',
-    'Silk Lantern x360 13-u157cl',
+    'Silk Lantern QZ07 39-r284zy',
   ])('keeps literal or unknown terms verbatim for %s', text => {
     expect(clauses(text)).toEqual([expectedTerms(text)]);
   });
@@ -62,9 +62,9 @@ describe('remote catalog comparison query', () => {
   });
 
   test.each([
-    'please', '??', 'Frostveil Tint not Crimson', 'Cloudfoam Mitt -red',
-    'Cloudfoam Mitt under 20', 'Cloudfoam Mitt ≤30', 'Cloudfoam Mitt $20',
-    'Cloudfoam Mitt without seams', null, 0, false,
+    'please', '??', 'Frostveil Tint not Crimson', 'Nimbrelle Mitt -red',
+    'Nimbrelle Mitt under 20', 'Nimbrelle Mitt ≤30', 'Nimbrelle Mitt $20',
+    'Nimbrelle Mitt without seams', null, 0, false,
     'Tint #1 #2 #3 #4 #5', 'Tint ' + 'x'.repeat(508),
   ])('refuses unsupported intent or an over-budget query without broadening it (%s)', text => {
     expect(clauses(text)).toEqual([{ match_none: {} }]);
@@ -72,7 +72,7 @@ describe('remote catalog comparison query', () => {
 
   test('only a blank query can browse and client parameters cannot turn the comparison on', () => {
     expect(clauses('   ')).toEqual([{ match_all: {} }]);
-    const params = { query_text: 'Cloudfoam Mitt please', requireAllProductTerms: true };
+    const params = { query_text: 'Nimbrelle Mitt please', requireAllProductTerms: true };
     const defaultBody = buildCatalogServingSearchBody(params);
     expect(defaultBody.query.bool.must[0].multi_match).toMatchObject({
       type: 'best_fields', query: params.query_text,

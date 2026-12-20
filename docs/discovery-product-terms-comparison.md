@@ -7,7 +7,7 @@ The remote catalog reader accepts `requireAllProductTerms: true` only in its sec
 Run the same query against the same isolated data, once with the normal dependencies and once with the comparison enabled.
 
 ```js
-const params = { query_text: 'Cloudfoam Mitt please', market: 'US', limit: 5 };
+const params = { query_text: 'Nimbrelle Mitt please', market: 'US', limit: 5 };
 const baseline = await searchCatalogServingIndex(params, { env, httpClient });
 const candidate = await searchCatalogServingIndex(params, {
   env, httpClient, requireAllProductTerms: true,
