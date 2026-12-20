@@ -156,6 +156,25 @@ test('browsing distinguishes dated listings and allowlisted read failures from p
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.body.purpose === 'product_read'));
 });
 
+test('both the backend client and MCP projection independently suppress offers on dated observations', async () => {
+  const { readStorefrontProduct } = await import('../mcp-server/src/storefrontRead.js');
+  const promotion = require('../contracts/agenpaz-promotion-v1.json');
+  const args = { product_url: pdp, variant_id: '111' };
+  const product_read = { ...args, merchant_domain: link.merchant_domain, market: 'US', currency: 'USD',
+    source: 'structured_page', available: true, product_name: 'Sample', observed_price_minor: 1234,
+    observation_age_seconds: 1 };
+  const client = createAgentPurchaseCreateClient({ baseUrl, authHeaders: () => auth,
+    fetchImpl: async () => Response.json({ product_read, promotion }) });
+  const result = await client.preparePurchase({ ...args, purpose: 'product_read', item_source: 'cart_link',
+    merchant_domain: link.merchant_domain, quantity: 1, market_country: 'US' });
+  assert.deepEqual(result, { kind: 'accepted', product_read });
+  const view = await readStorefrontProduct(args, { preparePurchase: async () => ({ ...result, promotion }) });
+  assert.equal(view.promotion, undefined);
+  assert.equal(view.cached_observation, true);
+  assert.deepEqual(view.product, product_read);
+  assert.equal(view.can_start_purchase, false);
+});
+
 test('default off, native only; both purchase flags, consent and usable A2A page independently gate URL LISTING; only the gateway dials refuse a URL call', async t => {
   const { surface, state, m } = await fixture(t);
   const offered = name => surface.tools.find(tool => tool.name === name);

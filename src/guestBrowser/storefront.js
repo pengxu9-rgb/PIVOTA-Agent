@@ -270,6 +270,26 @@ function productDocs(scripts, url) {
   return docs;
 }
 
+// On a JS shell the button can arrive before the structured product. Only
+// wait for missing evidence, never retry a partial or contradictory proof.
+// The runner enforces its original deadline throughout this local DOM wait.
+async function waitForReadEvidence(page, state, input) {
+  const url = 'https://' + input.host + input.path;
+  const evidence = page.locator('script[type="application/ld+json"],[itemtype="https://schema.org/Product"],#super-product-table');
+  if (await evidence.count()) return;
+  await guard(page, state);
+  const canonical = page.locator('link[rel~="canonical" i]');
+  const links = await canonical.count();
+  check(page.url() === url && (!links || (links === 1
+    && [url, input.path].includes(await canonical.getAttribute('href')))));
+  const advertised = page.locator('meta[property="og:url"]');
+  if (await advertised.count()) check(await advertised.getAttribute('content') === url);
+  check(!await page.locator('[itemprop],[itemscope],meta[property^="product:"],'
+    + 'select,input[type=radio],input[type=checkbox],[role=radio],[role=listbox],[data-subscription]').count());
+  await evidence.first().waitFor({ state: 'attached', timeout: 750 });
+  check(!state.refused && !state.armed && !state.added && page.url() === url);
+}
+
 // Discovery only extracts a candidate for a separate exact inspection. Never
 // select an option, arm a cart control or hand back a price from this read.
 async function discover(page, state, input) {
@@ -384,6 +404,11 @@ async function product(page, state, input) {
       && offer.priceCurrency === 'USD'
       && !('priceSpecification' in offer));
     for (const node of [p, offer]) {
+      if (state.readOnly && '@id' in node) {
+        const id = node['@id'];
+        check(typeof id === 'string' && (matches(id) || [url, input.path, ''].some(prefix =>
+          id.startsWith(prefix) && /^#[A-Za-z0-9_.:-]{1,128}$/.test(id.slice(prefix.length)))));
+      }
       if ('acceptedPaymentMethod' in node) {
         check([].concat(node.acceptedPaymentMethod).some(v =>
           /^(creditcard|debitcard|paymentcard|visa|mastercard|americanexpress|discover)$/i.test(String(v?.['@id'] || v?.['@type'] || v).split(/[/#]/).pop())));
@@ -415,6 +440,22 @@ async function product(page, state, input) {
     }
   }
   check([name, brand].every(v => typeof v === 'string' && v.trim() && v.length <= 255) && unit > 0);
+  if (state.readOnly) {
+    // A rendered price is usable only if the page's other explicit signals
+    // agree. A sale amount, when present, supersedes the list price.
+    const sale = await og('product:sale_price:amount');
+    const amount = sale ?? await og('product:price:amount');
+    for (const key of ['product:price:currency', 'product:sale_price:currency']) {
+      const code = await og(key);
+      check(code === null || code === 'USD');
+    }
+    if (amount !== null) check(money(amount) === unit);
+    for (const key of ['product:availability', 'og:availability']) {
+      const status = await og(key);
+      check(status === null || /^(?:https?:\/\/schema\.org\/)?in ?stock$/i.test(status.trim()));
+    }
+    check(page.url() === url && !state.refused && !state.armed && !state.added);
+  }
   check(!await scope.locator('select:visible,input[type=radio]:visible,input[type=checkbox]:visible').count());
   const id = await button.getAttribute('data-variant-id');
   const pid = await button.getAttribute('data-pid');
@@ -458,4 +499,5 @@ async function checkout(page, state, input) {
   return page.url();
 }
 
-module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, BLOCK, controlledNetwork, fetchPinned, pinnedOptions, discover, product, checkout };
+module.exports = { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, BLOCK, controlledNetwork, fetchPinned,
+  pinnedOptions, waitForReadEvidence, discover, product, checkout };

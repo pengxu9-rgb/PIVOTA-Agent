@@ -20,3 +20,11 @@ Claude Controller handles each separately authorized merge and its main-triggere
 ## Verification
 
 Run the promotion, purchase-link, signed-in MCP, basket, selection and AgenPas page tests with fixture backends. The private browser tests use local Chromium. After an authorized rollout, compare a real signed-in product read and exact preparation with the backend contract. Do not start a purchase or pay as part of that smoke check.
+
+## Product reads and conditional offers
+
+Both the shared purchase client and MCP suppress the entire optional promotion on a product with `observation_age_seconds`. Its price remains a dated observation. A fresh response must also pass the closed v1 offer validation. Conflicting percent and cash amounts, cash values on free shipping, missing quantity breaks and unsupported noncash or membership claims invalidate the optional block. Missing hints leave eligibility unknown. An agent must never deduct a promotion from an observed price or promise eligibility.
+
+Only an existing isolated, non-partner reader configured with `AGENPAZ_BROWSER_READ_ONLY=1` can wait for missing structured product evidence. The wait is at most 750 ms inside the original inspection deadline. The same page, SKU, price, availability and network checks still apply. A separate private browser deployment would be required for those changes to take effect there. No deployment or activation is implied by the gateway release.
+
+Rendered promotion evidence remains separately gated. A hidden or struck-through message, an incomplete banner, competing shipping minimums and unsupported terms contribute no benefit. When only the equality rule disagrees, the threshold boundary is unknown. No promotional lookup invokes an additional visit, checkout action or buyer step in this browser.

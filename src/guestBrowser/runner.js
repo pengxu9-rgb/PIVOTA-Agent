@@ -7,7 +7,8 @@ const { createPublicOnlyConnectProxy } = require('../services/publicOnlyConnectP
 const { isPrivateIpAddress } = require('../photoBackendClient');
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
 const { inspectPromotions } = require('./promotions');
-const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned, discover, product, checkout } = require('./storefront');
+const { hash, check, validate, PARTNER, PORTABLE, OPAQUE, CHECKOUT, controlledNetwork, fetchPinned,
+  waitForReadEvidence, discover, product, checkout } = require('./storefront');
 
 // Capacity dials. Rendering work (inspect and open while they run) and retained partner
 // sessions (unclaimed bookings and adopted checkouts, up to 15 minutes each) are counted
@@ -83,6 +84,7 @@ function createRunner({
 } = {}) {
   // Loaded once, now: never inside a request deadline. A missing or broken install throws here.
   const browserType = chromium || require('playwright').chromium;
+  const readOnly = env.AGENPAZ_BROWSER_READ_ONLY === '1';
   check(Number.isSafeInteger(maxActive) && maxActive >= 1 && Number.isSafeInteger(maxHeld) && maxHeld >= 1);
   const held = new Map();
   const used = new Map();
@@ -95,6 +97,7 @@ function createRunner({
   async function run(action, input) {
     const write = action === 'open';
     const discovery = action === 'discover';
+    check(!readOnly || !write);
     check(write || discovery || action === 'inspect');
     check(!Object.hasOwn(input, 'promotion_hints') || (action === 'inspect' && input.promotion_hints === true));
     validate(input, write, discovery);
@@ -145,6 +148,12 @@ function createRunner({
         return { page, state, handler };
       }
       const { page, state, handler } = await visit(input.path);
+      // This capability belongs only to the isolated, inspection-only service.
+      // No caller field can opt a checkout or partner runner into it.
+      if (readOnly && !partner) {
+        state.readOnly = true;
+        await waitForReadEvidence(page, state, input);
+      }
       if (discovery) {
         const variant = await discover(page, state, input);
         check(!state.refused && !state.armed && !state.added && Date.now() < deadline);

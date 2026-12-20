@@ -81,5 +81,5 @@ export async function readStorefrontProduct(args, client) {
     cached_observation: true,
     notice: "Cached listing. Show the observation age. Price and availability may have changed. Verify with prepare_purchase before requesting approval.",
   } : {};
-  return { readable: true, ...readiness, ...notice, product: p, ...promotions.promotionFields(result.promotion, p.currency) };
+  return { readable: true, ...readiness, ...notice, product: p, ...promotions.productPromotionFields(result.promotion, p) };
 }
