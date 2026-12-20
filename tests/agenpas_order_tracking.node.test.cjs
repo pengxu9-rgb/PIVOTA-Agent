@@ -58,12 +58,21 @@ test('a verified Shop Pay receipt still requires an unambiguous completed order 
   const options = { purchaseId: id, now, shopPay: true, shopSessionPurchaseId: id };
   const project = value => projectPurchaseView(value, options);
   body.detail.merchant_order_status_url = 'https://merchant.example/orders/1001';
+  body.detail.order_reference = 'gid://shopify/Order/77';
+  assert.equal(project(body).order.reference, body.detail.order_reference);
+  for (const ref of ['gid://shopify/Order/0', 'gid://shopify/Order/01', 'gid://shopify/Order/1?key=x',
+    'gid://shopify/Order/7/secret', 'gid://shopify/Order/1 ', 'gid://shopify/Order/' + '7'.repeat(21),
+    'gid://shopify/Product/77', 'gid://merchant.example/Order/77', 'https://merchant.example/orders/77']) {
+    assert.equal(project({ ...body, detail: { ...body.detail, order_reference: ref } }).order.reference, null);
+  }
   for (const overrides of [{ shopSessionPurchaseId: null }, { shopPay: false }, { purchaseId: body.purchase_id }]) {
     assert.equal(projectPurchaseView(body, { ...options, ...overrides }).order.status_url, null);
+    assert.equal(projectPurchaseView(body, { ...options, ...overrides }).order.reference, null);
   }
   for (const overrides of [{ rail: 'a2a' }, { rail: 'reap' }, { rail_state: 'paying' },
     { purchase_id: 'ap_' + 'b'.repeat(24) }, { reconciliation_required: true }, { next_action: {} }]) {
     assert.equal(project({ ...body, ...overrides }).order.status_url, null);
+    assert.equal(project({ ...body, ...overrides }).order.reference, null);
   }
   for (const change of [{ id: 'sp_' + 'c'.repeat(24) }, { state: 'paying' }, { action: {} },
     { reconciliation_required: true }, { rail: 'a2a' }, { rail: 'reap' }]) {

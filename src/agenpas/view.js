@@ -36,7 +36,7 @@
  */
 
 const { isAllowedHostedUrl } = require('./hostedUrl');
-const { hasA2aMarker } = require('../services/orderTracking');
+const { hasA2aMarker, shopOrderGid } = require('../services/orderTracking');
 const { normalize: normalizePath } = require('node:path').posix;
 const { ACTION_KIND: SHIPPING_STEP, STATE: SHIPPING_STATE, readAddressRequest } = require('./shippingAddress');
 const { productImageUrlFor } = require('./productImage');
@@ -1248,12 +1248,14 @@ function buildView(body, {
 
   let order = null;
   if (state === 'completed') {
-    const refRaw = [src.order_reference, detail.order_reference, src.merchant_order_id, detail.merchant_order_id]
-      .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()) && !/\/\/|^https?:/i.test(v.trim()));
     // The link holder can be the agent. Neither an A2A passkey step on
     // another origin nor a bearer mutation proves who is reading this view.
-    const statusRaw = shopPay && shopPayRail && shopSessionPurchaseId === purchaseId &&
-      shopReceiptMatches(src, detail, purchaseId, merchantDomain) ? detail.merchant_order_status_url : null;
+    const verifiedShop = shopPay && shopPayRail && shopSessionPurchaseId === purchaseId &&
+      shopReceiptMatches(src, detail, purchaseId, merchantDomain);
+    const refRaw = [src.order_reference, detail.order_reference, src.merchant_order_id, detail.merchant_order_id]
+      .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()) &&
+        (!/\/\/|^https?:/i.test(v.trim()) || (verifiedShop && shopOrderGid(v))));
+    const statusRaw = verifiedShop ? detail.merchant_order_status_url : null;
     order = {
       reference: refRaw ? refRaw.trim() : null,
       status_url: merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,

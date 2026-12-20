@@ -78,16 +78,30 @@ function conflictsWithCompletion(out) {
     v.card_choice_required || v.hosted_url || v.requires_action || v.shipping_address_required);
 }
 
+// Shopify's numeric order GID is an identifier. Keep it distinct from
+// merchant destinations, including URLs copied into a reference field.
+function shopOrderGid(value) {
+  return typeof value === 'string' && /^gid:\/\/shopify\/Order\/[1-9][0-9]{0,19}$/.test(value);
+}
+
 // Called after the existing owner read, hold check and link mint, on both start replay and get_order.
 function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   const raw = out.tracking;
   delete out.tracking;
   if (record(out.detail)) delete out.detail.tracking;
-  if (!hasA2aMarker(out)) return out;
+  const a2a = hasA2aMarker(out);
+  // An agent has no independent Shop browser session. Even an opaque
+  // path without a query can confer access, on any rail or flag setting.
   for (const obj of [out, out.detail].filter(record)) {
     delete obj.merchant_order_status_url;
     delete obj.merchant_order_url;
+    for (const key of ['order_reference', 'merchant_order_id']) {
+      const ref = obj[key];
+      if (typeof ref === 'string' && /\/\/|^https?:/i.test(ref.trim()) &&
+          (a2a || out.rail !== 'shop_pay' || !shopOrderGid(ref))) delete obj[key];
+    }
   }
+  if (!a2a) return out;
   if (!enabled || out.rail !== 'a2a' || out.state !== 'completed' || out.status !== 'completed' ||
       out.rail_state !== 'completed' || out.detail?.state !== 'completed' || conflictsWithCompletion(out)) return out;
   const projected = scalars(out, ['order_id', 'purchase_id', 'status', 'source', 'state',
@@ -112,4 +126,4 @@ function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   return projected;
 }
 
-module.exports = { trackingSummary, projectOrderTracking, hasA2aMarker, conflictsWithCompletion };
+module.exports = { trackingSummary, projectOrderTracking, hasA2aMarker, conflictsWithCompletion, shopOrderGid };
