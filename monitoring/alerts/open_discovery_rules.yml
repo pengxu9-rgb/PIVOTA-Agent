@@ -1,0 +1,37 @@
+groups:
+  - name: pivota-open-discovery
+    interval: 1m
+    rules:
+      - alert: PivotaDiscoveryAdmissionUnhealthy
+        expr: sum by (outcome) (increase(open_discovery_total{outcome=~"configuration|store|release_failed|clock|pool_pressure|unavailable"}[5m])) >= 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Check discovery admission storage, pool pressure, release failures and configuration"
+      - alert: PivotaDiscoveryHighSearchLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le, tier) (rate(open_discovery_latency_ms_bucket{tool="search_catalog"}[5m]))) > 2000
+          and on(tier) sum by (tier) (increase(open_discovery_latency_ms_count{tool="search_catalog"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Discovery search p95 exceeds two seconds"
+      - alert: PivotaDiscoveryTimeoutRate
+        expr: |
+          sum by (tier) (increase(open_discovery_total{outcome="catalog_timeout"}[15m]))
+          / clamp_min(sum by (tier) (increase(open_discovery_total{outcome=~"ok|empty|catalog_timeout|catalog_error",tool!="protocol"}[15m])),1) > 0.01
+          and on(tier) sum by (tier) (increase(open_discovery_latency_ms_count{tool!="protocol"}[15m])) >= 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over one percent of admitted catalog requests timed out"
+      - alert: PivotaDiscoveryFleetCapacity
+        expr: sum(increase(open_discovery_total{outcome=~"global_rate|global_concurrency|local_pressure"}[5m])) >= 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Discovery is shedding requests. Check pool health and usage by tier before changing limits"
