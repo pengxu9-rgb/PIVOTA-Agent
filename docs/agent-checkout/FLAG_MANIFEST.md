@@ -88,6 +88,15 @@ is worse than none.
 | `UCP_STOREFRONT_CART_REFERRAL_ENABLED` | absent (off) | `POST /agent/v2/storefront-cart-referrals`: one referral (a click row on the hand-off surface and its tracking members) for a store cart the gateway's checkout door builds | OFF. Read per request. On-values: `1`, `true`, `yes`, `on`. Off: every method on the path is the unknown-path 404, before auth. Only the gateway's service key may call it; the row is the partner's when a request-bound assertion is adopted (`PARTNER_IDENTITY_FORWARDING_ENABLED`), else no agent's. Turn on BEFORE the gateway's `AGENT_CHECKOUT_UCP_CART_REFERRAL_ENABLED`. |
 | `OFFERS_RESOLVE_PARTNER_INPUT` | absent (off) | `offers.resolve`: a request with no `product.product_id` / `product.sku_id` may name the product by `gtin`, `product_url` or `product.brand` / `product.title` / `product.variant_title` (services/offers_partner_input.py) | OFF. **May go on only after migration 306 (`idx_catalog_products_canonical_url_trgm`, CONCURRENTLY) is applied and valid on that database**: without it the URL lookup scans catalog_products. Read per call; on only for `on`. Off, and on for a request that carries no partner field: every answer is byte-identical. On: a product id always wins (answer gains `subject_resolution: {by: product_id, status: resolved}`); otherwise a malformed value is refused by name (`gtin_invalid`, `product_url_invalid`, `product_invalid`); a GTIN (ASCII digits, 8/12/13/14, GS1 check digit, compared as GTIN-14) is matched EXACTLY on `catalog_products.gtin` and live `catalog_skus.barcode` (a SKU's barcode names that variant: answered with it as `sku_id`; on two SKUs of one listing, `ambiguous`); a URL (normalised: tracking parameters dropped, every other query parameter kept; never fetched; no path = no listing) EXACTLY on `catalog_products.canonical_url` and active `external_product_seeds.canonical_url` (never `destination_url`; a seed counts as its mirror listing, or its `external_product_id`); only live, unsuppressed, non-test-merchant listings count. One stored product -> answered as if its product id had been sent; several -> `ambiguous` unless all are ONE resolved group (matcher verdicts) and `OFFERS_RESOLVE_GROUP_SEED_SIBLINGS=on`, then its keeper; none -> `unresolved`; a failed or timed-out lookup (server `statement_timeout` 1500 ms) -> `unavailable`, retriable. `product` is never resolved by text. |
 
+## Discovery index publication
+
+These controls are independent of agent enrollment. Production values have not been re-verified for this change.
+
+| Setting | Default | Scope |
+|---|---|---|
+| `COMMERCE_INDEX_SEARCH_PUBLICATION_APPLY` | Off | Existing switch for the search drain. No claim without the additional prerequisites in the [publication runbook](../discovery-index-integrity.md). |
+| `CATALOG_SERVING_INDEX_DRAIN_ONLY` | Off | Set to `1` for the exclusive drain. Blocks unconditional admin and CLI writes in every process where set. A separate writer credential boundary is also required. |
+
 ## Reading this table before a launch decision
 
 - **What is actually live today:** MCP discovery + commerce tools (OAuth or
