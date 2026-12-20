@@ -494,10 +494,11 @@ test('the view is wired at the /mcp adapter only; no other door, and nothing bel
   // Under the Shopify Global Catalog shadow view (globalCatalogShadowDoor.js), which answers as what it wraps, and the
   // listed-agent serve view (globalCatalogServeDoor.js), which touches search_catalog only, under the
   // outermost recall serve view (mcp-server/src/recallServeDoor.js), which also touches search_catalog only.
-  assert.match(server, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\)/);
+  assert.match(server, /const primary = partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\);/);
+  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
   // The UCP door projects the bare surface (under the same outer shadow view).
-  assert.match(server, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);/);
-  assert.match(server, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
+  assert.match(server, /const primary = ucpDialectSurface\(await getCommerceToolSurface\(\)\);\s*const surface = globalCatalogShadowSurface\(primary, shadowOptions\);/);
+  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('ucp'\), primary,/);
   assert.equal(server.includes('AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED') && !server.includes('process.env.AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED'), true, 'named in a comment, read nowhere in the server');
   for (const file of ['mcp-server/src/publicReadToolSurface.js', 'mcp-server/src/ucpResponseShaper.js', 'mcp-server/src/ucpArgumentAdapter.js',
     'mcp-server/src/ucpCheckoutEscalation.js', 'mcp-server/src/ucpMerchantDoorPricing.js', 'mcp-server/src/remoteMcpAdapter.js',

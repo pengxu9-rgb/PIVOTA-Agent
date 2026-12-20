@@ -175,7 +175,7 @@ function brokerFor(extraSources, budgetMs, now) {
 }
 
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
-  searchRows, projection, getSellerProof, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
+  searchRows, projection, requirePrimary = false, getSellerProof, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
@@ -202,7 +202,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     // The broker deadline limits supplemental work. The primary still owns
     // its decision and transport deadline. Do not retry or serve other rows.
     if (status === "timeout") return primaryOnly();
-    if (partial && !searchOutage(failure || inner?.error || inner)) {
+    if (partial && (requirePrimary || !searchOutage(failure || inner?.error || inner))) {
       return { innerCall, served: null };
     }
     // Late results cannot change the rows or pagination while the shortlist runs.
@@ -240,7 +240,11 @@ export async function serveRecall({ callInner, args, query, market, extraSources
 
   if (failure?.code === "CATALOG_SEARCH_TIMEOUT" && !ranked.length) return { innerCall, served: null };
   const traceId = newTraceId();
+  const status = requirePrimary ? discovery.seedStatus(inner?.metadata)
+    : inner?.metadata?.external_seed_query_timeout === true ? "timeout" : null;
   const served = {
+    ...(requirePrimary && status ? { metadata: { external_seed_incomplete: true, external_seed_skip_reason:
+      status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : {}),
     contract: CONTRACT,
     trace_id: traceId,
     market: market || null,
@@ -257,7 +261,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     ...(ucp && page.pagination ? { pagination: page.pagination } : {}),
     ...(ucp && page.messages ? { messages: page.messages } : {}),
     note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
-      : inner?.metadata?.external_seed_query_timeout === true ? "Some sources timed out. Results may be incomplete. " + NOTE : NOTE,
+      : status === "timeout" ? "Some sources timed out. Results may be incomplete. " + NOTE
+      : status ? "Some sources are unavailable. Results may be incomplete. " + NOTE : NOTE,
   };
 
   try {
@@ -287,7 +292,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
  * The door view (see the header). For every call it does not serve, it calls the inner surface and returns its answer
  * as it is; an inner failure is rethrown untouched.
  */
-export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, getSellerProof, env = process.env, now = Date.now, newTraceId } = {}) {
+export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, requirePrimary = false, getSellerProof, env = process.env, now = Date.now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
@@ -348,7 +353,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
       rest[1] = { ...rest[1], searchRows };
       const callInner = () => surface.callTool(toolName, toolArgs, ...rest);
       const { innerCall, served } = await serveRecall({
-        callInner, args, searchRows: dialect === "ucp" ? searchRows : undefined, projection,
+        callInner, args, requirePrimary, searchRows: dialect === "ucp" ? searchRows : undefined, projection,
         query: typeof args.query === "string" ? args.query : "",
         market: typeof args.market === "string" && /^[A-Za-z]{2}$/.test(args.market) ? args.market.toUpperCase() : "",
         extraSources: Array.isArray(extraSources) ? extraSources : NO_EXTRAS,

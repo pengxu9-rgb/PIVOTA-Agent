@@ -51,21 +51,28 @@ function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {
   // merchant scope or pagination must never supplement that narrower search.
   const enabled = (args = {}) => env[`RECALL_SOURCE_${name.toUpperCase()}`] === 'on' && !isSandbox(env)
     && Object.keys(args).every((key) => key === 'query' || key === 'market');
+  // Project only a validated link. Internal callers can retain approved
+  // fields from the same row without joining on a potentially duplicate URL.
+  async function searchMapped({ query, market, signal }, project = link => link) {
+    if (!enabled() || signal?.aborted || typeof query !== 'string' || !query.trim()
+        || query.trim().length > resolveSearchQueryMaxChars(env)
+        || typeof market !== 'string' || !/^[A-Z]{2}$/.test(market)) return [];
+    const currency = resolveServingCurrency(market);
+    const extra = scope();
+    if (!currency || !extra) return [];
+    // Bind a literal substring, including %, _ and backslash. The database
+    // budget bounds pool checkout and the query even if the caller moves on.
+    const pattern = '%' + query.trim().replace(/[\\%_]/g, '\\$&') + '%';
+    const { rows } = await queryWithBudget(sql, [pattern, market, currency, query.trim(), ...extra], { timeoutMs });
+    return signal?.aborted ? [] : rows.map(row => {
+      const link = linkOf(row);
+      return link && project(link, row);
+    }).filter(Boolean);
+  }
   return {
     name, kind: 'stored', timeoutMs, enabled,
-    async search({ query, market, signal }) {
-      if (!enabled() || signal?.aborted || typeof query !== 'string' || !query.trim()
-          || query.trim().length > resolveSearchQueryMaxChars(env)
-          || typeof market !== 'string' || !/^[A-Z]{2}$/.test(market)) return [];
-      const currency = resolveServingCurrency(market);
-      const extra = scope();
-      if (!currency || !extra) return [];
-      // Bind a literal substring, including %, _ and backslash. The database
-      // budget bounds pool checkout and the query even if the caller moves on.
-      const pattern = '%' + query.trim().replace(/[\\%_]/g, '\\$&') + '%';
-      const { rows } = await queryWithBudget(sql, [pattern, market, currency, query.trim(), ...extra], { timeoutMs });
-      return signal?.aborted ? [] : rows.map(linkOf).filter(Boolean);
-    },
+    search: args => searchMapped(args),
+    searchMapped,
   };
 }
 

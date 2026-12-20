@@ -540,10 +540,11 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
     return names[names.length - 1][1];
   };
   assert.deepEqual(calls.map(fnOf), ['getCommerceRemoteMcpAdapter', 'getCommerceUcpMcpAdapter']);
-  // On both doors the lean search view (mcp-server/src/recallServeDoor.js) wraps it, to read the catalog rows it added.
-  assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(/);
-  assert.equal((src.match(/recallServeSurface\(/g) || []).length, 2);
-  assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
+  // Both adapters preserve the complete original stack for unenrolled users.
+  assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\)/);
+  assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\)/);
+  assert.equal((src.match(/createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{/g) || []).length, 2);
+  assert.equal((src.match(/rankedPrimary: recallServeSurface\(/g) || []).length, 2);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
   assert.match(opts, /invokeContext: getCatalogInvokeContext,/);

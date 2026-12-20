@@ -100,7 +100,13 @@ function activeCatalogProductSourceWhere(productAlias = 'cp', merchantAlias = 'c
 // ADR-009: filter unavailable external seeds by platform so the rule covers
 // both legacy rows and per-brand observed sellers. The lookup uses the
 // source product ID and idx_eps_source_unavailable_epid (migration 055).
-const externalSeedUnavailableWhere = `
+function externalSeedUnavailableSql(includeAttached) {
+  // A minted enrichment product can have a retailer key distinct from its
+  // external ID. Check both identity routes before publishing affiliate links.
+  const identity = includeAttached
+    ? '(eps_unavailable.external_product_id = p.source_product_id OR eps_unavailable.attached_product_key = p.product_key)'
+    : 'eps_unavailable.external_product_id = p.source_product_id';
+  return `
         AND NOT (
           COALESCE(p.platform, '') = 'external_seed'
           AND (
@@ -111,7 +117,7 @@ const externalSeedUnavailableWhere = `
             OR EXISTS (
               SELECT 1
               FROM external_product_seeds eps_unavailable
-              WHERE eps_unavailable.external_product_id = p.source_product_id
+              WHERE ${identity}
                 AND (
                   lower(coalesce(eps_unavailable.seed_data #>> '{source_unavailable_v1,status}', '')) = 'source_unavailable'
                   OR coalesce(eps_unavailable.seed_data #>> '{source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
@@ -125,9 +131,13 @@ const externalSeedUnavailableWhere = `
             )
           )
         )`;
+}
+const externalSeedUnavailableWhere = externalSeedUnavailableSql(false);
+const externalOrAttachedSeedUnavailableWhere = externalSeedUnavailableSql(true);
 
 module.exports = {
   externalSeedUnavailableWhere,
+  externalOrAttachedSeedUnavailableWhere,
   EXTERNAL_SEED_MERCHANT_ID,
   activeCatalogProductSourceWhere,
   activeProductsCacheSourceWhere,
