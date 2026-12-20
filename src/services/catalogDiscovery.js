@@ -27,7 +27,16 @@ function seedStatus(meta, health = meta?.route_health) {
   return null;
 }
 
+// Budgeted responses explicitly identify incomplete work. Plain timeout
+// markers alone predate the new contract and retain the legacy wire rules.
+function guardedSeed(meta) {
+  return [meta, meta?.route_health].some(v => v?.external_seed_incomplete === true ||
+    Boolean(v?.external_seed_budget_reason) ||
+    ['overloaded', 'build_incomplete', 'source_unavailable'].includes(v?.external_seed_skip_reason));
+}
+
 function emptySeedFailure(operation, body) {
+  if (!guardedSeed(body?.metadata)) return emptyTimedOutSearch(operation, body) ? 'timeout' : null;
   if (!['find_products_multi', 'find_products'].includes(operation) || !Array.isArray(body?.products)
       || body.products.length || body.success === false || body.ok === false || body.error) return null;
   return seedStatus(body.metadata);
@@ -112,6 +121,6 @@ function seedLookupPage(card) {
 }
 
 module.exports = {
-  generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
+  generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, guardedSeed, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   exactProductRank, rankCatalogPage, seedLookupPage,
 };

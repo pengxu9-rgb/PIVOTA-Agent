@@ -78,7 +78,7 @@ test("no conflicting seller, URL or variant identity can supply a link", () => {
     { seller: { ...seller, domain: host, url: "https://" + host + ":443" } },
     { seller: { ...seller, id: undefined } },
     { url: "https://shop.example.com.example.org/products/liquid-blush?variant=1234" },
-    { url: "https://shop.example.com@other.com/products/liquid-blush" },
+    { url: "https://shop.example.com@other.invalid/products/liquid-blush" },
     { url: "https://shop.example.com:443/products/liquid-blush" },
     { url: "https://shop.example.com/checkout" },
     { url: "https://shop.example.com/checkout/../products/liquid-blush" },

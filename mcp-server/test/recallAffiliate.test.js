@@ -11,7 +11,7 @@ const agent = "agent_0123456789abcdef";
 const program = "afp_" + "a".repeat(24);
 const enrollment = {
   MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent,
-  RECALL_AFFILIATE_GRANTS_JSON: JSON.stringify(["shop.example", "global.oliveyoung.com"].map(domain =>
+  RECALL_AFFILIATE_GRANTS_JSON: JSON.stringify(["shop.example", "second.example"].map(domain =>
     [agent, program, "impact", "007", domain, "US"])),
 };
 const granted = { ...enrollment, RECALL_SOURCE_AFFILIATE: "on" };

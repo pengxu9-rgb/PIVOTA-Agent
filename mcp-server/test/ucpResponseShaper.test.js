@@ -481,6 +481,16 @@ describe('the shaper is applied on the UCP dialect only, after the shared cache,
     };
   }
 
+  test('incomplete metadata is private to an enrolled UCP call', async () => {
+    const ucp = ucpDialectSurface(createCommerceToolSurface(executorReturning({
+      ...NATIVE, metadata: { external_seed_query_timeout: true },
+    })));
+    const call = options => ucp.callTool('search_catalog', { meta: AGENT_META, catalog: { query: 'serum' } }, SESSION, options);
+    assert.equal((await call()).metadata, undefined);
+    assert.equal((await call({ federatedSearch: true })).metadata.external_seed_skip_reason, 'query_timeout');
+    assert.equal((await call()).metadata, undefined);
+  });
+
   test('search_catalog is shaped on /ucp and NATIVE on /mcp for the SAME query — one executor call, one cache entry', async () => {
     const executor = executorReturning(NATIVE);
     const native = createCommerceToolSurface(executor, { cache: true });

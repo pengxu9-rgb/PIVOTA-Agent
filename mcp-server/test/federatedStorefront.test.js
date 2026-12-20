@@ -58,12 +58,12 @@ test("invalid host, sensitive query or currency conflict never reaches a merchan
   let calls = 0;
   for (const changes of [
     ...["127.0.0.1", "127.1", "10.0.1.2", "[::1]", "abc.pivota.cc", "pivota.cc", "example.run.app",
-      "shop.local", "example.nip.io", "shop.example.com@other.com", "shop.example.com:443", "shop.example.com/path",
+      "shop.local", "example.nip.io", "shop.example.com@other.invalid", "shop.example.com:443", "shop.example.com/path",
       "shop.example.com?", "shop.example.com#", "shop.example.com.", "https://shop.example.com", "K.example.com",
       "shop.app", "shopify.com", "myshopify.com"].map(sellerHost => ({ sellerHost })),
     { market: "SG" }, { currency: "CAD" }, { query: "liquid blush jane@example.com" }, { query: "call 555-555-1234" },
-    { query: "Serum ship to my home" }, { query: "blush verification code 123" }, { query: "store.com blush" },
-    { query: "https://merchant.com/" }, { query: "x".repeat(201) }, { limit: -1 },
+    { query: "Serum ship to my home" }, { query: "blush verification code 123" }, { query: "store.example.com blush" },
+    { query: "https://merchant.invalid/" }, { query: "x".repeat(201) }, { limit: -1 },
   ]) await assert.rejects(searchStorefront({ ...args, ...changes }, { fetchImpl: () => { calls++; } }), { code: "INVALID_ARGUMENTS" });
   assert.equal(calls, 0);
 });
@@ -73,7 +73,7 @@ test("the socket's pinned lookup refuses a mixed public/private answer without v
   const fetchImpl = network.createPublicNetworkFetch((host, options, callback) => {
     resolved = host;
     assert.equal(options.all, true);
-    callback(null, [{ address: "93.184.216.34", family: 4 }, { address: "127.0.0.1", family: 4 }]);
+    callback(null, [{ address: "192.0.2.7", family: 4 }, { address: "127.0.0.1", family: 4 }]);
   });
   await assert.rejects(searchStorefront(args, { fetchImpl }), refused);
   assert.equal(resolved, host);
@@ -150,7 +150,7 @@ test("aborting a request stops the transport and suppresses late answers", async
 });
 
 test("matching provider and PDP hosts cannot substitute for the requested merchant", async () => {
-  for (const changed of ["checkout.shop.example.com", "www.new-domain.com"]) {
+  for (const changed of ["checkout.shop.example.com", "www.new-domain.example"]) {
     const b = body();
     b.data.shop.primaryDomain.host = changed;
     b.data.products.nodes[0].onlineStoreUrl = "https://" + changed + "/products/blush";

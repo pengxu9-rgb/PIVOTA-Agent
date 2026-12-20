@@ -629,3 +629,15 @@ test('/ucp/mcp tools/list advertises checkout.reap only with the Reap lane on; /
   assert.equal(profiles['lane off + docs'], profiles['all off']);
   assert.equal(profiles['lane on, no docs'], profiles['all off']);
 });
+
+test('only distinct, well-formed channels can retain legacy discovery', () => {
+  const { invokeCredentials, credentialHeaders } = require('../src/services/credentialHeaders');
+  const headers = { authorization: 'one', 'x-api-key': 'two' };
+  const rawHeaders = ['Authorization', 'one', 'X-Api-Key', 'two'];
+  const req = { headers, rawHeaders, get headersDistinct() { throw new Error('lazy header'); } };
+  assert.equal(invokeCredentials(req).dual_credentials, true);
+  for (const raw of [[...rawHeaders, undefined, 'bad'], [...rawHeaders, 'Authorization', 'one'], ['X-Api-Key', 'other']]) {
+    assert.equal(credentialHeaders({ headers, rawHeaders: raw }), null);
+    assert.equal(invokeCredentials({ headers, rawHeaders: raw }).dual_credentials, false);
+  }
+});

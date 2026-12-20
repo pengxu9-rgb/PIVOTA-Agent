@@ -142,7 +142,7 @@ const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, guardedSeed, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -13600,7 +13600,7 @@ function normalizeAgentProductsListResponse(raw, ctx = {}) {
     base.metadata && typeof base.metadata === 'object' && !Array.isArray(base.metadata)
       ? { ...base.metadata }
       : {};
-  if (base.data && [base.data.products, base.data.items, base.data.results].includes(products)) {
+  if (guardedSeed(base.data?.metadata) && [base.data.products, base.data.items, base.data.results].includes(products)) {
     mergedMetadata = carrySeedFailure(mergedMetadata, base.data.metadata);
   }
 
@@ -34239,38 +34239,7 @@ function isCommerceMcpJsonRpcPath(path) {
   return COMMERCE_MCP_JSON_RPC_PATHS.has(normalized);
 }
 
-const FEDERATED_CREDENTIAL_NAMES = new Set(['authorization', 'x-api-key', 'x-agent-api-key']);
-
-function hasAmbiguousInvokeCredentials(req) {
-  // Express may already have collapsed repeated authorization headers. Count
-  // raw names as well, without invoking Node's lazy headersDistinct getter.
-  // A proxy can also change the parsed map independently of the wire view.
-  try {
-    const raw = req?.rawHeaders;
-    const names = new Set();
-    if (raw != null) {
-      if (!Array.isArray(raw) || raw.length % 2 !== 0) return true;
-      for (let i = 0; i < raw.length; i += 2) {
-        if (typeof raw[i] !== 'string' || typeof raw[i + 1] !== 'string') return true;
-        const name = raw[i].toLowerCase();
-        if (!FEDERATED_CREDENTIAL_NAMES.has(name)) continue;
-        if (names.has(name)) return true;
-        names.add(name);
-      }
-    }
-    const parsed = new Set();
-    for (const [key, value] of Object.entries(req?.headers ?? {})) {
-      const name = key.toLowerCase();
-      if (!FEDERATED_CREDENTIAL_NAMES.has(name)) continue;
-      if (parsed.has(name) || typeof value !== 'string' || !value.trim() || value.includes(',')) return true;
-      parsed.add(name);
-      names.add(name);
-    }
-    return names.size > 1;
-  } catch {
-    return true;
-  }
-}
+const { invokeCredentials } = require('./services/credentialHeaders');
 
 function buildExternalInvokeContext(req) {
   return {
@@ -34283,7 +34252,7 @@ function buildExternalInvokeContext(req) {
     auth_source: req?.invokeAuth?.auth_source || null,
     auth_degraded: req?.invokeAuth?.auth_degraded === true,
     auth_replayed: req?.invokeAuth?.auth_replayed === true,
-    ambiguous_credentials: hasAmbiguousInvokeCredentials(req),
+    ...invokeCredentials(req),
     auth_degraded_reason: req?.invokeAuth?.auth_degraded_reason || null,
     introspect_auth_source: req?.invokeAuth?.introspect_auth_source || null,
     // The OAuth client an MCP access token was issued to (mcp_oauth only). Read by the issuing-agent
@@ -55048,7 +55017,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
 	      const disableSecondaryFallbackForPublicBeautyCompound =
 	        publicBeautyUnifiedSearch && Boolean(publicBeautyCompoundIntent);
 	      const shouldFallback =
-	        !seedStatus(upstreamData?.metadata) &&
+	        !(guardedSeed(upstreamData?.metadata) && seedStatus(upstreamData?.metadata)) &&
 	        !disableSecondaryFallbackForPublicBeautyCompound &&
 	        (primaryUnusable ||
 	          primaryIrrelevant ||
@@ -55190,7 +55159,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               });
               // A partial expansion must not turn the primary into a cacheable
               // page even when none of the secondary rows survive filtering.
-              if (seedStatus(secondaryNormalized?.metadata)) {
+              if (guardedSeed(secondaryNormalized?.metadata) && seedStatus(secondaryNormalized?.metadata)) {
                 upstreamData = {
                   ...upstreamData,
                   metadata: carrySeedFailure(upstreamData?.metadata, secondaryNormalized.metadata),

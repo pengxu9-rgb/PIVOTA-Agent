@@ -94,7 +94,7 @@ test("a scoped request never falls through to the unscoped product list", async 
   const g = fixture({ store: [] });
   assert.deepEqual((await g.run({ ...args, store_domain: "store.example.com" })).products, []);
   assert(!g.kinds().includes("global"));
-  for (const v of ["user@host.com", "localhost", "169.254.169.254", "host.com/other", "https://store.example.com"]) {
+  for (const v of ["user@host.invalid", "localhost", "169.254.169.254", "host.invalid/other", "https://store.example.com"]) {
     await assert.rejects(f.run({ ...args, store_domain: v }));
   }
   await assert.rejects(f.run({ ...args, brand: "Example", merchant_id: "other" }));
@@ -255,5 +255,14 @@ test("numeric shade and scale controls respect the primary budget parser in both
       await f.run({ ...args, query });
       assert.equal(f.kinds().includes("global"), mode === "1" && !query.includes("$"));
     }
+  }
+});
+
+test("dual channels keep the ordinary verified stack without any new grants", async () => {
+  for (const dual of [true, false]) {
+    const f = fixture({ context: { ...direct, ambiguous_credentials: true, dual_credentials: dual } });
+    assert.equal(await f.run(), cached);
+    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }));
+    assert.deepEqual(f.kinds(), [dual ? "legacy" : "base"]);
   }
 });

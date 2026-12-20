@@ -795,7 +795,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const shape = (value) => {
       if (dialect !== TOOL_DIALECTS.ucp) return value;
       const result = shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows });
-      const status = op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
+      const status = options.federatedSearch === true && op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
       return status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
         status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : result;
     };
@@ -2415,6 +2415,7 @@ export function ucpDialectSurface(surface) {
     // Forward only measurement and request-local discovery hooks. The projection owns the dialect and Reap flags.
     callTool: async (name, args, sessionContext, options) => {
       const measure = options && typeof options.observe === "function" ? { observe: options.observe } : {};
+      if (name === "search_catalog" && options?.federatedSearch === true) measure.federatedSearch = true;
       if (name === "search_catalog" && options?.searchRows instanceof WeakMap) measure.searchRows = options.searchRows;
       if (name === "get_offers" && typeof options?.checkSellerOffers === "function") measure.checkSellerOffers = options.checkSellerOffers;
       return name === "resume_checkout"

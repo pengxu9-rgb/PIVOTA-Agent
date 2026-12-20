@@ -240,9 +240,10 @@ export async function serveRecall({ callInner, args, query, market, extraSources
 
   if (failure?.code === "CATALOG_SEARCH_TIMEOUT" && !ranked.length) return { innerCall, served: null };
   const traceId = newTraceId();
-  const status = discovery.seedStatus(inner?.metadata);
+  const status = requirePrimary ? discovery.seedStatus(inner?.metadata)
+    : inner?.metadata?.external_seed_query_timeout === true ? "timeout" : null;
   const served = {
-    ...(status ? { metadata: { external_seed_incomplete: true, external_seed_skip_reason:
+    ...(requirePrimary && status ? { metadata: { external_seed_incomplete: true, external_seed_skip_reason:
       status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : {}),
     contract: CONTRACT,
     trace_id: traceId,

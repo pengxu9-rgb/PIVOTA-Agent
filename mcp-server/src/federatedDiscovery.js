@@ -31,9 +31,12 @@ function enrollment({ env, invokeContext, isSynthetic, dialect }) {
   const id = servedAgentIdOf(ctx);
   const listed = ids.split(",").some(s => s.trim() === (id || ctx.agent_id));
   if (!listed) return null;
-  if (!id || !AGENT_ID_RE.test(id) || isSynthetic() || ctx.synthetic || ctx.auth_degraded || ctx.auth_replayed || ctx.ambiguous_credentials
+  if (!id || !AGENT_ID_RE.test(id) || isSynthetic() || ctx.synthetic || ctx.auth_degraded || ctx.auth_replayed
     || (ctx.auth_mode === "mcp_oauth" && dialect !== "mcp")
     || ["configured_service_key", "emergency_fallback"].includes(ctx.introspect_auth_source)) return { blocked: true };
+  // Two distinct credential channels retain only the authenticated legacy
+  // stack. Never authorize a new source, mix identities or broaden a scope.
+  if (ctx.ambiguous_credentials) return { blocked: true, legacy: ctx.dual_credentials === true && ctx.auth_mode === "api_key" };
   return { id, shopify: serveAgentIds(env).has(id), ranked: recallAgentIds(env).has(id) };
 }
 
@@ -182,8 +185,9 @@ export function federatedCatalogSurface(legacy, {
       if (grant.blocked) {
         if (obj(args) && (Object.hasOwn(args, "brand") || Object.hasOwn(args, "store_domain")
             || args.catalog?.filters?.shops !== undefined)) reject();
-        return primary.callTool(name, args, session, ...rest);
+        return (grant.legacy ? legacy : primary).callTool(name, args, session, ...rest);
       }
+      if (dialect === "ucp") rest[0] = { ...rest[0], federatedSearch: true };
       const plan = planOf(args, dialect, grant);
       // A merchant-scoped query cannot request ranked live checks on unrelated stores.
       const base = grant.ranked && !plan?.scoped ? rankedPrimary : primary;

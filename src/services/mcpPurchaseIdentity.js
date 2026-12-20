@@ -6,6 +6,7 @@ const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurch
 const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const policy = require('./mcpPlatformPolicy');
+const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox } = require('../config/platform');
 const credentials = new AsyncLocalStorage();
 
@@ -45,10 +46,9 @@ function purchaseGrant(context, env) {
 function historyAllowed({ req, outcome, session, door }, grant, env) {
   if (env.AGENPAZ_ORDER_HISTORY_ENABLED !== '1' || isSandbox(env) ||
       door !== 'mcp' || req.syntheticCaller || !session?.user_ref) return false;
-  // Node can collapse duplicate Authorization headers. Use headersDistinct
-  // when available, and reject comma-joined credentials on proxied requests.
-  const count = name => req.headersDistinct?.[name]?.length ??
-    (req.headers?.[name] === undefined ? 0 : 1);
+  const headers = credentialHeaders(req);
+  if (!headers) return false;
+  const count = name => Number(headers.has(name));
   if (['authorization', 'x-agent-api-key', 'x-agent-user-jwt']
     .some(name => String(req.headers?.[name] || '').includes(','))) return false;
   if (['x-checkout-token', 'x-api-key', 'x-pivota-purchase-oauth', 'x-pivota-buyer-token', 'x-buyer-ref']
@@ -76,14 +76,12 @@ function hostedSearchAgent(context, env) {
   const { req, outcome, session } = context;
   const client = nativePurchaseClient(context, env);
   const ids = env.MCP_CATALOG_OAUTH_CLIENT_IDS;
+  const headers = credentialHeaders(req);
   if (!client || isSandbox(env) || typeof ids !== 'string' || ids.length > 8192 ||
       !ids.split(',').some(id => id.trim() === client) ||
       session?.identity_source !== 'mcp_oauth' || session?.identity_diagnostics?.verified !== true ||
       !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
-      (req.headersDistinct?.authorization?.length ?? 1) !== 1 ||
-      /,/.test(req.headers?.authorization || '') ||
-      ['x-api-key', 'x-agent-api-key', 'x-checkout-token', 'x-pivota-purchase-oauth', 'x-agent-user-jwt',
-        'x-pivota-buyer-token', 'x-buyer-ref'].some(name => req.headers?.[name] !== undefined)) return null;
+      !headers || headers.size !== 1 || !headers.has('authorization')) return null;
   return purchaseGrant(context, env)?.agentId || null;
 }
 

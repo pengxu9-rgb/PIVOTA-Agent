@@ -30,3 +30,9 @@ A primary denial stops discovery. Only an explicit typed native primary search t
 Before enabling, check the source grants and seller policy privileges, outbound relay, ordinary and degraded search, cache hits after withdrawal, and P95 and P99 latency under the expected concurrency. Compare with all new flags off. Use the actual signed-in host to verify tool discovery, six frozen search controls, then the blind 150-title set. Record first attempts, exact seller and option evidence, ambiguous choices, timeouts and unavailable sources separately. Run known-domain and brand-assisted cases separately. Do not feed target domains or IDs into the blind set. This procedure calls search only.
 
 For rollback first remove source permissions, then remove the agent from the federated list. Restore prior enrollment only if still approved. The legacy Shopify source has its own list and shadow setting, so removing just the federated list does not revoke all existing distribution. No production setting, database migration, purchase, or index publication is part of this change.
+
+## Compatibility and rollout
+
+A verified direct caller using two distinct credential channels retains only its previous search stack. Malformed credentials never add a source. The new UCP partial-result metadata is restricted to enrolled calls. Unmarked legacy timeouts retain the previous fallback, expansion and HTTP status behavior.
+
+The backend setting `AGENT_DISCOVERY_BUDGET_ENABLED` can independently change the REST contract even when federation is disabled. Empty overloaded or unavailable budgeted searches return HTTP 503 with `CATALOG_BUSY`, `Retry-After: 1` and no-store. Verify clients respect backoff before enabling the backend setting. Check nested and secondary pages for incomplete work and avoid treating them as cached negatives.
