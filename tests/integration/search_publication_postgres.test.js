@@ -88,10 +88,13 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
     }
   });
 
-  function fixture({ onBulk } = {}) {
+  function fixture({ onRead, onBulk } = {}) {
     const writes = [];
+    let borrowed = false;
     const post = jest.fn(async (path, body) => {
+      expect(borrowed).toBe(false);
       if (path.includes('_mget')) {
+        if (onRead) await onRead();
         return { status: 200, data: { docs: body.ids.map(_id => ({
           _id, _index: 'catalog', found: _id === 'sellable:old', _seq_no: 1, _primary_term: 1,
           _source: { doc_id: _id, source_refs: ['m:1'] },
@@ -107,9 +110,17 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
         _shards: { successful: 1, failed: 0 },
       } }] } };
     });
-    return { post, writes, start: () => main([], { acquire: fn => fn({
-      query: (sql, args) => run(sql.replaceAll('public.seller_exclusion_', 'pg_temp.seller_exclusion_'), args),
-    }), httpClient: { post } }) };
+    return { post, writes, start: () => main([], { acquire: async fn => {
+      expect(borrowed).toBe(false);
+      borrowed = true;
+      try {
+        return await fn({
+          query: (sql, args) => run(sql.replaceAll('public.seller_exclusion_', 'pg_temp.seller_exclusion_'), args),
+        });
+      } finally {
+        borrowed = false;
+      }
+    }, httpClient: { post } }) };
   }
 
   test.each([['product', 'p'], ['offer', 'o'], ['sku', 'sku']])('publishes the exact %s, then swaps membership', async (type, id) => {
@@ -130,6 +141,9 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
 
   test.each([
     "UPDATE commerce_index_sources SET consent_ref = NULL",
+    "UPDATE commerce_index_search_memberships SET document_id='another:group'",
+    "UPDATE commerce_index_search_memberships SET document_id='sellable: '",
+    "UPDATE catalog_products SET product_key=' p'; UPDATE commerce_index_field_changes SET entity_id=' p'; UPDATE commerce_index_publication_jobs SET scope_json=scope_json || jsonb_build_object('entity_id',' p')",
     "UPDATE commerce_index_sources SET status = 'disabled'",
     "UPDATE commerce_index_sources SET capabilities_json = '{}'",
     "UPDATE commerce_index_sources SET provider = 'wrong'",
@@ -171,6 +185,25 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
       .toEqual([{ job_id: 'bad' }]);
   });
 
+  test('an incomplete preflight release rolls back all selected jobs', async () => {
+    await run(`INSERT INTO commerce_index_publication_jobs (job_id,change_id,merchant_id,scope_json)
+      SELECT 'second',change_id,merchant_id,scope_json FROM commerce_index_publication_jobs;
+      UPDATE commerce_index_sources SET consent_ref=NULL;
+      CREATE FUNCTION pg_temp.skip_release() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.job_id='second' AND NEW.status='pending' THEN RETURN NULL; END IF; RETURN NEW; END;
+      $$;
+      CREATE TRIGGER preflight_guard BEFORE UPDATE ON commerce_index_publication_jobs
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.skip_release()`);
+    try {
+      const { start, post } = fixture();
+      await expect(start()).rejects.toThrow(/incomplete preflight release/);
+      expect(post).not.toHaveBeenCalled();
+      expect((await run("SELECT * FROM commerce_index_publication_jobs WHERE status='processing'")).rowCount).toBe(2);
+    } finally {
+      await run('DROP TRIGGER preflight_guard ON commerce_index_publication_jobs; DROP FUNCTION pg_temp.skip_release()');
+    }
+  });
+
   test('a lost lease rolls back membership and leaves a durable barrier for reconciliation', async () => {
     const { start, writes } = fixture({
       onBulk: async n => {
@@ -180,10 +213,41 @@ suite('search publication SQL, claim ownership and atomic acknowledgment', () =>
     await expect(start()).rejects.toThrow(/expired claim/);
     expect(writes).toHaveLength(2);
     expect((await run('SELECT document_id FROM commerce_index_search_memberships')).rows).toEqual([{ document_id: 'sellable:old' }]);
-    await expect(start()).resolves.toMatchObject({ busy: true });
-    await run("UPDATE commerce_index_publication_jobs SET lease_until=now() - interval '1 second'");
+    // The external lease change commits independently during HTTP.
     await expect(start()).rejects.toThrow(/requires reconciliation/);
     expect(writes).toHaveLength(2);
+  });
+
+  test('a price change during multi-get aborts before dispatch and permits a fresh claim', async () => {
+    const { start, writes } = fixture({
+      onRead: () => run("UPDATE catalog_offers SET merchant_effective_price=11 WHERE offer_id='o'"),
+    });
+    await expect(start()).rejects.toThrow(/snapshot changed/);
+    expect(writes).toHaveLength(0);
+    expect((await run('SELECT status FROM commerce_index_publication_jobs')).rows).toEqual([{ status: 'pending' }]);
+    const retry = fixture();
+    await expect(retry.start()).resolves.toMatchObject({ completed: 1 });
+    expect(retry.writes[0].price_min).toBe(11);
+  });
+
+  test.each([
+    [1, "UPDATE commerce_index_sources SET consent_ref=NULL"],
+    [1, "UPDATE commerce_index_sources SET consent_ref='other'"],
+    [1, "UPDATE commerce_index_publication_jobs SET change_id='another'"],
+    [1, "UPDATE commerce_index_search_memberships SET document_id='sellable:another'"],
+    [2, "UPDATE catalog_offers SET merchant_effective_price=11 WHERE offer_id='o'"],
+    [2, "INSERT INTO policy_fixture VALUES ('row')"],
+    [2, "UPDATE commerce_index_publication_jobs SET scope_json='{}'"],
+    [2, "UPDATE commerce_index_sources SET source_id='replacement'; UPDATE commerce_index_field_changes SET source_id='replacement'"],
+  ])('a change during bulk %d leaves the active barrier intact (%s)', async (phase, mutation) => {
+    const { start, writes } = fixture({ onBulk: n => n === phase && run(mutation) });
+    await expect(start()).rejects.toThrow();
+    expect(writes).toHaveLength(phase);
+    const jobs = await run('SELECT status,error_message FROM commerce_index_publication_jobs');
+    expect(jobs.rows).toEqual([{ status: 'processing', error_message: 'search_publication_unconfirmed' }]);
+    expect((await run("SELECT * FROM commerce_index_search_memberships WHERE document_id='sellable:new'")).rowCount).toBe(0);
+    await expect(start()).resolves.toMatchObject({ busy: true });
+    expect(writes).toHaveLength(phase);
   });
 
   test('a concurrent drain cannot even claim while an existing acquisition holds the lock', async () => {
