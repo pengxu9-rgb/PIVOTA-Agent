@@ -333,6 +333,11 @@ async function resolveMcpOAuthIdentity(req) {
 
   try {
     const { user_ref, claims, scopes } = await verifier(token);
+    // Discovery registrations never select a commerce route, even on a
+    // deployment with overlapping issuer or audience configuration.
+    if (typeof claims.client_id === 'string' && claims.client_id.startsWith('mcpd_')) {
+      return challenge(401, 'invalid_token', 'Access token verification failed');
+    }
     return { mode: 'oauth', user_ref, claims, scopes };
   } catch (err) {
     const insufficient = err && err.code === 'INSUFFICIENT_SCOPE';
@@ -356,6 +361,7 @@ module.exports = {
   doorPathFor,
   resourceMetadataUrlFor,
   authorizationServers,
+  issuersConfig,
   scopesSupported,
   registerMcpOAuthDiscoveryRoutes,
   resolveMcpOAuthIdentity,
