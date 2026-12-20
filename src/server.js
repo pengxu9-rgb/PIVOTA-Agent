@@ -32672,6 +32672,18 @@ function recallLiveReader() {
   };
 }
 
+let _recallSellerProof;
+function getRecallSellerProof() {
+  if (_recallSellerProof) return _recallSellerProof;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _recallSellerProof = {
+    baseUrl: PIVOTA_API_BASE,
+    fetchImpl: privateBackendHop.wrapFetch(),
+    opsIdentity: createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' }),
+  };
+  return _recallSellerProof;
+}
+
 let _recallServeOptions;
 function recallServeOptions() {
   // Keep one adapter per surface so a source outage opens its breaker across searches.
@@ -32679,6 +32691,7 @@ function recallServeOptions() {
   return _recallServeOptions ||= {
     log: logger, isSynthetic: isSyntheticCall, invokeContext: getCatalogInvokeContext,
     getLiveReader: recallLiveReader,
+    getSellerProof: getRecallSellerProof,
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
       require('./services/recallAffiliate').createAffiliateSource(dbModuleForLaneDeadlines.queryWithBudget),

@@ -7,9 +7,8 @@ const { resolveServingCurrency } = require('./buyerMarket');
 const { parsePublicHttpUrl } = require('./publicUrlFetch');
 const { listingParams } = require('./recallListing');
 
-function linkOf(row) {
-  const { title, merchant_domain: domain, product_url: page } = row;
-  if (typeof title !== 'string' || !title.trim() || typeof domain !== 'string'
+function productLink(domain, page) {
+  if (typeof domain !== 'string'
       || typeof page !== 'string' || page.length > 2048 || /[\\\s\x00-\x1f\x7f]/.test(page)) return null;
   let url;
   try { url = parsePublicHttpUrl(page); } catch { return null; }
@@ -35,9 +34,15 @@ function linkOf(row) {
   url.hash = '';
   if (url.href.length > 2048) return null;
   return {
-    title: title.trim().slice(0, 300), merchant_domain: host, product_url: url.href,
+    merchant_domain: host, product_url: url.href,
     ...(variants.length ? { source_variant_id: variants[0] } : {}),
   };
+}
+
+function linkOf({ title, merchant_domain, product_url }) {
+  if (typeof title !== 'string' || !title.trim()) return null;
+  const link = productLink(merchant_domain, product_url);
+  return link && { title: title.trim().slice(0, 300), ...link };
 }
 
 function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {
@@ -64,4 +69,4 @@ function storedSource({ name, sql, queryWithBudget, env, scope = () => [] }) {
   };
 }
 
-module.exports = { storedSource };
+module.exports = { storedSource, productLink };

@@ -470,6 +470,14 @@ test('server.js gives the purchase clients the gateway identity lazily, on the P
   const reap = src.slice(src.indexOf('function buildReapAgenticPurchaseClient('));
   assert.match(reap.slice(0, reap.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
   assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 3, 'defined once, asked only by the two purchase clients');
-  // The read clients (and every other backend client) carry no gateway identity.
+  // No read client carries the purchase identity.
   assert.equal((src.match(/gatewayIdentity:/g) || []).length, 2);
+});
+
+test('the recall proof read uses only the ops audience', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function getRecallSellerProof()'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.match(body, /opsIdentity: createRefreshingCloudRunIdTokenProvider\(\{ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' \}\)/);
+  assert.doesNotMatch(body, /PIVOTA_PURCHASE_OIDC_AUDIENCE|getStartPurchaseGatewayIdentity/);
 });
