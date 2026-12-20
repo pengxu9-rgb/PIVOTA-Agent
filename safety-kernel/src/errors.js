@@ -3,7 +3,7 @@
 // so the codes/recovery are identical across Claude/ChatGPT/Gemini surfaces.
 // Mirrors §5 of docs/agent-checkout/safety-kernel-contract.md.
 
-/** @typedef {'QUOTE_REQUIRED'|'QUOTE_NOT_FOUND'|'QUOTE_EXPIRED'|'QUOTE_ALREADY_USED'|'PRICE_CHANGED'|'OUT_OF_STOCK'|'CONFIRMATION_REQUIRED'|'CONFIRMATION_INVALID'|'IDEMPOTENCY_CONFLICT'|'IDEMPOTENT_REPLAY'|'PAYMENT_REQUIRES_ACTION'|'MERCHANT_UNAVAILABLE'|'NO_MERCHANT_OFFER'|'UNKNOWN_PRODUCT_ID'|'PRODUCT_NOT_SERVABLE'|'PRODUCT_GROUP_ID_NOT_PRODUCT_ID'|'MERCHANT_PRODUCT_MISMATCH'|'USER_AUTH_REQUIRED'|'STATE_LINKAGE_MISMATCH'|'OPERATION_NOT_ALLOWED'|'CHECKOUT_OUTCOME_UNKNOWN'|'CHECKOUT_ATTEMPT_RETIRED'|'PARTNER_ASSERTION_REJECTED'|'ORDER_CANCELED'|'MERCHANT_NOT_ACCEPTING_ORDERS'} PivotaErrorCode */
+/** @typedef {'QUOTE_REQUIRED'|'QUOTE_NOT_FOUND'|'QUOTE_EXPIRED'|'QUOTE_ALREADY_USED'|'PRICE_CHANGED'|'OUT_OF_STOCK'|'CONFIRMATION_REQUIRED'|'CONFIRMATION_INVALID'|'IDEMPOTENCY_CONFLICT'|'IDEMPOTENT_REPLAY'|'PAYMENT_REQUIRES_ACTION'|'CATALOG_BUSY'|'CATALOG_SEARCH_TIMEOUT'|'CATALOG_AUTH_UNAVAILABLE'|'CATALOG_ACCESS_DENIED'|'MERCHANT_UNAVAILABLE'|'NO_MERCHANT_OFFER'|'UNKNOWN_PRODUCT_ID'|'PRODUCT_NOT_SERVABLE'|'PRODUCT_GROUP_ID_NOT_PRODUCT_ID'|'MERCHANT_PRODUCT_MISMATCH'|'USER_AUTH_REQUIRED'|'STATE_LINKAGE_MISMATCH'|'OPERATION_NOT_ALLOWED'|'CHECKOUT_OUTCOME_UNKNOWN'|'CHECKOUT_ATTEMPT_RETIRED'|'PARTNER_ASSERTION_REJECTED'|'ORDER_CANCELED'|'MERCHANT_NOT_ACCEPTING_ORDERS'} PivotaErrorCode */
 
 /**
  * code -> { retriable, userMessage, recovery, claimsNoEffect? }
@@ -39,6 +39,10 @@ export const ERROR_CATALOG = Object.freeze({
   PAYMENT_REQUIRES_ACTION:{ retriable: false, recovery: 'surface redirect/qr/instructions verbatim', userMessage: 'One more step is needed to complete payment.' },
   CHECKOUT_ATTEMPT_RETIRED: { retriable: false, claimsNoEffect: true, recovery: 'the original attempt is permanently closed; explicitly start a new checkout with a fresh idempotency_key', userMessage: 'The earlier attempt was closed without creating a purchase. You can start a new checkout.' },
   CHECKOUT_OUTCOME_UNKNOWN: { retriable: true, recovery: 'retry only the exact request with the same idempotency_key; do not open another checkout', userMessage: 'The checkout request may have been accepted. Its outcome is unknown. Keep the same request and reference when checking again; do not start another purchase.' },
+  CATALOG_BUSY: { retriable: true, recovery: 'retry the search after a short delay', userMessage: 'The catalog is busy. Please try the search again shortly.' },
+  CATALOG_SEARCH_TIMEOUT: { retriable: true, recovery: 'retry the search after a short delay', userMessage: 'The catalog search timed out. Please try again shortly.' },
+  CATALOG_AUTH_UNAVAILABLE: { retriable: false, recovery: 'report the catalog verification problem to Pivota', userMessage: 'Pivota could not verify access to the catalog. Search results are unavailable.' },
+  CATALOG_ACCESS_DENIED:  { retriable: false, recovery: 'check the permitted seller scope and the catalog service credential', userMessage: 'Access to the requested catalog or seller is unavailable.' },
   MERCHANT_UNAVAILABLE:   { retriable: true,  recovery: 'no silent fallback (rail rule); inform user', userMessage: 'The merchant is temporarily unreachable. Please try again shortly.' },
   // A PERSISTENT data condition, deliberately distinct from MERCHANT_UNAVAILABLE. The product identity is
   // real (it is in the catalog and search can return it) but nothing backs it with servable detail — no

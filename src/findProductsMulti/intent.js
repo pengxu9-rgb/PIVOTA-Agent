@@ -918,6 +918,12 @@ function inferRecentMissionFromHistory(recent_queries = [], recent_messages = []
   return null;
 }
 
+// Only the kernel's catalog request and its supplemental sources use this
+// rollout. Other searches retain their existing budget parser setting.
+function generalCatalogEnabled() {
+  return process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED === '1';
+}
+
 // Default OFF: the parser below is byte-identical to its pre-flag behaviour unless this is set,
 // except that a strength or size number is never a price in either state (maskStrengthNumbers).
 function budgetRequiresMarker() {
@@ -1280,7 +1286,8 @@ function* markedBudgetRanges(normalized) {
 // logs to 2026-09-25: max 65 characters).
 const BUDGET_PARSE_MAX_CHARS = 500;
 
-function parseBudgetToPriceConstraint(latestUserQuery) {
+function parseBudgetToPriceConstraint(latestUserQuery, { requireMarker = false } = {}) {
+  const markedOnly = requireMarker || budgetRequiresMarker();
   const q = String(latestUserQuery || '').slice(0, BUDGET_PARSE_MAX_CHARS);
   if (!q) return null;
 
@@ -1289,7 +1296,7 @@ function parseBudgetToPriceConstraint(latestUserQuery) {
   // Flag on: collapse whitespace first. Every regex below chains optional \s* runs, and on a
   // long whitespace run that backtracking is super-linear (review of #2275: "about" + 5,000
   // spaces took 29 s on the event loop). Collapsing it changes no match.
-  const unmasked = budgetRequiresMarker() ? digitsNormalized.replace(/\s+/g, ' ') : digitsNormalized;
+  const unmasked = markedOnly ? digitsNormalized.replace(/\s+/g, ' ') : digitsNormalized;
   const masked = maskStrengthNumbers(unmasked);
   const normalized = masked.text;
   const hasSgd = /(?:s\$|sgd|singapore dollars?|新加坡元)/i.test(normalized);
@@ -1346,7 +1353,7 @@ function parseBudgetToPriceConstraint(latestUserQuery) {
   // Range forms: "30-50", "30~50", "30 to 50", "30到50". Percentage
   // ranges are formulation strengths, not prices (for example niacinamide
   // 5%-10%), so never let them preempt a later explicit budget.
-  if (budgetRequiresMarker()) {
+  if (markedOnly) {
     const range = markedRangeAfterMask(normalized, masked);
     if (range === null) return null;
     if (range) return { currency, ...range };
@@ -1375,7 +1382,7 @@ function parseBudgetToPriceConstraint(latestUserQuery) {
   const boundedFirst = maxOnly || minOnly ? firstMatch(BOUNDED_AMOUNT_RE) : { found: false, match: null };
   const boundedAmountMatch = boundedFirst.match;
   let m;
-  if (budgetRequiresMarker()) {
+  if (markedOnly) {
     // SEARCH_BUDGET_REQUIRE_MARKER: a bare number is NEVER a budget. Measured on prod
     // 2026-09-25: the first-number fallback below turned "K18" into a $18 cap (the agent
     // door served 2 of 29 K18 rows), "retinol 0.5" into $0.50, "niacinamide 10% serum"
@@ -1452,7 +1459,7 @@ function parseBudgetToPriceConstraint(latestUserQuery) {
 
   // Flag on: "about"/"around"/左右 widen only the number they are attached to -- in
   // "about 3-4 times a week under $40" the $40 is a plain cap.
-  const within = budgetRequiresMarker()
+  const within = markedOnly
     ? (() => {
         const { start, end } = numberSpan(m);
         return (
@@ -2129,6 +2136,7 @@ module.exports = {
   EYE_SHADOW_BRUSH_SIGNALS_EN,
   INTENT_VERSION,
   QueryClassEnum,
+  generalCatalogEnabled,
   parseBudgetToPriceConstraint,
   // for tests: the parser's budget-marker vocabulary and the strength mask built from it
   __budgetMarkerVocabulary: {

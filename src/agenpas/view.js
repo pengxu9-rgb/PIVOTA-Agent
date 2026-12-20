@@ -36,7 +36,7 @@
  */
 
 const { isAllowedHostedUrl } = require('./hostedUrl');
-const { hasA2aMarker, conflictsWithCompletion } = require('../services/orderTracking');
+const { hasA2aMarker, safeOrderReference } = require('../services/orderTracking');
 const { normalize: normalizePath } = require('node:path').posix;
 const { ACTION_KIND: SHIPPING_STEP, STATE: SHIPPING_STATE, readAddressRequest } = require('./shippingAddress');
 const { productImageUrlFor } = require('./productImage');
@@ -96,7 +96,6 @@ const POLL_DEFAULT_SECONDS = 5;
 const MAX_TEXT_CHARS = 200;
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
-const ORDER_REF_RE = /^[A-Za-z0-9#._:/-]{1,64}$/;
 
 // ---- failure reasons -------------------------------------------------------------------------------------------
 //
@@ -1004,6 +1003,24 @@ function inspectOrderUrl(value) {
   return (/%[0-9a-f]{2}/i.test(decoded) ? decodeURIComponent(decoded) : decoded).normalize('NFKC');
 }
 
+// Any order path, even without a query string, may itself grant access.
+// Only the independent Shop sign-in identifies a buyer on this surface.
+// Check the unified receipt's identity again before using the session.
+function shopReceiptMatches(src, detail, purchaseId, merchantDomain) {
+  if (src.rail !== 'shop_pay' || hasA2aMarker(src, purchaseId) ||
+      typeof src.purchase_id !== 'string' || !/^pp_[0-9a-f]{24}$/.test(src.purchase_id) ||
+      typeof src.rail_purchase_id !== 'string' || !/^sp_[0-9a-f]{24}$/.test(src.rail_purchase_id) ||
+      (purchaseId !== src.purchase_id && purchaseId !== src.rail_purchase_id) ||
+      detail.id !== src.rail_purchase_id || detail.merchant_domain !== merchantDomain ||
+      detail.state !== 'completed' || src.rail_state !== 'completed') return false;
+  return [src, detail].every(v =>
+    (v.rail == null || v.rail === 'shop_pay') &&
+    (v.status == null || v.status === 'completed') && (v.rail_state == null || v.rail_state === 'completed') &&
+    !v.reconciliation_required && v.retry_allowed !== false && !v.next_action && !v.action &&
+    !v.buyer_step && !v.buyer_action && !v.page_step && !v.card_choice && !v.card_choice_required &&
+    !v.hosted_url && !v.requires_action && !v.shipping_address_required);
+}
+
 function merchantOrderUrlAllowed(url, merchantDomain) {
   if (typeof url !== 'string' || url.length > 2048 || !merchantDomain) return false;
   // Refuse a malformed authority before the URL parser can repair it (empty user info,
@@ -1156,7 +1173,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
-  shopPay = false, reconciliationHold = false,
+  shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1230,16 +1247,16 @@ function buildView(body, {
 
   let order = null;
   if (state === 'completed') {
+    // The link holder can be the agent. Neither an A2A passkey step on
+    // another origin nor a bearer mutation proves who is reading this view.
+    const verifiedShop = shopPay && shopPayRail && shopSessionPurchaseId === purchaseId &&
+      shopReceiptMatches(src, detail, purchaseId, merchantDomain);
     const refRaw = [src.order_reference, detail.order_reference, src.merchant_order_id, detail.merchant_order_id]
-      .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()));
-    const statusRaw = [detail.merchant_order_status_url, src.merchant_order_status_url, src.merchant_order_url]
-      .find((v) => typeof v === 'string');
-    // Keep the receipt on contradictory responses, but never disclose a private merchant
-    // destination if either part of the read indicates a hold or an unfinished payment.
-    const linkBlocked = hasA2aMarker(src, purchaseId) && (rail !== 'a2a' || conflictsWithCompletion(src));
+      .find((v) => safeOrderReference(v, verifiedShop));
+    const statusRaw = verifiedShop ? detail.merchant_order_status_url : null;
     order = {
       reference: refRaw ? refRaw.trim() : null,
-      status_url: !linkBlocked && merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
+      status_url: merchantOrderUrlAllowed(statusRaw, merchantDomain) ? new URL(statusRaw).href : null,
       // A completed purchase always carries a verified final total; only two disagreeing currencies hide it (the
       // page then says "see your email receipt").
       total_unparsed: currencyConflict,

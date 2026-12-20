@@ -162,6 +162,19 @@ test("explicit refusals, bad arguments and non-search envelopes pass through", a
   }
 });
 
+test("primary authorization errors do not disable another caller's attached catalog results", async () => {
+  const extraSources = [];
+  const view = answer => recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx(), extraSources });
+  const err = Object.assign(new Error("denied"), { code: "CATALOG_ACCESS_DENIED", retriable: false });
+  for (let i = 0; i < 6; i++) {
+    await assert.rejects(view(err).callTool("search_catalog", { query: "q" }), e => e === err);
+  }
+  const result = await view({ products: [], shopify_catalog_results: [
+    { title: "Tray", product_url: "https://shop.example/products/tray" },
+  ] }).callTool("search_catalog", { query: "q" });
+  assert.deepEqual(result.results.map(row => row.title), ["Tray"]);
+});
+
 test("listed search keeps its contract and safe links on a primary outage, and recovers next call", async () => {
   const feed = { name: "affiliate", kind: "stored", search: () => [
     { title: "Balm", product_url: "https://shop.example/1", price: 99, buyable: true },
@@ -187,20 +200,26 @@ test("listed search keeps its contract and safe links on a primary outage, and r
   }
 });
 
-test("deadline returns the lean contract without waiting for a late UCP page", { timeout: 1000 }, async () => {
-  let finish;
-  const inner = new Promise(resolve => { finish = resolve; });
-  const log = logger();
-  const { served } = await serveRecall({ callInner: () => inner, query: "balm", market: "US",
-    budgetMs: 15, log, searchRows: new WeakMap() });
-  finish({ products: [card(1)], pagination: { has_next_page: true }, messages: ["late"] });
-  await inner;
-  assert.equal(served.contract, CONTRACT);
-  assert.deepEqual(served.counts, { total: 0, buyable: 0, link_only: 0 });
-  assert.equal(served.has_more, false);
-  assert.equal(served.pagination, undefined);
-  assert.equal(served.messages, undefined);
-  assert.equal(log.lines[0].sources[0].status, "timeout");
+test("deadline never serves fallback cards while the primary could still deny access", { timeout: 1000 }, async () => {
+  for (const searchRows of [undefined, new WeakMap()]) {
+    let refuse;
+    const inner = new Promise((_, reject) => { refuse = reject; });
+    const feed = { name: "example", kind: "stored",
+      search: async () => [{ title: "Sample", product_url: "https://shop.example/p/example" }] };
+    const late = await serveRecall({ callInner: () => inner, query: "balm", market: "US",
+      budgetMs: 15, extraSources: [feed], searchRows });
+    assert.equal(late.served, null);
+    refuse(Object.assign(new Error("late denial"), { code: "CATALOG_ACCESS_DENIED", retriable: false }));
+    await assert.rejects(late.innerCall, { code: "CATALOG_ACCESS_DENIED" });
+    let allow;
+    const slow = new Promise(resolve => { allow = resolve; });
+    const ready = await serveRecall({ callInner: () => slow, query: "balm", market: "US",
+      budgetMs: 15, extraSources: [feed], searchRows });
+    assert.equal(ready.served, null);
+    const answer = { products: [{ title: "Only primary" }] };
+    allow(answer);
+    assert.equal(await ready.innerCall, answer);
+  }
 });
 
 test("an extra stored source joins as link-only and never as buyable", async () => {
@@ -391,5 +410,95 @@ test("unverified links rank by relevance across sources with integrated rows las
   assert.ok(out.results.slice(0, -1).every((r) => r.price === null && r.availability === null));
   assert.equal(out.counts.buyable, 0);
   assert.equal(out.results.at(-1).availability, "out_of_stock");
-  assert.match(out.note, /presumed purchasable/);
+  assert.match(out.note, /do not confirm availability/);
+});
+
+test("scoped requests never fan out to query-only sources, even if the primary times out", async () => {
+  const { createGlobalCatalogServe, globalCatalogServeSurface } = await import("../src/globalCatalogServeDoor.js");
+  let calls = 0;
+  const search = async () => { calls += 1; return [{ title: "Wrong seller", price: 80 }]; };
+  const rejection = Object.assign(new Error("timeout"), { code: "CATALOG_SEARCH_TIMEOUT", retriable: true });
+  for (const [dialect, args] of [
+    ["mcp", { query: "lamp under $15" }],
+    ["mcp", { query: "lamp", merchant_id: "s1" }],
+    ["mcp", { query: "lamp", price_max: 15 }],
+    ["mcp", { query: "lamp", in_stock_only: true }],
+    ["ucp", { ...ucpArgs, catalog: { query: "lamp under $15" } }],
+    ["ucp", { ...ucpArgs, catalog: { query: "lamp", filters: { available: true } } }],
+    ["ucp", { ...ucpArgs, catalog: { query: "lamp", filters: { price: { max: 1000 } } } }],
+  ]) {
+    const serve = createGlobalCatalogServe({ search, env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: AGENT } });
+    const primary = globalCatalogServeSurface(innerSurface(rejection), { dialect, invokeContext: ctx(), serve });
+    const view = recallServeSurface(primary, { dialect, env: ENV, invokeContext: ctx(),
+      extraSources: [{ name: "feed", kind: "stored", search }] });
+    await assert.rejects(view.callTool("search_catalog", args), err => err === rejection);
+  }
+  assert.equal(calls, 0);
+});
+
+test("busy access fails closed, a confirmed retrieval timeout allows only incomplete link suggestions", async () => {
+  const extraSources = [{ name: "feed", kind: "stored", search: async () => [
+    { title: "Lamp", price: 999, product_url: "https://store.example/lamp" },
+  ] }];
+  for (const code of ["CATALOG_BUSY", "CATALOG_SEARCH_TIMEOUT"]) {
+    const failure = Object.assign(new Error("failure"), { code, retriable: true });
+    const search = sources => recallServeSurface(innerSurface(failure), { env: ENV, invokeContext: ctx(), extraSources: sources })
+      .callTool("search_catalog", { query: "lamp", market: "US" });
+    await assert.rejects(search([]), e => e === failure);
+    if (code === "CATALOG_BUSY") await assert.rejects(search(extraSources), e => e === failure);
+    else {
+      const answer = await search(extraSources);
+      assert.match(answer.note, /incomplete/);
+      assert.equal(answer.results[0].buy_status, "link_only");
+      assert.equal(answer.results[0].price, null);
+    }
+  }
+});
+
+test("a deferred overlay cannot leak prices on a late success or replace a late denial", { timeout: 1000 }, async () => {
+  for (const allow of [true, false]) {
+    let settle;
+    const projection = { reader: null };
+    const late = await serveRecall({ budgetMs: 15, query: "lamp", market: "US", projection,
+      callInner: () => new Promise((res, rej) => { settle = allow ? res : rej; }) });
+    assert.equal(late.served, null);
+    projection.reader = {};
+    const denied = Object.assign(new Error("late"), { code: "CATALOG_ACCESS_DENIED", retriable: false });
+    settle(allow ? { products: [{ title: "Lamp", price: 99, in_stock: true }] } : denied);
+    await assert.rejects(late.innerCall, allow ? { code: "CATALOG_SEARCH_TIMEOUT", retriable: true } : e => e === denied);
+  }
+});
+
+test("a plain late primary success is returned unchanged once, without a price handoff", { timeout: 1000 }, async () => {
+  let settle, calls = 0;
+  const primary = { products: [{ title: "Lamp", price: 99, in_stock: true }], total: 1 };
+  const late = await serveRecall({ budgetMs: 15, query: "lamp", market: "US",
+    callInner: () => { calls++; return new Promise(resolve => { settle = resolve; }); } });
+  assert.equal(late.served, null);
+  settle(primary);
+  assert.equal(await late.innerCall, primary);
+  assert.equal(calls, 1);
+});
+
+test("a verified listing identity stays separate from referral links, stock and price", async t => {
+  const flag = "AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old === undefined) delete process.env[flag]; else process.env[flag] = old; });
+  delete process.env[flag];
+  const listing = { product_id: "test", title: "Test item", source: "external_seed", platform: "external",
+    canonical_url: "https://shop.example/product/item", merchant_domain: "shop.example" };
+  const view = recallServeSurface(innerSurface({ products: [listing, {
+    ...listing, product_id: "other", canonical_url: "https://shop.example/product/item?key=private",
+  }] }), { env: ENV, invokeContext: ctx() });
+  const hidden = await view.callTool("search_catalog", { query: "Test item", market: "US" });
+  assert.doesNotMatch(JSON.stringify(hidden), /canonical_url|shop\.example/);
+  process.env[flag] = "1";
+  const out = await view.callTool("search_catalog", { query: "Test item", market: "US" });
+  const item = out.results.find(row => row.product_id === "test");
+  assert.equal(item.canonical_url, listing.canonical_url);
+  assert.equal(item.merchant_domain, "shop.example");
+  assert.equal(item.product_url, null);
+  assert.equal(item.price, null);
+  assert.equal(item.buy_status, "link_only");
+  assert.doesNotMatch(JSON.stringify(out), /private/);
 });
