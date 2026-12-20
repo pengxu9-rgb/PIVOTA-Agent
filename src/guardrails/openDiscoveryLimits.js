@@ -3,10 +3,11 @@
 const { randomUUID, createHmac } = require('node:crypto');
 const { isIP } = require('node:net');
 const { performance } = require('node:perf_hooks');
-const { anonymousIdForIp, createPostgresCallerLimitStore, utcDay } = require('./mcpCallerLimits');
+const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
+const { anonymousIdForIp, logNetworkForIp, createPostgresCallerLimitStore, utcDay } = require('./mcpCallerLimits');
 
-const ADMIT = 'SELECT gateway_open_discovery_admit_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS decision';
-const RELEASE = 'UPDATE gateway_open_discovery_calls SET running=false WHERE lease_id=$1 AND running';
+const ADMIT = 'SELECT public.gateway_open_discovery_admit_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS decision';
+const RELEASE = 'UPDATE public.gateway_open_discovery_calls SET running=false WHERE lease_id=$1 AND running';
 const DEADLINE_MS = 250;
 const DAY_MS = 86_400_000;
 
@@ -39,10 +40,10 @@ function ipKey(ip) {
     const mapped = new URL('http://[' + ip + ']').hostname.match(/^\[::ffff:([\da-f]+):([\da-f]+)\]$/);
     if (mapped) ip = mapped.slice(1).flatMap(s => [parseInt(s, 16) >> 8, parseInt(s, 16) & 255]).join('.');
   }
-  return anonymousIdForIp(ip);
+  return isIP(ip) === 6 ? 'prefix:' + logNetworkForIp(ip) : anonymousIdForIp(ip);
 }
 
-function poolBusy(db, reserve = 1) {
+function poolBusy(db) {
   const p = db.peekPool?.();
   if (!p) return false;
   // pg-pool includes checkouts that already have idle connections available
@@ -50,7 +51,7 @@ function poolBusy(db, reserve = 1) {
   // ordinary work, and let releases use the final free connection.
   const waiting = p.waitingCount || 0;
   const free = p.idleCount + p.options?.max - p.totalCount;
-  return waiting > (p.idleCount || 0) || free - waiting <= reserve;
+  return waiting > (p.idleCount || 0) || free - waiting <= 1;
 }
 
 // Share the gateway's daily salt (migration 065), with a dedicated domain
@@ -114,6 +115,8 @@ function createOpenDiscoveryLimits({
   monotonic = () => performance.now(),
 } = {}) {
   const getKeys = dailyKeys(salts);
+  // Isolate repeated refusals before spending a replica-wide attempt.
+  const attempts = createTokenBucketLimiter({ capacity: 20, refillPerSecond: 10, now: monotonic });
   let pending = 0;
   let tokens = 40;
   let last = monotonic();
@@ -128,6 +131,7 @@ function createOpenDiscoveryLimits({
     const budgets = caps(env, authenticated);
     if (budgets.includes(0)) return reject('configuration');
 
+    if (!attempts.allow(caller)) return reject('local_pressure');
     const tick = monotonic();
     tokens = Math.min(40, tokens + Math.max(0, tick - last) * 0.04);
     last = tick;
@@ -153,7 +157,8 @@ function createOpenDiscoveryLimits({
       let result;
       const finish = async () => {
         try {
-          if (poolBusy(db, 0)) return false;
+          // Unlike new work, a release must be allowed to wait for a
+          // connection. queryWithBudget bounds both acquisition and SQL.
           const res = await db.queryWithBudget(RELEASE, [lease], { timeoutMs: DEADLINE_MS });
           return res.rowCount === 1;
         } catch {
@@ -170,4 +175,4 @@ function createOpenDiscoveryLimits({
   return { admit };
 }
 
-module.exports = { createOpenDiscoveryLimits };
+module.exports = { createOpenDiscoveryLimits, ipKey };

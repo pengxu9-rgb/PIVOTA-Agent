@@ -33,11 +33,11 @@ const at = (app, path, body, bearer) => {
   if (bearer) r.set('Authorization', 'Bearer ' + bearer);
   return r.send(body);
 };
-function setup() {
+function setup(clientIp = () => '192.0.2.1') {
   const app = express();
   const fixture = { requests: [], calls: [], released: 0, rows: [sample], logs: [] };
   const surface = createOpenDiscovery({
-    clientIp: () => '192.0.2.1', publicEnabled: () => true,
+    clientIp, publicEnabled: () => true,
     logger: { info: fields => fixture.logs.push(fields) },
     limits: { admit: async input => {
       fixture.requests.push(input);
@@ -78,6 +78,8 @@ test('dedicated DCR, issuer, challenge and no OAuth metadata crossover', async (
   assert.equal(result.body.resource, audience);
   const r = await at(app, RESOURCE, search).expect(401);
   assert.equal(r.headers['www-authenticate'], 'Bearer resource_metadata="https://' + host + METADATA + '", scope="pivota.discovery"');
+  assert.equal(r.headers['x-content-type-options'], 'nosniff');
+  assert.equal(result.headers['x-frame-options'], 'DENY');
   assert.equal(fixture.requests.length, 0);
   await request(app).get(DIRECTORY).set('Host', 'other.example').expect(404);
   await at(app, PUBLIC, search).set('Origin', 'https://other.example').expect(403);
@@ -205,7 +207,15 @@ test('overload and timeout do not manufacture misses or leak details', async () 
   assert.deepEqual(fixture.logs.map(e => e.outcome), ['caller_rate', 'unavailable', 'catalog_timeout', 'release_failed']);
 });
 
-test('real middleware shares admission across public aliases and signed traffic, dark paths remain unchanged', async () => {
+test('one origin cannot spend other callers’ local tokens on rejected requests', async () => {
+  let ip = '192.0.2.1';
+  const { app } = setup(() => ip);
+  for (let i = 0; i < 120; i++) await at(app, PUBLIC, rpc('ping'));
+  ip = '192.0.2.2';
+  await at(app, PUBLIC, rpc('ping')).expect(200);
+});
+
+test('existing public aliases are independent of open discovery store and quotas', async () => {
   const limits = require('../src/guardrails/openDiscoveryLimits');
   const old = limits.createOpenDiscoveryLimits;
   const seen = [];
@@ -220,12 +230,12 @@ test('real middleware shares admission across public aliases and signed traffic,
   try {
     await at(app, PUBLIC, search).expect(429);
     await at(app, RESOURCE, search, await token()).expect(429);
-    await at(app, '/public/mcp', search).expect(429);
-    await at(app, '/mcp', search).set('Host', 'mcp.pivota.cc').expect(429);
-    assert.equal(seen.length, 4);
+    await at(app, '/public/mcp', rpc('tools/list')).expect(200);
+    await at(app, '/mcp', rpc('tools/list')).set('Host', 'mcp.pivota.cc').expect(200);
+    assert.equal(seen.length, 2);
     delete process.env.MCP_OPEN_DISCOVERY_ENABLED;
     await at(app, PUBLIC, search).expect(404);
     await at(app, '/public/mcp', rpc('tools/list')).expect(200);
-    assert.equal(seen.length, 4);
+    assert.equal(seen.length, 2);
   } finally { limits.createOpenDiscoveryLimits = old; }
 });

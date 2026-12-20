@@ -1,7 +1,7 @@
 -- Exact admission for the separately enabled open discovery endpoint. Only
 -- accepted calls write rows. A finished call still consumes its minute budget.
 -- Regular WAL-backed rows survive restarts and failover. Keys are daily HMACs.
-CREATE TABLE IF NOT EXISTS gateway_open_discovery_calls (
+CREATE TABLE IF NOT EXISTS public.gateway_open_discovery_calls (
   lease_id uuid PRIMARY KEY,
   admitted_at timestamptz NOT NULL,
   caller_key bytea NOT NULL CHECK (octet_length(caller_key) = 32),
@@ -14,12 +14,12 @@ CREATE TABLE IF NOT EXISTS gateway_open_discovery_calls (
 -- A CTE that takes the lock and checks the counts in the SAME statement would
 -- retain the pre-lock snapshot. VOLATILE + READ COMMITTED gives the count a
 -- fresh snapshot after the preceding transaction has committed.
-CREATE OR REPLACE FUNCTION gateway_open_discovery_admit_v1(
+CREATE OR REPLACE FUNCTION public.gateway_open_discovery_admit_v1(
   p_lease uuid, p_day date, p_caller bytea[], p_client bytea[],
   p_global_rpm integer, p_global_slots integer,
   p_tier_rpm integer, p_tier_slots integer,
   p_caller_rpm integer, p_caller_slots integer
-) RETURNS text LANGUAGE plpgsql VOLATILE SET lock_timeout = '40ms' AS $$
+) RETURNS text LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp SET lock_timeout = '40ms' AS $$
 DECLARE
   t timestamptz;
   cutoff timestamptz;
@@ -55,15 +55,21 @@ BEGIN
     SELECT admitted_at > cutoff AS recent, running AND admitted_at > expiry AS running_now,
            caller_key = ANY(p_caller) AS same_caller,
            CASE WHEN p_client IS NULL THEN client_key IS NULL ELSE client_key = ANY(p_client) END AS same_tier
-      FROM gateway_open_discovery_calls
+      FROM public.gateway_open_discovery_calls
   ) AS calls;
 
   IF decision = 'admitted' THEN
-    DELETE FROM gateway_open_discovery_calls
+    DELETE FROM public.gateway_open_discovery_calls
      WHERE admitted_at <= cutoff AND (NOT running OR admitted_at <= expiry);
-    INSERT INTO gateway_open_discovery_calls (lease_id, admitted_at, caller_key, client_key)
+    INSERT INTO public.gateway_open_discovery_calls (lease_id, admitted_at, caller_key, client_key)
       VALUES (p_lease, t, p_caller[1], p_client[1]);
   END IF;
   RETURN decision;
 END;
 $$;
+
+-- A different service role needs explicit grants during the approved DDL
+-- window. Never infer the role from application or client-provided settings.
+REVOKE EXECUTE ON FUNCTION public.gateway_open_discovery_admit_v1(
+  uuid,date,bytea[],bytea[],integer,integer,integer,integer,integer,integer
+) FROM PUBLIC;

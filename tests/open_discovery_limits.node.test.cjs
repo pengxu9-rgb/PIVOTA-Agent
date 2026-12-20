@@ -52,17 +52,18 @@ test('production ceilings and separate dimensions, no IP or verified identity in
   assert.equal(calls[1].options.timeoutMs, 250);
 });
 
-test('IPv4 and mapped IPv6 aliases share a key, IPv6 uses one key per /64', async () => {
+test('IPv4 and mapped IPv6 aliases share a key, IPv6 uses one key per /48', async () => {
   const { admit, calls } = fixture();
   for (const addr of [ip, '::ffff:' + ip, '0:0:0:0:0:ffff:c000:296',
-    '2001:db8:1:2::1', '2001:0db8:1:2:3:4:5:6', '2001:db8:1:3::1']) {
+    '2001:db8:1:2::1', '2001:0db8:1:2:3:4:5:6', '2001:db8:1:3::1', '2001:db8:2::1']) {
     await admit({ ip: addr });
   }
   const keys = calls.map(r => r.params[2]);
   assert.deepEqual(keys[0], keys[1]);
   assert.deepEqual(keys[0], keys[2]);
   assert.deepEqual(keys[3], keys[4]);
-  assert.notDeepEqual(keys[3], keys[5]);
+  assert.deepEqual(keys[3], keys[5]);
+  assert.notDeepEqual(keys[3], keys[6]);
 });
 
 test('missing identity, partial login, guest claims and raw proxy input do not get anonymous budgets', async () => {
@@ -122,10 +123,11 @@ test('one release attempt for the exact lease, including failed or ambiguous rec
 test('local pressure limits bound attempted admissions even when PostgreSQL denies them', async () => {
   let tick = 0;
   const { admit, calls } = fixture({ localTime: () => tick, reply: { rows: [{ decision: 'caller_rate' }] } });
-  for (let i = 0; i < 40; i++) assert.equal((await admit({ ip })).reason, 'caller_rate');
+  for (let i = 0; i < 20; i++) assert.equal((await admit({ ip })).reason, 'caller_rate');
   assert.equal((await admit({ ip })).reason, 'local_pressure');
-  assert.equal(calls.length, 40);
-  tick += 25;
+  assert.equal(calls.length, 20);
+  assert.equal((await admit({ ip: '192.0.2.99' })).reason, 'caller_rate');
+  tick += 100;
   assert.equal((await admit({ ip })).reason, 'caller_rate');
 });
 
@@ -140,7 +142,10 @@ test('a saturated pool cannot start a salt lookup and a burst cannot queue more 
   const lease = await guarded.admit({ ip });
   pool.idleCount = 1;
   assert.equal((await guarded.admit({ ip })).reason, 'pool_pressure');
+  pool.idleCount = 0;
+  pool.waitingCount = 1;
   assert.equal(await lease.release(), true);
+  assert.equal(guarded.calls[1].options.timeoutMs, 250);
   const { admit, calls, saltCalls } = fixture();
   const results = await Promise.all([admit({ ip }), admit({ ip }), admit({ ip })]);
   assert.equal(results[2].reason, 'local_pressure');

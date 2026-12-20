@@ -27,12 +27,26 @@ describe('request boundary of the public catalog reader', () => {
     'https://merilune.example:8080/products/serum', 'https://merilune.example/a/../products/serum',
     'https://merilune.example/account/orders', 'https://merilune.example/products/foo/checkout',
     'https://127.0.0.1/products/serum', 'https://a.internal/products/serum',
-    'https://shop.amazon.com/products/serum', page + '?token=x', page + '#secret',
+    page + '?token=x', page + '#secret',
   ])('an untrusted URL cannot trigger any lookup', async product_url => {
     const queryWithBudget = jest.fn();
     const read = createOpenDiscoveryCatalog({ queryWithBudget });
     expect(await read({ tool:'read_storefront_product', product_url })).toEqual([]);
     expect(queryWithBudget).not.toHaveBeenCalled();
+  });
+
+  test('an explicitly excluded retailer subdomain is refused before lookup', async () => {
+    const prior = process.env.PUBLIC_READ_RESELLER_HOSTS;
+    try {
+      process.env.PUBLIC_READ_RESELLER_HOSTS = 'retailer.example';
+      const run = jest.fn();
+      const read = createOpenDiscoveryCatalog({ queryWithBudget: run });
+      expect(await read({ tool: 'read_storefront_product', product_url: 'https://shop.retailer.example/products/serum' })).toEqual([]);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      if (prior === undefined) delete process.env.PUBLIC_READ_RESELLER_HOSTS;
+      else process.env.PUBLIC_READ_RESELLER_HOSTS = prior;
+    }
   });
 
   test.each([

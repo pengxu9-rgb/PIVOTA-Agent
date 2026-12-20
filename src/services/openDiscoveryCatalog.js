@@ -192,7 +192,7 @@ function project(r, market, currency) {
     // Synced US rows may only carry the legacy column default (ADR-024).
     // They can identify a product, but do not attest to US price or stock.
     if (o.provenance === 'platform_default_unknown'
-        || (o.stated_market !== market && !r.markets.includes(market)
+        || (o.stated_market !== market
           && o.provenance !== 'merchant_store_view' && market === 'US')) stated = false;
     prices.add(o.amount);
     const stock = normalizeAvailability(o.availability);

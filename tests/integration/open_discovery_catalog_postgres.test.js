@@ -170,6 +170,10 @@ suite('open discovery only returns public first-party catalog snapshots', () => 
   });
 
   test('no inferred market price for unknown default, no cross-market fallback', async () => {
+    await run("UPDATE catalog_offers SET offer_payload='{}'");
+    expect(await read(detail)).toEqual([{
+      product_id: expected.product_id, title: expected.title, product_url: expected.product_url, brand: expected.brand,
+    }]);
     await run(`UPDATE catalog_products SET product_payload='{}';
       UPDATE catalog_offers SET offer_payload='{"market_provenance":"platform_default_unknown"}'`);
     const { price, currency, availability, ...identity } = expected;

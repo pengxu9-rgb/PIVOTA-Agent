@@ -35494,12 +35494,12 @@ function commerceMcpHeartbeatOptions(ctx) {
 }
 
 async function handlePublicReadMcp(req, res) {
-  if (!isPublicReadMcpEnabled()) return res.status(404).json({ error: 'not_found' });
-  return openDiscovery.guardPublicAlias(req, res, () => dispatchPublicReadMcp(req, res));
-}
-
-async function dispatchPublicReadMcp(req, res) {
   const toolCallRecorder = logMcpToolCallOnFinish(req, res, 'public_mcp');
+  if (!isPublicReadMcpEnabled()) {
+    return res.status(404).json({ error: 'not_found' });
+  }
+  // Observe existing aliases without changing their admission, request or response.
+  openDiscovery.observePublicAlias(req, res);
   const contentLength = Number(req?.headers?.['content-length']);
   if (Number.isFinite(contentLength) && contentLength > PUBLIC_READ_MCP_MAX_BODY_BYTES) {
     return res.status(413).json({ error: 'payload_too_large' });

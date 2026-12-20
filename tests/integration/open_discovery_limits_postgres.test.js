@@ -28,13 +28,16 @@ suite('fleet limits for open discovery on PostgreSQL', () => {
     pool = new Pool({ connectionString: u.toString(), max: 3 });
     for (const file of ['065_gateway_caller_limit_salts.sql', '066_gateway_open_discovery_limits.sql']) {
       const sql = fs.readFileSync(path.join(__dirname, '../../src/db/migrations', file), 'utf8');
-      await pool.query(sql);
-      await pool.query(sql);
+      await pool.query(sql.replaceAll('public.gateway_open_', schema + '.gateway_open_'));
+      await pool.query(sql.replaceAll('public.gateway_open_', schema + '.gateway_open_'));
     }
     previous = process.env.DATABASE_URL;
     process.env.DATABASE_URL = u.toString();
-    db = require('../../src/db');
-    jest.isolateModules(() => { peer = require('../../src/db'); });
+    // Exercise the same qualified references, confined to this test schema.
+    const isolated = driver => ({ ...driver, queryWithBudget: (sql, args, opts) =>
+      driver.queryWithBudget(sql.replaceAll('public.gateway_open_', schema + '.gateway_open_'), args, opts) });
+    db = isolated(require('../../src/db'));
+    jest.isolateModules(() => { peer = isolated(require('../../src/db')); });
   });
   afterAll(async () => {
     if (peer) await peer.closePool();

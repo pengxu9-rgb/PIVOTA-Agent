@@ -2,7 +2,7 @@
 
 const express = require('express');
 const { createHash } = require('node:crypto');
-const { createOpenDiscoveryLimits } = require('../guardrails/openDiscoveryLimits');
+const { createOpenDiscoveryLimits, ipKey } = require('../guardrails/openDiscoveryLimits');
 const { observeOpenDiscovery } = require('../observability/discoveryMetrics');
 const { createTokenBucketLimiter } = require('./publicReadRateLimit');
 const { settings, identify, RESOURCE, PUBLIC, DIRECTORY, METADATA, SCOPE } = require('./openDiscoveryIdentity');
@@ -47,26 +47,23 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
       const ip = clientIp(req);
       const rpc = req.body;
       if (rpc?.method === 'tools/call') ctx.tool = rpc.params?.name;
-      if (!total.allow('all') || !front.allow(ip)) {
+      if (!front.allow(ipKey(ip)) || !total.allow('all')) {
         ctx.result = 'local_pressure';
         res.set('Retry-After', '2');
         return sendError(res, 429, 'rate_limited');
       }
       const signed = tier === 'registered';
-      let principal = { clientId: null, subject: null };
-      if (tier !== 'legacy') {
-        principal = await identify(req, res.locals.discovery, signed);
-        if (!principal) {
-          ctx.result = 'unauthorized';
-          if (signed) {
-            const { buildWwwAuthenticate } = await core();
-            res.set('WWW-Authenticate', buildWwwAuthenticate({
-              resourceMetadataUrl: res.locals.discovery.origin + METADATA,
-              ...(req.headers.authorization ? { error: 'invalid_token' } : {}),
-            }) + ', scope="' + SCOPE + '"');
-          }
-          return sendError(res, 401, 'unauthorized');
+      const principal = await identify(req, res.locals.discovery, signed);
+      if (!principal) {
+        ctx.result = 'unauthorized';
+        if (signed) {
+          const { buildWwwAuthenticate } = await core();
+          res.set('WWW-Authenticate', buildWwwAuthenticate({
+            resourceMetadataUrl: res.locals.discovery.origin + METADATA,
+            ...(req.headers.authorization ? { error: 'invalid_token' } : {}),
+          }) + ', scope="' + SCOPE + '"');
         }
+        return sendError(res, 401, 'unauthorized');
       }
       ctx.clientId = principal.clientId;
       slot = await limits.admit({ ip, ...principal, tool: ctx.tool });
@@ -93,13 +90,13 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
     }
   }
 
-  function guardPublicAlias(req, res, dispatch) {
-    if (!available()) return dispatch();
-    return guard(req, res, 'legacy', async ctx => {
-      res.locals.openDiscoveryAlias = ctx;
-      await dispatch();
-      if (ctx.result !== 'catalog_error') ctx.result = res.statusCode < 400 ? 'ok' : 'denied';
-    });
+  function observePublicAlias(req, res) {
+    if (!available()) return;
+    const ctx = { tier: 'legacy', tool: req.body?.params?.name || 'protocol', start: Date.now() };
+    res.locals.openDiscoveryAlias = ctx;
+    res.once('finish', () => observe(ctx, ctx.result ||
+      (res.statusCode === 429 ? 'caller_rate' : res.statusCode >= 500 ? 'unavailable'
+        : res.statusCode < 400 ? 'ok' : 'denied')));
   }
 
   async function dispatch(req, res, ctx) {
@@ -159,7 +156,13 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
     function gate(req, res, next) {
       const cfg = settings();
       const signed = req.path.toLowerCase().replace(/\/+$/, '') === RESOURCE;
-      res.set('Cache-Control', 'no-store');
+      // This isolated parser runs before the general middleware. Include
+      // refusals, challenges and invalid JSON in the same header policy.
+      res.set({
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        'Strict-Transport-Security': 'max-age=31536000', 'Referrer-Policy': 'no-referrer',
+      });
       if (!cfg || req.headers.host?.toLowerCase() !== cfg.host ||
           (!signed && req.path.toLowerCase().replace(/\/+$/, '') === PUBLIC && !publicEnabled())) {
         return sendError(res, 404, 'not_found');
@@ -202,7 +205,7 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
       app.all(path, gate, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
     }
   }
-  return { mount, guardPublicAlias };
+  return { mount, observePublicAlias };
 }
 
 module.exports = { createOpenDiscovery };
