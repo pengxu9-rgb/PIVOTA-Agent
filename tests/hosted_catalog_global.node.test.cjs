@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const nock = require('nock');
-const { requestTo, serverFor } = require('./_support/loopbackServer.cjs');
+const { requestTo, serverFor, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
 const identity = require('../src/services/mcpPurchaseIdentity');
 
 test('Shopify Global Catalog requires both a listed agent and explicit hosted OAuth enrollment on each search', async t => {
@@ -18,7 +18,9 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   const resource = 'https://commerce.example/mcp';
   const agent = 'agent_0123456789abcdef';
   const client = 'mcpc_catalog_host';
-  const invoke = 'http://127.0.0.1:39177';
+  const held = holdLoopbackPort();
+  t.after(() => held.server.close());
+  const invoke = 'http://127.0.0.1:' + held.port;
   const original = process.env;
   process.env = {
     ...original, NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',

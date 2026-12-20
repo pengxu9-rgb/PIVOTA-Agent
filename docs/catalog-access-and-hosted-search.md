@@ -17,10 +17,27 @@ Existing direct API-key rules still apply on the direct doors, including the exp
 | Signal | Meaning | Next check |
 | --- | --- | --- |
 | `CATALOG_ACCESS_DENIED` | The upstream operation returned 401 or 403, including an older response wrapped as a successful empty result. | Verify the environment, service binding, active backend registration and allowed scope. A buyer reconnect cannot repair the service credential. |
-| `CATALOG_AUTH_UNAVAILABLE` | Credential lookup failed, or the primary decision was unresolved when the search budget expired. | Correlate backend lookup health with latency and gateway errors. An expired budget alone gives no evidence of credential rejection. |
+| `CATALOG_AUTH_UNAVAILABLE` | Credential lookup failed without a known transient cause. | Inspect lookup health. Do not retry or show supplemental cards. |
+| `CATALOG_BUSY` | A transient lookup failed again after one backend retry. | The caller can retry later. REST signals a one-second delay. Do not show other sources. |
+| `CATALOG_SEARCH_TIMEOUT` | A product lookup ran out of time. | Check external retrieval time and source counters. A timeout is retryable. |
+| Partial answer | At least one source timed out. | Count only the results returned. Keep the incomplete answer out of shared search caches. |
 | Successful empty result | The search produced no candidates. | Inspect platform coverage, query routing and ranking independently of credentials. |
 
-Both typed failures are non-retriable for the caller. Record only the operation, time window, error class and upstream status. Never forward response bodies, secrets, buyer assertions or raw request logs. An unrelated search outage may still produce incomplete link-only suggestions from allowed sources. A pending authorization cannot.
+Access denial and unknown verification failures are non-retriable for the caller. Record only the operation, time window, error class and upstream status. Never forward response bodies, secrets, buyer assertions or raw request logs. An unrelated search outage may still produce incomplete link-only suggestions from allowed sources. A pending authorization cannot.
+
+## Product matching
+
+An authenticated loopback request for a general product or specific item name keeps the original search text. Only marked budgets and explicit price filters set price bounds on that path. The primary search still applies eligibility, market, price, stock and product policies. Exact title, brand and single-variant evidence guide ordering. A match conveys no verification of the seller, price or ability to buy.
+
+For eligible external listings the backend may include a clean `canonical_url` with a matching `merchant_domain`. Use this pair only to identify a listing for a product read. Keep the store's attributed destination separate. The presence of a canonical URL does not create an outbound referral, quote or checkout link. Do not infer a URL or variant from the title when either is missing.
+
+Requests with filters, stated budgets or continuation cursors stay with the primary source. A supplemental lookup sees only a query and a market. If its deadline passes before the primary decision, use the original bounded primary promise and withhold supplemental rows. A late denial remains a denial. If the primary deferred live checks that could no longer run, a late list yields a retryable timeout.
+
+## Offline enrollment check
+
+Run `node scripts/check_hosted_catalog_enrollment.cjs < private-check.json` on a local fixture for each proposed hosted client. Keep the file outside the repository. Supply `client_id`, `agent_id`, `platform`, optional `scope` and an `env` object of strings. Replace all credentials with distinct placeholders, preserving empty and repeated values. Use fixture URLs with the same protocol and path structure and matching issuer and resource values. Omit buyer arrays, assertions, private keys and tokens.
+
+The report checks the modeled post-verification binding and ranked search settings. Exit 0 means the modeled configuration passed, 1 means incomplete enrollment and 2 means invalid input or checker error. Optional Shopify, Shopline, affiliate and seller-proof checks are independent. A direct partner uses its existing authenticated route. A local check cannot prove app installation, a valid token, database access, current inventory or live discovery.
 
 ## Release checks
 

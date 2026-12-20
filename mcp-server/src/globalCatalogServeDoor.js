@@ -51,6 +51,7 @@
 
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
+import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 
 const { scrubQuery, hasProductWords } = catalogSearchQuery;
@@ -133,6 +134,20 @@ export function servedAgentIdOf(context) {
   if (context.auth_mode !== "api_key") return null;
   const id = typeof context.agent_id === "string" ? context.agent_id : "";
   return AGENT_ID_RE.test(id) ? id : null;
+}
+
+// Supplemental sources receive only text and market. Keep scoped requests
+// on the primary path, including filters not translated by the UCP adapter.
+export function queryOnlySourcesAllowed(args, dialect) {
+  if (!isObj(args)) return false;
+  const query = dialect === "ucp" ? args.catalog?.query : args.query;
+  if (typeof query !== "string" || catalogIntent.parseBudgetToPriceConstraint(query, { requireMarker: true })) return false;
+  if (dialect !== "ucp") return Object.keys(args).every(k =>
+    ["query", "market", "page", "page_size"].includes(k));
+  const catalog = args.catalog;
+  return isObj(catalog) && Object.keys(catalog).every(k => ["query", "context", "pagination"].includes(k))
+    && (!catalog.context || Object.keys(catalog.context).every(k => k === "address_country"))
+    && (!catalog.pagination || Object.keys(catalog.pagination).every(k => ["limit", "cursor"].includes(k)));
 }
 
 /** The search a `search_catalog` call names, per dialect: query, market, first page. Read only. */
@@ -394,6 +409,7 @@ export function createGlobalCatalogServe({
     const skip = (reason) => { line({ agentId: id, dialect: door }, { reason }); return null; };
     const request = searchRequestOf(toolArgs, door);
     if (!request.firstPage) return skip("not_first_page");
+    if (!queryOnlySourcesAllowed(toolArgs, door)) return skip("scoped_search");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
     const prepared = scrubQuery(request.query);
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");

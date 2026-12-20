@@ -233,3 +233,12 @@ test('non-retriable catalog lookup outages are separate from denied credentials'
     assert.equal(s.hit_at_5, 0);
   }
 });
+
+test('a timeout or busy lookup is never counted as a verified empty search', () => {
+  for (const search of [
+    { error: { code: 'CATALOG_SEARCH_TIMEOUT' } },
+    { success: true, results: [], metadata: { external_seed_skip_reason: 'query_timeout', external_seed_query_timeout: false } },
+    { ok: true, data: { metadata: { route_health: { external_seed_query_timeout: true } } } },
+  ]) assert.deepEqual(run({ ...example(), search }).reasons, { search_catalog_timeout: 1 });
+  assert.deepEqual(run({ ...example(), search: { error: 'CATALOG_BUSY' } }).reasons, { search_catalog_busy: 1 });
+});

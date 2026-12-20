@@ -2,19 +2,20 @@
 // merchant answer for the declared market during this request, on either partner search door.
 // Share breakers and aggregate counts across calls. Never share request state or result rows.
 import { randomUUID } from "node:crypto";
-import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 
 import { createRecallBroker } from "./recallBroker.js";
 import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from "./recallLive.js";
+import discovery from "../../src/services/catalogDiscovery.js";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
-import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
+import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
 
 export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
 export const CONTRACT = "pivota.search_results.v1";
 export const SERVED_TOOL = "search_catalog";
 export const BUDGET_MS = 5000;
 export const MAX_RESULTS = 40;
-export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links are presumed purchasable. "
+export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links do not confirm availability or purchase eligibility. "
   + "Confirm price and stock at checkout.";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
@@ -45,7 +46,7 @@ function searchOutage(error) {
   const status = Number(error?.statusCode ?? error?.status ?? error?.http_status);
   if (status >= 400 && status < 500) return false;
   if (error?.name === "ToolValidationError" || error?.retriable === false) return false;
-  if (error?.code) return ["MERCHANT_UNAVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE",
+  if (error?.code) return ["CATALOG_SEARCH_TIMEOUT", "MERCHANT_UNAVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE",
     "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN"].includes(error.code);
   return status >= 500 || error?.name === "Error" || error?.name === "TimeoutError";
 }
@@ -54,6 +55,7 @@ function searchOutage(error) {
 // Pair only the products it actually served with their original rows. Keep its public id and PDP fallback
 // without treating the Pivota PDP host as the merchant or a price_range as a merchant read.
 const UCP_PDP = Symbol("ucpPdp");
+const LOOKUP = Symbol("lookupPage");
 function ucpCard(product, searchRows) {
   const row = searchRows.get(product);
   return {
@@ -106,6 +108,8 @@ function linkOf(item, market) {
     ...baseResult(item),
     source: item.source,
     ...(own ? {
+      // For a storefront read only. Never substitute this for the attributed link.
+      ...(item[LOOKUP] ? { canonical_url: item[LOOKUP] } : {}),
       product_id: idText(item.product_id ?? item.id),
       merchant_id: idText(item.merchant_id),
       offer_id: idText(item.offer_id),
@@ -144,7 +148,7 @@ function brokerFor(extraSources, budgetMs, now) {
           if (!isList(v)) return [];
           return v.products.filter(isObj).map((p) => {
             const card = searchRows ? ucpCard(p, searchRows) : p;
-            return { ...card, external: card.source === "external" || card.source_kind === "external" };
+            return { ...card, [LOOKUP]: discovery.seedLookupPage(card), external: card.source === "external" || card.source_kind === "external" };
           });
         } },
       { name: SERVE_SOURCE, kind: "query_only", timeoutMs: budgetMs,
@@ -167,20 +171,28 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   const started = now();
   let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
-  // Observe even a rejection after the deadline. Never await a timed-out call a second time.
+  // If a producer deferred its live checks to this wrapper, its raw prices
+  // cannot be used on paths that skipped verification. Check after settlement
+  // as the handoff itself can arrive late. Propagate the original denial.
+  const primaryOnly = () => ({ served: null, innerCall: innerCall.then(value => {
+    if (projection?.reader && isList(value)) {
+      throw new PivotaCommerceError("CATALOG_SEARCH_TIMEOUT", { operation: "search_catalog", upstream_timeout: true });
+    }
+    return value;
+  }) });
+  // Observe a late denial on the original, independently bounded primary call.
   innerCall.catch((err) => { failure = err; });
   const ucp = Boolean(searchRows);
   let recalled, ranked, health, page, partial;
   try {
+    if (args && !queryOnlySourcesAllowed(args, "mcp")) return { innerCall, served: null };
     const broker = brokerFor(extraSources, budgetMs, now);
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
     const status = recalled.sources[0]?.status;
     partial = status !== "ok" || !isList(inner);
-    // A pending primary may still refuse access. Suppress all sources and
-    // finish within the budget even if the primary never settles.
-    if (status === "timeout") {
-      throw new PivotaCommerceError("CATALOG_AUTH_UNAVAILABLE", { operation: "search_catalog" });
-    }
+    // The broker deadline limits supplemental work. The primary still owns
+    // its decision and transport deadline. Do not retry or serve other rows.
+    if (status === "timeout") return primaryOnly();
     if (partial && !searchOutage(failure || inner?.error || inner)) {
       return { innerCall, served: null };
     }
@@ -198,17 +210,17 @@ export async function serveRecall({ callInner, args, query, market, extraSources
         broker.noteLiveCheck(item.source, applyLive(result, item, market, started, finished));
       }
       return { item, result };
-    }));
+    }), query);
     if (!partial) await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
     // Stable sort preserves cross-source relevance within each group.
     ranked = rows.sort((a, b) => groupOf(a) - groupOf(b)).slice(0, MAX_RESULTS)
       .map(({ result }, i) => ({ rank: i + 1, ...result }));
     health = broker.health();
-  } catch (err) {
-    if (err instanceof PivotaCommerceError) throw err;
-    return { innerCall, served: null };
+  } catch {
+    return primaryOnly();
   }
 
+  if (failure?.code === "CATALOG_SEARCH_TIMEOUT" && !ranked.length) return { innerCall, served: null };
   const traceId = newTraceId();
   const served = {
     contract: CONTRACT,
@@ -226,7 +238,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     // Only UCP supplies an opaque continuation cursor and dialect warnings (e.g. an unapplied filter).
     ...(ucp && page.pagination ? { pagination: page.pagination } : {}),
     ...(ucp && page.messages ? { messages: page.messages } : {}),
-    note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE : NOTE,
+    note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
+      : inner?.metadata?.external_seed_query_timeout === true ? "Some sources timed out. Results may be incomplete. " + NOTE : NOTE,
   };
 
   try {
@@ -287,6 +300,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         try { args = ucpToNativeToolArgs({ id: SERVED_TOOL }, toolArgs); }
         catch { return surface.callTool(toolName, toolArgs, ...rest); }
       }
+      if (!queryOnlySourcesAllowed(toolArgs, dialect)) return surface.callTool(toolName, toolArgs, ...rest);
       if (Number(args.page ?? 1) !== 1 || Number(args.offset ?? 0) !== 0 || args.cursor) {
         return surface.callTool(toolName, toolArgs, ...rest);
       }

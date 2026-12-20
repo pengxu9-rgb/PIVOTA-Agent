@@ -2,6 +2,7 @@
 // shortlist share one read budget. Only a verified loopback can transfer it to this request.
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { pageKeyOf } from "./recallBroker.js";
+import discovery from "../../src/services/catalogDiscovery.js";
 import publicUrl from "../../src/services/publicUrlFetch.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
 import seedLane from "../../src/services/externalSeedLane.js";
@@ -9,10 +10,10 @@ import seedLane from "../../src/services/externalSeedLane.js";
 export const DEFER_OVERLAY = Symbol.for("pivota.recall.deferOverlay");
 const MAX_PER_STORE = 2;
 
-// Compare the same signal from each producer. Equal positions keep broker arrival-independent
-// order. Exact title containment is a feed retrieval constraint, not cross-source relevance.
-export function byRelevance(rows) {
-  return rows.sort((a, b) => a.item.source_position - b.item.source_position);
+// Only complete product names move ahead of the source's own ordering.
+export function byRelevance(rows, query) {
+  const ranks = new Map(rows.map(row => [row, discovery.exactProductRank(query, row.item)]));
+  return rows.sort((a, b) => ranks.get(b) - ranks.get(a) || a.item.source_position - b.item.source_position);
 }
 
 export function groupOf({ item, result }) {

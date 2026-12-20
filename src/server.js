@@ -142,6 +142,7 @@ const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const recallProjection = require('./services/recallProjection');
+const { seedTimedOut, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -13025,6 +13026,7 @@ function projectSearchTransportProduct(product, stats = null) {
     'payment_offer_summary',
     'payment_offer_evidence',
   ]);
+  if (seedLookupPage(product)) projected.merchant_domain = product.merchant_domain;
   recallProjection.project(projected, product);
   // The list contract's provenance token and staleness label (services/listPriceTiers.js), projected only as the
   // contract spells them: an internal price_source (merchant_live, catalog_offer, ...) is never projected.
@@ -14853,11 +14855,7 @@ function withSearchDiagnostics(body, diagnostics = {}) {
   routeHealth.semantic_retry_actual_attempted = semanticRetryActualAttemptedDerived;
   routeHealth.semantic_retry_query = semanticRetryQueryDerived ? String(semanticRetryQueryDerived) : null;
   routeHealth.semantic_retry_hits = semanticRetryHitsDerived;
-  routeHealth.external_seed_query_timeout = Boolean(
-    routeHealth.external_seed_query_timeout != null
-      ? routeHealth.external_seed_query_timeout
-      : metadata.external_seed_query_timeout,
-  );
+  routeHealth.external_seed_query_timeout = seedTimedOut(metadata, routeHealth);
   routeHealth.external_seed_skip_reason =
     routeHealth.external_seed_skip_reason != null
       ? String(routeHealth.external_seed_skip_reason || '').trim() || null
@@ -14869,14 +14867,10 @@ function withSearchDiagnostics(body, diagnostics = {}) {
         : metadata.external_seed_cache_hit,
     ) || routeHealth.external_seed_skip_reason === 'cache_hit';
   routeHealth.external_seed_rows_fetched = intNonNegative(
-    routeHealth.external_seed_rows_fetched != null
-      ? routeHealth.external_seed_rows_fetched
-      : metadata.external_seed_rows_fetched,
+    metadata.external_seed_rows_fetched ?? routeHealth.external_seed_rows_fetched,
   );
   routeHealth.external_seed_rows_built = intNonNegative(
-    routeHealth.external_seed_rows_built != null
-      ? routeHealth.external_seed_rows_built
-      : metadata.external_seed_rows_built,
+    metadata.external_seed_rows_built ?? routeHealth.external_seed_rows_built,
   );
   const fallbackReasonToken = String(
     routeHealth.fallback_reason != null ? routeHealth.fallback_reason : metadata.fallback_reason || '',
@@ -26977,6 +26971,7 @@ function hasStrictInvokeCatalogSurface(search = null, metadata = null) {
 }
 
 function attachInvokeSearchRequestContractMetadata({
+  generalCatalogHop = false,
   operation = '',
   payload = null,
   metadata = null,
@@ -26993,7 +26988,7 @@ function attachInvokeSearchRequestContractMetadata({
       : payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload
         : {};
-  const searchRequestContract =
+  const originalContract =
     getSearchRequestContractFromMetadata(nextMetadata) ||
     buildFindProductsSearchRequestContract({
       surface: 'gateway',
@@ -27003,7 +26998,11 @@ function attachInvokeSearchRequestContractMetadata({
       queryClass,
       strictConstraintQuery: hasStrictInvokeCatalogSurface(search, nextMetadata),
     });
-  if (!searchRequestContract) return nextMetadata;
+  if (!originalContract) return nextMetadata;
+  const searchRequestContract = generalCatalogHop && originalContract.primary_lane === 'beauty_discovery_mainline'
+    ? { ...originalContract, ownership_domain: 'catalog', request_class: 'product_search',
+        primary_lane: 'general_catalog', primary_retrieval_contract: 'agent_v2' }
+    : originalContract;
   return {
     ...nextMetadata,
     search_request_contract: searchRequestContract,
@@ -33667,6 +33666,18 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
     typeof normalizedBody.data === 'object'
       ? normalizedBody.data
       : normalizedBody;
+  if ((op === 'find_products_multi' || op === 'find_products') && Array.isArray(result?.products)) {
+    if (seedTimedOut(result.metadata)) {
+      if (!result.products.length) {
+        const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
+        throw new PivotaCommerceError('CATALOG_SEARCH_TIMEOUT', { operation: op, upstream_timeout: true });
+      }
+      result.metadata.external_seed_query_timeout = true;
+    }
+    if (result.metadata?.primary_lane === 'general_catalog') {
+      result.products = rankCatalogPage(payload?.search?.query, result.products);
+    }
+  }
   // D-06: the kernel's merchant-scoped find_products goes to the backend, outside the invoke egress, so the
   // search projection runs here too (idempotent on a body the loopback egress already projected).
   const projected = projectInvokeResponse(
@@ -33746,7 +33757,7 @@ let commerceKernelUpstreamAdapterPromise = null;
 async function throwCommerceKernelUpstreamError(operation, err) {
   const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
   const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
-  if (denied) throw new PivotaCommerceError(catalogErrorCode(denied), { operation, upstream_status: denied });
+  if (denied) throw new PivotaCommerceError(catalogErrorCode(denied, err.response.data), { operation, upstream_status: denied });
   const { code: upstreamCode, message: upstreamMessage, detail: upstreamDetail } = extractUpstreamErrorCode(err);
   const status = err?.response?.status || null;
   const kernelCode = mapUpstreamErrorToKernelCode({ operation, upstreamCode, status, upstreamDetail });
@@ -45853,6 +45864,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     // Deliberately outside the find_products_multi conditional: recordFpmStage's own isFpmStageOperation
     // guard also admits find_products, whose cache lane otherwise returns with an EMPTY breakdown.
     recordFpmStage('route_entry', invokeStartedAtMs);
+    const kernelCatalogHop = operation === 'find_products_multi' && isKernelSearchHop(req);
+    let generalCatalogHop = false;
     if (operation === 'find_products_multi') {
       const earlySearch =
         sourceContractPayload?.search &&
@@ -45882,6 +45895,9 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         Boolean(String(earlySearch.merchant_id || earlySearch.merchantId || '').trim()) ||
         earlyMerchantIds.length > 0;
       const earlyBeautyIntent = inferBeautyMainlineIntent(earlyQueryText);
+      generalCatalogHop = kernelCatalogHop && !canonicalSigEntityMode && !earlyHasMerchantScope &&
+        !earlyStrictDecision.enabled && !earlyIngredientIntentIds.length &&
+        generalCatalogSearch(earlySearch, earlyBeautyIntent.beautyLike);
       const earlyPivotBeautyContractRequest = isPivotBeautyContractInvokeRequest({
         operation,
         req,
@@ -45893,6 +45909,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED &&
         !canonicalSigEntityMode &&
         earlyPivotBeautyContractRequest &&
+        !generalCatalogHop &&
         earlyQueryText &&
         earlyBeautyIntent.beautyLike &&
         (!earlyStrictDecision.enabled || !earlyPreserveIngredientDirectForPivotBeautyContract) &&
@@ -46058,6 +46075,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     if (operation === 'find_products_multi') {
       const nluStartedAtMs = Date.now();
       findProductsMultiCtx = await buildFindProductsMultiContext({
+        generalCatalogHop,
+        kernelCatalogHop,
         payload: sourceContractPayload,
         metadata: {
           ...(metadata || {}),
@@ -46162,6 +46181,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       payload: effectivePayload,
       metadata,
       queryClass: traceQueryClass,
+      generalCatalogHop,
     });
     if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
       req.body.metadata = metadata;
@@ -46487,6 +46507,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       invokeSearchRail,
     });
     if (
+      !generalCatalogHop &&
       !findProductsMultiProductOnly &&
       (
         publicBrandScopeNames.length > 0 ||
@@ -52694,6 +52715,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       const beautyMainlineIntentForDirect = inferBeautyMainlineIntent(queryText);
       const canonicalCategoryPathPrefixForDirect = resolveCanonicalCategoryPathPrefixForQuery(queryText);
       const shoppingCanonicalMainlineDirectEligible =
+        !generalCatalogHop &&
         (!strictCommerceFindProductsMulti || routeSearchQualityContractApplied) &&
         queryText.length > 0 &&
         PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED &&
@@ -52701,6 +52723,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         (beautyMainlineIntentForDirect.beautyLike || routeSearchQualityContractApplied) &&
         !hasMerchantScope;
       const shoppingNonBeautyCanonicalMainlineDirectEligible =
+        !generalCatalogHop &&
         !strictCommerceFindProductsMulti &&
         queryText.length > 0 &&
         process.env.DATABASE_URL &&
@@ -52887,7 +52910,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         }
       }
 
-      const creatorBeautyMainlineDirectEligible = isBeautyDirectAfterContextEligible({
+      const creatorBeautyMainlineDirectEligible = !generalCatalogHop && isBeautyDirectAfterContextEligible({
         directRecallEnabled: PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED,
         canonicalSigEntityMode,
         hasQueryText: queryText.length > 0,
@@ -54434,9 +54457,15 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       await tryLegacySeedDetailRoute();
 
       if (!response) {
-        response = await callTrackedUpstream(operation, axiosConfig, primaryUpstreamOptions);
+        try {
+          response = await callTrackedUpstream(operation, axiosConfig, primaryUpstreamOptions);
+        } catch (err) {
+          const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
+          if (denied) return rejectCatalogAccess(res, logger, operation, denied, err.response.data);
+          throw err;
+        }
         const denied = catalogDenial(operation, response?.status, response?.data);
-        if (denied) return rejectCatalogAccess(res, logger, operation, denied);
+        if (denied) return rejectCatalogAccess(res, logger, operation, denied, response?.data);
         if (operation === 'find_products' || operation === 'find_products_multi') {
           searchContractBridgeMeta =
             operation === 'find_products_multi' && strictCommerceFindProductsMulti
@@ -54469,8 +54498,6 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         }
       }
     } catch (err) {
-      const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
-      if (denied) return rejectCatalogAccess(res, logger, operation, denied);
       // Compatibility: some upstream deployments expect body to be embedded
       // under `order_request` (FastAPI body param naming). Retry once with the
       // embedded shape when we detect that specific 422 schema error.
@@ -54936,6 +54963,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         response.status < 300 &&
         !publicBeautyUnifiedSearch &&
         !shouldFallback &&
+        !seedTimedOut(upstreamData?.metadata) &&
+        !(generalCatalogHop && primaryProducts.some(p => exactProductRank(queryText, p) > 0)) &&
         primaryUsableCount < requestedLimit &&
         FIND_PRODUCTS_MULTI_SECOND_STAGE_EXPANSION_MODE !== 'off'
       ) {
@@ -54991,6 +55020,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         try {
           const secondStageContextStartedAt = Date.now();
           const secondStageCtx = await buildFindProductsMultiContext({
+            kernelCatalogHop,
             payload,
             metadata: {
               ...(metadata || {}),
@@ -55029,6 +55059,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               let secondaryResp;
               try {
                 secondaryResp = await axios(secondStageAxiosConfig);
+              } catch (err) {
+                const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
+                if (denied) return rejectCatalogAccess(res, logger, operation, denied, err.response.data);
+                throw err;
               } finally {
                 recordFpmStage('second_stage_upstream', secondStageUpstreamStartedAt, {
                   upstream_http: true,
@@ -55036,7 +55070,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
                 });
               }
               const denied = catalogDenial(operation, secondaryResp?.status, secondaryResp?.data);
-              if (denied) return rejectCatalogAccess(res, logger, operation, denied);
+              if (denied) return rejectCatalogAccess(res, logger, operation, denied, secondaryResp?.data);
               const secondaryNormalized = normalizeAgentProductsListResponse(secondaryResp.data, {
                 limit: secondStageLimit,
                 offset: 0,
@@ -55110,8 +55144,6 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             }
           }
         } catch (secondaryErr) {
-          const denied = catalogDenial(operation, secondaryErr?.response?.status, secondaryErr?.response?.data);
-          if (denied) return rejectCatalogAccess(res, logger, operation, denied);
           secondarySupplementMeta = {
             attempted: true,
             applied: false,
@@ -55906,6 +55938,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             response: upstreamData,
             intent: effectiveIntent,
             requestPayload: effectivePayload,
+            generalCatalogHop,
             metadata: policyMetadata,
             rawUserQuery,
           });
@@ -56497,6 +56530,13 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
 
 	  } catch (err) {
 	    if (operation === 'find_products' || operation === 'find_products_multi') {
+        // Primary and supplemental catalog denials terminate at the HTTP
+        // call sites. A different dependency cannot speak for the catalog.
+        if ([401, 403].includes(err?.response?.status || err?.status)) {
+          return res.status(502).set('Cache-Control', 'no-store').json({
+            success: false, error: 'SEARCH_DEPENDENCY_UNAVAILABLE', retriable: true,
+          });
+        }
 	      const { code, message } = extractUpstreamErrorCode(err);
 	      const upstreamStatus =
 	        err?.response?.status || err?.status || (err?.code === 'ECONNABORTED' ? 504 : 502);

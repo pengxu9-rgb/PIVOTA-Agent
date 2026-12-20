@@ -6,6 +6,8 @@ const {
 const { injectPivotaAttributes, buildProductText, isToyLikeText } = require('./productTagger');
 const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf } = require('../services/servingCurrencyGuard');
+const { exactProductRank } = require('../services/catalogDiscovery');
+const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
 const { buildClarification } = require('./clarification');
@@ -4612,7 +4614,7 @@ function buildReply(intent, matchTier, reasonCodes, creatorContext) {
     .join('\n');
 }
 
-async function buildFindProductsMultiContext({ payload, metadata, routingOriginalQuery: gatewayRoutingOriginalQuery = null }) {
+async function buildFindProductsMultiContext({ payload, metadata, generalCatalogHop = false, kernelCatalogHop = generalCatalogHop, routingOriginalQuery: gatewayRoutingOriginalQuery = null }) {
   const search = payload?.search || {};
   const topLevelSearchCompat = {
     ...(payload?.query != null ? { query: payload.query } : {}),
@@ -4730,6 +4732,7 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
           metadata?.semanticContract,
       );
   const allowDerivedBeautySemanticContract =
+    !generalCatalogHop &&
     !localMainlineChild &&
     !semanticContract &&
     Boolean(latestUserQuery) &&
@@ -4762,7 +4765,7 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
         search?.catalogSurface ||
         topLevelSearchCompat?.catalog_surface ||
         '',
-    ).trim().toLowerCase() || (semanticContractIsBeautyDiscovery ? 'beauty' : '');
+    ).trim().toLowerCase() || (generalCatalogHop ? 'all' : semanticContractIsBeautyDiscovery ? 'beauty' : '');
   const effectiveCommerceSurface =
     strictOwnerCatalogSurface ||
     String(search?.commerce_surface || search?.commerceSurface || '').trim().toLowerCase() ||
@@ -4900,7 +4903,20 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
           ]);
   }
   if (semanticRewriteTimer) clearTimeout(semanticRewriteTimer);
-  const intent = intentWithMeta?.intent || null;
+  let intent = intentWithMeta?.intent || null;
+  if (kernelCatalogHop && intent) {
+    // A shade, model or scale is not a price. Use the existing marked-budget
+    // parser on the original text, leaving explicit request limits intact.
+    const marked = parseBudgetToPriceConstraint(latestUserQuery, { requireMarker: true });
+    const min = search.price_min ?? search.min_price ?? payload?.price_min ?? payload?.min_price;
+    const max = search.price_max ?? search.max_price ?? payload?.price_max ?? payload?.max_price;
+    const price = {
+      currency: marked?.currency || search.currency || null,
+      min: min ?? marked?.min ?? null,
+      max: max ?? marked?.max ?? null,
+    };
+    intent = { ...intent, hard_constraints: { ...intent.hard_constraints, price } };
+  }
   const intentMeta = isPlainObject(intentWithMeta?.meta) ? intentWithMeta.meta : null;
   const semanticRewriteMeta = strictSemanticRewritePath
     ? isPlainObject(semanticRewriteWithMeta?.meta)
@@ -5367,7 +5383,7 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
     return candidate.length > maxCombinedLength ? candidate.slice(0, maxCombinedLength).trim() : candidate;
   })();
 
-  const effectiveExpandedQuery = preserveStrictQueryOwner || preserveLiteralConstraintQueryExpansion
+  const effectiveExpandedQuery = generalCatalogHop || preserveStrictQueryOwner || preserveLiteralConstraintQueryExpansion
     ? latestUserQuery
     : semanticOwnerLocked
     ? buildSemanticOwnerSearchQuery({
@@ -5408,7 +5424,7 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
       ...topLevelSearchCompat,
       ...(payload?.search || {}),
       ...(effectiveExpandedQuery ? { query: effectiveExpandedQuery } : {}),
-      ...(beautyContextRetrievalQuery ? { query: beautyContextRetrievalQuery } : {}),
+      ...(!generalCatalogHop && beautyContextRetrievalQuery ? { query: beautyContextRetrievalQuery } : {}),
       ...(queryUnderstanding ? { query_understanding: queryUnderstanding } : {}),
       ...(searchQualityContract ? { search_quality_contract: searchQualityContract } : {}),
       ...(effectiveCatalogSurface ? { catalog_surface: effectiveCatalogSurface } : {}),
@@ -5520,7 +5536,7 @@ async function buildFindProductsMultiContext({ payload, metadata, routingOrigina
   return { intent: replyIntent, adjustedPayload, rawUserQuery: latestUserQuery, expansion_meta: expansionMeta };
 }
 
-function applyFindProductsMultiPolicy({ response, intent, requestPayload, metadata, rawUserQuery }) {
+function applyFindProductsMultiPolicy({ response, intent, requestPayload, metadata, rawUserQuery, generalCatalogHop = false }) {
   const gateTrace = [];
   const pushGateTrace = (gateId, applied, decision, reason, costMsEstimate, queryClassValue = null) => {
     gateTrace.push({
@@ -5903,8 +5919,12 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
     anchorMode: postAnchorBasis.mode,
   });
 
+  // Only consider rows surviving the actual product, risk, market and
+  // constraint filters. A small set of explicit matches needs no clarification.
+  const namedMatch = generalCatalogHop && filtered.some(p => exactProductRank(rawQuery, p) > 0);
   const ambiguitySensitiveClass = isAmbiguitySensitiveQueryClass(queryClass);
   const clarifyEligible =
+    !namedMatch &&
     SEARCH_AMBIGUITY_GATE_ENABLED &&
     SEARCH_CLARIFY_ON_MEDIUM_AMBIGUITY &&
     ambiguitySensitiveClass;

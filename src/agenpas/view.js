@@ -36,7 +36,7 @@
  */
 
 const { isAllowedHostedUrl } = require('./hostedUrl');
-const { hasA2aMarker, shopOrderGid } = require('../services/orderTracking');
+const { hasA2aMarker, safeOrderReference } = require('../services/orderTracking');
 const { normalize: normalizePath } = require('node:path').posix;
 const { ACTION_KIND: SHIPPING_STEP, STATE: SHIPPING_STATE, readAddressRequest } = require('./shippingAddress');
 const { productImageUrlFor } = require('./productImage');
@@ -96,7 +96,6 @@ const POLL_DEFAULT_SECONDS = 5;
 const MAX_TEXT_CHARS = 200;
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
-const ORDER_REF_RE = /^[A-Za-z0-9#._:/-]{1,64}$/;
 
 // ---- failure reasons -------------------------------------------------------------------------------------------
 //
@@ -1253,8 +1252,7 @@ function buildView(body, {
     const verifiedShop = shopPay && shopPayRail && shopSessionPurchaseId === purchaseId &&
       shopReceiptMatches(src, detail, purchaseId, merchantDomain);
     const refRaw = [src.order_reference, detail.order_reference, src.merchant_order_id, detail.merchant_order_id]
-      .find((v) => typeof v === 'string' && ORDER_REF_RE.test(v.trim()) &&
-        (!/\/\/|^https?:/i.test(v.trim()) || (verifiedShop && shopOrderGid(v))));
+      .find((v) => safeOrderReference(v, verifiedShop));
     const statusRaw = verifiedShop ? detail.merchant_order_status_url : null;
     order = {
       reference: refRaw ? refRaw.trim() : null,

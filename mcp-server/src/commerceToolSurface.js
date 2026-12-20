@@ -323,7 +323,7 @@ function commerceCacheEnabled() {
 function isCacheableSearchResult(value) {
   if (!isPlainObject(value)) return false;
   if (value.ok === false) return false;
-  if (value.success === false) return false;
+  if (value.success === false || value.metadata?.external_seed_query_timeout === true) return false;
   if (value.error !== undefined && value.error !== null) return false;
   if (typeof value.status === "string" && value.status.toLowerCase() === "error") return false;
   return true;

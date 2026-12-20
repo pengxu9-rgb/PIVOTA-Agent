@@ -519,8 +519,13 @@ test('guard: no catalog item, from the real client through the real view, carrie
 test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
-  assert.deepEqual(specs, ['../../src/services/catalogSearchQuery.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src), false);
+  // The shared marked-price parser prevents budgeted requests from leaving
+  // for a query-only source. Pin its imports and audit it for sinks too.
+  assert.deepEqual(specs, ['../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
+    './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
+  const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
+  assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');

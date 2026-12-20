@@ -62,7 +62,7 @@ test('a verified Shop Pay receipt still requires an unambiguous completed order 
   assert.equal(project(body).order.reference, body.detail.order_reference);
   for (const ref of ['gid://shopify/Order/0', 'gid://shopify/Order/01', 'gid://shopify/Order/1?key=x',
     'gid://shopify/Order/7/secret', 'gid://shopify/Order/1 ', 'gid://shopify/Order/' + '7'.repeat(21),
-    'gid://shopify/Product/77', 'gid://merchant.example/Order/77', 'https://merchant.example/orders/77']) {
+    'host/path?key=x', 'host.example/orders/77', '/orders/access', 'host%2Fopaque', 'gid://shopify/Product/77', 'gid://merchant.example/Order/77', 'https://merchant.example/orders/77']) {
     assert.equal(project({ ...body, detail: { ...body.detail, order_reference: ref } }).order.reference, null);
   }
   for (const overrides of [{ shopSessionPurchaseId: null }, { shopPay: false }, { purchaseId: body.purchase_id }]) {

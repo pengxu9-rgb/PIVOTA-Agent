@@ -4,6 +4,7 @@
 // revisions may have folded it into a successful clarification envelope.
 function catalogDenial(operation, status, body) {
   if (operation !== 'find_products_multi' && operation !== 'find_products') return null;
+  if (status === 503 && busyLookup(body)) return 503;
   // Only the backend's explicit auth lookup error is terminal. A generic
   // search outage remains eligible for the configured partial-results path.
   if (status === 503 && (body?.detail?.code === 'CATALOG_AUTH_UNAVAILABLE'
@@ -19,15 +20,26 @@ function catalogDenial(operation, status, body) {
   return null;
 }
 
-function catalogErrorCode(status) {
+// The backend already retried once. Keep transient lookup failures out
+// of partial recall until the caller's access has been established.
+function busyLookup(body) {
+  return body?.error === 'CATALOG_BUSY' || body?.detail?.error === 'TEMPORARY_UNAVAILABLE'
+    || body?.error?.details?.error === 'TEMPORARY_UNAVAILABLE';
+}
+
+function catalogErrorCode(status, body) {
+  if (status === 503 && busyLookup(body)) return 'CATALOG_BUSY';
   return status === 503 ? 'CATALOG_AUTH_UNAVAILABLE' : 'CATALOG_ACCESS_DENIED';
 }
 
-function rejectCatalogAccess(res, logger, operation, status) {
-  logger.warn({ event: 'catalog_access_denied', operation, upstream_status: status },
-    'Product search refused by the catalog service');
+function rejectCatalogAccess(res, logger, operation, status, body) {
+  const error = catalogErrorCode(status, body);
+  const busy = error === 'CATALOG_BUSY';
+  if (busy) res.set('Retry-After', '1');
+  logger.warn({ event: busy ? 'catalog_busy' : 'catalog_access_denied', operation, upstream_status: status },
+    'Catalog operation unavailable');
   return res.status(status).set('Cache-Control', 'no-store').json({
-    status: 'error', success: false, error: catalogErrorCode(status), retriable: false,
+    status: 'error', success: false, error, retriable: busy,
   });
 }
 

@@ -754,8 +754,8 @@ test('get_order and replay withhold private merchant paths on every rail, regard
     const reference = rail === 'shop_pay' ? 'gid://shopify/Order/77' : '#77';
     const readBody = () => ({
       purchase_id: PP, rail, rail_purchase_id: id, state: 'completed', rail_state: 'completed', status: 'completed',
-      merchant_order_url: path, merchant_order_status_url: path, order_reference: reference, merchant_order_id: path,
-      detail: { id, state: 'completed', merchant_domain: 'merchant.example', order_reference: path,
+      merchant_order_url: path, merchant_order_status_url: path, order_reference: reference, merchant_order_id: 'host/private-path?key=value',
+      detail: { id, state: 'completed', merchant_domain: 'merchant.example', order_reference: '/private-path',
         merchant_order_status_url: path, merchant_order_url: path + '?key=private-value' },
     });
     const surface = await build({ readBody, orderRailId: id });

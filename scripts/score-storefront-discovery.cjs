@@ -4,6 +4,7 @@
 // Offline only. Score one connector run against a fixed, private target set.
 // Never echo search text, merchant URLs, raw error messages or purchase data.
 const fs = require('node:fs');
+const { seedTimedOut } = require('../src/services/catalogDiscovery');
 
 const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const text = x => typeof x === 'string' && x.trim() !== '';
@@ -65,6 +66,10 @@ function failure(stage) {
   if (codes.some(auth)) return 'upstream_auth';
   if ([stage.http_status, stage.status, ...errors].some(auth)) return 'auth';
   if (codes.includes(429) || codes.includes('429') || stage.http_status === 429) return 'rate_limited';
+  if ([...errors, ...codes].includes('CATALOG_BUSY')) return 'catalog_busy';
+  if ([...errors, ...codes].includes('CATALOG_SEARCH_TIMEOUT') ||
+      (!(stage.results?.length || stage.products?.length || inner?.products?.length) &&
+       meta.some(m => seedTimedOut(m)))) return 'catalog_timeout';
   if (layers.some(m => invalid(m.upstream_status) || m.upstream_error_code || m.upstream_error_message)) return 'upstream_error';
   if (errors.includes('tool_unavailable')) return 'tool_unavailable';
   if (invalid(stage.http_status) || stage.toolError || inner?.error || stage.error || stage.error_code || stage.success === false || stage.isError ||

@@ -17,6 +17,7 @@ Object.assign(process.env, {
 });
 delete process.env.PUBLIC_READ_MCP_ENABLED;
 const app = require('../src/server');
+const ingress = require('./_support/loopbackServer.cjs').serverFor(app);
 let server;
 test.before(async () => {
   nock.disableNetConnect();
@@ -27,6 +28,7 @@ test.before(async () => {
 });
 test.afterEach(() => nock.cleanAll());
 test.after(() => {
+  ingress.close();
   server?.close();
   server?.closeAllConnections();
   nock.enableNetConnect();
@@ -35,7 +37,7 @@ test.after(() => {
 async function search(query, ucp = false) {
   const args = ucp ? { meta: { 'ucp-agent': { profile: 'https://agent.example/.well-known/ucp-agent' } },
     catalog: { query } } : { query };
-  const response = await request(app).post(ucp ? '/ucp/mcp' : '/mcp').send({
+  const response = await request(ingress).post(ucp ? '/ucp/mcp' : '/mcp').send({
     jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name: 'search_catalog', arguments: args },
   }).expect(200);
   return response.body.result;
@@ -67,7 +69,7 @@ test('real invoke route returns a safe refusal on a backend 401 instead of a cla
   const upstream = nock(base).post('/agent/v2/products/search').query(true).reply(401, {
     detail: 'private-response Invalid API Key',
   });
-  const r = await request(app).post('/agent/shop/v1/invoke')
+  const r = await request(ingress).post('/agent/shop/v1/invoke')
     .send({ operation: 'find_products_multi', payload: { search: { query: 'garden trowel', market: 'US' } } });
   assert.equal(r.status, 401, JSON.stringify(r.body)?.slice(0, 350));
   assert.equal(r.body.error, 'CATALOG_ACCESS_DENIED');
@@ -122,5 +124,59 @@ test('a failed catalog auth lookup is not an ordinary source outage or a rejecte
   assert.equal(error.retriable, false);
   assert.doesNotMatch(JSON.stringify(result), /private-response|clarification|Invalid API Key/);
   assert.equal(catalogDenial('find_products_multi', 503, { detail: { code: 'DB_BUSY' } }), null);
+  upstream.done();
+});
+
+test('a busy lookup is retryable, has no fallback and is never cached or retried in the gateway', async () => {
+  const query = 'green glass tray';
+  const calls = nock(base).post('/agent/v2/products/search').query(true).times(3).reply(503, {
+    error: { details: { error: 'TEMPORARY_UNAVAILABLE', message: 'private-response' } },
+  });
+  for (const ucp of [false, true]) {
+    const result = await search(query, ucp);
+    assert.equal(result.isError, true);
+    const error = JSON.parse(result.content[0].text).error;
+    assert.equal(error.code, 'CATALOG_BUSY');
+    assert.equal(error.retriable, true);
+    assert.doesNotMatch(JSON.stringify(result), /private-response|clarification|Invalid API Key/);
+  }
+  const rest = await request(ingress).post('/agent/shop/v1/invoke')
+    .send({ operation: 'find_products_multi', payload: { search: { query, market: 'US' } } }).expect(503);
+  assert.equal(rest.headers['retry-after'], '1');
+  assert.equal(rest.headers['cache-control'], 'no-store');
+  assert.equal(rest.body.error, 'CATALOG_BUSY');
+  calls.done();
+});
+
+test('HTTP 200 with an exhausted external lookup cannot be served as a genuine miss', async () => {
+  const q = 'blue water bottle';
+  const upstream = nock(base).post('/agent/v2/products/search').query(true)
+    .reply(200, { success: true, products: [], total: 0, metadata: {
+      external_seed_skip_reason: 'query_timeout', external_seed_query_timeout: false } })
+    .post('/agent/v2/products/search').query(true).reply(403, {});
+  const result = await search(q);
+  assert.equal(result.isError, true, JSON.stringify(result).slice(0, 220));
+  const error = JSON.parse(result.content[0].text).error;
+  assert.equal(error.code, 'CATALOG_SEARCH_TIMEOUT');
+  assert.equal(error.retriable, true);
+  assertRefusal(await search(q));
+  upstream.done();
+});
+
+test('a partial page preserves measured work, marks the timeout and stays out of the search cache', async () => {
+  const q = 'aluminum camping lantern';
+  const upstream = nock(base).post('/agent/v2/products/search').query(true)
+    .reply(200, { success: true, products: [{ title: q, product_id: 'lantern', merchant_id: 'm1', price: 12, currency: 'USD' }],
+      total: 1, metadata: { external_seed_cache_status: 'query_timeout', external_seed_rows_fetched: 99,
+        external_seed_rows_built: 2, route_health: { external_seed_query_timeout: false } } })
+    .post('/agent/v2/products/search').query(true).reply(403, {});
+  const wire = await search(q);
+  const result = wire.structuredContent || JSON.parse(wire.content[0].text);
+  assert.equal(result.products?.length, 1, JSON.stringify(result).slice(0, 260));
+  assert.equal(result.metadata.external_seed_query_timeout, true);
+  assert.equal(result.metadata.route_health.external_seed_query_timeout, true);
+  assert.equal(result.metadata.external_seed_rows_fetched, 99);
+  assert.equal(result.metadata.external_seed_rows_built, 2);
+  assertRefusal(await search(q));
   upstream.done();
 });
