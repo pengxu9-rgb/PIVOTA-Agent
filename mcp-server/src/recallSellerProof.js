@@ -34,11 +34,11 @@ async function read(batch, { getSellerProof, deadline, now }) {
   let timer;
   try {
     const fetchVerdicts = async () => {
-      const { baseUrl, gatewayIdentity, fetchImpl } = getSellerProof();
+      const { baseUrl, opsIdentity, fetchImpl } = getSellerProof();
       const url = new URL("/internal/seller-proof/verdicts", baseUrl);
       if (url.protocol !== "https:" || url.username || url.password) return null;
       // Internal routes require the ops audience bearer, independent of the purchase channel.
-      const token = await identity.gatewayIdentityToken(gatewayIdentity, Math.min(remaining, identity.IDENTITY_TIMEOUT_MS));
+      const token = await identity.gatewayIdentityToken(opsIdentity, Math.min(remaining, identity.IDENTITY_TIMEOUT_MS));
       if (!token || controller.signal.aborted || now() >= deadline) return null;
       const response = await fetchImpl(url.href, {
         method: "POST", redirect: "error", signal: controller.signal,

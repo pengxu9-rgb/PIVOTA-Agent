@@ -22,7 +22,7 @@ const allow = { allowed: true, reason: "trial" };
 function client(answer, calls = []) {
   return () => ({
     baseUrl: origin,
-    gatewayIdentity: { getToken: async () => "a.b.c" },
+    opsIdentity: { getToken: async () => "a.b.c" },
     fetchImpl: async (url, init) => {
       const batch = JSON.parse(init.body);
       calls.push({ url, init, batch });
@@ -146,7 +146,7 @@ test("late body aborts within the remaining search budget and preserves original
 test("failed, mismatched, unavailable and report verdicts cannot partially change a page", async () => {
   let sent = 0;
   for (const getSellerProof of [
-    () => ({ baseUrl: origin, gatewayIdentity: { getToken: () => "bad token" }, fetchImpl: () => { sent++; } }),
+    () => ({ baseUrl: origin, opsIdentity: { getToken: () => "bad token" }, fetchImpl: () => { sent++; } }),
     client(() => { throw new Error("offline"); }),
     client(([r]) => [{ ...r, ...blocked }]),
     client((rows) => rows.map((r, i) => ({ ...r, ...blocked, ...(i && { host: "other.example" }) }))),
@@ -183,7 +183,7 @@ test("identity arriving after the common deadline cannot start a proof request o
     let ms = now(), sent = 0, tokens = 0;
     const getSellerProof = () => ({
       baseUrl: origin,
-      gatewayIdentity: { getToken() { tokens++; ms += 200; return "a.b.c"; } },
+      opsIdentity: { getToken() { tokens++; ms += 200; return "a.b.c"; } },
       fetchImpl() { sent++; },
     });
     const surface = { async callTool(name, args, ctx, opts) {

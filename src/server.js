@@ -32648,11 +32648,14 @@ function recallLiveReader() {
 
 let _recallSellerProof;
 function getRecallSellerProof() {
-  return _recallSellerProof ||= {
+  if (_recallSellerProof) return _recallSellerProof;
+  const { createRefreshingCloudRunIdTokenProvider } = require('./services/cloudRunIdentityToken');
+  _recallSellerProof = {
     baseUrl: PIVOTA_API_BASE,
     fetchImpl: privateBackendHop.wrapFetch(),
-    gatewayIdentity: require('./services/cloudRunIdentityToken').createRefreshingCloudRunIdTokenProvider(),
+    opsIdentity: createRefreshingCloudRunIdTokenProvider({ audienceEnvVar: 'PIVOTA_OPS_OIDC_AUDIENCE' }),
   };
+  return _recallSellerProof;
 }
 
 let _recallServeOptions;
