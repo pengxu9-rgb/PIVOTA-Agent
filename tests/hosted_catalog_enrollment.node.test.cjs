@@ -95,10 +95,19 @@ test('native verifier and metadata settings must accept the selected issuer, aud
 
 test('feed flags use exact on and Shopline requires its own source. Seller proof stays advisory', async () => {
   const flags = { RECALL_SOURCE_SHOPLINE: 'on', RECALL_SOURCE_AFFILIATE: 'on',
+    MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent,
+    RECALL_AFFILIATE_GRANTS_JSON: JSON.stringify([[agent, 'afp_' + 'a'.repeat(24), 'impact', '1234', 'shop.example', 'US']]),
     RECALL_SELLER_PROOF: 'on', PIVOTA_OPS_OIDC_AUDIENCE: 'https://ops.example/path' };
   const out = await check(fixture(flags));
   assert.deepEqual(out.shopline.reasons, ['shopline_source_missing']);
   assert.equal(out.affiliate.configured, true);
+  assert.equal((await check({ ...fixture(flags), market: 'CA' })).affiliate.configured, false);
+  for (const patch of [{ RECALL_AFFILIATE_GRANTS_JSON: '[]' }, { MCP_FEDERATED_DISCOVERY_AGENT_IDS: '' }]) {
+    assert.equal((await check(fixture({ ...flags, ...patch }))).affiliate.configured, false);
+  }
+  const withoutRecall = await check(fixture({ ...flags, RECALL_SERVE_AGENT_IDS: '*' }));
+  assert.equal(withoutRecall.commerce_index.configured, false);
+  assert.equal(withoutRecall.affiliate.configured, true);
   assert.ok(out.seller_proof.reasons.includes('ops_audience_invalid'));
   assert.equal(out.commerce_index.configured, true);
   const changed = await check(fixture({ ...flags, RECALL_SHOPLINE_SOURCE: 'private-feed',
@@ -108,7 +117,7 @@ test('feed flags use exact on and Shopline requires its own source. Seller proof
   assert.equal(changed.seller_proof.reasons.includes('ops_audience_invalid'), false);
   for (const patch of [{ DATABASE_URL: '' }, { PIVOTA_API_KEY: '' }, { PIVOTA_API_KEY: 'private-key-slot' },
     { MCP_PURCHASE_AGENT_KEY_OTHER: 'private-service-slot' },
-    { API_MODE: 'MOCK' }, { PIVOTA_API_BASE: 'http://backend.example' }, { RECALL_SERVE_AGENT_IDS: '*' }]) {
+    { API_MODE: 'MOCK' }, { PIVOTA_API_BASE: 'http://backend.example' }]) {
     const result = await check(fixture({ ...flags, ...patch }));
     assert.equal(result.commerce_index.configured, false);
     assert.equal(result.affiliate.configured, false);
@@ -121,11 +130,18 @@ test('authenticated Shopify is independent and honors query withholding, profile
   const out = await check(fixture({ ...settings, RECALL_SERVE_AGENT_IDS: '' }));
   assert.equal(out.commerce_index.configured, false);
   assert.equal(out.shopify.configured, true);
+  assert.equal(out.federated_shopify.configured, false);
+  for (const [list, allowed] of [[agent, true], ['*', false], ['x' + agent, false], ['', false]]) {
+    const checkBoth = await check(fixture({ ...settings, MCP_FEDERATED_DISCOVERY_AGENT_IDS: list }));
+    assert.equal(checkBoth.shopify.configured, true);
+    assert.equal(checkBoth.federated_shopify.configured, allowed);
+  }
   for (const patch of [{ SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: ' None ' },
     { UCP_AGENT_PROFILE_URL: 'https://private-key-slot@profile.example' },
     { SHOPIFY_CATALOG_CLIENT_SECRET: '' }, { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: '*' }]) {
     const result = await check(fixture({ ...settings, ...patch }));
     assert.equal(result.shopify.configured, false);
+    assert.equal(result.federated_shopify.configured, false);
     assert.equal(result.commerce_index.configured, true);
   }
   assert.equal((await check(fixture({ ...settings, MCP_CATALOG_OAUTH_CLIENT_IDS: '' }))).shopify.configured, false);

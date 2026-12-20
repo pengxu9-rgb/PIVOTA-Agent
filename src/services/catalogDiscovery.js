@@ -15,6 +15,24 @@ function seedTimedOut(meta, health = meta?.route_health) {
     v?.external_seed_skip_reason === 'query_timeout' || v?.external_seed_cache_status === 'query_timeout');
 }
 
+// Admission, partial builds and timeouts all invalidate a negative result.
+// Only an actual timeout is eligible for the explicit timeout recovery path.
+function seedStatus(meta, health = meta?.route_health) {
+  const states = [meta, health];
+  if (states.some(v => v?.external_seed_skip_reason === 'overloaded' ||
+      ['capacity', 'agent_capacity', 'refresh_capacity', 'duplicate'].includes(v?.external_seed_budget_reason))) return 'overloaded';
+  if (seedTimedOut(meta, health)) return 'timeout';
+  if (states.some(v => v?.external_seed_incomplete === true || v?.external_seed_budget_reason
+      || ['build_incomplete', 'source_unavailable'].includes(v?.external_seed_skip_reason))) return 'unavailable';
+  return null;
+}
+
+function emptySeedFailure(operation, body) {
+  if (!['find_products_multi', 'find_products'].includes(operation) || !Array.isArray(body?.products)
+      || body.products.length || body.success === false || body.ok === false || body.error) return null;
+  return seedStatus(body.metadata);
+}
+
 function emptyTimedOutSearch(operation, body) {
   return (operation === 'find_products_multi' || operation === 'find_products') &&
     Array.isArray(body?.products) && body.products.length === 0 && seedTimedOut(body.metadata);
@@ -94,6 +112,6 @@ function seedLookupPage(card) {
 }
 
 module.exports = {
-  generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, emptyTimedOutSearch, generalCatalogSearch,
+  generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   exactProductRank, rankCatalogPage, seedLookupPage,
 };

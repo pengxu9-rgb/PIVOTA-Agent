@@ -97,7 +97,9 @@ function catalogAgentId() {
 function withPurchaseIdentity(context, run, env = process.env) {
   const { req, outcome, session } = context;
   const ordinary = (historyGranted = false) => credentials.run(
-    { headers: outcome?.mode === 'oauth' ? {} : null, historyGranted }, () => run(session));
+    { headers: outcome?.mode === 'oauth' ? {} : null, historyGranted,
+      ...(req.body?.method === 'tools/list' && env.MCP_FEDERATED_DISCOVERY_AGENT_IDS && outcome?.mode === 'oauth'
+        ? { catalogAgentId: hostedSearchAgent(context, env) } : {}) }, () => run(session));
   if (req.body?.method === 'tools/list' && env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') {
     return ordinary(historyAllowed(context, purchaseGrant(context, env), env));
   }

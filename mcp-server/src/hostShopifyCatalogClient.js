@@ -79,7 +79,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, strictDiscovery }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -114,7 +114,10 @@ export function createHostShopifyCatalogClient({
         throw unauthorized();
       }
       if (res.status !== 200) throw unavailable();
-      const body = await res.json();
+      // A discovery search must examine seller and attribution fields before
+      // the compatibility projection can discard invalid optional values.
+      const strict = name === "search_catalog" && strictDiscovery === true;
+      const body = strict ? await (await import("./federatedStorefront.js")).readDiscoveryJson(res) : await res.json();
       const data = body?.result?.structuredContent;
       if (body?.error || body?.result?.isError || !data) throw unavailable();
       const messages = Array.isArray(data.messages) ? data.messages : [];
@@ -123,16 +126,20 @@ export function createHostShopifyCatalogClient({
       if (data.ucp?.status !== "success") throw unavailable();
       if (messages.some(m => m?.type === "error" && m.code !== "not_found")) throw unavailable();
       const products = name === "get_product" ? (data.product ? [data.product] : []) : data.products;
-      if (!Array.isArray(products)) throw unavailable();
+      if (!Array.isArray(products) || (strict && products.length > catalog.pagination.limit)) throw unavailable();
+      const check = strict ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
       const result = [];
       for (const p of products) {
         if (typeof p?.id !== "string" || !GID.test(p.id) || !Array.isArray(p.variants)) continue;
-        const variants = p.variants.map(v => safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
+        if (strict && p.variants.length > 100) continue;
+        const variants = p.variants.map(v => check && !check(v, currency)
+          ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
         if (variants.length) result.push({
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
-          ...(includeBrand ? { brand: text(p.brand) || text(p.vendor) } : {}),
+          ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
         });
       }
+      if (strict && products.length && !result.length) throw unavailable();
       return result;
     } catch (error) {
       if (error instanceof HostCommerceError) throw error;

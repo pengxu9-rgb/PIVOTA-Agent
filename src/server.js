@@ -142,7 +142,7 @@ const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, emptyTimedOutSearch, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -13506,6 +13506,29 @@ function projectFindProductsMultiTransportResponse(rawResponseBody, { operation 
   };
 }
 
+// Only copy the failure contract. The nested or supplemental page does not
+// own attribution, counts, the primary lane, or other route diagnostics.
+function carrySeedFailure(metadata, source) {
+  const status = seedStatus(source);
+  if (!status || (seedStatus(metadata) && status !== 'overloaded')) return metadata;
+  const states = [source, source?.route_health];
+  const reason = states.map(s => s?.external_seed_budget_reason).find(v =>
+    ['capacity', 'agent_capacity', 'refresh_capacity', 'duplicate', 'pool',
+      'sql_timeout', 'deadline', 'build_incomplete', 'unavailable'].includes(v));
+  const buildFailure = states.some(s => s?.external_seed_skip_reason === 'build_incomplete');
+  const markers = {
+    external_seed_incomplete: true,
+    external_seed_query_timeout: status === 'timeout',
+    external_seed_skip_reason: status === 'overloaded' ? 'overloaded' : status === 'timeout' ? 'query_timeout'
+      : buildFailure || reason === 'build_incomplete' ? 'build_incomplete' : 'source_unavailable',
+    ...(reason ? { external_seed_budget_reason: reason } : {}),
+  };
+  const health = metadata?.route_health;
+  return { ...metadata, ...markers, route_health: {
+    ...(health && typeof health === 'object' && !Array.isArray(health) ? health : {}), ...markers,
+  } };
+}
+
 function normalizeAgentProductsListResponse(raw, ctx = {}) {
   if (!raw) return raw;
 
@@ -13573,10 +13596,13 @@ function normalizeAgentProductsListResponse(raw, ctx = {}) {
       ? Math.floor(offset / limit) + 1
       : base.page || pagination.page || 1;
 
-  const mergedMetadata =
+  let mergedMetadata =
     base.metadata && typeof base.metadata === 'object' && !Array.isArray(base.metadata)
       ? { ...base.metadata }
       : {};
+  if (base.data && [base.data.products, base.data.items, base.data.results].includes(products)) {
+    mergedMetadata = carrySeedFailure(mergedMetadata, base.data.metadata);
+  }
 
   if (!mergedMetadata.query_source) mergedMetadata.query_source = 'agent_products_search';
   if (!mergedMetadata.fetched_at) mergedMetadata.fetched_at = nowIso;
@@ -33689,7 +33715,11 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       ? normalizedBody.data
       : normalizedBody;
   if ((op === 'find_products_multi' || op === 'find_products') && Array.isArray(result?.products)) {
-    if (seedTimedOut(result.metadata)) {
+    if (['overloaded', 'unavailable'].includes(emptySeedFailure(op, result))) {
+      const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
+      throw new PivotaCommerceError('CATALOG_BUSY', { operation: op });
+    }
+    if (seedStatus(result.metadata) === 'timeout') {
       if (!result.products.length) {
         const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
         throw new PivotaCommerceError('CATALOG_SEARCH_TIMEOUT', { operation: op, upstream_timeout: true });
@@ -34219,6 +34249,9 @@ function buildExternalInvokeContext(req) {
     auth_mode: req?.invokeAuth?.auth_mode || null,
     auth_source: req?.invokeAuth?.auth_source || null,
     auth_degraded: req?.invokeAuth?.auth_degraded === true,
+    auth_replayed: req?.invokeAuth?.auth_replayed === true,
+    ambiguous_credentials: ['authorization', 'x-api-key', 'x-agent-api-key'].reduce((n, key) =>
+      n + (req?.headersDistinct?.[key]?.length ?? (req?.headers?.[key] ? 1 : 0)), 0) > 1,
     auth_degraded_reason: req?.invokeAuth?.auth_degraded_reason || null,
     introspect_auth_source: req?.invokeAuth?.introspect_auth_source || null,
     // The OAuth client an MCP access token was issued to (mcp_oauth only). Read by the issuing-agent
@@ -35041,7 +35074,15 @@ async function getCommerceRemoteMcpAdapter() {
       // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
       // no Shopify call of its own.
       const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
-      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger }), shadowOptions), globalCatalogServeOptions('mcp')), recallServeOptions()), {
+      const primary = partnerDoorSurface(getOffersEmptyReasonSurface(mcpStorefrontCartSurface(surface)), { log: logger });
+      const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
+      const legacy = recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(primary, shadowOptions),
+        globalCatalogServeOptions('mcp')), recallServeOptions());
+      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+        ...globalCatalogServeOptions('mcp'), primary,
+        rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
+        queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
+      }), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -36202,12 +36243,20 @@ async function getCommerceUcpMcpAdapter() {
       // answers are returned as they are (mcp-server/src/globalCatalogShadowDoor.js).
       const { globalCatalogShadowSurface } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const shadowOptions = { dialect: 'ucp', log: logger, isSynthetic: isSyntheticCall };
-      const surface = globalCatalogShadowSurface(ucpDialectSurface(await getCommerceToolSurface()), shadowOptions);
+      const primary = ucpDialectSurface(await getCommerceToolSurface());
+      const surface = globalCatalogShadowSurface(primary, shadowOptions);
       rememberMcpToolNames(surface);
       // As on /mcp, recall wraps the Global Catalog view. Each checks its own list of authenticated agents.
       const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
       const { recallServeSurface } = await import('../mcp-server/src/recallServeDoor.js');
-      return createRemoteMcpAdapter(recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')), { ...recallServeOptions(), dialect: 'ucp' }), {
+      const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
+      const legacy = recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')),
+        { ...recallServeOptions(), dialect: 'ucp' });
+      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+        ...globalCatalogServeOptions('ucp'), primary,
+        rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), dialect: 'ucp', extraSources: [], requirePrimary: true }),
+        queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
+      }), {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -45101,7 +45150,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     const searchOp = debugRuntime.operation || req?.body?.operation;
     // Skip clarification overlays on an exhausted page. The final egress
     // checks again after all product filters, including deferred probes.
-    if (res.statusCode === 200 && emptyTimedOutSearch(searchOp, body)) return originalJson(body);
+    if (res.statusCode === 200 && emptySeedFailure(searchOp, body)) return originalJson(body);
     let finalBody = body;
     try {
       const operation = String(debugRuntime.operation || req?.body?.operation || '')
@@ -54967,6 +55016,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
 	      const disableSecondaryFallbackForPublicBeautyCompound =
 	        publicBeautyUnifiedSearch && Boolean(publicBeautyCompoundIntent);
 	      const shouldFallback =
+	        !seedStatus(upstreamData?.metadata) &&
 	        !disableSecondaryFallbackForPublicBeautyCompound &&
 	        (primaryUnusable ||
 	          primaryIrrelevant ||
@@ -54994,7 +55044,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         response.status < 300 &&
         !publicBeautyUnifiedSearch &&
         !shouldFallback &&
-        !seedTimedOut(upstreamData?.metadata) &&
+        !seedStatus(upstreamData?.metadata) &&
         !(generalCatalogHop && primaryProducts.some(p => exactProductRank(queryText, p) > 0)) &&
         primaryUsableCount < requestedLimit &&
         FIND_PRODUCTS_MULTI_SECOND_STAGE_EXPANSION_MODE !== 'off'
@@ -55106,6 +55156,14 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
                 limit: secondStageLimit,
                 offset: 0,
               });
+              // A partial expansion must not turn the primary into a cacheable
+              // page even when none of the secondary rows survive filtering.
+              if (seedStatus(secondaryNormalized?.metadata)) {
+                upstreamData = {
+                  ...upstreamData,
+                  metadata: carrySeedFailure(upstreamData?.metadata, secondaryNormalized.metadata),
+                };
+              }
               const secondaryProducts = Array.isArray(secondaryNormalized?.products)
                 ? secondaryNormalized.products
                 : [];

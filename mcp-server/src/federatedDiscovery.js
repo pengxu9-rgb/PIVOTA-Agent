@@ -1,0 +1,293 @@
+// Outside both shared caches. A request is enrolled only by the verified
+// identity available on this invocation. Host credentials never reach a source.
+import { AGENT_ID_RE, servedAgentIdOf, serveAgentIds } from "./globalCatalogServeDoor.js";
+import { pageKeyOf } from "./recallBroker.js";
+import { recallAgentIds } from "./recallServeDoor.js";
+import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
+import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import { ToolValidationError } from "./toolValidationError.js";
+import { admittedCandidates } from "../../src/services/federatedCatalogPolicy.js";
+import { matchCatalogProducts } from "./federatedCatalogMatch.js";
+import { searchStorefront } from "./federatedStorefront.js";
+import affiliate from "../../src/services/recallAffiliate.js";
+import discovery from "../../src/services/catalogDiscovery.js";
+import searchQuery from "../../src/services/catalogSearchQuery.js";
+import intent from "../../src/findProductsMulti/intent.js";
+import platform from "../../src/config/platform.js";
+import publicUrl from "../../src/services/publicUrlFetch.js";
+
+const TOOL = "search_catalog";
+const NOTE = "Additional matches are informational. Keep the original product link and attribution. Verify the exact option, availability and current price with the store before purchase. A referral is a link only.";
+const obj = v => !!v && typeof v === "object" && !Array.isArray(v);
+const fields = (v, allowed) => obj(v) && Object.keys(v).every(k => allowed.includes(k));
+const reject = () => { throw new ToolValidationError("Use a product name and a supported market. For a store search supply one public store domain, without filters or pagination."); };
+
+function enrollment({ env, invokeContext, isSynthetic, dialect }) {
+  const ids = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
+  if (typeof ids !== "string" || !ids.trim() || ids.length > 8192 || platform.isSandbox(env)) return null;
+  const ctx = invokeContext();
+  if (!ctx) return null;
+  const id = servedAgentIdOf(ctx);
+  const listed = ids.split(",").some(s => s.trim() === (id || ctx.agent_id));
+  if (!listed) return null;
+  if (!id || !AGENT_ID_RE.test(id) || isSynthetic() || ctx.synthetic || ctx.auth_degraded || ctx.auth_replayed || ctx.ambiguous_credentials
+    || (ctx.auth_mode === "mcp_oauth" && dialect !== "mcp")
+    || ["configured_service_key", "emergency_fallback"].includes(ctx.introspect_auth_source)) return { blocked: true };
+  return { id, shopify: serveAgentIds(env).has(id), ranked: recallAgentIds(env).has(id) };
+}
+
+function cleanText(raw) {
+  if (typeof raw !== "string" || raw.length > searchQuery.MAX_QUERY_LENGTH) return null;
+  const { text, redactions } = searchQuery.scrubQuery(raw);
+  if (redactions || searchQuery.hasSensitiveCatalogText(text) || !/\p{L}/u.test(text)
+      || /[\p{C}?<>]|%[0-9a-f]{2}|(?:^|[^\d])\/|\/(?!\d)/iu.test(text) || !searchQuery.hasProductWords(text) || text !== raw.normalize("NFKC").trim().replace(/\s+/gu, " ")
+      || /[\x00-\x1f\x7f\\@=]|https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|\b(?:bearer|password|token|api[_ -]?key|secret|ship to|deliver to|my address)\b|[a-z0-9_-]{36,}/i.test(text)
+      || /\b\d{1,6}\s+[\p{L} .'-]{1,40}\s+(?:st|street|rd|road|ave|avenue|drive|dr|ct|court|lane|ln|blvd)\b/iu.test(text)) return null;
+  return text;
+}
+
+function domain(raw) {
+  if (typeof raw !== "string" || raw.length > 253
+    || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(raw)
+    || /(?:^|\.)xn--/i.test(raw)) reject();
+  try {
+    const parsed = publicUrl.parsePublicHttpUrl("https://" + raw + "/");
+    if (parsed.hostname === raw.toLowerCase()) return parsed.hostname;
+  } catch { /* invalid or non-public */ }
+  reject();
+}
+
+// Unsupported ordinary filters stay on the original primary. New scope
+// arguments must never disappear into a broader search or an unfiltered reply.
+function planOf(args, dialect, grant) {
+  if (!obj(args)) return null;
+  const ucp = dialect === "ucp";
+  const shops = ucp ? args.catalog?.filters?.shops : undefined;
+  const scoped = ucp ? shops !== undefined : Object.hasOwn(args, "store_domain") || Object.hasOwn(args, "brand");
+  const skip = () => scoped ? reject() : null;
+  let native, primaryArgs;
+  if (ucp) {
+    const c = args.catalog;
+    if (!fields(args, ["catalog", "meta"]) || !fields(c, ["query", "context", "pagination", "filters"])
+      || (c.context !== undefined && !fields(c.context, ["address_country", "currency"]))
+      || (c.pagination !== undefined && !fields(c.pagination, ["limit"]))
+      || (c.filters !== undefined && (!fields(c.filters, ["shops"]) || !Array.isArray(shops) || shops.length !== 1))) return skip();
+    const { filters, ...catalog } = c;
+    primaryArgs = { ...args, catalog };
+    native = ucpToNativeToolArgs({ id: TOOL }, primaryArgs);
+  } else {
+    if (!fields(args, ["query", "market", "currency", "page_size", "page", "brand", "store_domain"])) return skip();
+    const { brand, store_domain, ...base } = args;
+    primaryArgs = base;
+    native = base;
+  }
+  const market = native.market;
+  const currency = marketCurrencyOf(market);
+  if (!currency || (native.currency !== undefined && native.currency !== currency)
+    || (native.page !== undefined && native.page !== 1)
+    || (native.page_size !== undefined && (!Number.isInteger(native.page_size) || native.page_size < 1 || native.page_size > 50))) return skip();
+  const query = cleanText(native.query);
+  if (!query) return skip();
+  const brand = !ucp && Object.hasOwn(args, "brand") ? cleanText(args.brand) : undefined;
+  if (brand === null || (brand && brand.length > 80)) reject();
+  const sellerHost = shops ? domain(shops[0]) : !ucp && Object.hasOwn(args, "store_domain") ? domain(args.store_domain) : undefined;
+  const enriched = brand && !query.toLowerCase().startsWith(brand.toLowerCase() + " ") &&
+    query.toLowerCase() !== brand.toLowerCase() ? cleanText(brand + " " + query) : query;
+  if (!enriched || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
+  if (scoped && !grant.shopify) reject();
+  return { query, enriched, sellerHost, market, currency, brand, scoped, primaryArgs,
+    limit: Math.min(native.page_size || 10, 10) };
+}
+
+function searchTools(tools, grant, dialect) {
+  if (!grant?.shopify) return tools;
+  return tools.map(t => {
+    if (t.name !== TOOL) return t;
+    if (dialect === "ucp") return { ...t, description: t.description +
+      " For a known Shopify store provide exactly one domain in catalog.filters.shops and a buyer country. See shopify_catalog_results for informational matches." };
+    return { ...t, description: t.description +
+      " Supply the buyer market. Include a known brand in the query for broad matching. Also check shopify_catalog_results and affiliate_catalog_results for matches. Verify the chosen variant and price separately.",
+      inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties,
+        store_domain: { type: "string", maxLength: 253, description: "Optional known Shopify store domain only. Requires market and query. Restricts matches to this store." },
+        brand: { type: "string", maxLength: 80, description: "Strict verified product brand filter. Excludes unbranded listings even if the seller name matches. Requires market and query. Use only for first-page Shopify searches." },
+      } } };
+  });
+}
+
+function statusOf(error) {
+  if (error?.code === "SHOPIFY_CATALOG_RATE_LIMITED") return "overloaded";
+  if (error?.name === "AbortError" || error?.name === "TimeoutError") return "timeout";
+  return "unavailable";
+}
+
+// Do not release an in-flight slot on a caller timeout while the underlying
+// transport is still running. No queue, no second attempt, no cross-user data.
+function sourceBudget(maxMs) {
+  const buyers = new Set(), agents = new Map();
+  return async function run(id, buyer, work) {
+    // A direct caller without a verified buyer still consumes the agent
+    // and surface quotas. It must not share a duplicate key with unrelated calls.
+    const key = typeof buyer === "string" && buyer ? JSON.stringify([id, buyer]) : Symbol();
+    if (buyers.size >= 8 || buyers.has(key) || (agents.get(id) || 0) >= 4) return { status: "overloaded" };
+    buyers.add(key);
+    agents.set(id, (agents.get(id) || 0) + 1);
+    const control = new AbortController();
+    const pending = Promise.resolve().then(() => work(control.signal))
+      .catch(error => ({ status: statusOf(error) })).finally(() => {
+        buyers.delete(key);
+        const left = agents.get(id) - 1;
+        if (left) agents.set(id, left); else agents.delete(id);
+      });
+    let timer;
+    const late = new Promise(resolve => {
+      timer = setTimeout(() => { resolve({ status: "timeout" }); control.abort(); }, maxMs);
+    });
+    try { return await Promise.race([pending, late]); } finally { clearTimeout(timer); }
+  };
+}
+
+function isSuccessful(value) {
+  return obj(value) && (Array.isArray(value.products) ||
+    (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)))
+    && value.success !== false && value.ok !== false && !value.error && !value.isError
+    && (!value.status || ["success", "ok"].includes(value.status))
+    && (!value.ucp || value.ucp.status === "success")
+    && !value.messages?.some?.(m => m?.type === "error")
+    && ![value.metadata?.upstream_status, value.metadata?.proxy_search_fallback?.upstream_status,
+      value.metadata?.route_health?.upstream_status].some(s => Number(s) >= 400);
+}
+
+function scopedAnswer(value) {
+  if (value.contract === "pivota.search_results.v1") return {
+    contract: value.contract, trace_id: value.trace_id, market: value.market, results: [], has_more: false,
+    counts: { total: 0, buyable: 0, link_only: 0 }, note: NOTE,
+  };
+  return value.ucp ? { ucp: value.ucp, products: [] } : { success: true, products: [], has_more: false };
+}
+
+export function federatedCatalogSurface(legacy, {
+  primary, rankedPrimary = primary, dialect = "mcp", invokeContext, isSynthetic, queryWithheld, queryWithBudget,
+  search, storefront = searchStorefront, affiliateRead = affiliate.searchApprovedAffiliate,
+  env = process.env, maxMs = 1100, log,
+}) {
+  const bounded = sourceBudget(maxMs);
+  const grantOf = () => enrollment({ env, invokeContext, isSynthetic, dialect });
+  return {
+    get tools() { return searchTools(legacy.tools, grantOf(), dialect); },
+    async callTool(name, args, session, ...rest) {
+      if (name !== TOOL) return legacy.callTool(name, args, session, ...rest);
+      const grant = grantOf();
+      if (!grant) return legacy.callTool(name, args, session, ...rest);
+      if (grant.blocked) {
+        if (obj(args) && (Object.hasOwn(args, "brand") || Object.hasOwn(args, "store_domain")
+            || args.catalog?.filters?.shops !== undefined)) reject();
+        return primary.callTool(name, args, session, ...rest);
+      }
+      const plan = planOf(args, dialect, grant);
+      // A merchant-scoped query cannot request ranked live checks on unrelated stores.
+      const base = grant.ranked && !plan?.scoped ? rankedPrimary : primary;
+      if (!plan) return base.callTool(name, args, session, ...rest);
+      const { query, enriched, sellerHost, market, currency, brand, limit, scoped } = plan;
+      // Wait for the primary authorization and validation result. No speculative
+      // third-party call can outrun a denial, even if the primary is slow.
+      let value, timeout;
+      try {
+        value = await base.callTool(name, plan.primaryArgs, session, ...rest);
+      } catch (error) {
+        if (!(error instanceof PivotaCommerceError) || error.code !== "CATALOG_SEARCH_TIMEOUT"
+          || error.detail?.upstream_timeout !== true || dialect === "ucp" || grant.ranked) throw error;
+        timeout = error;
+        value = { success: true, products: [], has_more: false };
+      }
+      if (!isSuccessful(value)) {
+        if (scoped && (value?.products?.length || value?.results?.length)) reject();
+        return value;
+      }
+      const primaryStatus = timeout ? "timeout" : discovery.seedStatus(value.metadata) || "ok";
+      if (primaryStatus === "overloaded" || primaryStatus === "unavailable") {
+        if (scoped) throw new PivotaCommerceError("CATALOG_BUSY");
+        return value;
+      }
+      const shopify = grant.shopify && !queryWithheld();
+      const affiliateGrants = env.RECALL_AFFILIATE_GRANTS_JSON;
+      const affiliates = !scoped && affiliate.createAffiliateSource(queryWithBudget, env, () => grant.id)
+        .enabled({ query, market });
+      if (!shopify && !affiliates) {
+        if (timeout) throw timeout;
+        if (scoped) reject();
+        return value;
+      }
+
+      const stillGranted = () => {
+        const live = grantOf();
+        return live && live.id === grant.id && live.shopify === grant.shopify && live.ranked === grant.ranked
+          && (!shopify || !queryWithheld()) && (!affiliates || (env.RECALL_SOURCE_AFFILIATE === "on"
+            && affiliateGrants === env.RECALL_AFFILIATE_GRANTS_JSON));
+      };
+      const outcome = await bounded(grant.id, session?.user_ref || null, async signal => {
+        if (!stillGranted()) return { status: "withheld" };
+        const gate = { queryWithBudget, signal, market };
+        if (sellerHost) {
+          const permitted = await admittedCandidates([{ domains: [sellerHost], brands: [brand || null] }],
+            { ...gate, preflight: true });
+          if (!permitted.length) return { status: "withheld" };
+        }
+        if (!stillGranted()) return { status: "withheld" };
+        const sourceStatus = {};
+        const shop = async () => {
+          if (!shopify) return [];
+          const source = sellerHost ? "shopify_storefront" : "shopify_global_catalog";
+          try {
+            signal.throwIfAborted();
+            const products = sellerHost
+              ? await storefront({ query, sellerHost, market, currency, limit: 5, signal })
+              : await search({ query: enriched, market, currency, limit: 10, signal, includeBrand: true, strictDiscovery: true });
+            signal.throwIfAborted();
+            const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit });
+            sourceStatus[source] = "ok";
+            return rows;
+          } catch (error) { sourceStatus[source] = statusOf(error); return []; }
+        };
+        const referral = async () => {
+          if (!affiliates) return [];
+          try {
+            const rows = await affiliateRead({ query, market, currency, limit, signal, agentId: grant.id }, { queryWithBudget, env });
+            sourceStatus.affiliate = "ok";
+            return rows.map(item => ({ item, domains: [item.merchant_domain], brands: [item.brand] }));
+          } catch (error) { sourceStatus.affiliate = statusOf(error); return []; }
+        };
+        const [shops, referrals] = await Promise.all([shop(), referral()]);
+        const matched = await admittedCandidates([...shops, ...referrals], gate);
+        return { status: "ok", sourceStatus, matched };
+      });
+      if (!stillGranted()) {
+        if (timeout) throw timeout;
+        if (scoped) reject();
+        return value;
+      }
+      const sources = outcome.sourceStatus || { supplemental: outcome.status };
+      const partial = primaryStatus !== "ok" || Object.values(sources).some(s => s !== "ok");
+      const shopItems = [], links = [], seen = new Set();
+      const prior = new Set(scoped ? [] : (value.products || value.results).map(row =>
+        pageKeyOf(row?.destination_url || row?.product_url || row?.url)).filter(Boolean));
+      for (const { item } of outcome.matched || []) {
+        const key = pageKeyOf(item.product_url);
+        // An existing generic page is not proof of an option. Preserve the provider's variant evidence.
+        if (prior.has(key) && !item.catalog_variants?.length) continue;
+        if (!key || seen.has(key) || seen.size >= limit) continue;
+        seen.add(key);
+        if (item.source === "affiliate") links.push(item);
+        else shopItems.push(item);
+      }
+      if (timeout && !seen.size) throw timeout;
+      const answer = scoped ? scopedAnswer(value) : value;
+      const metadata = { ...answer.metadata, discovery: { primary: primaryStatus, sources, partial, returned: seen.size } };
+      if (partial) metadata.discovery.guidance = "Results may be incomplete. Do not retry automatically or infer that a product is unavailable.";
+      try { log?.info?.({ event: "federated_catalog_search", primary: primaryStatus, sources, partial, returned: seen.size }); } catch { /* no data */ }
+      return { ...answer, metadata,
+        ...(shopItems.length ? { shopify_catalog_results: shopItems, shopify_catalog_note: NOTE } : {}),
+        ...(links.length ? { affiliate_catalog_results: links, affiliate_catalog_note: NOTE } : {}) };
+    },
+  };
+}

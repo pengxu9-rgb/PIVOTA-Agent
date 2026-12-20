@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import { federatedCatalogSurface } from "../src/federatedDiscovery.js";
+
+const agent = "agent_01abcdeffedcba23";
+const grants = JSON.stringify([[agent, "afp_" + "b".repeat(24), "network", "abc", "store.example.com", "US"]]);
+const query = "Liquid Blush Serum";
+const args = { query, market: "US", currency: "USD", page_size: 5 };
+const data = { id: "gid://shopify/Product/451", title: query, brand: "Example", variants: [{
+  id: "gid://shopify/ProductVariant/11", title: "Fig",
+  seller: { domain: "store.example.com", name: "Store" },
+  url: "https://store.example.com/products/blush?variant=11",
+  price: { amount: 1199, currency: "USD" }, availability: { available: true },
+}] };
+const cached = Object.freeze({ success: true, products: Object.freeze([{ title: "Base" }]) });
+const direct = { auth_mode: "api_key", agent_id: agent };
+function fixture(options = {}) {
+  const calls = [];
+  const spy = (kind, value) => async (...params) => {
+    calls.push({ kind, args: params[0] });
+    return typeof value === "function" ? value(...params) : value;
+  };
+  const env = { MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent, SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent, ...options.env };
+  const legacy = { tools: [{ name: "search_catalog", inputSchema: { properties: {} } }],
+    callTool: spy("legacy", cached) };
+  const surface = federatedCatalogSurface(legacy, {
+    env, dialect: options.dialect, primary: { callTool: spy("base", options.base || cached) },
+    invokeContext: () => options.context || direct,
+    isSynthetic: () => Boolean(options.synthetic), queryWithheld: () => Boolean(options.withheld),
+    search: spy("global", options.search || [data]), storefront: spy("store", options.store || [data]),
+    affiliateRead: spy("affiliate", options.affiliate || []),
+    maxMs: options.maxMs || 500,
+    queryWithBudget: spy("policy", options.policy || ((sql, [domains]) =>
+      ({ rows: domains.map((d, i) => ({ n: i + 1, allowed: true })) }))),
+  });
+  const run = (a = args, user_ref = "private") => surface.callTool("search_catalog", a, { user_ref });
+  return { run, calls, env, surface, kinds: () => calls.map(c => c.kind) };
+}
+
+test("explicit currency, title and market survive host and direct search without identity leakage", async () => {
+  for (const context of [direct, { auth_mode: "mcp_oauth", hostedAgentId: () => agent }]) {
+    const f = fixture({ context });
+    const r = await f.run();
+    assert.deepEqual(f.kinds(), ["base", "global", "policy"]);
+    assert.equal(r.products, cached.products);
+    assert.equal(r.shopify_catalog_results[0].catalog_variants.length, 1);
+    assert.equal(r.shopify_catalog_results[0].product_id, undefined);
+    assert.equal(r.metadata.discovery.partial, false);
+    assert.equal(f.calls[1].args.currency, "USD");
+    assert.equal(f.calls[1].args.strictDiscovery, true);
+    assert(!JSON.stringify(f.calls[1]).includes("private"));
+    assert(!JSON.stringify(f.calls[1]).includes(agent));
+    assert(!cached.metadata);
+    assert(f.surface.tools[0].inputSchema.properties.store_domain);
+    delete f.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
+    assert.equal(await f.run(), cached);
+    assert.equal(f.surface.tools[0].inputSchema.properties.store_domain, undefined);
+  }
+});
+
+test("typed filters, other pages, market conflicts and sensitive queries stay off external sources", async () => {
+  for (const changes of [{ currency: "CAD" }, { market: undefined }, { merchant_id: "other" },
+    { page: 2 }, { price_min: 20 }, { in_stock_only: true }, { category: "cosmetics" },
+    { page_size: 99 }, { agent_id: agent }, { page: "1" }, ...[
+      "Blush under $50", "Blush user@example.org", "Blush +1 206 555 0199",
+      "Cup cvv 123", "Tray OTP 1234", "call me about balm", "Cup access_token abc",
+      "Product address 9 Street", "order id ABC", "Blush https://shop.example",
+      "blush %3Atoken", "blush\u200btest", "test " + "a".repeat(200),
+    ].map(query => ({ query }))]) {
+    const f = fixture();
+    assert.equal(await f.run({ ...args, ...changes }), cached);
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("no provider on degraded, mixed, synthetic, wrong-agent or sandbox identities", async () => {
+  for (const o of [{ context: { ...direct, auth_degraded: true } }, { context: { ...direct, auth_replayed: true } },
+    { context: { ...direct, introspect_auth_source: "configured_service_key" } },
+    { context: { auth_mode: "mcp_oauth", agent_id: agent, hostedAgentId: () => agent } },
+    { env: { MCP_FEDERATED_DISCOVERY_AGENT_IDS: "*" } }, { synthetic: true }, { env: { PIVOTA_ENV: "sandbox" } }]) {
+    const f = fixture(o);
+    await f.run();
+    assert(!f.kinds().includes("global"));
+  }
+});
+
+test("a scoped request never falls through to the unscoped product list", async () => {
+  const f = fixture({ env: { RECALL_SOURCE_AFFILIATE: "on" } });
+  const r = await f.run({ ...args, store_domain: "store.example.com", brand: "Example" });
+  assert.deepEqual(f.kinds(), ["base", "policy", "store", "policy"]);
+  assert.deepEqual(r.products, []);
+  assert.equal(r.shopify_catalog_results[0].source, "shopify_storefront");
+  const g = fixture({ store: [] });
+  assert.deepEqual((await g.run({ ...args, store_domain: "store.example.com" })).products, []);
+  assert(!g.kinds().includes("global"));
+  for (const v of ["user@host.com", "localhost", "169.254.169.254", "host.com/other", "https://store.example.com"]) {
+    await assert.rejects(f.run({ ...args, store_domain: v }));
+  }
+  await assert.rejects(f.run({ ...args, brand: "Example", merchant_id: "other" }));
+  await assert.rejects(f.run({ ...args, store_domain: "example.com", page: 2 }));
+});
+
+test("strict brand names enrich the query without broadening the match", async () => {
+  const f = fixture();
+  const r = await f.run({ ...args, brand: "Other" });
+  assert.equal(f.calls[1].args.query, "Other " + query);
+  assert.deepEqual(r.products, []);
+  assert.equal(r.shopify_catalog_results, undefined);
+});
+
+test("missing evidence, exclusion, and errors refuse display", async () => {
+  for (const policy of [() => ({ rows: [] }), () => { throw Error("private"); },
+    () => ({ rows: [{ n: 1, allowed: true }, { n: 1, allowed: true }] }),
+    (s, [d]) => ({ rows: d.map((x, i) => ({ n: i + 1, allowed: i !== 0 })) })]) {
+    const f = fixture({ policy });
+    const r = await f.run();
+    assert.equal(r.shopify_catalog_results, undefined);
+    assert(!JSON.stringify(r).includes("private"));
+    const g = fixture({ policy });
+    const scoped = await g.run({ ...args, store_domain: "store.example.com" });
+    assert(!g.kinds().includes("store"));
+    assert.deepEqual(scoped.products, []);
+  }
+});
+
+test("a failed primary is never treated as a valid empty catalog", async () => {
+  for (const error of [new Error("timeout"), ...["CATALOG_ACCESS_DENIED", "CATALOG_BUSY", "CATALOG_AUTH_UNAVAILABLE"]
+    .map(code => new PivotaCommerceError(code))]) {
+    const f = fixture({ base: async () => { throw error; } });
+    await assert.rejects(f.run(), e => e === error);
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+  for (const base of [{ success: false, products: [] }, { error: "denied", products: [] },
+    { products: [], metadata: { upstream_status: 403 } }, { products: [], ucp: { status: "error" } }]) {
+    const f = fixture({ base });
+    assert.equal(await f.run(), base);
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("verified timeout recovery is partial only and a busy primary suppresses extra work", async () => {
+  const err = new PivotaCommerceError("CATALOG_SEARCH_TIMEOUT", { upstream_timeout: true });
+  const base = async () => { throw err; };
+  const r = await fixture({ base }).run();
+  assert.equal(r.metadata.discovery.primary, "timeout");
+  assert.equal(r.metadata.discovery.partial, true);
+  assert(r.shopify_catalog_results);
+  await assert.rejects(fixture({ base, search: [] }).run(), e => e === err);
+  const f = fixture({ base: { products: [], metadata: { route_health: { external_seed_budget_reason: "capacity" } } } });
+  await f.run();
+  assert.deepEqual(f.kinds(), ["base"]);
+});
+
+test("late provider results cannot release a slot prematurely or leak after revocation", async () => {
+  let resolve;
+  const f = fixture({ maxMs: 25, search: () => new Promise(ok => { resolve = ok; }) });
+  assert.equal((await f.run()).metadata.discovery.sources.supplemental, "timeout");
+  assert(f.calls[1].args.signal.aborted);
+  assert.equal((await f.run()).metadata.discovery.sources.supplemental, "overloaded");
+  resolve([data]);
+  const g = fixture({ search: () => { delete g.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS; return [data]; } });
+  assert.equal(await g.run(), cached);
+});
+
+test("one buyer cannot starve a second buyer on the same agent", async () => {
+  let resolve;
+  const f = fixture({ search: () => f.calls.filter(c => c.kind === "global").length === 1 ?
+    new Promise(ok => { resolve = ok; }) : [data] });
+  const first = f.run();
+  await new Promise(ok => setImmediate(ok));
+  assert((await f.run(args, "second")).shopify_catalog_results);
+  resolve([data]);
+  assert((await first).shopify_catalog_results);
+});
+
+test("UCP retains nested currency and a single seller constraint", async () => {
+  const f = fixture({ dialect: "ucp", base: { products: [], ucp: { status: "success" } } });
+  const req = { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" } } };
+  assert((await f.run(req)).shopify_catalog_results);
+  assert((await f.run({ ...req, catalog: { ...req.catalog, filters: { shops: ["store.example.com"] } } })).shopify_catalog_results);
+  assert.deepEqual(f.kinds(), ["base","global","policy","base","policy","store","policy"]);
+});
+
+test("affiliate rows are separate, policy-checked, limited and link only", async () => {
+  const f = fixture({ env: { RECALL_SOURCE_AFFILIATE: "on", RECALL_AFFILIATE_GRANTS_JSON: grants, SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: "" },
+    affiliate: [{ title: query, brand: "Example", source: "affiliate", product_url: "https://store.example.com/products/serum", merchant_domain: "store.example.com" }] });
+  const r = await f.run();
+  assert.deepEqual(f.kinds(), ["base", "affiliate", "policy"]);
+  assert.equal(r.affiliate_catalog_results[0].price, undefined);
+  assert.equal(r.affiliate_catalog_results[0].variant_id, undefined);
+});
+
+test("no verified buyer uses a shared duplicate key, while the agent cap still holds", async () => {
+  const release = [];
+  const f = fixture({ search: () => new Promise(resolve => release.push(resolve)) });
+  const inFlight = Array.from({ length: 4 }, () => f.run(args, null));
+  const fifth = await f.run(args, null);
+  assert.equal(release.length, 4);
+  assert.equal(fifth.metadata.discovery.sources.supplemental, "overloaded");
+  release.forEach(resolve => resolve([data]));
+  for (const result of await Promise.all(inFlight)) assert(result.shopify_catalog_results);
+});
+
+test("a disabled agent retains its prior stack, an enrolled replay cannot fall back to a live source", async () => {
+  const off = fixture({ env: { MCP_FEDERATED_DISCOVERY_AGENT_IDS: "" } });
+  assert.equal(await off.run(), cached);
+  assert.deepEqual(off.kinds(), ["legacy"]);
+  assert.equal(off.surface.tools[0].inputSchema.properties.store_domain, undefined);
+  const replay = fixture({ context: { ...direct, auth_replayed: true } });
+  assert.equal(await replay.run(), cached);
+  await assert.rejects(replay.run({ ...args, store_domain: "store.example.com" }));
+  assert.deepEqual(replay.kinds(), ["base"]);
+});
+
+test("a missing grant skips the affiliate source and a revoked grant suppresses its in-flight result", async () => {
+  const opts = { RECALL_SOURCE_AFFILIATE: "on", SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: "" };
+  const off = fixture({ env: opts });
+  assert.equal(await off.run(), cached);
+  assert.deepEqual(off.kinds(), ["base"]);
+  const f = fixture({ env: { ...opts, RECALL_AFFILIATE_GRANTS_JSON: grants },
+    affiliate: [{ title: query, brand: "Example", source: "affiliate", product_url: "https://store.example.com/products/serum", merchant_domain: "store.example.com" }],
+    policy: () => {
+      delete f.env.RECALL_AFFILIATE_GRANTS_JSON;
+      return { rows: [{ n: 1, allowed: true }] };
+    } });
+  assert.equal(await f.run(), cached);
+  assert.deepEqual(f.kinds(), ["base", "affiliate", "policy"]);
+});
+
+test("no broad results survive an unsuccessful primary or a scoped policy revocation", async () => {
+  const scoped = { ...args, store_domain: "store.example.com" };
+  const g = fixture({ base: { products: [], results: [{ title: "base" }], success: false } });
+  await assert.rejects(g.run(scoped));
+  assert.deepEqual(g.kinds(), ["base"]);
+  const f = fixture({ policy: () => {
+    delete f.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
+    return { rows: [{ n: 1, allowed: true }] };
+  } });
+  await assert.rejects(f.run(scoped));
+  assert.deepEqual(f.kinds(), ["base", "policy"]);
+});

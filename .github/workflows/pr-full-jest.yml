@@ -295,6 +295,10 @@ jobs:
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
         run: npx jest --watchman=false --runInBand tests/integration/db_pool_statement_guards_postgres.test.js tests/integration/beauty_seed_statement_timeout_reset_postgres.test.js
+      - name: Check federated search exclusions and affiliate grants
+        env:
+          CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
+        run: npx jest --watchman=false --runInBand tests/integration/affiliate_discovery_postgres.test.js tests/integration/federated_catalog_postgres.test.js
       - name: Check MCP caller limit shared counters SQL
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test

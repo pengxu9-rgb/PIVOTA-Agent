@@ -335,7 +335,7 @@ function commerceCacheEnabled() {
 function isCacheableSearchResult(value) {
   if (!isPlainObject(value)) return false;
   if (value.ok === false) return false;
-  if (value.success === false || discovery.seedTimedOut(value.metadata)) return false;
+  if (value.success === false || discovery.seedStatus(value.metadata)) return false;
   if (value.error !== undefined && value.error !== null) return false;
   if (typeof value.status === "string" && value.status.toLowerCase() === "error") return false;
   return true;
@@ -792,9 +792,13 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     //     ucpCheckoutEscalation.js for the classification rule and the wire shape.
     // 7-early) DIALECT RESULT SHAPING — see step 7 below. Defined here so the Reap lane's answer (3a-i) leaves
     //     through the SAME shaper every other result of this call does.
-    const shape = (value) => (dialect === TOOL_DIALECTS.ucp
-      ? shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows })
-      : value);
+    const shape = (value) => {
+      if (dialect !== TOOL_DIALECTS.ucp) return value;
+      const result = shapeUcpResult(op, value, { params, ucpArgs: toolArgs, searchRows: options.searchRows });
+      const status = op.id === "search_catalog" && discovery.seedStatus(value?.metadata);
+      return status ? { ...result, metadata: { external_seed_incomplete: true, external_seed_skip_reason:
+        status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : result;
+    };
 
     let resolveVariantsForThisCall = resolveDefaultVariants;
     if (dialect === TOOL_DIALECTS.ucp && op.capability === "checkout") {

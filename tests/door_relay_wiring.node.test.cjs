@@ -260,6 +260,9 @@ describe('payment partners never use the relay', () => {
     'src/services/cafe24GlobalCatalog.js',
     'src/services/liveMerchantSearchPrice.js',
     'src/services/shopifyVariantResolver.js',
+    // Anonymous product discovery only, with the same relay switch and no direct fallback.
+    'mcp-server/src/federatedStorefront.js',
+    'mcp-server/test/federatedStorefront.test.js',
     'src/services/storefrontProductPage.js',
     // The product-selection store reader: the selected product's own .js/.json read, through createMerchantDoorFetch.
     'src/selection/productOptions.js',
@@ -408,6 +411,7 @@ describe('merchant-facing outbound tripwire', () => {
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },
+    'mcp-server/src/federatedStorefront.js': { door_fetch: 1 }, // One merchant's localized product query.
     'src/services/storefrontProductPage.js': { door_fetch: 1 },
     'src/selection/productOptions.js': { door_fetch: 1 },
     // LATER PHASE: the aurora BFF product-URL lane (axios, decoded-size cap, gzip): its fence and its one use.
