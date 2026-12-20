@@ -143,7 +143,7 @@ const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -56073,6 +56073,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             // Compatibility normalization can synthesize products:[] from
             // an invalid envelope. Only an actual page supports a clean miss.
             confirmedCatalogPage: response.status === 200 && Array.isArray(response.data?.products),
+            exhaustedCatalogPage: generalCatalogHop && completeCatalogPage(response.data) &&
+              response.data.products.length === upstreamData?.products?.length,
             metadata: policyMetadata,
             rawUserQuery,
           });

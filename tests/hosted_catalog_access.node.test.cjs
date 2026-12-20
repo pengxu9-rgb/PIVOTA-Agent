@@ -38,7 +38,7 @@ test.before(async () => {
     NODE_ENV: 'test', MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: resource,
     MCP_OAUTH_AUTHORIZATION_SERVERS: issuer,
     MCP_OAUTH_ISSUERS_JSON: JSON.stringify([{ iss: issuer, jwks: { keys: [key] }, algs: [key.alg] }]),
-    PIVOTA_API_BASE: 'https://backend.example', PIVOTA_API_KEY: 'ak_live_' + require('node:crypto').randomBytes(32).toString('hex'),
+    PIVOTA_API_BASE: 'https://backend.example', PIVOTA_API_KEY: 'ak_' + require('node:crypto').randomBytes(32).toString('hex'),
     AGENT_AUTH_SERVICE_FALLBACK_AGENT_ID: 'agent_2222222222222222',
     AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
     CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789',

@@ -98,9 +98,13 @@ function planOf(args, dialect, grant) {
   const sellerHost = shops ? domain(shops[0]) : !ucp && Object.hasOwn(args, "store_domain") ? domain(args.store_domain) : undefined;
   const enriched = brand && !query.toLowerCase().startsWith(brand.toLowerCase() + " ") &&
     query.toLowerCase() !== brand.toLowerCase() ? cleanText(brand + " " + query) : query;
-  if (!enriched || !discovery.productSearchText(query) || !discovery.productSearchText(enriched)
-    || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
+  if (!enriched || intent.parseBudgetToPriceConstraint(enriched, { requireMarker: intent.generalCatalogEnabled() })) return skip();
   if (scoped && !grant.shopify) reject();
+  if (!discovery.productSearchText(query) || !discovery.productSearchText(enriched)) {
+    // A valid store constraint must not turn an advice query into an
+    // unscoped lookup or a validation failure. Ask for a literal title.
+    return scoped ? { clarifyScope: true } : null;
+  }
   return { query, enriched, sellerHost, market, currency, brand, scoped, primaryArgs,
     limit: Math.min(native.page_size || 10, 10) };
 }
@@ -165,6 +169,15 @@ function scopedAnswer(value) {
   return value.ucp ? { ucp: value.ucp, products: [] } : { success: true, products: [], has_more: false };
 }
 
+function scopedClarification(ucp) {
+  const question = "Which product name or model should I look for at that store or brand?";
+  return {
+    ...(ucp ? { ucp: { status: "success" } } : { success: true }),
+    products: [], has_more: false, clarification: { question },
+    metadata: { search_decision: { final_decision: "clarify", clarify_triggered: true, decision_locked: true } },
+  };
+}
+
 export function federatedCatalogSurface(legacy, {
   primary, rankedPrimary = primary, dialect = "mcp", invokeContext, isSynthetic, queryWithheld, queryWithBudget,
   search, storefront = searchStorefront, affiliateRead = affiliate.searchApprovedAffiliate,
@@ -185,6 +198,7 @@ export function federatedCatalogSurface(legacy, {
       }
       if (dialect === "ucp") rest[0] = { ...rest[0], federatedSearch: true };
       const plan = planOf(args, dialect, grant);
+      if (plan?.clarifyScope) return scopedClarification(dialect === "ucp");
       // A merchant-scoped query cannot request ranked live checks on unrelated stores.
       const base = grant.ranked && !plan?.scoped ? rankedPrimary : primary;
       if (!plan) return base.callTool(name, args, session, ...rest);
@@ -201,7 +215,15 @@ export function federatedCatalogSurface(legacy, {
         value = { success: true, products: [], has_more: false };
       }
       if (!isSuccessful(value)) {
-        if (scoped && (value?.products?.length || value?.results?.length)) reject();
+        if (scoped && (value?.products?.length || value?.results?.length)) {
+          // The input was valid. Do not return unrelated rows, invalidate
+          // the arguments, or consult another source after a primary veto.
+          const decision = value.metadata?.search_decision;
+          if (value.clarification || decision?.clarify_triggered || decision?.final_decision === "clarify") {
+            return scopedClarification(dialect === "ucp");
+          }
+          throw new PivotaCommerceError("CATALOG_ACCESS_DENIED");
+        }
         return value;
       }
       const primaryStatus = timeout ? "timeout" : discovery.seedStatus(value.metadata) || "ok";

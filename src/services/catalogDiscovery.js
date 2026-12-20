@@ -123,8 +123,7 @@ function exactProductRank(query, row) {
   const bases = [title, [...brand, ...title], [...title, ...brand]];
   const key = q.join(' ');
   const includes = (tokens, phrase) => (' ' + tokens.join(' ') + ' ').includes(' ' + phrase + ' ');
-  const codes = (query.normalize('NFKC').match(/#\d+[\p{L}\p{N}]*(?:\s+[\p{L}\p{M}]+)?/gu) || [])
-    .map(code => terms(code).join(' '));
+  const codes = (query.normalize('NFKC').match(/#\d+[\p{L}\p{N}]*/gu) || []).map(code => terms(code)[0]);
   const variants = Array.isArray(row.variants) ? row.variants : [];
   if (codes.length && variants.length > 100) return 0;
   const whole = bases.some(tokens => tokens.join(' ') === key);
@@ -133,7 +132,26 @@ function exactProductRank(query, row) {
     if (v?.available === false || v?.in_stock === false || v?.available_for_sale === false ||
         v?.availability?.available === false) continue;
     const labels = optionLabels(v).map(terms).filter(tokens => tokens.length);
-    if (codes.length && !codes.every(code => labels.some(tokens => includes(tokens, code)))) continue;
+    if (codes.length) {
+      // Match the product words separately so a code before the title cannot
+      // swallow its next word. A supplied shade name must be on the same label.
+      if (codes.length !== 1) continue;
+      const code = codes[0];
+      const pos = q.indexOf(code);
+      if (pos < 0) continue;
+      for (const label of labels) {
+        if (label[0] !== code) continue;
+        for (const count of [label.length, 1]) {
+          const option = label.slice(0, count);
+          if (!option.every((token, i) => q[pos + i] === token)) continue;
+          const rest = [...q.slice(0, pos), ...q.slice(pos + count)].join(' ');
+          if (bases.some(tokens => tokens.join(' ') === rest)) return 3;
+          // A seller can include the shade in the title itself.
+          if (whole && title.slice(title.indexOf(code)).join(' ') === label.join(' ')) return 3;
+        }
+      }
+      continue;
+    }
     if (whole || labels.some(option => bases.some(tokens => [...tokens, ...option].join(' ') === key)) ||
         (labels.length && bases.some(tokens => [...tokens, ...labels.flat()].join(' ') === key))) return 3;
   }
@@ -158,18 +176,44 @@ function eligibleCatalogRow(row) {
     row.serving_eligible !== false && !!terms(row.title || row.canonical_title || row.name).length;
 }
 
-const accessoryTerms = /^(?:for|compatible|fits?|replacement|accessories|accessory|parts?|refills?|cases?|covers?|holders?|lids?|straps?|stands?)$/i;
-
 function strongCatalogMatch(query, row) {
   if (!eligibleCatalogRow(row)) return false;
   const rank = exactProductRank(query, row);
-  if (rank < 2) return false;
   if (rank === 3) return true;
-  // A short category phrase can describe a spare part or a compatibility
-  // target. Keep the normal clarification in the absence of stronger evidence.
-  const name = row.title || row.canonical_title || row.name;
+  // A phrase inside a longer listing is only a ranking hint. Reordered
+  // models require equality of every token, including multiplicity.
   const words = terms(query);
-  return words.length >= 3 && !terms(name).some(t => accessoryTerms.test(t) && !words.includes(t));
+  if (rank !== 2 || words.length < 3 || !words.some(w => /\d/.test(w))) return false;
+  const title = terms(row.title || row.canonical_title || row.name);
+  const brand = terms(row.brand || row.vendor);
+  const target = words.sort().join(' ');
+  return [title, [...brand, ...title]].some(tokens => tokens.sort().join(' ') === target);
+}
+
+// Prove exhaustion on the original upstream envelope, before projections
+// rewrite counts to the number of rows kept by the gateway.
+function completeCatalogPage(page) {
+  if (!Array.isArray(page?.products)) return false;
+  const count = page.products.length;
+  let proven = false;
+  for (const fields of [page, page.pagination, page.metadata, page.metadata?.pagination]) {
+    if (fields == null) continue;
+    if (!record(fields) || fields.next || fields.next_page || fields.next_cursor || fields.next_page_token ||
+        fields.nextPageToken || fields.truncated || fields.partial || fields.incomplete ||
+        (fields.page != null && fields.page !== 1) || (fields.offset != null && fields.offset !== 0) ||
+        (fields.total_pages != null && ![0, 1].includes(fields.total_pages))) return false;
+    for (const total of [fields.total, fields.total_count, fields.total_results]) {
+      if (total == null) continue;
+      if (total !== count) return false;
+      proven = true;
+    }
+    for (const more of [fields.has_more, fields.has_next_page, fields.hasMore]) {
+      if (more == null) continue;
+      if (more !== false) return false;
+      proven = true;
+    }
+  }
+  return proven;
 }
 
 // A precise reference can legitimately miss the primary catalog. A broad
@@ -240,5 +284,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, eligibleCatalogRow, strongCatalogMatch, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

@@ -1,5 +1,6 @@
 import { UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
 import { describeToolError, describeToolErrorReason, noteToolCall, resultCountOf, toolErrorFieldsOf } from "./toolCallOutcome.js";
+import discovery from "../../src/services/catalogDiscovery.js";
 import sandbox from "../../src/config/sandbox.js";
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -99,14 +100,14 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           const formatted = toToolError(error);
           // Preserve typed catalog failures through hosts that otherwise
           // infer an invalid argument from a text-only tool error. Mirror only
-          // the existing curated code and retry bit, never exception details.
+          // the existing curated wire error, including its user-facing guidance.
           const fields = toolErrorFieldsOf(formatted);
-          if (params.name === "search_catalog" &&
+          if (params.name === "search_catalog" && discovery.generalCatalogEnabled() &&
               ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"].includes(fields.error_code)
               && typeof fields.error_retriable === "boolean") {
             formatted.structuredContent = {
               error_code: fields.error_code, retriable: fields.error_retriable,
-              error: { code: fields.error_code, retriable: fields.error_retriable },
+              error: JSON.parse(formatted.content[0].text).error,
             };
           }
           const result = marked(formatted);

@@ -7,7 +7,7 @@ const { injectPivotaAttributes, buildProductText, isToyLikeText } = require('./p
 const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = require('../services/servingCurrencyGuard');
 const {
-  generalCatalogEnabled, firstCatalogPage, productSearchText, seedStatus,
+  generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow,
 } = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
@@ -4693,7 +4693,10 @@ async function buildFindProductsMultiContext({
   });
   // A category inferred solely from a literal title is not a request for
   // beauty advice. Keep declared contracts and all actual constraints.
-  const literalBeautyTitle = generalCatalogHop && inferredQualityContract?.target_domain === 'beauty' &&
+  const hard = inferredQualityContract?.hard_constraints;
+  const literalBeautyTitle = generalCatalogHop && hard &&
+    !Object.entries(hard).some(([k, v]) => !['category_path_prefix', 'market', 'exclusions'].includes(k) && v) &&
+    inferredQualityContract?.target_domain === 'beauty' &&
     !search.search_quality_contract && !metadata?.search_quality_contract &&
     !search.semantic_contract && !metadata?.semantic_contract &&
     !search.target_step_family && !search.targetStepFamily &&
@@ -4707,7 +4710,9 @@ async function buildFindProductsMultiContext({
     !inferredQualityContract.soft_preferences?.ingredient_tokens?.length &&
     !inferredQualityContract.soft_preferences?.local_destination?.length &&
     !inferredQualityContract.soft_preferences?.skin_type;
-  const searchQualityContract = literalBeautyTitle ? null : inferredQualityContract;
+  // Keep the complete contract for retrieval and enforcement. Only skip the
+  // generic category conversation when the title is the sole routing signal.
+  const searchQualityContract = inferredQualityContract;
   const latestUserQuery = queryUnderstanding?.effective_query || rawLatestUserQuery;
   const recentQueries =
     queryUnderstanding?.context_scope === 'session_explicit'
@@ -5498,7 +5503,7 @@ async function buildFindProductsMultiContext({
     query_understanding_decision: queryUnderstanding?.decision || null,
     search_quality_contract: searchQualityContract || null,
     search_quality_contract_applied: Boolean(
-      searchQualityContract &&
+      !literalBeautyTitle && searchQualityContract &&
         searchQualityContract.contract_version === SEARCH_QUALITY_CONTRACT_VERSION &&
         searchQualityContract.target_domain === 'beauty' &&
         searchQualityContract.query_class !== 'ambiguous_or_non_shopping'
@@ -5574,6 +5579,7 @@ async function buildFindProductsMultiContext({
 function applyFindProductsMultiPolicy({
   response, intent, requestPayload, metadata, rawUserQuery, generalCatalogHop = false,
   confirmedCatalogPage = Array.isArray(response?.products),
+  exhaustedCatalogPage = generalCatalogHop && completeCatalogPage(response),
 }) {
   const gateTrace = [];
   const pushGateTrace = (gateId, applied, decision, reason, costMsEstimate, queryClassValue = null) => {
@@ -5588,6 +5594,15 @@ function applyFindProductsMultiPolicy({
   };
   const { key, list } = getResponseProductList(response);
   const before = Array.isArray(list) ? list.length : 0;
+  const priorDecision = generalCatalogHop && generalCatalogEnabled() && response?.metadata?.search_decision;
+  const protectedDecision = priorDecision &&
+    !eligibleCatalogResponse({ metadata: { search_decision: priorDecision } }) ? priorDecision : null;
+  // A prior refusal, empty or clarification governs the payload too. Avoid
+  // creating fresh replies and products beneath a contradictory decision.
+  if (protectedDecision && (protectedDecision.final_decision !== 'products_returned' ||
+      protectedDecision.strict_empty_triggered || protectedDecision.clarify_triggered)) {
+    return syncResponsePaginationCounts(setResponseProductList(response, key, []), 0);
+  }
   const rawQuery =
     String(rawUserQuery || '').trim() ||
     String(requestPayload?.search?.query || '').trim() ||
@@ -5965,7 +5980,7 @@ function applyFindProductsMultiPolicy({
   // A nonmatching page may lose irrelevant rows during domain filtering.
   // Never reinterpret a *filtered-out exact hit*, an entirely suppressed
   // page or an unpriced row as evidence the requested product is missing.
-  const specificMiss = precise && currency && !namedMatch && Array.isArray(response?.products) &&
+  const specificMiss = precise && exhaustedCatalogPage && currency && !namedMatch && Array.isArray(response?.products) &&
     (response.status === 'success' || response.success === true) &&
     (before === 0 ? !Number(response.total) : eligible.length > 0 && list.every(row =>
       eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row)));
@@ -5989,7 +6004,7 @@ function applyFindProductsMultiPolicy({
 
   const ambiguitySensitiveClass = isAmbiguitySensitiveQueryClass(queryClass);
   const clarifyEligible =
-    !namedMatch && !specificMiss &&
+    !protectedDecision && !namedMatch && !specificMiss &&
     SEARCH_AMBIGUITY_GATE_ENABLED &&
     SEARCH_CLARIFY_ON_MEDIUM_AMBIGUITY &&
     ambiguitySensitiveClass;
@@ -6511,7 +6526,7 @@ function applyFindProductsMultiPolicy({
 
   // A literal product answer carries item evidence, or an empty list. A
   // generic scenario script can ask for a budget or invent an unrelated need.
-  const reply = namedMatch || specificMiss
+  const reply = protectedDecision ? response.reply ?? null : namedMatch || specificMiss
     ? null
     : toolFirstReply
     ? toolFirstReply
@@ -6576,6 +6591,7 @@ function applyFindProductsMultiPolicy({
         ? requestPayload.search.search_quality_contract
         : null;
   const policySearchQualityContractApplied = Boolean(
+    !(generalCatalogHop && (namedMatch || specificMiss) && metadata?.search_quality_contract_applied === false) &&
     policySearchQualityContract &&
       policySearchQualityContract.contract_version === SEARCH_QUALITY_CONTRACT_VERSION &&
       policySearchQualityContract.target_domain === 'beauty' &&
@@ -6597,9 +6613,9 @@ function applyFindProductsMultiPolicy({
       }
     : {};
 
-  const priorDecision = response?.metadata?.search_decision;
-  const protectedDecision = generalCatalogHop && priorDecision &&
-    !eligibleCatalogResponse({ metadata: { search_decision: priorDecision } }) ? priorDecision : null;
+  const retainedDecision = protectedDecision && filtered.length === 0
+    ? { ...protectedDecision, catalog_match: undefined, final_decision: 'strict_empty', strict_empty_triggered: true }
+    : protectedDecision;
   const responsePayload = {
     ...augmented,
     ...(mergedMetadata !== existingMeta
@@ -6621,7 +6637,7 @@ function applyFindProductsMultiPolicy({
             brand_query_bypass_ambiguity: Boolean(brandQueryBypassAmbiguity),
             ...policyQueryUnderstandingMetadata,
             ...policySearchQualityMetadata,
-            search_decision: protectedDecision || {
+            search_decision: retainedDecision || {
               query_class: queryClass,
               query_semantic_class: querySemanticClass,
               brand_query_detected: Boolean(brandQueryDetected),
@@ -6669,7 +6685,7 @@ function applyFindProductsMultiPolicy({
             brand_query_bypass_ambiguity: Boolean(brandQueryBypassAmbiguity),
             ...policyQueryUnderstandingMetadata,
             ...policySearchQualityMetadata,
-            search_decision: protectedDecision || {
+            search_decision: retainedDecision || {
               query_class: queryClass,
               query_semantic_class: querySemanticClass,
               brand_query_detected: Boolean(brandQueryDetected),

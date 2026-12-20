@@ -22,7 +22,7 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
   t.after(() => held.server.close());
   const invoke = 'http://127.0.0.1:' + held.port;
   const original = process.env;
-  const internalKey = 'ak_live_' + require('node:crypto').randomBytes(32).toString('hex');
+  const internalKey = 'ak_' + require('node:crypto').randomBytes(32).toString('hex');
   process.env = {
     ...original, NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
     CONFIRMATION_SECRET: 'confirmation-fixture-0123456789', PAYMENT_WEBHOOK_SECRET: 'webhook-fixture-0123456789',

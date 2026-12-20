@@ -280,7 +280,9 @@ test("an explicit primary lock, safety rule, denial or clarification prevents a 
     const base = { ...cached, metadata: deny };
     const f = fixture({ base });
     assert.equal(await f.run(), base);
-    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }));
+    const scoped = f.run({ ...args, store_domain: "store.example.com" });
+    if (deny.search_decision?.final_decision === "clarify") assert.deepEqual((await scoped).products, []);
+    else await assert.rejects(scoped, { code: "CATALOG_ACCESS_DENIED" });
     assert.deepEqual(f.kinds(), ["base", "base"]);
   }
   for (const query of ["tint without shimmer", "which balm for my rash", "safe serum for pregnancy",
@@ -316,5 +318,20 @@ test("UCP drops sensitive primary fields without losing a locked decision", asyn
     } }, { user_ref: "user_fixture", acp_session_id: "session_fixture" });
     assert.equal(primaryAllowsSupplement(result), !state);
     assert.doesNotMatch(JSON.stringify(result), /internal-fixture/);
+  }
+});
+
+test("a valid scoped clarification never broadens the search or blames the arguments", async () => {
+  for (const dialect of ["mcp", "ucp"]) {
+    const scoped = query => dialect === "mcp" ? { ...args, query, store_domain: "store.example.com" }
+      : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] } } };
+    const f = fixture({ dialect, base: { ...cached, clarification: { question: "unscoped advice" } } });
+    for (const q of ["best shade for oily skin", "Liquid Blush Serum"]) {
+      const answer = await f.run(scoped(q));
+      assert.deepEqual(answer.products, []);
+      assert.equal(answer.metadata.search_decision.final_decision, "clarify");
+      assert.doesNotMatch(JSON.stringify(answer), /unscoped advice|Base/);
+    }
+    assert.deepEqual(f.kinds(), ["base"]);
   }
 });

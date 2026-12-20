@@ -238,9 +238,17 @@ test('locked, constrained, incomplete or malformed primary responses never estab
   assert.deepEqual(policy({ metadata: { search_decision: lock } }), lock);
   const clarify = { final_decision: 'clarify', clarify_triggered: true };
   assert.deepEqual(policy({ metadata: { search_decision: clarify } }), clarify);
-  assert.equal(policy({}).catalog_match, 'specific_miss');
-  assert.equal(policy({}, { confirmedCatalogPage: false }).catalog_match, undefined);
-  assert.equal(policy({}, { generalCatalogHop: false, metadata: { generalCatalogHop: true } }).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }).catalog_match, 'specific_miss');
+  const other = { title: 'Cobalt Racer 1/320', price: 10, currency: 'USD' };
+  for (const evidence of [
+    { total: 2 }, { total: 1, has_more: true }, { pagination: { total_count: 1, total_pages: 8, has_more: true } },
+    { total: 1, metadata: { next_cursor: 'next' } }, { total: 1, truncated: true }, { has_more: 'false' }, {},
+  ]) assert.equal(policy({ products: [other], ...evidence }).catalog_match, undefined);
+  assert.equal(policy({ total: 0, pagination: { total_count: 0, total_pages: 8, has_more: true } }).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { exhaustedCatalogPage: false }).catalog_match, undefined);
+  assert.equal(policy({}).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { confirmedCatalogPage: false }).catalog_match, undefined);
+  assert.equal(policy({ total: 0 }, { generalCatalogHop: false, metadata: { generalCatalogHop: true } }).catalog_match, undefined);
   for (const override of [
     { status: 'error' }, { success: false }, { total: 3 }, { safety: { rules_applied: ['constraint'] } },
     { metadata: { route_health: { external_seed_query_timeout: true } } },
@@ -249,7 +257,7 @@ test('locked, constrained, incomplete or malformed primary responses never estab
     { metadata: { search_quality_contract_applied: true } }, { metadata: { upstream_status: 503 } },
     { metadata: { search_decision: { final_decision: 'clarify' } } }, { metadata: { failure_class: 'denied' } },
     { products: [{ title: query, price: 10, currency: 'CAD' }] }, { products: [{ title: query, price: null }] },
-  ]) assert.equal(policy(override).catalog_match, undefined, JSON.stringify(override));
+  ]) assert.equal(policy({ total: 0, ...override }).catalog_match, undefined, JSON.stringify(override));
   process.env[ROUTING] = '0';
   assert.equal(policy({}).catalog_match, undefined);
 });
@@ -267,4 +275,45 @@ test('implicit beauty classification is suppressed only for literal titles on an
   assert.equal(await quality(title, { metadata: { search_quality_contract: {} } }), true);
   process.env[ROUTING] = '0';
   assert.equal(await quality(title), true);
+});
+
+test('a code before or after the title matches one option and never selects a variant', () => {
+  const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  const row = { title: 'Lipstick', brand: 'Frostvale', variants: [{ title: '#02 Fig' }] };
+  for (const q of ['#02 Lipstick', 'Frostvale #02 Lipstick', 'Lipstick #02', 'Lipstick #02 Fig']) {
+    assert.equal(strongCatalogMatch(q, row), true, q);
+  }
+  for (const q of ['Lipstick #02 Plum', '#2 Lipstick', 'Frostvale #03 Lipstick']) {
+    assert.equal(strongCatalogMatch(q, row), false, q);
+  }
+  assert.equal(row.variant_id, undefined);
+  for (const q of ['Frostvale Daily Face Serum', 'Cobalt Racer 1/32']) {
+    assert.equal(strongCatalogMatch(q, { title: q + ' limited edition' }), false);
+  }
+});
+
+test('title routing preserves every inferred hard constraint and upstream decision', async t => {
+  setFlag(t, ROUTING, '1');
+  const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+  for (const query of ['Frostvale Liquid Blush Serum', 'Frostvale #02 Lipstick', 'Frostvale Face Serum #03 Plum']) {
+    const { adjustedPayload, expansion_meta, intent } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const expected = buildSearchQualityContract({ rawQuery: query, market: 'US' }).hard_constraints;
+    assert.deepEqual(expansion_meta.search_quality_contract.hard_constraints, expected);
+    assert.deepEqual(adjustedPayload.search.search_quality_contract.hard_constraints, expected);
+    for (const reason of ['clarify', 'strict_empty']) {
+      const decision = { final_decision: reason, decision_locked: true };
+      const reply = applyFindProductsMultiPolicy({
+        response: { products: [{ title: query, price: 9, currency: 'USD' }], total: 1,
+          metadata: { search_decision: decision }, ...(reason === 'clarify' ? { clarification: { question: 'Which one?' } } : {}) },
+        requestPayload: adjustedPayload, intent, metadata: {}, rawUserQuery: query, generalCatalogHop: true,
+      });
+      assert.deepEqual(reply.products, []);
+      assert.equal(reply.total, 0);
+      assert.deepEqual(reply.metadata.search_decision, decision);
+      assert.equal(reply.clarification?.question, reason === 'clarify' ? 'Which one?' : undefined);
+      assert.equal(reply.reply, undefined);
+    }
+  }
 });
