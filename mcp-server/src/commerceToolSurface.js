@@ -728,6 +728,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       namedElsewhere: dialect === TOOL_DIALECTS.ucp && ucpNamesUnforwardedMarket(op, toolArgs),
     });
     const params = toParams(op, nativeArgs, { assumeMarket: marketAssumed && MARKET_READ_OPS.includes(op.id) });
+    if (op.id === "get_offers" && typeof options.checkSellerOffers === "function") {
+      ctx.checkSellerOffers = options.checkSellerOffers;
+    }
     if (options.freshMerchantRead === true && (op.id === "get_product" || op.id === "get_offers")) {
       ctx.freshMerchantRead = true;
     }
@@ -2393,10 +2396,11 @@ export function ucpDialectSurface(surface) {
         inputSchema:UCP_REAP_RECOVER_INPUT_SCHEMA,
       }] : tools;
     },
-    // Forward only measurement and the per-search product map. The projection owns the dialect and Reap flags.
+    // Forward only measurement and request-local discovery hooks. The projection owns the dialect and Reap flags.
     callTool: async (name, args, sessionContext, options) => {
       const measure = options && typeof options.observe === "function" ? { observe: options.observe } : {};
       if (name === "search_catalog" && options?.searchRows instanceof WeakMap) measure.searchRows = options.searchRows;
+      if (name === "get_offers" && typeof options?.checkSellerOffers === "function") measure.checkSellerOffers = options.checkSellerOffers;
       return name === "resume_checkout"
         ? surface.callTool("create_checkout", args, sessionContext, { ...measure, dialect: TOOL_DIALECTS.ucp, reapResumeOnly: true })
         : name === "prepare_checkout"

@@ -383,7 +383,9 @@ function bestFreshComparable(served, compare, bestPriceOfferId) {
 function offersToSignals(offers, opts = {}) {
   const { productId = null, limit = 10, bestPriceOfferId, now = Date.now } = opts;
   if (!Array.isArray(offers)) return { best_offer: null, signals: [] };
-  const freshPriceContract = freshPriceContractOn(offers, bestPriceOfferId);
+  const links = opts.links;
+  const freshPriceContract = freshPriceContractOn(offers, bestPriceOfferId)
+    || Boolean(links?.size && freshPriceContractOn([...links.keys()]));
   const signals = [];
   const pairs = [];
   for (const o of offers) {
@@ -429,15 +431,27 @@ function offersToSignals(offers, opts = {}) {
     return a.value.price - b.value.price;
   };
   const cap = Math.max(1, Math.min(Number.isFinite(limit) ? limit : 10, 10));
+  // Build unpriced links from a few display fields. Never carry over nested
+  // variant prices, live comparison amounts, carts or execution instructions.
+  const servedSignals = signals.slice(0, cap);
+  if (links?.size) {
+    for (const [{ merchant_id, merchant_name }, { reason, url }] of links) {
+      if (servedSignals.length >= cap) break;
+      const link = offerToSignal({ merchant_id, merchant_name, url }, { productId, freshPriceContract, now });
+      link.value.buy_status = 'link_only';
+      link.value.reasons = [reason];
+      servedSignals.push(link);
+    }
+  }
   if (freshPriceContract) {
     // Only what this answer serves can be best: the backend's pick may sit beyond the cap.
     const { best, best_price } = bestFreshComparable(pairs.slice(0, cap), compare, bestPriceOfferId);
-    return { best_offer: best, signals: signals.slice(0, cap), best_price };
+    return { best_offer: best, signals: servedSignals, best_price };
   }
   const priced = signals.filter((s) => typeof s.value.price === 'number');
   priced.sort(compare);
   const best_offer = priced.length ? priced[0] : signals[0] || null;
-  return { best_offer, signals: signals.slice(0, cap) };
+  return { best_offer, signals: servedSignals };
 }
 
 module.exports = { offerToSignal, offersToSignals };

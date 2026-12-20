@@ -901,12 +901,21 @@ function makeGetOffers(deps = {}) {
     const servedOrFlagged = offers;
     offers = offers.filter((o) => !(o && o.requires_live_verification) || (o.live_read && o.live_read.status === 'verified'));
     const withheldUnverified = beforeUnverified - offers.length;
+    // Only the listed recall doors supply this hook. Exclude refused offers from
+    // both cart signing and ranking, but keep their product pages in the answer.
+    let links;
+    if (market && offers.length && typeof ctx?.checkSellerOffers === 'function') {
+      links = await ctx.checkSellerOffers(offers, market);
+      if (links.size) offers = offers.filter((offer) => !links.has(offer));
+    }
     // THE CART FOR A STALE OFFER THE LIVE READ JUST VERIFIED (GET_OFFERS_LIVE_CART). Fail-open: any failure
     // serves the answer above. (No declared market: no live read ran, so nothing can be asserted.)
     offers = await mintLiveCarts(offers, {
       fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
     });
+    const offerCount = offers.length + (links?.size || 0);
     const { best_offer, signals, best_price } = offersToSignals(offers, {
+      links,
       productId: resolvedPartnerId || productId,
       limit,
       now,
@@ -919,7 +928,7 @@ function makeGetOffers(deps = {}) {
     // ONE reason for an empty answer, in filter order: the variant filter runs first, so when it left
     // nothing the currency filter had nothing to judge.
     let emptyReason = null;
-    if (offers.length === 0) {
+    if (offerCount === 0) {
       if (namedVariant && fetched.length === 0 && withheldOtherVariant > 0) emptyReason = 'variant_not_offered';
       // The LAST filter that emptied the answer names it: the live-verification one runs after currency.
       else if (withheldUnverified > 0) emptyReason = 'offer_needs_live_verification';
@@ -928,7 +937,7 @@ function makeGetOffers(deps = {}) {
     // GET_OFFERS_EMPTY_REASON, the reason door only: every empty answer is named, from a fixed vocabulary,
     // with whether asking again may help. Never throws on its own account; off, nothing below runs.
     let emptyRetriable = null;
-    if (offers.length === 0 && emptyReasonDoor()) {
+    if (offerCount === 0 && emptyReasonDoor()) {
       const decided = decideEmptyReason({
         current: emptyReason,
         // A partner input whose lookup failed (`unavailable`): nothing is known, and asking again may answer.
@@ -948,7 +957,7 @@ function makeGetOffers(deps = {}) {
       best_offer,
       signals,
       metadata: {
-        offer_count: offers.length,
+        offer_count: offerCount,
         product_group_id: (res && res.product_group_id) || groupArg || null,
         ...(namedVariant
           ? {

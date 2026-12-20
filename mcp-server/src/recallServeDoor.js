@@ -3,6 +3,8 @@
 // Share breakers and aggregate counts across calls. Never share request state or result rows.
 import { randomUUID } from "node:crypto";
 
+import platform from "../../src/config/platform.js";
+import { checkOffers, checkSearch } from "./recallSellerProof.js";
 import { createRecallBroker } from "./recallBroker.js";
 import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from "./recallLive.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
@@ -159,7 +161,7 @@ function brokerFor(extraSources, budgetMs, now) {
 }
 
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
-  searchRows, projection, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
+  searchRows, projection, getSellerProof, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
@@ -167,6 +169,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   innerCall.catch((err) => { failure = err; });
   const ucp = Boolean(searchRows);
   let recalled, ranked, health, page, partial;
+  let moved = 0;
   try {
     const broker = brokerFor(extraSources, budgetMs, now);
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
@@ -192,8 +195,17 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     }));
     if (!partial) await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
     // Stable sort preserves cross-source relevance within each group.
-    ranked = rows.sort((a, b) => groupOf(a) - groupOf(b)).slice(0, MAX_RESULTS)
-      .map(({ result }, i) => ({ rank: i + 1, ...result }));
+    const byGroup = (a, b) => groupOf(a) - groupOf(b);
+    let selected = rows.slice().sort(byGroup).slice(0, MAX_RESULTS);
+    if (getSellerProof) {
+      moved = await checkSearch(selected, market, { getSellerProof, deadline: started + budgetMs, now });
+      // Regroup only the selected page, preserving relevance within each group.
+      if (moved) {
+        const pageRows = new Set(selected);
+        selected = rows.filter((row) => pageRows.has(row)).sort(byGroup);
+      }
+    }
+    ranked = selected.map(({ result }, i) => ({ rank: i + 1, ...result }));
     health = broker.health();
   } catch {
     return { innerCall, served: null };
@@ -233,6 +245,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
         }),
         checks,
         counts: served.counts,
+        ...(getSellerProof ? { seller_proof_moved: moved } : {}),
         latency_ms: now() - started,
       }, "recall_serve");
     }
@@ -245,7 +258,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
  * The door view (see the header). For every call it does not serve, it calls the inner surface and returns its answer
  * as it is; an inner failure is rethrown untouched.
  */
-export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, env = process.env, now, newTraceId } = {}) {
+export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, getSellerProof, env = process.env, now = Date.now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
@@ -257,8 +270,10 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
       let agentId = null;
+      let proof;
       try {
-        if (toolName === SERVED_TOOL) {
+        if (env?.RECALL_SELLER_PROOF === "on" && typeof getSellerProof === "function" && !platform.isSandbox(env)) proof = getSellerProof;
+        if (toolName === SERVED_TOOL || (toolName === "get_offers" && proof)) {
           const listed = recallAgentIds(env);
           if (listed.size) {
             const synthetic = (() => { try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; } })();
@@ -270,6 +285,12 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         agentId = null;
       }
       if (!agentId) return surface.callTool(toolName, toolArgs, ...rest);
+      if (toolName === "get_offers") {
+        const deadline = now() + BUDGET_MS;
+        rest[1] = { ...rest[1], checkSellerOffers: (offers, market) =>
+          checkOffers(offers, market, { getSellerProof: proof, deadline, now }) };
+        return surface.callTool(toolName, toolArgs, ...rest);
+      }
       let args = isObj(toolArgs) ? toolArgs : {};
       if (dialect === "ucp") {
         // The broker needs the flat query and market. Keep the original UCP envelope for validation,
@@ -303,7 +324,8 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         extraSources: Array.isArray(extraSources) ? extraSources : NO_EXTRAS,
         log,
         agentId,
-        ...(now ? { now } : {}),
+        getSellerProof: proof,
+        now,
         ...(newTraceId ? { newTraceId } : {}),
       });
       // Keep explicit refusals and unrelated envelopes intact.

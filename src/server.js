@@ -32646,6 +32646,15 @@ function recallLiveReader() {
   };
 }
 
+let _recallSellerProof;
+function getRecallSellerProof() {
+  return _recallSellerProof ||= {
+    baseUrl: PIVOTA_API_BASE,
+    fetchImpl: privateBackendHop.wrapFetch(),
+    gatewayIdentity: require('./services/cloudRunIdentityToken').createRefreshingCloudRunIdTokenProvider(),
+  };
+}
+
 let _recallServeOptions;
 function recallServeOptions() {
   // Keep one adapter per surface so a source outage opens its breaker across searches.
@@ -32653,6 +32662,7 @@ function recallServeOptions() {
   return _recallServeOptions ||= {
     log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext,
     getLiveReader: recallLiveReader,
+    getSellerProof: getRecallSellerProof,
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
       require('./services/recallAffiliate').createAffiliateSource(dbModuleForLaneDeadlines.queryWithBudget),
