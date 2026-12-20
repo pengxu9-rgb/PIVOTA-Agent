@@ -12,6 +12,10 @@ The comparison only covers first-party, merchant-checkout storefront rows from r
 
 Only the verified identity, market and current money and availability projection may leave the gate. Never forward the raw response, cursor, metadata, title, images or links together with that projection. Do not fall back to the unverified page, cache a rejection, infer a variant, or treat it as an executable quote. Database state may change after observation. Verify current rights and the live checkout independently.
 
+The strict comparison still requires a complete page. A separate `revalidateCatalogPage({items, market, run})` returns `{items, partial, withheld}` so an explicit caller can retain intact groups when another has a stale price, unavailable stock or failed individual seller checks. Never cache partial results or use them as exhaustive counts. A structural inconsistency, duplicate offer across groups, unconfirmed dispatch, missing proof of membership or SQL failure still blocks the page. The authority check may disregard a positively withdrawn sibling only after it is absent from both the hit and durable membership. For a listing removed after final offer suppression, it rechecks the [same single-SKU evidence](discovery-index-integrity.md#publication-and-withdrawals), current grant and public trust. Reinstatement invalidates that result.
+
+See the [publication drain](discovery-index-integrity.md) for durable, queued withdrawals and version-fenced recovery. The separate loopback-only exercise below has no queue permissions.
+
 ## Explicit withdrawal exercise
 
 `withdrawCatalogDocument` takes one exact `docId`, all expected `sourceRefs`, expected OpenSearch `seqNo` and `primaryTerm`, an isolated `httpClient`, and `withSnapshot(fn)` which passes a bounded read-only `run` to `fn` and releases the connection before returning. Provide `config` with `drain_only: true`, an HTTPS loopback `base_url` including port, a concrete `index_name` with a staging or rehearsal token, and the temporary `api_key`. The environment must independently enforce exclusive writer access.

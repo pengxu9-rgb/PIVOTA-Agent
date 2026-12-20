@@ -27,7 +27,7 @@ function fakeQuery(sql) {
   if (text.includes('affected_refs')) return { rows: [{ ref: 'm1:1', product_key: 'pk1' }] };
   if (text.includes('jsonb_agg')) {
     return { rows: [{ product_key: 'pk1', merchant_id: 'm1', source_product_id: '1',
-      source_listing_ref: 'm1:1', title: 'Item', offers: [] }] };
+      source_listing_ref: 'm1:1', sellable_item_group_id: 'g', authority_source_id: 'src', title: 'Item', offers: [{ offer_id: 'o' }] }] };
   }
   if (text.includes('INSERT INTO commerce_index_search_memberships')) return { rows: [{ source_ref: 'm1:1', document_id: 'sellable:g' }] };
   if (text.includes('SELECT job_id FROM commerce_index_publication_jobs')) return { rows: [{ job_id: 'j1' }] };
@@ -38,8 +38,10 @@ function fakeQuery(sql) {
 describe('drain -> backfill market', () => {
   const guard = 'CATALOG_SERVING_INDEX_DRAIN_ONLY';
   const indexName = 'CATALOG_SERVING_INDEX_NAME';
+  const url = 'CATALOG_SERVING_INDEX_WRITER_BASE_URL';
+  const key = 'CATALOG_SERVING_INDEX_WRITER_API_KEY';
   const saved = { flag: process.env[FLAG], apply: process.env[drain.APPLY_ENV],
-    guard: process.env[guard], name: process.env[indexName] };
+    guard: process.env[guard], name: process.env[indexName], url: process.env[url], key: process.env[key] };
   beforeEach(() => {
     query.mockReset().mockImplementation(async (sql) => fakeQuery(sql));
     buildStrictPublicationDocs.mockReset().mockImplementation(async (options) => {
@@ -54,14 +56,16 @@ describe('drain -> backfill market', () => {
     process.env[drain.APPLY_ENV] = 'true';
     process.env[guard] = '1';
     process.env[indexName] = 'i';
+    process.env[url] = 'https://writer.invalid';
+    process.env[key] = 'fixture-key';
   });
   afterEach(() => {
-    for (const [key, value] of [[FLAG, saved.flag], [drain.APPLY_ENV, saved.apply], [guard, saved.guard], [indexName, saved.name]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    for (const [setting, value] of [[FLAG, saved.flag], [drain.APPLY_ENV, saved.apply], [guard, saved.guard], [indexName, saved.name], [url, saved.url], [key, saved.key]]) {
+      if (value === undefined) delete process.env[setting]; else process.env[setting] = value;
     }
   });
 
-  test.each([guard, indexName])('require %s before claiming', async key => {
+  test.each([guard, indexName, url, key])('require %s before claiming', async key => {
     delete process.env[key];
     await expect(drain.main([], { acquire })).rejects.toThrow(/exclusive HTTPS index/);
     expect(query).not.toHaveBeenCalled();

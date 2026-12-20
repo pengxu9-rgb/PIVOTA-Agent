@@ -39,7 +39,7 @@ suite('catalog authority with PostgreSQL snapshots', () => {
         AS 'SELECT 1::bigint FROM excluded WHERE kind = ''row'' LIMIT 1';
       CREATE FUNCTION pg_temp.seller_exclusion_for_offer(text,jsonb,text,text,text) RETURNS bigint LANGUAGE sql
         AS 'SELECT 1::bigint FROM excluded WHERE kind = ''offer'' LIMIT 1';
-      CREATE TEMP TABLE commerce_index_publication_jobs(target text,status text);
+      CREATE TEMP TABLE commerce_index_publication_jobs(target text,status text,error_message text);
       CREATE TEMP TABLE commerce_index_search_memberships(source_ref text, document_id text);
       CREATE TEMP TABLE commerce_index_sources(source_id text, merchant_id text,provider text,
          integration_layer text,status text,capabilities_json jsonb,consent_ref text);
@@ -132,9 +132,49 @@ suite('catalog authority with PostgreSQL snapshots', () => {
     "UPDATE catalog_offers SET excluded_by_admission_id=1",
     "UPDATE catalog_skus SET suppressed_at=now()",
     "INSERT INTO commerce_index_publication_jobs VALUES ('search_index','processing')",
+    "INSERT INTO commerce_index_publication_jobs VALUES ('search_index','failed','search_dispatched_v2:unknown')",
+    "INSERT INTO commerce_index_publication_jobs VALUES ('search_index','pending','search_publication_unconfirmed')",
     "INSERT INTO catalog_offers SELECT 'x'||n,sku_key,merchant_id,product_key,availability,inventory_quantity,currency,list_price,merchant_effective_price,offer_payload,market FROM catalog_offers CROSS JOIN generate_series(1,16) n WHERE offer_id='o'",
   ])('withholds stale or unverified candidates (%s)', async mutation => {
     await run(mutation);
+    await expect(read()).rejects.toThrow('authority');
+  });
+
+  test('an explicitly removed sibling absent from both documents stays excluded until reinstatement', async () => {
+    await run(`INSERT INTO catalog_products (product_key, merchant_id, platform, source_product_id, product_payload, suppressed_at)
+        VALUES ('s','m','shopify','2','{"market":"US"}',now());
+      INSERT INTO pdp_identity_listing VALUES ('m:2','m','2',true,false,'approved','g');
+      UPDATE catalog_products SET source_ref='2', source_domain='fixture.example' WHERE product_key='s';`);
+    await expect(read()).resolves.toMatchObject([{ doc_id: 'sellable:g', default_offer_id: 'o' }]);
+    await run("UPDATE catalog_products SET suppressed_at=NULL WHERE product_key='s'");
+    await expect(read()).rejects.toThrow('authority');
+  });
+
+  test.each(['catalog_offers', 'catalog_skus'])
+  ('removed sibling with a proven final suppression in %s is rechecked on every read', async table => {
+    await run(`INSERT INTO catalog_products VALUES ('s','m','shopify','2','{"market":"US"}');
+      INSERT INTO pdp_identity_listing VALUES ('m:2','m','2',true,false,'approved','g');
+      INSERT INTO catalog_skus VALUES ('sku2','m','s');
+      INSERT INTO catalog_offers VALUES ('o2','sku2','m','s','in_stock',1,'USD',3,3,'{}','US',NULL);
+      INSERT INTO catalog_row_trust VALUES ('product','s','public','m:2');
+      UPDATE ${table} SET suppressed_at=now() WHERE product_key='s'`);
+    await run(lifecycle);
+    await expect(read()).resolves.toMatchObject([{ doc_id: 'sellable:g', default_offer_id: 'o' }]);
+    await run("INSERT INTO commerce_index_search_memberships VALUES ('m:2','sellable:g')");
+    await expect(read()).rejects.toThrow('authority');
+    await run("UPDATE commerce_index_search_memberships SET document_id='sellable:foreign' WHERE source_ref='m:2'");
+    await expect(read()).rejects.toThrow('authority');
+    await run("DELETE FROM commerce_index_search_memberships WHERE source_ref='m:2'");
+    await run(`UPDATE ${table} SET suppressed_at=NULL WHERE product_key='s'`);
+    await expect(read()).rejects.toThrow('authority');
+  });
+
+  test('suppressed sibling with a durable membership still prevents use of the remaining hit', async () => {
+    await run(`INSERT INTO catalog_products (product_key, merchant_id, platform, source_product_id, product_payload, suppressed_at)
+        VALUES ('s','m','shopify','2','{"market":"US"}',now());
+      INSERT INTO pdp_identity_listing VALUES ('m:2','m','2',true,false,'approved','g');
+      INSERT INTO commerce_index_search_memberships VALUES ('m:2', 'sellable:g');
+      UPDATE catalog_products SET source_ref='2', source_domain='fixture.example' WHERE product_key='s';`);
     await expect(read()).rejects.toThrow('authority');
   });
 
@@ -223,6 +263,8 @@ suite('catalog authority with PostgreSQL snapshots', () => {
 
   test.each([
     "UPDATE commerce_index_sources SET consent_ref=NULL",
+    "UPDATE catalog_offers SET suppressed_at=now()",
+    "UPDATE catalog_skus SET suppressed_at=now()",
     "UPDATE commerce_index_sources SET status='disabled'; DELETE FROM commerce_index_search_memberships",
     "UPDATE catalog_products SET excluded_by_admission_id=1",
     "UPDATE commerce_index_sources SET status='disabled',source_kind='payment_orchestration'",

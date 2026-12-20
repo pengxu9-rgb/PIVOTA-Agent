@@ -95,6 +95,8 @@ These controls are independent of agent enrollment. Production values have not b
 | Setting | Default | Scope |
 |---|---|---|
 | `COMMERCE_INDEX_SEARCH_PUBLICATION_APPLY` | Off | Existing switch for the search drain. No claim without the additional prerequisites in the [publication runbook](../discovery-index-integrity.md). |
+| `CATALOG_SERVING_INDEX_WRITER_BASE_URL` | Absent | Canonical dedicated HTTPS origin for the exclusive search drain. No fallback to read settings. |
+| `CATALOG_SERVING_INDEX_WRITER_API_KEY` | Absent | Secret reference bound exclusively to the search writer. Reuse of a configured read key is refused. |
 | `CATALOG_SERVING_INDEX_DRAIN_ONLY` | Off | Set to `1` for the exclusive drain. Blocks unconditional admin and CLI writes in every process where set. A separate writer credential boundary is also required. |
 
 ## Reading this table before a launch decision

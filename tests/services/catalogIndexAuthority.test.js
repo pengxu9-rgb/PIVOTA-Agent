@@ -145,3 +145,29 @@ describe('withdrawal scope, compare-and-swap and ambiguity', () => {
     expect(post.mock.calls[1][2]).toMatchObject({maxRedirects:0,proxy:false,timeout:2000});
   });
 });
+
+describe('non-exhaustive authority results require an explicit partial-aware caller', () => {
+  const { revalidateCatalogPage } = require('../../src/services/catalogIndexAuthority');
+  const second = { ...row, gid: 'other', ref: 'm:b', source_ref: 'm:b', document_id: 'sellable:other',
+    product_key: 'other', offers: [{ ...row.offers[0], offer_id: 'other' }] };
+  const other = { ...hit, doc_id: 'sellable:other', sellable_item_group_id: 'other',
+    source_refs: ['m:b'], default_offer_id: 'other' };
+  const readPage = (items, rows) => revalidateCatalogPage({ items, market: 'US', run: async () => ({ rows }) });
+
+  test('only the stale item is withheld, the page is explicitly partial, and the strict oracle still rejects', async () => {
+    const stale = { ...other, price_min: 1 };
+    await expect(readPage([stale, hit], [row, second])).resolves.toMatchObject({
+      partial: true, withheld: 1, items: [{ doc_id: hit.doc_id }],
+    });
+    await expect(read([stale, hit], [row, second])).rejects.toThrow('authority');
+    await expect(readPage([stale], [second])).resolves.toEqual({ items: [], partial: true, withheld: 1 });
+  });
+
+  test('missing identities, duplicate offers or a failed SQL operation are not per-item failures', async () => {
+    const items = [hit, other];
+    await expect(readPage(items, [row])).rejects.toThrow('authority');
+    await expect(readPage(items, [row, { ...second, offers: row.offers }])).rejects.toThrow('authority');
+    await expect(revalidateCatalogPage({ items, market: 'US', run: async () => { throw new Error('offline'); } }))
+      .rejects.toThrow('offline');
+  });
+});
