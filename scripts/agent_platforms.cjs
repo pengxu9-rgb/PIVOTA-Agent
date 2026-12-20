@@ -4,18 +4,22 @@
 // passwords, sends credentials to a platform, submits a listing or invokes writes.
 const fs = require('node:fs');
 const path = require('node:path');
+const { isStorefrontSelection } = require('../src/services/storefrontProduct');
 const hosts = Object.freeze({
   chatgpt: ['ChatGPT', 'Plugin submission', 'https://developers.openai.com/plugins/deploy/submission'],
   claude: ['Claude', 'Remote connector review', 'https://claude.com/changelog/claude-directory-submission-portal'],
   grok: ['Grok Bot', 'Private MCP integration', 'https://docs.grok.com/grok-bot/mcp'],
   gemini: ['Gemini', 'Connected Apps Developer Mode', 'https://developers.google.com/connected-apps/mcp/dev-mode/usage'],
-  muse: ['Meta AI / Muse Spark', 'Partner access required. Consumer connector distribution unverified.', 'https://ai.meta.com/blog/introducing-muse-spark-meta-model-api'],
+  muse: ['Meta AI Connectors', 'Early access via MCP or API. Confirm access to the MCP route before review.', 'https://developers.meta.com/blog/meta-connect-recap/'],
   chance: ['Chance.ai', 'Direct partner sandbox. Verify the partner JWT issuer before production.', null],
   custom: ['Approved partner', 'Private integration review', null],
 });
 const fixture = Object.freeze({
   product_url: 'https://shop.example/products/sample',
   market_country: 'US', variant_id: 'sample-1',
+});
+const sandboxFixture = Object.freeze({
+  merchant_id: 'sample_merchant', product_id: 'sig_' + '0'.repeat(32),
 });
 const catalog = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives', 'recommend_products',
   'get_intel', 'read_storefront_product']);
@@ -25,15 +29,18 @@ function check(ok) {
 }
 
 function draft(id) {
-  check(Object.hasOwn(hosts, id));
+  check(typeof id === 'string' && Object.hasOwn(hosts, id));
   const [host, channel, reference] = hosts[id];
   return {
     host, channel, reference, status: 'draft', name: 'Pivota product lookup',
-    summary: 'Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.',
+    summary: id === 'chance'
+      ? 'Look up one copied sandbox catalog product. Live storefront data and purchases are unavailable in this review.'
+      : 'Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.',
     endpoint: id === 'chance' ? 'https://sandbox.mcp.pivota.cc/mcp' : 'https://commerce.mcp.pivota.cc/mcp',
     auth: id === 'chance' ? 'Dedicated agent key and verified buyer JWT' : 'Dedicated confidential OAuth client with S256 PKCE',
     permission: id === 'chance' ? 'review' : 'pivota.discovery',
-    tool: 'read_storefront_product', sample: fixture,
+    tool: id === 'chance' ? 'get_product' : 'read_storefront_product',
+    sample: id === 'chance' ? sandboxFixture : fixture,
     reviewer: 'Use a separate signed-in test account with a time-limited review grant. Never use a payment method.',
     privacy: 'See README.md for the data disclosure and required operator sign-off.',
     before_submission: ['Host access and exact callback or partner issuer confirmed', 'Distinct account and credential provisioned',
@@ -58,7 +65,7 @@ function plan(registrations) {
     if (client === null) {
       check(slot === null && ['chance','custom'].includes(host));
     } else {
-      check(typeof client === 'string' && /^mcpc_[A-Za-z0-9_-]{1,120}$/.test(client) && !ids.has(client));
+      check(host !== 'chance' && typeof client === 'string' && /^mcpc_[A-Za-z0-9_-]{1,120}$/.test(client) && !ids.has(client));
       ids.add(client);
       if (slot === null) {
         check(host === 'chatgpt' && !slots.has(null));
@@ -77,33 +84,56 @@ function plan(registrations) {
     MCP_CALLER_LIMITS_OVERRIDES_JSON: overrides, required_key_slots: bindings };
 }
 
-function verifiedCase(item) {
-  check(item && Object.keys(item).sort().join(',') === 'market_country,product_url,variant_id');
-  const url = new URL(item.product_url);
-  check(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
-    item.market_country === 'US' && typeof item.variant_id === 'string' && item.variant_id.trim());
-  return item;
+function verifiedCase(host, item) {
+  check(item && typeof item === 'object' && !Array.isArray(item));
+  if (host === 'chance') {
+    check(Object.keys(item).sort().join(',') === 'merchant_id,product_id' &&
+      typeof item.merchant_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(item.merchant_id) &&
+      typeof item.product_id === 'string' && /^sig_[a-f0-9]{32}$/.test(item.product_id));
+  } else {
+    check(Object.keys(item).sort().join(',') === 'market_country,product_url,variant_id');
+    const match = typeof item.product_url === 'string' && /^https:\/\/([a-z0-9.-]+)(\/.*)$/.exec(item.product_url);
+    check(match && match[0] === item.product_url && /\.[a-z]{2,}$/.test(match[1]) &&
+      match[1].split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s)) &&
+      item.market_country === 'US' && isStorefrontSelection(match[2], item.variant_id));
+  }
+  return Object.freeze({ ...item });
 }
 
-function verify(host, names, read, item = fixture) {
-  verifiedCase(item);
-  check(Object.hasOwn(hosts, host) && Array.isArray(names) && names.includes('read_storefront_product'));
-  check(names.every(name => catalog.has(name)));
+function inventory(host, names) {
+  const { tool } = draft(host);
+  check(Array.isArray(names) && names.length <= catalog.size && new Set(names).size === names.length &&
+    names.includes(tool) && names.every(name => catalog.has(name)));
+  // The sandbox cannot read an arbitrary live URL, even for a reviewer.
+  if (host === 'chance') check(!names.includes('read_storefront_product'));
+  return tool;
+}
+
+function verify(host, names, read, item = draft(host).sample) {
+  verifiedCase(host, item);
+  inventory(host, names);
   const p = read?.product;
-  check(read?.readable === true && read.can_start_purchase === false && read.payment_readiness === 'not_checked' &&
-    read.checkout_readiness === 'not_checked' && p?.product_url === item.product_url && p.variant_id === item.variant_id &&
-    p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) && p.observed_price_minor > 0);
+  check(p && !read.isError && !read.error && read.can_start_purchase !== true);
+  if (host === 'chance') {
+    check(read.sandbox === true && p.product_id === item.product_id && p.merchant_id === item.merchant_id);
+  } else {
+    check(read.readable === true && read.can_start_purchase === false && read.payment_readiness === 'not_checked' &&
+      read.checkout_readiness === 'not_checked' && !read.sandbox && !read.cached_observation &&
+      !Object.hasOwn(p, 'observation_age_seconds') && p.product_url === item.product_url && p.variant_id === item.variant_id &&
+      p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) &&
+      p.observed_price_minor > 0 && p.observed_price_minor <= 9999999999);
+  }
   return { host, discovery: true, read: true, purchases: false };
 }
 
 // Bind this adapter to the host's actual signed-in tool inventory and invoker.
 // A direct MCP probe alone cannot attest that the host surfaced the connector.
-async function runHost(host, adapter, item = fixture) {
-  check(Object.hasOwn(hosts, host));
+async function runHost(host, adapter, item = draft(host).sample) {
+  const args = verifiedCase(host, item);
   const names = await adapter.list();
-  check(Array.isArray(names) && names.includes('read_storefront_product') && names.every(n => catalog.has(n)));
-  const result = await adapter.call('read_storefront_product', verifiedCase(item));
-  return verify(host, names, result, item);
+  const tool = inventory(host, names);
+  const result = await adapter.call(tool, args);
+  return verify(host, names, result, args);
 }
 
 if (require.main === module) {

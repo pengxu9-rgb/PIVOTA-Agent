@@ -1,0 +1,210 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { draft, hosts, plan, runHost } = require('../scripts/agent_platforms.cjs');
+const { reviewCapture } = require('../scripts/agent_host_readiness.cjs');
+const policy = require('../src/services/mcpPlatformPolicy');
+
+const since = '2026-01-01T00:00:00.000Z';
+const now = Date.parse(since) + 10000;
+const storefront = { product_url: 'https://store.sample.shop/products/example', variant_id: '123', market_country: 'US' };
+const catalog = { merchant_id: 'fixture_seller', product_id: 'sig_' + 'a'.repeat(32) };
+
+function capture(host) {
+  const { tool, endpoint } = draft(host);
+  const sandbox = host === 'chance';
+  return {
+    host, endpoint, source: 'signed_in_host', auth: sandbox ? 'verified_partner_jwt' : 'pivota.discovery',
+    ...(host === 'muse' ? { mcp_early_access_confirmed: true } : {}),
+    events: ['initialize', 'notifications/initialized', 'tools/list', tool].map((tool, i) => ({
+      platform: host, tool, mode: 'review', decision: 'allow', at: new Date(Date.parse(since) + i * 1000).toISOString(),
+    })),
+    names: ['search_catalog', tool], item: sandbox ? { ...catalog } : { ...storefront },
+    read: sandbox ? { sandbox: true, product: { ...catalog } } : {
+      readable: true, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
+      product: { product_url: storefront.product_url, variant_id: storefront.variant_id, merchant_domain: 'store.sample.shop',
+        currency: 'USD', market: 'US', available: false, observed_price_minor: 101, source: 'ucp' },
+    },
+  };
+}
+
+for (const host of Object.keys(hosts)) {
+  test(host + ' requires a scoped signed-in observation and emits a minimal receipt', () => {
+    const input = capture(host);
+    const receipt = reviewCapture(host, since, input, now);
+    assert.deepEqual(receipt, {
+      host, environment: host === 'chance' ? 'sandbox' : 'production', mode: 'review',
+      initialized_at: since, observed_at: input.events[3].at, tool: draft(host).tool, inventory_size: 2,
+      read_only: true, purchases: false, evidence: 'content_validated', provenance: 'requires_operator_review',
+    });
+    for (const mutate of [
+      r => { r.source = 'direct_mcp'; },
+      r => { r.host = 'other'; },
+      r => { r.endpoint = 'https://other.example/mcp'; },
+      r => { r.events[0].platform = 'other'; },
+      r => { r.events[0].at = '2025-12-31T23:59:59.000Z'; },
+      r => { r.events[1].at = '2026-01-01T00:00:09.000Z'; },
+      r => { r.events[2].mode = 'pilot_open'; },
+      r => { r.events[2].decision = 'deny'; },
+      r => { r.events[3].at = '2026-01-02T00:00:00.000Z'; },
+      r => { r.events.pop(); },
+      r => { r.events[0].tool = 'other'; },
+      r => { r.names.push('get_order'); },
+      r => { r.names.push('prepare_purchase'); },
+      r => { r.names.push('search_catalog'); },
+      r => { r.names.pop(); },
+      r => { r.events[1].agent = 'private_field'; },
+      r => { r.read.note = 'private_field'; },
+      r => { r.item.extra = 'private_field'; },
+      r => { r.read.product.extra = 'private_field'; },
+    ]) {
+      const data = capture(host);
+      mutate(data);
+      assert.throws(() => reviewCapture(host, since, data, now), undefined, String(mutate));
+    }
+  });
+}
+
+test('the platform route, exact product, observation freshness and scope must agree', () => {
+  for (const mutate of [
+    r => { r.mcp_early_access_confirmed = false; },
+    r => { r.auth = 'verified_partner_jwt'; },
+    r => { r.read.cached_observation = true; },
+    r => { r.read.product.observation_age_seconds = 30; },
+    r => { r.read.product.merchant_domain = 'other.shop'; },
+    r => { r.read.product.variant_id = '124'; },
+    r => { r.read.product.currency = 'CAD'; },
+    r => { r.read.product.available = 'unknown'; },
+    r => { r.read.product.source = 'unknown'; },
+    r => { r.read.product.observed_price_minor = 0; },
+    r => { r.read.payment_readiness = 'ready'; },
+    r => { r.read.can_start_purchase = true; },
+    r => { r.read.product.product_url = r.item.product_url += '?ref=private'; },
+    r => { r.item = draft('muse').sample; Object.assign(r.read.product, {
+      product_url: r.item.product_url, variant_id: r.item.variant_id, merchant_domain: 'shop.example',
+    }); },
+  ]) {
+    const input = capture('muse');
+    mutate(input);
+    assert.throws(() => reviewCapture('muse', since, input, now), undefined, String(mutate));
+  }
+  const input = capture('gemini');
+  input.auth = 'pivota.checkout';
+  assert.equal(reviewCapture('gemini', since, input, now).purchases, false);
+  input.events.forEach(e => { e.mode = 'discovery'; });
+  assert.throws(() => reviewCapture('gemini', since, input, now));
+  input.auth = 'pivota.discovery';
+  assert.equal(reviewCapture('gemini', since, input, now).mode, 'discovery');
+});
+
+test('sandbox requires a verified direct review and matching marked seller and product', async () => {
+  for (const mutate of [
+    r => { r.auth = 'pivota.discovery'; },
+    r => { r.events.forEach(e => { e.mode = 'discovery'; }); },
+    r => { r.read.sandbox = false; },
+    r => { r.read.product.merchant_id = 'other'; },
+    r => { r.read.product.product_id = 'sig_' + 'b'.repeat(32); },
+    r => { r.item = r.read.product = draft('chance').sample; },
+    r => { r.names.push('read_storefront_product'); },
+  ]) {
+    const input = capture('chance');
+    mutate(input);
+    assert.throws(() => reviewCapture('chance', since, input, now), undefined, String(mutate));
+  }
+  assert.throws(() => plan([['chance', 'a', 'mcpc_a', 'PARTNER', 12]]));
+  let calls = 0;
+  for (const names of [['read_storefront_product'], ['get_product', 'start_purchase']]) {
+    await assert.rejects(runHost('chance', { list: () => names, call() { calls++; } }, catalog));
+  }
+  assert.equal(calls, 0);
+});
+
+function reviewer(host) {
+  const direct = host === 'chance';
+  const agent = 'test_' + host;
+  const client = direct ? null : 'mcpc_' + host;
+  const settings = plan([[host, agent, client, direct ? null : host.toUpperCase(), 30]]);
+  const claims = { iss: 'https://issuer.example', sub: 'example_subject' };
+  const digest = createHash('sha256').update(JSON.stringify(
+    ['review-v1', agent, claims.iss, client || 'direct', claims.sub])).digest('hex');
+  const expiry = now + 60000;
+  const env = {
+    MCP_AGENT_ROLLOUT_JSON: JSON.stringify(settings.MCP_AGENT_ROLLOUT_JSON),
+    MCP_PURCHASE_CLIENTS_JSON: JSON.stringify(settings.MCP_PURCHASE_CLIENTS_JSON),
+    MCP_REVIEWERS_JSON: JSON.stringify([[digest, now / 1000 - 1, expiry / 1000, true]]),
+  };
+  const get = (at, valid = true) => direct
+    ? policy.partnerAccess(agent, { claims, agent_id: agent, identity_diagnostics: {
+      verified: valid, issuer_binding: { agent_id: agent, iss: claims.iss },
+    } }, env, at)
+    : policy.access({ mode: 'oauth', claims: { ...claims, client_id: client, scope: 'pivota.discovery',
+      ...(!valid && { sub: 'another_subject' }) } }, env, at);
+  return { active: get(now), expired: get(expiry), invalid: get(now, false) };
+}
+
+test('review settings use the actual policy and stale write names are denied across hosts', () => {
+  const log = { info() {} };
+  for (const host of Object.keys(hosts)) {
+    const { active, expired, invalid } = reviewer(host);
+    const invoke = (profile, name) => policy.admit(profile, { method: 'tools/call', params: { name } }, 'mcp', log, now);
+    assert.equal(active.platform, host);
+    assert.equal(active.mode, 'review');
+    assert.equal(invoke(active, draft(host).tool), null);
+    for (const denied of [expired, invalid]) assert.equal(invoke(denied, draft(host).tool), 'deny');
+    for (const name of ['prepare_purchase', 'start_purchase', 'list_recent_orders', 'create_checkout_session']) {
+      assert.equal(invoke(active, name), 'deny');
+    }
+  }
+});
+
+test('real sandbox commerce inventory exposes the catalog read, with both response markers', async t => {
+  const original = process.env;
+  process.env = { ...original, PIVOTA_ENV: 'sandbox', AGENPAZ_PRODUCT_READ_ENABLED: '1',
+    AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1' };
+  t.after(() => { process.env = original; });
+  const { createCommerceToolSurface } = await import('../mcp-server/src/commerceToolSurface.js');
+  const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
+  const calls = [];
+  const surface = createCommerceToolSurface({
+    async execute(op, params) {
+      calls.push(op.id || op);
+      return { status: 'success', product: { ...params.payload.product, price: 1.23, currency: 'USD' } };
+    },
+  }, { cache: false, orchestratedPurchase: { createClient: {
+    preparePurchase() { assert.fail('sandbox storefront reads must remain gated'); },
+  } } });
+  const adapter = createRemoteMcpAdapter(surface, { authenticate: () => ({ sessionContext: {} }) });
+  const profile = reviewer('chance').active;
+  const rpc = async (method, params) => {
+    const body = { jsonrpc: '2.0', id: 1, method, params };
+    assert.equal(policy.admit(profile, body, 'mcp', { info() {} }, now), null);
+    const response = await adapter.handleJsonRpc({ headers: {}, body });
+    return policy.filter(response, profile).body.result;
+  };
+  const result = await runHost('chance', {
+    async list() { return (await rpc('tools/list', {})).tools.map(t => t.name); },
+    async call(name, args) {
+      const out = await rpc('tools/call', { name, arguments: args });
+      assert.equal(out._meta.sandbox, true);
+      return JSON.parse(out.content[0].text);
+    },
+  }, catalog);
+  assert.equal(result.read, true);
+  assert.deepEqual(calls, ['get_product']);
+});
+
+test('CLI never echoes rejected input and emits no product or identity data', () => {
+  const run = record => spawnSync(process.execPath, [require.resolve('../scripts/agent_host_readiness.cjs'),
+    'claude', since], { input: JSON.stringify(record), encoding: 'utf8' });
+  const input = capture('claude');
+  const ok = run(input);
+  assert.equal(ok.status, 0);
+  assert.equal(JSON.parse(ok.stdout).evidence, 'content_validated');
+  assert.doesNotMatch(ok.stdout, /sample.shop|product_url|variant_id|merchant_id|price_minor|MCP_/);
+  const invalid = run({ ...input, extra: 'must_never_appear' });
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, '');
+  assert.doesNotMatch(invalid.stderr, /must_never_appear/);
+});

@@ -8,16 +8,17 @@ test('host driver allows a single read, rejects unexpected actions and wrong var
   for (const id of Object.keys(hosts)) {
     assert.deepEqual(require('../docs/agent-platforms/' + id + '.json'), draft(id));
     const calls = [];
-    const read = { readable: true, can_start_purchase: false, checkout_readiness: 'not_checked',
+    const { tool, sample } = draft(id);
+    const read = id === 'chance' ? { sandbox: true, product: { ...sample } } : { readable: true, can_start_purchase: false, checkout_readiness: 'not_checked',
       payment_readiness: 'not_checked', product: { ...fixture, currency: 'USD', market: 'US', observed_price_minor: 974 } };
     const adapter = {
-      list: async () => ['read_storefront_product'],
-      call: async (name, args) => { calls.push(name); assert.deepEqual(args, fixture); return read; },
+      list: async () => [tool],
+      call: async (name, args) => { calls.push(name); assert.deepEqual(args, sample); return read; },
     };
     assert.equal((await runHost(id, adapter)).read, true);
-    await assert.rejects(runHost(id, { ...adapter, list: () => ['read_storefront_product','start_purchase'] }));
-    assert.deepEqual(calls, ['read_storefront_product']);
-    read.product.variant_id = '200389';
+    await assert.rejects(runHost(id, { ...adapter, list: () => [tool,'start_purchase'] }));
+    assert.deepEqual(calls, [tool]);
+    read.product[id === 'chance' ? 'product_id' : 'variant_id'] = '200389';
     await assert.rejects(runHost(id, adapter));
   }
 });

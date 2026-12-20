@@ -1,7 +1,7 @@
 {
-  "host": "Meta AI / Muse Spark",
-  "channel": "Partner access required. Consumer connector distribution unverified.",
-  "reference": "https://ai.meta.com/blog/introducing-muse-spark-meta-model-api",
+  "host": "Meta AI Connectors",
+  "channel": "Early access via MCP or API. Confirm access to the MCP route before review.",
+  "reference": "https://developers.meta.com/blog/meta-connect-recap/",
   "status": "draft",
   "name": "Pivota product lookup",
   "summary": "Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.",
