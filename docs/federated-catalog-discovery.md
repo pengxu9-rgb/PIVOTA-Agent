@@ -46,3 +46,9 @@ The new decision requires evidence from the current invocation. Explicit beauty 
 The optional `catalog_read_timing` event records bounded primary and secondary phase timings, the phase that exhausted its time and whether a redundant expansion was skipped. It carries no query or buyer data. Spans can overlap. With general catalog routing enabled, typed catalog failures carry the same buyer guidance and retry classification in text and structured content. With routing off, the original text-only wire is unchanged. Verify how each host displays the result separately.
 
 A phrase inside a longer title is a ranking hint only. A code can precede or follow the title. A shade name and code must belong to the same available option. Preserve the inferred hard constraints even when an exact name needs no category conversation. A negative result requires an explicit total or end of pagination from the original upstream page. A continuation, conflicting count, or partial page cannot prove a miss. A scoped clarification never returns unscoped items or triggers a second source.
+
+## Activation checks for titles and scoped searches
+
+An exact title containing a shade code can establish a listing match when a sellable variant has only a neutral default, size or matching shade label. A conflicting code or a different supplied shade name disqualifies that variant. This never identifies an option for purchase. A brand and descriptive terms alone cannot remove existing results, even on a terminal page.
+
+A search quality contract continues to prohibit supplemental requests. For a store or brand constraint, return a scoped clarification without unrelated primary products. Preserve explicit access, timeout and capacity errors across native and UCP responses. No source enrollment or discovery flag changes with this patch.

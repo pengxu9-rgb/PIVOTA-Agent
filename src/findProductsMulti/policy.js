@@ -5980,11 +5980,15 @@ function applyFindProductsMultiPolicy({
   // A nonmatching page may lose irrelevant rows during domain filtering.
   // Never reinterpret a *filtered-out exact hit*, an entirely suppressed
   // page or an unpriced row as evidence the requested product is missing.
-  const specificMiss = precise && exhaustedCatalogPage && currency && !namedMatch && Array.isArray(response?.products) &&
+  // Brand plus descriptors can guide a lookup but cannot disprove an
+  // existing listing. Require an explicit code, model or scale before
+  // discarding nonempty rows. Keep the ordinary policy for descriptive hits.
+  const canNarrow = precise && (before === 0 || specificProductText(rawQuery));
+  const specificMiss = canNarrow && exhaustedCatalogPage && currency && !namedMatch && Array.isArray(response?.products) &&
     (response.status === 'success' || response.success === true) &&
     (before === 0 ? !Number(response.total) : eligible.length > 0 && list.every(row =>
       eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row)));
-  if (precise && (namedMatch || specificMiss)) filtered = matches;
+  if (canNarrow && (namedMatch || specificMiss)) filtered = matches;
   const scenarioDerivedAnchorActive =
     SEARCH_SCENARIO_ANCHOR_MODE === 'derived' &&
     ['scenario', 'mission'].includes(String(queryClass || ''));
