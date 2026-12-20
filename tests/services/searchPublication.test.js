@@ -53,6 +53,8 @@ test.each([
   rows => { rows[0]._primary_term = 0; }, rows => { rows[0]._seq_no = null; },
   rows => { rows[0]._source.source_refs = ['other:unknown']; },
   rows => { rows[0]._index = 'different'; },
+  rows => { rows[0]._source.source_refs = ['shop:one', 'shop:one']; },
+  rows => { rows[0]._source.publish_state = 'retired'; },
 ])('uncertain or out-of-scope prior state refuses the entire write', async changeRead => {
   const { run, writes } = fixture({ changeRead });
   await expect(run()).rejects.toThrow(/incomplete/);
@@ -63,6 +65,10 @@ test.each([
   body => { body.errors = true; }, body => body.items.pop(), body => body.items.reverse(),
   body => { body.items[0].index.status = 409; }, body => { body.items[1].create._shards.failed = 1; },
   body => { body.items[0].index._id = 'other'; },
+  body => { body.items[0].index._primary_term = 1; },
+  body => { body.items[0].index._seq_no = 41; },
+  body => { body.items[0].index._shards.successful = '1'; },
+  body => { body.error = {}; },
 ])('no prior document is retired on ambiguous or partial success', async changeReceipt => {
   const { run, writes } = fixture({ changeReceipt });
   await expect(run()).rejects.toThrow(/incomplete/);

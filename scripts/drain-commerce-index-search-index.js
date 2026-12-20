@@ -10,11 +10,12 @@
  * OpenSearch is disabled or the exact scoped rebuild fails.
  */
 
+const { isDeepStrictEqual } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { publishDocuments } = require('../src/services/searchPublication');
 const { closePool, query, withClient, markClientForDestroy } = require('../src/db');
 const {
-  backfillCatalogServingIndex,
+  buildStrictPublicationDocs,
   getCatalogServingIndexConfig,
 } = require('../src/services/catalogServingIndex');
 
@@ -40,8 +41,8 @@ function numberArg(value, fallback, { min = 1, max = 1000 } = {}) {
   return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.trunc(parsed))) : fallback;
 }
 
-function dedupe(values) {
-  return [...new Set((values || []).map((value) => String(value || '').trim()).filter(Boolean))];
+function exactKey(value) {
+  return typeof value === 'string' && value.length > 0 && value === value.trim();
 }
 
 function asObject(value) {
@@ -161,17 +162,23 @@ function requireExact(actual, expected, what) {
   }
 }
 
-async function verifyClaim({ jobIds, workerId }, run, finish = false) {
+async function verifyClaim({ jobIds, workerId, jobs }, run, finish = false) {
   // NOW() is the start of the transaction. Lease validity needs the wall clock.
   const filter = `target = 'search_index' AND job_id = ANY($1::text[]) AND status = 'processing'
-    AND claimed_by = $2 AND lease_until > clock_timestamp()`;
+    AND claimed_by = $2 AND error_message = 'search_publication_unconfirmed' AND lease_until > clock_timestamp()`;
   const sql = finish ? `UPDATE commerce_index_publication_jobs
     SET status = 'completed', error_message = NULL, published_at = clock_timestamp(),
         claimed_by = NULL, claimed_at = NULL, lease_until = NULL, updated_at = clock_timestamp()
-    WHERE ${filter} RETURNING job_id` :
-    `SELECT job_id FROM commerce_index_publication_jobs WHERE ${filter} FOR UPDATE`;
+    WHERE ${filter} RETURNING job_id, change_id, merchant_id, scope_json` :
+    `SELECT job_id, change_id, merchant_id, scope_json FROM commerce_index_publication_jobs WHERE ${filter} FOR UPDATE`;
   const result = await run(sql, [jobIds, workerId]);
   requireExact(result.rows.map(row => row.job_id), jobIds, 'lost or expired claim');
+  if (jobs) {
+    const claimed = new Map(jobs.map(job => [job.job_id, job]));
+    if (result.rows.some(row => !isDeepStrictEqual(row, claimed.get(row.job_id)))) {
+      throw new Error('Search publication claim scope changed');
+    }
+  }
 }
 
 async function resolveScopedProductKeys(jobs, run = query) {
@@ -194,8 +201,8 @@ async function resolveScopedProductKeys(jobs, run = query) {
     WHERE j.job_id = ANY($1::text[]) AND cp.suppressed_at IS NULL AND ${sourcePolicy}
     FOR SHARE OF cp, src, c`, [jobIds]);
   requireExact(result.rows.map(row => row.job_id), jobIds, 'unresolved or unauthorized job');
-  if (result.rows.some(row => !row.product_key)) throw new Error('Missing canonical product');
-  return dedupe(result.rows.map(row => row.product_key));
+  if (result.rows.some(row => !exactKey(row.product_key))) throw new Error('Missing canonical product');
+  return [...new Set(result.rows.map(row => row.product_key))];
 }
 
 // A split or merge can affect both the old and the new groups. Follow both
@@ -229,13 +236,18 @@ async function resolvePublishedMembershipRepair(initialKeys, run = query) {
       throw new Error('Unresolved or oversized publication group');
     }
     for (const row of rows) {
-      if (!row.product_key) throw new Error('Unresolved prior membership');
+      if (!exactKey(row.product_key)) throw new Error('Unresolved prior membership');
       keys.add(row.product_key);
-      if (row.document_id) prior.add(row.document_id);
+      if (row.document_id != null) {
+        if (!exactKey(row.document_id) || !/^sellable:\S/.test(row.document_id)) throw new Error('Invalid prior group');
+        prior.add(row.document_id);
+      }
     }
     if (before === keys.size) {
       requireExact(rows.map(row => row.product_key), [...keys], 'incomplete publication group');
-      return { productKeys: [...keys], priorDocumentIds: [...prior] };
+      const priorMemberships = rows.map(row => [row.ref, row.document_id ?? null])
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return { productKeys: [...keys], priorDocumentIds: [...prior], priorMemberships };
     }
     if (keys.size > MAX_LISTINGS) break;
   }
@@ -247,7 +259,8 @@ async function resolveGroupProductRows(productKeys, run = query, strict = false)
     SELECT cp.product_key, cp.merchant_id, cp.platform, cp.source_product_id,
            cp.title, cp.description, cp.brand, cp.product_type, cp.category,
            cp.canonical_url, cp.image_url, cp.product_payload, cp.content_key,
-           cp.pivota_signature_id, cp.updated_at, pil.source_listing_ref,
+           cp.pivota_signature_id, cp.updated_at, pil.source_listing_ref, src.source_id AS authority_source_id,
+           src.consent_ref AS authority_consent_ref,
            COALESCE((
              SELECT jsonb_agg(
                jsonb_build_object(
@@ -317,30 +330,77 @@ async function claimExclusive(workerId, limit, run) {
   return claimBatch({ workerId, limit }, run);
 }
 
-async function drain({ jobs, claim, config, run, httpClient, beforeWrite }) {
+// A committed processing claim is the durable fence. Every SQL phase borrows
+// its own client. Neither _mget nor either _bulk can hold a transaction or slot.
+async function transaction(acquire, begin, work) {
+  return acquire(async client => {
+    const run = client.query.bind(client);
+    await run(begin);
+    try {
+      await run("SET LOCAL lock_timeout = '1s'");
+      await run("SET LOCAL statement_timeout = '10s'");
+      await run("SET LOCAL idle_in_transaction_session_timeout = '20s'");
+      const result = await work(run);
+      await run('COMMIT');
+      return result;
+    } catch (error) {
+      try { await run('ROLLBACK'); } catch { markClientForDestroy(client); }
+      throw error;
+    }
+  });
+}
+
+async function preparePlan({ jobs, claim }, run) {
   await verifyClaim(claim, run);
   const keys = await resolveScopedProductKeys(jobs, run);
-  const { productKeys, priorDocumentIds } = await resolvePublishedMembershipRepair(keys, run);
+  const { productKeys, priorDocumentIds, priorMemberships } = await resolvePublishedMembershipRepair(keys, run);
   const rows = await resolveGroupProductRows(productKeys, run, true);
   const sourceRefs = rows.map(row => row.source_listing_ref);
-  const result = await backfillCatalogServingIndex({
-    limit: rows.length, includeNonPublic: true, refresh: true, strictPublication: true,
-    queryFn: run, ...(noDefaultMarketEnabled() ? { market: '*' } : {}),
-  }, {
-    fetchBackfillProductsFn: async () => buildSourceRows(rows, true),
-    bulkUpsertFn: docs => publishDocuments({
-      docs, priorDocumentIds, sourceRefs, config, httpClient,
-      verifyOwner: async () => { await verifyClaim(claim, run); beforeWrite(); },
-    }),
+  const docs = await buildStrictPublicationDocs({
+    sourceRows: buildSourceRows(rows, true), queryFn: run,
+    market: noDefaultMarketEnabled() ? '*' : 'US',
   });
-  const memberships = result.document_memberships;
-  if (result.source !== 'opensearch_compatible' || !Array.isArray(memberships)
-      || !memberships.length || result.indexed !== memberships.length) throw new Error('Incomplete index receipts');
+  const memberships = docs.map(({ doc_id, source_refs }) => ({ doc_id, source_refs }));
   requireExact(memberships.flatMap(entry => entry.source_refs), sourceRefs, 'source coverage');
-  await replacePublishedMemberships({ priorDocumentIds, memberships }, run);
-  await verifyClaim(claim, run, true);
-  return { claimed: jobs.length, completed: jobs.length, product_keys: productKeys,
-    indexed: result.indexed, stale_documents_retired: result.retired };
+  // Stable order for unordered SQL results. The strict builder consumes
+  // canonical rows ordered by product key and offers ordered by offer ID.
+  const sources = rows.map(row => [row.authority_source_id, row.authority_consent_ref]);
+  return { productKeys: productKeys.sort(), priorDocumentIds: priorDocumentIds.sort(),
+    docs, sourceRefs, sources, memberships, priorMemberships };
+}
+
+async function drain({ jobs, claim, config, acquire, httpClient, beforeWrite }) {
+  const snapshot = work => transaction(acquire, 'BEGIN ISOLATION LEVEL REPEATABLE READ', work);
+  const plan = await snapshot(run => preparePlan({ jobs, claim }, run));
+  const confirm = async run => {
+    const current = await preparePlan({ jobs, claim }, run);
+    if (!isDeepStrictEqual(plan, current)) throw new Error('Search publication snapshot changed');
+  };
+
+  const receipt = await publishDocuments({
+    docs: plan.docs, priorDocumentIds: plan.priorDocumentIds,
+    sourceRefs: plan.sourceRefs, config, httpClient,
+    verifyOwner: async () => {
+      // Check every replacement and retirement after reading remote versions.
+      // Releasing SQL leaves a race, so the final phase must prove the same
+      // inputs again. A change after dispatch is a hold, never a blind retry.
+      await snapshot(async run => { await confirm(run); await verifyClaim(claim, run); });
+      beforeWrite();
+    },
+  });
+  if (receipt.source !== 'opensearch_compatible' || receipt.indexed !== plan.docs.length) {
+    throw new Error('Incomplete index receipts');
+  }
+
+  return snapshot(async run => {
+    await confirm(run);
+    await replacePublishedMemberships({
+      priorDocumentIds: plan.priorDocumentIds, memberships: plan.memberships,
+    }, run);
+    await verifyClaim(claim, run, true);
+    return { claimed: jobs.length, completed: jobs.length, product_keys: plan.productKeys,
+      indexed: receipt.indexed, stale_documents_retired: receipt.retired };
+  });
 }
 
 async function main(argv = process.argv.slice(2), { acquire = withClient, httpClient } = {}) {
@@ -357,44 +417,31 @@ async function main(argv = process.argv.slice(2), { acquire = withClient, httpCl
   const prefix = argValue(argv, 'worker-id', 'search-ci').slice(0, 64);
   const workerId = `${prefix}-${randomUUID()}`;
   const limit = numberArg(argValue(argv, 'limit', '50'), 50, { min: 1, max: 500 });
-  return acquire(async client => {
-    const run = client.query.bind(client);
-    async function transaction(begin, fn) {
-      await run(begin);
-      try {
-        await run("SET LOCAL lock_timeout = '1s'");
-        await run("SET LOCAL statement_timeout = '10s'");
-        await run("SET LOCAL idle_in_transaction_session_timeout = '20s'");
-        const result = await fn();
-        await run('COMMIT');
-        return result;
-      } catch (error) {
-        try { await run('ROLLBACK'); } catch { markClientForDestroy(client); }
-        throw error;
-      }
-    }
-    const jobs = await transaction('BEGIN ISOLATION LEVEL READ COMMITTED', () => claimExclusive(workerId, limit, run));
-    if (!jobs) return { claimed: 0, completed: 0, busy: true };
-    if (!jobs.length) return { claimed: 0, completed: 0 };
-    const claim = { jobIds: jobs.map(job => job.job_id), workerId };
-    let possiblyWritten = false;
-    try {
-      return await transaction('BEGIN ISOLATION LEVEL REPEATABLE READ', () => drain({
-        jobs, claim, config, run, httpClient, beforeWrite: () => { possiblyWritten = true; },
-      }));
-    } catch (error) {
-      // Only known pre-write failures may be retried automatically. Failed
-      // jobs have their own single-item turn in oldest-update order.
-      if (!possiblyWritten) {
-        await run(`UPDATE commerce_index_publication_jobs SET status = 'pending',
+  const jobs = await transaction(acquire, 'BEGIN ISOLATION LEVEL READ COMMITTED',
+    run => claimExclusive(workerId, limit, run));
+  if (!jobs) return { claimed: 0, completed: 0, busy: true };
+  if (!jobs.length) return { claimed: 0, completed: 0 };
+  const claim = { jobIds: jobs.map(job => job.job_id), workerId, jobs };
+  let possiblyWritten = false;
+  try {
+    return await drain({ jobs, claim, config, acquire, httpClient,
+      beforeWrite: () => { possiblyWritten = true; } });
+  } catch (error) {
+    if (!possiblyWritten) {
+      // The first remote mutation was never attempted. Return only work still
+      // owned by this worker, without clearing another owner's barrier.
+      await transaction(acquire, 'BEGIN ISOLATION LEVEL READ COMMITTED', async run => {
+        await verifyClaim(claim, run);
+        const released = await run(`UPDATE commerce_index_publication_jobs SET status = 'pending',
             claimed_by = NULL, claimed_at = NULL, lease_until = NULL, updated_at = clock_timestamp(),
             error_message = 'search_preflight_failed'
           WHERE job_id = ANY($1::text[]) AND target = 'search_index' AND status = 'processing'
-            AND claimed_by = $2 AND lease_until > clock_timestamp()`, [claim.jobIds, workerId]);
-      }
-      throw error;
+            AND claimed_by = $2 AND lease_until > clock_timestamp() RETURNING job_id`, [claim.jobIds, workerId]);
+        requireExact(released.rows.map(row => row.job_id), claim.jobIds, 'incomplete preflight release');
+      });
     }
-  });
+    throw error;
+  }
 }
 
 if (require.main === module) {

@@ -91,7 +91,7 @@ async function publicationIdentities(rows, queryFn) {
   for (const row of rows) {
     const key = asString(row?.source_meta?.product_key);
     const ref = buildSourceListingRef({ merchantId: row?.merchant_id, productId: row?.product_id });
-    if (!key || !ref || products.has(key) || refs.has(ref)) {
+    if (!key || key !== row?.source_meta?.product_key || !ref || products.has(key) || refs.has(ref)) {
       throw new Error('Catalog publication has missing or ambiguous product keys');
     }
     products.set(key, row);
@@ -1277,6 +1277,24 @@ function buildCatalogServingBackfillDocs(
   return docs;
 }
 
+// Pure preparation with one scoped query. No side effects on the index or
+// queue. Only the drain can turn this plan into acknowledged publication.
+async function strictPublicationPlan({ sourceRows, queryFn, market, includeNonPublic = true, stats }) {
+  const identities = await publicationIdentities(sourceRows, queryFn);
+  const offerIds = new Set();
+  const canonical = sourceRows.map(row => publicationSource(row, market, offerIds));
+  const docs = buildCatalogServingBackfillDocs(canonical, {
+    identityRows: identities, includeNonPublic, market, stats,
+  });
+  requirePublicationCoverage(docs, identities);
+  applyPublicationOffers(docs, canonical);
+  return { docs, identityRows: identities };
+}
+
+async function buildStrictPublicationDocs(options) {
+  return (await strictPublicationPlan(options)).docs;
+}
+
 async function backfillCatalogServingIndex(
   {
     limit = 500,
@@ -1311,45 +1329,39 @@ async function backfillCatalogServingIndex(
     ...(typeof queryFn === 'function' ? { queryFn } : {}),
   });
   const publishing = strictPublication === true;
-  const trustedIdentities = publishing ? await publicationIdentities(rawSourceRows, queryFn) : null;
-  if (!publishing && typeof queryFn === 'function' && rawSourceRows.length > 0) {
-    try {
-      const eligibleSet = await fetchCatalogServingEligibleSourceSet(queryFn);
-      rawSourceRows = hydrateCatalogServingSourceRowsWithEligibility(rawSourceRows, eligibleSet);
-    } catch (err) {
-      logger.error(
-        {
-          event: 'catalog_serving_index_pipeline_state_hydration_failed',
-          error: err?.message || String(err),
-        },
-        'catalog serving index pipeline state hydration failed',
-      );
-    }
-  }
-  // The optional KB lookup only keys by product ID. Do not import another
-  // seller's summary into the strictly scoped publication.
-  const offerIds = new Set();
-  const sourceRows = publishing
-    ? rawSourceRows.map((row) => publicationSource(row, market, offerIds))
-    : await hydrateCatalogServingSourceRowsWithProductIntel(rawSourceRows, {
-        queryFn, env, productIntelSummariesResolverFn,
-      });
-  const identityRows = trustedIdentities || await identityRowsResolverFn({
-    sourceListingRefs: uniqStrings(sourceRows.map((row) =>
-      buildSourceListingRef({ merchantId: row?.merchant_id, productId: row?.product_id }),
-    ), 5000),
-    ...(typeof queryFn === 'function' ? { queryFn } : {}),
-  });
   const backfillStats = {};
-  const docs = buildCatalogServingBackfillDocs(sourceRows, {
-    identityRows,
-    includeNonPublic,
-    market,
-    stats: backfillStats,
-  });
+  let identityRows, docs;
   if (publishing) {
-    requirePublicationCoverage(docs, identityRows);
-    applyPublicationOffers(docs, sourceRows);
+    // Optional KB results are scoped by product ID alone. Keep them outside
+    // the strict writer so they cannot import a different seller's summary.
+    ({ docs, identityRows } = await strictPublicationPlan({
+      sourceRows: rawSourceRows, queryFn, market, includeNonPublic, stats: backfillStats,
+    }));
+  } else {
+    if (typeof queryFn === 'function' && rawSourceRows.length > 0) {
+      try {
+        const eligibleSet = await fetchCatalogServingEligibleSourceSet(queryFn);
+        rawSourceRows = hydrateCatalogServingSourceRowsWithEligibility(rawSourceRows, eligibleSet);
+      } catch (err) {
+        logger.error(
+          {
+            event: 'catalog_serving_index_pipeline_state_hydration_failed',
+            error: err?.message || String(err),
+          },
+          'catalog serving index pipeline state hydration failed',
+        );
+      }
+    }
+    const sourceRows = await hydrateCatalogServingSourceRowsWithProductIntel(rawSourceRows, {
+      queryFn, env, productIntelSummariesResolverFn,
+    });
+    identityRows = await identityRowsResolverFn({
+      sourceListingRefs: uniqStrings(sourceRows.map((row) =>
+        buildSourceListingRef({ merchantId: row?.merchant_id, productId: row?.product_id }),
+      ), 5000),
+      ...(typeof queryFn === 'function' ? { queryFn } : {}),
+    });
+    docs = buildCatalogServingBackfillDocs(sourceRows, { identityRows, includeNonPublic, market, stats: backfillStats });
   }
   const publishStateBreakdown = docs.reduce((acc, doc) => {
     const key = asString(doc?.publish_state) || 'unknown';
@@ -1372,7 +1384,7 @@ async function backfillCatalogServingIndex(
 
   return {
     dry_run: dryRun === true,
-    source_rows_scanned: sourceRows.length,
+    source_rows_scanned: rawSourceRows.length,
     live_identity_rows: identityRows.length,
     docs_built: docs.length,
     public_docs_built: Number(publishStateBreakdown.public || 0),
@@ -1438,6 +1450,41 @@ function decodeCatalogServingCursor(rawCursor) {
   return Array.isArray(decoded?.search_after) ? decoded.search_after : null;
 }
 
+// Offline comparison only. Keep the qualifier and identifier text intact.
+// A general stop-word list would remove product names and constraints alike.
+function comparisonProductClauses(text) {
+  const none = [{ match_none: {} }];
+  if (text.length > 512 || !/[\p{L}\p{N}]/u.test(text)) return none;
+  // AND retrieval cannot safely express negation or price bounds.
+  if (/[<>≤≥$€£¥]|(?:^|\s)-[\p{L}\p{N}]|\b(?:not|without|except|exclude|excluding)\b|\b(?:under|over|below|above)\s*\d/iu.test(text)) {
+    return none;
+  }
+  // Only trim request framing at the edges of a multiword product. Preserve
+  // short or ambiguous literal names such as "Zorvella Please" and "Please Please Quiltra".
+  const core = text
+    .replace(/^(?:(?:can|could|would)\s+you\s+(?:please\s+)?|please,?\s+)(?:find(?:\s+me)?|show\s+me|search\s+for)\s+/i, '')
+    .replace(/(?:,\s*|\s+)please[.!?]*$/i, '')
+    .trim();
+  const words = core.split(/\s+/).filter(word => /[\p{L}\p{N}]/u.test(word));
+  if (!words.length || /^please[.!?]*$/i.test(core)) return none;
+  const query = words.length >= 2 && !/\bplease\b/i.test(core) ? core : text;
+
+  // The publisher includes the brand and category in facet_tokens. These
+  // fields must share an analyzer. Summaries cannot supply identity terms.
+  const clauses = [{
+    multi_match: { query, fields: ['title', 'facet_tokens'], type: 'cross_fields', operator: 'and' },
+  }];
+  // Keep explicit codes and ratios together in the title. Facets may carry
+  // unrelated numbers, for example a 1/24 model in a 32-piece collection.
+  const anchors = query.match(/#[\p{N}][\p{L}\p{N}-]*(?:\s+\p{L}[\p{L}\p{N}-]*)?|\d+\s*\/\s*\d+/gu) || [];
+  if (anchors.length > 4) return none;
+  // "Or" can be a literal part of a compatibility title. Require the whole
+  // title phrase rather than searching either side independently.
+  if (/\bor\b/i.test(query)) return [...clauses, { match_phrase: { title: query } }];
+  for (const anchor of anchors) clauses.push({ match_phrase: { title: anchor } });
+  return clauses;
+}
+
 function buildCatalogServingSearchBody({
   query_text = '',
   brand_names = [],
@@ -1463,19 +1510,16 @@ function buildCatalogServingSearchBody({
   if (categoryTerms.length) {
     filter.push({ terms: { category_paths: categoryTerms } });
   }
-  if (queryText) {
+  if (requireAllProductTerms === true && typeof query_text !== 'string') {
+    must.push({ match_none: {} });
+  } else if (queryText && requireAllProductTerms === true) {
+    must.push(...comparisonProductClauses(queryText));
+  } else if (queryText) {
     must.push({
       multi_match: {
         query: queryText,
-        // Internal comparison only. Published facet_tokens includes the brand
-        // and category. Both text fields must share an analyzer. Descriptions
-        // and insight summaries cannot supply a missing identity term here.
-        ...(requireAllProductTerms === true
-          ? { fields: ['title', 'facet_tokens'], type: 'cross_fields', operator: 'and' }
-          : {
-              fields: ['title^4', 'subtitle^2', 'brand_name^3', 'facet_tokens^2', 'pivota_insight_summary'],
-              type: 'best_fields',
-            }),
+        fields: ['title^4', 'subtitle^2', 'brand_name^3', 'facet_tokens^2', 'pivota_insight_summary'],
+        type: 'best_fields',
       },
     });
   }
@@ -1879,6 +1923,7 @@ async function bulkUpsertCatalogServingDocs(docs = [], { httpClient = axios, env
 }
 
 module.exports = {
+  buildStrictPublicationDocs,
   backfillCatalogServingIndex,
   buildCatalogServingBackfillDocs,
   buildCatalogServingDoc,

@@ -302,7 +302,7 @@ jobs:
       - name: Check MCP caller limits and search publication SQL
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
-        run: npx jest --watchman=false --runInBand tests/integration/mcp_caller_limit_counters_postgres.test.js tests/integration/search_publication_postgres.test.js
+        run: npx jest --watchman=false --runInBand tests/integration/mcp_caller_limit_counters_postgres.test.js tests/integration/search_publication_postgres.test.js tests/integration/catalog_index_authority_postgres.test.js
       - name: Check commerce KV bounded counter SQL under concurrency
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test

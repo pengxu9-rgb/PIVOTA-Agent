@@ -23,7 +23,7 @@ async function publishDocuments({
     const response = await httpClient.post(url + path, body, {
       timeout: 8000, maxRedirects: 0, headers: { ...headers, 'Content-Type': type },
     }).catch(() => { throw new Error('Search publication transport failed'); });
-    requireComplete(response?.status === 200);
+    requireComplete(response?.status === 200 && !response.data?.error);
     return response.data;
   };
   requireComplete(Array.isArray(docs) && docs.length > 0);
@@ -40,7 +40,7 @@ async function publishDocuments({
   const retired = priorDocumentIds.filter(id => !next.has(id));
   const ids = [...next.keys(), ...retired];
   const records = await post('/_mget?_source_includes=doc_id,source_refs,publish_state', { ids }, 'application/json');
-  requireComplete(Array.isArray(records?.docs) && records.docs.length === ids.length);
+  requireComplete(!records?.errors && Array.isArray(records?.docs) && records.docs.length === ids.length);
   const versions = new Map();
   const allowed = new Set(sourceRefs);
   for (const [i, row] of records.docs.entries()) {
@@ -49,7 +49,8 @@ async function publishDocuments({
     if (row.found) {
       const previous = row._source;
       requireComplete(validVersion(row) && previous?.doc_id === id && Array.isArray(previous.source_refs)
-        && (previous.source_refs.length || previous.publish_state === 'retired')
+        && (previous.publish_state === 'retired' ? !previous.source_refs.length : previous.source_refs.length)
+        && new Set(previous.source_refs).size === previous.source_refs.length
         && previous.source_refs.every(ref => allowed.has(ref)));
     }
     versions.set(id, row);
@@ -73,11 +74,13 @@ async function publishDocuments({
     for (const [i, operation] of operations.entries()) {
       const receipt = result.items[i];
       const row = receipt?.[operation.action];
+      const prior = versions.get(operation.doc.doc_id);
       requireComplete(row && Object.keys(receipt).length === 1 && !row.error
         && row._index === index && row._id === operation.doc.doc_id
         && row.status === (operation.action === 'create' ? 201 : 200)
         && row.result === (operation.action === 'create' ? 'created' : 'updated')
-        && validVersion(row) && row._shards?.failed === 0 && row._shards.successful > 0);
+        && validVersion(row) && (!prior.found || (row._seq_no > prior._seq_no && row._primary_term >= prior._primary_term))
+        && row._shards?.failed === 0 && Number.isSafeInteger(row._shards.successful) && row._shards.successful > 0);
     }
   }
 
