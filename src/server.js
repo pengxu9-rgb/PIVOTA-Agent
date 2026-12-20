@@ -142,6 +142,7 @@ const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const recallProjection = require('./services/recallProjection');
+const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
@@ -27759,6 +27760,7 @@ async function callUpstreamWithOptionalRetry(operation, axiosConfig, options = {
       // DB busy / temporary unavailable: retry with short exponential backoff.
       if (
         isTemporaryUnavailable(err) &&
+        !catalogDenial(operation, err?.response?.status, err?.response?.data) &&
         !disableBusyRetry &&
         busyRetryableOps.includes(operation) &&
         attempt < maxBusyAttempts
@@ -31866,6 +31868,11 @@ async function requireExternalInvokeAuth(req, res, next, { acceptsCheckoutToken 
   try {
     introspection = await introspectInvokeApiKey(provided, introspectTelemetry);
   } catch (err) {
+    // A kernel search must not project additional sources while authorization
+    // is unknown. Other operations retain their existing outage policy.
+    if (isKernelSearchHop(req)) {
+      return rejectCatalogAccess(res, logger, req.body?.operation, 503);
+    }
     // Stale-if-error: scoped to AUTH_INTROSPECT_UNAVAILABLE alone. NOT_CONFIGURED and REJECTED mean
     // the introspection contract itself is broken (missing config, backend refused our internal
     // key) — a cached verdict must not paper over those. The replayed verdict falls through the
@@ -31922,6 +31929,9 @@ async function requireExternalInvokeAuth(req, res, next, { acceptsCheckoutToken 
   }
 
   if (!introspection || introspection.valid !== true) {
+    if (isKernelSearchHop(req)) {
+      return rejectCatalogAccess(res, logger, req.body?.operation, introspection?.auth_source === 'error' ? 503 : 401);
+    }
     const fallbackErrorCode =
       introspection && introspection.auth_source === 'error'
         ? 'AUTH_INTROSPECT_ERROR_RESULT'
@@ -31983,6 +31993,14 @@ async function requireExternalInvokeAuth(req, res, next, { acceptsCheckoutToken 
 
 function getInvokeAuthContext() {
   return INVOKE_AUTH_CONTEXT.getStore() || null;
+}
+
+// Private to the two catalog views. Keep the shared identity and the
+// underlying service-key search unchanged, even on shared cache hits.
+function getCatalogInvokeContext() {
+  const context = getInvokeAuthContext();
+  if (context?.auth_mode !== 'mcp_oauth') return context;
+  return { ...context, hostedAgentId: mcpPurchaseIdentity.catalogAgentId };
 }
 
 // The door's request id when the current invoke context is a synthetic call, else null.
@@ -32651,7 +32669,7 @@ function recallServeOptions() {
   // Keep one adapter per surface so a source outage opens its breaker across searches.
   // Each source checks its own flag per call, after the recall agent allowlist.
   return _recallServeOptions ||= {
-    log: logger, isSynthetic: isSyntheticCall, invokeContext: getInvokeAuthContext,
+    log: logger, isSynthetic: isSyntheticCall, invokeContext: getCatalogInvokeContext,
     getLiveReader: recallLiveReader,
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
@@ -33623,6 +33641,8 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   }
 
   const body = resp?.data;
+  const denied = catalogDenial(op, resp?.status, body);
+  if (denied) await throwCommerceKernelUpstreamError(op, { response: { status: denied, data: body } });
   // The door caches' price-freshness side channel (DOOR_CACHE_PRICE_FRESHNESS_CAP): the loopback search's earliest
   // merchant-answer read time, from its response header onto the answer (a symbol; never serialized).
   if (selfInvoked && (op === 'find_products_multi' || op === 'find_products') && body && typeof body === 'object'
@@ -33725,6 +33745,8 @@ let commerceKernelUpstreamAdapterPromise = null;
 
 async function throwCommerceKernelUpstreamError(operation, err) {
   const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
+  const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
+  if (denied) throw new PivotaCommerceError(catalogErrorCode(denied), { operation, upstream_status: denied });
   const { code: upstreamCode, message: upstreamMessage, detail: upstreamDetail } = extractUpstreamErrorCode(err);
   const status = err?.response?.status || null;
   const kernelCode = mapUpstreamErrorToKernelCode({ operation, upstreamCode, status, upstreamDetail });
@@ -34495,7 +34517,7 @@ function globalCatalogServeOptions(dialect) {
     dialect,
     log: logger,
     isSynthetic: isSyntheticCall,
-    invokeContext: getInvokeAuthContext,
+    invokeContext: getCatalogInvokeContext,
     search: globalCatalogServeSearch,
     queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
   };
@@ -45032,6 +45054,12 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     // query text (the pivot beauty contract check runs the brand lexicon over it), which is the
     // cost the rejection exists to avoid.
     if (queryTooLongRejected) return originalJson(body);
+    // A catalog denial is final. Never turn it into suggestions or a shared
+    // cache entry via the identity, retry or clarification overlays.
+    if ((body?.error === 'CATALOG_ACCESS_DENIED' && [401, 403].includes(res.statusCode))
+      || (body?.error === 'CATALOG_AUTH_UNAVAILABLE' && res.statusCode === 503)) {
+      return originalJson(body);
+    }
     let finalBody = body;
     try {
       const operation = String(debugRuntime.operation || req?.body?.operation || '')
@@ -54407,6 +54435,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
 
       if (!response) {
         response = await callTrackedUpstream(operation, axiosConfig, primaryUpstreamOptions);
+        const denied = catalogDenial(operation, response?.status, response?.data);
+        if (denied) return rejectCatalogAccess(res, logger, operation, denied);
         if (operation === 'find_products' || operation === 'find_products_multi') {
           searchContractBridgeMeta =
             operation === 'find_products_multi' && strictCommerceFindProductsMulti
@@ -54439,6 +54469,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         }
       }
     } catch (err) {
+      const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
+      if (denied) return rejectCatalogAccess(res, logger, operation, denied);
       // Compatibility: some upstream deployments expect body to be embedded
       // under `order_request` (FastAPI body param naming). Retry once with the
       // embedded shape when we detect that specific 422 schema error.
@@ -55003,6 +55035,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
                   status: secondaryResp?.status,
                 });
               }
+              const denied = catalogDenial(operation, secondaryResp?.status, secondaryResp?.data);
+              if (denied) return rejectCatalogAccess(res, logger, operation, denied);
               const secondaryNormalized = normalizeAgentProductsListResponse(secondaryResp.data, {
                 limit: secondStageLimit,
                 offset: 0,
@@ -55076,6 +55110,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             }
           }
         } catch (secondaryErr) {
+          const denied = catalogDenial(operation, secondaryErr?.response?.status, secondaryErr?.response?.data);
+          if (denied) return rejectCatalogAccess(res, logger, operation, denied);
           secondarySupplementMeta = {
             attempted: true,
             applied: false,

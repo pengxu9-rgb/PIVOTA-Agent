@@ -24,12 +24,12 @@ function purchaseGrant(context, env) {
   const c = context.outcome.claims;
   const token = /^Bearer\s+([^\s]+)$/i.exec(context.req.headers?.authorization?.trim() || '')?.[1];
   if (!token || Buffer.byteLength(token) > 8192 || c.token_type !== 'access' ||
-      typeof c.sub !== 'string' || !c.sub.trim() || c.sub.startsWith('mcpguest_') ||
+      typeof c.sub !== 'string' || !c.sub.trim() || c.sub.trim().startsWith('mcpguest_') ||
       typeof c.jti !== 'string' || !c.jti ||
       typeof c.scope !== 'string') return null;
   const p = policy.access(context.outcome, env);
   const name = context.req.body?.params?.name;
-  const reading = context.req.body?.method === 'tools/list' || name === 'read_storefront_product';
+  const reading = context.req.body?.method === 'tools/list' || name === 'read_storefront_product' || name === 'search_catalog';
   if (!p || (!p.checkout && c.scope !== 'pivota.discovery') ||
       (!reading && name !== 'get_order' && !p.pilot) ||
       (name === 'get_order' && !p.checkout) ||
@@ -68,6 +68,29 @@ function historyAllowed({ req, outcome, session, door }, grant, env) {
     policy.partnerAccess(agent, session, env)?.pilot === true;
 }
 
+// Register hosted search separately from direct API-key distribution. No
+// change to attribution, service credentials, partner identity or checkout.
+// Resolved only after channel verification and policy admission. Source
+// allowlists remain independent and recheck the agent at each search.
+function hostedSearchAgent(context, env) {
+  const { req, outcome, session } = context;
+  const client = nativePurchaseClient(context, env);
+  const ids = env.MCP_CATALOG_OAUTH_CLIENT_IDS;
+  if (!client || isSandbox(env) || typeof ids !== 'string' || ids.length > 8192 ||
+      !ids.split(',').some(id => id.trim() === client) ||
+      session?.identity_source !== 'mcp_oauth' || session?.identity_diagnostics?.verified !== true ||
+      !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
+      (req.headersDistinct?.authorization?.length ?? 1) !== 1 ||
+      /,/.test(req.headers?.authorization || '') ||
+      ['x-api-key', 'x-agent-api-key', 'x-checkout-token', 'x-pivota-purchase-oauth', 'x-agent-user-jwt',
+        'x-pivota-buyer-token', 'x-buyer-ref'].some(name => req.headers?.[name] !== undefined)) return null;
+  return purchaseGrant(context, env)?.agentId || null;
+}
+
+function catalogAgentId() {
+  return credentials.getStore()?.catalogAgentId || null;
+}
+
 // Never attach keys to the session, shared invoke context, trace, tool
 // arguments or ordinary checkout. An empty headers object, unlike null,
 // prohibits fallback to the direct partner channel.
@@ -80,6 +103,10 @@ function withPurchaseIdentity(context, run, env = process.env) {
   }
   if (req.body?.method !== 'tools/call') return ordinary();
   const { name, arguments: args } = req.body.params || {};
+  if (name === 'search_catalog' && outcome?.mode === 'oauth') {
+    const catalogAgentId = hostedSearchAgent(context, env);
+    return credentials.run({ headers: {}, catalogAgentId }, () => run(session));
+  }
   const history = name === 'list_recent_orders';
   if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name)) ||
       (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
@@ -212,4 +239,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { catalogAgentId, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };

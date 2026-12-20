@@ -2,6 +2,7 @@
 // merchant answer for the declared market during this request, on either partner search door.
 // Share breakers and aggregate counts across calls. Never share request state or result rows.
 import { randomUUID } from "node:crypto";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 
 import { createRecallBroker } from "./recallBroker.js";
 import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from "./recallLive.js";
@@ -147,7 +148,10 @@ function brokerFor(extraSources, budgetMs, now) {
           });
         } },
       { name: SERVE_SOURCE, kind: "query_only", timeoutMs: budgetMs,
-        search: async (_, { innerCall }) => (await innerCall)?.[CATALOG_RESULTS_FIELD] },
+        // This reads rows already attached to the primary answer. A refusal
+        // belongs to the primary, never trip this shared source's breaker
+        // because a different caller was denied or throttled.
+        search: async (_, { innerCall }) => innerCall.then(v => v?.[CATALOG_RESULTS_FIELD], () => []) },
       ...extraSources.map((s) => ({ ...s,
         search: typeof s.search === "function" ? (args) => s.search(args) : null,
       })),
@@ -172,7 +176,12 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
     const status = recalled.sources[0]?.status;
     partial = status !== "ok" || !isList(inner);
-    if (partial && status !== "timeout" && !searchOutage(failure || inner?.error || inner)) {
+    // A pending primary may still refuse access. Suppress all sources and
+    // finish within the budget even if the primary never settles.
+    if (status === "timeout") {
+      throw new PivotaCommerceError("CATALOG_AUTH_UNAVAILABLE", { operation: "search_catalog" });
+    }
+    if (partial && !searchOutage(failure || inner?.error || inner)) {
       return { innerCall, served: null };
     }
     // Late results cannot change the rows or pagination while the shortlist runs.
@@ -195,7 +204,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     ranked = rows.sort((a, b) => groupOf(a) - groupOf(b)).slice(0, MAX_RESULTS)
       .map(({ result }, i) => ({ rank: i + 1, ...result }));
     health = broker.health();
-  } catch {
+  } catch (err) {
+    if (err instanceof PivotaCommerceError) throw err;
     return { innerCall, served: null };
   }
 

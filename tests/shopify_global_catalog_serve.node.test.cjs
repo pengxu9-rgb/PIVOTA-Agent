@@ -541,7 +541,8 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
-  assert.match(opts, /invokeContext: getInvokeAuthContext,/);
+  assert.match(opts, /invokeContext: getCatalogInvokeContext,/);
+  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId \};\s*\}/);
   assert.match(opts, /isSynthetic: isSyntheticCall,/);
   // Only the server imports the view; the /commerce/mcp host connector does not know it.
   for (const rel of ['mcp-server/src/hostCatalog.js', 'mcp-server/src/hostShopifyCatalogClient.js', 'mcp-server/src/hostShopifyOffers.js',

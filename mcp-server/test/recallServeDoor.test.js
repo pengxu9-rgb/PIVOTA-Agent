@@ -162,6 +162,19 @@ test("explicit refusals, bad arguments and non-search envelopes pass through", a
   }
 });
 
+test("primary authorization errors do not disable another caller's attached catalog results", async () => {
+  const extraSources = [];
+  const view = answer => recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx(), extraSources });
+  const err = Object.assign(new Error("denied"), { code: "CATALOG_ACCESS_DENIED", retriable: false });
+  for (let i = 0; i < 6; i++) {
+    await assert.rejects(view(err).callTool("search_catalog", { query: "q" }), e => e === err);
+  }
+  const result = await view({ products: [], shopify_catalog_results: [
+    { title: "Tray", product_url: "https://shop.example/products/tray" },
+  ] }).callTool("search_catalog", { query: "q" });
+  assert.deepEqual(result.results.map(row => row.title), ["Tray"]);
+});
+
 test("listed search keeps its contract and safe links on a primary outage, and recovers next call", async () => {
   const feed = { name: "affiliate", kind: "stored", search: () => [
     { title: "Balm", product_url: "https://shop.example/1", price: 99, buyable: true },
@@ -187,20 +200,16 @@ test("listed search keeps its contract and safe links on a primary outage, and r
   }
 });
 
-test("deadline returns the lean contract without waiting for a late UCP page", { timeout: 1000 }, async () => {
-  let finish;
-  const inner = new Promise(resolve => { finish = resolve; });
-  const log = logger();
-  const { served } = await serveRecall({ callInner: () => inner, query: "balm", market: "US",
-    budgetMs: 15, log, searchRows: new WeakMap() });
-  finish({ products: [card(1)], pagination: { has_next_page: true }, messages: ["late"] });
-  await inner;
-  assert.equal(served.contract, CONTRACT);
-  assert.deepEqual(served.counts, { total: 0, buyable: 0, link_only: 0 });
-  assert.equal(served.has_more, false);
-  assert.equal(served.pagination, undefined);
-  assert.equal(served.messages, undefined);
-  assert.equal(log.lines[0].sources[0].status, "timeout");
+test("deadline never serves fallback cards while the primary could still deny access", { timeout: 1000 }, async () => {
+  for (const searchRows of [undefined, new WeakMap()]) {
+    let refuse;
+    const inner = new Promise((_, reject) => { refuse = reject; });
+    const feed = { name: "example", kind: "stored",
+      search: async () => [{ title: "Sample", product_url: "https://shop.example/p/example" }] };
+    await assert.rejects(serveRecall({ callInner: () => inner, query: "balm", market: "US",
+      budgetMs: 15, extraSources: [feed], searchRows }), { code: "CATALOG_AUTH_UNAVAILABLE", retriable: false });
+    refuse(Object.assign(new Error("late denial"), { code: "CATALOG_ACCESS_DENIED", retriable: false }));
+  }
 });
 
 test("an extra stored source joins as link-only and never as buyable", async () => {

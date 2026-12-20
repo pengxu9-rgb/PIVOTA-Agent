@@ -10,8 +10,8 @@
 // WHO. Only an agent whose AUTHENTICATED id is listed in SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS (comma-separated, read
 // per call). The id is read from the door's own invoke auth context (src/server.js INVOKE_AUTH_CONTEXT, built from
 // req.invokeAuth after the API key was verified), never from a header, an argument or the session context a caller
-// sends. Only an API-key identity that is not degraded counts (an OAuth caller has no agent id; an emergency
-// fallback identity is not the partner's). Only entries of the backend's agent id shape (`agent_` + lower-case hex:
+// sends. Direct agents need a verified API key. Hosted clients need an independent, explicitly enabled
+// OAuth registration bound to this agent. Degraded identities never qualify. Only entries of the backend's agent id shape (`agent_` + lower-case hex:
 // pivota-backend mints `agent_` + secrets.token_hex(8)) count; any other entry is ignored with ONE warning per
 // distinct setting value, naming only how many entries were ignored. A synthetic call (our own eval traffic) is never
 // served. Unset or empty: this view calls the inner surface and returns its answer as it is (the same object).
@@ -120,12 +120,17 @@ export function resetServeAgentIdsForTest() {
 }
 
 /**
- * The agent this call is served as: the door's own verified API-key identity (the invoke auth context), or null. Not
- * an OAuth identity (it has no agent id), not a degraded one, never anything the caller sent.
+ * The authenticated direct identity or the explicitly enrolled hosted client, never a caller-supplied id.
+ * A hosted id is resolved by a private request-local callback. It is not an API-key identity.
  */
 export function servedAgentIdOf(context) {
-  if (!isObj(context)) return null;
-  if (context.auth_mode !== "api_key" || context.auth_degraded === true) return null;
+  if (!isObj(context) || context.auth_degraded === true) return null;
+  if (context.auth_mode === "mcp_oauth" && !context.agent_id &&
+      Object.hasOwn(context, "hostedAgentId") && typeof context.hostedAgentId === "function") {
+    const bound = context.hostedAgentId();
+    return typeof bound === "string" && AGENT_ID_RE.test(bound) ? bound : null;
+  }
+  if (context.auth_mode !== "api_key") return null;
   const id = typeof context.agent_id === "string" ? context.agent_id : "";
   return AGENT_ID_RE.test(id) ? id : null;
 }
