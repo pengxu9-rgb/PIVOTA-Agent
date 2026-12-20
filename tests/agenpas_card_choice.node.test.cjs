@@ -594,3 +594,13 @@ test('an unavailable new card leaves only previously saved methods to choose fro
   assert.equal(v.card_choice.cards.length, 2);
   assert.equal(v.card_choice.cards[0].selected, true);
 });
+
+test('a completed purchase returned by a card choice write has no store link', async () => {
+  const purchase = body('completed', { card_choice: null });
+  purchase.detail.merchant_order_status_url = 'https://merchant.example/orders/opaque?key=private-test';
+  const reader = fakeBackend({ submit: () => ({ kind: 'accepted', purchase }) });
+  const response = await post(app({ reader }));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.order.status_url, null);
+  assert.doesNotMatch(response.text, /private-test|merchant_order_status_url/);
+});

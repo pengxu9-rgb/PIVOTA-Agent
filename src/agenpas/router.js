@@ -897,7 +897,14 @@ function createAgenpasRouter(deps = {}) {
     });
     if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
+      // Authorize only this GET, after any shared read resolves. A cookie
+      // must never change the cached purchase or a subsequent bearer's view.
+      const options = viewOptions(env, purchaseId, verdict.claims, req);
+      if (options.shopPay && answer.purchase?.rail === 'shop_pay' &&
+          shopSessionOk(req, config.linkSecret(env), purchaseId, options.now)) {
+        options.shopSessionPurchaseId = purchaseId;
+      }
+      const view = projectPurchaseView(answer.purchase, options);
       // Another instance may have accepted Pay after this read began. Give the page
       // only the age at poll start, including time spent in flight before the poll.
       if (view.screen === 'shop_pay_review' && sharedAgeMs !== null) {

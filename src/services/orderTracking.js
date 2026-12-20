@@ -17,11 +17,13 @@ function aggregate(states) {
   return 'unknown';
 }
 
-function trackingSummary(raw, { storeLink = true } = {}) {
+function trackingSummary(raw) {
   if (!record(raw) || raw.order_state !== 'placed' || !Array.isArray(raw.packages)) return null;
   if (raw.coverage === 'receipt_only' || raw.coverage === 'store_link') {
     return {
-      coverage: storeLink && raw.coverage === 'store_link' ? 'store_link' : 'receipt_only',
+      // A2A can offer the signed receipt, but it cannot authorize a
+      // merchant order link in the browser holding that receipt.
+      coverage: 'receipt_only',
       order_state: 'placed', delivery_summary: 'unknown', packages: [],
     };
   }
@@ -105,8 +107,7 @@ function projectOrderTracking(out, enabled, { orderRead = false } = {}) {
   }
   // Confirmation and idempotent start replay never advertise a shipment or lack of one.
   if (!orderRead) return projected;
-  // Only advertise a store destination the buyer can actually reach from the receipt.
-  projected.tracking = trackingSummary(raw, { storeLink: !!projected.agenpas_url }) ||
+  projected.tracking = trackingSummary(raw) ||
     { coverage: 'receipt_only', order_state: 'placed', delivery_summary: 'unknown', packages: [] };
   return projected;
 }

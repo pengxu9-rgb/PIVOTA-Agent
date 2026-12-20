@@ -800,7 +800,7 @@ test('only get_order can answer shipping questions, while confirmation and repla
     assert.ok(result.agenpas_url);
     assert.equal(result.poll_after_seconds, null);
     if (tool === 'get_order') {
-      assert.deepEqual(result.tracking, { order_state: 'placed', coverage: 'store_link', delivery_summary: 'unknown', packages: [] });
+      assert.deepEqual(result.tracking, { order_state: 'placed', coverage: 'receipt_only', delivery_summary: 'unknown', packages: [] });
     } else {
       assert.doesNotMatch(JSON.stringify(result), /tracking|delivery_summary|store_link|receipt_only|packages/);
     }

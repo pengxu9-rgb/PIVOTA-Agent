@@ -851,3 +851,33 @@ test('a review poll shared across a tap on another instance carries age from the
   assert.equal((await poll(replica)).headers['x-agenpas-review-age-ms'], undefined);
   assert.equal(reads, 2);
 });
+
+test('only the matching Shop sign-in unlocks a receipt link, including across cache hits', async () => {
+  const url = 'https://merchant.example/orders/opaque?key=private-test';
+  const purchase = body('completed', { rail_state: 'completed',
+    detail: { id: SP, merchant_domain: 'merchant.example', state: 'completed', merchant_order_status_url: url } });
+  const reader = fakeReader({ read: purchase });
+  const a = app({ reader });
+  const get = async (server, cookie) => {
+    const r = request(server).get('/agenpas/api/p/' + PID).set('X-Agenpas-Link', token());
+    if (cookie) r.set('Cookie', cookie);
+    const response = await r;
+    assert.equal(response.status, 200);
+    assert.match(response.headers['cache-control'], /no-store/);
+    return response;
+  };
+  const other = await buyerSession(OTHER);
+  for (const cookie of [null, SESSION, null, other, other.replace(OTHER, PID), SESSION]) {
+    const response = await get(a, cookie);
+    assert.equal(response.body.order.status_url, cookie === SESSION ? url : null);
+    if (cookie !== SESSION) assert.doesNotMatch(response.text, /private-test/);
+  }
+  assert.equal(reader.calls.length, 1);
+  for (const rail of ['a2a', 'reap']) {
+    const id = (rail === 'a2a' ? 'ap_' : 'rp_') + 'a'.repeat(24);
+    const otherRail = { ...purchase, rail, rail_purchase_id: id, detail: { ...purchase.detail, id } };
+    const response = await get(app({ reader: fakeReader({ read: otherRail }) }), SESSION);
+    assert.equal(response.body.order.status_url, null);
+    assert.doesNotMatch(response.text, /private-test/);
+  }
+});
