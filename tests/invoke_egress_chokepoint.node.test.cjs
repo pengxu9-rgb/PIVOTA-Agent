@@ -149,10 +149,12 @@ test('res.json is the only way a response leaves the invoke route', () => {
   // 2026-11-12: +1, the shared checkout bounds: a present idempotency key below the minimum, or a cart line above
   // the per-line ceiling, is refused before anything else is read (and before the request schema). A plain
   // res.status(...).json, wrapped like the rest.
+  // +1 for a non-catalog dependency's 401/403. The wrapped 502 must not
+  // echo that dependency's body (covered by catalog_access.node.test.cjs).
   assert.equal(
     exits.length,
-    107,
-    `expected 107 response exits in handleInvokeRequest, saw ${exits.length}`,
+    108,
+    `expected 108 response exits in handleInvokeRequest, saw ${exits.length}`,
   );
   assert.ok(responseNames.size >= 1);
   assert.deepEqual(

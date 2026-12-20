@@ -2335,7 +2335,9 @@
       method: 'GET',
       headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       cache: 'no-store',
-      credentials: 'omit',
+      // A unified or Shop Pay receipt may have this browser's
+      // purchase-bound Shop session. Direct A2A and Reap links never do.
+      credentials: /^(?:pp|sp)_/.test(match[1]) ? 'same-origin' : 'omit',
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
       var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;

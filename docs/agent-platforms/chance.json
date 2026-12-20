@@ -4,15 +4,14 @@
   "reference": null,
   "status": "draft",
   "name": "Pivota product lookup",
-  "summary": "Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.",
+  "summary": "Look up one copied sandbox catalog product. Live storefront data and purchases are unavailable in this review.",
   "endpoint": "https://sandbox.mcp.pivota.cc/mcp",
   "auth": "Dedicated agent key and verified buyer JWT",
   "permission": "review",
-  "tool": "read_storefront_product",
+  "tool": "get_product",
   "sample": {
-    "product_url": "https://shop.example/products/sample",
-    "market_country": "US",
-    "variant_id": "sample-1"
+    "merchant_id": "sample_merchant",
+    "product_id": "sig_00000000000000000000000000000000"
   },
   "reviewer": "Use a separate signed-in test account with a time-limited review grant. Never use a payment method.",
   "privacy": "See README.md for the data disclosure and required operator sign-off.",

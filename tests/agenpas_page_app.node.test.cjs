@@ -3124,3 +3124,23 @@ test('completed receipt keeps a private store link when the number is unavailabl
   assert.match(h.text(), /Check the store’s order page or confirmation email/);
   assert.doesNotMatch(h.text(), /private-test|tracking|shipment|delivery status|shipping status/i);
 });
+
+test('a bearer receipt offers no store button and only possible Shop receipts send same-origin sessions', async () => {
+  const { projectPurchaseView } = require('../src/agenpas/view');
+  for (const prefix of ['pp_', 'ap_', 'rp_', 'sp_']) {
+    const id = prefix + '0'.repeat(24);
+    const body = projectPurchaseView({
+      purchase_id: id, state: 'completed', rail_state: 'completed', rail: prefix === 'sp_' ? 'shop_pay' : 'a2a',
+      detail: { merchant_domain: 'merchant.example', merchant_order_status_url: 'https://merchant.example/orders/opaque?key=private-test',
+        last_error_code: 'checkout_order_reference_withheld' },
+    }, { purchaseId: id });
+    const h = harness({ pathname: '/agenpaz/p/' + id, answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.equal(h.fetches.length, 1);
+    assert.equal(h.fetches[0].init.credentials, ['sp_', 'pp_'].includes(prefix) ? 'same-origin' : 'omit');
+    assert.equal(h.app.all(n => n.tagName === 'A').length, 0);
+    assert.match(h.text(), /confirmation email/);
+    assert.doesNotMatch(h.text(), /private-test|View your order|order page/);
+  }
+});

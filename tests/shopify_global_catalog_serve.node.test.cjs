@@ -519,8 +519,13 @@ test('guard: no catalog item, from the real client through the real view, carrie
 test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
-  assert.deepEqual(specs, ['../../src/services/catalogSearchQuery.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src), false);
+  // The shared marked-price parser prevents budgeted requests from leaving
+  // for a query-only source. Pin its imports and audit it for sinks too.
+  assert.deepEqual(specs, ['../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
+    './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
+  const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
+  assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
@@ -541,7 +546,8 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   assert.match(src, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
-  assert.match(opts, /invokeContext: getInvokeAuthContext,/);
+  assert.match(opts, /invokeContext: getCatalogInvokeContext,/);
+  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId \};\s*\}/);
   assert.match(opts, /isSynthetic: isSyntheticCall,/);
   // Only the server imports the view; the /commerce/mcp host connector does not know it.
   for (const rel of ['mcp-server/src/hostCatalog.js', 'mcp-server/src/hostShopifyCatalogClient.js', 'mcp-server/src/hostShopifyOffers.js',

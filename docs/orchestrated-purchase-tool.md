@@ -173,11 +173,10 @@ purchase to recover a receipt.
 The confirmation page always shows purchase facts only, even if the buyer reopens it
 after delivery. A shipping charge is a payment fact. Never render a shipment state,
 package card, delivery estimate or unavailable message on confirmation or preview.
-A vetted generic store order link may still be present on the buyer’s receipt.
-On A2A, conflicting payment states or payment providers, reconciliation holds and
-pending buyer actions suppress this link even if the outer receipt says completed.
-The receipt can show a safe link without a checkout reference. Keep the destination
-private when answering in chat or replaying a purchase.
+An agent can hold the buyer’s receipt link. The bearer receipt therefore
+withholds merchant order destinations. Only a signed-in Shop Pay buyer with
+a matching purchase session can see a vetted store link on that receipt.
+Keep merchant destinations private when answering in chat or replaying a purchase.
 
 A2A can return a checkout reference that differs from the number in the store email.
 Use **Checkout reference** for this untyped value, even if it looks numeric. Never
@@ -193,11 +192,9 @@ Checkout and idempotent replay never include shipment data. Only use `get_order`
 discuss shipment status when the buyer asks. If the buyer just completed payment,
 confirm placement and supply the eligible receipt.
 
-- With `receipt_only`, suggest the store confirmation email. With `store_link`,
-  the buyer can follow the store link from the private receipt, even when a
-  checkout reference is missing or withheld. Both leave delivery unknown.
-  Never paste a merchant bearer URL into chat. The agent response filters
-  A2A merchant destinations even with the tracking and history flags off.
+- For `receipt_only` or a legacy `store_link` result, suggest the store’s
+  confirmation email. Both leave delivery unknown. Do not promise an A2A
+  receipt button or paste a merchant bearer URL into chat.
 - For a future approved `automatic` source, use only reported package facts. Quote
   the last event time when stale, omit estimates and identify partial deliveries.
   Never infer delivery from a completed purchase, a label or the passage of time.

@@ -87,6 +87,10 @@ export function describeUpstreamEnvelope(raw) {
     const laneSource = token(meta.query_source);
     if (laneSource) out.lane_source = laneSource;
     const routeHealth = isPlainObject(meta.route_health) ? meta.route_health : null;
+    if (meta.external_seed_query_timeout === true || routeHealth?.external_seed_query_timeout === true) {
+      out.upstream_timeout = true;
+      out.upstream_degraded = true;
+    }
     const sourceBreakdown = isPlainObject(meta.source_breakdown) ? meta.source_breakdown : null;
     if (
       (routeHealth && routeHealth.fallback_triggered === true) ||

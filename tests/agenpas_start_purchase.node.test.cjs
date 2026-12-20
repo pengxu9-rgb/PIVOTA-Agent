@@ -747,6 +747,31 @@ function shopPayStep(kind) {
 }
 const SHOP_PAY_ON = { ...ON_ALL, AGENPAS_RAILS: 'a2a,shop_pay', AGENPAS_CONSENT_ENABLED: '1', AGENPAS_SHOP_PAY_ENABLED: '1' };
 
+test('get_order and replay withhold private merchant paths on every rail, regardless of tracking', async () => {
+  const { partnerPurchaseAnswer } = (await mods()).surface;
+  const path = 'https://merchant.example/orders/private-path';
+  for (const [rail, id] of [['shop_pay', SP], ['reap', RP], ['a2a', AP]]) {
+    const reference = rail === 'shop_pay' ? 'gid://shopify/Order/77' : '#77';
+    const readBody = () => ({
+      purchase_id: PP, rail, rail_purchase_id: id, state: 'completed', rail_state: 'completed', status: 'completed',
+      merchant_order_url: path, merchant_order_status_url: path, order_reference: reference, merchant_order_id: 'host/private-path?key=value',
+      detail: { id, state: 'completed', merchant_domain: 'merchant.example', order_reference: '/private-path',
+        merchant_order_status_url: path, merchant_order_url: path + '?key=private-value' },
+    });
+    const surface = await build({ readBody, orderRailId: id });
+    for (const flag of ['0', '1']) {
+      await withEnv({ ...SHOP_PAY_ON, AGENPAZ_ORDER_TRACKING_ENABLED: flag }, async () => {
+        const read = await surface.callTool('get_order', { order_id: PP }, SESSION);
+        for (const answer of [read, partnerPurchaseAnswer(readBody())]) {
+          assert.equal(answer.status, 'completed');
+          assert.equal(answer.order_reference, reference);
+          assert.doesNotMatch(JSON.stringify(answer), /private-path|merchant_order_status_url|merchant_order_url/);
+        }
+      });
+    }
+  }
+});
+
 test('a Shop Pay step (sign-in or Pay) carries agenpas_url as its handoff while AgenPas serves the rail', async () => {
   for (const kind of ['wallet_sign_in', 'pay_confirm']) {
     const surface = await build({ readBody: shopPayStep(kind), orderRailId: SP });
@@ -800,7 +825,7 @@ test('only get_order can answer shipping questions, while confirmation and repla
     assert.ok(result.agenpas_url);
     assert.equal(result.poll_after_seconds, null);
     if (tool === 'get_order') {
-      assert.deepEqual(result.tracking, { order_state: 'placed', coverage: 'store_link', delivery_summary: 'unknown', packages: [] });
+      assert.deepEqual(result.tracking, { order_state: 'placed', coverage: 'receipt_only', delivery_summary: 'unknown', packages: [] });
     } else {
       assert.doesNotMatch(JSON.stringify(result), /tracking|delivery_summary|store_link|receipt_only|packages/);
     }

@@ -514,3 +514,13 @@ test('fixture needs_address: the form, then the card step; once given, any addre
     assert.deepEqual(res.body, { error: 'address_not_requested' });
   }
 });
+
+test('a completed purchase returned by a shipping address write has no store link', async () => {
+  const purchase = body('completed', { next_action: null });
+  purchase.detail.merchant_order_status_url = 'https://merchant.example/orders/opaque?key=private-test';
+  const reader = fakeBackend({ submit: () => ({ kind: 'accepted', purchase }) });
+  const response = await post(app({ reader }));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.order.status_url, null);
+  assert.doesNotMatch(response.text, /private-test|merchant_order_status_url/);
+});

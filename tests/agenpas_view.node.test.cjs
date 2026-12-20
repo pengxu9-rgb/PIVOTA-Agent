@@ -170,14 +170,14 @@ test('projection: text is cleaned and capped; a bad domain, currency or quantity
   assert.equal(negative.amounts.unit_price_minor, null);
 });
 
-test('projection: completed carries the order reference and a merchant-domain order page only', () => {
+test('projection: a bearer receipt keeps the reference and withholds even an on-domain order page', () => {
   const done = unified('completed', { order_reference: '#1001', poll_after_seconds: null, totals: { currency: 'USD', final_total_minor: 2297 } },
     { merchant_order_status_url: 'https://shop.merchant.example/orders/1001' });
   const view = project(done);
   assert.equal(view.screen, 'done');
   assert.equal(view.terminal, true);
   assert.equal(view.poll_after_seconds, null);
-  assert.deepEqual(view.order, { reference: '#1001', reference_kind: 'checkout', status_url: 'https://shop.merchant.example/orders/1001', total_unparsed: false });
+  assert.deepEqual(view.order, { reference: '#1001', reference_kind: 'checkout', status_url: null, total_unparsed: false });
   assert.equal(view.amounts.final_total_minor, 2297);
   const offDomain = project(unified('completed', { order_reference: '#1001' }, { merchant_order_status_url: 'https://platform.example/orders/1' }));
   assert.equal(offDomain.order.status_url, null);

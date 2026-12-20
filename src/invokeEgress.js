@@ -32,6 +32,7 @@
 const crypto = require('crypto');
 const logger = require('./logger');
 const { isLoopbackSelfCall } = require('./attribution/callerLogFields');
+const { emptyTimedOutSearch } = require('./services/catalogDiscovery');
 const { projectSeedDataFailClosed } = require('./services/seedDataEgressProjection');
 const {
   dropUnopenableLegacySeedRows,
@@ -269,7 +270,18 @@ function installInvokeEgress(
   }
 
   if (!res[INSTALLED]) {
-    const originalJson = res.json.bind(res);
+    const send = res.json.bind(res);
+    const originalJson = (body) => {
+      // Currency, availability or the async legacy lookup can remove the
+      // final result after the early timeout check. Set status and headers
+      // here so the deferred writer cannot restore an earlier HTTP 200.
+      if (res.statusCode === 200 && emptyTimedOutSearch(ctx?.operation, body)) {
+        res.statusCode = 504;
+        res.setHeader('Cache-Control', 'no-store');
+        return send({ success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });
+      }
+      return send(body);
+    };
     Object.defineProperty(res, INSTALLED, { value: true, enumerable: false });
     res.json = function patchedJson(body) {
       if (res[COMMITTED]) {

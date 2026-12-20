@@ -747,7 +747,14 @@ function isSandboxMarkedPath(path) {
   return SANDBOX_MARKED_PATHS.includes(String(path || '').toLowerCase().replace(/\/+$/, ''));
 }
 
+// A configuration check only. Both the partner doors and the offline
+// enrollment audit must honor the same query kill switch without loading a lane.
+function shopifyQueriesWithheld(env = process.env) {
+  return String(env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none';
+}
+
 module.exports = {
+  shopifyQueriesWithheld,
   LIVE_AGENT_API_KEY_PATTERN,
   SANDBOX_AGENT_API_KEY_PATTERN,
   BACKEND_URL_SETTINGS,
