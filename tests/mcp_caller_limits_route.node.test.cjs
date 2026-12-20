@@ -10,7 +10,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const supertest = require('supertest');
+const { requestTo, serverFor } = require('./_support/loopbackServer.cjs');
 const nock = require('nock');
 
 const ORIGINAL_ENV = { ...process.env };
@@ -52,6 +52,9 @@ delete process.env.MCP_OAUTH_ENABLED;
 delete process.env.DATABASE_URL;
 
 const app = require('../src/server');
+// Keep every request on this process's listener, even when other gateway
+// harnesses are occupying ephemeral ports during the full parallel run.
+const ingress = serverFor(app);
 const logger = require('../src/logger');
 const limits = require('../src/guardrails/mcpCallerLimits');
 const { LOOPBACK_CALLER_HEADER, signLoopbackCaller, verifyLoopbackCaller } = require('../src/guardrails/loopbackCallerAssertion');
@@ -80,6 +83,7 @@ test.before(() => {
 });
 
 test.after(() => {
+  ingress.close();
   logger.warn = realWarn;
   limits.resetProcessCallerLimiterForTest();
   nock.cleanAll();
@@ -111,12 +115,12 @@ function rpc(method, params, id = 1) {
 // method the limiter counts.
 const CHEAP_CALL = (id) => rpc('tools/call', { name: 'no_such_tool', arguments: {} }, id);
 
-function publicCall(ip, body, target = app) {
-  return supertest(target).post('/public/mcp').set('X-Forwarded-For', `${ip}, ${LB}`).send(body);
+function publicCall(ip, body, target = ingress) {
+  return requestTo(target).post('/public/mcp').set('X-Forwarded-For', `${ip}, ${LB}`).send(body);
 }
 
-function partnerCall(ip, body, key = KEY_PARTNER, target = app) {
-  return supertest(target)
+function partnerCall(ip, body, key = KEY_PARTNER, target = ingress) {
+  return requestTo(target)
     .post('/mcp')
     .set('X-Agent-API-Key', key)
     .set('Accept', 'application/json, text/event-stream')
@@ -240,7 +244,7 @@ test('a tool\'s loopback call carries the door\'s caller, signed; first-party an
 // ---- the invoke limiter on a loopback call ----
 
 function loopbackInvoke(key, headers = {}) {
-  let r = supertest(app).post('/agent/shop/v1/invoke').set('X-Agent-API-Key', key);
+  let r = requestTo(ingress).post('/agent/shop/v1/invoke').set('X-Agent-API-Key', key);
   for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
   return r.send({ operation: 'get_order_status', payload: { status: { order_id: 'ord_1' } } });
 }
