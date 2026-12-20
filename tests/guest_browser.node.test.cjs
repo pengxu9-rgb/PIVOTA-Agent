@@ -133,6 +133,85 @@ browserTest('JS-only offers require opt-in inspect and expose no page text or ad
   assert.doesNotMatch(JSON.stringify(proof), /PRIVATE15|shipping on/i);
   assert.deepEqual(f.records, [['GET', path], ['GET', path]]);
 });
+function readOnlyShell({ extra = '', change = doc => doc, script = '' } = {}) {
+  const input = { path, host, strategy: PORTABLE, pins: base.pins };
+  const records = [];
+  const doc = change({ '@context': 'https://schema.org', '@type': 'Product', '@id': '#product',
+    sku: '000716', name: 'Serum', brand: 'Sample', offers: { '@type': 'Offer', sku: '000716',
+      availability: 'InStock', priceCurrency: 'USD', price: '14.50' } });
+  const body = '<link rel="canonical" href="' + path + '"><button>Add to cart</button>' + extra
+    + '<script>setTimeout(() => {const data = document.createElement("script");'
+    + 'data.type="application/ld+json"; data.textContent=JSON.stringify(' + JSON.stringify(doc) + ');'
+    + 'document.head.appendChild(data);' + script + '}, 120);</script>';
+  const fetchResource = async req => {
+    records.push([req.method(), new URL(req.url()).pathname]);
+    return { status: 200, body: Buffer.from(body), headers: { 'content-type': 'text/html', date: new Date().toUTCString() } };
+  };
+  const runner = createRunner({ lookup: noNetwork, fetchResource, executablePath: process.env.TEST_CHROMIUM,
+    env: { AGENPAZ_BROWSER_READ_ONLY: '1' } });
+  return { runner, records, input, inspect: () => runner.run('inspect', {
+    ...input, variant: '000716', promotion_hints: true,
+  }) };
+}
+
+browserTest('isolated discovery waits for the hydrated product, preserving exact identity and closed proof', async () => {
+  const f = readOnlyShell({ extra: '<meta property="og:url" content="https://' + host + path + '">' });
+  assert.deepEqual(await f.runner.run('discover', f.input), { variant: '000716' });
+  const proof = await f.inspect();
+  assert.deepEqual(Object.keys(proof).sort(), ['brand', 'control', 'currency', 'name', 'observed', 'quantity', 'unit', 'variant']);
+  assert.equal(proof.variant, '000716');
+  assert.equal(proof.unit, 1450);
+  assert.equal(proof.quantity, 1);
+  await assert.rejects(f.runner.run('open', { ...f.input, variant: '000716', binding: hash(key), unit: 1450,
+    store: PORTABLE + '.' + 'a'.repeat(64) }), /guest_browser_refused/);
+  assert.deepEqual(f.records, [['GET', path], ['GET', path]]);
+});
+
+browserTest('isolated hydration never retries conflicting evidence or sends an early write', async () => {
+  const meta = (key, value) => 'const meta = document.createElement("meta");meta.setAttribute("property","' + key
+    + '"); meta.content="' + value + '";document.head.appendChild(meta);';
+  for (const opts of [
+    { extra: '<link rel="canonical" href="/other">' },
+    { extra: '<meta property="product:price:amount" content="1.25">' },
+    { change: p => ({ ...p, '@id': 'https://other.example.org/shop/serum#product' }) },
+    { change: p => ({ ...p, offers: { ...p.offers, sku: '716' } }) },
+    { script: 'history.replaceState({}, "", "/other");' },
+    { script: 'fetch("/cart/add", { method: "POST" });' },
+    { script: meta('product:price:currency', 'CAD') },
+    { script: meta('product:sale_price:amount', '12.50') },
+    { script: meta('product:availability', 'OutOfStock') },
+  ]) {
+    const f = readOnlyShell(opts);
+    await assert.rejects(f.inspect(), /guest_browser_refused/);
+    assert.deepEqual(f.records, [['GET', path]]);
+  }
+});
+
+browserTest('optional rendered offers require a complete visible banner outside navigation, item cards and markdowns', async () => {
+  const f = readOnlyShell({ extra: [
+    '<aside class="announcement">Free Shipping On <strong>$59+</strong></aside>',
+    '<aside class="announcement">Buy 4, Get 10% Off</aside>',
+    '<nav><div data-promotion>12% off</div></nav>',
+    '<div class="product-price"><div data-promotion>13% off</div></div>',
+    '<div class="announcement"><div data-promotion>14% off</div> for subscribers</div>',
+    '<div class="announcement" style="opacity:0">15% off</div>',
+    '<div class="announcement">16% off<span style="display:none"> for members only</span></div>',
+    '<aside data-variant-id="other"><div data-promotion>17% off</div></aside>',
+    '<s><div data-promotion>18% off</div></s>',
+    '<div class="announcement" style="text-decoration:line-through">19% off</div>',
+    '<div class="announcement" data-expires="2001-01-01">20% off</div>',
+    '<div class="announcement"><span style="opacity:0">21% off</span></div>',
+    '<div class="announcement">22% off</div><small>New customers only</small>',
+    '<div class="announcement" aria-describedby="terms">Buy one get one free</div>',
+    '<div id="terms">Members only</div>',
+  ].join('') });
+  assert.deepEqual((await f.inspect()).promotion_hints, [
+    { kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive' },
+    { kind: 'quantity', minimum_quantity: 4, percent_bps: 1000 },
+  ]);
+  assert.deepEqual(f.records, [['GET', path]]);
+});
+
 browserTest('rendered SKU, UUID and leading zeros survive inspect, one add and portable recheck', async () => {
   const productPath = '/product-page/serum';
   for (const sku of ['SKU-10112', '000716', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000022']) {
