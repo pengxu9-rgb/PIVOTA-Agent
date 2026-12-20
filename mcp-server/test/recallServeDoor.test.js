@@ -469,12 +469,30 @@ test("a deferred overlay cannot leak prices on a late success or replace a late 
   }
 });
 
-test("a verified listing identity stays separate from referral links, stock and price", async () => {
+test("a plain late primary success is returned unchanged once, without a price handoff", { timeout: 1000 }, async () => {
+  let settle, calls = 0;
+  const primary = { products: [{ title: "Lamp", price: 99, in_stock: true }], total: 1 };
+  const late = await serveRecall({ budgetMs: 15, query: "lamp", market: "US",
+    callInner: () => { calls++; return new Promise(resolve => { settle = resolve; }); } });
+  assert.equal(late.served, null);
+  settle(primary);
+  assert.equal(await late.innerCall, primary);
+  assert.equal(calls, 1);
+});
+
+test("a verified listing identity stays separate from referral links, stock and price", async t => {
+  const flag = "AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old === undefined) delete process.env[flag]; else process.env[flag] = old; });
+  delete process.env[flag];
   const listing = { product_id: "test", title: "Test item", source: "external_seed", platform: "external",
     canonical_url: "https://shop.example/product/item", merchant_domain: "shop.example" };
   const view = recallServeSurface(innerSurface({ products: [listing, {
     ...listing, product_id: "other", canonical_url: "https://shop.example/product/item?key=private",
   }] }), { env: ENV, invokeContext: ctx() });
+  const hidden = await view.callTool("search_catalog", { query: "Test item", market: "US" });
+  assert.doesNotMatch(JSON.stringify(hidden), /canonical_url|shop\.example/);
+  process.env[flag] = "1";
   const out = await view.callTool("search_catalog", { query: "Test item", market: "US" });
   const item = out.results.find(row => row.product_id === "test");
   assert.equal(item.canonical_url, listing.canonical_url);

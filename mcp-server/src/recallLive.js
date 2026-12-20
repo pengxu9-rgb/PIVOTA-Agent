@@ -12,6 +12,7 @@ const MAX_PER_STORE = 2;
 
 // Only complete product names move ahead of the source's own ordering.
 export function byRelevance(rows, query) {
+  if (!discovery.generalCatalogEnabled()) return rows.sort((a, b) => a.item.source_position - b.item.source_position);
   const ranks = new Map(rows.map(row => [row, discovery.exactProductRank(query, row.item)]));
   return rows.sort((a, b) => ranks.get(b) - ranks.get(a) || a.item.source_position - b.item.source_position);
 }

@@ -11,6 +11,7 @@
 import { createCommerceToolSurface, UnknownToolError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
 import { projectPublicReadResult, productSummary, MAX_SEARCH_RESULTS } from "./publicReadProjection.js";
 import priceVerificationFacts from "../../src/observability/priceVerificationFacts.js";
+import discovery from "../../src/services/catalogDiscovery.js";
 import {
   filterFirstPartyRows,
   isResellerRow,
@@ -104,7 +105,8 @@ function cacheKeyFor(toolName, toolArgs) {
 //     them. `error` is checked for TRUTHINESS, not for presence: `error:""` / `error:false` / `error:{}` are
 //     not degradation, and treating them as such silently switched caching off for a whole tool.
 //
-//   * KNOWN GAP, deliberately not papered over: a recall leg that times out INSIDE a `success:true` envelope
+//   * External seed timeouts are marked on search metadata and checked before projection. A different
+//     recall leg that times out INSIDE a `success:true` envelope without that signal
 //     is invisible here — the lane reports that shape as an ordinary empty result, and its own degradation
 //     marker (`canonical_error`) is nested per-lane under metadata.route_debug.<lane>, too fragile to key
 //     on from this tier. Such an empty is therefore still labelled `no_match`. The short empty-page TTL
@@ -390,7 +392,8 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // "No products matched this search."
     const upstreamMatchedCount =
       toolName === "search_catalog" && raw && Array.isArray(raw.products) ? raw.products.length : 0;
-    const upstreamDegraded = isDegradedUpstream(raw);
+    const upstreamDegraded = isDegradedUpstream(raw) ||
+      (toolName === "search_catalog" && discovery.seedTimedOut(raw?.metadata));
     const upstreamPartial = hasDegradedReads(raw);
     // Lane + degradation markers for the completion log, read before the projector strips the metadata.
     const observed = describeUpstreamEnvelope(raw);

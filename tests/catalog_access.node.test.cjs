@@ -16,7 +16,16 @@ Object.assign(process.env, {
   COMMERCE_READ_CACHE_ENABLED: '1',
 });
 delete process.env.PUBLIC_READ_MCP_ENABLED;
+// Throw from a non-catalog dependency after a successful primary response.
+const policy = require('../src/findProductsMulti/policy');
+const originalPolicy = policy.applyFindProductsMultiPolicy;
+let dependencyFailure;
+policy.applyFindProductsMultiPolicy = (...args) => {
+  if (dependencyFailure) throw dependencyFailure;
+  return originalPolicy(...args);
+};
 const app = require('../src/server');
+policy.applyFindProductsMultiPolicy = originalPolicy;
 const ingress = require('./_support/loopbackServer.cjs').serverFor(app);
 let server;
 test.before(async () => {
@@ -130,7 +139,7 @@ test('a failed catalog auth lookup is not an ordinary source outage or a rejecte
 test('a busy lookup is retryable, has no fallback and is never cached or retried in the gateway', async () => {
   const query = 'green glass tray';
   const calls = nock(base).post('/agent/v2/products/search').query(true).times(3).reply(503, {
-    error: { details: { error: 'TEMPORARY_UNAVAILABLE', message: 'private-response' } },
+    error: { details: { error: 'TEMPORARY_UNAVAILABLE', code: 'CATALOG_BUSY', message: 'private-response' } },
   });
   for (const ucp of [false, true]) {
     const result = await search(query, ucp);
@@ -146,6 +155,89 @@ test('a busy lookup is retryable, has no fallback and is never cached or retried
   assert.equal(rest.headers['cache-control'], 'no-store');
   assert.equal(rest.body.error, 'CATALOG_BUSY');
   calls.done();
+});
+
+test('unrelated 401/403 in the search policy is a safe 502, never a catalog denial', async t => {
+  t.after(() => { dependencyFailure = null; });
+  for (const status of [401, 403]) {
+    const q = 'linen tea towel';
+    const upstream = nock(base).persist().post('/agent/v2/products/search').query(true)
+      .reply(200, { products: [{ product_id: 'test', title: q, price: 3, currency: 'USD' }], total: 1 });
+    dependencyFailure = Object.assign(new Error('private-response'), { response: { status, data: 'private-response' } });
+    const r = await request(ingress).post('/agent/shop/v1/invoke')
+      .send({ operation: 'find_products_multi', payload: { search: { query: q, market: 'US' } } }).expect(502);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.deepEqual(r.body, { success: false, error: 'SEARCH_DEPENDENCY_UNAVAILABLE', retriable: true });
+    upstream.done();
+    nock.cleanAll();
+  }
+});
+
+const ordinaryBusy = { error: { details: { error: 'TEMPORARY_UNAVAILABLE' } } };
+test('a generic busy database preserves the REST soft fallback, only credential busy is terminal', async () => {
+  for (const op of ['find_products', 'find_products_multi']) {
+    assert.equal(catalogDenial(op, 503, ordinaryBusy), null);
+    assert.equal(catalogDenial(op, 503, { detail: ordinaryBusy.error.details }), null);
+    assert.equal(catalogDenial(op, 503, { detail: { ...ordinaryBusy.error.details, code: 'CATALOG_BUSY' } }), 503);
+  }
+  const upstream = nock(base).persist().post('/agent/v2/products/search').query(true).reply(503, ordinaryBusy);
+  const r = await request(ingress).post('/agent/shop/v1/invoke')
+    .send({ operation: 'find_products_multi', payload: { search: { query: 'small mixing bowl' } } }).expect(200);
+  assert.deepEqual(r.body.products, []);
+  assert.doesNotMatch(JSON.stringify(r.body), /CATALOG_BUSY/);
+  upstream.done();
+});
+
+test('a busy optional expansion preserves the authorized primary page', async () => {
+  const upstream = nock(base).post('/agent/v2/products/search').query(true)
+    .reply(200, { products: [{ title: 'USB hub', product_id: 'usb_a', merchant_id: 'm2', price: 10, currency: 'USD' }], total: 1 })
+    .post('/agent/v2/products/search').query(true).reply(503, ordinaryBusy);
+  const result = await search('usb hub expansion probe');
+  assert.notEqual(result?.isError, true);
+  assert.match(JSON.stringify(result), /usb_a/);
+  upstream.done();
+});
+
+test('REST and UCP report the same empty external timeout as MCP, without a clarification', async () => {
+  const upstream = nock(base).post('/agent/v2/products/search').query(true).times(2)
+    .reply(200, { products: [], total: 0, metadata: { external_seed_cache_status: 'query_timeout' } });
+  const query = 'teal mixing bowl';
+  const r = await request(ingress).post('/agent/shop/v1/invoke')
+    .send({ operation: 'find_products_multi', payload: { search: { query } } }).expect(504);
+  assert.deepEqual(r.body, { success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });
+  assert.equal(r.headers['cache-control'], 'no-store');
+  const ucp = await search(query, true);
+  assert.equal(ucp?.isError, true);
+  const error = JSON.parse(ucp.content[0].text).error;
+  assert.equal(error.code, 'CATALOG_SEARCH_TIMEOUT');
+  assert.equal(error.retriable, true);
+  upstream.done();
+});
+
+test('a final currency filter that empties a partial page still reports the timeout', async () => {
+  const q = 'steel camping lantern';
+  const upstream = nock(base).post('/agent/v2/products/search').query(true)
+    .reply(200, { products: [{ product_id: 'uk', merchant_id: 'store', title: q, price: 20, currency: 'GBP' }],
+      total: 1, metadata: { external_seed_query_timeout: true } });
+  const r = await request(ingress).post('/agent/shop/v1/invoke')
+    .send({ operation: 'find_products_multi', payload: { search: { query: q, market: 'US' } } }).expect(504);
+  assert.equal(r.headers['cache-control'], 'no-store');
+  assert.deepEqual(r.body, { success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });
+  upstream.done();
+});
+
+test('deferred removal of the last product cannot restore a cached HTTP 200', async () => {
+  const { installInvokeEgress } = require('../src/invokeEgress');
+  let done;
+  const sent = new Promise(resolve => { done = resolve; });
+  const res = { statusCode: 200, json: done, setHeader(key, value) { this[key] = value; } };
+  installInvokeEgress(res, { operation: 'find_products_multi' }, {
+    finalize: async body => ({ ...body, products: [] }),
+  });
+  res.json({ products: [{ product_id: 'gone' }], metadata: { external_seed_query_timeout: true } });
+  assert.deepEqual(await sent, { success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });
+  assert.equal(res.statusCode, 504);
+  assert.equal(res['Cache-Control'], 'no-store');
 });
 
 test('HTTP 200 with an exhausted external lookup cannot be served as a genuine miss', async () => {

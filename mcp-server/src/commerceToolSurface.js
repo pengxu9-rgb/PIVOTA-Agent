@@ -23,6 +23,7 @@ import { recentOrdersTool, listRecentOrders } from "./recentOrdersTool.js";
 import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
+import discovery from "../../src/services/catalogDiscovery.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
 import { sanitizeResult } from "../../safety-kernel/src/protocol/resultSanitizer.js";
@@ -262,8 +263,8 @@ const EMAIL_BODY_FIELDS = Object.freeze({
 //      does with it. Suppressed, "the upstream sees one identity" is true BY CONSTRUCTION, not by trusting
 //      a backend we cannot read;
 //   4. the response carries no user, buyer, session or account field.
-// THEREFORE the cache key is the ALLOWLISTED params and NOTHING else (see the note at the getOrCompute call
-// for why params rather than the raw tool args). Adding user_ref/agent_id would shred the hit rate for zero
+// THEREFORE each search configuration shares entries by ALLOWLISTED params alone (see the note at the
+// getOrCompute call for why). Adding user_ref/agent_id would shred the hit rate for zero
 // safety gain. If any of the four legs ever changes — most plausibly (2), by threading ctx through read() —
 // this cache MUST be re-scoped or removed.
 //
@@ -277,6 +278,17 @@ const EMAIL_BODY_FIELDS = Object.freeze({
 // executor (localReads take (params, ctx)), so they are not covered by the argument above and are not
 // cached until each has its own analysis.
 const CACHEABLE_TOOLS = Object.freeze(["search_catalog"]);
+
+// Keep the original key with both switches off. Native and public caches
+// must not replay a different routing mode or a listing URL after rollback.
+function readCacheKey(opId, params) {
+  let prefix = opId;
+  if (opId === "search_catalog") {
+    if (discovery.generalCatalogEnabled()) prefix += ":general";
+    if (discovery.publicSeedLookupEnabled()) prefix += ":lookup";
+  }
+  return `${prefix}:${stableStringify(params ?? {})}`;
+}
 
 function envValue(name) {
   return (typeof process !== "undefined" && process.env && process.env[name]) || "";
@@ -323,7 +335,7 @@ function commerceCacheEnabled() {
 function isCacheableSearchResult(value) {
   if (!isPlainObject(value)) return false;
   if (value.ok === false) return false;
-  if (value.success === false || value.metadata?.external_seed_query_timeout === true) return false;
+  if (value.success === false || discovery.seedTimedOut(value.metadata)) return false;
   if (value.error !== undefined && value.error !== null) return false;
   if (typeof value.status === "string" && value.status.toLowerCase() === "error") return false;
   return true;
@@ -1034,7 +1046,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       noteToolCall(observe, () => servedPriceFacts(op.id, fresh, dialect));
       return label(shape(doorListPriceTiers(op.id, fresh, dialect, callStartedAtMs)));
     }
-    const value = await cache.getOrCompute(`${op.id}:${stableStringify(params ?? {})}`, execute, {
+    const value = await cache.getOrCompute(readCacheKey(op.id, params), execute, {
       onState: (state) => noteToolCall(observe, () => cacheHitField(state)),
     });
     noteToolCall(observe, () => describeUpstreamEnvelope(value));
@@ -2461,7 +2473,7 @@ export function commerceToolParamsKey(toolName, toolArgs = {}, { dialect } = {})
   const args = isPlainObject(toolArgs) ? toolArgs : {};
   const nativeArgs = resolved === TOOL_DIALECTS.ucp ? ucpToNativeToolArgs(op, args) : args;
   const assumed = marketAssumedFor(op, nativeArgs, { namedElsewhere: resolved === TOOL_DIALECTS.ucp && ucpNamesUnforwardedMarket(op, args) });
-  return `${op.id}:${stableStringify(toParams(op, nativeArgs, { assumeMarket: assumed && MARKET_READ_OPS.includes(op.id) }) ?? {})}`;
+  return readCacheKey(op.id, toParams(op, nativeArgs, { assumeMarket: assumed && MARKET_READ_OPS.includes(op.id) }));
 }
 
 /**

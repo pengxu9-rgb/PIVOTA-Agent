@@ -142,7 +142,7 @@ const { probePdpRouteIdExistence } = require('./services/pdpRouteIdExistence');
 const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, emptyTimedOutSearch, generalCatalogEnabled, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -3617,7 +3617,7 @@ function normalizeCanonicalSearchProductCompat(product) {
     ? product.variants.map((variant) => normalizeCanonicalSearchVariant(variant)).filter(Boolean)
     : [];
 
-  return pruneEmptyFields({
+  const normalized = pruneEmptyFields({
     ...product,
     id: firstNonEmptyString(product.id, product.product_id),
     product_id: firstNonEmptyString(product.product_id, product.id),
@@ -3684,6 +3684,15 @@ function normalizeCanonicalSearchProductCompat(product) {
     images: imageRefs.length > 0 ? imageRefs : product.images,
     variants: normalizedVariants.length > 0 ? normalizedVariants : product.variants,
   });
+  // The backend can be rolled out independently. Strip its new lookup pair
+  // before hydration or projection when disabled or invalid. Leave legacy
+  // catalog links and the separate attributed destination untouched.
+  if (provenance.source_type === 'external_seed' && provenance.connector === 'external'
+      && !seedLookupPage(normalized)) {
+    delete normalized.merchant_domain;
+    delete normalized.canonical_url;
+  }
+  return normalized;
 }
 
 function extractCanonicalQuoteId(payload = {}) {
@@ -31120,7 +31129,7 @@ function extractInvokeAuthToken(req) {
 
 // The key FORMAT this environment accepts lives in ONE place, src/config/sandbox.js agentApiKeyFormatOk: today's
 // `ak_(live_)?<64 hex>` everywhere, `ak_test_<64 hex>` only under PIVOTA_ENV=sandbox. Read per request.
-const { agentApiKeyFormatOk: invokeApiKeyFormatOk, markSandboxRpcOutcome, markSandboxRpcBody } = require('./config/sandbox');
+const { shopifyQueriesWithheld, agentApiKeyFormatOk: invokeApiKeyFormatOk, markSandboxRpcOutcome, markSandboxRpcBody } = require('./config/sandbox');
 const invokeAuthCache = new Map();
 const AGENT_AUTH_EMERGENCY_FALLBACK_ENABLED = parseBooleanEnv(
   process.env.AGENT_AUTH_EMERGENCY_FALLBACK_ENABLED,
@@ -33674,7 +33683,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       }
       result.metadata.external_seed_query_timeout = true;
     }
-    if (result.metadata?.primary_lane === 'general_catalog') {
+    if (generalCatalogEnabled() && result.metadata?.primary_lane === 'general_catalog') {
       result.products = rankCatalogPage(payload?.search?.query, result.products);
     }
   }
@@ -33756,6 +33765,10 @@ let commerceKernelUpstreamAdapterPromise = null;
 
 async function throwCommerceKernelUpstreamError(operation, err) {
   const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
+  if ((operation === 'find_products_multi' || operation === 'find_products') &&
+      err?.response?.status === 504 && err.response.data?.error === 'CATALOG_SEARCH_TIMEOUT') {
+    throw new PivotaCommerceError('CATALOG_SEARCH_TIMEOUT', { operation, upstream_timeout: true });
+  }
   const denied = catalogDenial(operation, err?.response?.status, err?.response?.data);
   if (denied) throw new PivotaCommerceError(catalogErrorCode(denied, err.response.data), { operation, upstream_status: denied });
   const { code: upstreamCode, message: upstreamMessage, detail: upstreamDetail } = extractUpstreamErrorCode(err);
@@ -34530,7 +34543,7 @@ function globalCatalogServeOptions(dialect) {
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,
     search: globalCatalogServeSearch,
-    queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+    queryWithheld: () => shopifyQueriesWithheld(),
   };
 }
 
@@ -39540,7 +39553,7 @@ require('./services/shoppingOfferTrace').mountShoppingOfferTrace(app, {
 require('./services/shoppingAgentDiscovery').mountShoppingAgentDiscovery(app, {
   getDb: buildCommerceKernelDb,
   blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
-  queryWithheld: () => String(process.env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY || '').trim().toLowerCase() === 'none',
+  queryWithheld: () => shopifyQueriesWithheld(),
 });
 
 // Early hard body-size cap for the PUBLIC (auth:none) MCP paths — and the UCP order-webhook, which is
@@ -45068,9 +45081,14 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     // A catalog denial is final. Never turn it into suggestions or a shared
     // cache entry via the identity, retry or clarification overlays.
     if ((body?.error === 'CATALOG_ACCESS_DENIED' && [401, 403].includes(res.statusCode))
-      || (body?.error === 'CATALOG_AUTH_UNAVAILABLE' && res.statusCode === 503)) {
+      || (['CATALOG_AUTH_UNAVAILABLE', 'CATALOG_BUSY'].includes(body?.error) && res.statusCode === 503)
+      || (body?.error === 'SEARCH_DEPENDENCY_UNAVAILABLE' && res.statusCode === 502)) {
       return originalJson(body);
     }
+    const searchOp = debugRuntime.operation || req?.body?.operation;
+    // Skip clarification overlays on an exhausted page. The final egress
+    // checks again after all product filters, including deferred probes.
+    if (res.statusCode === 200 && emptyTimedOutSearch(searchOp, body)) return originalJson(body);
     let finalBody = body;
     try {
       const operation = String(debugRuntime.operation || req?.body?.operation || '')

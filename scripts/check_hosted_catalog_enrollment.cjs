@@ -3,6 +3,7 @@
 // Controller-only, offline. Supply one private {client_id, agent_id, platform, env}
 // object on stdin. Use distinct opaque fixture values for secret slots, preserving
 // missing / duplicate values. No JWTs, user records, dotenv or deployment access.
+const { shopifyQueriesWithheld } = require('../src/config/sandbox');
 const { namesSandbox } = require('../src/config/platform');
 const { purchaseBindings, purchaseClient } = require('../src/services/mcpPurchaseClients');
 const identity = require('../src/services/mcpPurchaseIdentity');
@@ -128,7 +129,7 @@ async function checkHostedCatalogEnrollment(input) {
   const shopify = status({
     ...common,
     shopify_agent_unlisted: serveAgentIds(env).has(agent),
-    shopify_query_withheld: env.SHOPIFY_GLOBAL_CATALOG_LANE_QUERY?.trim().toLowerCase() !== 'none',
+    shopify_query_withheld: !shopifyQueriesWithheld(env),
     shopify_credentials_missing: !!env.SHOPIFY_CATALOG_CLIENT_ID?.trim() && !!env.SHOPIFY_CATALOG_CLIENT_SECRET?.trim(),
     shopify_profile_invalid: validShopifyProfile(profile),
   });

@@ -141,7 +141,10 @@ export function servedAgentIdOf(context) {
 export function queryOnlySourcesAllowed(args, dialect) {
   if (!isObj(args)) return false;
   const query = dialect === "ucp" ? args.catalog?.query : args.query;
-  if (typeof query !== "string" || catalogIntent.parseBudgetToPriceConstraint(query, { requireMarker: true })) return false;
+  // Match the primary's parsing mode. If a bare number is a cap on that path,
+  // a source that receives only text and market cannot enforce the cap.
+  if (typeof query !== "string" ||
+      catalogIntent.parseBudgetToPriceConstraint(query, { requireMarker: catalogIntent.generalCatalogEnabled() })) return false;
   if (dialect !== "ucp") return Object.keys(args).every(k =>
     ["query", "market", "page", "page_size"].includes(k));
   const catalog = args.catalog;
@@ -409,10 +412,10 @@ export function createGlobalCatalogServe({
     const skip = (reason) => { line({ agentId: id, dialect: door }, { reason }); return null; };
     const request = searchRequestOf(toolArgs, door);
     if (!request.firstPage) return skip("not_first_page");
-    if (!queryOnlySourcesAllowed(toolArgs, door)) return skip("scoped_search");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
     const prepared = scrubQuery(request.query);
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
+    if (!queryOnlySourcesAllowed(toolArgs, door)) return skip("scoped_search");
     const asked = String(request.market || "").trim().toUpperCase();
     const market = asked || DEFAULT_MARKET;
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;

@@ -87,8 +87,14 @@ function shopOrderGid(value) {
 // References are opaque identifiers. Reject paths, query strings and
 // encoded links even when a provider omitted the URL scheme.
 function safeOrderReference(value, allowShopGid) {
-  return typeof value === 'string' && (/^[A-Za-z0-9#._-]{1,64}$/.test(value.trim()) ||
-    (allowShopGid && shopOrderGid(value)));
+  if (typeof value !== 'string') return false;
+  if (allowShopGid && shopOrderGid(value)) return true;
+  if (value.length > 64 || /[^A-Za-z0-9#._ /-]/.test(value)) return false;
+  const ref = value.trim();
+  // Printed references may include spaces or a numeric series separator
+  // (e.g. "Order #123", "INV-2026/456"). Never allow hosts or arbitrary paths.
+  return /^[A-Za-z0-9#._-]+(?: +[A-Za-z0-9#._-]+)*$/.test(ref) ||
+    /^(?:[A-Z]{1,8}[- ]?)?#?[0-9]{1,16} *\/ *[0-9]{1,16}$/.test(ref);
 }
 
 // Called after the existing owner read, hold check and link mint, on both start replay and get_order.

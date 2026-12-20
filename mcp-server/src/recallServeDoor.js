@@ -148,7 +148,13 @@ function brokerFor(extraSources, budgetMs, now) {
           if (!isList(v)) return [];
           return v.products.filter(isObj).map((p) => {
             const card = searchRows ? ucpCard(p, searchRows) : p;
-            return { ...card, [LOOKUP]: discovery.seedLookupPage(card), external: card.source === "external" || card.source_kind === "external" };
+            const row = { ...card, [LOOKUP]: discovery.seedLookupPage(card),
+              external: card.source === "external" || card.source_kind === "external" };
+            if (!row[LOOKUP] && card.source === "external_seed" && card.platform === "external" && card.canonical_url) {
+              delete row.merchant_domain;
+              delete row.canonical_url;
+            }
+            return row;
           });
         } },
       { name: SERVE_SOURCE, kind: "query_only", timeoutMs: budgetMs,

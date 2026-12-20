@@ -12,22 +12,34 @@ Hosted search is opt-in. Leaving `MCP_CATALOG_OAUTH_CLIENT_IDS` unset disables t
 
 Existing direct API-key rules still apply on the direct doors, including the explicitly configured service identity where supported. Review that identity before adding it to a distribution list. Shared search always uses the gateway's own catalog credential. Never add a buyer token, partner key or purchase-agent key to the shared lookup. Enrollment grants no checkout, payment, order history or merchant access. The standard seller exclusions, live variant and price checks and purchase approval apply independently.
 
+## Independent rollout switches
+
+Deploy the paired backend first with all new settings unset. It preserves the standard temporary error and adds a distinct credential-lookup marker. Roll out this gateway with the following settings unset after confirming that backend revision. Do not combine a code release with enrollment or optional source activation.
+
+| Setting | Scope with value `1` | Behavior when unset |
+| --- | --- | --- |
+| `MCP_GENERAL_CATALOG_SEARCH_ENABLED` | Eligible authenticated search hops can use general retrieval and exact title, brand and variant ranking. The host search recognizes marked budgets instead of treating an unmarked shade or model as a price. | Keep existing lanes, brand matching, clarification, ranking and budget rules. |
+| `AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED` | Preserve an eligible listing identity when the backend also opts in. | Remove the new lookup fields even if the upstream begins sending them. |
+| `AGENT_EXTERNAL_SEED_TITLE_PROBE_ENABLED` | Backend only. Optional indexed title retrieval may narrow the page. | Keep original external retrieval and expansion. |
+
+None of these settings enrolls a new agent. The two gateway settings use separate cache entries for every combination. The default key remains unchanged. Test the exact same query before, during and after rollout, plus an unlisted client and a direct partner. To withdraw plain URLs, disable the gateway lookup setting first so cached lookup fields are no longer selected. Then disable backend listing lookup. Roll back the other switches independently. If reverting the code, revert gateway before backend through the normal approved PR workflow.
+
 ## Failure diagnosis
 
 | Signal | Meaning | Next check |
 | --- | --- | --- |
 | `CATALOG_ACCESS_DENIED` | The upstream operation returned 401 or 403, including an older response wrapped as a successful empty result. | Verify the environment, service binding, active backend registration and allowed scope. A buyer reconnect cannot repair the service credential. |
 | `CATALOG_AUTH_UNAVAILABLE` | Credential lookup failed without a known transient cause. | Inspect lookup health. Do not retry or show supplemental cards. |
-| `CATALOG_BUSY` | A transient lookup failed again after one backend retry. | The caller can retry later. REST signals a one-second delay. Do not show other sources. |
-| `CATALOG_SEARCH_TIMEOUT` | A product lookup ran out of time. | Check external retrieval time and source counters. A timeout is retryable. |
+| `CATALOG_BUSY` | A credential lookup failed again after one backend retry and returned the explicit `CATALOG_BUSY` code. | The caller can retry later. REST signals a one-second delay. Do not show other sources. |
+| `CATALOG_SEARCH_TIMEOUT` | A product lookup ran out of time. | Check external retrieval time and source counters. An empty timed-out result is retryable, including after the final product filter. REST returns 504. |
 | Partial answer | At least one source timed out. | Count only the results returned. Keep the incomplete answer out of shared search caches. |
 | Successful empty result | The search produced no candidates. | Inspect platform coverage, query routing and ranking independently of credentials. |
 
-Access denial and unknown verification failures are non-retriable for the caller. Record only the operation, time window, error class and upstream status. Never forward response bodies, secrets, buyer assertions or raw request logs. An unrelated search outage may still produce incomplete link-only suggestions from allowed sources. A pending authorization cannot.
+A generic `TEMPORARY_UNAVAILABLE` response stays on the normal database-busy path. A failed optional expansion preserves authorized primary rows. An unrelated 401 or 403 outside the catalog calls becomes a sanitized 502. Access denial and unknown verification failures are non-retriable for the caller. Record only the operation, time window, error class and upstream status. Never forward response bodies, secrets, buyer assertions or raw request logs. An unrelated search outage may still produce incomplete link-only suggestions from allowed sources. A pending authorization cannot.
 
 ## Product matching
 
-An authenticated loopback request for a general product or specific item name keeps the original search text. Only marked budgets and explicit price filters set price bounds on that path. The primary search still applies eligibility, market, price, stock and product policies. Exact title, brand and single-variant evidence guide ordering. A match conveys no verification of the seller, price or ability to buy.
+With general catalog routing enabled, an authenticated loopback request for a general product or specific item name keeps the original search text. Only marked budgets and explicit price filters set price bounds on that path. The primary search still applies eligibility, market, price, stock and product policies. Exact title, brand and single-variant evidence guide ordering. A match conveys no verification of the seller, price or ability to buy.
 
 For eligible external listings the backend may include a clean `canonical_url` with a matching `merchant_domain`. Use this pair only to identify a listing for a product read. Keep the store's attributed destination separate. The presence of a canonical URL does not create an outbound referral, quote or checkout link. Do not infer a URL or variant from the title when either is missing.
 

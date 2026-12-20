@@ -138,10 +138,42 @@ test('listed hosted search propagates a primary auth failure without fallback ca
   assert.equal(result.results, undefined);
 });
 
+function loopback(t, routing, lookup) {
+  const settings = {
+    SELF_INVOKE_BASE: 'http://127.0.0.1:' + app.address().port,
+    MCP_GENERAL_CATALOG_SEARCH_ENABLED: routing, AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED: lookup,
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old == null) delete process.env[key]; else process.env[key] = old; });
+  }
+}
+
+test('a hot rollback drops the plain listing even if the upstream still supplies it', async t => {
+  loopback(t, '1', '1');
+  delete process.env.RECALL_SERVE_AGENT_IDS;
+  const query = 'Cobalt Water Bottle';
+  const canonical_url = 'https://shop.example/product/bottle';
+  const calls = nock('https://backend.example').post('/agent/v2/products/search').query(true).twice()
+    .reply(200, { status: 'success', success: true, products: [
+      { product_id: 'bottle', canonical_title: query, canonical_url, merchant_domain: 'shop.example',
+        provenance: { source_type: 'external_seed', connector: 'external' },
+        offers: [{ merchant_id: 'm1', price: 12, currency: 'USD' }] },
+    ], total: 1 });
+  assert.equal((await rpc(grant(chat), query)).products[0].canonical_url, canonical_url);
+  process.env.AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED = '0';
+  const result = await rpc(grant(chat), query);
+  calls.done();
+  assert.equal(result.metadata?.primary_lane, 'general_catalog');
+  assert.equal(result.products?.[0]?.product_id, 'bottle');
+  assert.equal(result.products[0].merchant_domain, undefined);
+  assert.equal(JSON.stringify(result).includes(canonical_url), false);
+  assert.deepEqual(await rpc(grant(chat), query), result, 'same configuration can reuse the safe response');
+});
+
 test('signed-in product names reach the general index with the service credential on two hosted clients', async t => {
-  const old = process.env.SELF_INVOKE_BASE;
-  process.env.SELF_INVOKE_BASE = 'http://127.0.0.1:' + app.address().port;
-  t.after(() => { process.env.SELF_INVOKE_BASE = old; });
+  loopback(t, '1', '1');
   for (const [i, [query, title, brand]] of [
     ['Silicone Jelly Roller – Rolling Pin with Contoured Handles'],
     ['Fiskars FiberComp Trowel', 'FiberComp Trowel', 'Fiskars'],

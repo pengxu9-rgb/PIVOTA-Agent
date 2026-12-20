@@ -20,11 +20,12 @@ function catalogDenial(operation, status, body) {
   return null;
 }
 
-// The backend already retried once. Keep transient lookup failures out
-// of partial recall until the caller's access has been established.
+// Only the explicit credential-lookup marker means authorization is unknown.
+// Ordinary DB pressure also uses TEMPORARY_UNAVAILABLE, including on optional
+// expansions that must never discard an authorized primary page.
 function busyLookup(body) {
-  return body?.error === 'CATALOG_BUSY' || body?.detail?.error === 'TEMPORARY_UNAVAILABLE'
-    || body?.error?.details?.error === 'TEMPORARY_UNAVAILABLE';
+  return body?.error === 'CATALOG_BUSY' || body?.detail?.code === 'CATALOG_BUSY'
+    || body?.error?.details?.code === 'CATALOG_BUSY';
 }
 
 function catalogErrorCode(status, body) {

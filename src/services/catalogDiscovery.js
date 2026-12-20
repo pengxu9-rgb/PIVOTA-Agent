@@ -1,10 +1,23 @@
 'use strict';
 
+const { generalCatalogEnabled } = require('../findProductsMulti/intent');
+
+// These deployments are independent. Routing must never grant permission to
+// return the plain listing URL, and neither switch is a client argument.
+function publicSeedLookupEnabled() {
+  return process.env.AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED === '1';
+}
+
 // A partial index read can be reported in the original response, or on the
 // gateway's route health. A default false on one cannot clear the other.
 function seedTimedOut(meta, health = meta?.route_health) {
   return [meta, health].some(v => v?.external_seed_query_timeout === true ||
     v?.external_seed_skip_reason === 'query_timeout' || v?.external_seed_cache_status === 'query_timeout');
+}
+
+function emptyTimedOutSearch(operation, body) {
+  return (operation === 'find_products_multi' || operation === 'find_products') &&
+    Array.isArray(body?.products) && body.products.length === 0 && seedTimedOut(body.metadata);
 }
 
 function terms(value) {
@@ -16,9 +29,9 @@ function terms(value) {
 // cosmetics term occurs in them. Leave advice, ingredient and scope contracts
 // with their dedicated paths. The caller verifies the private search hop.
 function generalCatalogSearch(search, beautyLike) {
-  if (!search || search.merchant_id || search.merchant_ids?.length || search.category ||
+  if (!generalCatalogEnabled() || !search || search.merchant_id || search.merchant_ids?.length || search.category ||
       (search.catalog_surface && search.catalog_surface !== 'all') ||
-      search.search_quality_contract || search.semantic_contract ||
+      search.search_quality_contract || search.semantic_contract || search.in_stock_only === true ||
       search.min_price != null || search.max_price != null ||
       search.price_min != null || search.price_max != null) return false;
   const words = terms(search.query);
@@ -58,6 +71,7 @@ function exactProductRank(query, row) {
 }
 
 function rankCatalogPage(query, products) {
+  if (!generalCatalogEnabled()) return products;
   const ranked = products.map(product => ({ product, rank: exactProductRank(query, product) }));
   return ranked.sort((a, b) => b.rank - a.rank).map(r => r.product);
 }
@@ -65,15 +79,21 @@ function rankCatalogPage(query, products) {
 // V2 can carry the public listing for a gated seed independently of a click
 // destination. Preserve its host only when it agrees with that exact page.
 function seedLookupPage(card) {
-  if (card?.source !== 'external_seed' || card.platform !== 'external' ||
-      typeof card.canonical_url !== 'string' || !card.merchant_domain) return null;
+  if (!publicSeedLookupEnabled() || card?.source !== 'external_seed' || card.platform !== 'external' ||
+      typeof card.canonical_url !== 'string' || card.canonical_url.length > 2048 || !card.merchant_domain) return null;
   try {
-    const url = new URL(card.canonical_url);
+    // Reuse the store reader's local host checks. This only parses the URL.
+    const url = require('./publicUrlFetch').parsePublicHttpUrl(card.canonical_url);
     if (url.protocol !== 'https:' || url.host !== card.merchant_domain || url.port ||
-        url.username || url.password || url.search || url.hash || url.href !== card.canonical_url ||
+        /[?#]/.test(card.canonical_url) || url.href !== card.canonical_url ||
+        !/^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+\/?$/.test(url.pathname) ||
+        /\/(?:checkout|cart|account|orders?|session|login|token|admin|private)(?:\/|$)/i.test(url.pathname) ||
         !/\/(?:p|products?|item|goods|pd|dp)\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*\/?$/i.test(url.pathname)) return null;
     return url.href;
   } catch { return null; }
 }
 
-module.exports = { seedTimedOut, generalCatalogSearch, exactProductRank, rankCatalogPage, seedLookupPage };
+module.exports = {
+  generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, emptyTimedOutSearch, generalCatalogSearch,
+  exactProductRank, rankCatalogPage, seedLookupPage,
+};

@@ -9,7 +9,9 @@ const policy = require('../src/services/mcpPlatformPolicy');
 
 const since = '2026-01-01T00:00:00.000Z';
 const now = Date.parse(since) + 10000;
-const storefront = { product_url: 'https://store.example.edu/products/example', variant_id: '123', market_country: 'US' };
+// The production evidence validator must reject reserved fixture domains.
+// Use the project's own host for positive, strictly offline validation.
+const storefront = { product_url: 'https://pivota.cc/products/example', variant_id: '123', market_country: 'US' };
 const catalog = { merchant_id: 'fixture_seller', product_id: 'sig_' + 'a'.repeat(32) };
 
 function capture(host) {
@@ -24,7 +26,7 @@ function capture(host) {
     names: ['search_catalog', tool], item: sandbox ? { ...catalog } : { ...storefront },
     read: sandbox ? { sandbox: true, product: { ...catalog } } : {
       readable: true, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
-      product: { product_url: storefront.product_url, variant_id: storefront.variant_id, merchant_domain: 'store.example.edu',
+      product: { product_url: storefront.product_url, variant_id: storefront.variant_id, merchant_domain: 'pivota.cc',
         currency: 'USD', market: 'US', available: false, observed_price_minor: 101, source: 'ucp' },
     },
   };
@@ -73,7 +75,9 @@ test('the platform route, exact product, observation freshness and scope must ag
     r => { r.auth = 'verified_partner_jwt'; },
     r => { r.read.cached_observation = true; },
     r => { r.read.product.observation_age_seconds = 30; },
-    r => { r.read.product.merchant_domain = 'other.example.edu'; },
+    r => { r.read.product.merchant_domain = 'other.example'; },
+    r => { r.read.product.product_url = r.item.product_url = 'https://store.example/products/example';
+      r.read.product.merchant_domain = 'store.example'; },
     r => { r.read.product.variant_id = '124'; },
     r => { r.read.product.currency = 'CAD'; },
     r => { r.read.product.available = 'unknown'; },
@@ -202,7 +206,7 @@ test('CLI never echoes rejected input and emits no product or identity data', ()
   const ok = run(input);
   assert.equal(ok.status, 0);
   assert.equal(JSON.parse(ok.stdout).evidence, 'content_validated');
-  assert.doesNotMatch(ok.stdout, /example.edu|product_url|variant_id|merchant_id|price_minor|MCP_/);
+  assert.doesNotMatch(ok.stdout, /pivota\.cc|product_url|variant_id|merchant_id|price_minor|MCP_/);
   const invalid = run({ ...input, extra: 'must_never_appear' });
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, '');

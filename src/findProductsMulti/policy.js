@@ -6,7 +6,7 @@ const {
 const { injectPivotaAttributes, buildProductText, isToyLikeText } = require('./productTagger');
 const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf } = require('../services/servingCurrencyGuard');
-const { exactProductRank } = require('../services/catalogDiscovery');
+const { exactProductRank, generalCatalogEnabled } = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
@@ -4614,7 +4614,12 @@ function buildReply(intent, matchTier, reasonCodes, creatorContext) {
     .join('\n');
 }
 
-async function buildFindProductsMultiContext({ payload, metadata, generalCatalogHop = false, kernelCatalogHop = generalCatalogHop, routingOriginalQuery: gatewayRoutingOriginalQuery = null }) {
+async function buildFindProductsMultiContext({
+  payload, metadata, generalCatalogHop: requestedGeneral = false, kernelCatalogHop = requestedGeneral,
+  routingOriginalQuery: gatewayRoutingOriginalQuery = null,
+}) {
+  const useGeneralCatalog = kernelCatalogHop && generalCatalogEnabled();
+  const generalCatalogHop = useGeneralCatalog && requestedGeneral;
   const search = payload?.search || {};
   const topLevelSearchCompat = {
     ...(payload?.query != null ? { query: payload.query } : {}),
@@ -4904,7 +4909,7 @@ async function buildFindProductsMultiContext({ payload, metadata, generalCatalog
   }
   if (semanticRewriteTimer) clearTimeout(semanticRewriteTimer);
   let intent = intentWithMeta?.intent || null;
-  if (kernelCatalogHop && intent) {
+  if (useGeneralCatalog && intent) {
     // A shade, model or scale is not a price. Use the existing marked-budget
     // parser on the original text, leaving explicit request limits intact.
     const marked = parseBudgetToPriceConstraint(latestUserQuery, { requireMarker: true });
@@ -5921,7 +5926,8 @@ function applyFindProductsMultiPolicy({ response, intent, requestPayload, metada
 
   // Only consider rows surviving the actual product, risk, market and
   // constraint filters. A small set of explicit matches needs no clarification.
-  const namedMatch = generalCatalogHop && filtered.some(p => exactProductRank(rawQuery, p) > 0);
+  const namedMatch = generalCatalogHop && generalCatalogEnabled() &&
+    filtered.some(p => exactProductRank(rawQuery, p) > 0);
   const ambiguitySensitiveClass = isAmbiguitySensitiveQueryClass(queryClass);
   const clarifyEligible =
     !namedMatch &&

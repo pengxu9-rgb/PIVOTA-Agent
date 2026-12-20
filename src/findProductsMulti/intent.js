@@ -918,6 +918,12 @@ function inferRecentMissionFromHistory(recent_queries = [], recent_messages = []
   return null;
 }
 
+// Only the kernel's catalog request and its supplemental sources use this
+// rollout. Other searches retain their existing budget parser setting.
+function generalCatalogEnabled() {
+  return process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED === '1';
+}
+
 // Default OFF: the parser below is byte-identical to its pre-flag behaviour unless this is set,
 // except that a strength or size number is never a price in either state (maskStrengthNumbers).
 function budgetRequiresMarker() {
@@ -2130,6 +2136,7 @@ module.exports = {
   EYE_SHADOW_BRUSH_SIGNALS_EN,
   INTENT_VERSION,
   QueryClassEnum,
+  generalCatalogEnabled,
   parseBudgetToPriceConstraint,
   // for tests: the parser's budget-marker vocabulary and the strength mask built from it
   __budgetMarkerVocabulary: {
