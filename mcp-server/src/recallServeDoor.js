@@ -1,6 +1,7 @@
 // Listed agents only. All sources supply candidates. Price and stock must come from a verified
 // merchant answer for the declared market during this request, on either partner search door.
 // Share breakers and aggregate counts across calls. Never share request state or result rows.
+import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { randomUUID } from "node:crypto";
 
 import platform from "../../src/config/platform.js";
@@ -205,6 +206,9 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     if (partial && (requirePrimary || !searchOutage(failure || inner?.error || inner))) {
       return { innerCall, served: null };
     }
+    // Do not rank away the primary decision or run a live shortlist for
+    // a locked, rejected or clarification-only discovery request.
+    if (requirePrimary && !primaryAllowsSupplement(inner)) return { innerCall, served: null };
     // Late results cannot change the rows or pagination while the shortlist runs.
     page = partial ? {} : inner;
 

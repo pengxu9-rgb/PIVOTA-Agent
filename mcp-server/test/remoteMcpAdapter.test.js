@@ -107,3 +107,32 @@ test("remote MCP adapter refuses unauthenticated construction unless explicitly 
   const surface = createCommerceToolSurface({ async execute() { return {}; } });
   assert.throws(() => createRemoteMcpAdapter(surface), /authenticate\(\) or allowUnauthenticated/);
 });
+
+test("catalog error guidance survives structured-only clients and the disabled wire stays text only", async t => {
+  const { PivotaCommerceError } = await import("../../safety-kernel/src/errors.js");
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const before = process.env[flag];
+  t.after(() => {
+    if (before === undefined) delete process.env[flag];
+    else process.env[flag] = before;
+  });
+  for (const code of ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"]) {
+    const error = new PivotaCommerceError(code, { detail: { private: "never-echo" } });
+    const adapter = createRemoteMcpAdapter({
+      tools: [{ name: "search_catalog" }],
+      async callTool() { throw error; },
+    }, { allowUnauthenticated: true });
+    for (const enabled of ["0", "1"]) {
+      process.env[flag] = enabled;
+      const out = await adapter.handleJsonRpc({ body: rpc("tools/call", { name: "search_catalog", arguments: {} }) });
+      const result = out.body.result;
+      assert.equal(result.isError, true);
+      const text = toolText(out).error;
+      assert.equal(text.code, code);
+      assert.equal(text.message, error.userMessage);
+      if (enabled === "0") assert.equal(result.structuredContent, undefined);
+      else assert.deepEqual(result.structuredContent, { error_code: code, retriable: error.retriable, error: text });
+      assert.doesNotMatch(JSON.stringify(result), /never-echo/);
+    }
+  }
+});

@@ -266,3 +266,72 @@ test("numeric shade and scale controls respect the primary budget parser in both
     }
   }
 });
+
+test("an explicit primary lock, safety rule, denial or clarification prevents a supplemental read", async () => {
+  for (const deny of [
+    { search_decision: { decision_locked: true, final_decision: "products_returned" } },
+    { search_decision: { final_decision: "clarify" } },
+    { search_decision: { strict_empty_triggered: true } },
+    { search_decision: { final_decision: "unknown_policy" } },
+    { failure_class: "beauty_mainline_empty" },
+    { search_quality_contract_applied: true },
+    { route_health: { upstream_status: "503" } },
+  ]) {
+    const base = { ...cached, metadata: deny };
+    const f = fixture({ base });
+    assert.equal(await f.run(), base);
+    const scoped = f.run({ ...args, store_domain: "store.example.com" });
+    if (deny.search_decision?.final_decision === "clarify") assert.deepEqual((await scoped).products, []);
+    else await assert.rejects(scoped, { code: "CATALOG_ACCESS_DENIED" });
+    assert.deepEqual(f.kinds(), ["base", "base"]);
+  }
+  for (const query of ["tint without shimmer", "which balm for my rash", "safe serum for pregnancy",
+    "best shade for oily skin", "tint for sensitive skin", "推荐护肤"]) {
+    const f = fixture();
+    await f.run({ ...args, query });
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("an ordinary empty decision can still resolve a title", async () => {
+  const f = fixture({ base: { products: [], metadata: { search_decision: {
+    final_decision: "empty", catalog_match: "specific_miss", decision_locked: false,
+  } } } });
+  assert.equal((await f.run()).shopify_catalog_results.length, 1);
+});
+
+test("UCP drops sensitive primary fields without losing a locked decision", async () => {
+  const { createCommerceToolSurface, ucpDialectSurface } = await import("../src/commerceToolSurface.js");
+  const { primaryAllowsSupplement } = await import("../src/catalogPrimaryDecision.js");
+  let locked = true;
+  const surface = ucpDialectSurface(createCommerceToolSurface({
+    async execute() {
+      return { status: "success", products: [], metadata: {
+        search_decision: { decision_locked: locked, decision_lock_reason: "internal-fixture" },
+      } };
+    },
+  }, { cache: false }));
+  for (const state of [true, false]) {
+    locked = state;
+    const result = await surface.callTool("search_catalog", { meta: { "ucp-agent": { profile: "https://client.example/profile" } }, catalog: {
+      query, context: { address_country: "US", currency: "USD" },
+    } }, { user_ref: "user_fixture", acp_session_id: "session_fixture" });
+    assert.equal(primaryAllowsSupplement(result), !state);
+    assert.doesNotMatch(JSON.stringify(result), /internal-fixture/);
+  }
+});
+
+test("a valid scoped clarification never broadens the search or blames the arguments", async () => {
+  for (const dialect of ["mcp", "ucp"]) {
+    const scoped = query => dialect === "mcp" ? { ...args, query, store_domain: "store.example.com" }
+      : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] } } };
+    const f = fixture({ dialect, base: { ...cached, clarification: { question: "unscoped advice" } } });
+    for (const q of ["best shade for oily skin", "Liquid Blush Serum"]) {
+      const answer = await f.run(scoped(q));
+      assert.deepEqual(answer.products, []);
+      assert.equal(answer.metadata.search_decision.final_decision, "clarify");
+      assert.doesNotMatch(JSON.stringify(answer), /unscoped advice|Base/);
+    }
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
