@@ -56,6 +56,15 @@ describe('remote catalog comparison query', () => {
     ]);
   });
 
+  test('keeps both the scale and finish code on the same model title', () => {
+    const title = 'Asteridge Racer 1/32 #07 Plum';
+    expect(clauses('Please find ' + title)).toEqual([
+      expectedTerms(title),
+      { match_phrase: { title: '1/32' } },
+      { match_phrase: { title: '#07 Plum' } },
+    ]);
+  });
+
   test('preserves a literal compatibility title without broadening to alternatives', () => {
     const title = 'Case for Alpha or Beta Large Version';
     expect(clauses(title + ' please')).toEqual([expectedTerms(title), { match_phrase: { title } }]);

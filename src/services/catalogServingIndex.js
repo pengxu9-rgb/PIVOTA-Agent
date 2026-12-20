@@ -1460,7 +1460,7 @@ function comparisonProductClauses(text) {
     return none;
   }
   // Only trim request framing at the edges of a multiword product. Preserve
-  // short or ambiguous literal names such as "Pleats Please" and "Please Please Me".
+  // short or ambiguous literal names such as "Zorvella Please" and "Please Please Quiltra".
   const core = text
     .replace(/^(?:(?:can|could|would)\s+you\s+(?:please\s+)?|please,?\s+)(?:find(?:\s+me)?|show\s+me|search\s+for)\s+/i, '')
     .replace(/(?:,\s*|\s+)please[.!?]*$/i, '')
