@@ -779,9 +779,11 @@ test('wiring: the shadow view sits inside catalog and recall on both adapters, a
   // /mcp: the adapter receives the listed-agent recall and catalog views, which wrap the
   // shadow view, which wraps partner door ( empty reason ( storefront cart ( surface ))). The shadow therefore observes
   // the door's own answer, never the appended catalog items.
-  assert.match(src, /return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  assert.match(src, /const primary = partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\);/);
+  assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
   // /ucp/mcp: the same three views around the UCP projection of the shared surface.
-  assert.match(src, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);\s+rememberMcpToolNames\(surface\);\s+\/\/[^\n]*\n\s+const \{ globalCatalogServeSurface \} = await import\('\.\.\/mcp-server\/src\/globalCatalogServeDoor\.js'\);\s+const \{ recallServeSurface \} = await import\('\.\.\/mcp-server\/src\/recallServeDoor\.js'\);\s+return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{\s+serverInfo: \{ name: 'pivota-commerce-ucp'/);
+  assert.match(src, /const primary = ucpDialectSurface\(await getCommerceToolSurface\(\)\);\s*const surface = globalCatalogShadowSurface\(primary, shadowOptions\);/);
+  assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('ucp'\), primary,/);
   // Each adapter function builds exactly one adapter, and its shadow options name its own dialect.
   for (const [name, dialect] of [['getCommerceRemoteMcpAdapter', 'mcp'], ['getCommerceUcpMcpAdapter', 'ucp']]) {
     const start = src.indexOf(`async function ${name}(`);

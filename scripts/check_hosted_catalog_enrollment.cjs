@@ -119,8 +119,10 @@ async function checkHostedCatalogEnrollment(input) {
     shopline_source_missing: !!env.RECALL_SHOPLINE_SOURCE?.trim(),
   });
   const affiliate = status({
-    ranked_search_unavailable: commerce_index.configured,
-    affiliate_disabled: createAffiliateSource(noDb, env).enabled(plain),
+    ...common,
+    // Affiliate federation uses the private agent/market grant, not the ranked-search list.
+    affiliate_unavailable: !namesSandbox(env) &&
+      createAffiliateSource(noDb, env, () => agent).enabled({ ...plain, market: input.market ?? plain.market }),
   });
 
   // Assess authenticated supplemental results independently of ranked search.
@@ -133,6 +135,13 @@ async function checkHostedCatalogEnrollment(input) {
     shopify_credentials_missing: !!env.SHOPIFY_CATALOG_CLIENT_ID?.trim() && !!env.SHOPIFY_CATALOG_CLIENT_SECRET?.trim(),
     shopify_profile_invalid: validShopifyProfile(profile),
   });
+  // Existing hosted Shopify eligibility is independent of federated discovery.
+  const federatedIds = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
+  const federated_shopify = status({
+    shopify_unavailable: shopify.configured,
+    federation_agent_unlisted: typeof federatedIds === 'string' && federatedIds.length <= 8192 &&
+      federatedIds.split(',').some(id => id.trim() === agent),
+  });
   // #2776 is optional. Never instantiate a cloud provider or read metadata.
   let proofReader = false;
   try { proofReader = !!require.resolve('../mcp-server/src/recallSellerProof.js'); } catch { /* absent */ }
@@ -142,7 +151,7 @@ async function checkHostedCatalogEnrollment(input) {
     proof_disabled: env.RECALL_SELLER_PROOF === 'on',
     ops_audience_invalid: !!cloudRunAudience(env.PIVOTA_OPS_OIDC_AUDIENCE),
   });
-  return { live_verified: false, hosted, commerce_index, shopline, affiliate, shopify, seller_proof };
+  return { live_verified: false, hosted, commerce_index, shopline, affiliate, shopify, federated_shopify, seller_proof };
 }
 
 module.exports = { checkHostedCatalogEnrollment };

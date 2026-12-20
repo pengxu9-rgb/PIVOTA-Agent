@@ -1,3 +1,4 @@
+import discovery from "../../src/services/catalogDiscovery.js";
 // WHAT A TOOL CALL ACTUALLY RETURNED, for the gateway's one-line `mcp tools/call complete` log.
 //
 // Measurement only: nothing here decides anything, and nothing reads these fields back. The MCP doors answer
@@ -87,7 +88,8 @@ export function describeUpstreamEnvelope(raw) {
     const laneSource = token(meta.query_source);
     if (laneSource) out.lane_source = laneSource;
     const routeHealth = isPlainObject(meta.route_health) ? meta.route_health : null;
-    if (meta.external_seed_query_timeout === true || routeHealth?.external_seed_query_timeout === true) {
+    if (discovery.seedStatus(meta)) out.upstream_degraded = true;
+    if (discovery.seedStatus(meta) === "timeout") {
       out.upstream_timeout = true;
       out.upstream_degraded = true;
     }

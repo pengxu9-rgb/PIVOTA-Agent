@@ -272,3 +272,17 @@ test('a partial page preserves measured work, marks the timeout and stays out of
   assertRefusal(await search(q));
   upstream.done();
 });
+
+test('empty guarded results reach REST as busy without timeout, negative caching or retry', async () => {
+  const query = 'charcoal glazed serving platter';
+  for (const reason of ['overloaded', 'source_unavailable', 'build_incomplete']) {
+    const upstream = nock(base).post('/agent/v2/products/search').query(true)
+      .reply(200, { products: [], total: 0, metadata: { external_seed_incomplete: true, external_seed_skip_reason: reason } });
+    const r = await request(ingress).post('/agent/shop/v1/invoke')
+      .send({ operation: 'find_products_multi', payload: { search: { query } } }).expect(503);
+    assert.equal(r.body.error, 'CATALOG_BUSY');
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.headers['retry-after'], '1');
+    upstream.done();
+  }
+});

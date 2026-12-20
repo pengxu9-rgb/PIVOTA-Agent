@@ -393,7 +393,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     const upstreamMatchedCount =
       toolName === "search_catalog" && raw && Array.isArray(raw.products) ? raw.products.length : 0;
     const upstreamDegraded = isDegradedUpstream(raw) ||
-      (toolName === "search_catalog" && discovery.seedTimedOut(raw?.metadata));
+      (toolName === "search_catalog" && discovery.seedStatus(raw?.metadata));
     const upstreamPartial = hasDegradedReads(raw);
     // Lane + degradation markers for the completion log, read before the projector strips the metadata.
     const observed = describeUpstreamEnvelope(raw);

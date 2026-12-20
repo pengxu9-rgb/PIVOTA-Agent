@@ -1,0 +1,192 @@
+// Pure, request-local discovery. The caller must check every returned seller and
+// brand before releasing an item. No product, offer or checkout reference is minted.
+import network from "../../src/services/ucpBuyerAgentClient.js";
+import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
+import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
+import { isTrackedIdFor } from "./shopifyCatalogAttribution.js";
+
+const GLOBAL = "shopify_global_catalog";
+const STORE = "shopify_storefront";
+const SHOP = /^gid:\/\/shopify\/Shop\/[1-9]\d{0,19}$/;
+const PRODUCT = /^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/;
+const UPID = /^gid:\/\/shopify\/p\/[a-zA-Z0-9_-]{1,100}$/;
+const VARIANT = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d{0,19})$/;
+const TENANT = /^[a-z0-9-]+\.myshopify\.com$/;
+const PAGE = /^https:\/\/([a-z0-9.-]+)\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?products\/([a-z0-9][a-z0-9_.-]{0,199})\/?(?:\?([^#]+))?$/i;
+const ORIGIN = /^https:\/\/([a-z0-9.-]+)\/?$/i;
+const validLabel = (value, max = 255) => typeof value === "string" && value.length <= max
+  && !/[\p{C}<>]/u.test(value) && !!value.trim();
+const words = value => value.normalize("NFKC").toLowerCase().replace(/(\d)\s*\/\s*(?=\d)/g, "$1/")
+  .match(/[\p{L}\p{M}\p{N}]+(?:[./]\d+)?/gu) || [];
+const sameWords = (a, b) => words(a).join(" ") === words(b).join(" ");
+
+export function discoveryHost(value) {
+  const host = canonicalReapMerchantDomain(value);
+  if (!host || !/\.[a-z]{2,63}$/.test(host) || host.startsWith("www.") || network.forbiddenHostName(host)
+      || /(?:^|\.)(?:shopify\.com|shop\.app|invalid|onion)$/.test(host)
+      || (/(?:^|\.)myshopify\.com$/.test(host) && !TENANT.test(host))) return null;
+  return host;
+}
+
+// Read raw parameters. A repaired URL, repeated key, redirects, subscription,
+// another SKU or conflicting click id must never become an attribution link.
+function provenance(urlParams, sourceId, id, number) {
+  const pairs = new Map();
+  if (urlParams) for (const part of urlParams.split("&")) {
+    const m = /^(variant|shcgid|shclid|_gsid|utm_[a-z_]+)=([a-zA-Z0-9._~-]{1,200})$/.exec(part);
+    if (!m || pairs.has(m[1])) return null;
+    pairs.set(m[1], m[2]);
+  }
+  if (pairs.has("variant") && pairs.get("variant") !== number) return null;
+  if (pairs.has("shcgid") !== pairs.has("shclid")) return null;
+  if (sourceId !== id) {
+    if (typeof sourceId !== "string" || sourceId.length > 512) return null;
+    const catalog = new URLSearchParams(sourceId.split("?")[1]).get("shcgid");
+    if (!isTrackedIdFor(sourceId, number, catalog)) return null;
+    for (const [key, value] of new URLSearchParams(sourceId.split("?")[1])) {
+      if (pairs.has(key) && pairs.get(key) !== value) return null;
+      pairs.set(key, value);
+    }
+  }
+  return pairs.has("shcgid") ? { shcgid: pairs.get("shcgid"), shclid: pairs.get("shclid") } : {};
+}
+
+// The custom domain and a provider-attested Shopify tenant can legitimately
+// differ. Only the seller's public origin can establish the PDP host in that
+// case. Both hosts must reach the seller policy. Never infer sibling domains.
+function evidence(v, currency, expected) {
+  const number = typeof v?.id === "string" && VARIANT.exec(v.id)?.[1];
+  const page = typeof v?.url === "string" && v.url.length <= 2048 && !/[\s\\]/.test(v.url) && PAGE.exec(v.url);
+  if (!number || !page || (v.handle != null && v.handle !== page[2])) return null;
+  const host = discoveryHost(page[1]);
+  const seller = v.seller;
+  if (!host || (expected && host !== expected) || !seller) return null;
+  const alias = discoveryHost(seller.domain);
+  const origin = typeof seller.url === "string" && seller.url.length < 270 && !/\s/.test(seller.url)
+    && discoveryHost(ORIGIN.exec(seller.url)?.[1]);
+  if ((seller.domain != null && !alias) || (seller.url != null && origin !== host)
+      || (!origin && alias !== host) || (seller.id != null && (typeof seller.id !== "string" || !SHOP.test(seller.id)))
+      || (seller.name != null && !validLabel(seller.name))) return null;
+  if (alias && alias !== host && (!TENANT.test(alias) || TENANT.test(host) || !seller.id)) return null;
+  if (v.seller_product_id != null && (typeof v.seller_product_id !== "string" || !PRODUCT.test(v.seller_product_id))) return null;
+  const tracked = provenance(page[3], v.source_id ?? v.id, v.id, number);
+  if (!tracked || (v.title != null && !validLabel(v.title))) return null;
+  const options = v.options ?? [];
+  if (!Array.isArray(options) || options.length > 8 ||
+      options.some(o => !validLabel(o?.name, 64) || !validLabel(o?.label, 128)) ||
+      new Set(options.map(o => o.name.trim().toLowerCase())).size !== options.length) return null;
+  if (v.price != null && (v.price.currency !== currency || !Number.isSafeInteger(v.price.amount) || v.price.amount < 0)) return null;
+  if (v.availability != null && typeof v.availability.available !== "boolean") return null;
+  return { host, alias, handle: page[2], tracked };
+}
+
+// Run on raw Global Catalog fields before the permissive host client normalizes
+// them. Otherwise a malformed second seller origin can disappear in transit.
+export function validDiscoveryVariant(raw, currency) {
+  if (typeof raw?.id !== "string") return false;
+  return !!evidence({ ...raw, id: raw.id.split("?")[0], source_id: raw.id }, currency);
+}
+
+function score(query, title, brand, v) {
+  const name = words(title);
+  // Global Catalog often omits the manufacturer. A buyer may name the
+  // storefront in a free-text query. Never infer a product brand from it.
+  const maker = words(brand || v.seller.name || "");
+  if (!name.some(word => query.tokens.includes(word))) return 0;
+  const labels = (v.options ?? []).map(o => o.label);
+  // Selected option values are the authoritative choice. Marketing text
+  // in a variant title must not override a conflicting size, model or shade.
+  const descriptors = labels.length ? labels : [v.title].filter(Boolean);
+  // A code and shade must occur together. The slash in a model ratio and
+  // leading zeros in a shade are significant, even when numbers recur.
+  for (const anchor of query.anchors) {
+    const code = anchor.includes("/") ? /\d\s*\/\s*\d/ : /\d/;
+    const candidates = descriptors.some(s => code.test(s)) ? descriptors : [title, ...descriptors];
+    if (!candidates.some(s => (" " + words(s).join(" ") + " ").includes(" " + anchor + " "))) return 0;
+  }
+  const optionNames = (v.options ?? []).flatMap(o => words(o.name));
+  const terms = new Set([...name, ...maker, ...optionNames, ...descriptors.flatMap(words)]);
+  if (!query.tokens.every(t => terms.has(t))) return 0;
+  const key = query.tokens.join(" ");
+  for (const base of [name, [...maker, ...name], [...name, ...maker]]) {
+    if (base.join(" ") === key) return 3;
+    if (descriptors.some(s => [...base, ...words(s)].join(" ") === key)) return 3;
+  }
+  return 1;
+}
+
+export function matchCatalogProducts(products, {
+  query, brand, market, currency, sellerHost, source, limit = 10,
+} = {}) {
+  const expected = discoveryHost(sellerHost);
+  if (!Array.isArray(products) || products.length > 50 || ![GLOBAL, STORE].includes(source) ||
+      (source === STORE && !expected) || (sellerHost != null && !expected) ||
+      !currency || marketCurrencyOf(market) !== currency || !Number.isInteger(limit) || limit < 1 ||
+      !validLabel(query, 200) || (brand != null && !validLabel(brand))) return [];
+  const normalized = query.normalize("NFKC");
+  if (/\b(?:not|without|excluding|except|exclude)\b|(?:^|\s)-[\p{L}\p{N}]/iu.test(normalized)) return [];
+  const tokens = words(normalized);
+  if (!tokens.length) return [];
+  const anchors = (normalized.match(/#\d+[\p{L}\p{N}]*(?:\s+[\p{L}\p{M}]+)?|\d+\s*\/\s*\d+/gu) || [])
+    .map(a => words(a).join(" "));
+  const groups = new Map();
+  const ids = new Map();
+  const observed_at = new Date().toISOString();
+  for (const p of products) {
+    if (!validLabel(p?.title) || (p.brand != null && !validLabel(p.brand))
+        || (!p.brand && (source !== GLOBAL || brand)) || (brand && !sameWords(brand, p.brand))
+        || typeof p.id !== "string" || !(PRODUCT.test(p.id) || (source === GLOBAL && UPID.test(p.id)))
+        || !Array.isArray(p.variants) || p.variants.length > 100) continue;
+    for (const v of p.variants) {
+      const e = evidence(v, currency, expected);
+      if (!e || (PRODUCT.test(p.id) && v.seller_product_id && p.id !== v.seller_product_id)) continue;
+      const key = e.host + "/" + e.handle;
+      const identity = [p.id, p.title, p.brand, v.seller_product_id, v.seller.id, v.seller.name, e.alias];
+      if (!groups.has(key)) groups.set(key, {
+        identity: JSON.stringify(identity), rank: 0, options: [],
+        domains: [...new Set([e.host, e.alias].filter(Boolean))],
+        // The null sentinel requires the authoritative policy to check all
+        // brand exclusions in this market, including on the Shopify alias.
+        brands: [...new Set([p.brand ?? null, ...(v.seller.name ? [v.seller.name] : [])])],
+        title: p.title, brand: p.brand ?? null, host: e.host,
+      });
+      const g = groups.get(key);
+      if (g.identity !== JSON.stringify(identity)) g.invalid = true;
+      if (ids.has(v.id)) {
+        ids.get(v.id).invalid = true;
+        g.invalid = true;
+        continue;
+      }
+      ids.set(v.id, g);
+      const rank = score({ tokens, anchors }, p.title, p.brand, v);
+      if (!rank) continue;
+      // Merchants can sell two different products under an identical title.
+      // Favor a matching handle in this store, but never hide the other PDP.
+      const exactHandle = source === STORE && rank === 3 && sameWords(e.handle, p.title);
+      g.rank = Math.max(g.rank, rank + Number(exactHandle));
+      g.options.push({
+        shopify_variant_id: v.source_id ?? v.id,
+        title: (v.options ?? []).map(o => o.label).join(" / ") || v.title || null,
+        product_url: v.url,
+        ...e.tracked,
+        catalog_list_price: v.price ? { amount_minor: v.price.amount, currency } : null,
+        catalog_available: v.availability?.available ?? null,
+      });
+    }
+  }
+  return [...groups.values()].filter(g => g.rank && !g.invalid)
+    .sort((a, b) => b.rank - a.rank).slice(0, Math.min(limit, 10)).map(g => {
+      const first = g.options[0];
+      const one = g.options.length === 1;
+      // Multiple options are a choice. No implicit selected variant, click or quote.
+      return { domains: g.domains, brands: g.brands, item: {
+        source, title: g.title, brand: g.brand, merchant_domain: g.host,
+        product_url: one ? first.product_url : first.product_url.split("?")[0],
+        ...(one && first.shcgid ? { shcgid: first.shcgid, shclid: first.shclid } : {}),
+        catalog_list_price: one ? first.catalog_list_price : null,
+        catalog_available: one ? first.catalog_available : null,
+        catalog_variants: g.options.slice(0, 20),
+        observed_at, price_is_informational: true,
+      } };
+    });
+}

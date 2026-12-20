@@ -42,12 +42,13 @@ test('THE FLAG ACTS ON /mcp ONLY: the gateway reaches this module through the /m
   // (Innermost is the door's storefront-cart view, which touches the checkout tools only and is the surface's own
   // answer while AGENT_CHECKOUT_MCP_STOREFRONT_ESCALATION_ENABLED is off.)
   // The catalog shadow passes answers through. The outer catalog and recall views affect listed searches only.
-  assert.match(server, /return createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\), shadowOptions\), globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\), \{\s+serverInfo: \{ name: 'pivota-commerce-mcp'/);
+  assert.match(server, /const primary = partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\);/);
+  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
   assert.equal((server.match(/getOffersEmptyReasonSurface\(/g) || []).length, 1);
   // The UCP projection of the bare surface, under the same outer shadow view.
-  assert.match(server, /const surface = globalCatalogShadowSurface\(ucpDialectSurface\(await getCommerceToolSurface\(\)\), shadowOptions\);/);
-  assert.match(server, /createRemoteMcpAdapter\(recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\), \{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\), \{/);
+  assert.match(server, /const primary = ucpDialectSurface\(await getCommerceToolSurface\(\)\);\s*const surface = globalCatalogShadowSurface\(primary, shadowOptions\);/);
+  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('ucp'\), primary,/);
   // The kernel hop, the executor wiring and the error mapping do not know the flag.
   assert.equal(server.includes("services/partnerDoorOneProductId'"), false);
   assert.equal(server.includes('partnerDoorOneProductIdEnabled'), false);
