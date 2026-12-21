@@ -5,6 +5,7 @@ import { AGENT_ID_RE, servedAgentIdOf, serveAgentIds } from "./globalCatalogServ
 import { pageKeyOf } from "./recallBroker.js";
 import { recallAgentIds } from "./recallServeDoor.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
+import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ToolValidationError } from "./toolValidationError.js";
@@ -161,18 +162,18 @@ function isSuccessful(value) {
     (value.contract === "pivota.search_results.v1" && Array.isArray(value.results)));
 }
 
-function scopedAnswer(value) {
+function scopedAnswer(value, dialect) {
   if (value.contract === "pivota.search_results.v1") return {
     contract: value.contract, trace_id: value.trace_id, market: value.market, results: [], has_more: false,
     counts: { total: 0, buyable: 0, link_only: 0 }, note: NOTE,
   };
-  return value.ucp ? { ucp: value.ucp, products: [] } : { success: true, products: [], has_more: false };
+  return dialect === "ucp" ? { ucp: { version: UCP_RESPONSE_VERSION, status: "success" }, products: [] } : { success: true, products: [], has_more: false };
 }
 
 function scopedClarification(ucp) {
   const question = "Which product name or model should I look for at that store or brand?";
   return {
-    ...(ucp ? { ucp: { status: "success" } } : { success: true }),
+    ...(ucp ? { ucp: { version: UCP_RESPONSE_VERSION, status: "success" } } : { success: true }),
     products: [], has_more: false, clarification: { question },
     metadata: { search_decision: { final_decision: "clarify", clarify_triggered: true, decision_locked: true } },
   };
@@ -181,7 +182,7 @@ function scopedClarification(ucp) {
 export function federatedCatalogSurface(legacy, {
   primary, rankedPrimary = primary, dialect = "mcp", invokeContext, isSynthetic, queryWithheld, queryWithBudget,
   search, storefront = searchStorefront, affiliateRead = affiliate.searchApprovedAffiliate,
-  env = process.env, maxMs = 1100, log,
+  env = process.env, maxMs = 1100, log, beautyStorefrontFilter,
 }) {
   const bounded = sourceBudget(maxMs);
   const grantOf = () => enrollment({ env, invokeContext, isSynthetic, dialect });
@@ -209,18 +210,45 @@ export function federatedCatalogSurface(legacy, {
       try {
         value = await base.callTool(name, plan.primaryArgs, session, ...rest);
       } catch (error) {
-        if (!(error instanceof PivotaCommerceError) || error.code !== "CATALOG_SEARCH_TIMEOUT"
-          || error.detail?.upstream_timeout !== true || dialect === "ucp" || grant.ranked) throw error;
-        timeout = error;
-        value = { success: true, products: [], has_more: false };
+        // The kernel throws for transport-level search failures. Normalize
+        // only its typed read refusals, never remap arbitrary exceptions.
+        const detail = error instanceof PivotaCommerceError && error.detail;
+        if (scoped && ["find_products", "find_products_multi"].includes(detail?.operation) &&
+            ["MERCHANT_UNAVAILABLE", "NO_MERCHANT_OFFER"].includes(error.code) &&
+            [400, 404, 422].includes(detail.upstream_status)) {
+          value = { success: false, products: [], upstream_status: detail.upstream_status,
+            error_code: detail.upstream_code };
+        } else {
+          if (!(error instanceof PivotaCommerceError) || error.code !== "CATALOG_SEARCH_TIMEOUT"
+            || error.detail?.upstream_timeout !== true || dialect === "ucp" || grant.ranked) throw error;
+          timeout = error;
+          value = { success: true, products: [], has_more: false };
+        }
       }
+      let storeFilter;
+      let primaryStatus = timeout ? "timeout" : discovery.seedStatus(value?.metadata) || "ok";
       if (!isSuccessful(value)) {
         if (!scoped) return value;
-        const outcome = scopedVetoOutcome(value);
-        if (outcome === "clarify") return scopedClarification(dialect === "ucp");
-        throw new PivotaCommerceError(outcome);
+        const { reason, contract } = scopedVetoOutcome(value);
+        const literal = reason === "store_empty" || reason === "store_rows";
+        if (literal && sellerHost && discovery.generalCatalogEnabled() && beautyStorefrontFilter) {
+          // Preserve the primary decision. Only an explicit store may be read,
+          // with the same constraints checked again on its own evidence.
+          storeFilter = row => beautyStorefrontFilter(row.item, contract, query);
+          if (reason === "store_empty") primaryStatus = "not_found";
+        } else if (reason === "not_found" || reason === "store_empty") {
+          return { ...scopedAnswer(value, dialect), metadata: { discovery: {
+            primary: "not_found", sources: {}, partial: false, returned: 0,
+          } } };
+        } else if (reason === "clarify" || reason === "store_rows") {
+          return scopedClarification(dialect === "ucp");
+        } else if (["INVALID_ARGUMENTS", "CATALOG_INCOMPLETE", "MARKET_NOT_SUPPORTED"].includes(reason)) {
+          const message = reason === "MARKET_NOT_SUPPORTED" ? "The catalog does not serve this market."
+            : reason === "INVALID_ARGUMENTS" ? "The catalog could not accept these search parameters."
+            : "The catalog could not confirm a complete result. Do not retry automatically.";
+          throw Object.assign(new ToolValidationError(message, reason), { retriable: false });
+        } else throw new PivotaCommerceError(reason);
       }
-      const primaryStatus = timeout ? "timeout" : discovery.seedStatus(value.metadata) || "ok";
       if (primaryStatus === "overloaded" || primaryStatus === "unavailable") {
         if (scoped) throw new PivotaCommerceError("CATALOG_BUSY");
         return value;
@@ -262,7 +290,7 @@ export function federatedCatalogSurface(legacy, {
             signal.throwIfAborted();
             const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit });
             sourceStatus[source] = "ok";
-            return rows;
+            return storeFilter ? rows.filter(storeFilter) : rows;
           } catch (error) { sourceStatus[source] = statusOf(error); return []; }
         };
         const referral = async () => {
@@ -283,7 +311,7 @@ export function federatedCatalogSurface(legacy, {
         return value;
       }
       const sources = outcome.sourceStatus || { supplemental: outcome.status };
-      const partial = primaryStatus !== "ok" || Object.values(sources).some(s => s !== "ok");
+      const partial = primaryStatus === "timeout" || Object.values(sources).some(s => s !== "ok");
       const shopItems = [], links = [], seen = new Set();
       const prior = new Set(scoped ? [] : (value.products || value.results).map(row =>
         pageKeyOf(row?.destination_url || row?.product_url || row?.url)).filter(Boolean));
@@ -297,7 +325,7 @@ export function federatedCatalogSurface(legacy, {
         else shopItems.push(item);
       }
       if (timeout && !seen.size) throw timeout;
-      const answer = scoped ? scopedAnswer(value) : value;
+      const answer = scoped ? scopedAnswer(value, dialect) : value;
       const metadata = { ...answer.metadata, discovery: { primary: primaryStatus, sources, partial, returned: seen.size } };
       if (partial) metadata.discovery.guidance = "Results may be incomplete. Do not retry automatically or infer that a product is unavailable.";
       try { log?.info?.({ event: "federated_catalog_search", primary: primaryStatus, sources, partial, returned: seen.size }); } catch { /* no data */ }

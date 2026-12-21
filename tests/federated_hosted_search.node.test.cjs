@@ -151,5 +151,13 @@ test('federation follows the verified buyer and rechecks exclusions on shared pr
   assert.equal(calls.length, 4);
   assert.doesNotMatch(JSON.stringify(calls), /fixture_buyer|purchase-fixture|catalog-service-fixture|Bearer|mcpc_catalog_host/);
   assert.equal(JSON.stringify(calls).includes(internalKey), false);
+  // A literal scoped lookup can only reach the named store after
+  // preflight. Deny it here so no seller connection can be attempted.
+  const beforeScope = checks;
+  const scoped = await rpc('tools/call', { ...exact, store_domain: 'store.example.com' });
+  assert.equal(checks, beforeScope + 1);
+  assert.equal(scoped.shopify_catalog_results, undefined);
+  assert.deepEqual(scoped.products, []);
+  assert.equal(calls.length, 4);
   upstream.done();
 });

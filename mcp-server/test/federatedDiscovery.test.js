@@ -259,7 +259,7 @@ test("numeric shade and scale controls respect the primary budget parser in both
   });
   for (const mode of ["0", "1"]) {
     process.env[setting] = mode;
-    for (const query of ["Liquid Blush Serum • #01 Fig", "McLaren Senna Jada 1/32", "blush under $50"]) {
+    for (const query of ["Liquid Blush Serum • #01 Fig", "Cobalt Racer Model 1/32", "blush under $50"]) {
       const f = fixture();
       await f.run({ ...args, query });
       assert.equal(f.kinds().includes("global"), mode === "1" && !query.includes("$"));
@@ -401,5 +401,53 @@ test("typed catalog errors survive a primary veto even with a generic 5xx", asyn
     const f = fixture({ base: { ...cached, error: { code }, metadata: { upstream_status: 504 } } });
     await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }), { code });
     assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("scoped native and projected misses are terminal, never a retry instruction", async () => {
+  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
+  for (const dialect of ["mcp", "ucp"]) {
+    const scoped = dialect === "mcp" ? { ...args, brand: "Example" }
+      : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
+        filters: { shops: ["store.example.com"] } } };
+    for (const metadata of [{ failure_class: "beauty_mainline_empty" }, { route_health: { upstream_status: "404" } }]) {
+      const value = { success: false, status: "failed", products: [], metadata };
+      const base = dialect === "mcp" ? value : carryPrimaryDecision(value, { ucp: { status: "success" }, products: [] });
+      const f = fixture({ dialect, base });
+      const result = await f.run(scoped);
+      assert.deepEqual(result.products, []);
+      assert.equal(result.metadata.discovery.primary, "not_found");
+      assert.doesNotMatch(JSON.stringify(result), /retry|busy|clarif/i);
+      assert.deepEqual(f.kinds(), ["base"]);
+    }
+  }
+});
+
+test("terminal and degraded scoped responses keep their cause without returning broad rows", async () => {
+  for (const [fields, code] of [
+    [{ error: { code: "MARKET_NOT_SUPPORTED" } }, "MARKET_NOT_SUPPORTED"],
+    [{ metadata: { upstream_status: 400 } }, "INVALID_ARGUMENTS"],
+    [{ status: "degraded" }, "CATALOG_INCOMPLETE"],
+    [{ metadata: { route_health: { status: "degraded" } } }, "CATALOG_INCOMPLETE"],
+    [{ status: 400 }, "INVALID_ARGUMENTS"],
+    [{ success: false, error: "internal-only" }, "CATALOG_INCOMPLETE"],
+  ]) {
+    const f = fixture({ base: { ...cached, ...fields } });
+    await assert.rejects(f.run({ ...args, store_domain: "store.example.com" }), { code, retriable: false });
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("transport 400 and 404 are terminal for scoped reads while unscoped errors remain unchanged", async () => {
+  for (const [status, code, expected] of [[400, "market_not_supported", "MARKET_NOT_SUPPORTED"],
+    [400, null, "INVALID_ARGUMENTS"], [404, null, "not_found"]]) {
+    const error = new PivotaCommerceError(status === 404 ? "NO_MERCHANT_OFFER" : "MERCHANT_UNAVAILABLE",
+      { operation: "find_products_multi", upstream_status: status, upstream_code: code });
+    const f = fixture({ base: async () => { throw error; } });
+    const reply = f.run({ ...args, store_domain: "store.example.com" });
+    if (status === 404) assert.equal((await reply).metadata.discovery.primary, expected);
+    else await assert.rejects(reply, { code: expected, retriable: false });
+    await assert.rejects(f.run(), e => e === error);
+    assert.deepEqual(f.kinds(), ["base", "base"]);
   }
 });

@@ -103,7 +103,7 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           // the existing curated wire error, including its user-facing guidance.
           const fields = toolErrorFieldsOf(formatted);
           if (params.name === "search_catalog" && discovery.generalCatalogEnabled() &&
-              ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"].includes(fields.error_code)
+              ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_INCOMPLETE", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"].includes(fields.error_code)
               && typeof fields.error_retriable === "boolean") {
             formatted.structuredContent = {
               error_code: fields.error_code, retriable: fields.error_retriable,

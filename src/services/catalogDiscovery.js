@@ -119,13 +119,45 @@ function shadeTokens(value) {
     ? tokens.slice(1) : tokens;
 }
 
-const sizeLabel = /^(?:default title|one size|full size|travel size|standard|mini|small|medium|large|xx?s|xx?l|pack of [1-9]\d*)$/;
-const measureLabel = /^\d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm)(?: \d+(?:\.\d+)? ?(?:ml|g|oz|kg|cm|mm))*$/;
-const finishLabel = /^(?:matte|satin|glossy|shimmer|metallic|sheer|cream|dewy|radiant)$/;
+const sizeRole = /^(?:size|shoe size|volume|weight|capacity|pack size)$/;
+const sizeLabel = /^(?:default title|(?:one|full|travel|value) size|standard|mini|small|medium|large|xx?s|[sml]|xx?l|(?:pack|set) of [1-9]\d*|[1-9]\d* pack|refill|deluxe sample|(?:us|uk|eu) [1-9]\d?(?:\.\d+)?)$/;
+const measureLabel = /^\d+(?:\.\d+)? ?(?:ml|g|(?:fl ?)?oz|kg|cm|mm|l)$/;
+const finishLabel = /^(?:matte|satin|glossy|shimmer|metallic|sheer|cream|dewy|radiant|velvet)$/;
 
-// The entire requested shade is already on the listing. A variant may
-// corroborate it or describe a different dimension. Never assemble a shade
-// out of multiple fields, or use a partial label to complete a short title.
+// Interpret punctuation locally. The common search tokenizer must still
+// distinguish model ratios, decimals and zero-padded shade identifiers.
+function sizeOnly(value, role) {
+  if (value.includes('#')) return false;
+  const text = terms(value).join(' ');
+  return sizeLabel.test(text) || measureLabel.test(text) ||
+    (sizeRole.test(role) && /^[1-9]\d*(?:\.\d+)?$/.test(text));
+}
+
+// Also accept a measured suffix on a variant title without a delimiter.
+// Try at most four trailing words (e.g. "1.7 fl. oz."). Never discard a code.
+function withoutSizeSuffix(piece) {
+  const words = piece.trim().split(/\s+/u);
+  for (let i = Math.max(1, words.length - 4); i < words.length; i++) {
+    if (sizeOnly(words.slice(i).join(' '), '')) return words.slice(0, i).join(' ');
+  }
+  return piece;
+}
+
+function matchesTitleShade(value, role, code, shade) {
+  const parts = shadeTokens(value);
+  const numbered = parts[0] === code || parts.at(-1) === code;
+  const name = numbered ? (parts[0] === code ? parts.slice(1) : parts.slice(0, -1)) : parts;
+  if (!parts.length || name.some(t => /\p{N}/u.test(t))) return false;
+  if (!name.length) return numbered;
+  if (!numbered && (value.includes('#') || name.join('').length < 2)) return false;
+  // A bare title can be descriptive. An explicit color choice needs
+  // positive evidence, even if the listing has no shade name after its code.
+  if (!shade.length) return numbered || !role;
+  return name.every((part, i) => part === shade[i]);
+}
+
+// Only for a complete title. Never join two anonymous labels to create a
+// shade. A named Number and Color on one variant can independently confirm it.
 function titleShadeCompatible(variant, labels, code, title) {
   const attrs = variant?.variant_attributes ?? variant;
   if (!record(variant) || !record(attrs) || attrs.available === false || attrs.in_stock === false ||
@@ -135,27 +167,28 @@ function titleShadeCompatible(variant, labels, code, title) {
     return (options == null || (Array.isArray(options) && !options.length)) &&
       [attrs.title, variant.title].every(t => t == null || t === '');
   }
-  const shade = title.slice(title.indexOf(code) + 1).join(' ');
-  let hasShade = false;
-  for (const [i, value] of labels.entries()) {
-    if (typeof value !== 'string' || value.length > 512) return false;
+  const shade = title.slice(title.indexOf(code) + 1);
+  let hasShade = false, hasNumber = false;
+  for (const [i, raw] of labels.entries()) {
+    if (typeof raw !== 'string' || raw.length > 512) return false;
     const role = String(options?.[i]?.name || '').trim().toLowerCase();
-    const tokens = terms(value);
-    const text = tokens.join(' ');
-    if (!text) return false;
-    if (!value.normalize('NFKC').includes('#') && !/^(?:shade|color|colour)$/.test(role)) {
-      if (sizeLabel.test(text) || measureLabel.test(text)) continue;
-      if (/^(?:size|volume|weight|capacity|pack size)$/.test(role) &&
-          /^(?:[sml]|[1-9]\d*(?:\.\d+)?)$/.test(text)) continue;
-      if (finishLabel.test(text) || (role === 'finish' && /^[\p{L} ]{2,}$/u.test(text))) continue;
+    const value = raw.normalize('NFKC').trim();
+    if (/^(?:(?:shade|color|colour) )?(?:number|code|no\.?)$/.test(role)) {
+      const tokens = shadeTokens(value);
+      if (hasNumber || tokens.length !== 1 || tokens[0] !== code) return false;
+      hasNumber = true;
+      continue;
     }
-    if (hasShade) return false;
-    hasShade = true;
-    const shadeParts = shadeTokens(value);
-    if (shadeParts[0] === code) {
-      const name = shadeParts.slice(1).join(' ');
-      if (name && (/\d/.test(name) || (shade && name !== shade))) return false;
-    } else if (/\d/.test(text) || text.length < 2 || (shade && text !== shade)) return false;
+    const pieces = role ? [value] : value.split(/\s*[/|]\s*|\s+[-–—]\s+/u);
+    for (const piece of pieces) {
+      const text = terms(piece).join(' ');
+      if (!text) return false;
+      if ((!role || sizeRole.test(role)) && piece.split('/').every(v => sizeOnly(v, role))) continue;
+      if ((!role || role === 'finish') && finishLabel.test(text) && !piece.includes('#')) continue;
+      if (role === 'finish' || sizeRole.test(role) || hasShade ||
+          !matchesTitleShade(role ? piece : withoutSizeSuffix(piece), role, code, shade)) return false;
+      hasShade = true;
+    }
   }
   return true;
 }

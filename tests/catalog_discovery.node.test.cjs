@@ -372,9 +372,13 @@ test('whole coded listings survive partial labels and sizes in the actual first-
     for (const variant of [
       {}, { variant_attributes: { selected_options: [] } },
       ...['#02', '02', 'Shade 02', 'Matte', 'Full Size', 'Travel Size', 'Pack of 2',
-        '3.5g / 0.12oz', title.endsWith('Fig') ? 'Fig' : 'Red'].map(title => ({ title })),
+        '3.5g / 0.12oz', '1.7 fl oz', '1.7 fl. oz.', '50ml/1.7oz', 'US 9', 'EU 42',
+        'S', 'M', 'L', '2-Pack', 'Set of 3', 'Refill', 'Value Size', 'Deluxe Sample',
+        '#02 / Travel Size', title.endsWith('Fig') ? 'Fig' : 'Red'].map(title => ({ title })),
       { selected_options: [{ name: 'Shade', value: '02' }, { name: 'Finish', value: 'Satin' }] },
       { variant_attributes: { selected_options: [{ name: 'Size', value: 'S' }] } },
+      ...['Size', 'Volume'].flatMap(name => ['1.7 fl oz', '1.7 fl. oz.', '50ml/1.7oz', 'US 9', 'EU 42']
+        .map(value => ({ variant_attributes: { selected_options: [{ name, value }] } }))),
     ]) {
       const item = { title, brand: 'Frostvale', product_id: 'item', price: 18, currency: 'USD', variants: [variant] };
       assert.equal(exactProductRank(query, item), 3, JSON.stringify(variant));
@@ -394,7 +398,7 @@ test('an absent label is different from invalid data or a conflicting code, shad
   for (const variant of [
     null, [], 'Fig', { title: 2 }, { selected_options: {} }, { selected_options: [{}] },
     { title: 'Peach' }, { title: '02 Peach' }, { title: '03 Fig' }, { title: 'Fig #04' },
-    { title: 'S' }, { title: '05' }, { available_for_sale: false }, { title: 'Shade 03 ml' },
+    { title: 'B' }, { title: '05' }, { available_for_sale: false }, { title: 'Shade 03 ml' },
     { variant_attributes: { available: false } },
     { selected_options: [{ name: 'Size', value: '05' }] },
     { selected_options: [{ name: 'Size', value: 'B' }] },
@@ -402,4 +406,28 @@ test('an absent label is different from invalid data or a conflicting code, shad
     { selected_options: [{ value: '#02' }, { value: 'Fig' }] },
   ]) assert.equal(exactProductRank(title, { title, variants: [variant] }), 0, JSON.stringify(variant));
   assert.equal(exactProductRank(title, { title: 'Lipstick', variants: [{ title: '02' }] }), 0);
+});
+
+
+test('whole title evidence survives supporting options without inventing shade agreement', () => {
+  const named = (name, value) => ({ name, value });
+  const options = (...entries) => ({ selected_options: entries });
+  const rank = (title, v) => exactProductRank(title, { title, variants: [v] });
+  const title = 'Bloom Lipstick #02 Fig Velvet';
+  for (const variant of [
+    { title: 'Fig #02 1.7 fl oz' }, { title: '#02 Fig 50ml' },
+    { title: 'Fig #02' }, { title: '#02 Fig / 50ml/1.7oz' }, { title: 'Fig #02 - 1.7 fl. oz.' },
+    options(named('Color', 'Fig'), named('Number', '02')),
+    options(named('Shade Number', '#02'), named('Colour', 'Fig')),
+  ]) assert.equal(rank(title, variant), 3, JSON.stringify(variant));
+  for (const variant of [
+    { title: 'Fig #03 50ml' }, { title: '#02 Plum 50ml' },
+    { title: '#02 Figment' }, { title: '#02 Plum / 1.7oz' }, { title: 'Fig #03' },
+    { title: '#02 Fig / #04' }, { title: '05 / 1.7oz' }, { title: 'US 9 / #04' },
+    options(named('Color', 'Fig'), named('Number', '03')),
+    options(named('Color', 'Plum'), named('Number', '02')),
+    options(named('Finish', 'Plum')), options(named('Shade', 'S')),
+  ]) assert.equal(rank(title, variant), 0, JSON.stringify(variant));
+  assert.equal(rank('Bloom Lipstick #02', options(named('Color', 'Plum'))), 0);
+  assert.equal(rank('Bloom Lipstick #02', options(named('Color', '#02 Plum'))), 3);
 });
