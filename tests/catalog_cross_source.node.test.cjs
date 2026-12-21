@@ -459,7 +459,8 @@ test('all 111 product types retain their eligible exact page across 14 option sh
         assert.equal(answer.products.length, 0);
         answer = run({ ...row, category: 'Pet Supplies', description: 'Dog leash and collar for pets' });
       }
-      assert.equal(answer.metadata.search_decision.catalog_match, 'named', query + ' ' + JSON.stringify(sku));
+      const ambiguous = sku.selected_options?.some(o => ['Color','Finish','Material'].includes(o.name));
+      assert.equal(answer.metadata.search_decision.catalog_match, ambiguous ? undefined : 'named', query + ' ' + JSON.stringify(sku));
       assert.equal(answer.products[0]?.product_id, 'exact');
     }
   }

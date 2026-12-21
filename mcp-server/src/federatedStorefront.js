@@ -19,7 +19,7 @@ const QUERY = `query DiscoverProducts($country: CountryCode!, $q: String!, $firs
   localization { country { isoCode currency { isoCode } } }
   products(first: $first, query: $q, sortKey: RELEVANCE) {
     nodes {
-      id title vendor handle onlineStoreUrl requiresSellingPlan
+      id title vendor handle onlineStoreUrl requiresSellingPlan options { name }
       variants(first: 100) {
         pageInfo { hasNextPage }
         nodes { id title availableForSale price { amount currencyCode } selectedOptions { name value } }
@@ -96,7 +96,9 @@ function productOf(row, seller, currency) {
       price: { amount, currency }, availability: { available: node.availableForSale },
     });
   }
-  return { id: row.id, title: row.title, handle: row.handle, brand: row.vendor, variants };
+  return { id: row.id, title: row.title, handle: row.handle, brand: row.vendor, variants,
+    ...(row.options === undefined ? {} : { options: Array.isArray(row.options) && row.options.length <= 8
+      ? row.options.map(o => ({ name: o?.name })) : null }) };
 }
 
 export async function searchStorefront({ query, market, currency, sellerHost, limit = 5, signal } = {}, {

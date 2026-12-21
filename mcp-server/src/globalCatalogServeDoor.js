@@ -268,9 +268,11 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
       const merchant_domain = hosts.size === 1 ? [...hosts][0] : sellerKeyOf(variants[0]);
       const owners = new Set(variants.map(v => JSON.stringify([v.seller?.id, v.seller_product_id])));
       const paths = new Set(pages.filter(Boolean).map(page => new URL(page).pathname));
-      const coherent = !product[incompleteCatalog] && complete && owners.size === 1 && pages.every(Boolean)
+      const coherent = !product[incompleteCatalog] && !product.variants_page_info?.has_next_page &&
+        !product.variants_page_info?.next_cursor && (product.variant_count == null || product.variant_count === product.variants.length) &&
+        complete && owners.size === 1 && pages.every(Boolean)
         && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
-      const choice = coherent && currency ? requestedOption(query, product.title, product.brand, variants) : null;
+      const choice = coherent && currency ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
       // Partner compatibility for an intact single-option product. Its
       // informational fields never establish buyer intent or a live read.
       const lead = choice || (coherent && product.variants.length === 1 && optionNumber(variants[0]) ? variants[0] : null);

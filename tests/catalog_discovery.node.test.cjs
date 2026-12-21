@@ -544,7 +544,11 @@ test('shade names and model colors survive variant formatting without dropping t
     // Travel is an existing scenario intent. It keeps the product through
     // its own policy and must not be reclassified by the title matcher.
     if (intent.query_class === 'scenario') assert.equal(result.metadata.search_decision.final_decision, 'products_returned');
-    else assert.equal(result.metadata.search_decision.catalog_match, 'named', query);
+    else if (/#02$/.test(title) && variant.selected_options?.some(o => o.name === 'Color')) {
+      // The product stays visible. No proof that a bare code denotes a
+      // model instead of a shade, so do not stop further discovery.
+      assert.equal(result.metadata.search_decision.catalog_match, undefined, query);
+    } else assert.equal(result.metadata.search_decision.catalog_match, 'named', query);
   }
 });
 

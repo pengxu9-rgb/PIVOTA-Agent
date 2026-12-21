@@ -8,7 +8,7 @@ const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = require('../services/servingCurrencyGuard');
 const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
-  specificProductText, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
+  specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
@@ -3671,8 +3671,22 @@ function getProductObject(product) {
   return 'unknown';
 }
 
-function isAdultProduct(product) {
-  return isLingerieLikeProduct(product);
+function isAdultProduct(product, sizingQuery = '') {
+  const title = String(product?.title || '').trim().toLowerCase();
+  if (!title || !sizingQuery.toLowerCase().startsWith(title + ' ') ||
+      !Array.isArray(product?.variants) || product.variants.length > 100 ||
+      !/^(?:x{0,3}[sl]|m|small|medium|large)$/i.test(sizingQuery.slice(title.length + 1))) {
+    return isLingerieLikeProduct(product);
+  }
+  // "Black / Adult / L" describes sizing. Scope this interpretation to
+  // a delimited audience + size in the variant label. Retain every other
+  // field and every independent exclusion, including words in the title.
+  const wanted = sizingQuery.slice(title.length + 1).toLowerCase();
+  const variants = product.variants.map(v => typeof v?.title === 'string' ? { ...v,
+    title: v.title.replace(/(^|\/)\s*adult\s*(?=\/\s*(x{0,3}[sl]|m|small|medium|large)\s*(?:\/|$))/ig,
+      (part, sep, size) => size.toLowerCase() === wanted ? sep : part),
+  } : v);
+  return isLingerieLikeProduct({ ...product, variants });
 }
 
 function getAdultIntent(intent, rawQuery) {
@@ -3773,7 +3787,8 @@ function evaluateProductForIntent(product, intent, ctx = {}) {
     target !== 'toy' &&
     intent?.primary_domain !== 'toy_accessory'
   ) {
-    if (isAdultProduct(product) && (!adultIntent.is_explicit || adultIntent.conf < 0.6)) {
+    const sizingQuery = ctx.generalCatalog === true && intent.primary_domain === 'human_apparel' ? rawQuery : '';
+    if (isAdultProduct(product, sizingQuery) && (!adultIntent.is_explicit || adultIntent.conf < 0.6)) {
       // For broad "women's clothing" queries, lingerie can be a reasonable subset.
       // Don't hard-block; allow as soft_block and ask for confirmation in reply.
       if (scenario === 'women_clothing') {
@@ -4029,7 +4044,7 @@ function filterProductsByIntent(products, intent, ctx = {}) {
   const hardBlockedSamples = [];
 
   for (const p of tagged) {
-    const evalMeta = evaluateProductForIntent(p, intent, { rawQuery });
+    const evalMeta = evaluateProductForIntent(p, intent, { rawQuery, generalCatalog: ctx.generalCatalog });
 
     // Attach relevance metadata under attributes.pivota for downstream consumers.
     const existingAttrs = p.attributes && typeof p.attributes === 'object' ? p.attributes : {};
@@ -5705,7 +5720,9 @@ function applyFindProductsMultiPolicy({
     queryClass = 'exploratory';
   }
 
-  const filteredResult = filterProductsByIntent(list, intent, { rawQuery });
+  const filteredResult = filterProductsByIntent(list, intent, {
+    rawQuery, generalCatalog: generalCatalogHop && generalCatalogEnabled(),
+  });
   let { filtered, reason_codes: filterReasonCodes } = filteredResult;
 
   // Tool-first: for beauty tools queries, assemble 3 kits and reorder products accordingly.
@@ -5989,7 +6006,12 @@ function applyFindProductsMultiPolicy({
     !/\b(?:for|with|want|need|looking)\b/i.test(rawQuery) &&
     rawQuery.split(/\s+/).length >= 3 && eligible[0].attributes?.pivota?.relevance?.risk_level === 'ok' &&
     eligible[0].title === rawQuery && strongCatalogMatch(rawQuery, eligible[0]);
-  const matches = catalogDecision || literalSingleton ? eligible.filter(row => strongCatalogMatch(rawQuery, row)) : [];
+  const outcomes = new Map();
+  const outcome = row => {
+    if (!outcomes.has(row)) outcomes.set(row, decideCatalogRow(rawQuery, row));
+    return outcomes.get(row);
+  };
+  const matches = catalogDecision || literalSingleton ? eligible.filter(row => outcome(row) === 'named') : [];
   const namedMatch = matches.length > 0;
   // A nonmatching page may lose irrelevant rows during domain filtering.
   // Never reinterpret a *filtered-out exact hit*, an entirely suppressed
@@ -6001,7 +6023,7 @@ function applyFindProductsMultiPolicy({
   const specificMiss = canNarrow && exhaustedCatalogPage && currency && !namedMatch && Array.isArray(response?.products) &&
     (response.status === 'success' || response.success === true) &&
     (before === 0 ? !Number(response.total) : eligible.length > 0 && list.every(row =>
-      eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row) &&
+      eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && outcome(row) === 'other' &&
       // A different pack or sample is not proof that the listing is absent.
       !relatedFormatCandidate(rawQuery, row)));
   if (canNarrow && (namedMatch || specificMiss)) filtered = matches;

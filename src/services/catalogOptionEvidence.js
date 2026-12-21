@@ -1,0 +1,177 @@
+'use strict';
+
+// Compare a single seller's product within one observed response. Never
+// combine option values from different rows. A witness names a matching
+// sibling, while a choice additionally requires coherent, unique evidence.
+const clean = s => typeof s === 'string' && s.length <= 512 && !/[\p{C}<>]/u.test(s)
+  ? s.normalize('NFC').toLowerCase().trim().replace(/\s+/gu, ' ') : '';
+const role = s => clean(s).replace(/\bcolour\b/g, 'color');
+const sizeRole = /^(?:(?:shoe|apparel|ring|clothing|us|eu|uk) )?size$/;
+const sizes = new Map([
+  ['s', 'small'], ['m', 'medium'], ['l', 'large'], ['xs', 'x-small'], ['xl', 'x-large'],
+  ['xxs', 'xx-small'], ['xxl', 'xx-large'],
+]);
+const aliases = new Map([...sizes, ...Array.from(sizes, ([a,b]) => [b,a])]);
+const amount = /^(\d+(?:\.\d+)?)\s*(ml|l|g|kg|fl\.?\s*oz\.?|oz\.?|lb|cm|mm)$/;
+const measure = text => {
+  const m = amount.exec(text);
+  return m && [m[1], m[2].replace(/[. ]/g, '')];
+};
+const code = /#\d+[\p{L}\p{N}]*/gu;
+
+function optionsOf(v) {
+  const raw = v?.variant_attributes?.selected_options ?? v?.selected_options ?? v?.options;
+  if (!Array.isArray(raw) || !raw.length || raw.length > 8) return [];
+  return raw.map(o => ({
+    name: role(o?.name),
+    value: o?.label != null && o?.value != null && clean(o.label) !== clean(o.value)
+      ? '' : clean(o?.value ?? o?.label),
+  }));
+}
+
+function forms({ name, value }) {
+  const choices = [value];
+  if (sizeRole.test(name) && aliases.has(value)) choices.push(aliases.get(value));
+  if (/^(?:shade|color)$/.test(name)) {
+    // Only move a single literal code. Never drop a shade word or pad digits.
+    const m = /^([^#]+) (#\d+)$/.exec(value);
+    if (m) choices.push(m[2] + ' ' + m[1]);
+    const first = /^(#\d+) ([^#]+)$/.exec(value);
+    if (first) choices.push(first[2] + ' ' + first[1]);
+  }
+  if (/^(?:size|volume|weight|capacity|amount)$/.test(name)) {
+    const parts = value.split(/\s*\/\s*/).map(measure);
+    // A merchant-printed equivalent is usable. No conversion or addition.
+    if (parts.length <= 2 && parts.every(Boolean) && new Set(parts.map(p => p[1])).size === parts.length) {
+      for (const [n,unit] of parts) {
+        choices.push(n + unit, n + ' ' + unit);
+        if (unit === 'floz') choices.push(n + ' fl oz');
+      }
+    }
+  }
+  return new Set(choices.filter(Boolean));
+}
+
+// Consume full option values in buyer order. An overlapping parse cannot
+// establish uniqueness. At most eight axes and a bounded set of spellings.
+function consume(text, values) {
+  const unused = values.slice();
+  let alias = false;
+  while (text) {
+    const hits = [];
+    for (const o of unused) {
+      for (const word of forms(o)) {
+        if (text === word || text.startsWith(word + ' ')) hits.push({ o, word });
+      }
+    }
+    if (hits.length !== 1) return { rest: text, overlap: hits.length > 1, used: values.length - unused.length };
+    const { o, word } = hits[0];
+    unused.splice(unused.indexOf(o), 1);
+    if (sizeRole.test(o.name) && aliases.get(o.value) === word) alias = true;
+    text = text.slice(word.length).trimStart();
+  }
+  return { rest: '', full: !unused.length, alias };
+}
+
+function ambiguousValue(text, option) {
+  const value = option.value;
+  const asked = /^#(\d+)$/.exec(text);
+  const printed = /^#(\d+)(?: |$)/.exec(value);
+  if (asked && printed && asked[1] !== printed[1] &&
+      asked[1].replace(/^0+/, '') === printed[1].replace(/^0+/, '')) return true;
+  if (!sizeRole.test(option.name)) return false;
+  const a = measure(text), b = measure(value);
+  if (a && b && a[0] === b[0] && [a[1], b[1]].sort().join('/') === 'floz/oz') return true;
+  const head = value.split(' ')[0];
+  return value !== head && aliases.has(head) && (text === head || text === aliases.get(head));
+}
+
+function request(query, product) {
+  const q = clean(query), name = clean(product.title), maker = clean(product.brand);
+  if (!name || !q || /\b(?:not|without|excluding|exclude|except)\b|(?:^|\s)-\S/u.test(q)) return null;
+  const bases = [name];
+  if (maker) bases.push(maker + ' ' + name);
+  if (bases.includes(q)) return { whole: true, name };
+  const matches = bases.filter(base => q.startsWith(base + ' '));
+  // An explicit role can disambiguate a word otherwise embedded in a
+  // product name. Require the exact base with just that phrase removed.
+  for (const [axis, pattern] of [
+    ['color', /^(.*?) in (?:the )?colou?r (.+)$/], ['finish', /^(.*?) with (?:a )?(.+) finish$/],
+    ['material', /^(.*?) made of (.+)$/], ['fabric', /^(.*?) upholstered in (.+)$/],
+    ['frame color', /^(.*?) with (.+) frames$/], ['scent', /^(.*?) with (?:a )?(.+) scent$/],
+  ]) {
+    const match = pattern.exec(q);
+    if (!match) continue;
+    const [,base,value] = match;
+    if (bases.some(b => b === base || (' ' + b + ' ').replace(' ' + value + ' ', ' ').trim() === base)) {
+      return { text: value, name, axis };
+    }
+  }
+  if (matches.length !== 1) return null;
+  return { text: q.slice(matches[0].length + 1), name };
+}
+
+const unknown = () => ({ status: 'unknown', witnesses: [], choice: null });
+const absent = () => ({ status: 'not_requested', witnesses: [], choice: null });
+
+function assess(query, product) {
+  const req = request(query, product);
+  const variants = product.variants;
+  if (!req || !Array.isArray(variants) || !variants.length || variants.length > 100) return null;
+  const ids = variants.map(v => v?.variant_id ?? v?.id).filter(id => id != null).map(String);
+  if (new Set(ids).size !== ids.length) return unknown();
+  if (product.coherent === false) return unknown();
+  const rows = variants.map(optionsOf);
+  const codes = req.name.match(code) || [];
+  if (req.whole) {
+    if (!codes.length || (codes.length === 1 && clean(product.model) === codes[0])) return absent();
+    // A numbered product can be a model, a color, or a name. No product
+    // category dictionary. A conflicting or untyped qualifier stays open.
+    const competing = rows.flat().filter(o => /(?:^| )(?:color|shade|material|finish|fabric|scent)$/.test(o.name));
+    if (competing.length && !competing.some(o => o.value && (
+      o.value.split(' ').includes(codes[0]) || (' ' + req.name + ' ').includes(' ' + o.value + ' ')
+    ))) return unknown();
+    return absent();
+  }
+  const text = req.text;
+  if (codes.length > 1 || /\b(?:or|either)\b/.test(text)) return unknown();
+  const declared = product.options;
+  if (Array.isArray(declared) && declared.length > 8) return unknown();
+  const schema = declared === undefined ? rows.flat().map(o => o.name) :
+    Array.isArray(declared) ? declared.map(o => role(o?.name ?? o)) : [];
+  const axes = new Set(schema);
+  const incomplete = product.complete === false || product.variants_page_info?.has_next_page || product.variants_page_info?.next_cursor ||
+    (product.variant_count != null && product.variant_count !== variants.length);
+  let uncertain = !!incomplete || !axes.size || axes.has('') ||
+    (declared !== undefined && axes.size !== schema.length);
+  const witnesses = [];
+  let full = false, alias = false, possible = false;
+  for (const [i, values] of rows.entries()) {
+    const names = new Set(values.map(o => o.name));
+    if (!values.length || names.size !== values.length || values.some(o => !o.value || !o.name ||
+        /^(?:unknown|(?:merchant )?custom(?: field)?|option ?\d+)$/.test(o.name))) {
+      uncertain = true;
+      const raw = clean(variants[i]?.variant_attributes?.title ?? variants[i]?.title);
+      if (raw !== text && raw.split(/\s*[/|]\s*/).includes(text)) possible = true;
+      continue;
+    }
+    const missing = names.size !== axes.size || values.some(o => !axes.has(o.name));
+    if (missing) uncertain = true;
+    if (req.axis && !names.has(req.axis)) { possible = true; continue; }
+    const hit = consume(text, req.axis ? values.filter(o => o.name === req.axis) : values);
+    if (hit.rest) {
+      if (hit.overlap || (hit.used && (missing || (!values.some(o => sizeRole.test(o.name)) && aliases.has(hit.rest)))) ||
+          values.some(o => ambiguousValue(hit.rest, o))) possible = true;
+      continue;
+    }
+    full = hit.full && !missing && (!req.axis || values.length === 1);
+    alias = hit.alias;
+    witnesses.push(variants[i]);
+  }
+  if (!witnesses.length) return possible || incomplete ? unknown() : { status: 'contradicted', witnesses, choice: null };
+  const requiresSchema = alias && declared === undefined && variants.length === 1;
+  const unique = full && !uncertain && !possible && !requiresSchema && witnesses.length === 1;
+  return { status: 'supported', witnesses, choice: unique ? witnesses[0] : null };
+}
+
+module.exports = { assess };

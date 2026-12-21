@@ -1,0 +1,182 @@
+// Two distinct exercises. The pure comparator receives the declared schema
+// and complete observation contract. Wire tests supply only serialized vendor
+// responses. Never pass expected decisions or the comparison intent as input.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import evidence from "../../src/services/catalogOptionEvidence.js";
+import discovery from "../../src/services/catalogDiscovery.js";
+import { incompleteCatalog } from "../src/catalogOptionProof.js";
+import { matchCatalogProducts } from "../src/federatedCatalogMatch.js";
+import { catalogItemsOf } from "../src/globalCatalogServeDoor.js";
+import { createHostShopifyCatalogClient } from "../src/hostShopifyCatalogClient.js";
+import { searchStorefront } from "../src/federatedStorefront.js";
+import policy from "../../src/findProductsMulti/policy.js";
+
+const cases = JSON.parse(readFileSync(new URL("./fixtures/matching-v2.json", import.meta.url)));
+const market = "US", currency = "USD", sellerHost = "store.example";
+const page = "https://" + sellerHost + "/products/tee";
+const query = "Tee Large";
+
+function typed(input) {
+  const variants = Object.entries(input.rows).map(([id, fields]) => {
+    const { label: title, ...rest } = fields;
+    return { id, title, options: Object.entries(rest).map(([name, label]) => ({ name, label })) };
+  });
+  return { title: input.title, model: input.model, options: input.axes, variants, complete: input.allSiblings,
+    coherent: input.sameSnapshot, variant_count: input.reportedSiblingCount };
+}
+
+test("all 55 candidate comparisons preserve witnesses, uncertainty and uniqueness under permuted inputs", () => {
+  // Four policy denials and one unrelated product are outside comparison.
+  const candidates = cases.filter(c => c.expect.product === "candidate");
+  assert.equal(candidates.length, 55);
+  for (const { id, input, query, expect } of candidates) {
+    for (const reverse of [false, true]) {
+      const p = typed(input);
+      if (reverse) for (const v of p.variants.reverse()) v.options.reverse();
+      const result = evidence.assess(query, p);
+      assert.equal(result?.status, expect.requestedAttributes, id);
+      assert.deepEqual(result.witnesses.map(v => v.id).sort(), [...expect.witnesses].sort(), id);
+      assert.equal(result.choice?.id ?? null, expect.uniqueMatch, id);
+    }
+  }
+});
+
+const variant = (id, name, value) => ({
+  id: "gid://shopify/ProductVariant/" + id, title: value, seller: { name: "Studio", domain: sellerHost }, url: page,
+  options: [{ name, label: value }], price: { amount: 1299, currency }, availability: { available: true },
+});
+const product = () => ({ id: "gid://shopify/Product/456", title: "Tee", brand: "Studio",
+  options: [{ name: "Size" }], variants: [variant(100001, "Size", "L")] });
+
+async function fetchRows(source, row) {
+  if (source === "shopify_global_catalog") {
+    const client = createHostShopifyCatalogClient({ env: {}, profileUrl: "https://agent.example/profile",
+      fetchImpl: async () => Response.json({ result: { structuredContent: {
+        products: [row], ucp: { status: "success" }, pagination: { has_next_page: true },
+      } } }) });
+    return client.search({ query, market, currency, strictDiscovery: true });
+  }
+  return searchStorefront({ query, market, currency, sellerHost }, { fetchImpl: async (_, init) => {
+    assert.match(JSON.parse(init.body).query, /options\s*\{\s*name/);
+    return Response.json({ data: {
+      localization: { country: { isoCode: market, currency: { isoCode: currency } } },
+      shop: { id: "gid://shopify/Shop/7", primaryDomain: { host: sellerHost }, name: "Studio" },
+      products: { nodes: [{ id: row.id, title: row.title, options: row.options, handle: "tee", vendor: "Studio",
+        onlineStoreUrl: page, requiresSellingPlan: false, variants: { pageInfo: { hasNextPage: false },
+          nodes: row.variants.map(v => ({ id: v.id, title: v.title, availableForSale: true,
+            price: { amount: "12.99", currencyCode: currency },
+            selectedOptions: v.options.map(o => ({ name: o.name, value: o.label })) })) } }] },
+    } }, { headers: { "x-shopify-api-version": "2026-04" } });
+  } });
+}
+
+test("both real adapters preserve independently declared Fit and fail closed on missing alias schema", async () => {
+  for (const source of ["shopify_global_catalog", "shopify_storefront"]) {
+    for (const options of [[{ name: "Size" }], [{ name: "Size" }, { name: "Fit" }], undefined, [], null]) {
+      const row = { ...product(), options };
+      const rows = await fetchRows(source, row);
+      const [group] = matchCatalogProducts(rows, { query, source, market, currency, sellerHost });
+      assert.equal(group.item.product_url, page);
+      const native = { title: row.title, options, variants: [{ selected_options: [{ name: "Size", value: "L" }] }] };
+      const supported = options?.length === 1;
+      assert.equal(discovery.strongCatalogMatch(query, native), supported);
+      assert.equal(group.item.matched_shopify_variant_id, supported ? row.variants[0].id : undefined);
+      assert.equal(group.item.catalog_list_price?.amount_minor, supported ? 1299 : undefined);
+      assert.equal(catalogItemsOf(rows, { query, currency })[0].matched_shopify_variant_id,
+        supported ? row.variants[0].id : undefined);
+    }
+  }
+});
+
+test("same product split across observations cannot establish a unique option", () => {
+  const first = product(), other = { ...product(), variants: [variant(100002, "Size", "S")] };
+  for (const rows of [[first, other], [other, first]]) {
+    const groups = matchCatalogProducts(rows, { query, source: "shopify_global_catalog", market, currency });
+    assert.equal(groups[incompleteCatalog], true);
+    const [result] = groups;
+    assert.equal(result.item.catalog_list_price, null);
+    assert.equal(result.item.matched_shopify_variant_id, undefined);
+    assert.ok(catalogItemsOf(rows, { query, currency }).every(r => !r.matched_shopify_variant_id));
+  }
+});
+
+test("raw count, pagination and split handles block leads even outside the transport adapters", () => {
+  const other = { ...variant(100002, "Size", "L"), url: page + "-other" };
+  for (const extra of [{ variant_count: 101 }, { variants_page_info: { has_next_page: true } },
+    { variants_page_info: { next_cursor: "next" } }, { variants: [...product().variants, other] }]) {
+    const row = { ...product(), ...extra };
+    const groups = matchCatalogProducts([row], { query, source: "shopify_global_catalog", market, currency });
+    assert.equal(groups[incompleteCatalog], true);
+    assert.ok(groups.length);
+    const items = catalogItemsOf([row], { query, currency });
+    assert.ok(items.length);
+    for (const item of [...groups.map(g => g.item), ...items]) {
+      assert.equal(item.matched_shopify_variant_id, undefined);
+      assert.equal(item.catalog_list_price, null);
+    }
+    assert.equal(discovery.strongCatalogMatch(query, row), false);
+  }
+});
+
+test("a matching sibling never rescues X-Large or X-Small for the smaller requested size", t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED", prior = process.env[flag];
+  t.after(() => { if (prior === undefined) delete process.env[flag]; else process.env[flag] = prior; });
+  for (const enabled of ["0", "1"]) {
+    process.env[flag] = enabled;
+    for (const size of ["Large", "Small"]) {
+      const exact = variant(100001, "Size", size), wrong = variant(100002, "Size", "X-" + size);
+      for (const variants of [[exact, wrong], [wrong, exact]]) {
+        for (const source of ["shopify_global_catalog", "shopify_storefront"]) {
+          const [group] = matchCatalogProducts([{ ...product(), variants }],
+            { query: "Tee " + size, source, market, currency, sellerHost });
+          assert.equal(group.item.matched_shopify_variant_id, exact.id);
+          assert.deepEqual(group.item.catalog_variants.map(v => v.shopify_variant_id), [exact.id]);
+        }
+      }
+    }
+  }
+});
+
+test("whole roles and values include seller-defined labels, never size substrings or computed equivalents", () => {
+  for (const [role, wanted, offered, yes] of [
+    ["Shoe Size","US 9","US 9",true], ["Shoe Size","US 9","UK 9",false],
+    ["Shoe Size","US 9","US 9 Wide",false], ["Type","Regular","Regular",true],
+    ["Title","Plum","Plum",true], ["Strap Drop","Short","Short",true],
+    ["Size","Large","XL",false], ["Size","Small","X-Small",false], ["Size","Large","Youth L",false],
+    ["Size","50ml","50 ml / 1.7oz",true], ["Size","50ml","50 ml / 100 ml",false],
+    ["Size","50ml","2 x 25 ml",false], ["Size","50ml","1.7 fl oz",false],
+    ["Shade","#02 Plum","Plum #02",true], ["Shade","#02 Plum","Plum #2",false],
+    ["Shade","#02 Plum","Plum #02 Refill",false], ["Color","Red","Red / White",false],
+    ["Color","Red or Blue","Red",false], ["Color","not Red","Red",false],
+  ]) {
+    const p = { ...product(), options: [{ name: role }], variants: [variant(100001,role,offered)] };
+    const result = evidence.assess("Tee " + wanted, p);
+    assert.equal(Boolean(result?.choice), yes, JSON.stringify([role,wanted,offered]));
+  }
+});
+
+test("apparel audience in a delimited size does not suppress a parent or relax independent exclusions", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED", prior = process.env[flag];
+  t.after(() => { if (prior === undefined) delete process.env[flag]; else process.env[flag] = prior; });
+  process.env[flag] = "1";
+  const query = "Tee #02 L";
+  const { intent, adjustedPayload } = await policy.buildFindProductsMultiContext({
+    payload: { search: { query, market } }, metadata: {}, generalCatalogHop: true,
+  });
+  function run(title, overrides = {}, generalCatalogHop = true) {
+    const row = { product_id: "fixture", title: "Tee #02", price: 14, currency, variants: [{ title }], ...overrides };
+    return policy.applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
+      rawUserQuery: query, generalCatalogHop, metadata: {}, response: { success: true, total: 1, products: [row] } });
+  }
+  const title = "Black / Adult / L";
+  const parent = run(title);
+  assert.equal(parent.products.length, 1);
+  assert.equal(parent.metadata.search_decision.catalog_match, undefined);
+  assert.equal(run(title, {}, false).products.length, 0);
+  for (const blocked of ["Adult", "Black / Adult / S", "Black / Adult / Novelty", "Lingerie / Adult / L", "Black / Adult / L / Bra"]) {
+    assert.equal(run(blocked).products.length, 0, blocked);
+  }
+  for (const field of ["title","description"]) assert.equal(run(title, { [field]: "Adult" }).products.length, 0);
+});

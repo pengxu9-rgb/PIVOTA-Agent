@@ -28,6 +28,7 @@ function seedStatus(meta, health = meta?.route_health) {
   return null;
 }
 
+const optionEvidence = require('./catalogOptionEvidence');
 const { guardedSeed } = require('./guardedSeed');
 
 function emptySeedFailure(operation, body) {
@@ -574,9 +575,36 @@ function eligibleCatalogRow(row) {
     row.serving_eligible !== false && !!terms(row.title || row.canonical_title || row.name).length;
 }
 
-function strongCatalogMatch(query, row) {
-  if (!eligibleCatalogRow(row)) return false;
+// Ranking remains a retrieval hint. Stopping retrieval and declaring a
+// specific miss both require a separate decision about option evidence.
+function catalogDecision(query, row) {
+  if (!eligibleCatalogRow(row)) return 'other';
   const rank = exactProductRank(query, row);
+  const comparison = optionEvidence.assess(query, {
+    title: row.title || row.canonical_title || row.name, brand: row.brand || row.vendor,
+    model: row.model, variants: row.variants, options: row.options, variant_count: row.variant_count,
+    variants_page_info: row.variants_page_info,
+  });
+  if (comparison?.status === 'unknown') return 'parent';
+  if (comparison?.status === 'supported') {
+    const witness = comparison.choice;
+    if (!witness || !eligibleVariant(witness) ||
+        otherFormatOnly(query, [witness])) return 'parent';
+    // A structured positive can recover a complete size or a reversed
+    // shade label that the legacy title ranker cannot parse.
+    const name = row.title || row.canonical_title || row.name;
+    if (rank === 3 || (!/#\d/u.test(name) && terms(query).length >= 2 &&
+        !conflictingVariantOptions(query, witness, name))) return 'named';
+    return 'parent';
+  }
+  return rankedProductMatch(query, row, rank) ? 'named' : 'other';
+}
+
+function strongCatalogMatch(query, row) {
+  return catalogDecision(query, row) === 'named';
+}
+
+function rankedProductMatch(query, row, rank) {
   if (rank === 3) return true;
   // A phrase inside a longer listing is only a ranking hint. Reordered
   // models require equality of every token, including multiplicity.
@@ -682,5 +710,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

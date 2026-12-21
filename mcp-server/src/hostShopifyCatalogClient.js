@@ -145,6 +145,9 @@ export function createHostShopifyCatalogClient({
             p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
         if (variants.length) result.push({
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
+          ...((strict || includeBrand) && p.options !== undefined ? {
+            options: Array.isArray(p.options) && p.options.length <= 8 ? p.options.map(o => ({ name: text(o?.name) })) : null,
+          } : {}),
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
         });
       }

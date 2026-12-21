@@ -128,14 +128,15 @@ function productOf(input) {
 }
 
 function nativeRow(p) {
-  return { title: p.title, brand: p.brand, variants: p.variants.map(v => ({
+  return { title: p.title, brand: p.brand, options: p.options, variants: p.variants.map(v => ({
     title: v.title, selected_options: v.options.map(({ name, label }) => ({ name, value: label })),
   })) };
 }
 
 // Only compare observable legacy behavior. A strong native product decision
 // can stop search. It does NOT prove a selected variant. A provider's top-level
-// price identifies a surviving option. Neither API receives the fixture's axes.
+// price identifies a surviving option. Native rows can include declared seller
+// option names. Neither scorer receives fixture completeness or snapshot hints.
 function collectGaps(on) {
   const gaps = {};
   const record = (name, id) => (gaps[name] ??= []).push(id);
@@ -145,7 +146,11 @@ function collectGaps(on) {
     const product = productOf(input);
     const products = [product];
     const shouldShow = e.view !== "omit";
-    const strong = discovery.strongCatalogMatch(query, nativeRow(product));
+    // Exercise the separately declared product option names when available.
+    // Without that wire field a lone L cannot distinguish Size from Size + lost Fit.
+    const native = nativeRow(product);
+    if (input.axes) native.options = input.axes.map(name => ({ name }));
+    const strong = discovery.strongCatalogMatch(query, native);
     if (on && strong && !e.uniqueMatch && e.requestedAttributes !== "not_requested") record("primaryStop", id);
     if (on && !strong && e.uniqueMatch) record("primaryMiss", id);
     for (const source of [storeSource, globalSource]) {
@@ -167,15 +172,11 @@ function collectGaps(on) {
 for (const on of [false, true]) test("legacy scorer gap inventory, general search " + on, t => {
   flag(t, on);
   const allowed = on ? {
-    primaryStop: "M01 M02 M03 M08 M11 M12 M13 M14 M15 M21 M23 M35 M36 M21b M29b M44b M44c M44d M44f".split(" "),
-    primaryMiss: ["M31"],
+    primaryStop: ["M36", "M44b", "M44c", "M44f"],
   } : {};
   for (const source of [globalSource, storeSource]) {
-    allowed[source + ".missing"] = on ? ["M24", "M31", "M32", "M38"]
-      : "M06 M10 M21 M23 M24 M29 M31 M32 M38 M21b M29b".split(" ");
     // These raw scorer inputs are indistinguishable from complete rows.
     allowed[source + ".parentPrice"] = ["M36", "M44b", "M44c", "M44f"];
-    if (!on) allowed[source + ".conflict"] = ["M25", "M26"];
   }
   checkGaps(t, collectGaps(on), allowed);
 });
@@ -547,8 +548,7 @@ test("P13/P14 whole values and intent clauses across providers", t => {
       if (Boolean(r && !r.item.related_format) !== wanted) gap.push(source + "." + id);
     }
   }
-  checkGaps(t, { intent: gap }, { intent: [storeSource, globalSource].flatMap(source =>
-    [source + ".accessory", source + ".alternative"]) });
+  checkGaps(t, { intent: gap }, {});
 });
 
 test("P15 projection veto cannot be reconstructed from a copied public response", t => {
@@ -602,10 +602,7 @@ test("P03/P04 observe product policy before evidence reaches a host", async t =>
       if (!page.products?.length) decisions.push(id + ".hidden");
     }
   }
-  checkGaps(t, { policy: decisions }, { policy: [
-    "M01.named", "M03.named", "M11.named", "M12.named", "M13.named", "M14.named", "M15.named",
-    "M21.named", "M21b.named", "M29b.named", "M24.hidden",
-  ] });
+  checkGaps(t, { policy: decisions }, {});
 });
 
 test("P07/P12 variant-only links and unknown axes never establish a safe parent", async t => {
@@ -663,7 +660,5 @@ test("P04/P14 untyped code probes retain corroborated options across product fam
       }
     }
   }
-  checkGaps(t, observed, {
-    prematureStop: knownAmbiguous,
-  });
+  checkGaps(t, observed, {});
 });
