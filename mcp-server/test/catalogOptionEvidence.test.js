@@ -342,7 +342,10 @@ test("sole observed listing only withholds the lead on a real option conflict", 
     ["Lip Tint", "Shade", "Plum", ["gift", "for dry lips", "in Plum", "shade Plum", "travel size", "30 ml", "Plum refill"], ["in Berry", "shade Orchid", "Fig"]],
     ["Runner", "Size", "US 9", ["size US 9", "in size US 9", "9", "for men", "wide", "size guide", "size chart"], ["size US 9.5", "US 10"]],
     ["Tee", "Size", "XL", ["Extra Large", "X-Large", "XL for men", "gift", "size inclusive"], ["Large", "size L"]],
-    ["Runner", "Shoe Size", "US 9", ["2024", "2026", "size inclusive"], ["US 10", "size 10", "10"]],
+    ["Runner", "Shoe Size", "US 9", ["2024", "2026", "US 9 2024", "size inclusive"], ["US 10", "size 10", "10", "size 2024"]],
+    ["Coin Cell", "Size", "2016", ["2016", "size 2016"], ["2032", "2025", "size 2032"]],
+    ["Tee", "Size", "L", ["size inclusive", "size inclusive L", "size inclusive gift"], ["size inclusive XL", "size inclusive size XL"]],
+    ["Tee", "Color", "Blue", ["color changing", "color changing gift", "colour changing blue"], ["color changing red"]],
     ["Tee", "Size", "One Size", ["size L", "size Large", "size inclusive"], []],
     ["Tee", "Color", "Gray", ["grey", "in the colour grey", "color changing"], ["green", "dark grey"]],
     ["Tee", "Colour", "Grey", ["gray", "in the color gray", "colour changing"], ["red", "green"]],
@@ -404,7 +407,10 @@ test("color spelling preserves the sole listing without selecting a variant or h
       assert.equal(provenId(item), null);
       assert.equal(evidence.assess(query, rows[0]).choice, null);
     }
-    for (const suffix of ["Grey XL", "XL Grey", "Blue L"]) {
+    for (const suffix of ["Grey 2024", "2024 Grey", "Grey L 2024", "Grey size inclusive", "color changing L"]) {
+      assert.equal(listing("Tee " + suffix).catalog_list_price?.amount_minor, 1299, suffix);
+    }
+    for (const suffix of ["Grey XL", "XL Grey", "Blue L", "Grey size inclusive XL", "color changing XL"]) {
       assert.equal(listing("Tee " + suffix).catalog_list_price, null, suffix);
     }
     assert.equal(provenId(listing("Tee Gray L")), "100001");
