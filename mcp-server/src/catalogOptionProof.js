@@ -61,17 +61,9 @@ export function observedListing(product) {
 }
 
 export function soleListing(query, product, variants) {
-  const result = evidence.assess(query, { ...product, variants });
-  if (!result || !evidence.hasOptionRequest(query, product)) return true;
-  // A literal single listing can match a subset of the requested
-  // product words without uniquely resolving every option dimension.
-  if (observations.has(product) && result.status !== "unknown" &&
-      evidence.listingSupports(query, product, variants[0])) return true;
-  if (result.status === "contradicted") return false;
-  // A raw survivor is not an observation. An ambiguous typed request is
-  // also not a reason to promote one of several purchase arrangements.
-  if (result.status === "supported") return Boolean(result.choice && observations.has(product));
-  return !variants[0]?.options?.length || /\b(?:reviews?|under|over|below|above)\b/i.test(query);
+  // Unattested raw survivors cannot stand in for an observed option.
+  if (!observations.has(product) && evidence.assess(query, { ...product, variants })?.status === "supported") return false;
+  return !evidence.listingConflict(query, product, variants[0]);
 }
 
 // Identity is provider-specific. The shared comparison never mints IDs.

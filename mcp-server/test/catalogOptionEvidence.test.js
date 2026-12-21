@@ -335,3 +335,81 @@ test("sole listing retains informational attribution for ordinary trailing words
     assert.equal(item.matched_shopify_variant_id,undefined);
   }
 });
+
+test("sole observed listing only withholds the lead on a real option conflict", async () => {
+  const { provenId } = await import("../src/catalogOptionProof.js");
+  for (const [title, name, value, keep, withhold] of [
+    ["Lip Tint", "Shade", "Plum", ["gift", "for dry lips", "in Plum", "shade Plum", "travel size", "30 ml", "Plum refill"], ["in Berry", "shade Orchid", "Fig"]],
+    ["Runner", "Size", "US 9", ["size US 9", "in size US 9", "9", "for men", "wide", "size guide", "size chart"], ["size US 9.5", "US 10"]],
+    ["Tee", "Size", "XL", ["Extra Large", "X-Large", "XL for men", "gift"], ["Large", "size L"]],
+    ["Tee", "Color", "Cream", ["L", "size Large", "in the colour Cream"], ["in the color Black", "Metallic"]],
+    ["Serum", "Volume", "50 ml / 1.7 fl oz", ["50ml", "1.7 fl oz", "gift set"], ["30ml", "0.5 fl oz"]],
+    ["Palette", "Shade", "#02 Fig", ["#02", "Fig", "Fig #02", "#02 Fig 2 Pack"], ["#03 Fig", "#02 Plum", "Plum"]],
+    ["Palette", "Style", "Pack of 2", ["2 Pack", "set for gifting"], ["Pack of 8", "Refill"]],
+    ["Runner", "Width", "Extra Wide", ["Extra Wide", "size US 9"], ["Wide", "Regular"]],
+  ]) {
+    for (const totals of [{}, { variant_count: 1 }]) {
+      const v = variant(100001, name, value);
+      v.url += "?variant=100001&shcgid=c&shclid=t";
+      const rows = await fetchRows("shopify_global_catalog", { ...product(), title, ...totals, options: [{name}], variants:[v] });
+      for (const suffix of [...keep, ...withhold]) {
+        const query = title + " " + suffix;
+        const [item] = catalogItemsOf(rows, {query,market,currency});
+        const visible = keep.includes(suffix);
+        assert.equal(item.catalog_list_price?.amount_minor, visible ? 1299 : undefined, query);
+        assert.equal(item.catalog_available, visible ? true : null, query);
+        assert.equal(item.product_url, visible ? v.url : undefined, query);
+        assert.equal(item.shclid, visible ? "t" : undefined, query);
+        assert.equal(item.catalog_variants[0].product_url, v.url);
+        if (!evidence.assess(query, rows[0])?.choice) {
+          assert.equal(item.matched_shopify_variant_id, undefined);
+          assert.equal(item.observed_shopify_variant_id, undefined);
+          assert.equal(provenId(item), null);
+        }
+      }
+    }
+  }
+});
+
+test("a matching dimension cannot erase a color or size conflict in either order", async () => {
+  const v = variant(100001, "Color", "Black");
+  v.options.push({ name: "Size", label: "L" });
+  const rows = await fetchRows("shopify_global_catalog", { ...product(), options: undefined, variants: [v] });
+  for (const suffix of ["White L", "L White", "Black XL", "XL Black", "Black size XL", "in the color White"]) {
+    const [item] = catalogItemsOf(rows, {query: "Tee " + suffix, market, currency});
+    assert.equal(item.catalog_list_price, null, suffix);
+    assert.equal(item.catalog_available, null, suffix);
+    assert.equal(item.catalog_variants[0].catalog_list_price.amount_minor, 1299);
+  }
+});
+
+test("approved catalog adapters share weak subject matching without option or brand expansion", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED", prior = process.env[flag];
+  t.after(() => { if (prior == null) delete process.env[flag]; else process.env[flag] = prior; });
+  for (const source of ["shopify_global_catalog", "shopify_storefront"]) {
+    for (const [query,title,visible] of [
+      ["running shoes","Trail Sneakers",true], ["couch","Sofa",true], ["dress","Dresses",true],
+      ["boots","Boot",true], ["backpacks","Rucksack",true], ["t-shirt","Tee",true],
+      ["dress","Dresser",false], ["couch","Sofa Cover",false], ["sneakers","Running Shoe Cleaner",false],
+      ["running shoes","Sneaker Laces",false], ["couch #02","Sofa",false], ["green couch","Blue Sofa",false],
+      ["battery","Case for Batteries",false], ["not sneakers","Running Shoe",false],
+      ["sofa","Desk",false], ["couch XL","Sofa",false],
+    ]) {
+      const rows = await fetchRows(source, { ...product(), title, variant_count: 1, variants:[variant(100001,"Size","L")] });
+      const args = { source, query, market, currency, sellerHost };
+      process.env[flag] = "0";
+      assert.equal(matchCatalogProducts(rows,args).length,0,query);
+      process.env[flag] = "1";
+      const results = matchCatalogProducts(rows,args);
+      assert.equal(results.length, Number(visible), source + "/" + query + "/" + title);
+      if (!visible) continue;
+      const {item} = results[0];
+      assert.equal(item.catalog_list_price, null);
+      assert.equal(item.matched_shopify_variant_id, undefined);
+      assert.equal(item.observed_shopify_variant_id, undefined);
+      assert.equal(item.product_url, page);
+      assert.equal(matchCatalogProducts(rows,{...args,brand:"Other"}).length,0);
+      assert.equal(matchCatalogProducts(rows,{...args,sellerHost:"other.example"}).length,0);
+    }
+  }
+});

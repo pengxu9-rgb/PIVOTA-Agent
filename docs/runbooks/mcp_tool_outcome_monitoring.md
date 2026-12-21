@@ -33,11 +33,14 @@ written once per `tools/call`, on response `finish`, on every door:
 | `lane`, `lane_source` | the search envelope's `metadata.primary_lane` / `metadata.query_source`, short tokens only. A cache hit reports the lane that produced the cached answer |
 | `upstream_status` | the envelope's `status` when it is not `success`/`ok` (for example `failed`) |
 | `degraded` | always present; `true` when any flag below is set |
-| `upstream_timeout` | the upstream call hit its deadline (the tool error is then usually `MERCHANT_UNAVAILABLE`) |
-| `upstream_degraded` | the envelope said it degraded (`status` not success, `success:false`, `ok:false`, `error`) |
+| `upstream_timeout` | A call hit its deadline or the response reports `canonical_timeout=true`, a nonempty `external_seed_timed_out_tool_scopes` list or an external seed timeout in metadata or route health. A provider timeout can coexist with returned products. |
+| `upstream_degraded` | An unsuccessful envelope, `primary_recall_degraded=true`, `partial=true`, an upstream timeout reported in metadata, or a seed lane reporting overload, incomplete coverage or unavailability. Overload alone does not set `upstream_timeout`. |
+| `catalog_variant_rows`, `catalog_snapshot_rows`, `catalog_complete_rows` | Counts of product rows with nonempty variants, a nonempty snapshot string and complete native coverage respectively. Recorded for at most 200 products when at least one row comes from the canonical chain or has a variants array. These are overlapping counts. An absent counter means the sample was unavailable. |
 | `fallback_used` | the search lane reports a fallback (route fallback, family fallback, stale products cache) |
 | `heartbeat_committed` | the response outlived the heartbeat delay and was streamed |
 | `caller_*` | who called (see `src/attribution/callerLogFields.js`); never a key, never the arguments |
+
+The additional timeout and degradation signals apply even when general catalog search is off. Mark the rollout on dashboards and compare like-for-like traffic by lane and cache status. Inspect tool errors and empty results separately from successful partial results before attributing a rise to an outage. A filtered page can set `partial` without a timeout. In the separate `shopify_global_catalog_serve` event, compare `observed_leads` and `bound_leads` against appended items. A provider omitting sibling totals can yield observed leads and zero bound leads.
 
 A search can answer `status:"failed"` with rows attached. That logs `outcome="ok"`, `result_count` = the rows,
 `upstream_degraded=true` and `upstream_status="failed"`: both facts, neither hidden.

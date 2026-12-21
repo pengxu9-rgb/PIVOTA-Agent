@@ -29,6 +29,7 @@ function seedStatus(meta, health = meta?.route_health) {
 }
 
 const optionEvidence = require('./catalogOptionEvidence');
+const subject = require('./catalogSubject');
 const { guardedSeed } = require('./guardedSeed');
 
 function emptySeedFailure(operation, body) {
@@ -734,23 +735,28 @@ function literalRelevance(query, row) {
   const requested = terms(query);
   if (!title.length || !requested.length) return 0;
   if (exactProductRank(query, row) === 3) return 3;
-  const singular = s => s.length > 4 && !s.endsWith('ss') ? s.replace(/s$/, '') : s;
-  const words = new Set([...title, ...terms(row.brand || row.vendor),
-    ...terms(row.product_type), ...terms(row.category), ...terms(row.canonical_category)].map(singular));
-  const tokens = requested.map(singular);
-  if (tokens.every(t => words.has(t))) return 2;
-  // Category words do not have a fixed order. An explicit classification
-  // also present in the listing title is independent evidence for a parent.
   const classes = [row.product_type, row.category, row.canonical_category].map(terms);
-  if (classes.some(c => c.length && c.every(t => tokens.includes(singular(t)) &&
-      title.some(w => singular(w) === singular(t))))) return 1;
+  const words = new Set([...title, ...terms(row.brand || row.vendor), ...classes.flat()]);
+  if (subject.accessoryOnly(requested, title)) return 0;
+  if (requested.every(t => words.has(t))) return 2;
+  if (title.some(t => /^(?:peels?|peeling|masks?)$/.test(t) && !requested.some(q => subject.same(q,t)))) return 0;
+  // Inflections and related subjects provide weak evidence only. Avoid
+  // joining fragments of a phrase across fields or borrowing a brand.
+  if ([title, ...classes].some(field => subject.subjectMatch(requested, field))) return 1;
+  if (classes.some(c => c.length && c.every(t => requested.some(q => subject.same(q,t)) &&
+      title.some(w => subject.same(w,t))))) return 1;
   if (optionEvidence.hasOptionRequest(query, { title: row.title || row.name, brand: row.brand }) &&
       Array.isArray(row.variants) && row.variants.length) return 1;
   // Subject alone can be a candidate, never an exact match. For example
   // "wireless headphones" may be titled "Bluetooth Headphones".
-  if (words.has(tokens.at(-1)) && !title.some(t => /^(peels?|peeling|masks?|cases?|covers?|holders?|replacement)$/.test(t)
-      && !tokens.includes(singular(t)))) return 1;
+  if ([title, ...classes].some(field => field.some(w => subject.same(w, requested.at(-1))))) return 1;
   return 0;
+}
+
+// Evaluate once per product, outside the sibling loop. This does not
+// expand provider queries, override exact brand constraints or grant access.
+function relatedSubject(query, title) {
+  return /^[\p{L} -]+$/u.test(query) && subject.subjectMatch(terms(query), terms(title));
 }
 
 function finalizeCatalogPage(body, search) {
@@ -806,7 +812,7 @@ function finalizeCatalogPage(body, search) {
 }
 
 module.exports = {
-  finalizeCatalogPage, literalRelevance,
+  finalizeCatalogPage, literalRelevance, relatedSubject,
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

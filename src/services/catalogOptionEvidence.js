@@ -6,6 +6,7 @@
 const clean = s => typeof s === 'string' && s.length <= 512 && !/[\p{C}<>]/u.test(s)
   ? s.normalize('NFC').toLowerCase().trim().replace(/\s+/gu, ' ') : '';
 const role = s => clean(s).replace(/\bcolour\b/g, 'color');
+const unnamedAxes = /^(?:unknown|(?:merchant )?custom(?: field)?|option ?\d+)$/;
 const sizeRole = /^(?:(?:shoe|apparel|ring|clothing|us|eu|uk) )?size$/;
 const sizes = new Map([
   ['s', 'small'], ['m', 'medium'], ['l', 'large'], ['xs', 'x-small'], ['xl', 'x-large'],
@@ -166,7 +167,7 @@ function assess(query, product) {
   for (const [i, values] of rows.entries()) {
     const names = new Set(values.map(o => o.name));
     if (!values.length || names.size !== values.length || values.some(o => !o.value || !o.name ||
-        /^(?:unknown|(?:merchant )?custom(?: field)?|option ?\d+)$/.test(o.name))) {
+        unnamedAxes.test(o.name))) {
       uncertain = true;
       const raw = clean(variants[i]?.variant_attributes?.title ?? variants[i]?.title);
       if (raw !== text && raw.split(/\s*[/|]\s*/).includes(text)) possible = true;
@@ -234,28 +235,81 @@ function hasOptionRequest(query, product) {
   return Boolean(request(query, product)?.text);
 }
 
-// This is a display-only check for a sole observed listing. A shade
-// number and its name may be printed on separate axes. Neither axis
-// alone authorizes choosing a variant.
-function listingSupports(query, product, variant) {
+// Display is a negative test. A failed strict parse does not mean the
+// supplier contradicted a buyer. Compare only a named or recognizable
+// value with an option actually present on this listing. These spellings
+// must never be used as witnesses, variant choices or purchase evidence.
+const printedSize = value => value.replace(/\s*\/\s*/g, ' ')
+  .replace(/^(extra ){1,3}(large|small)$/, (s, _, base) => 'x'.repeat(s.split(' ').length - 1) + base[0])
+  .replace(/^(x{1,3})-(large|small)$/, (_, prefix, base) => prefix + base[0])
+  .replace(/^(?:(youth|petite|tall) )?(large|small|medium)$/, (_, group, size) => (group ? group + ' ' : '') + size[0]);
+const pack = value => value.replace(/^(?:pack of (\d+)|(\d+)[ -]pack)$/, (_, a,b) => (a || b) + ' pack');
+const clothing = /^(?:(?:youth|petite|tall) )?(?:x{0,3}[sl]|m|mini|full size|travel size|value size)$/;
+const shoe = /^(?:(us|uk|eu) )?(\d+(?:\.\d+)?)$/;
+const colors = /^(?:(?:dark|light|deep|pale|bright) )?(?:red|blue|green|black|white|grey|gray|pink|yellow|purple|brown|orange|plum|berry|fig|gold|silver|cream|metallic|navy|beige|rose gold)$/;
+const formats = /^(?:\d+ pack|set of \d+|refill|deluxe sample)$/;
+
+function listingConflict(query, product, variant) {
   const req = request(query, product);
-  if (!req?.text) return false;
-  const values = optionsOf(variant);
-  if (!values.length || values.some(o => !o.name || !o.value ||
-      nonMerchandise.test(o.name) || nonMerchandise.test(o.value))) return false;
-  const options = values.map(o => {
-    if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
-    return o;
+  if (!req?.text || /\b(?:or|either)\b/.test(req.text)) return false;
+  const values = optionsOf(variant).filter(o => o.name && o.value);
+  if (!values.length) return false;
+  let text = req.text.replace(/^in (?:the )?/, '');
+  // Peel off complete, agreeing values before examining a second axis.
+  // A partial name such as "Large" inside "X-Large" is never consumed.
+  const options = values.map(o => o.name === 'number' && /^\d+$/.test(o.value) ? { ...o, value: '#' + o.value } : o);
+  const scoped = req.axis ? options.filter(o => o.name === req.axis) : options;
+  const parsed = consume(text, scoped);
+  if (!parsed.rest || parsed.overlap) return false;
+  text = parsed.rest;
+  // A matching trailing dimension must not mask an earlier mismatch
+  // ("White L" against Black / L). Require a whole, separate value.
+  if (!req.axis && scoped.length > 1 && !clothing.test(printedSize(text)) &&
+      !shoe.test(text) && !colors.test(text) && !/^extra wide$/.test(text)) {
+    const suffixes = scoped.flatMap(o => [...forms(o)]).filter(v => text.endsWith(' ' + v));
+    if (suffixes.length === 1) text = text.slice(0, -suffixes[0].length).trimEnd();
+  }
+  const label = /^(size|shoe size|width|shade|colou?r|finish|style|type|material|scent|fabric|volume|weight|capacity) (.+)$/.exec(text);
+  const axis = req.axis || (label && role(label[1]));
+  if (label && !req.axis) text = label[2];
+  if (axis && /^(?:guide|chart|help|options?|reviews?|recommendations?|comparison)(?: |$)/.test(text)) return false;
+  const size = printedSize(text);
+  const measurement = measure(text);
+  const requestedCode = /(?:^| )#(\d+)(?: |$)/.exec(text);
+  const colorText = text.replace(/^#\d+ /, '').replace(/ #\d+$/, '');
+  const color = colors.test(colorText) ? colorText : null;
+  return options.some(o => {
+    const { name, value } = o;
+    const isSize = sizeRole.test(name);
+    if (axis && axis !== name && !(axis === 'size' && isSize)) return false;
+    if (forms(o).has(text) || ambiguousValue(text, o) || value === text) return false;
+    if (isSize && size === printedSize(value)) return false;
+    if (measuredRole.test(name) && measurement) {
+      return measurePair(value).some(([n, unit]) => unit === measurement[1] && Number(n) !== Number(measurement[0]));
+    }
+    if (isSize && shoe.test(size)) {
+      const [,system,number] = shoe.exec(size);
+      const offered = shoe.exec(value);
+      return !!offered && (Number(number) !== Number(offered[2]) ||
+        !!(system && offered[1] && system !== offered[1]));
+    }
+    if (requestedCode && /^(?:number|shade|color)$/.test(name)) {
+      const printed = /(?:^| )#(\d+)(?: |$)/.exec(value);
+      if (printed && printed[1].replace(/^0+/, '') !== requestedCode[1].replace(/^0+/, '')) return true;
+      // A shared code alone cannot disprove the accompanying shade name.
+      if (!color || !value.replace(/#\d+/g, '').trim() || name === 'number') return false;
+    }
+    if (/^(?:style|type|format|pack)$/.test(name) && formats.test(pack(text))) return pack(value) !== pack(text);
+    if (/^(?:shade|color)$/.test(name) && color) {
+      return !(' ' + value + ' ').includes(' ' + color + ' ');
+    }
+    if (axis) return !text.startsWith(value + ' ') && !value.startsWith(text + ' ');
+    if (isSize && clothing.test(size)) return clothing.test(printedSize(value));
+    if (name === 'width') return /^(?:narrow|regular|wide|extra wide)$/.test(text);
+    if (name === 'finish') return /^(?:(?:soft|velvet) matte|high shine|velvet|matte|satin|glossy|dewy)$/.test(text);
+    // An unlabeled size cannot establish a safe lead on an opaque axis.
+    return unnamedAxes.test(name) && clothing.test(size);
   });
-  const printedSize = value => value.replace(/\s*\/\s*/g, ' ')
-    .replace(/^(extra ){1,3}(large|small)$/, (s, _, base) => 'x'.repeat(s.split(' ').length - 1) + base[0])
-    .replace(/^(x{1,3})-(large|small)$/, (_, prefix, base) => prefix + base[0])
-    .replace(/^(youth|petite|tall) (large|small|medium)$/, (_, group, size) => group + ' ' + size[0]);
-  if (options.some(o => forms(o).has(req.text) ||
-      (sizeRole.test(o.name) && printedSize(o.value) === printedSize(req.text)))) return true;
-  return !consume(req.text, options).rest || options.some(o =>
-    /^(?:shade|color)$/.test(o.name) && [...forms(o)].some(value =>
-      req.text.startsWith(value + ' ') && !consume(req.text.slice(value.length + 1), options.filter(x => x !== o)).rest));
 }
 
-module.exports = { assess, coverage, hasOptionRequest, listingSupports };
+module.exports = { assess, coverage, hasOptionRequest, listingConflict };

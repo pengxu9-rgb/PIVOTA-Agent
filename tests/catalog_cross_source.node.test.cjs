@@ -310,11 +310,13 @@ test('partner catalog preserves sole listing data across the complete product ce
       { source: 'shopify_global_catalog', currency: 'USD' });
     const [asked] = catalogItemsOf([p], { query, currency: 'USD' });
     assert.equal(asked.matched_shopify_variant_id, undefined);
-    if (!asked.catalog_list_price) {
+    // Determine the display expectation from the independent fixture, not
+    // the matcher. A missing axis or free-form title is not a disagreement.
+    const conflict = expected === 0 && !!variant.selected_options?.length &&
+      ['requested size', 'typed conflict', 'model option suffix', 'requested format conflicts'].includes(kind);
+    assert.equal(!asked.catalog_list_price, conflict, [kind, query, JSON.stringify(variant)].join(' '));
+    if (conflict) {
       withheld++;
-      assert.equal(expected, 0, [kind, query, JSON.stringify(variant)].join(' '));
-      assert.ok(['requested size', 'typed conflict', 'model option suffix', 'requested format missing',
-        'requested format conflicts', 'explicit size absent'].includes(kind));
       assert.notEqual(query, title);
       assert.equal(asked.catalog_available, null);
       assert.equal(asked.shcgid, undefined);
@@ -337,7 +339,7 @@ test('partner catalog preserves sole listing data across the complete product ce
   }
   // Independent negative cells in the existing matrix. No withheld
   // listing may be a positive or a related-format product.
-  assert.equal(withheld, 742);
+  assert.equal(withheld, 586);
   t.diagnostic((total - withheld) + ' original leads, ' + withheld + ' option conflicts, 10000 product-only leads');
   assert.equal(total, 10000);
 });

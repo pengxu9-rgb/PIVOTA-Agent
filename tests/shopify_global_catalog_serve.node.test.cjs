@@ -240,6 +240,7 @@ test('listed agent, /mcp: products untouched, catalog items in their own field: 
   assert.equal(line.reason, 'ok');
   assert.equal(line.appended, 10);
   assert.equal(line.bound_leads, 0);
+  assert.equal(line.observed_leads, 0);
   assert.equal(line.incomplete_responses, 1);
   assert.match(out.shopify_catalog_note, /prepare_purchase/);
   assert.equal(line.duplicates, 1);
@@ -573,4 +574,27 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
 test('sandbox: the partner sandbox refuses the setting by name', () => {
   const sandbox = require('../src/config/sandbox');
   assert.ok(sandbox.LIVE_READ_FLAGS.some((f) => f.name === 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS'));
+});
+
+test('both partner doors count observed and proven leads separately after deduplication', async () => {
+  for (const dialect of ['mcp','ucp']) {
+    const products = [1,2,3].map(n => {
+      const v = catalogVariant(11000+n,'store'+(n === 3 ? 1 : n)+'.example.com',{title:'Plum'});
+      v.options = [{name:'Shade',label:'Plum'}];
+      if (n === 3) v.url = 'https://store1.example.com/products/item-11001';
+      return {...catalogProduct(n,[v],'Lip Tint'), ...(n === 1 ? {variant_count:1} : {})};
+    });
+    const {view,cap} = buildView({dialect,search:realClient(products).search});
+    const out = await view.callTool('search_catalog', dialect === 'mcp'
+      ? {...nativeSearch,query:'Lip Tint Plum'} : {catalog:{...ucpSearch.catalog,query:'Lip Tint Plum'}});
+    const items = catalogItems(out);
+    assert.equal(items.length,2,dialect);
+    assert.equal(items.filter(i => i.observed_shopify_variant_id).length,1,dialect);
+    assert.equal(items.filter(i => i.matched_shopify_variant_id).length,1);
+    assert.equal(cap.info[0].observed_leads,1);
+    assert.equal(cap.info[0].bound_leads,1);
+    assert.equal(cap.info[0].appended,2);
+    assert.equal(cap.info[0].duplicates,1);
+    assert.doesNotMatch(JSON.stringify(cap.info),/Lip Tint|Plum|gid:|clk-|example\.com/);
+  }
 });

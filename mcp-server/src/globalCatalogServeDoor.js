@@ -507,8 +507,10 @@ export function createGlobalCatalogServe({
       const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market, currency: p.currency, observedAt: new Date(now()).toISOString() });
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
+      const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
-        bound_leads: merged.value?.[CATALOG_RESULTS_FIELD]?.filter?.(item => item?.[optionProof]).length ?? 0,
+        bound_leads: appended.filter(item => item[optionProof]).length,
+        observed_leads: appended.filter(item => item.observed_shopify_variant_id && item.variant_coverage === "unknown").length,
         incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
       return merged.value;
     } catch {

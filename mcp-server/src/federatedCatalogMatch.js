@@ -93,12 +93,12 @@ export function validDiscoveryVariant(raw, currency) {
 // Related formats rank below ordinary matches. Keep them when a PDP
 // has no matching standard option, and label the distinction for callers.
 const RELATED_FORMAT = 0.5;
-function score(query, title, brand, v) {
+function score(query, title, brand, v, subjectMatch) {
   const name = words(title);
   // Global Catalog often omits the manufacturer. A buyer may name the
   // storefront in a free-text query. Never infer a product brand from it.
   const maker = words(brand || v.seller.name || "");
-  if (!name.some(word => query.tokens.includes(word))) return 0;
+  if (!subjectMatch && !name.some(word => query.tokens.includes(word))) return 0;
   // Use the same complete shade evidence as the primary. Keep provider
   // availability in the response. A discovery result is never a quote.
   let related = false;
@@ -137,7 +137,7 @@ function score(query, title, brand, v) {
   }
   const optionNames = (v.options ?? []).flatMap(o => words(o.name));
   const terms = new Set([...name, ...maker, ...optionNames, ...descriptors.flatMap(words)]);
-  if (!query.tokens.every(t => terms.has(t))) return 0;
+  if (!subjectMatch && !query.tokens.every(t => terms.has(t))) return 0;
   if (related) return RELATED_FORMAT;
   const key = query.tokens.join(" ");
   for (const base of [name, [...maker, ...name], [...name, ...maker]]) {
@@ -182,6 +182,7 @@ export function matchCatalogProducts(products, {
     // "Case for Phone X" is not the phone. Matching the accessory's
     // whole name remains valid, including when the buyer names a brand.
     if (name.includes(" for ") && !raw.includes(" for ") && name.split(" for ").at(-1) === raw) continue;
+    const subjectMatch = lookup.general && discovery.relatedSubject(normalized, p.title);
     const comparison = optionEvidence.assess(query, p);
     const coverage = observedCoverage(p, source, market, currency);
     if (coverage !== "complete") {
@@ -224,7 +225,7 @@ export function matchCatalogProducts(products, {
       }
       ids.set(v.id, g);
       g.siblings.push(v);
-      let rank = score(lookup, p.title, p.brand, v);
+      let rank = score(lookup, p.title, p.brand, v, subjectMatch);
       if (comparison?.status === "unknown") g.possibleParent = true;
       if (!rank && comparison?.witnesses.includes(v) &&
           (!/#\d/u.test(p.title) || discovery.exactProductRank(query, { title: p.title, brand: p.brand,

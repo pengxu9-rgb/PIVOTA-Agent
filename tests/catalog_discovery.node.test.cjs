@@ -603,3 +603,45 @@ test('visible product relevance and stale confidence are reconciled without lift
   process.env[ROUTING]='0';
   assert.equal(check('wireless headphones',rows).products.length,3);
 });
+
+test('general subject matches are weak and preserve original policy and literal ranking', t => {
+  setFlag(t, ROUTING, '1');
+  const { finalizeCatalogPage, strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  const page = (query, row, search = {}, meta = {}) => {
+    const body = { products:[row], has_good_match:true, match_confidence:0.98,
+      metadata:{primary_lane:'general_catalog', ...meta} };
+    return finalizeCatalogPage(body, {query,...search});
+  };
+  for (const [query,title] of [
+    ['running shoes','Trail Sneakers'], ['sneaker','Running Shoes'], ['couch','Modern Sofas'],
+    ['sofas','Couch'], ['dress','Dresses'], ['dresses','Silk Dress'], ['watch','Watches'],
+    ['batteries','Battery'], ['box','Boxes'], ['mug','Mugs'], ['brush','Brushes'],
+    ['knife','Kitchen Knives'], ['shelves','Shelf'], ['t-shirts','Cotton Tee'], ['rucksack','Backpacks'],
+  ]) {
+    const row = {title};
+    const result = page(query,row);
+    assert.deepEqual(result.products,[row],query);
+    assert.equal(result.has_good_match,false,query);
+    assert.equal(result.match_confidence,0,query);
+    assert.equal(strongCatalogMatch(query,row),false,query);
+    assert.notEqual(exactProductRank(query,row),3,query);
+  }
+  for (const [query,title] of [
+    ['couch','Sofa Covers'], ['running shoes','Sneaker Cleaner'], ['running shoes','Sneaker Cleaner Kit'], ['dress','Dress Shoes'],
+    ['shoe','Shoe Laces'], ['dress','Headdress'], ['dress','Dresser'], ['glass','Glasses'],
+    ['headphones','Case for Headphone'], ['sneakers','Foot Peeling Shoes'], ['couch','Sofabed'],
+  ]) assert.equal(page(query,{title}).products.length,0,title);
+  assert.equal(page('couch',{title:'Mirror',description:'Sofa',brand:'Sofa'}).products.length,0);
+  assert.equal(page('couch',{title:'Oslo',product_type:'Sofas'}).products.length,1);
+  for (const [query,title] of [
+    ['face moisturizer','Calming Cream for Face and Neck Daily Face Moisturizer'],
+    ['hydrating toner','For Men Neofeel Hydrating Toner'], ['shampoo','The Pre-Shampoo Nourishing Mask'],
+    ['running shoes','Sneakers with Case'], ['t-shirt','Long Sleeve Tee'],
+  ]) assert.equal(page(query,{title}).products.length,1,title);
+  for (const scope of [{store_domain:'x.example'}, {brand:'Other'}, {page:2}, {filters:{}}]) {
+    assert.equal(page('couch',{title:'Sofa'},scope).has_good_match,true);
+  }
+  assert.equal(page('couch',{title:'Sofa'}, {}, {partial:true}).has_good_match,true);
+  process.env[ROUTING]='0';
+  assert.equal(page('couch',{title:'Sofa'}).has_good_match,true);
+});
