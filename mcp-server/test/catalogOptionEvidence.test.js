@@ -341,7 +341,15 @@ test("sole observed listing only withholds the lead on a real option conflict", 
   for (const [title, name, value, keep, withhold] of [
     ["Lip Tint", "Shade", "Plum", ["gift", "for dry lips", "in Plum", "shade Plum", "travel size", "30 ml", "Plum refill"], ["in Berry", "shade Orchid", "Fig"]],
     ["Runner", "Size", "US 9", ["size US 9", "in size US 9", "9", "for men", "wide", "size guide", "size chart"], ["size US 9.5", "US 10"]],
-    ["Tee", "Size", "XL", ["Extra Large", "X-Large", "XL for men", "gift"], ["Large", "size L"]],
+    ["Tee", "Size", "XL", ["Extra Large", "X-Large", "XL for men", "gift", "size inclusive"], ["Large", "size L"]],
+    ["Runner", "Shoe Size", "US 9", ["2024", "2026", "size inclusive"], ["US 10", "size 10", "10"]],
+    ["Tee", "Size", "One Size", ["size L", "size Large", "size inclusive"], []],
+    ["Tee", "Color", "Gray", ["grey", "in the colour grey", "color changing"], ["green", "dark grey"]],
+    ["Tee", "Colour", "Grey", ["gray", "in the color gray", "colour changing"], ["red", "green"]],
+    ["Tee", "Color", "Dark Grey", ["dark gray", "Gray"], ["light grey", "White"]],
+    ["Tee", "Color", "Navy", ["blue", "color blue"], ["red", "light blue"]],
+    ["Tee", "Color", "Blue", ["navy", "colour navy"], ["grey", "dark green"]],
+    ["Palette", "Shade", "#02 Grey", ["#02 Gray", "gray"], ["#03 Gray", "#02 Red"]],
     ["Tee", "Color", "Cream", ["L", "size Large", "in the colour Cream"], ["in the color Black", "Metallic"]],
     ["Serum", "Volume", "50 ml / 1.7 fl oz", ["50ml", "1.7 fl oz", "gift set"], ["30ml", "0.5 fl oz"]],
     ["Palette", "Shade", "#02 Fig", ["#02", "Fig", "Fig #02", "#02 Fig 2 Pack"], ["#03 Fig", "#02 Plum", "Plum"]],
@@ -368,6 +376,34 @@ test("sole observed listing only withholds the lead on a real option conflict", 
         }
       }
     }
+  }
+});
+
+test("color spelling preserves the sole listing without selecting a variant or hiding a size conflict", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED", prior = process.env[flag];
+  t.after(() => { if (prior == null) delete process.env[flag]; else process.env[flag] = prior; });
+  const v = variant(100001, "Color", "Gray");
+  v.options.push({ name: "Size", label: "L" });
+  const source = "shopify_global_catalog";
+  const { provenId } = await import("../src/catalogOptionProof.js");
+  for (const enabled of ["0", "1"]) {
+    process.env[flag] = enabled;
+    const rows = await fetchRows(source, { ...product(), options: undefined, variant_count: 1, variants: [v] });
+    const listing = query => catalogItemsOf(rows, {query, market, currency})[0];
+    for (const suffix of ["Grey L", "L Grey"]) {
+      const query = "Tee " + suffix;
+      const item = listing(query);
+      assert.equal(item.catalog_list_price.amount_minor, 1299);
+      assert.equal(item.observed_shopify_variant_id, undefined);
+      assert.equal(item.matched_shopify_variant_id, undefined);
+      assert.equal(provenId(item), null);
+      assert.equal(evidence.assess(query, rows[0]).choice, null);
+    }
+    for (const suffix of ["Grey XL", "XL Grey", "Blue L"]) {
+      assert.equal(listing("Tee " + suffix).catalog_list_price, null, suffix);
+    }
+    assert.equal(provenId(listing("Tee Gray L")), "100001");
+    assert.equal(rows[0].variants[0].options[0].label, "Gray");
   }
 });
 
