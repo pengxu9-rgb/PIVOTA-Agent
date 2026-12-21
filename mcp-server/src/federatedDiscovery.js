@@ -272,10 +272,11 @@ export function federatedCatalogSurface(legacy, {
         if (timeout) throw timeout;
         // A disclosure restriction cannot turn a valid search into an
         // argument error. Keep a broken route distinguishable from a miss.
-        if (scoped && (routeMissing || primaryStatus === "not_found")) {
+        if (scoped && (routeMissing || primaryStatus === "not_found" || discovery.generalCatalogEnabled())) {
+          const partial = primaryStatus !== "not_found";
           return { ...scopedAnswer(value, dialect), metadata: { discovery: {
-            primary: primaryStatus, sources: { supplemental: "withheld" }, partial: routeMissing, returned: 0,
-            ...(routeMissing ? { guidance: "Results are incomplete. Do not infer that the product is unavailable." } : {}),
+            primary: primaryStatus, sources: { supplemental: "withheld" }, partial, returned: 0,
+            ...(partial ? { guidance: "Results are incomplete. Do not infer that the product is unavailable." } : {}),
           } } };
         }
         if (scoped) reject();
