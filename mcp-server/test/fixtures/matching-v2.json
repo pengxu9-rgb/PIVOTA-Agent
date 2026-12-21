@@ -1,0 +1,362 @@
+[
+  {
+    "id": "M01", "query": "Mineral Stick #02",
+    "input": {"title":"Mineral Stick #02","axes":["Color"],"rows":{"v1":{"Color":"Plum"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"untyped_code"}
+  },
+  {
+    "id": "M02", "query": "Nail Enamel #02",
+    "input": {"title":"Nail Enamel #02","axes":["Color"],"rows":{"v1":{"Color":"Plum"},"v2":{"Color":"Fig"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"untyped_code"}
+  },
+  {
+    "id": "M03", "query": "Lipstick Plum #02",
+    "input": {"title":"Lipstick Plum #02","axes":["Color"],"rows":{"v1":{"Color":"Fig"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"ambiguous_color_or_name"}
+  },
+  {
+    "id": "M04", "query": "Liquid Blush Serum #01 Fig",
+    "input": {"title":"Liquid Blush Serum","axes":["Shade"],"rows":{"v1":{"Shade":"#01 Plum"},"v2":{"Shade":"#02 Fig"}}},
+    "intentForComparison": {"Shade":"#01 Fig"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"no_joint_match"}
+  },
+  {
+    "id": "M05", "query": "Liquid Blush Serum #01 Fig",
+    "input": {"title":"Liquid Blush Serum","axes":["Shade"],"rows":{"v1":{"Shade":"#02 Plum"},"v2":{"Shade":"#01 Fig"}}},
+    "intentForComparison": {"Shade":"#01 Fig"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v2"],"uniqueMatch":"v2","view":"variant","reason":"joint_match"}
+  },
+  {
+    "id": "M06", "query": "Lip Oil #02 Dusty Rose",
+    "input": {"title":"Lip Oil","axes":["Shade"],"rows":{"v1":{"Shade":"Dusty Rose #02"}}},
+    "intentForComparison": {"Shade":"#02 Dusty Rose"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"joint_match"}
+  },
+  {
+    "id": "M07", "query": "Lip Oil #02",
+    "input": {"title":"Lip Oil","axes":["Shade"],"rows":{"v1":{"Shade":"#2 Plum"}}},
+    "intentForComparison": {"shadeCodeLiteral":"#02"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"distinct_codes"}
+  },
+  {
+    "id": "M08", "query": "Router #02",
+    "input": {"title":"Router #02","axes":["Color"],"rows":{"v1":{"Color":"Black"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"untyped_code"}
+  },
+  {
+    "id": "M09", "query": "Router #02",
+    "input": {"title":"Router #02","model":"#02","axes":["Color"],"rows":{"v1":{"Color":"Black"},"v2":{"Color":"White"}}},
+    "intentForComparison": {},
+    "expect": {"product":"candidate","requestedAttributes":"not_requested","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"model_only"}
+  },
+  {
+    "id": "M10", "query": "Router #02 Black",
+    "input": {"title":"Router #02","model":"#02","axes":["Color"],"rows":{"v1":{"Color":"Black"},"v2":{"Color":"White"}}},
+    "intentForComparison": {"Color":"Black"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"model_and_color"}
+  },
+  {
+    "id": "M11", "query": "Faucet #02 Chrome",
+    "input": {"title":"Faucet #02 Chrome","axes":["Finish"],"rows":{"v1":{"Finish":"Brushed Nickel"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unbound_title_qualifier"}
+  },
+  {
+    "id": "M12", "query": "Desk #02 Walnut",
+    "input": {"title":"Desk #02 Walnut","axes":["Material"],"rows":{"v1":{"Material":"Oak"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unbound_title_qualifier"}
+  },
+  {
+    "id": "M13", "query": "Sofa #02 Linen",
+    "input": {"title":"Sofa #02 Linen","axes":["Fabric"],"rows":{"v1":{"Fabric":"Velvet"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unbound_title_qualifier"}
+  },
+  {
+    "id": "M14", "query": "Sunglasses #02 Tortoise",
+    "input": {"title":"Sunglasses #02 Tortoise","axes":["Frame Color"],"rows":{"v1":{"Frame Color":"Black"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unbound_title_qualifier"}
+  },
+  {
+    "id": "M15", "query": "Candle #02 Fig",
+    "input": {"title":"Candle #02 Fig","axes":["Scent"],"rows":{"v1":{"Scent":"Cedar"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unbound_title_qualifier"}
+  },
+  {
+    "id": "M16", "query": "Tie Dye Tee Cream",
+    "input": {"title":"Tie Dye Tee","axes":["Color"],"rows":{"v1":{"Color":"Cream"}}},
+    "intentForComparison": {"Color":"Cream"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"whole_value"}
+  },
+  {
+    "id": "M17", "query": "Pencil Case Metallic",
+    "input": {"title":"Pencil Case","axes":["Color"],"rows":{"v1":{"Color":"Metallic"}}},
+    "intentForComparison": {"Color":"Metallic"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"whole_value"}
+  },
+  {
+    "id": "M18", "query": "Rug Black / White",
+    "input": {"title":"Rug","axes":["Color"],"rows":{"v1":{"Color":"Black / White"}}},
+    "intentForComparison": {"Color":"Black / White"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"whole_value"}
+  },
+  {
+    "id": "M19", "query": "Rug Black / White",
+    "input": {"title":"Rug","axes":["Color"],"rows":{"v1":{"Color":"Black"},"v2":{"Color":"White"}}},
+    "intentForComparison": {"Color":"Black / White"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"no_joint_match"}
+  },
+  {
+    "id": "M20", "query": "Lip Cream",
+    "input": {"title":"Lip Cream","axes":["Finish"],"rows":{"v1":{"Finish":"Satin"},"v2":{"Finish":"Matte"}}},
+    "intentForComparison": {},
+    "expect": {"product":"candidate","requestedAttributes":"not_requested","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"name_only"}
+  },
+  {
+    "id": "M21", "query": "Tee Large",
+    "input": {"title":"Tee","axes":["Size","Fit"],"rows":{"v1":{"Size":"L","Fit":"Youth"}}},
+    "intentForComparison": {"Size":"Large"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"unspecified_fit"}
+  },
+  {
+    "id": "M22", "query": "Tee Adult Large",
+    "input": {"title":"Tee","axes":["Size","Fit"],"rows":{"v1":{"Size":"L","Fit":"Youth"}}},
+    "intentForComparison": {"Size":"Large","Fit":"Adult"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"fit_disagrees"}
+  },
+  {
+    "id": "M23", "query": "Tee M",
+    "input": {"title":"Tee","axes":["Size"],"rows":{"v1":{"Size":"Medium Wide"}}},
+    "intentForComparison": {"Size":"M"},
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"composite_size"}
+  },
+  {
+    "id": "M24", "query": "Tee #02 L",
+    "input": {"title":"Tee #02","axes":null,"rows":{"v1":{"label":"Black / Adult / L"}}},
+    "intentForComparison": null,
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"retain_full_label"}
+  },
+  {
+    "id": "M25", "query": "Tee Large",
+    "input": {"title":"Tee","axes":["Size"],"rows":{"v1":{"Size":"X-Large"}}},
+    "intentForComparison": {"Size":"Large"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"size_disagrees"}
+  },
+  {
+    "id": "M26", "query": "Tee Small",
+    "input": {"title":"Tee","axes":["Size"],"rows":{"v1":{"Size":"X-Small"}}},
+    "intentForComparison": {"Size":"Small"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"size_disagrees"}
+  },
+  {
+    "id": "M27", "query": "Boot US 9",
+    "input": {"title":"Boot","axes":["Size"],"rows":{"v1":{"Size":"UK 9"}}},
+    "intentForComparison": {"Size":"US 9"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"size_disagrees"}
+  },
+  {
+    "id": "M28", "query": "Boot US 9 Wide",
+    "input": {"title":"Boot","axes":["Size"],"rows":{"v1":{"Size":"US 9 Narrow"}}},
+    "intentForComparison": {"Size":"US 9 Wide"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"size_disagrees"}
+  },
+  {
+    "id": "M29", "query": "Tee Large",
+    "input": {"title":"Tee","axes":["Size"],"rows":{"v1":{"Size":"L"}}},
+    "intentForComparison": {"Size":"Large"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"safe_alias"}
+  },
+  {
+    "id": "M30", "query": "Boot US 9",
+    "input": {"title":"Boot","axes":["Size"],"rows":{"v1":{"Size":"US 9"}}},
+    "intentForComparison": {"Size":"US 9"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"same_system"}
+  },
+  {
+    "id": "M31", "query": "Serum 50ml",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"50ml/1.7oz"}}},
+    "intentForComparison": {"Size":"50 ml"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"explicit_amount"}
+  },
+  {
+    "id": "M32", "query": "Serum 1.7 fl oz",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"1.7 oz"}}},
+    "intentForComparison": {"Size":"1.7 fl oz"},
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"unit_ambiguous"}
+  },
+  {
+    "id": "M33", "query": "Serum 1.7 fl oz",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"1.7 fl oz"}}},
+    "intentForComparison": {"Size":"1.7 fl oz"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"explicit_amount"}
+  },
+  {
+    "id": "M34", "query": "Serum 50 ml",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"2 x 25 ml"}}},
+    "intentForComparison": {"Size":"one 50 ml unit"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"pack_disagrees"}
+  },
+  {
+    "id": "M35", "query": "Serum 50 ml",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"50 ml"},"v2":{"Size":"50 ml"}}},
+    "intentForComparison": {"Size":"50 ml"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1","v2"],"uniqueMatch":null,"view":"parent","reason":"duplicate_ids_for_value"}
+  },
+  {
+    "id": "M36", "query": "Serum 50 ml",
+    "input": {"title":"Serum","axes":["Size"],"rows":{"v1":{"Size":"50 ml"}},"allSiblings":false},
+    "intentForComparison": {"Size":"50 ml"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"partial_options"}
+  },
+  {
+    "id": "M37", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"S"},"v2":{"Color":"Blue","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"no_joint_match"}
+  },
+  {
+    "id": "M38", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"S"},"v2":{"Color":"Red"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"missing_size"}
+  },
+  {
+    "id": "M39", "query": "Tee Red L",
+    "input": {"title":"Tee","sellerAllowed":false,"axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"suppressed","requestedAttributes":"suppressed","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"seller_excluded"}
+  },
+  {
+    "id": "M40", "query": "Tee Red L",
+    "input": {"title":"Tee","grantAtProjection":false,"axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"suppressed","requestedAttributes":"suppressed","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"grant_revoked"}
+  },
+  {
+    "id": "M41", "query": "Tee Red L",
+    "input": {"title":"Tee","market":"CA","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"suppressed","requestedAttributes":"suppressed","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"wrong_market"}
+  },
+  {
+    "id": "M42", "query": "Tee Red L",
+    "input": {"title":"Tee","parentLink":false,"axes":["Color","Size"],"rows":{"v1":{"Color":"Red"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"no_safe_parent_link"}
+  },
+  {
+    "id": "M43", "query": "Tee Red L",
+    "input": {"title":"Hoodie","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"different","requestedAttributes":"not_applicable","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"product_disagrees"}
+  },
+  {
+    "id": "M44", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"joint_match"}
+  },
+  {
+    "id": "M03b", "query": "Lipstick Plum #02 (Color must be Plum)",
+    "input": {"title":"Lipstick Plum #02","axes":["Color"],"rows":{"v1":{"Color":"Fig"}}},
+    "intentForComparison": {"Color":"Plum"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M11b", "query": "Faucet #02 Chrome (Finish must be Chrome)",
+    "input": {"title":"Faucet #02 Chrome","axes":["Finish"],"rows":{"v1":{"Finish":"Brushed Nickel"}}},
+    "intentForComparison": {"Finish":"Chrome"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M12b", "query": "Desk #02 Walnut (Material must be Walnut)",
+    "input": {"title":"Desk #02 Walnut","axes":["Material"],"rows":{"v1":{"Material":"Oak"}}},
+    "intentForComparison": {"Material":"Walnut"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M13b", "query": "Sofa #02 Linen (Fabric must be Linen)",
+    "input": {"title":"Sofa #02 Linen","axes":["Fabric"],"rows":{"v1":{"Fabric":"Velvet"}}},
+    "intentForComparison": {"Fabric":"Linen"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M14b", "query": "Sunglasses #02 Tortoise (Frame Color must be Tortoise)",
+    "input": {"title":"Sunglasses #02 Tortoise","axes":["Frame Color"],"rows":{"v1":{"Frame Color":"Black"}}},
+    "intentForComparison": {"Frame Color":"Tortoise"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M15b", "query": "Candle #02 Fig (Scent must be Fig)",
+    "input": {"title":"Candle #02 Fig","axes":["Scent"],"rows":{"v1":{"Scent":"Cedar"}}},
+    "intentForComparison": {"Scent":"Fig"},
+    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
+  },
+  {
+    "id": "M21b", "query": "Tee Large",
+    "input": {"title":"Tee","axes":["Size","Fit"],"rows":{"v1":{"Size":"L"}}},
+    "intentForComparison": {"Size":"Large"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"fit_field_lost"}
+  },
+  {
+    "id": "M29b", "query": "Tee Large",
+    "input": {"title":"Tee","axes":null,"rows":{"v1":{"Size":"L"}}},
+    "intentForComparison": {"Size":"Large"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"schema_unknown"}
+  },
+  {
+    "id": "M44b", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}},"allSiblings":false},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"sibling_filtered_upstream"}
+  },
+  {
+    "id": "M44c", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}},"sameSnapshot":false},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"mixed_snapshots"}
+  },
+  {
+    "id": "M44d", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"},"v2":{"Color":"Red"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"missing_competitor_size"}
+  },
+  {
+    "id": "M44e", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"},"v2":{"Color":"Red","Size":"S"}}},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"ruled_out_competitor"}
+  },
+  {
+    "id": "M44f", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}},"allSiblings":false,"reportedSiblingCount":101},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":null,"view":"parent","reason":"cap_hides_sibling"}
+  },
+  {
+    "id": "M44g", "query": "Tee Red L",
+    "input": {"title":"Tee","axes":["Color","Size"],"rows":{"v1":{"Color":"Red","Size":"L"}},"grantAtProjection":false},
+    "intentForComparison": {"Color":"Red","Size":"L"},
+    "expect": {"product":"suppressed","requestedAttributes":"suppressed","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"access_lost_before_render"}
+  },
+  {
+    "id": "M20b", "query": "Lip Cream",
+    "input": {"title":"Lip Cream","axes":["Finish"],"rows":{"v1":{"Finish":"Satin"},"v2":{"Finish":"Matte"}},"sharedParentUrl":true},
+    "intentForComparison": {},
+    "expect": {"product":"candidate","requestedAttributes":"not_requested","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"shared_parent_url"}
+  },
+  {
+    "id": "M20c", "query": "Lip Cream",
+    "input": {"title":"Lip Cream","axes":["Finish"],"rows":{"v2":{"Finish":"Matte"},"v1":{"Finish":"Satin"}},"sharedParentUrl":true},
+    "intentForComparison": {},
+    "expect": {"product":"candidate","requestedAttributes":"not_requested","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"shared_parent_url"}
+  }
+]
