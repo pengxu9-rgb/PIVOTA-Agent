@@ -642,3 +642,28 @@ test("mixed primary failures never authorize a store read in either dialect or r
   }
   assert.equal(checked, 400);
 });
+
+test("withheld successful primary cannot expose a broad hit or report a scoped miss", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old == null) delete process.env[flag]; else process.env[flag] = old; });
+  process.env[flag] = "1";
+  for (const dialect of ["mcp", "ucp"]) {
+    for (const products of [[], cached.products]) {
+      const base = dialect === "ucp" ? { ucp: { status: "success" }, products } : { success: true, products };
+      const f = fixture({ dialect, base, withheld: true });
+      const requests = dialect === "ucp" ? [{ meta: {}, catalog: { query,
+        context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] } } }]
+        : [{ ...args, brand: "Example" }, { ...args, store_domain: "store.example.com" }];
+      for (const request of requests) {
+        const answer = await f.run(request);
+        assert.equal(answer.metadata.discovery.partial, true);
+        assert.equal(answer.metadata.discovery.sources.supplemental, "withheld");
+        assert.equal(answer.metadata.discovery.returned, 0);
+        assert.deepEqual(answer.products, []);
+        assert.doesNotMatch(JSON.stringify(answer), /Base|INVALID_ARGUMENTS/);
+      }
+      assert.deepEqual(f.kinds(), requests.map(() => "base"));
+    }
+  }
+});

@@ -31,6 +31,78 @@ function enabled(t) {
 }
 
 function* cases() {
+  // Cross every requested value with every offered value. Check raw
+  // merchant labels, structured options and the absence of a code.
+  for (const [kind, code, role, choices] of [
+    ['Graphic Tee', ' #07', 'Size', ['XS', 'S', 'M', 'L', 'XL', 'XXL']],
+    ['Runner', ' #07', 'Width', ['Narrow', 'Regular', 'Wide', 'Extra Wide']],
+    ['Hiking Shoes', ' #08', 'Width', ['Narrow', 'Regular', 'Wide', 'Extra Wide']],
+  ]) {
+    const root = kind + code;
+    for (const requested of choices) for (const offered of choices) {
+      const title = root + ' ' + requested;
+      const signal = opt(role, offered);
+      const color = opt('Color','Black / White');
+      for (const v of [variant(color,signal), variant(signal,color), bare('Black / White / ' + offered)]) {
+        yield ['model option order', title, title, v, requested === offered ? 3 : 0];
+        yield ['model option suffix', root, title, v, requested === offered ? 3 : 0];
+      }
+    }
+  }
+  const qualifiers = [
+    ['Size', ['Mini', 'Full Size', 'Travel Size', 'Value Size']],
+    ['Finish', ['Soft Matte', 'Velvet Matte', 'High Shine', 'Velvet', 'Matte', 'Satin', 'Glossy', 'Dewy']],
+    ['Width', ['Narrow', 'Wide', 'Extra Wide', 'Regular']],
+  ];
+  for (const [role, values] of qualifiers) {
+    const kinds = role === 'Width' ? ['Trail Runner', 'Walking Shoe'] : ['Lipstick', 'Foundation'];
+    for (const kind of kinds) {
+      for (const request of values) for (const actual of values) {
+        for (const coded of [true, false]) {
+          const root = kind + (coded ? (role === 'Width' ? ' #07' : ' #02 Fig') : '');
+          for (const measure of ['', ' 30 ml']) {
+            const title = root + ' ' + request + measure;
+            const display = coded && role !== 'Width' ? 'Fig ' + actual : actual;
+            for (const v of [variant(opt(role, actual)), bare(display), bare(display + measure)]) {
+              yield [role + ' agreement', title, title, v, actual === request ? 3 : 0];
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const kind of ['Artist Series', 'Frostvale', 'Mineral Stick', 'Cosmic Collection']) {
+    const title = kind + ' #02';
+    yield ['unproven product class', title, title, variant(opt('Color', 'Plum')), 0];
+    yield ['same variant evidence', title, title, variant(opt('Color', '#02 Plum')), 3];
+  }
+  for (const kind of ['Eye Pencil', 'Hair Dye', 'Brow Pencil', 'Hair Colour', 'Lip Liner', 'Cheek Tint', 'Brow Gel', 'Kohl Pencil', 'Color Corrector']) {
+    const title = kind + ' #02';
+    for (const color of ['Black', 'Plum', 'Chestnut Brown']) {
+      yield ['unproven shade', title, title, variant(opt('Color', color)), 0];
+      yield ['unproven shade', title, title, bare(color + ' / M'), 0];
+      yield ['numbered shade', title, title, variant(opt('Color', '#02 ' + color)), 3];
+    }
+  }
+  for (const kind of ['Graphic Tee', 'Travel Duffel', 'Runner', 'Headphones', 'Water Bottle', 'Hiking Boots']) {
+    const title = kind + ' #07';
+    for (const color of ['Black / White','Black/White','Navy - Heather','Red | White | Blue','Sun Yellow / Rose Gold']) {
+      yield ['two-tone', title, title, variant(opt('Color', color)), 3];
+      yield ['two-tone', title, title, variant(opt('Size','XL'), opt('Colour',color)), 3];
+      yield ['two-tone', title, title, bare(color + ' / XL'), 3];
+      yield ['two-tone', title, title, bare(color), 3];
+    }
+    for (const invalid of ['Wide / M', 'Wide', 'Black / #08', 'Narrow / Wide', 'Black / Refill', 'Black / US 9', 'Matte']) {
+      yield ['invalid color', title, title, variant(opt('Color', invalid)), 0];
+    }
+  }
+  for (const kind of ['Lipstick', 'Serum', 'Eye Pencil']) {
+    for (const color of ['Rose / Gold', 'Rose-Gold', 'Rose - Gold']) {
+      const title = kind + ' #02 Rose Gold';
+      yield ['full compound shade', title, title, variant(opt('Shade', color)), 3];
+      yield ['partial compound shade', kind + ' #02 Rose', kind + ' #02 Rose', variant(opt('Shade', color)), 0];
+    }
+  }
   for (const kind of ['Lipstick', 'Foundation', 'Face Serum']) {
     for (const shade of ['Fig', 'Rose Gold', 'Light Medium', 'Warm Beige']) {
       const root = kind + ' #02 ' + shade;
@@ -54,6 +126,7 @@ function* cases() {
         yield ['reversed query', kind, '#02 ' + shade + ' ' + kind, variant(...options), 3];
       }
       for (const pack of ['2 Pack', 'Pack of 2', 'Set of 3', 'Refill', 'Deluxe Sample']) {
+        yield ['structured format', root, root, variant(opt('Shade', '#02 ' + shade + ' (' + pack + ')')), 1];
         yield ['alternate only', root, root, bare('#02 ' + shade + ' (' + pack + ')'), 1];
         yield ['explicit format', root, root + ' ' + pack, variant(combined, opt('Style', pack)), 3];
         yield ['explicit format', kind, root + ' ' + pack, variant(combined, opt('Type', pack)), 3];
@@ -220,5 +293,35 @@ test('selection stays bounded and availability, pack and measurement evidence ca
     assert.equal(strongCatalogMatch(title, { title, variants: Array(101).fill(standard) }), false);
     const query = title + ' 30ml';
     assert.equal(strongCatalogMatch(query, { title: query, variants: [bare('30.0 ml')] }), true);
+  }
+});
+
+test('complete first pages distinguish model colors, unsupported shades and conflicting qualifiers', async t => {
+  enabled(t);
+  for (const [title, v, good] of [
+    ['Graphic Tee #02', variant(opt('Colour','Black / White')), true],
+    ['Travel Duffel #02', variant(opt('Color','Navy - Heather')), true],
+    ['Runner #02 Wide', variant(opt('Width','Wide')), true],
+    ['Runner #02 Wide', variant(opt('Width','Narrow')), false],
+    ['Eye Pencil #02', variant(opt('Color','Plum')), false],
+    ['Hair Dye #02', variant(opt('Color','Black')), false],
+    ['Graphic Tee #02', variant(opt('Color','Wide / M')), false],
+    ['Lipstick #02 Fig Velvet', bare('Fig Matte'), false],
+    ['Lipstick #02 Fig Mini', bare('Full Size'), false],
+    ['Lipstick #02 Fig Full Size', bare('Mini'), false],
+    ['Lipstick #02 Fig Mini', variant(opt('Size','Mini')), true],
+  ]) {
+    const query = 'Frostvale ' + title;
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const product = { title, brand: 'Frostvale', price: 20, currency: 'USD', product_id: 'check', variants: [v] };
+    const result = applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload, rawUserQuery: query,
+      generalCatalogHop: true, metadata: {}, response: { success: true, total: 1, products: [product] } });
+    const match = result.metadata.search_decision.catalog_match;
+    if (good) {
+      assert.notEqual(match, 'specific_miss', title);
+      assert.equal(result.products[0]?.product_id, 'check', title);
+    } else assert.notEqual(match, 'named', title);
   }
 });
