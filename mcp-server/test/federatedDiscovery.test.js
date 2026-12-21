@@ -667,3 +667,34 @@ test("withheld successful primary cannot expose a broad hit or report a scoped m
     }
   }
 });
+
+test("late disclosure changes discard scoped results without relaxing authorization", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old == null) delete process.env[flag]; else process.env[flag] = old; });
+  for (const mode of ["0", "1"]) {
+    process.env[flag] = mode;
+    for (const dialect of ["mcp", "ucp"]) {
+      const request = dialect === "mcp" ? { ...args, store_domain: "store.example.com" }
+        : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
+          filters: { shops: ["store.example.com"] } } };
+      for (const revoke of [false, true]) {
+        const options = { dialect, store: () => {
+          options.withheld = true;
+          if (revoke) f.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS = "";
+          return [data];
+        } };
+        const f = fixture(options);
+        if (mode === "0" || revoke) await assert.rejects(f.run(request));
+        else {
+          const result = await f.run(request);
+          assert.deepEqual(result.products, []);
+          assert.equal(result.metadata.discovery.partial, true);
+          assert.equal(result.metadata.discovery.sources.supplemental, "withheld");
+          assert.doesNotMatch(JSON.stringify(result), /Base|Liquid Blush|shopify_catalog_results/);
+        }
+        assert.deepEqual(f.kinds().filter(k => ["global", "store", "affiliate"].includes(k)), ["store"]);
+      }
+    }
+  }
+});
