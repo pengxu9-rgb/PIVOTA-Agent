@@ -462,7 +462,17 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         processed.add(index);
         if (fetched.cacheHit) cacheHits += 1;
         if (fetched.gone) goneIndexes.add(index);
-        const price = fetched.body && verifiedPrice(fetched.body, target.variant);
+        let price = fetched.body && verifiedPrice(fetched.body, target.variant);
+        // A recall check must prove exactly the requested SKU, even if every
+        // variant costs the same. Reject conflicting IDs before cache writes.
+        let selected;
+        if (price && recallLive) {
+          const product = fetched.body.product;
+          selected = product.variants.find(v => String(v?.id) === target.variant);
+          if (!target.variant || !selected ||
+              (selected.admin_graphql_api_id != null && selected.admin_graphql_api_id !== `gid://shopify/ProductVariant/${target.variant}`) ||
+              (product.handle != null && product.handle !== handleOf(target.url))) price = null;
+        }
         if (!price || price.currency !== String(card.currency).toUpperCase()) {
           cards[index] = { ...card, price_source: card.price_source || 'catalog_offer' };
           const failure = fetched.reason || (price ? 'currency_mismatch' : unverifiedPriceReason(fetched.body, target.variant));
@@ -481,11 +491,10 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         // Matching prices across variants are insufficient to establish the selected variant's stock.
         let live_read;
         if (recallLive && !fetched.cacheHit) {
-          const matches = fetched.body.product.variants.filter((v) => !target.variant
-            || String(v?.id) === target.variant || v?.admin_graphql_api_id === target.variant);
-          if (matches.length === 1 && typeof matches[0].available === 'boolean') {
+          if (typeof selected.available === 'boolean') {
             live_read = { status: 'verified', source: 'merchant_storefront', market: options.market,
-              variant_in_stock: matches[0].available, currency: price.currency, checked_at: fetched.asOf };
+              variant_id: String(selected.id), variant_in_stock: selected.available,
+              currency: price.currency, checked_at: fetched.asOf };
           }
         }
         if (Math.abs(Number(card.price) - price.amount) > 0.01) drifted += 1;
@@ -539,7 +548,7 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         // (any shade), so a false answer is reported here and never written over the card.
         live_read: {
           status: read.status, market: read.market || null, market_basis: read.market_basis || null,
-          ...(recallLive ? { currency: read.currency } : {}),
+          ...(recallLive ? { currency: read.currency, variant_id: read.variant_id, host: read.host, handle: read.handle } : {}),
           variant_in_stock: read.available, source: 'merchant_ucp_lookup_catalog', checked_at: readAsOf,
         },
       };

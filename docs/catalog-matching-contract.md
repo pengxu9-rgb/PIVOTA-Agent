@@ -1,6 +1,6 @@
-# Catalog matching contract · review draft
+# Catalog matching contract · Phase 2
 
-**Release status: blocked.** This change adds offline tests and fixtures only. A passing baseline means the observed failures remain inside a known set. Do not activate search or expand access on that basis.
+**General search activation and wider access remain blocked.** These safeguards also affect agents already receiving catalog results. Review that path separately before release. The normal suite permits known retrieval and policy gaps. Only the strict suite removes those exceptions.
 
 ## Run and interpret
 
@@ -11,7 +11,15 @@ node --require ./tests/_support/netGuard.cjs --test mcp-server/test/matchingCont
 MATCH_CONTRACT_STRICT=1 node --require ./tests/_support/netGuard.cjs --test mcp-server/test/matchingContract.test.js
 ```
 
-[The suite](../mcp-server/test/matchingContract.test.js) is automatically discovered by the PR Node runner. The second command is an intentionally failing readiness check on the baseline. Its setting is local to tests. On ca4dfd8af with these tests, baseline passes 19 groups and strict fails 11. The groups overlap. These counts do not measure production accuracy.
+[The suite](../mcp-server/test/matchingContract.test.js) is automatically discovered by the PR Node runner. The second command is an intentionally failing readiness check on the baseline. Its setting is local to tests. The original baseline passed 19 groups and failed 11 in strict mode. Phase 2 passes all 21 baseline groups. Strict mode passes 16 and still fails five overlapping groups covering legacy scoring with general search off and on, accessory and alternative intent, product policy, and premature stops on ambiguous codes. These counts do not measure production accuracy.
+
+## What Phase 2 changes
+
+- The legacy catalog and federated adapters compare complete structured option labels after the product name, optionally prefixed by the brand. They resolve before the display cap. The guard requires a consistent set of recognized option roles, one matching sibling and distinct IDs. Ambiguous wording, unrecognized roles, negative requests and known omissions block selection. A declared count mismatch or dropped sibling suppresses a lead for the affected product. Product pagination does not imply incomplete siblings. An undeclared omission is still possible. Full schema, snapshot and coverage guarantees belong to the next adapter phase.
+- A shared bare page can appear as `product_url`. The legacy partner projection preserves the original informational fields of an intact single-option product. This fallback supplies no proof to live recall. If only option links exist, retain them on `catalog_variants` without manufacturing a parent. When one option is proven, `matched_shopify_variant_id` identifies the informational price and stock, with the supplier's original attribution. It cannot stand in for purchase arguments, price verification or consent.
+- Under the optional recall handoff, only a private, intact catalog match can initiate the variant read. A common page, serialized row or affiliate link supplies no such authority. Verify each merchant page and variant independently of response order. Require a fresh answer for the requested market and currency, explicit stock and the same variant ID. A verified result includes `variant_id`. Deduplication keeps the winning source's own evidence.
+- A projected UCP response must retain the original positive policy decision to permit supplementation. An informational discovery card cannot become a native priced UCP product.
+- M07 retains a supplied parent for a padding difference such as `#02` versus `#2 Plum`. It establishes no equivalent code or selected option. The paired role conflicts use buyer language without test annotations.
 
 - An unfamiliar case, provider or failure type fails the baseline when observed outside its explicit exception list. A correction can pass immediately. Remove the corresponding exceptions in the same fix so the defect cannot silently return.
 - Require separate review of any new exception or expected label change, including a concrete counterexample and a neighboring positive. Do not regenerate expected results from the implementation.
@@ -32,7 +40,7 @@ MATCH_CONTRACT_STRICT=1 node --require ./tests/_support/netGuard.cjs --test mcp-
 
 Defaults are a US listing, one seller and source, a permitted parent link, stable native row IDs, coherent snapshot and complete siblings unless overridden. `axes` is independently supplied schema evidence. Null means unknown. Omitted Fit on a Size + Fit product is distinct from a Size-only product. `intentForComparison: null` means the relevant roles remain ambiguous. `{}` means no option requested. M03 and M11–15 deliberately leave the same title ambiguous until the buyer supplies a role in the paired case. A unique choice needs positive evidence, including size or amount units and literal code digits.
 
-The suite checks fixture consistency and compares **observable** scoring behavior on 55 cases. M39–42 and M44g concern policy or link availability and use separate path tests. Today's scorers do not receive the fixture's schema, snapshot or completeness annotations. A strong primary decision can stop retrieval. A price on a single remaining option can look like a verified choice. Both are risk indicators. Neither proves an actual buyer selection. The future matcher must be tested against every expected field independently.
+The suite checks fixture consistency and compares **observable** scoring behavior on 55 cases. M39–42 and M44g concern policy or link availability and use separate path tests. The raw scoring harness passes no private completeness markers. M36, M44b, M44c and M44f remain exposed as strict failures when a scorer lacks coverage information. Separate real-client tests cover declared count mismatches, malformed siblings, unrelated invalid items and pagination. The scorers receive neither expected decisions nor the fixture's role annotations. A strong primary decision can stop retrieval. A price on a single remaining option can look like a verified choice. Both are risk indicators. Neither proves an actual buyer selection. The future matcher must be tested against every expected field independently.
 
 ## Source and host capability map
 
@@ -48,7 +56,7 @@ The suite checks fixture consistency and compares **observable** scoring behavio
 | [Affiliate](../src/services/recallAffiliate.js) and [other stored feeds](../src/services/recallShopline.js) | Approved affiliate output is a public link only. Other stored feeds may participate in legacy recall under separate permissions. | No price or offer upgrade from feed fields. A new feed needs its own fixtures and evidence declaration. |
 | [UCP](../mcp-server/src/ucpResponseShaper.js) and [item IDs](../mcp-server/src/ucpVariantIds.js) | A product card requires price. A product ID can appear as a variant ID. Real choices can use a composite ID. | Keep verified product-grain behavior. Withhold unsafe cards. Do not manufacture a price, real variant or consent. |
 
-Tests cover simulated API-key and hosted OAuth contexts and serialized response objects. They do not establish external host availability or actual signed-in operation. The legacy probe grants the handoff in a stub and uses a recording reader. Both flag modes requested 110001 with Fig first and 110002 with Plum first. The federated control requested neither. An injected reordered price response and a copied veto illustrate failure modes without establishing that these transformations occur in production.
+Tests cover simulated API-key and hosted OAuth contexts and serialized response objects. They do not establish external host availability or actual signed-in operation. The legacy probe grants the handoff in a stub and uses a recording reader. In both flag modes the legacy path now requests 110002 for Plum in either order and neither variant for a bare product name. Supplemental federated rows stay out of the primary shortlist. The tests also inject reordered and duplicated prices, missing IDs and copied vetoes.
 
 ## Ownership and exit criteria
 

@@ -32,11 +32,12 @@ function client(answer, calls = []) {
 }
 
 function card(id, price, live = true) {
+  const variant_id = String(100000 + id.charCodeAt(0));
   return {
     product_id: id, pivota_signature_id: id, title: id, merchant_id: "merch", currency: "USD", price,
     destination_url: `https://${host}/products/${id}`,
-    ...(live && { price_source: "live", price_as_of: stamp,
-      live_read: { status: "verified", market: "US", currency: "USD", checked_at: stamp, variant_in_stock: true } }),
+    ...(live && { source_variant_id: variant_id, price_source: "live", price_as_of: stamp,
+      live_read: { variant_id, status: "verified", market: "US", currency: "USD", checked_at: stamp, variant_in_stock: true } }),
   };
 }
 const products = [card("first", 11.99), card("stored", 4, false), card("second", 500.01), card("third", 25)];

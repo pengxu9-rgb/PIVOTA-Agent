@@ -10,6 +10,7 @@ import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ToolValidationError } from "./toolValidationError.js";
 import { admittedCandidates } from "../../src/services/federatedCatalogPolicy.js";
+import { incompleteCatalog } from "./catalogOptionProof.js";
 import { matchCatalogProducts } from "./federatedCatalogMatch.js";
 import { searchStorefront } from "./federatedStorefront.js";
 import affiliate from "../../src/services/recallAffiliate.js";
@@ -20,7 +21,7 @@ import platform from "../../src/config/platform.js";
 import publicUrl from "../../src/services/publicUrlFetch.js";
 
 const TOOL = "search_catalog";
-const NOTE = "Additional matches are informational. Keep the original product link and attribution. Verify the exact option, availability and current price with the store before purchase. A referral is a link only.";
+const NOTE = "Additional matches are informational. Keep the original option link and attribution. Never choose by list order. Verify the exact option, availability and current price with the store before purchase. A referral is a link only.";
 const obj = v => !!v && typeof v === "object" && !Array.isArray(v);
 const fields = (v, allowed) => obj(v) && Object.keys(v).every(k => allowed.includes(k));
 const reject = () => { throw new ToolValidationError("Use a product name and a supported market. For a store search supply one public store domain, without filters or pagination."); };
@@ -318,7 +319,7 @@ export function federatedCatalogSurface(legacy, {
             // admission. Stay within the existing fetch and policy budgets.
             const candidates = discovery.generalCatalogEnabled() ? (sellerHost ? 5 : 10) : limit;
             const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit: candidates });
-            sourceStatus[source] = "ok";
+            sourceStatus[source] = rows[incompleteCatalog] || products[incompleteCatalog] ? "incomplete" : "ok";
             return scopedFilter ? rows.filter(scopedFilter) : rows;
           } catch (error) { sourceStatus[source] = statusOf(error); return []; }
         };
@@ -351,7 +352,9 @@ export function federatedCatalogSurface(legacy, {
       const prior = new Set(scoped ? [] : (value.products || value.results).map(row =>
         pageKeyOf(row?.destination_url || row?.product_url || row?.url)).filter(Boolean));
       for (const { item } of outcome.matched || []) {
-        const key = pageKeyOf(item.product_url);
+        // The group has one seller and handle. This internal key is never a public link.
+        const key = item.product_url ? pageKeyOf(item.product_url)
+          : pageKeyOf(item.catalog_variants?.[0]?.product_url?.split("?")[0]);
         // An existing generic page is not proof of an option. Preserve the provider's variant evidence.
         if (prior.has(key) && !item.catalog_variants?.length) continue;
         if (!key || seen.has(key) || seen.size >= limit) continue;

@@ -83,10 +83,10 @@ function project(projected, card) {
   }
 }
 
-function evidenceOf({ read, at }) {
+function evidenceOf({ read, at, variant }) {
   return {
     status: 'verified', market: read.market, currency: read.currency,
-    variant_in_stock: read.available, checked_at: at,
+    variant_id: variant, variant_in_stock: read.available, checked_at: at,
   };
 }
 
@@ -121,6 +121,7 @@ function filterEvidence(body, ctx) {
     const { read, variant } = proof;
     const { numericVariantId, urlNamedVariantId } = require('./ucpLiveOfferRead');
     if (row.destination_url !== proof.page || row.offer_id !== proof.offer ||
+        (row.source_variant_id && numericVariantId(row.source_variant_id) !== variant) ||
         read.currency !== row.currency || read.amount !== Number(row.price) ||
         typeof read.available !== 'boolean' || (row.variant_id && numericVariantId(row.variant_id) !== variant)) return row;
     if (row.destination_url) {

@@ -15,8 +15,9 @@ const ctx = (agent_id = AGENT, extra = {}) => () => ({ auth_mode: "api_key", age
 function card(i, extra = {}) {
   return {
     product_id: `p${i}`, merchant_id: `m${i}`, title: `Item ${i}`, price: 10 + i, currency: "USD",
-    destination_url: `https://shop${i}.example/products/item-${i}?variant=${100 + i}`, image_url: `https://cdn.shop${i}.example/${i}.jpg`,
+    destination_url: `https://shop${i}.example/products/item-${i}?variant=${100000 + i}`, image_url: `https://cdn.shop${i}.example/${i}.jpg`,
     ...extra,
+    ...(extra.live_read && { live_read: { ...extra.live_read, variant_id: String(100000 + i) } }),
   };
 }
 
@@ -77,7 +78,7 @@ test("listed agent: lean v1, live-verified first with the live price, the rest l
   const inner = innerSurface({ status: "success", products, has_more: true, [ "shopify_catalog_results" ]: [
     { source: "shopify_global_catalog", title: "Cat", merchant_domain: "cat.example", product_url: "https://cat.example/products/x",
       catalog_list_price: { amount: 5 }, price_is_informational: true },
-    { source: "shopify_global_catalog", title: "Dup", product_url: "https://shop1.example/products/item-1?variant=101" },
+    { source: "shopify_global_catalog", title: "Dup", product_url: "https://shop1.example/products/item-1?variant=100001" },
   ] });
   const log = logger();
   const view = recallServeSurface(inner, { env: ENV, invokeContext: ctx(), log, now, newTraceId: () => "trace-1" });
@@ -266,8 +267,8 @@ test("UCP: the broker gets native arguments, only accepted products and their or
     async execute(op, params) {
       calls.push({ op, search: params.payload.search });
       const product = { product_id: "p", title: "Tee", price: 5, currency: "CAD", in_stock: true,
-        destination_url: "https://shop.example/products/tee?variant=123", image_url: "https://shop.example/tee.jpg",
-        pivota_signature_id: "sig_live", source_variant_id: "123", offer_id: "offer" };
+        destination_url: "https://shop.example/products/tee?variant=123456", image_url: "https://shop.example/tee.jpg",
+        pivota_signature_id: "sig_live", source_variant_id: "123456", offer_id: "offer" };
       const page = await overlayLiveMerchantSearchPrices({ products: [product] }, {
         market: "CA", ucpSearchReader: {
           mode: "enforce", plan: () => new Map([[0, {}]]),
@@ -276,6 +277,9 @@ test("UCP: the broker gets native arguments, only accepted products and their or
         fetchImpl: async () => { throw new Error("unexpected storefront call"); },
       });
       const [live] = applyListPriceTiers(page.products, { env: { LIST_ROW_PRICE_AS_OF: "on" } }).rows;
+      // Simulate the authenticated projection at this stub boundary. The
+      // loopback suite tests the real projection and rejects mismatched IDs.
+      live.live_read = { ...live.live_read, variant_id: "123456" };
       const copy = (id, fields) => ({ ...live, pivota_signature_id: id,
         destination_url: `https://shop.example/products/${id}`, ...fields });
       return { total: 12, products: [
@@ -295,7 +299,7 @@ test("UCP: the broker gets native arguments, only accepted products and their or
     dialect: "ucp", env: ENV, invokeContext: ctx(),
     extraSources: [{ name: "other", kind: "stored", search: ({ query, market }) => {
       extra.push({ query, market });
-      return [{ product_url: "https://shop.example/products/tee?variant=123" }];
+      return [{ product_url: "https://shop.example/products/tee?variant=123456" }];
     } }],
   });
   const out = await view.callTool("search_catalog", ucpArgs);
@@ -316,10 +320,10 @@ test("UCP: the broker gets native arguments, only accepted products and their or
   assert.equal(out.results.at(-1).availability, "out_of_stock");
   assert.ok(out.results[0].price_as_of);
   assert.equal(out.results[0].merchant_domain, "shop.example");
-  assert.equal(out.results[0].product_url, "https://shop.example/products/tee?variant=123");
+  assert.equal(out.results[0].product_url, "https://shop.example/products/tee?variant=123456");
   assert.equal(out.results[0].image_url, "https://shop.example/tee.jpg");
   assert.equal(out.results[0].offer_id, "offer");
-  assert.equal(out.results[0].variant_id, "123");
+  assert.equal(out.results[0].variant_id, "123456");
   assert.ok(out.messages.some((m) => m.code === "products.deferred_live_quote_required"));
   await assert.rejects(view.callTool("search_catalog", { query: "invalid" }),
     (error) => error.detail?.reason === "ucp_query_must_nest_under_catalog");

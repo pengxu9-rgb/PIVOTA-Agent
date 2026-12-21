@@ -1,3 +1,4 @@
+import { incompleteCatalog } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
 
@@ -127,19 +128,33 @@ export function createHostShopifyCatalogClient({
       if (messages.some(m => m?.type === "error" && m.code !== "not_found")) throw unavailable();
       const products = name === "get_product" ? (data.product ? [data.product] : []) : data.products;
       if (!Array.isArray(products) || (strict && products.length > catalog.pagination.limit)) throw unavailable();
-      const check = strict ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
+      const check = (strict || (name === "search_catalog" && includeBrand)) ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
       const result = [];
+      // Product pagination says nothing about sibling coverage.
+      const incomplete = new Set();
       for (const p of products) {
         if (typeof p?.id !== "string" || !GID.test(p.id) || !Array.isArray(p.variants)) continue;
         if (strict && p.variants.length > 100) continue;
-        const variants = p.variants.map(v => check && !check(v, currency)
+        // Compatibility results may still list options, but a lossy
+        // normalization must never turn one into an exact selection.
+        if (!strict && check && p.variants.some(v => !check(v, currency))) incomplete.add(p.id);
+        const variants = p.variants.map(v => strict && !check(v, currency)
           ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
+        if (p.variants.length !== variants.length || p.variants.length > 100 ||
+            p.variants_page_info?.has_next_page === true ||
+            p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
         if (variants.length) result.push({
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
         });
       }
       if (strict && products.length && !result.length) throw unavailable();
+      if (name === "search_catalog" && (incomplete.size || products.length !== result.length)) {
+        for (const product of result) {
+          if (incomplete.has(product.id)) Object.defineProperty(product, incompleteCatalog, { value: true });
+        }
+        Object.defineProperty(result, incompleteCatalog, { value: true });
+      }
       return result;
     } catch (error) {
       if (error instanceof HostCommerceError) throw error;

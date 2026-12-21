@@ -1,6 +1,7 @@
 // Real broker, UCP reader, storefront overlay and search view. Merchant transports and writes are local fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { catalogItemsOf } from "../src/globalCatalogServeDoor.js";
 import { recallServeSurface } from "../src/recallServeDoor.js";
 import { DEFER_OVERLAY } from "../src/recallLive.js";
 import { createUcpLiveSearchReader } from "../../src/services/ucpLiveOfferRead.js";
@@ -52,10 +53,14 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
     },
   });
   const own = { ...listing("own", "Tint", 123456), merchant_id: "m", product_id: "own-1", offer_id: "off-1" };
-  const catalog = listing("catalog", "Cream", 123457);
+  const [catalog] = catalogItemsOf([{ title: "Cream", id: "gid://shopify/Product/55", variants: [{
+    id: "gid://shopify/ProductVariant/123457", seller: { domain: "catalog.example" },
+    options: [{ name: "Size", label: "50 ml" }], url: listing("catalog", "Cream", 123457).product_url,
+    source_id: "gid://shopify/ProductVariant/123457?shcgid=abc&shclid=xyz",
+  }] }], { query: "Cream 50 ml", currency: "USD" });
   const run = search({
     answer: { products: [own], shopify_catalog_results: [
-      { ...catalog, shcgid: "abc", shclid: "xyz", catalog_list_price: 88 },
+      catalog,
       { ...own, title: "dup", shcgid: "duplicate", catalog_variants: [
         { shopify_variant_id: "gid://shopify/ProductVariant/123456", catalog_list_price: 109, product_url: own.product_url },
       ] },
@@ -82,8 +87,8 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
       ["own.example", "catalog.example", "feed.example", "sold.example"]);
     assert.equal(value.counts.buyable, 3);
     assert.equal(value.results.at(-1).availability, "out_of_stock");
-    assert.equal(value.results[0].shcgid, "duplicate");
-    assert.equal(value.results[0].catalog_variants[0].shopify_variant_id, "gid://shopify/ProductVariant/123456");
+    assert.equal(value.results[0].shcgid, undefined);
+    assert.equal(value.results[0].catalog_variants, undefined);
     assert.equal(value.results[0].offer_id, "off-1");
     assert.equal(value.results[1].shclid, "xyz");
     assert.ok(!JSON.stringify(value).includes("catalog_list_price"));
@@ -91,6 +96,7 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
       assert.deepEqual(row.price, { amount: 12, currency: "USD" });
       assert.equal(row.check, "live_verified");
       const write = writes.findLast((w) => w.host === row.merchant_domain);
+      assert.equal(row.variant_id, new URL(row.product_url).searchParams.get("variant"));
       assert.equal(write.read_at.toISOString(), row.price_as_of);
       assert.equal(write.writer, "search");
       assert.equal(write.market, "US");
@@ -158,7 +164,7 @@ test("one handoff caps reads by store and search, drops late answers and probes 
         t += ms + 1;
         const at = new Date(t).toISOString();
         return cards.map((card) => ({ ...card, price: 1, price_source: "live", price_as_of: at,
-          live_read: { status: "verified", checked_at: at, market, variant_in_stock: true } }));
+          live_read: { status: "verified", variant_id: card.source_variant_id, checked_at: at, market, variant_in_stock: true } }));
       },
     },
   });
@@ -226,8 +232,32 @@ test("producer position interleaves semantic and literal matches before live sel
   });
   const out = await run();
   assert.deepEqual(probes.map((p) => new URL(p.destination_url).hostname),
-    ["z.example", "y.example", "shopline.example", "affiliate.example"]);
+    ["z.example", "shopline.example", "b.example", "shopline2.example"],
+    "unbound catalog and affiliate rows remain visible but cannot initiate merchant reads");
   assert.deepEqual(out.results.map((p) => p.merchant_domain), [
     "z.example", "y.example", "shopline.example", "affiliate.example", "b.example", "shopline2.example", "affiliate2.example",
   ]);
+});
+
+test("conflicting storefront handle or GraphQL identity cannot verify or populate the price cache", async () => {
+  const products = ["one", "two"].map(shop => ({
+    destination_url: "https://" + shop + ".example/products/tint", currency: "USD", source_variant_id: "123456",
+  }));
+  let calls = 0;
+  const writes = [];
+  const page = await overlayLiveMerchantSearchPrices({ products }, {
+    market: "US", topK: 2, liveBudgetMs: 250, recallLive: true,
+    priceCache: { recordVerifiedPrice(entry) { writes.push(entry); } },
+    async fetchImpl(url) {
+      calls++;
+      const wrong = new URL(url).hostname === "one.example";
+      return { ok: true, status: 200, async json() { return { product: {
+        handle: wrong ? "wrong" : "tint", variants: [{ id: 123456, price: "3.20", price_currency: "USD",
+          available: true, admin_graphql_api_id: "gid://shopify/ProductVariant/" + (wrong ? "123456" : "123457") }],
+      } }; } };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(writes, []);
+  assert.ok(page.products.every(p => !p.live_read && p.price == null));
 });

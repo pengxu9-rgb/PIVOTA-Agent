@@ -1,6 +1,7 @@
 // Listed agents only. All sources supply candidates. Price and stock must come from a verified
 // merchant answer for the declared market during this request, on either partner search door.
 // Share breakers and aggregate counts across calls. Never share request state or result rows.
+import { provenId, commonParent } from "./catalogOptionProof.js";
 import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { randomUUID } from "node:crypto";
 
@@ -19,7 +20,7 @@ export const SERVED_TOOL = "search_catalog";
 export const BUDGET_MS = 5000;
 export const MAX_RESULTS = 40;
 export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links do not confirm availability or purchase eligibility. "
-  + "Confirm price and stock at checkout.";
+  + "Use only the buyer’s chosen option, never list order. Confirm price and stock at checkout.";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const idText = (v) => (typeof v === "string" || (typeof v === "number" && Number.isFinite(v)) ? String(v).slice(0, 200) : null);
@@ -106,7 +107,10 @@ function baseResult(card) {
 
 function linkOf(item, market) {
   const own = item.source === "own_index";
-  const catalog = item.source === SERVE_SOURCE || item.also_from.includes(SERVE_SOURCE);
+  const catalog = item.source === SERVE_SOURCE;
+  const hasChoices = catalog && Array.isArray(item.catalog_variants);
+  const unbound = hasChoices && !provenId(item);
+  const parent = unbound && commonParent(item.catalog_variants.map(v => v?.product_url));
   return {
     ...baseResult(item),
     source: item.source,
@@ -119,8 +123,8 @@ function linkOf(item, market) {
       variant_id: idText(item.variant_id ?? item.source_variant_id),
     } : {}),
     ...(catalog ? {
-      shcgid: item.shcgid,
-      shclid: item.shclid,
+      ...(unbound ? { product_url: parent && parent === item.product_url ? httpsUrl(parent) : null }
+        : { shcgid: item.shcgid, shclid: item.shclid }),
       catalog_variants: Array.isArray(item.catalog_variants)
         ? item.catalog_variants.filter(isObj).map(({ shopify_variant_id, title, product_url, shcgid, shclid }) =>
           ({ shopify_variant_id, title, product_url, shcgid, shclid }))

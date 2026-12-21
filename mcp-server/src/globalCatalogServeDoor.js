@@ -33,7 +33,7 @@
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
 // THE ITEM (catalogItemsOf): one per catalog product and seller, marked `source: "shopify_global_catalog"`, with the
-// store's product page as returned (`product_url`, the page the buyer would buy from), its host (`merchant_domain`),
+// original option URLs, a shared parent or requested option when available (`product_url`), its host (`merchant_domain`),
 // `shcgid` / `shclid` as returned, and the variants with `shopify_variant_id` exactly as returned. It carries NONE of
 // the fields our purchase path reads as known or priced: no product_id, merchant_id, variant_id, offer or variant ref,
 // id, price, currency, unit price or expected price, and no checkout link. Price and availability are information only
@@ -49,6 +49,7 @@
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
 
+import { commonParent, incompleteCatalog, optionNumber, optionProof, requestedOption } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -71,8 +72,8 @@ export const SERVE_BREAKER_OPEN_MS = 60 * 1000;
 export const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
 export const CATALOG_RESULTS_FIELD = "shopify_catalog_results";
 export const CATALOG_NOTE_FIELD = "shopify_catalog_note";
-export const HOW_TO_BUY = "Shopify Global Catalog result, for information only: not a quote. Buying reads the store's own page "
-  + "(product_url, with the numeric variant), which decides price, variant and availability.";
+export const HOW_TO_BUY = "Shopify Global Catalog results are informational. This is not a quote. Use the buyer's chosen option in catalog_variants "
+  + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase.";
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
@@ -211,6 +212,8 @@ function pageUrlOf(v) {
   if (!u) return null;
   const host = canonicalReapMerchantDomain(u.hostname);
   const sellerHosts = [canonicalReapMerchantDomain(v.seller && v.seller.domain), canonicalReapMerchantDomain(httpsUrl(v.seller && v.seller.url)?.hostname)];
+  const ids = u.searchParams.getAll("variant");
+  if (ids.length && (ids.length !== 1 || ids[0] !== optionNumber(v))) return null;
   return host && sellerHosts.includes(host) ? v.url : null;
 }
 
@@ -231,9 +234,19 @@ function sellerKeyOf(v) {
  * The catalog client's products -> the served items, in the catalog's order: one per product and seller that names
  * a store page. PURE. See THE ITEM above for what an item carries and never carries.
  */
-export function catalogItemsOf(products, { observedAt = null } = {}) {
+export function catalogItemsOf(products, { observedAt = null, query, currency } = {}) {
+  if (!Array.isArray(products)) return [];
   const items = [];
-  for (const product of Array.isArray(products) ? products : []) {
+  // A split product or repeated variant across rows cannot prove uniqueness.
+  const ids = new Set(), repeated = new Set();
+  for (const product of products) {
+    if (!Array.isArray(product?.variants)) continue;
+    for (const id of [product.id, ...product.variants.map(v => v?.id)]) {
+      if (ids.has(id)) repeated.add(id);
+      ids.add(id);
+    }
+  }
+  for (const product of products) {
     if (!isObj(product) || !Array.isArray(product.variants)) continue;
     const bySeller = new Map();
     for (const v of product.variants) {
@@ -243,31 +256,49 @@ export function catalogItemsOf(products, { observedAt = null } = {}) {
       if (!bySeller.has(key)) bySeller.set(key, []);
       bySeller.get(key).push(v);
     }
+    const complete = typeof product.id === "string" && /^gid:\/\/shopify\/(?:Product\/[1-9]\d{0,19}|p\/[\w-]+)$/.test(product.id)
+      && !repeated.has(product.id)
+      && product.variants.every(v => isObj(v) && sellerKeyOf(v) && !repeated.has(v.id)
+        && (!v.seller_product_id || !product.id.startsWith("gid://shopify/Product/") || v.seller_product_id === product.id)
+        && (v.source_id == null || (typeof v.source_id === "string" && v.source_id.split("?")[0] === v.id)));
     for (const variants of bySeller.values()) {
-      const lead = variants.find((v) => pageUrlOf(v));
-      if (!lead) continue;
-      const productUrl = pageUrlOf(lead);
-      const leadIdAsReturned = typeof lead.source_id === "string" ? lead.source_id : lead.id;
-      const shown = variants.slice(0, SERVE_MAX_VARIANTS).map((v) => {
-        const idAsReturned = typeof v.source_id === "string" ? v.source_id : (typeof v.id === "string" ? v.id : null);
-        const page = pageUrlOf(v);
+      const pages = variants.map(pageUrlOf);
+      const hosts = new Set(pages.filter(Boolean).map(page => new URL(page).hostname.toLowerCase()));
+      if (!hosts.size) continue;
+      const merchant_domain = hosts.size === 1 ? [...hosts][0] : sellerKeyOf(variants[0]);
+      const owners = new Set(variants.map(v => JSON.stringify([v.seller?.id, v.seller_product_id])));
+      const paths = new Set(pages.filter(Boolean).map(page => new URL(page).pathname));
+      const coherent = !product[incompleteCatalog] && complete && owners.size === 1 && pages.every(Boolean)
+        && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
+      const choice = coherent && currency ? requestedOption(query, product.title, product.brand, variants) : null;
+      // Partner compatibility for an intact single-option product. Its
+      // informational fields never establish buyer intent or a live read.
+      const lead = choice || (coherent && product.variants.length === 1 && optionNumber(variants[0]) ? variants[0] : null);
+      const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
+      // Cap after resolution. Keep a proven match even when it was beyond the cap.
+      const visible = lead ? [lead, ...variants.filter(v => v !== lead)] : variants;
+      const shown = visible.filter(pageUrlOf).slice(0, SERVE_MAX_VARIANTS).map(v => {
+        const id = typeof v.source_id === "string" ? v.source_id : v.id;
         return {
-          shopify_variant_id: idAsReturned,
-          title: variantLabelOf(v),
-          ...(page ? { product_url: page } : {}),
-          ...attributionOf(page || ""),
-          ...attributionOf(idAsReturned || ""),
-          catalog_list_price: listPriceOf(v),
-          catalog_available: availableOf(v),
+          shopify_variant_id: id, title: variantLabelOf(v), product_url: v.url,
+          ...attributionOf(v.url), ...attributionOf(id),
+          catalog_list_price: listPriceOf(v), catalog_available: availableOf(v),
         };
       });
+      const title = text(product.title) || shown.find(v => v.title)?.title;
+      if (!shown.length || !title) continue;
       items.push({
         source: SERVE_SOURCE,
-        title: text(product.title) || variantLabelOf(lead),
-        merchant_domain: new URL(productUrl).hostname.toLowerCase(),
-        product_url: productUrl,
-        ...attributionOf(productUrl),
-        ...attributionOf(leadIdAsReturned || ""),
+        title,
+        merchant_domain,
+        ...(productUrl ? { product_url: productUrl } : {}),
+        ...(choice ? {
+          [optionProof]: Object.freeze({ number: optionNumber(choice), url: productUrl,
+            tracked: choice.source_id ?? choice.id, host: merchant_domain }),
+          matched_shopify_variant_id: choice.source_id ?? choice.id,
+        } : {}),
+        ...(lead ? { ...attributionOf(lead.url),
+          ...attributionOf(lead.source_id ?? lead.id) } : {}),
         catalog_list_price: listPriceOf(lead),
         catalog_available: availableOf(lead),
         catalog_variants: shown,
@@ -348,7 +379,8 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
   let duplicates = 0;
   for (const item of items) {
     if (kept.length >= SERVE_MAX_ITEMS) break;
-    const key = pageKeyOf(item && item.product_url);
+    // A variant-only group still has a page identity for dedupe, never a default link.
+    const key = pageKeyOf(item?.product_url ?? item?.catalog_variants?.[0]?.product_url);
     if (!key || seen.has(key)) { duplicates += 1; continue; }
     seen.add(key);
     kept.push(item);
@@ -420,7 +452,9 @@ export function createGlobalCatalogServe({
     const market = asked || DEFAULT_MARKET;
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
     if (!currency) return skip("market_unpriced");
-    return { agentId: id, dialect: door, query: prepared.text, market, currency, startedAtMs: now() };
+    return { agentId: id, dialect: door, query: prepared.text, market, currency,
+      allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
+      startedAtMs: now() };
   }
 
   /** ONE catalog search for the plan, bounded by the deadline. Never rejects. */
@@ -433,7 +467,7 @@ export function createGlobalCatalogServe({
     let call;
     try {
       call = Promise.resolve(search({
-        query: p.query, market: p.market, currency: p.currency, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+        query: p.query, market: p.market, currency: p.currency, includeBrand: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
       }));
     } catch (error) {
       call = Promise.reject(error);
@@ -462,10 +496,13 @@ export function createGlobalCatalogServe({
     try { r = await pending; } catch { r = { reason: "error", latencyMs: null }; }
     try {
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
-      const items = catalogItemsOf(r.products, { observedAt: new Date(now()).toISOString() });
+      if (!serveAgentIds(envOf()).has(p.agentId) || queryWithheld?.()) return value;
+      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, currency: p.currency, observedAt: new Date(now()).toISOString() });
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
-      line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
+      line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
+        bound_leads: merged.value?.[CATALOG_RESULTS_FIELD]?.filter?.(item => item?.[optionProof]).length ?? 0,
+        incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
       return merged.value;
     } catch {
       return value;

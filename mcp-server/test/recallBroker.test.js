@@ -204,7 +204,7 @@ test("listing identities keep path case and selected variants through locale and
   assert.equal(offerKeyOf({ product_url: "https://shop.example/products/Tee", source_variant_id: "123456" }), "page:" + key);
   assert.equal(offerKeyOf({ product_url: "https://shop.example/products/Tee",
     catalog_variants: [{ product_url: "https://shop.example/products/Tee",
-      shopify_variant_id: "gid://shopify/ProductVariant/123456" }] }), "page:" + key);
+      shopify_variant_id: "gid://shopify/ProductVariant/123456" }] }), "page:shop.example/products/Tee");
 });
 
 test("a failed half-open probe reopens immediately and is exclusive across overlapping requests", async () => {

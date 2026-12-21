@@ -49,7 +49,7 @@ test("multiple options preserve per-option URLs without inventing a selection", 
   const [row] = matches(product, { query: "Liquid Blush Serum" });
   assert.equal(row.item.catalog_list_price, null);
   assert.equal(row.item.catalog_available, null);
-  assert.equal(row.item.product_url, page);
+  assert.equal(row.item.product_url, undefined);
   assert.deepEqual(row.item.catalog_variants.map(v => v.product_url), [red.url, fig.url]);
   assert.equal(row.item.shclid, undefined);
 });
@@ -206,7 +206,8 @@ test("pack-only results remain related, lower ranked and distinct from standard 
       const related = make(801, format), regular = make(802, "Default Title");
       const opts = { ...args, query, source, sellerHost: host };
       const results = matchCatalogProducts([related, regular], opts);
-      assert.deepEqual(results.map(r => r.item.product_url), [regular.variants[0].url, related.variants[0].url], query);
+      assert.ok(results.every(r => !r.item.product_url));
+      assert.deepEqual(results.map(r => r.item.catalog_variants[0].product_url), [regular.variants[0].url, related.variants[0].url], query);
       assert.equal(results[1].item.related_format, true);
       assert.equal(results[0].item.related_format, undefined);
       for (const single of ["1 Pack", "Pack of 1", "Set of 1"]) {

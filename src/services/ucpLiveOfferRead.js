@@ -1394,6 +1394,7 @@ function createUcpLiveSearchReader(deps = {}) {
           else {
             reads.set(it.index, {
               status: STATUS.VERIFIED, ...base, amount: roundTo(v.amount, it.currency), currency: it.currency, available: v.available,
+              ...(ctx.recallLive ? { variant_id: it.id, host: it.host, handle: it.handle } : {}),
               // When the merchant answered (a memo hit: the earlier request's read). Read only by the list tiers.
               // (a symbol key: the read's string keys, which build answers, are unchanged).
               ...(answeredAtMs !== null ? { [UCP_ANSWERED_AT]: answeredAtMs } : {}),
