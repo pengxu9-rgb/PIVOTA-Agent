@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { incompleteCatalog, provenId } from "../src/catalogOptionProof.js";
+import { incompleteCatalog, observeProduct, provenId } from "../src/catalogOptionProof.js";
 import { catalogItemsOf } from "../src/globalCatalogServeDoor.js";
 import { shapeUcpProduct } from "../src/ucpResponseShaper.js";
 import { verifyShortlist } from "../src/recallLive.js";
@@ -19,7 +19,13 @@ function variant(n, color, size) {
 }
 const pair = () => [variant(100001, "Cream", "X-Large"), variant(100002, "Metallic", "Large")];
 const exact = "Studio Tie Dye Tee Large Metallic";
-const project = (rows, query = exact) => catalogItemsOf([product(rows)], { query, currency: "USD" })[0];
+function project(rows, query = exact) {
+  const p = product(rows);
+  observeProduct(p, { ...p, variants_page_info: { has_next_page: false, has_previous_page: false },
+    variants: rows.map(v => ({ id: v.source_id })) },
+  { source: "shopify_global_catalog", market: "US", currency: "USD" });
+  return catalogItemsOf([p], { query, market: "US", currency: "USD" })[0];
+}
 function unselected(row) {
   assert.equal(provenId(row), null);
   assert.equal(row.matched_shopify_variant_id, undefined);

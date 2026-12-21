@@ -297,13 +297,37 @@ test('independent variant expectations across three sources', async t => {
 
 test('partner catalog preserves sole listing data across the complete product census', async t => {
   const { catalogItemsOf } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-  let total = 0;
-  for (const [, title, query, variant] of cases()) {
+  const { observeProduct } = await import('../mcp-server/src/catalogOptionProof.js');
+  let total = 0, withheld = 0;
+
+  for (const [kind, title, query, variant, expected] of cases()) {
     const p = provider(title, [variant]);
     const v = p.variants[0];
     v.source_id = v.id + '?shcgid=fixture&shclid=option';
     v.price = { amount: 995, currency: 'USD' };
-    const [item] = catalogItemsOf([p], { query, currency: 'USD' });
+    // Replicate one lossless wire response with NO supplied sibling count.
+    observeProduct(p, { ...p, variants: [{ ...v, id: v.source_id }] },
+      { source: 'shopify_global_catalog', currency: 'USD' });
+    const [asked] = catalogItemsOf([p], { query, currency: 'USD' });
+    assert.equal(asked.matched_shopify_variant_id, undefined);
+    // Determine the display expectation from the independent fixture, not
+    // the matcher. A missing axis or free-form title is not a disagreement.
+    const conflict = expected === 0 && !!variant.selected_options?.length &&
+      ['requested size', 'typed conflict', 'model option suffix', 'requested format conflicts'].includes(kind);
+    assert.equal(!asked.catalog_list_price, conflict, [kind, query, JSON.stringify(variant)].join(' '));
+    if (conflict) {
+      withheld++;
+      assert.notEqual(query, title);
+      assert.equal(asked.catalog_available, null);
+      assert.equal(asked.shcgid, undefined);
+    }
+    const original = asked.catalog_list_price ? asked : asked.catalog_variants[0];
+    assert.equal(original.product_url, v.url);
+    assert.equal(original.shcgid, 'fixture');
+    assert.equal(original.shclid, 'option');
+    assert.equal(original.catalog_list_price.amount_minor, 995);
+    assert.equal(original.catalog_available, v.availability.available);
+    const [item] = catalogItemsOf([p], { query: title, currency: 'USD' });
     assert.equal(item.product_url, v.url);
     assert.equal(item.shcgid, 'fixture');
     assert.equal(item.shclid, 'option');
@@ -313,6 +337,10 @@ test('partner catalog preserves sole listing data across the complete product ce
     assert.equal(item.price_is_informational, true);
     total++;
   }
+  // Independent negative cells in the existing matrix. No withheld
+  // listing may be a positive or a related-format product.
+  assert.equal(withheld, 586);
+  t.diagnostic((total - withheld) + ' original leads, ' + withheld + ' option conflicts, 10000 product-only leads');
   assert.equal(total, 10000);
 });
 
@@ -459,7 +487,8 @@ test('all 111 product types retain their eligible exact page across 14 option sh
         assert.equal(answer.products.length, 0);
         answer = run({ ...row, category: 'Pet Supplies', description: 'Dog leash and collar for pets' });
       }
-      assert.equal(answer.metadata.search_decision.catalog_match, 'named', query + ' ' + JSON.stringify(sku));
+      const ambiguous = sku.selected_options?.some(o => ['Color','Finish','Material'].includes(o.name));
+      assert.equal(answer.metadata.search_decision.catalog_match, ambiguous ? undefined : 'named', query + ' ' + JSON.stringify(sku));
       assert.equal(answer.products[0]?.product_id, 'exact');
     }
   }

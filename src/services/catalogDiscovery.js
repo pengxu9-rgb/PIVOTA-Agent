@@ -28,6 +28,8 @@ function seedStatus(meta, health = meta?.route_health) {
   return null;
 }
 
+const optionEvidence = require('./catalogOptionEvidence');
+const subject = require('./catalogSubject');
 const { guardedSeed } = require('./guardedSeed');
 
 function emptySeedFailure(operation, body) {
@@ -574,9 +576,54 @@ function eligibleCatalogRow(row) {
     row.serving_eligible !== false && !!terms(row.title || row.canonical_title || row.name).length;
 }
 
-function strongCatalogMatch(query, row) {
-  if (!eligibleCatalogRow(row)) return false;
+// Ranking remains a retrieval hint. Stopping retrieval and declaring a
+// specific miss both require a separate decision about option evidence.
+function catalogDecision(query, row) {
+  if (!eligibleCatalogRow(row)) return 'other';
   const rank = exactProductRank(query, row);
+  const comparison = optionEvidence.assess(query, {
+    title: row.title || row.canonical_title || row.name, brand: row.brand || row.vendor,
+    model: row.model, variants: row.variants, options: row.options, variant_count: row.variant_count,
+    variants_page_info: row.variants_page_info,
+  });
+  if (comparison?.status === 'unknown' || (row.variants_incomplete && comparison?.status !== 'not_requested')) return 'parent';
+  if (comparison?.status === 'supported') {
+    if (optionEvidence.coverage(row, { native: true }) !== 'complete') return 'parent';
+    const witness = comparison.choice;
+    if (!witness || !eligibleVariant(witness) || ['sold_out', 'out_of_stock', 'outofstock'].includes(witness.availability) ||
+        (Array.isArray(row.offers) && row.offers.some(offer => offer?.variant_id === (witness.variant_id ?? witness.id) &&
+          offer.availability?.in_stock === false)) ||
+        otherFormatOnly(query, [witness])) return 'parent';
+    // A structured positive can recover a complete size or a reversed
+    // shade label that the legacy title ranker cannot parse.
+    const name = row.title || row.canonical_title || row.name;
+    if (rank === 3 || (!/#\d/u.test(name) && terms(query).length >= 2 &&
+        !conflictingVariantOptions(query, witness, name))) return 'named';
+    return 'parent';
+  }
+  const ranked = rankedProductMatch(query, row, rank);
+  if (ranked && Array.isArray(row.variants) && row.variants.length) {
+    const title = row.title || row.canonical_title || row.name;
+    const variantDependent = optionEvidence.hasOptionRequest(query, { title, brand: row.brand || row.vendor }) ||
+      (/#\d/u.test(query) && !/#\d/u.test(title));
+    if (variantDependent && optionEvidence.coverage(row, { native: true }) !== 'complete') return 'parent';
+  }
+  return ranked ? 'named' : 'other';
+}
+
+function strongCatalogMatch(query, row) {
+  return catalogDecision(query, row) === 'named';
+}
+
+// Generic query broadening cannot recover missing siblings for a listing
+// that already matches every search term. This does not authorize a named
+// decision, suppress a scoped provider or grant any live lookup.
+function needsNoQueryExpansion(query, row) {
+  const decision = catalogDecision(query, row);
+  return decision === 'named' || (decision === 'parent' && exactProductRank(query, row) === 3);
+}
+
+function rankedProductMatch(query, row, rank) {
   if (rank === 3) return true;
   // A phrase inside a longer listing is only a ranking hint. Reordered
   // models require equality of every token, including multiplicity.
@@ -680,7 +727,92 @@ function seedLookupPage(card) {
   } catch { return null; }
 }
 
+// A literal category query needs evidence of its subject. Never use
+// descriptions (which commonly list unrelated products), or turn a
+// rejected page into a definitive catalog miss or a new source grant.
+function literalRelevance(query, row) {
+  const title = terms(row?.title || row?.name || row?.canonical_title);
+  const requested = terms(query);
+  if (!title.length || !requested.length) return 0;
+  if (exactProductRank(query, row) === 3) return 3;
+  const classes = [row.product_type, row.category, row.canonical_category].map(terms);
+  const words = new Set([...title, ...terms(row.brand || row.vendor), ...classes.flat()]);
+  if (subject.accessoryOnly(requested, title)) return 0;
+  if (requested.every(t => words.has(t))) return 2;
+  if (title.some(t => /^(?:peels?|peeling|masks?)$/.test(t) && !requested.some(q => subject.same(q,t)))) return 0;
+  // Inflections and related subjects provide weak evidence only. Avoid
+  // joining fragments of a phrase across fields or borrowing a brand.
+  if ([title, ...classes].some(field => subject.subjectMatch(requested, field))) return 1;
+  if (classes.some(c => c.length && c.every(t => requested.some(q => subject.same(q,t)) &&
+      title.some(w => subject.same(w,t))))) return 1;
+  if (optionEvidence.hasOptionRequest(query, { title: row.title || row.name, brand: row.brand }) &&
+      Array.isArray(row.variants) && row.variants.length) return 1;
+  // Subject alone can be a candidate, never an exact match. For example
+  // "wireless headphones" may be titled "Bluetooth Headphones".
+  if ([title, ...classes].some(field => field.some(w => subject.same(w, requested.at(-1))))) return 1;
+  return 0;
+}
+
+// Evaluate once per product, outside the sibling loop. This does not
+// expand provider queries, override exact brand constraints or grant access.
+function relatedSubject(query, title) {
+  return /^[\p{L} -]+$/u.test(query) && subject.subjectMatch(terms(query), terms(title));
+}
+
+function finalizeCatalogPage(body, search) {
+  if (!Array.isArray(body?.products)) return body;
+  const decision = body.metadata?.search_decision;
+  const simple = generalCatalogEnabled() && body.metadata?.primary_lane === 'general_catalog' &&
+    !body.metadata?.partial && !body.metadata?.incomplete && !body.metadata?.fallback_triggered &&
+    generalCatalogSearch(search, false) && eligibleCatalogResponse(body) &&
+    !decision?.catalog_match && !seedStatus(body.metadata) &&
+    /^[\p{L} -]+$/u.test(search.query) && terms(search.query).length <= 4;
+  const rows = body.products;
+  let products = rows, weak = false;
+  if (simple && rows.length) {
+    const scored = rows.map(row => ({ row, score: literalRelevance(search.query, row) }));
+    const sorted = scored.filter(x => x.score).sort((a,b) => b.score - a.score);
+    products = sorted.map(x => x.row);
+    weak = sorted[0]?.score === 1;
+  }
+  const n = products.length, filtered = n !== rows.length;
+  const stale = !n && (body.has_good_match || body.match_confidence > 0 ||
+    decision?.final_decision === 'products_returned' || body.final_decision === 'products_returned');
+  if (!filtered && !weak && !stale && products.every((p,i) => p === rows[i])) return body;
+  const out = { ...body, products };
+  if (filtered || weak || stale) {
+    out.has_good_match = false;
+    out.match_confidence = 0;
+    delete out.match_tier;
+    if (!body.clarification) delete out.reply;
+  }
+  if (filtered || stale) {
+    // Limit counts to the visible page. Preserve real cursors on a
+    // subsequent page rather than implying the catalog is exhausted.
+    if (firstCatalogPage(search)) {
+      const more = body.next_cursor || body.next_page_token || body.pagination?.next_cursor ||
+        body.pagination?.cursor || body.pagination?.next_page_token ||
+        (rows.length > 0 && body.total > rows.length && (body.has_more || body.pagination?.has_more));
+      if (more) delete out.total;
+      else out.total = n;
+      if (body.pagination) {
+        const { total_count, total_pages, ...rest } = body.pagination;
+        out.pagination = more ? rest : { ...rest, total_count: n, total_pages: n ? 1 : 0, has_more: false };
+      }
+      if ('has_more' in out && !more) out.has_more = false;
+    }
+    out.metadata = { ...body.metadata, partial: true };
+    if (!n && out.final_decision === 'products_returned') out.final_decision = 'no_candidates';
+    if (!n && decision?.final_decision === 'products_returned') {
+      out.metadata.search_decision = { ...decision, final_decision: 'no_candidates' };
+      delete out.metadata.search_decision.catalog_match;
+    }
+  }
+  return out;
+}
+
 module.exports = {
+  finalizeCatalogPage, literalRelevance, relatedSubject,
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

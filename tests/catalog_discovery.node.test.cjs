@@ -205,7 +205,9 @@ test('only a whole product or one consistent option can qualify a precise lookup
   const query = 'Frostvale Face Serum • #03 Plum';
   const title = 'Frostvale Face Serum';
   const option = (...values) => ({ title: '#03 Plum', selected_options: values.map(value => ({ value })) });
-  assert.equal(strongCatalogMatch(query, { title, variants: [option('#03 Plum')] }), true);
+  assert.equal(strongCatalogMatch(query, { title, variants: [option('#03 Plum')] }), false);
+  assert.equal(strongCatalogMatch(query, { title, product_id: 'serum', variant_count: 1, snapshot_id: 'one',
+    variants: [{ ...option('#03 Plum'), id: 'v1', snapshot_id: 'one', selected_options: [{ name: 'Shade', value: '#03 Plum' }] }] }), true);
   for (const variants of [
     [option('#03 Peach'), option('#04 Plum')], [option('#03', 'Plum')], [option('#3 Plum')],
     [option('#03 Peach')], [{ title: '#03 Plum', selected_options: [{}] }],
@@ -281,7 +283,9 @@ test('a code before or after the title matches one option and never selects a va
   const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
   const row = { title: 'Lipstick', brand: 'Frostvale', variants: [{ title: '#02 Fig' }] };
   for (const q of ['#02 Lipstick', 'Frostvale #02 Lipstick', 'Lipstick #02', 'Lipstick #02 Fig']) {
-    assert.equal(strongCatalogMatch(q, row), true, q);
+    assert.equal(strongCatalogMatch(q, row), false, q);
+    assert.equal(strongCatalogMatch(q, { ...row, product_id: 'lip', variant_count: 1, snapshot_id: 'one',
+      variants: [{ ...row.variants[0], id: 'v1', snapshot_id: 'one' }] }), true, q);
   }
   for (const q of ['Lipstick #02 Plum', '#2 Lipstick', 'Frostvale #03 Lipstick']) {
     assert.equal(strongCatalogMatch(q, row), false, q);
@@ -544,7 +548,11 @@ test('shade names and model colors survive variant formatting without dropping t
     // Travel is an existing scenario intent. It keeps the product through
     // its own policy and must not be reclassified by the title matcher.
     if (intent.query_class === 'scenario') assert.equal(result.metadata.search_decision.final_decision, 'products_returned');
-    else assert.equal(result.metadata.search_decision.catalog_match, 'named', query);
+    else if (/#02$/.test(title) && variant.selected_options?.some(o => o.name === 'Color')) {
+      // The product stays visible. No proof that a bare code denotes a
+      // model instead of a shade, so do not stop further discovery.
+      assert.equal(result.metadata.search_decision.catalog_match, undefined, query);
+    } else assert.equal(result.metadata.search_decision.catalog_match, 'named', query);
   }
 });
 
@@ -557,4 +565,83 @@ test('a complete shade takes precedence over words that can also denote apparel 
   ]) assert.equal(exactProductRank(title, { title, variants: [{ title: label }] }), 0, title + ' | ' + label);
   const title = 'Lipstick #02 Fig';
   assert.equal(exactProductRank(title, { title, variants: [{ title: '#02 Fig (Refill)' }] }), 1);
+});
+
+test('visible product relevance and stale confidence are reconciled without lifting any veto', t => {
+  setFlag(t, ROUTING, '1');
+  const { finalizeCatalogPage } = require('../src/services/catalogDiscovery');
+  function check(query, titles, metadata = {}) {
+    const input = { products: titles.map(title => ({ title })), has_good_match: true, match_confidence: 0.8,
+      total: titles.length, pagination: { total_count:5, has_more:true, total_pages:5 },
+      metadata:{primary_lane:'general_catalog', search_decision:{ final_decision:'products_returned' }, ...metadata} };
+    return finalizeCatalogPage(input, { query });
+  }
+  for (const [q, titles] of [['running shoes',['Magic Foot Peeling Shoes','Run Bone Conduction Headphones']],
+    ['cotton t-shirt',[]],['ceramic coffee mug',['Camping Stove']],['backpack',['Pillow']]]) {
+    const answer = check(q, titles);
+    assert.deepEqual(answer.products, [], q);
+    assert.equal(answer.has_good_match,false);
+    assert.equal(answer.match_confidence,0);
+    assert.equal(answer.pagination.total_count,0);
+    assert.equal(answer.pagination.has_more,false);
+    assert.equal(answer.metadata.search_decision.final_decision,'no_candidates');
+    assert.equal(answer.metadata.partial,true);
+  }
+  const rows = ['LED Vanity Mirror','Bluetooth Headphone','Wireless Headphones'];
+  assert.deepEqual(check('wireless headphones',rows).products.map(p=>p.title), [rows[2],rows[1]]);
+  assert.equal(check('running shoes',['Red Running Shoes']).products.length,1);
+  const foundation = { title: 'Long Lasting Foundation', product_type: 'foundation' };
+  const other = { title:'Chair Cover',category:'furniture' };
+  const page = finalizeCatalogPage({products:[other,foundation],total:18,pagination:{next_cursor:'next',has_more:true},
+    metadata:{primary_lane:'general_catalog'}},{query:'foundation makeup'});
+  assert.deepEqual(page.products,[foundation]);
+  assert.equal(page.pagination.next_cursor,'next');
+  assert.equal(page.pagination.has_more,true);
+  assert.equal(page.total,undefined);
+  const locked = {decision_locked:true,final_decision:'strict_empty'};
+  assert.equal(check('wireless headphones',rows,{search_decision:locked}).metadata.search_decision,locked);
+  process.env[ROUTING]='0';
+  assert.equal(check('wireless headphones',rows).products.length,3);
+});
+
+test('general subject matches are weak and preserve original policy and literal ranking', t => {
+  setFlag(t, ROUTING, '1');
+  const { finalizeCatalogPage, strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  const page = (query, row, search = {}, meta = {}) => {
+    const body = { products:[row], has_good_match:true, match_confidence:0.98,
+      metadata:{primary_lane:'general_catalog', ...meta} };
+    return finalizeCatalogPage(body, {query,...search});
+  };
+  for (const [query,title] of [
+    ['running shoes','Trail Sneakers'], ['sneaker','Running Shoes'], ['couch','Modern Sofas'],
+    ['sofas','Couch'], ['dress','Dresses'], ['dresses','Silk Dress'], ['watch','Watches'],
+    ['batteries','Battery'], ['box','Boxes'], ['mug','Mugs'], ['brush','Brushes'],
+    ['knife','Kitchen Knives'], ['shelves','Shelf'], ['t-shirts','Cotton Tee'], ['rucksack','Backpacks'],
+  ]) {
+    const row = {title};
+    const result = page(query,row);
+    assert.deepEqual(result.products,[row],query);
+    assert.equal(result.has_good_match,false,query);
+    assert.equal(result.match_confidence,0,query);
+    assert.equal(strongCatalogMatch(query,row),false,query);
+    assert.notEqual(exactProductRank(query,row),3,query);
+  }
+  for (const [query,title] of [
+    ['couch','Sofa Covers'], ['running shoes','Sneaker Cleaner'], ['running shoes','Sneaker Cleaner Kit'], ['dress','Dress Shoes'],
+    ['shoe','Shoe Laces'], ['dress','Headdress'], ['dress','Dresser'], ['glass','Glasses'],
+    ['headphones','Case for Headphone'], ['sneakers','Foot Peeling Shoes'], ['couch','Sofabed'],
+  ]) assert.equal(page(query,{title}).products.length,0,title);
+  assert.equal(page('couch',{title:'Mirror',description:'Sofa',brand:'Sofa'}).products.length,0);
+  assert.equal(page('couch',{title:'Oslo',product_type:'Sofas'}).products.length,1);
+  for (const [query,title] of [
+    ['face moisturizer','Calming Cream for Face and Neck Daily Face Moisturizer'],
+    ['hydrating toner','For Men Neofeel Hydrating Toner'], ['shampoo','The Pre-Shampoo Nourishing Mask'],
+    ['running shoes','Sneakers with Case'], ['t-shirt','Long Sleeve Tee'],
+  ]) assert.equal(page(query,{title}).products.length,1,title);
+  for (const scope of [{store_domain:'x.example'}, {brand:'Other'}, {page:2}, {filters:{}}]) {
+    assert.equal(page('couch',{title:'Sofa'},scope).has_good_match,true);
+  }
+  assert.equal(page('couch',{title:'Sofa'}, {}, {partial:true}).has_good_match,true);
+  process.env[ROUTING]='0';
+  assert.equal(page('couch',{title:'Sofa'}).has_good_match,true);
 });

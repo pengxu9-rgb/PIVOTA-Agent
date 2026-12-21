@@ -24,8 +24,12 @@ const args = { query: "Example Liquid Blush Serum #01 Fig", source: "shopify_glo
 const matches = (row = product, changes = {}) => matchCatalogProducts([row], { ...args, ...changes });
 const badVariant = changes => matches({ ...product, variants: [{ ...fig, ...changes }] });
 
-test("same-variant shade and brand match preserves raw attribution and full policy aliases", () => {
-  const [result] = matches();
+test("same-variant shade and brand match preserves raw attribution and full policy aliases", async () => {
+  const client = createHostShopifyCatalogClient({ env: {}, profileUrl: "https://agent.example/profile",
+    fetchImpl: async () => Response.json({ result: { structuredContent: { ucp: { status: "success" },
+      products: [{ ...product, variant_count: 2, variants: product.variants.map(v => ({ ...v, id: v.source_id })) }] } } }) });
+  const rows = await client.search({ ...args, strictDiscovery: true });
+  const [result] = matchCatalogProducts(rows, args);
   assert.deepEqual(result.domains, [host, seller.domain]);
   assert.deepEqual(result.brands, ["Example", "Shop"]);
   const { item } = result;

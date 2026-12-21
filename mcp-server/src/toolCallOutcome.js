@@ -1,3 +1,4 @@
+import optionEvidence from "../../src/services/catalogOptionEvidence.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 // WHAT A TOOL CALL ACTUALLY RETURNED, for the gateway's one-line `mcp tools/call complete` log.
 //
@@ -81,8 +82,21 @@ export function describeUpstreamEnvelope(raw) {
   }
   if (raw.success === false || raw.ok === false || Boolean(raw.error)) out.upstream_degraded = true;
 
+  if (Array.isArray(raw.products) && raw.products.length <= 200 &&
+      raw.products.some(p => p?.source === "canonical_chain" || Array.isArray(p?.variants))) {
+    out.catalog_variant_rows = raw.products.filter(p => Array.isArray(p?.variants) && p.variants.length).length;
+    out.catalog_snapshot_rows = raw.products.filter(p => typeof p?.snapshot_id === "string" && p.snapshot_id).length;
+    out.catalog_complete_rows = raw.products.filter(p =>
+      optionEvidence.coverage(p, { native: true }) === "complete").length;
+  }
   const meta = isPlainObject(raw.metadata) ? raw.metadata : null;
   if (meta) {
+    if (meta.primary_recall_degraded === true || meta.partial === true) out.upstream_degraded = true;
+    if (meta.canonical_timeout === true || (Array.isArray(meta.external_seed_timed_out_tool_scopes) &&
+        meta.external_seed_timed_out_tool_scopes.length)) {
+      out.upstream_timeout = true;
+      out.upstream_degraded = true;
+    }
     const lane = token(meta.primary_lane);
     if (lane) out.lane = lane;
     const laneSource = token(meta.query_source);

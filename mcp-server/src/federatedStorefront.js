@@ -1,6 +1,6 @@
 // Single, anonymous Shopify read. Eligibility and external query permission
 // belong to the caller. A redirect, another shop or another market ends the read.
-import { incompleteCatalog } from "./catalogOptionProof.js";
+import { incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import catalogQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
@@ -19,7 +19,7 @@ const QUERY = `query DiscoverProducts($country: CountryCode!, $q: String!, $firs
   localization { country { isoCode currency { isoCode } } }
   products(first: $first, query: $q, sortKey: RELEVANCE) {
     nodes {
-      id title vendor handle onlineStoreUrl requiresSellingPlan
+      id title vendor handle onlineStoreUrl requiresSellingPlan options { name }
       variants(first: 100) {
         pageInfo { hasNextPage }
         nodes { id title availableForSale price { amount currencyCode } selectedOptions { name value } }
@@ -71,7 +71,7 @@ function amountMinor(value, currency) {
 }
 
 const label = s => typeof s === "string" && s.length <= 255 && !/[\p{C}<>]/u.test(s) && !!s.trim();
-function productOf(row, seller, currency) {
+function productOf(row, seller, currency, market) {
   if (!label(row?.id) || !/^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/.test(row.id)
       || !label(row.title) || !label(row.vendor) || row.requiresSellingPlan !== false
       || !label(row.handle) || !/^[a-z0-9][a-z0-9_.-]{0,199}$/i.test(row.handle)
@@ -96,7 +96,14 @@ function productOf(row, seller, currency) {
       price: { amount, currency }, availability: { available: node.availableForSale },
     });
   }
-  return { id: row.id, title: row.title, handle: row.handle, brand: row.vendor, variants };
+  const product = { id: row.id, title: row.title, handle: row.handle, brand: row.vendor, variants,
+    ...(row.options === undefined ? {} : { options: Array.isArray(row.options) && row.options.length <= 8
+      ? row.options.map(o => ({ name: o?.name })) : null }) };
+  // This query always starts at the first variant and rejects hasNextPage
+  // above. Capture the observation before any scoring, grouping or capping.
+  const status = observeProduct(product, { ...row, variants: rows },
+    { source: "shopify_storefront", market, currency, firstPageEnded: true });
+  return status === "complete" ? product : null;
 }
 
 export async function searchStorefront({ query, market, currency, sellerHost, limit = 5, signal } = {}, {
@@ -132,7 +139,7 @@ export async function searchStorefront({ query, market, currency, sellerHost, li
         !label(shop?.id) || !/^gid:\/\/shopify\/Shop\/[1-9]\d{0,19}$/.test(shop.id) || !label(shop.name) ||
         discoveryHost(shop.primaryDomain?.host) !== host || !Array.isArray(rows) || rows.length > first) throw unavailable();
     const seller = { id: shop.id, name: shop.name, domain: shop.primaryDomain.host, url: origin };
-    const products = rows.map(p => productOf(p, seller, currency)).filter(Boolean);
+    const products = rows.map(p => productOf(p, seller, currency, market)).filter(Boolean);
     if (rows.length && !products.length) throw unavailable();
     if (products.length !== rows.length) Object.defineProperty(products, incompleteCatalog, { value: true });
     return products;

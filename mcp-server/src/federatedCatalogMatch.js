@@ -1,6 +1,7 @@
 // Pure, request-local discovery. The caller must check every returned seller and
 // brand before releasing an item. No product, offer or checkout reference is minted.
-import { commonParent, incompleteCatalog, requestedOption, uncertainCode } from "./catalogOptionProof.js";
+import optionEvidence from "../../src/services/catalogOptionEvidence.js";
+import { commonParent, incompleteCatalog, observedCoverage, observedListing, requestedOption } from "./catalogOptionProof.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
@@ -92,12 +93,12 @@ export function validDiscoveryVariant(raw, currency) {
 // Related formats rank below ordinary matches. Keep them when a PDP
 // has no matching standard option, and label the distinction for callers.
 const RELATED_FORMAT = 0.5;
-function score(query, title, brand, v) {
+function score(query, title, brand, v, subjectMatch) {
   const name = words(title);
   // Global Catalog often omits the manufacturer. A buyer may name the
   // storefront in a free-text query. Never infer a product brand from it.
   const maker = words(brand || v.seller.name || "");
-  if (!name.some(word => query.tokens.includes(word))) return 0;
+  if (!subjectMatch && !name.some(word => query.tokens.includes(word))) return 0;
   // Use the same complete shade evidence as the primary. Keep provider
   // availability in the response. A discovery result is never a quote.
   let related = false;
@@ -136,7 +137,7 @@ function score(query, title, brand, v) {
   }
   const optionNames = (v.options ?? []).flatMap(o => words(o.name));
   const terms = new Set([...name, ...maker, ...optionNames, ...descriptors.flatMap(words)]);
-  if (!query.tokens.every(t => terms.has(t))) return 0;
+  if (!subjectMatch && !query.tokens.every(t => terms.has(t))) return 0;
   if (related) return RELATED_FORMAT;
   const key = query.tokens.join(" ");
   for (const base of [name, [...maker, ...name], [...name, ...maker]]) {
@@ -164,21 +165,45 @@ export function matchCatalogProducts(products, {
   const groups = new Map();
   let incomplete = Boolean(products[incompleteCatalog]);
   const ids = new Map();
-  const partialProducts = new Set();
+  const partialProducts = new Set(), seenProducts = new Set();
   const observed_at = new Date().toISOString();
   for (const p of products) {
-    if (p?.[incompleteCatalog]) partialProducts.add(p.id);
+    if (p?.id && (p[incompleteCatalog] || seenProducts.has(p.id))) {
+      partialProducts.add(p.id);
+      incomplete = true;
+    }
     if (!validLabel(p?.title) || (p.brand != null && !validLabel(p.brand))
         || (!p.brand && (source !== GLOBAL || brand)) || (brand && !sameWords(brand, p.brand))
         || typeof p.id !== "string" || !(PRODUCT.test(p.id) || (source === GLOBAL && UPID.test(p.id)))
         || !Array.isArray(p.variants) || p.variants.length > 100) { partialProducts.add(p?.id); incomplete = true; continue; }
+    seenProducts.add(p.id);
+    const name = p.title.normalize("NFC").toLowerCase();
+    const raw = query.normalize("NFC").toLowerCase();
+    // "Case for Phone X" is not the phone. Matching the accessory's
+    // whole name remains valid, including when the buyer names a brand.
+    if (name.includes(" for ") && !raw.includes(" for ") && name.split(" for ").at(-1) === raw) continue;
+    const subjectMatch = lookup.general && discovery.relatedSubject(normalized, p.title);
+    const comparison = optionEvidence.assess(query, p);
+    const coverage = observedCoverage(p, source, market, currency);
+    if (coverage !== "complete") {
+      if (coverage === "partial" || source !== GLOBAL || !observedListing(p)) partialProducts.add(p.id);
+      if (coverage === "partial" || comparison?.status === "supported") incomplete = true;
+    }
+    const sellerPages = new Map();
     for (const v of p.variants) {
       const e = evidence(v, currency, expected);
       if (!e || (PRODUCT.test(p.id) && v.seller_product_id && p.id !== v.seller_product_id)) { partialProducts.add(p.id); incomplete = true; continue; }
       const key = e.host + "/" + e.handle;
+      // Siblings on different handles must not become separate sole matches.
+      const seller = v.seller.id || e.alias || e.host;
+      if (sellerPages.has(seller) && sellerPages.get(seller) !== key) {
+        partialProducts.add(p.id);
+        incomplete = true;
+      }
+      sellerPages.set(seller, key);
       const identity = [p.id, p.title, p.brand, v.seller_product_id, v.seller.id, v.seller.name, e.alias];
       if (!groups.has(key)) groups.set(key, {
-        productId: p.id, identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
+        owner: p, coverage, schema: p.options, productId: p.id, identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
         domains: [...new Set([e.host, e.alias].filter(Boolean))],
         // The null sentinel requires the authoritative policy to check all
         // brand exclusions in this market, including on the Shopify alias.
@@ -186,6 +211,8 @@ export function matchCatalogProducts(products, {
         title: p.title, brand: p.brand ?? null, host: e.host,
       });
       const g = groups.get(key);
+      // Never infer a complete sibling set by joining two product objects.
+      if (g.owner !== p) { partialProducts.add(p.id); incomplete = true; }
       if (g.identity !== JSON.stringify(identity)) {
         g.invalid = true;
         incomplete = true;
@@ -198,8 +225,19 @@ export function matchCatalogProducts(products, {
       }
       ids.set(v.id, g);
       g.siblings.push(v);
-      const rank = score(lookup, p.title, p.brand, v);
-      if (!rank && uncertainCode(query, p.title, v.options)) g.possibleParent = true;
+      let rank = score(lookup, p.title, p.brand, v, subjectMatch);
+      if (comparison?.status === "unknown") g.possibleParent = true;
+      if (!rank && comparison?.witnesses.includes(v) &&
+          (!/#\d/u.test(p.title) || discovery.exactProductRank(query, { title: p.title, brand: p.brand,
+            variants: [{ selected_options: v.options.map(o => ({ name: o.name, value: o.label })) }] }) === 3)) {
+        rank = 3;
+      }
+      // The legacy token set drops the X from X-Large. A whole typed
+      // size disagreement overrides that loose match in either flag mode.
+      if (rank && (comparison?.status === "contradicted" ||
+          (comparison?.status === "supported" && !comparison.witnesses.includes(v))) &&
+          discovery.conflictingVariantOptions(query, { title: v.title, selected_options:
+            (v.options || []).map(o => ({ name: o.name, value: o.label })) }, p.title)) rank = 0;
       if (!rank || (rank === RELATED_FORMAT && g.rank > RELATED_FORMAT)) continue;
       if (rank > RELATED_FORMAT && g.rank === RELATED_FORMAT) g.options.length = 0;
       // Merchants can sell two different products under an identical title.
@@ -221,15 +259,17 @@ export function matchCatalogProducts(products, {
     .sort((a, b) => b.rank - a.rank).slice(0, Math.min(limit, 10)).map(g => {
       // Score controls visibility only. Compare the full sibling group before
       // filtering or capping. A single surviving row proves no buyer preference.
-      const choice = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
-        ? requestedOption(query, g.title, g.brand, g.siblings) : null;
-      const lead = choice && g.options.find(o => o.shopify_variant_id === (choice.source_id ?? choice.id));
+      const candidate = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
+        ? requestedOption(query, g.title, g.brand, g.siblings, g.schema) : null;
+      const observed = candidate && g.options.find(o => o.shopify_variant_id === (candidate.source_id ?? candidate.id));
+      const lead = g.coverage === "complete" ? observed : null;
       const url = lead ? lead.product_url : commonParent(g.siblings.map(v => v.url));
-      const options = lead ? [lead, ...g.options.filter(o => o !== lead)] : g.options;
+      const options = observed ? [observed, ...g.options.filter(o => o !== observed)] : g.options;
       return { domains: g.domains, brands: g.brands, item: {
         source, title: g.title, brand: g.brand, merchant_domain: g.host,
         ...(g.rank === RELATED_FORMAT ? { related_format: true } : {}),
         ...(url ? { product_url: url } : {}),
+        ...(observed && !lead ? { observed_shopify_variant_id: observed.shopify_variant_id, variant_coverage: "unknown" } : {}),
         ...(lead ? { matched_shopify_variant_id: lead.shopify_variant_id } : {}),
         ...(lead?.shcgid ? { shcgid: lead.shcgid, shclid: lead.shclid } : {}),
         catalog_list_price: lead?.catalog_list_price ?? null,

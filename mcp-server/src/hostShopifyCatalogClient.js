@@ -1,4 +1,4 @@
-import { incompleteCatalog } from "./catalogOptionProof.js";
+import { incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
 
@@ -131,9 +131,13 @@ export function createHostShopifyCatalogClient({
       const check = (strict || (name === "search_catalog" && includeBrand)) ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
       const result = [];
       // Product pagination says nothing about sibling coverage.
-      const incomplete = new Set();
+      const incomplete = new Set(), seenProducts = new Set();
       for (const p of products) {
-        if (typeof p?.id !== "string" || !GID.test(p.id) || !Array.isArray(p.variants)) continue;
+        if (typeof p?.id !== "string" || !GID.test(p.id)) continue;
+        // Check repeated identities before filtering malformed siblings.
+        if (seenProducts.has(p.id)) incomplete.add(p.id);
+        seenProducts.add(p.id);
+        if (!Array.isArray(p.variants)) { incomplete.add(p.id); continue; }
         if (strict && p.variants.length > 100) continue;
         // Compatibility results may still list options, but a lossy
         // normalization must never turn one into an exact selection.
@@ -143,10 +147,18 @@ export function createHostShopifyCatalogClient({
         if (p.variants.length !== variants.length || p.variants.length > 100 ||
             p.variants_page_info?.has_next_page === true ||
             p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
-        if (variants.length) result.push({
+        if (!variants.length) continue;
+        const normalized = {
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
+          ...((strict || includeBrand) && p.options !== undefined ? {
+            options: Array.isArray(p.options) && p.options.length <= 8 ? p.options.map(o => ({ name: text(o?.name) })) : null,
+          } : {}),
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
-        });
+        };
+        if (check && observeProduct(normalized, p, {
+          source: "shopify_global_catalog", market, currency,
+        }) === "partial") incomplete.add(p.id);
+        result.push(normalized);
       }
       if (strict && products.length && !result.length) throw unavailable();
       if (name === "search_catalog" && (incomplete.size || products.length !== result.length)) {

@@ -1,6 +1,7 @@
 // Real broker, UCP reader, storefront overlay and search view. Merchant transports and writes are local fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHostShopifyCatalogClient } from "../src/hostShopifyCatalogClient.js";
 import { catalogItemsOf } from "../src/globalCatalogServeDoor.js";
 import { recallServeSurface } from "../src/recallServeDoor.js";
 import { DEFER_OVERLAY } from "../src/recallLive.js";
@@ -53,11 +54,17 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
     },
   });
   const own = { ...listing("own", "Tint", 123456), merchant_id: "m", product_id: "own-1", offer_id: "off-1" };
-  const [catalog] = catalogItemsOf([{ title: "Cream", id: "gid://shopify/Product/55", variants: [{
-    id: "gid://shopify/ProductVariant/123457", seller: { domain: "catalog.example" },
+  const raw = { title: "Cream", id: "gid://shopify/Product/55", variant_count: 1, variants: [{
+    seller: { domain: "catalog.example" },
     options: [{ name: "Size", label: "50 ml" }], url: listing("catalog", "Cream", 123457).product_url,
-    source_id: "gid://shopify/ProductVariant/123457?shcgid=abc&shclid=xyz",
-  }] }], { query: "Cream 50 ml", currency: "USD" });
+    id: "gid://shopify/ProductVariant/123457?shcgid=abc&shclid=xyz",
+  }] };
+  const params = { query: "Cream 50 ml", market: "US", currency: "USD", includeBrand: true };
+  const client = createHostShopifyCatalogClient({ env: {}, profileUrl: "https://agent.example/profile",
+    fetchImpl: async () => Response.json({ result: { structuredContent: {
+      ucp: { status: "success" }, products: [raw],
+    } } }) });
+  const [catalog] = catalogItemsOf(await client.search(params), params);
   const run = search({
     answer: { products: [own], shopify_catalog_results: [
       catalog,

@@ -1,11 +1,10 @@
+import evidence from "../../src/services/catalogOptionEvidence.js";
 // A projection guard, independent of retrieval rank. Only a literal option
 // request can supply a lead. More complicated requests remain a choice list.
 // Symbols stay on internal rows and cannot be asserted by JSON input.
 export const optionProof = Symbol("catalog option evidence");
 export const incompleteCatalog = Symbol("incomplete provider response");
 
-const clean = s => typeof s === "string" && s.length <= 512
-  ? s.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase() : "";
 const variant = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d{0,19})$/;
 
 export function optionNumber(v) {
@@ -29,57 +28,52 @@ export function commonParent(urls) {
   return page && !/[?#]/.test(page) && urls.every(url => url === page) ? page : null;
 }
 
-// Uncertain code padding can preserve an exact parent, never an option.
-// No numeric conversion or code equivalence in the selection path.
-export function uncertainCode(query, title, options) {
-  const q = clean(query);
-  const suffix = / #(\d+)$/u.exec(q);
-  if (!suffix || q.slice(0, suffix.index) !== clean(title)) return false;
-  return options?.some(o => {
-    const code = /^#(\d+)(?: |$)/u.exec(clean(o.label))?.[1];
-    return code && code !== suffix[1] && code.replace(/^0+/, "") === suffix[1].replace(/^0+/, "");
-  });
+// Only adapters that received a single response can attest its boundaries.
+// Never infer completeness from the number of surviving matches. Nothing
+// here is serialized or retained after the normalized product is released.
+const observations = new WeakMap();
+
+export function observeProduct(product, raw, { source, market, currency, firstPageEnded = false }) {
+  const status = evidence.coverage(raw, { firstPageEnded });
+  const intact = raw.id === product.id && raw.variants.length === product.variants.length &&
+    raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
+  const state = intact ? status : "partial";
+  if (state === "partial") return state;
+  observations.set(product, { source, market, currency, state, data: JSON.stringify(product),
+    siblings: product.variants.slice() });
+  return state;
 }
 
-// Match whole merchant option values in either order, without splitting
-// compound labels, dropping qualifiers or rewriting units, codes or sizes.
-// Reject overlapping interpretations instead of preferring field order.
-function covers(rest, options) {
-  const remaining = options.map(o => clean(o.label));
-  while (remaining.length) {
-    const matches = remaining.filter(value => value && (rest === value || rest.startsWith(value + " ")));
-    if (matches.length !== 1) return false;
-    rest = rest.slice(matches[0].length).trimStart();
-    remaining.splice(remaining.indexOf(matches[0]), 1);
-  }
-  return !rest;
+export function observedCoverage(product, source, market, currency) {
+  const observation = observations.get(product);
+  if (!observation) return evidence.coverage(product) === "partial" ? "partial" : "unknown";
+  if (source !== observation.source || currency !== observation.currency || market !== observation.market ||
+      observation.siblings.length !== product.variants.length ||
+      observation.siblings.some((v, i) => v !== product.variants[i]) ||
+      JSON.stringify(product) !== observation.data) return "partial";
+  return observation.state;
 }
 
-export function requestedOption(query, title, brand, variants) {
-  const q = clean(query), name = clean(title), maker = clean(brand);
-  if (!name || !q || q === name || /#\d/u.test(name) || variants.length > 100 ||
-      /\b(?:not|without|excluding|except|or)\b|(?:^|\s)-\S/u.test(q)) return null;
-  const names = [name];
-  if (maker) names.push(maker + " " + name);
-  const prefixes = names.filter(base => q.startsWith(base + " "));
-  if (prefixes.length !== 1) return null;
-  const rest = q.slice(prefixes[0].length + 1);
+// A direct, intact observation can carry a best listing even if the
+// provider omits sibling totals. It cannot grant live price authority.
+export function observedListing(product) {
+  return observations.has(product);
+}
+
+export function soleListing(query, product, variants) {
+  // Unattested raw survivors cannot stand in for an observed option.
+  if (!observations.has(product) && evidence.assess(query, { ...product, variants })?.status === "supported") return false;
+  return !evidence.listingConflict(query, product, variants[0]);
+}
+
+// Identity is provider-specific. The shared comparison never mints IDs.
+export function requestedOption(query, title, brand, variants, options) {
   const ids = new Set();
-  let schema, match;
   for (const v of variants) {
     const id = optionNumber(v);
-    if (!id || ids.has(id) || !Array.isArray(v.options) || !v.options.length || v.options.length > 8) return null;
+    if (!id || ids.has(id)) return null;
     ids.add(id);
-    const names = v.options.map(o => clean(o?.name)).sort();
-    if (new Set(names).size !== names.length || v.options.some(o => !clean(o?.label))) return null;
-    // Only known option roles can bind. Unknown roles still display as choices.
-    if (!names.every(axis => /^(?:colou?r|shade|size|shoe size|title|type|width|fit|length|style|finish|material|fabric|frame colou?r|scent|capacity|volume|weight|pack size|flavou?r|pattern|model)$/u.test(axis))) return null;
-    const axes = JSON.stringify(names);
-    if (schema && schema !== axes) return null;
-    schema = axes;
-    if (!covers(rest, v.options)) continue;
-    if (match) return null;
-    match = v;
   }
-  return match ?? null;
+  const result = evidence.assess(query, { title, brand, variants, options });
+  return result?.choice ?? null;
 }

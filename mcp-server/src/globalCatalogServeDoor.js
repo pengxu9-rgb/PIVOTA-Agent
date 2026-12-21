@@ -49,7 +49,7 @@
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
 
-import { commonParent, incompleteCatalog, optionNumber, optionProof, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, incompleteCatalog, observedCoverage, optionNumber, optionProof, observedListing, soleListing, requestedOption } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -234,7 +234,7 @@ function sellerKeyOf(v) {
  * The catalog client's products -> the served items, in the catalog's order: one per product and seller that names
  * a store page. PURE. See THE ITEM above for what an item carries and never carries.
  */
-export function catalogItemsOf(products, { observedAt = null, query, currency } = {}) {
+export function catalogItemsOf(products, { observedAt = null, query, market, currency } = {}) {
   if (!Array.isArray(products)) return [];
   const items = [];
   // A split product or repeated variant across rows cannot prove uniqueness.
@@ -248,6 +248,7 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
   }
   for (const product of products) {
     if (!isObj(product) || !Array.isArray(product.variants)) continue;
+    const coverage = observedCoverage(product, SERVE_SOURCE, market, currency);
     const bySeller = new Map();
     for (const v of product.variants) {
       if (!isObj(v)) continue;
@@ -268,12 +269,16 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
       const merchant_domain = hosts.size === 1 ? [...hosts][0] : sellerKeyOf(variants[0]);
       const owners = new Set(variants.map(v => JSON.stringify([v.seller?.id, v.seller_product_id])));
       const paths = new Set(pages.filter(Boolean).map(page => new URL(page).pathname));
-      const coherent = !product[incompleteCatalog] && complete && owners.size === 1 && pages.every(Boolean)
+      const coherent = coverage !== "partial" && !product[incompleteCatalog] &&
+        complete && owners.size === 1 && pages.every(Boolean)
         && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
-      const choice = coherent && currency ? requestedOption(query, product.title, product.brand, variants) : null;
+      const candidate = coherent && observedListing(product) && currency
+        ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
+      const choice = coverage === "complete" ? candidate : null;
       // Partner compatibility for an intact single-option product. Its
       // informational fields never establish buyer intent or a live read.
-      const lead = choice || (coherent && product.variants.length === 1 && optionNumber(variants[0]) ? variants[0] : null);
+      const lead = candidate || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
+        soleListing(query, product, variants) ? variants[0] : null);
       const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
       // Cap after resolution. Keep a proven match even when it was beyond the cap.
       const visible = lead ? [lead, ...variants.filter(v => v !== lead)] : variants;
@@ -292,6 +297,8 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
         title,
         merchant_domain,
         ...(productUrl ? { product_url: productUrl } : {}),
+        ...(candidate && !choice ? { observed_shopify_variant_id: candidate.source_id ?? candidate.id,
+          variant_coverage: "unknown" } : {}),
         ...(choice ? {
           [optionProof]: Object.freeze({ number: optionNumber(choice), url: productUrl,
             tracked: choice.source_id ?? choice.id, host: merchant_domain }),
@@ -497,11 +504,13 @@ export function createGlobalCatalogServe({
     try {
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!serveAgentIds(envOf()).has(p.agentId) || queryWithheld?.()) return value;
-      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, currency: p.currency, observedAt: new Date(now()).toISOString() });
+      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market, currency: p.currency, observedAt: new Date(now()).toISOString() });
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
+      const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
-        bound_leads: merged.value?.[CATALOG_RESULTS_FIELD]?.filter?.(item => item?.[optionProof]).length ?? 0,
+        bound_leads: appended.filter(item => item[optionProof]).length,
+        observed_leads: appended.filter(item => item.observed_shopify_variant_id && item.variant_coverage === "unknown").length,
         incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
       return merged.value;
     } catch {
