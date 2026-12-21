@@ -158,3 +158,30 @@ test("identical merchant titles stay separate, with an exact handle breaking the
   const rows = matchCatalogProducts([plus, exact], opts);
   assert.deepEqual(rows.map(r => r.item.product_url), [exact.variants[0].url, plus.variants[0].url]);
 });
+
+test("store and global results require the same complete coded shade on one variant", t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  process.env[flag] = "1";
+  const pick = (n, ...pairs) => ({ ...option(n, "presentation"), options: pairs.map(([name, label]) => ({ name, label })) });
+  const variants = [
+    pick(700, ["Shade", "#02 Rose"]), pick(701, ["Color", "Rose Gold"], ["Number", "02"]),
+    pick(702, ["Color", "Rose Gold"], ["Number", "03"]), pick(703, ["Shade", "Rose Gold #02"]),
+    pick(704, ["Shade", "#02 Rose Gold"], ["Type", "Refill"]),
+    pick(705, ["Color", "Rose"], ["Size", "Gold"]), pick(706, ["Color", "Peach"]),
+  ];
+  for (const source of ["shopify_storefront", "shopify_global_catalog"]) {
+    for (const title of ["Liquid Blush Serum", "Liquid Blush Serum #02 Rose Gold"]) {
+      const rows = matches({ ...product, id: fig.seller_product_id, title, variants },
+        { source, sellerHost: host, query: "Example Liquid Blush Serum #02 Rose Gold" });
+      assert.deepEqual(rows[0]?.item.catalog_variants.map(v => v.shopify_variant_id.split("?")[0]), [id(701), id(703)]);
+    }
+    assert.equal(matches({ ...product, id: fig.seller_product_id },
+      { source, sellerHost: host, query: "Liquid Blush #01 Fig" })[0]?.item.catalog_variants[0].title, "#01 Fig");
+    assert.deepEqual(matches({ ...product, id: fig.seller_product_id, variants: [pick(711, ["Style", "Refill"])] },
+      { source, sellerHost: host, query: "Liquid Blush Serum" }), []);
+    assert.deepEqual(matches({ ...product, id: fig.seller_product_id, variants: [pick(710, ["Shade", "#02 Rose Gold"])] },
+      { source, sellerHost: host, query: "Liquid Blush Serum #02 Rose" }), []);
+  }
+});

@@ -1,5 +1,6 @@
 // Pure, request-local discovery. The caller must check every returned seller and
 // brand before releasing an item. No product, offer or checkout reference is minted.
+import discovery from "../../src/services/catalogDiscovery.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
@@ -93,6 +94,23 @@ function score(query, title, brand, v) {
   // storefront in a free-text query. Never infer a product brand from it.
   const maker = words(brand || v.seller.name || "");
   if (!name.some(word => query.tokens.includes(word))) return 0;
+  // Use the same complete shade evidence as the primary. Keep provider
+  // availability in the response. A discovery result is never a quote.
+  if (query.general) {
+    const selected_options = (v.options ?? []).map(o => ({ name: o.name, value: o.label }));
+    const row = { title, brand: brand || v.seller.name, variants: [{ title: v.title, selected_options }] };
+    if (discovery.otherFormatOnly(query.raw, row.variants)) return 0;
+    if (query.coded) {
+      if (discovery.exactProductRank(query.raw, row) === 3) return 3;
+      // Keep a shorter title search usable when the listing has extra
+      // product words. Never remove a word from the requested shade.
+      const pos = query.raw.indexOf("#");
+      if (pos <= 0 || /#\d/u.test(title)) return 0;
+      const prefix = words(query.raw.slice(0, pos));
+      if (!prefix.some(w => name.includes(w)) || !prefix.every(w => name.includes(w) || maker.includes(w))) return 0;
+      return discovery.exactProductRank(title + " " + query.raw.slice(pos), row) === 3 ? 1 : 0;
+    }
+  }
   const labels = (v.options ?? []).map(o => o.label);
   // Selected option values are the authoritative choice. Marketing text
   // in a variant title must not override a conflicting size, model or shade.
@@ -129,6 +147,7 @@ export function matchCatalogProducts(products, {
   if (!tokens.length) return [];
   const anchors = (normalized.match(/#\d+[\p{L}\p{N}]*(?:\s+[\p{L}\p{M}]+)?|\d+\s*\/\s*\d+/gu) || [])
     .map(a => words(a).join(" "));
+  const lookup = { tokens, anchors, raw: normalized, general: discovery.generalCatalogEnabled(), coded: /#\d/u.test(normalized) };
   const groups = new Map();
   const ids = new Map();
   const observed_at = new Date().toISOString();
@@ -158,7 +177,7 @@ export function matchCatalogProducts(products, {
         continue;
       }
       ids.set(v.id, g);
-      const rank = score({ tokens, anchors }, p.title, p.brand, v);
+      const rank = score(lookup, p.title, p.brand, v);
       if (!rank) continue;
       // Merchants can sell two different products under an identical title.
       // Favor a matching handle in this store, but never hide the other PDP.

@@ -225,18 +225,29 @@ export function federatedCatalogSurface(legacy, {
           value = { success: true, products: [], has_more: false };
         }
       }
-      let storeFilter;
+      let scopedFilter, routeMissing = false;
       let primaryStatus = timeout ? "timeout" : discovery.seedStatus(value?.metadata) || "ok";
       if (!isSuccessful(value)) {
         if (!scoped) return value;
         const { reason, contract } = scopedVetoOutcome(value);
         const literal = reason === "store_empty" || reason === "store_rows";
-        if (literal && sellerHost && discovery.generalCatalogEnabled() && beautyStorefrontFilter) {
-          // Preserve the primary decision. Only an explicit store may be read,
-          // with the same constraints checked again on its own evidence.
-          storeFilter = row => beautyStorefrontFilter(row.item, contract, query);
+        const enabled = discovery.generalCatalogEnabled();
+        if (enabled && literal && beautyStorefrontFilter && (sellerHost || (brand && reason === "store_empty"))) {
+          // A brand-only literal miss uses only the already approved global
+          // catalog with exact brand matching. A store never falls through.
+          scopedFilter = row => beautyStorefrontFilter(row.item, contract, query);
           if (reason === "store_empty") primaryStatus = "not_found";
-        } else if (reason === "not_found" || reason === "store_empty") {
+        } else if (enabled && (reason === "product_miss" || reason === "route_missing")) {
+          routeMissing = reason === "route_missing";
+          primaryStatus = routeMissing ? "unavailable" : "not_found";
+          if (beautyStorefrontFilter) scopedFilter = row => beautyStorefrontFilter(row.item, null, query, true);
+        } else if (reason === "route_missing") {
+          throw Object.assign(new ToolValidationError("The catalog route was unavailable. Results are incomplete.",
+            "CATALOG_INCOMPLETE"), { retriable: false });
+        } else if (reason === "CATALOG_RECALL_FAILED") {
+          throw Object.assign(new ToolValidationError("The catalog could not retrieve products. Try again after a short delay.",
+            reason), { retriable: true });
+        } else if (reason === "not_found" || reason === "product_miss" || reason === "store_empty") {
           return { ...scopedAnswer(value, dialect), metadata: { discovery: {
             primary: "not_found", sources: {}, partial: false, returned: 0,
           } } };
@@ -249,7 +260,7 @@ export function federatedCatalogSurface(legacy, {
           throw Object.assign(new ToolValidationError(message, reason), { retriable: false });
         } else throw new PivotaCommerceError(reason);
       }
-      if (primaryStatus === "overloaded" || primaryStatus === "unavailable") {
+      if (primaryStatus === "overloaded" || (primaryStatus === "unavailable" && !routeMissing)) {
         if (scoped) throw new PivotaCommerceError("CATALOG_BUSY");
         return value;
       }
@@ -264,6 +275,7 @@ export function federatedCatalogSurface(legacy, {
       }
 
       const stillGranted = () => {
+        if ((scopedFilter || routeMissing) && !discovery.generalCatalogEnabled()) return false;
         const live = grantOf();
         return live && live.id === grant.id && live.shopify === grant.shopify && live.ranked === grant.ranked
           && (!shopify || !queryWithheld()) && (!affiliates || (env.RECALL_SOURCE_AFFILIATE === "on"
@@ -290,7 +302,7 @@ export function federatedCatalogSurface(legacy, {
             signal.throwIfAborted();
             const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit });
             sourceStatus[source] = "ok";
-            return storeFilter ? rows.filter(storeFilter) : rows;
+            return scopedFilter ? rows.filter(scopedFilter) : rows;
           } catch (error) { sourceStatus[source] = statusOf(error); return []; }
         };
         const referral = async () => {
@@ -311,7 +323,7 @@ export function federatedCatalogSurface(legacy, {
         return value;
       }
       const sources = outcome.sourceStatus || { supplemental: outcome.status };
-      const partial = primaryStatus === "timeout" || Object.values(sources).some(s => s !== "ok");
+      const partial = !["ok", "not_found"].includes(primaryStatus) || Object.values(sources).some(s => s !== "ok");
       const shopItems = [], links = [], seen = new Set();
       const prior = new Set(scoped ? [] : (value.products || value.results).map(row =>
         pageKeyOf(row?.destination_url || row?.product_url || row?.url)).filter(Boolean));

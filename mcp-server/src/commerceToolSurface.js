@@ -23,6 +23,7 @@ import { recentOrdersTool, listRecentOrders } from "./recentOrdersTool.js";
 import { readEnabled, readTool, READ_PRODUCT, readStorefrontProduct } from "./storefrontRead.js";
 import { ToolValidationError, marketNotSupportedError, marketNotSupportedWire, purchaseRefusalWire } from "./toolValidationError.js";
 import externalSeedLane from "../../src/services/externalSeedLane.js";
+import literalBeautyEvidence from "../../src/services/literalBeautyEvidence.js";
 import { carryPrimaryDecision } from "./catalogPrimaryDecision.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
@@ -350,7 +351,7 @@ function isCacheableSearchResult(value) {
 function cloneCachedValue(value, onCloneFailure) {
   if (value === null || typeof value !== "object") return value;
   try {
-    return structuredClone(value);
+    return literalBeautyEvidence.copy(value, structuredClone(value));
   } catch (err) {
     // Non-cloneable values are not something this cache should be holding, but degrade to the shared
     // reference rather than failing a caller's search. Logged because silently degrading here removes the
@@ -999,6 +1000,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // After the link and the hold, which read the rail: the partner's answer names no payment provider.
       if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized, { orderRead: true });
       // The door cache's price-freshness side channel survives the sanitizer (which rebuilds the value).
+      if (op.id === "search_catalog") literalBeautyEvidence.copy(result, sanitized);
       return priceVerificationFacts.withDoorEarliest(sanitized, priceVerificationFacts.doorEarliestOf(result));
     };
 
@@ -1047,7 +1049,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       } catch (err) {
         if (logger) logger.warn({ err: err?.message || String(err), tool: op.id }, "per-response search attribution failed");
       }
-      return changed ? sanitizeResult(value, { handoffAllowed: false }) : value;
+      return changed ? literalBeautyEvidence.copy(value, sanitizeResult(value, { handoffAllowed: false })) : value;
     };
     // The listed caller's evidence must never be served to or joined by a second caller.
     const recall = op.id === "search_catalog" && options.searchRows instanceof WeakMap;

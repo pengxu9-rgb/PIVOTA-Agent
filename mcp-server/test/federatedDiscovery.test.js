@@ -410,7 +410,7 @@ test("scoped native and projected misses are terminal, never a retry instruction
     const scoped = dialect === "mcp" ? { ...args, brand: "Example" }
       : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
         filters: { shops: ["store.example.com"] } } };
-    for (const metadata of [{ failure_class: "beauty_mainline_empty" }, { route_health: { upstream_status: "404" } }]) {
+    for (const metadata of [{ failure_class: "beauty_mainline_empty" }]) {
       const value = { success: false, status: "failed", products: [], metadata };
       const base = dialect === "mcp" ? value : carryPrimaryDecision(value, { ucp: { status: "success" }, products: [] });
       const f = fixture({ dialect, base });
@@ -438,16 +438,118 @@ test("terminal and degraded scoped responses keep their cause without returning 
   }
 });
 
-test("transport 400 and 404 are terminal for scoped reads while unscoped errors remain unchanged", async () => {
+test("routing off never converts a route failure into a completed miss or a new read", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  process.env[flag] = "0";
   for (const [status, code, expected] of [[400, "market_not_supported", "MARKET_NOT_SUPPORTED"],
-    [400, null, "INVALID_ARGUMENTS"], [404, null, "not_found"]]) {
+    [400, null, "INVALID_ARGUMENTS"], [404, null, "CATALOG_INCOMPLETE"]]) {
     const error = new PivotaCommerceError(status === 404 ? "NO_MERCHANT_OFFER" : "MERCHANT_UNAVAILABLE",
       { operation: "find_products_multi", upstream_status: status, upstream_code: code });
     const f = fixture({ base: async () => { throw error; } });
     const reply = f.run({ ...args, store_domain: "store.example.com" });
-    if (status === 404) assert.equal((await reply).metadata.discovery.primary, expected);
-    else await assert.rejects(reply, { code: expected, retriable: false });
+    await assert.rejects(reply, { code: expected, retriable: false });
     await assert.rejects(f.run(), e => e === error);
     assert.deepEqual(f.kinds(), ["base", "base"]);
   }
+});
+
+test("scoped 404 recovery respects source grants, route uncertainty and negative seller evidence", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  process.env[flag] = "1";
+  const store = { ...args, store_domain: "store.example.com" };
+  for (const code of ["MERCHANT_UNAVAILABLE", "NO_MERCHANT_OFFER"]) {
+    const base = async () => { throw new PivotaCommerceError(code, { operation: "find_products_multi", upstream_status: 404 }); };
+    const f = fixture({ base });
+    const hit = await f.run(store);
+    assert.deepEqual(f.kinds(), ["base", "policy", "store", "policy"]);
+    assert.equal(hit.metadata.discovery.partial, true);
+    assert.equal(hit.metadata.discovery.primary, "unavailable");
+    assert.equal(hit.shopify_catalog_results.length, 1);
+    const miss = fixture({ base, store: [] });
+    assert.equal((await miss.run(store)).metadata.discovery.partial, true);
+    const denied = fixture({ base, policy: { rows: [{ n: 1, allowed: false }] } });
+    assert.equal((await denied.run(store)).shopify_catalog_results, undefined);
+    assert.deepEqual(denied.kinds(), ["base", "policy"]);
+    const withheld = fixture({ base, withheld: true });
+    await assert.rejects(withheld.run(store));
+    assert.deepEqual(withheld.kinds(), ["base"]);
+  }
+  for (const base of [{ success: false, products: [], error_code: "PRODUCT_NOT_FOUND" },
+    { success: false, products: [], metadata: { route_health: { upstream_status: 404 } } }]) {
+    const f = fixture({ base });
+    const answer = await f.run({ ...args, brand: "Example" });
+    assert.deepEqual(f.kinds(), ["base", "global", "policy"]);
+    assert.equal(answer.metadata.discovery.partial, !base.error_code);
+    assert.equal(answer.shopify_catalog_results[0].brand, "Example");
+  }
+  for (const metadata of [{ strict_empty: true }, { search_quality_contract_applied: true },
+    { search_decision: { decision_locked: true } }, { fallback_attempted: true }]) {
+    const f = fixture({ base: { upstream_status: 404, products: [], metadata } });
+    await assert.rejects(f.run(store), { code: "CATALOG_INCOMPLETE" });
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+});
+
+test("explicit beauty recall failure is transient and never fans out", async () => {
+  const base = { success: false, status: "failed", products: [], metadata: { failure_class: "beauty_primary_recall_failed" } };
+  const f = fixture({ base });
+  await assert.rejects(f.run({ ...args, brand: "Example" }), { code: "CATALOG_RECALL_FAILED", retriable: true });
+  assert.deepEqual(f.kinds(), ["base"]);
+});
+
+test("scoped recall guidance survives wire shaping without exposing provider errors", async t => {
+  const { createRemoteMcpAdapter } = await import("../src/remoteMcpAdapter.js");
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  const base = { success: false, products: [], error: { code: "BEAUTY_PRIMARY_RECALL_FAILED", message: "private fixture" },
+    metadata: { failure_class: "beauty_primary_recall_failed" } };
+  const f = fixture({ base });
+  const adapter = createRemoteMcpAdapter(f.surface, { allowUnauthenticated: true });
+  for (const mode of ["1", "0"]) {
+    process.env[flag] = mode;
+    const out = await adapter.handleJsonRpc({ body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "search_catalog", arguments: { ...args, brand: "Example" } } } });
+    const result = out.body.result;
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /private fixture/);
+    const error = JSON.parse(result.content[0].text).error;
+    assert.equal(error.code, "CATALOG_RECALL_FAILED");
+    assert.equal(error.retriable, true);
+    if (mode === "1") assert.deepEqual(result.structuredContent.error, error);
+    else assert.equal(result.structuredContent, undefined);
+  }
+  assert.deepEqual(f.kinds(), ["base", "base"]);
+});
+
+test("404 cannot bypass access denial, explicit failure, exclusions or a missing source grant", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  process.env[flag] = "1";
+  const scoped = { ...args, store_domain: "store.example.com" };
+  const miss = { status: 404, products: [] };
+  for (const [changes, code] of [
+    [{ error_code: "CATALOG_ACCESS_DENIED" }, "CATALOG_ACCESS_DENIED"],
+    [{ metadata: { route_health: { upstream_status: 403 } } }, "CATALOG_ACCESS_DENIED"],
+    [{ error_code: "MARKET_NOT_SUPPORTED" }, "MARKET_NOT_SUPPORTED"],
+    [{ products: [data] }, "CATALOG_INCOMPLETE"],
+    [{ error: { code: "UNCLASSIFIED" } }, "CATALOG_INCOMPLETE"],
+    [{ safety: { risk_level: "warn" } }, "CATALOG_INCOMPLETE"],
+    [{ metadata: { external_seed_incomplete: true } }, "CATALOG_INCOMPLETE"],
+  ]) {
+    const f = fixture({ base: { ...miss, ...changes } });
+    await assert.rejects(f.run(scoped), { code });
+    assert.deepEqual(f.kinds(), ["base"]);
+  }
+  const unlisted = fixture({ base: miss, env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: "" } });
+  await assert.rejects(unlisted.run(scoped));
+  assert.deepEqual(unlisted.kinds(), []);
+  const revoked = fixture({ base: miss, store: () => { revoked.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS = ""; return [data]; } });
+  await assert.rejects(revoked.run(scoped));
+  assert.equal(revoked.kinds().includes("global"), false);
 });
