@@ -126,51 +126,70 @@ const finishLabel = /^(?:matte|soft matte|velvet matte|high shine|satin|glossy|s
 const measure = '\\d+(?:\\.\\d+)? ?(?:ml|g|(?:fl ?)?oz|kg|cm|mm|l|lbs?)';
 const measureLabel = new RegExp('^' + measure + '(?: (?:' + measure + ')){0,2}$');
 const singleUnit = /^(?:1 pack|(?:pack|set) of 1)$/;
-const footwear = /^(?:runner|shoe|shoes|sneakers?|boots?|loafers?|sandals?|trainer|trainers)$/;
 const width = /^(?:narrow|regular|wide|extra wide)$/;
-const cosmetic = /^(?:lipstick|lip|blush|tint|serum|foundation|powder|gloss|eyeliner|eyeshadow|palette|polish|concealer|mascara|balm|liner|makeup|rouge|highlighter|lips|bronzer|lipgloss|eyebrow|brow|eyelash|primer|beauty|nail|shadow|skincare|cream|cushion|contour|corrector|pigment|blusher|lacquer|lipliner|stain|luminizer|sunscreen|shade|pencil|dye|kohl|shadowstick|pomade|kajal)$/;
-
-function shadeProduct(title) {
-  return title.some(word => cosmetic.test(word)) ||
-    /\b(?:hair|brow|lash|cheek|nail|skin|beard) (?:colou?r|gel|paint|stain|tint|glaze)\b/.test(title.join(' '));
+// Only use the product phrase preceding the code for shade context.
+// A brand, modifier or later option must not classify the whole listing.
+const shadeKind = /^(?:lipstick|blush|tint|serum|foundation|powder|gloss|eyeliner|eyeshadow|palette|polish|concealer|mascara|balm|liner|makeup|rouge|highlighter|bronzer|lipgloss|primer|shadow|skincare|cream|cushion|contour|corrector|pigment|blusher|lacquer|lipliner|stain|luminizer|sunscreen|shade|kohl|shadowstick|kajal)$/;
+const shadePhrase = /\b(?:eye|lip|hair|brow|lash|cheek|nail|skin|beard|kohl|eyebrow) (?:pencil|dye|colou?r|gel|paint|stain|tint|glaze)$/;
+function shadeProduct(title, code) {
+  const name = code ? title.slice(0, title.indexOf(code)) : title;
+  return shadeKind.test(name.at(-1)) || shadePhrase.test(name.join(' '));
 }
 
-// Bare color evidence is independent of a print or model only for
-// identified goods. An unknown product type is not a positive signal.
-const modelKind = /^(?:tees?|shirts?|hoodies?|jackets?|dress(?:es)?|pants|jeans|socks?|sweaters?|hats?|coats?|bags?|backpacks?|totes?|duffels?|wallets?|suitcases?|chairs?|sofas?|desks?|tables?|lamps?|mugs?|cups?|bottles?|tumblers?|headphones|earbuds|speakers?|laptops?|phones?|keyboards?|cameras?|cars?|toys?|helmets?|watches|watch|bikes?|bicycles?)$/;
-
-function knownModel(title) {
-  return !shadeProduct(title) && (title.some(w => modelKind.test(w) || footwear.test(w)) ||
-    /\b(?:record|media|cd|dvd) player\b/.test(title.join(' ')));
+// Normalize the complete size, including the audience/fit. Separators
+// in "Petite / L" and "X-Large" never turn those into a plain L.
+const fit = /^(?:youth|kids?|junior|petite|tall|plus|adult|baby|toddler|women|men|slim|regular)$/;
+const plainSizes = new Map([['small', 's'], ['medium', 'm'], ['large', 'l']]);
+function sizeKey(text) {
+  if (/^(?:standard|mini|(?:one|full|travel|value) size)$/.test(text)) return text;
+  if (!/(?:^| )(?:small|medium|large|x{0,5}[sl]|m|[2-6]x[sl])$/.test(text)) return '';
+  const parts = text.split(' ');
+  const group = fit.test(parts[0]) ? parts.shift() + ' ' : '';
+  const last = parts.pop();
+  const size = plainSizes.get(last) || last;
+  if (!/^(?:x{0,5}[sl]|m|[2-6]x[sl])$/.test(size)) return '';
+  if (!parts.every(p => /^(extra|x{1,5})$/.test(p))) return '';
+  const prefix = parts.join('').replace(/extra/g, 'x');
+  if (prefix && (!/^x{1,5}$/.test(prefix) || !/^[ls]$/.test(size))) return '';
+  return group + prefix + size.replace(/^([2-6])x/, (_, n) => 'x'.repeat(Number(n)));
 }
 
-const clothing = /^(?:tees?|shirts?|hoodies?|jackets?|dress(?:es)?|pants|jeans|socks?|sweaters?|hats?|coats?)$/;
-const clothingSize = /^(?:small|medium|large|xx?s|[sml]|xx?l)$/;
-const sizeQualifier = /^(?:mini|(?:one|full|travel|value) size)$/;
+const widthValue = /^(?:narrow|regular|wide|extra wide|medium|[2-6]e|[abcde]{1,3})$/;
+const dimensionsLabel = /^\d+(?:\.\d+)?(?: ?x ?\d+(?:\.\d+)?){1,2}$/;
+const colorRole = /^(?:colou?r|shade)$/;
+const ambiguousFinish = /^(?:cream|velvet|metallic)$/;
 
-// Consume full qualifiers from the right, longest first. Preserve the
-// entire remaining shade, including "Light Medium" and "Rose Gold".
-function qualifiers(tokens, product = []) {
-  const shoes = product.some(w => footwear.test(w));
-  const apparel = product.some(w => clothing.test(w)) && !shadeProduct(product);
+// Parse full suffixes longest first. Only infer a finish from an
+// ambiguous product name when a code + shade or explicit request
+// separates it from the base ("Lip Cream" vs "Fig Velvet").
+function qualifiers(tokens, { role = '', productName = false, shade = false } = {}) {
   const facets = {};
   let end = tokens.length;
+  const color = colorRole.test(role);
   while (end > 0) {
     let found = false;
-    // In a coded shirt title, the L after the print number is Large.
-    // Treating the preceding code as liters masks every size conflict.
-    const start = apparel && clothingSize.test(tokens[end - 1]) ? end - 1 : Math.max(0, end - 3);
-    for (let i = start; i < end; i++) {
+    for (let i = Math.max(0, end - 5); i < end; i++) {
       const tail = tokens.slice(i, end).join(' ');
-      let kind;
-      if (sizeQualifier.test(tail) || (apparel && clothingSize.test(tail))) kind = 'size';
-      else if (finishLabel.test(tail)) kind = 'finish';
-      else if (shoes && width.test(tail)) kind = 'width';
-      else if (measureLabel.test(tail) || (shoes && /^(?:us|eu|uk) [1-9]\d?(?:\.\d+)?$/.test(tail))) kind = 'measure';
+      const size = sizeKey(tail);
+      const finish = tail.replace(/ finish$/, '');
+      let kind, key = tail;
+      if (role === 'width' && widthValue.test(tail)) kind = 'width';
+      // Some merchants place a size after the color in a single field.
+      // Compare that complete suffix too, without truncating shade names.
+      else if (size && (!color || i > 0) && role !== 'finish' &&
+          !(tail === 'medium' && tokens[i - 1] === 'light')) {
+        kind = 'size';
+        key = size;
+      } else if (finishLabel.test(finish) && (!color || (shade && i > 0)) && !sizeRole.test(role)) {
+        if (productName && ambiguousFinish.test(tail) && !shade) continue;
+        kind = 'finish';
+        key = finish;
+      } else if (width.test(tail) && !color) kind = 'width';
+      else if (measureLabel.test(tail) || /^(?:us|eu|uk) [1-9]\d?(?:\.\d+)?$/.test(tail)) kind = 'measure';
       else continue;
       if (kind !== 'measure') {
-        if (facets[kind] && facets[kind] !== tail) facets.conflict = true;
-        facets[kind] = tail;
+        if (facets[kind] && facets[kind] !== key) facets.conflict = true;
+        facets[kind] = key;
       }
       end = i;
       found = true;
@@ -181,15 +200,31 @@ function qualifiers(tokens, product = []) {
   return { facets, end };
 }
 
-function conflictingQualifiers(title, labels) {
-  const requested = qualifiers(title, title).facets;
-  if (requested.conflict) return true;
-  if (!Object.keys(requested).length) return false;
-  return labels.some(label => typeof label === 'string' && label.length <= 512 &&
-    variantPieces(label.normalize('NFKC').trim(), '').some(piece => {
-      const actual = qualifiers(terms(piece), title).facets;
-      return actual.conflict || Object.keys(requested).some(key => actual[key] && actual[key] !== requested[key]);
-    }));
+function offeredFacets(variant, labels, shade) {
+  const options = variant?.variant_attributes?.selected_options ?? variant?.selected_options;
+  const result = {};
+  for (const [i, label] of labels.entries()) {
+    if (typeof label !== 'string' || label.length > 512) continue;
+    const role = optionRole(options, i);
+    const pieces = variantPieces(label.normalize('NFKC').trim(), role);
+    for (const piece of pieces) {
+      const words = terms(piece);
+      const { facets } = qualifiers(words, { role, shade });
+      // A real Size field must not silently agree with an explicit size
+      // by virtue of carrying a placeholder or a suffix of another size.
+      if (role === 'size' && words.join(' ') === 'default title') facets.size = 'unknown';
+      for (const [key, value] of Object.entries(facets)) {
+        if (result[key] && result[key] !== value) result.conflict = true;
+        result[key] = value;
+      }
+    }
+  }
+  return result;
+}
+
+function disagrees(requested, offered) {
+  return requested.conflict || offered.conflict ||
+    Object.keys(requested).some(key => offered[key] && offered[key] !== requested[key]);
 }
 
 // A variant title may combine a real shade with a selling format. Keep
@@ -201,7 +236,9 @@ function optionRole(options, i) {
 }
 
 function variantPieces(value, role) {
-  const parts = role && !/^(?:shade|colou?r)$/.test(role) ? [value] : value.split(/\s*[/|]\s*|\s+[-–—]\s+/u);
+  const combined = value.replace(/\b(\p{L}+)\s*[/|]\s*(?=(?:x{0,5}[sml]|small|medium|large|extra|x[- ])\b)/giu,
+    (full, word) => fit.test(word.toLowerCase()) ? word + ' ' : full);
+  const parts = role && !colorRole.test(role) ? [combined] : combined.split(/\s*[/|]\s*|\s+[-–—]\s+/u);
   return parts.flatMap(piece => {
     const suffix = /^(.+?)\s+\(?((?:deluxe )?sample|refill|(?:pack|set) of [1-9]\d*|[1-9]\d*[ -]pack)\)?$/iu.exec(piece);
     return suffix && !formatLabel.test(terms(piece).join(' ')) ? [suffix[1], suffix[2]] : [piece];
@@ -255,7 +292,7 @@ function relatedFormatCandidate(query, row) {
 function sizeOnly(value, role) {
   if (value.includes('#')) return false;
   const text = terms(value).join(' ');
-  return sizeLabel.test(text) || measureLabel.test(text) ||
+  return sizeLabel.test(text) || !!sizeKey(text) || measureLabel.test(text) || dimensionsLabel.test(text) ||
     (sizeRole.test(role) && /^[1-9]\d*(?:\.\d+)?$/.test(text));
 }
 
@@ -264,6 +301,7 @@ function sizeOnly(value, role) {
 function titleSuffix(text) {
   // A standalone Medium can be part of a shade such as Light Medium.
   // Neither shade words nor unmatched numbers are removable suffixes.
+  if (/^(?:standard|small|medium|large|x{0,5}[sml])(?: |$)/.test(text)) return false;
   return formatLabel.test(text) || (text.length > 0 && qualifiers(text.split(' ')).end === 0);
 }
 
@@ -286,7 +324,8 @@ function matchesTitleShade(value, role, code, title) {
   const pos = title.indexOf(code);
   const after = title.slice(pos + 1);
   const label = name.join(' ');
-  const modelOptions = knownModel(title) && qualifiers(after, title).end === 0;
+  const suffix = qualifiers(after);
+  const modelOptions = !shadeProduct(title, code) && suffix.end === 0 && !suffix.facets.finish;
   if (after.length && !modelOptions) {
     if (label === after.join(' ')) return true;
     // An explicit finish may follow the full shade. Other trailing words
@@ -294,14 +333,14 @@ function matchesTitleShade(value, role, code, title) {
     return name.every((word, i) => after[i] === word) &&
       titleSuffix(after.slice(name.length).join(' '));
   }
-  if (shadeProduct(title)) {
+  if (shadeProduct(title, code)) {
     const before = title.slice(0, pos);
-    while (cosmetic.test(before.at(-1))) before.pop();
+    while (shadeKind.test(before.at(-1))) before.pop();
     if (before.length && before.join(' ') === label) return true;
     return numbered;
   }
   // A model or print number is independent of a clothing or hardware color.
-  return numbered || (modelOptions && /^colou?r$/.test(role) && !width.test(label) && !finishLabel.test(label) &&
+  return numbered || (modelOptions && /^colou?r$/.test(role) && !width.test(label) && !sizeKey(label) &&
     !sizeLabel.test(label) && !formatLabel.test(label));
 }
 
@@ -318,10 +357,29 @@ function contradictsMeasure(requested, labels) {
     requested.some(([u, n]) => unit === u && n !== amount)));
 }
 
-function conflictingVariantOptions(query, variant) {
+function conflictingVariantOptions(query, variant, listingTitle) {
   const title = terms(query);
   const labels = optionLabels(variant);
-  return contradictsMeasure(measures(title.join(' ')), labels) || conflictingQualifiers(title, labels);
+  const name = terms(listingTitle).join(' ');
+  const requested = qualifiers(title, { productName: (' ' + title.join(' ')).endsWith(' ' + name) }).facets;
+  return contradictsMeasure(measures(title.join(' ')), labels) ||
+    (Object.keys(requested).length > 0 && disagrees(requested, offeredFacets(variant, labels, false)));
+}
+
+// Accept aliases such as L and Large only with an exact product prefix
+// and explicit size evidence on this SKU. Never substitute query words.
+function matchesSizeSuffix(query, title, brand, variant) {
+  const words = terms(query);
+  const product = terms(title);
+  if (!product.length || !eligibleVariant(variant)) return false;
+  for (const base of [product, [...terms(brand), ...product]]) {
+    if (words.length <= base.length || !base.every((w, i) => words[i] === w)) continue;
+    const requested = sizeKey(words.slice(base.length).join(' '));
+    if (!requested) continue;
+    const supplied = offeredFacets(variant, optionLabels(variant), false);
+    return !supplied.conflict && supplied.size === requested;
+  }
+  return false;
 }
 
 function sellingSuffix(tokens) {
@@ -337,14 +395,17 @@ function sellingSuffix(tokens) {
 function titleVariantRank(variant, labels, code, title, needsOption = false, required = '') {
   const attrs = variant?.variant_attributes ?? variant;
   const options = attrs.selected_options ?? variant.selected_options;
-  if (contradictsMeasure(measures(title.join(' ')), labels) || conflictingQualifiers(title, labels)) return 0;
+  const shade = shadeProduct(title, code);
+  const after = title.slice(title.indexOf(code) + 1);
+  const requested = qualifiers(after, { productName: !required, shade: shade && after.length > 1 }).facets;
+  const offered = offeredFacets(variant, labels, shade);
+  if (contradictsMeasure(measures(after.join(' ')), labels) || disagrees(requested, offered)) return 0;
   if (required) {
     const amounts = measures(required);
     const supplied = labels.flatMap(value => measures(terms(value).join(' ')));
     if (!amounts.every(([u, n]) => supplied.some(([unit, amount]) => unit === u && amount === n))) return 0;
-    const facets = qualifiers(terms(required), title).facets;
-    const observed = labels.map(value => qualifiers(terms(value), title).facets);
-    if (!Object.keys(facets).every(key => observed.some(candidate => candidate[key] === facets[key]))) return 0;
+    const facets = qualifiers(terms(required)).facets;
+    if (!Object.keys(facets).every(key => offered[key] === facets[key])) return 0;
     if (!amounts.length && !Object.keys(facets).length &&
         !labels.some(value => (' ' + terms(value).join(' ') + ' ').includes(' ' + required + ' '))) return 0;
   }
@@ -364,16 +425,20 @@ function titleVariantRank(variant, labels, code, title, needsOption = false, req
       hasNumber = true;
       continue;
     }
+    // Non-shade attributes do not need to repeat a model number.
+    // Refuse malformed codes and alternative formats in those fields.
+    if (!shade && /^(?:fabric|material|scent|frame colou?r)$/.test(role) &&
+        /^[\p{L}\p{M} -]+$/u.test(value) && !formatLabel.test(terms(value).join(' '))) continue;
     let pieces = variantPieces(value, role);
     const sized = !role && pieces.some(piece => sizeOnly(piece, ''));
     // A structured color can contain several tones. Never split it into
     // independent options or let it supply a size, width or second code.
-    const compound = !role && pieces.length > 1 && knownModel(title);
+    const compound = !role && pieces.length > 1 && !shade;
     if (/^(?:shade|colou?r)$/.test(role) || sized || compound) {
       const tones = pieces.filter(piece => {
         const text = terms(piece).join(' ');
         return /^\p{L}[\p{L}\p{M} ]*$/u.test(text) && !sizeLabel.test(text) &&
-          !finishLabel.test(text) && !width.test(text) && !formatLabel.test(text);
+          (!finishLabel.test(text) || colorRole.test(role)) && !sizeKey(text) && !width.test(text) && !formatLabel.test(text);
       });
       const suffixedFormat = /\([^()]*\)$/.test(value) && formatLabel.test(terms(pieces.at(-1)).join(' '));
       if (role && pieces.length > 1 && tones.length !== pieces.length && !suffixedFormat) return 0;
@@ -389,18 +454,19 @@ function titleVariantRank(variant, labels, code, title, needsOption = false, req
         if (!(' ' + title.join(' ') + ' ').includes(' ' + text + ' ')) rank = 1;
         continue;
       }
-      if (!role && !piece.includes('#') && qualifiers(terms(piece), title).end === 0) continue;
+      if (!role && !piece.includes('#') && qualifiers(terms(piece)).end === 0) continue;
       if ((!role || sizeRole.test(role)) && piece.split(/[/|]/).every(v => sizeOnly(v, role))) continue;
       if ((!role || role === 'finish') && finishLabel.test(text) && !piece.includes('#')) continue;
-      if ((!role || role === 'width') && width.test(text) && !piece.includes('#') && title.some(w => footwear.test(w))) continue;
-      const colorRole = (sized || compound) && !shadeProduct(title) ? 'color' : role;
+      if (role === 'width' && widthValue.test(text) && !piece.includes('#')) continue;
+      if (!shade && role === 'finish' && !requested.finish && /^[\p{L}\p{M} -]+$/u.test(piece) && !formatLabel.test(text)) continue;
+      const effectiveRole = (sized || compound) && !shade ? 'color' : role;
       // Try the complete label first. Stripping "Medium" from "Light Medium"
       // would otherwise manufacture a conflict on an exact variant.
       if (role === 'finish' || sizeRole.test(role) || hasShade) return 0;
       let label = piece;
-      if (!matchesTitleShade(label, colorRole, code, title)) {
+      if (!matchesTitleShade(label, effectiveRole, code, title)) {
         label = withoutSizeSuffix(piece);
-        if (label === piece || !matchesTitleShade(label, colorRole, code, title)) return 0;
+        if (label === piece || !matchesTitleShade(label, effectiveRole, code, title)) return 0;
       }
       const tokens = shadeTokens(label);
       if (tokens.includes(code)) hasNumber = true;
@@ -430,9 +496,10 @@ function exactProductRank(query, row) {
   const whole = bases.some(tokens => tokens.join(' ') === key);
   if (whole && !codes.length) {
     const dimensions = measures(key);
-    if (variants.length && (dimensions.length || Object.keys(qualifiers(q, title).facets).length)) {
+    const requested = qualifiers(title, { productName: true }).facets;
+    if (variants.length && (dimensions.length || Object.keys(requested).length)) {
       const compatible = variants.filter(v => eligibleVariant(v) && !contradictsMeasure(dimensions, optionLabels(v)) &&
-        !conflictingQualifiers(q, optionLabels(v)));
+        !disagrees(requested, offeredFacets(v, optionLabels(v), false)));
       if (!compatible.length) return 0;
       return otherFormatOnly(query, compatible) ? 1 : 3;
     }
@@ -459,7 +526,10 @@ function exactProductRank(query, row) {
       // numbered product. The listing supplies the shade, the SKU the suffix.
       if (title.includes(code)) {
         const suffix = bases.map(base => q.length > base.length && q.slice(0, base.length).join(' ') === base.join(' ')
-          ? q.slice(base.length).join(' ') : '').find(value => titleSuffix(value) || (value && qualifiers(terms(value), title).end === 0));
+          ? q.slice(base.length).join(' ') : '').find(value => titleSuffix(value) || (value &&
+            (qualifiers(terms(value)).end === 0 || rawLabels.some((label, i) =>
+              colorRole.test(optionRole(v.variant_attributes?.selected_options ?? v.selected_options, i)) &&
+              terms(label).join(' ') === value))));
         if (suffix && titleVariantRank(v, rawLabels, code, [...title, ...terms(suffix)], false, suffix) === 3) return 3;
         continue;
       }
@@ -477,6 +547,8 @@ function exactProductRank(query, row) {
       }
       continue;
     }
+    if (conflictingVariantOptions(query, v, title.join(' '))) continue;
+    if (matchesSizeSuffix(query, title.join(' '), brand.join(' '), v) && !otherFormatOnly(query, [v])) return 3;
     const labels = rawLabels.map(terms).filter(tokens => tokens.length);
     if (whole || labels.some(option => bases.some(tokens => [...tokens, ...option].join(' ') === key)) ||
         (labels.length && bases.some(tokens => [...tokens, ...labels.flat()].join(' ') === key))) return 3;
@@ -610,5 +682,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, conflictingVariantOptions, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };
