@@ -246,7 +246,10 @@ const printedSize = value => value.replace(/\s*\/\s*/g, ' ')
 const pack = value => value.replace(/^(?:pack of (\d+)|(\d+)[ -]pack)$/, (_, a,b) => (a || b) + ' pack');
 const clothing = /^(?:(?:youth|petite|tall) )?(?:x{0,3}[sl]|m|mini|full size|travel size|value size)$/;
 const shoe = /^(?:(us|uk|eu) )?(\d+(?:\.\d+)?)$/;
-const colors = /^(?:(?:dark|light|deep|pale|bright) )?(?:red|blue|green|black|white|grey|gray|pink|yellow|purple|brown|orange|plum|berry|fig|gold|silver|cream|metallic|navy|beige|rose gold)$/;
+// Normalize the display comparison on copies only. A spelling or a
+// broader color family is never sufficient to identify a seller SKU.
+const displayColor = value => value.replace(/\bgrey\b/g, 'gray');
+const colors = /^(?:(?:dark|light|deep|pale|bright) )?(?:red|blue|green|black|white|gray|pink|yellow|purple|brown|orange|plum|berry|fig|gold|silver|cream|metallic|navy|beige|rose gold)$/;
 const formats = /^(?:\d+ pack|set of \d+|refill|deluxe sample)$/;
 
 function listingConflict(query, product, variant) {
@@ -254,10 +257,17 @@ function listingConflict(query, product, variant) {
   if (!req?.text || /\b(?:or|either)\b/.test(req.text)) return false;
   const values = optionsOf(variant).filter(o => o.name && o.value);
   if (!values.length) return false;
-  let text = req.text.replace(/^in (?:the )?/, '');
+  let text = displayColor(req.text.replace(/^in (?:the )?/, ''));
+  // These name a product claim, not a value, unless this listing prints
+  // one as a value. Judge the rest of the request.
+  if (!values.some(o => /\b(?:colou?r changing|size inclusive)\b/.test(o.value))) text = text.replace(/(?:^| )(?:colou?r changing|size inclusive)(?= |$)/g, '').trim();
   // Peel off complete, agreeing values before examining a second axis.
   // A partial name such as "Large" inside "X-Large" is never consumed.
-  const options = values.map(o => o.name === 'number' && /^\d+$/.test(o.value) ? { ...o, value: '#' + o.value } : o);
+  // The request is respelled whatever it names, so respell every value too.
+  const options = values.map(o => {
+    if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
+    return { ...o, value: displayColor(o.value) };
+  });
   const scoped = req.axis ? options.filter(o => o.name === req.axis) : options;
   const parsed = consume(text, scoped);
   if (!parsed.rest || parsed.overlap) return false;
@@ -269,6 +279,9 @@ function listingConflict(query, product, variant) {
     const suffixes = scoped.flatMap(o => [...forms(o)]).filter(v => text.endsWith(' ' + v));
     if (suffixes.length === 1) text = text.slice(0, -suffixes[0].length).trimEnd();
   }
+  // A bare model year is not a requested numeric shoe size, unless this
+  // listing prints four-digit values, such as a 1632 coin cell.
+  if (!req.axis && /^(?:19|20)\d{2}$/.test(text) && !scoped.some(o => /^\d{4}$/.test(o.value))) return false;
   const label = /^(size|shoe size|width|shade|colou?r|finish|style|type|material|scent|fabric|volume|weight|capacity) (.+)$/.exec(text);
   const axis = req.axis || (label && role(label[1]));
   if (label && !req.axis) text = label[2];
@@ -284,6 +297,7 @@ function listingConflict(query, product, variant) {
     if (axis && axis !== name && !(axis === 'size' && isSize)) return false;
     if (forms(o).has(text) || ambiguousValue(text, o) || value === text) return false;
     if (isSize && size === printedSize(value)) return false;
+    if (isSize && /^one[ -]size(?: fits all)?$/.test(value) && clothing.test(size)) return false;
     if (measuredRole.test(name) && measurement) {
       return measurePair(value).some(([n, unit]) => unit === measurement[1] && Number(n) !== Number(measurement[0]));
     }
@@ -301,6 +315,10 @@ function listingConflict(query, product, variant) {
     }
     if (/^(?:style|type|format|pack)$/.test(name) && formats.test(pack(text))) return pack(value) !== pack(text);
     if (/^(?:shade|color)$/.test(name) && color) {
+      // A broad blue request and a navy listing are compatible for
+      // display. Specific hues and different printed codes still conflict.
+      const printedColor = value.replace(/^#\d+ /, '').replace(/ #\d+$/, '');
+      if ((color === 'blue' && printedColor === 'navy') || (color === 'navy' && printedColor === 'blue')) return false;
       return !(' ' + value + ' ').includes(' ' + color + ' ');
     }
     if (axis) return !text.startsWith(value + ' ') && !value.startsWith(text + ' ');
