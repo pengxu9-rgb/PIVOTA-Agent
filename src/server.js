@@ -12964,8 +12964,13 @@ function projectSearchTransportVariant(variant) {
   ]);
 }
 
-function projectSearchTransportProduct(product, stats = null) {
+function projectSearchTransportProduct(product, stats = null, query = '') {
   if (!product || typeof product !== 'object' || Array.isArray(product)) return product;
+  // Under general search, a variant the buyer named outlasts the caps below.
+  const kept = generalCatalogEnabled()
+    ? catalogVariantProjection.cappedVariants(query, product, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_VARIANTS_PER_PRODUCT,
+      FIND_PRODUCTS_MULTI_TRANSPORT_MAX_OFFERS_PER_PRODUCT)
+    : null;
   const projected = copyDefinedFields({}, product, [
     'id',
     'product_id',
@@ -13096,8 +13101,8 @@ function projectSearchTransportProduct(product, stats = null) {
   }
 
   if (Array.isArray(product.variants)) {
-    projected.variants = product.variants
-      .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_VARIANTS_PER_PRODUCT)
+    projected.variants = (kept ? kept.variants : product.variants
+      .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_VARIANTS_PER_PRODUCT))
       .map(projectSearchTransportVariant);
     projected.variants_count = product.variants.length;
     if (generalCatalogEnabled()) {
@@ -13109,8 +13114,8 @@ function projectSearchTransportProduct(product, stats = null) {
     }
   }
   if (Array.isArray(product.offers)) {
-    projected.offers = product.offers
-      .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_OFFERS_PER_PRODUCT)
+    projected.offers = (kept ? kept.offers : product.offers
+      .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_OFFERS_PER_PRODUCT))
       .map(projectSearchTransportOffer);
     projected.offers_count = Number(product.offers_count || product.offer_count || product.offers.length) || product.offers.length;
     if (stats && product.offers.length > projected.offers.length) {
@@ -13468,7 +13473,7 @@ function refineBeautyFindProductsMultiResponseBody(responseBody, queryText = '')
   return responseBody;
 }
 
-function projectFindProductsMultiTransportResponse(rawResponseBody, { operation = null, search = null } = {}) {
+function projectFindProductsMultiTransportResponse(rawResponseBody, { operation = null, search = null, query = '' } = {}) {
   if (
     String(operation || '').trim() !== 'find_products_multi' ||
     !rawResponseBody ||
@@ -13483,7 +13488,7 @@ function projectFindProductsMultiTransportResponse(rawResponseBody, { operation 
   const stats = { trimmed_offers: 0, trimmed_variants: 0 };
   const products = responseBody.products
     .map((product) => promoteVisibleSimilarProductSigId(product))
-    .map((product) => projectSearchTransportProduct(product, stats));
+    .map((product) => projectSearchTransportProduct(product, stats, query));
   const metadata =
     responseBody.metadata && typeof responseBody.metadata === 'object' && !Array.isArray(responseBody.metadata)
       ? responseBody.metadata
@@ -56775,7 +56780,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       ? await maybeOverlayLiveSearchPriceRaw(enrichedWithBeautyExpert, recallSearch)
       : enrichedWithBeautyExpert;
     return res.status(response.status).json(
-      projectFindProductsMultiTransportResponse(recallPage, { operation, search: queryParams }),
+      projectFindProductsMultiTransportResponse(recallPage, { operation, search: queryParams,
+        query: String(rawUserQuery || '').trim() }),
     );
 
 	  } catch (err) {
@@ -56894,7 +56900,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               : [],
           });
           return res.status(200).json(
-          projectFindProductsMultiTransportResponse(diagnosedWithBeautyExpert, { operation, search: queryParams }),
+          projectFindProductsMultiTransportResponse(diagnosedWithBeautyExpert, { operation, search: queryParams,
+            query: String(rawUserQuery || '').trim() }),
         );
 	    }
 	    if (err.response) {

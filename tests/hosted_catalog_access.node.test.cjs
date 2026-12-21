@@ -310,3 +310,20 @@ test('a signed-in buyer who names a color and size gets that one stored option, 
     });
   }
 });
+
+test('the option a signed-in buyer names stays on the card past the first 8 variants', async t => {
+  const { over_the_display_cap: product } = require('./fixtures/search_listed_options_v2.json');
+  delete process.env.RECALL_SERVE_AGENT_IDS;
+  loopback(t, '1', '0');
+  nock('https://backend.example').persist().post('/agent/v2/products/search').query(true)
+    .reply(200, { status: 'success', success: true, products: [product], total: 1 });
+  const result = await rpc(grant(other), 'Harbor Tee Shade 13 M');
+  nock.cleanAll();
+  assert.equal(result.metadata?.search_decision?.catalog_match, 'named');
+  const row = result.products.find(p => p.title === 'Harbor Tee');
+  assert.equal(row.variants.length, 8);
+  assert.equal(row.variants[0].variant_id, product.variants[0].variant_id);
+  assert.deepEqual(row.variants.at(-1).selected_options, [{ name: 'Color', value: 'Shade 13' }, { name: 'Size', value: 'M' }]);
+  assert.equal(row.variants.at(-1).variant_id, '41000000000026');
+  assert.equal(row.offers.at(-1).variant_id, '41000000000026');
+});

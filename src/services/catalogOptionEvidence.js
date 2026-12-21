@@ -300,6 +300,19 @@ function listedChoice(query, product) {
   return { ...seen.row, selected_options: seen.selected_options };
 }
 
+// The row the buyer's words name, by the shop's own list or by a complete set
+// of rows, whatever its stock. Null when the words leave any doubt.
+function namedOption(query, product) {
+  if (!query || !product || !Array.isArray(product.variants)) return null;
+  const facts = { title: product.title || product.canonical_title || product.name,
+    brand: product.brand || product.vendor, model: product.model };
+  const listed = listedChoice(query, { ...product, ...facts });
+  if (listed) return product.variants.find(v => (v.variant_id ?? v.id) === (listed.variant_id ?? listed.id)) ?? null;
+  if (coverage(product, { native: true }) !== 'complete') return null;
+  return assess(query, { ...facts, variants: product.variants, options: product.options,
+    variant_count: product.variant_count, variants_page_info: product.variants_page_info })?.choice ?? null;
+}
+
 // Whether this listing's own values account for all of the buyer's extra
 // words. For display only. It is not a witness or a choice.
 function listingAgrees(query, product, variant) {
@@ -416,4 +429,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, listedOptions, listedChoice, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };

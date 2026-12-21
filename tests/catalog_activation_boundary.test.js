@@ -39,6 +39,36 @@ test('the shop option list reaches a served row only on the enabled route, and n
   expect(out.snapshot_id).toBeUndefined();
 });
 
+test('a capped card keeps the variant the buyer named, and its price, in the last place', () => {
+  const { over_the_display_cap: product } = require('./fixtures/search_listed_options_v2.json');
+  const query = 'Harbor Tee Shade 13 M', named = '41000000000026';
+  const ids = out => out.variants.map(v => v.variant_id);
+  const offerIds = out => out.offers.map(o => o.variant_id);
+  const first = product.variants.slice(0, 8).map(v => v.variant_id);
+  process.env[key]='0';
+  expect(ids(projectSearchTransportProduct(product, null, query))).toEqual(first);
+  process.env[key]='1';
+  const out = projectSearchTransportProduct(product, null, query);
+  expect(ids(out)).toEqual([...first.slice(0, 7), named]);
+  expect(out.variants[7].selected_options).toEqual([{name:'Color',value:'Shade 13'},{name:'Size',value:'M'}]);
+  expect(offerIds(out)).toEqual([...product.offers.slice(0, 2).map(o => o.variant_id), named]);
+  expect(out.offers[2].price).toBe('24.0');
+  expect(out.variants_count).toBe(30);
+  // No query, no named variant, or one already on the card: the first 8, as before.
+  for (const q of ['', 'Harbor Tee', 'Harbor Tee Shade 13', 'Harbor Tee Shade 02 M']) {
+    expect(ids(projectSearchTransportProduct(product, null, q))).toEqual(first);
+  }
+  // A complete set of rows names one too, and the card still says rows are missing.
+  const snapshot_id = 'c'.repeat(64);
+  const rows = Array.from({ length: 10 }, (_, i) => ({ variant_id: 'v' + i, snapshot_id,
+    variant_attributes: { selected_options: [{ name: 'Size', value: String(30 + i) }] } }));
+  const counted = projectSearchTransportProduct({ product_id: 'p', title: 'Jeans', snapshot_id, variant_count: 10,
+    variants: rows }, null, 'Jeans 39');
+  expect(ids(counted)).toEqual(['v0','v1','v2','v3','v4','v5','v6','v9']);
+  expect(counted.variants_incomplete).toBe(true);
+  expect(counted.snapshot_id).toBeUndefined();
+});
+
 test('under a live deadline the seed read bounds pool acquisition and query together', async () => {
   db.remainingDbDeadlineMs.mockReturnValue(800);
   db.queryWithBudget.mockResolvedValue({rows:[]});

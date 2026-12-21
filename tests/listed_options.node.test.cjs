@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fixture = require('./fixtures/search_listed_options_v2.json');
 const evidence = require('../src/services/catalogOptionEvidence');
 const { catalogDecision } = require('../src/services/catalogDiscovery');
-const { retainListedOptions } = require('../src/services/catalogVariantProjection');
+const { retainListedOptions, cappedVariants } = require('../src/services/catalogVariantProjection');
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const served = name => copy({ title: fixture[name].canonical_title, ...fixture[name] });
@@ -191,4 +191,26 @@ test('kept rows show the shop\'s own option names and claim nothing about the re
     retainListedOptions(unsafe, out);
     assert.deepEqual(out.variants, [{ variant_id: '9000' }]);
   }
+});
+
+test('only the named variant and its own single offer move onto a capped card', () => {
+  const row = served('over_the_display_cap');
+  const query = 'Harbor Tee Shade 13 M', named = '41000000000026';
+  const ids = list => list.map(x => x.variant_id);
+  const out = cappedVariants(query, row, 8, 3);
+  assert.deepEqual(ids(out.variants), [...ids(row.variants.slice(0, 7)), named]);
+  assert.deepEqual(ids(out.offers), [...ids(row.offers.slice(0, 2)), named]);
+  assert.equal(out.variants[7], row.variants[25]);
+  // A cap of one keeps the default.
+  assert.deepEqual(ids(cappedVariants(query, row, 1, 1).variants), ids(row.variants.slice(0, 1)));
+  // Within the caps, nothing moves.
+  assert.deepEqual(cappedVariants(query, row, 30, 30), { variants: row.variants, offers: row.offers });
+  // Two offers for it: neither is known to be the one, so the offers stay as they were.
+  const twice = { ...row, offers: [...row.offers, { ...row.offers[25] }] };
+  assert.deepEqual(ids(cappedVariants(query, twice, 8, 3).offers), ids(row.offers.slice(0, 3)));
+  for (const q of ['Harbor Tee Shade 13', 'Harbor Tee Shade 13 XL', 'Other Tee Shade 13 M', '']) {
+    assert.deepEqual(ids(cappedVariants(q, row, 8, 3).variants), ids(row.variants.slice(0, 8)), q);
+  }
+  assert.deepEqual(ids(cappedVariants(query, without(served('over_the_display_cap')), 8, 3).variants),
+    ids(row.variants.slice(0, 8)));
 });

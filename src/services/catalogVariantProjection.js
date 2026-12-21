@@ -1,6 +1,6 @@
 'use strict';
 
-const { coverage, listedOptions } = require('./catalogOptionEvidence');
+const { coverage, listedOptions, namedOption } = require('./catalogOptionEvidence');
 const { createHash } = require('node:crypto');
 const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const label = s => typeof s === 'string' && s.trim().length > 0 && s.length <= 128 &&
@@ -76,4 +76,25 @@ function retainListedOptions(original, projected) {
   });
 }
 
-module.exports = { canonicalListing, retainCoverage, retainListedOptions };
+// The first `max` items, but never without the one the buyer named: it takes
+// the last place, so the first item (the card's default) never changes.
+function keepNamed(items, max, named) {
+  const kept = items.slice(0, max);
+  if (!named || max < 2 || kept.includes(named) || !items.includes(named)) return kept;
+  return [...kept.slice(0, max - 1), named];
+}
+
+// What a capped card keeps of a product's variants and offers.
+function cappedVariants(query, product, maxVariants, maxOffers) {
+  const variants = Array.isArray(product?.variants) ? product.variants : [];
+  const offers = Array.isArray(product?.offers) ? product.offers : [];
+  const named = variants.length > maxVariants || offers.length > maxOffers ? namedOption(query, product) : null;
+  const id = named && (named.variant_id ?? named.id);
+  const own = id == null ? [] : offers.filter(o => o?.variant_id === id);
+  return {
+    variants: keepNamed(variants, maxVariants, named),
+    offers: keepNamed(offers, maxOffers, own.length === 1 ? own[0] : null),
+  };
+}
+
+module.exports = { canonicalListing, retainCoverage, retainListedOptions, cappedVariants };
