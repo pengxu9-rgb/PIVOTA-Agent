@@ -49,7 +49,7 @@
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
 
-import { commonParent, incompleteCatalog, observedCoverage, optionNumber, optionProof, productLookup, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, incompleteCatalog, observedCoverage, optionNumber, optionProof, observedListing, soleListing, requestedOption } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -272,11 +272,13 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
       const coherent = coverage !== "partial" && !product[incompleteCatalog] &&
         complete && owners.size === 1 && pages.every(Boolean)
         && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
-      const choice = coherent && coverage === "complete" && currency ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
+      const candidate = coherent && observedListing(product) && currency
+        ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
+      const choice = coverage === "complete" ? candidate : null;
       // Partner compatibility for an intact single-option product. Its
       // informational fields never establish buyer intent or a live read.
-      const lead = choice || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
-        productLookup(query, product) ? variants[0] : null);
+      const lead = candidate || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
+        soleListing(query, product, variants) ? variants[0] : null);
       const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
       // Cap after resolution. Keep a proven match even when it was beyond the cap.
       const visible = lead ? [lead, ...variants.filter(v => v !== lead)] : variants;
@@ -295,6 +297,8 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         title,
         merchant_domain,
         ...(productUrl ? { product_url: productUrl } : {}),
+        ...(candidate && !choice ? { observed_shopify_variant_id: candidate.source_id ?? candidate.id,
+          variant_coverage: "unknown" } : {}),
         ...(choice ? {
           [optionProof]: Object.freeze({ number: optionNumber(choice), url: productUrl,
             tracked: choice.source_id ?? choice.id, host: merchant_domain }),

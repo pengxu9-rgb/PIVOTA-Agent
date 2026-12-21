@@ -17,6 +17,16 @@ const measure = text => {
   const m = amount.exec(text);
   return m && [m[1], m[2].replace(/[. ]/g, '')];
 };
+const measuredRole = /^(?:size|volume|weight|capacity|amount)$/;
+const nonMerchandise = /\b(?:deposit|subscription|warranty|insurance|protection plan|selling plan|recurring payment)\b/;
+function measurePair(value) {
+  const parts = value.split(/\s*\/\s*/).map(measure);
+  if (parts.length === 1) return parts[0] ? parts : [];
+  if (parts.length !== 2 || !parts.every(Boolean)) return [];
+  // Only pairs explicitly printed as alternative units of a single dimension.
+  const pair = parts.map(([, unit]) => unit).sort().join('/');
+  return ['floz/ml','ml/oz','g/oz','kg/lb','l/ml','g/kg','cm/mm'].includes(pair) ? parts : [];
+}
 const code = /#\d+[\p{L}\p{N}]*/gu;
 
 function optionsOf(v) {
@@ -45,14 +55,10 @@ function forms({ name, value }) {
     const first = /^(#\d+) ([^#]+)$/.exec(value);
     if (first) choices.push(first[2] + ' ' + first[1]);
   }
-  if (/^(?:size|volume|weight|capacity|amount)$/.test(name)) {
-    const parts = value.split(/\s*\/\s*/).map(measure);
-    // A merchant-printed equivalent is usable. No conversion or addition.
-    if (parts.length <= 2 && parts.every(Boolean) && new Set(parts.map(p => p[1])).size === parts.length) {
-      for (const [n,unit] of parts) {
-        choices.push(n + unit, n + ' ' + unit);
-        if (unit === 'floz') choices.push(n + ' fl oz');
-      }
+  if (measuredRole.test(name)) {
+    for (const [n,unit] of measurePair(value)) {
+      choices.push(n + unit, n + ' ' + unit);
+      if (unit === 'floz') choices.push(n + ' fl oz');
     }
   }
   return new Set(choices.filter(Boolean));
@@ -85,9 +91,10 @@ function ambiguousValue(text, option) {
   const printed = /^#(\d+)(?: |$)/.exec(value);
   if (asked && printed && asked[1] !== printed[1] &&
       asked[1].replace(/^0+/, '') === printed[1].replace(/^0+/, '')) return true;
+  const a = measure(text);
+  if (a && measuredRole.test(option.name) && value.split(/\s*\/\s*/).map(measure).some(b =>
+      b && Number(a[0]) === Number(b[0]) && [a[1], b[1]].sort().join('/') === 'floz/oz')) return true;
   if (!sizeRole.test(option.name)) return false;
-  const a = measure(text), b = measure(value);
-  if (a && b && a[0] === b[0] && [a[1], b[1]].sort().join('/') === 'floz/oz') return true;
   const head = value.split(' ')[0];
   return value !== head && aliases.has(head) && (text === head || text === aliases.get(head));
 }
@@ -146,6 +153,10 @@ function assess(query, product) {
   const schema = declared === undefined ? rows.flat().map(o => o.name) :
     Array.isArray(declared) ? declared.map(o => role(o?.name ?? o)) : [];
   const axes = new Set(schema);
+  if (schema.some(s => nonMerchandise.test(s)) ||
+      rows.some(row => row.some(o => nonMerchandise.test(o.name) || nonMerchandise.test(o.value) ||
+        (measuredRole.test(o.name) && o.value.includes('/') &&
+          o.value.split('/').every(p => measure(p.trim())) && !measurePair(o.value).length)))) return unknown();
   const incomplete = product.complete === false || product.variants_page_info?.has_next_page || product.variants_page_info?.next_cursor ||
     (product.variant_count != null && product.variant_count !== variants.length);
   let uncertain = !!incomplete || !axes.size || axes.has('') ||
@@ -174,7 +185,11 @@ function assess(query, product) {
     alias = hit.alias;
     witnesses.push(variants[i]);
   }
-  if (!witnesses.length) return possible || incomplete ? unknown() : { status: 'contradicted', witnesses, choice: null };
+  if (!witnesses.length) {
+    const untyped = !rows.some(r => r.length) && !/^#\d/u.test(text);
+    const modifier = /^(?:reviews?\b|under |over |below |above |less than |up to |for |with |[$£€])/u.test(text);
+    return possible || incomplete || untyped || modifier ? unknown() : { status: 'contradicted', witnesses, choice: null };
+  }
   const requiresSchema = alias && declared === undefined && variants.length === 1;
   const unique = full && !uncertain && !possible && !requiresSchema && witnesses.length === 1;
   return { status: 'supported', witnesses, choice: unique ? witnesses[0] : null };
@@ -192,7 +207,7 @@ function coverage(product, { firstPageEnded = false, native = false } = {}) {
       (count !== undefined && count !== rows.length) ||
       (page !== undefined && (!page || typeof page !== 'object' || Array.isArray(page) ||
         page.has_next_page !== false || page.next_cursor != null || page.previous_cursor != null ||
-        (page.has_previous_page !== undefined && page.has_previous_page !== false)))) return 'partial';
+        page.has_previous_page !== false))) return 'partial';
   const snapshot = product.snapshot_id;
   const token = s => typeof s === 'string' && /^[a-zA-Z0-9._:-]{1,160}$/.test(s);
   const tagged = rows.some(v => v?.snapshot_id !== undefined);
@@ -201,10 +216,14 @@ function coverage(product, { firstPageEnded = false, native = false } = {}) {
   if (native) {
     // Stored results can combine observations. A product timestamp or the
     // time the response was served does not establish sibling provenance.
-    if (!tagged || !token(snapshot) || !token(product.product_id ?? product.id)) return 'unknown';
+    const productId = product.product_id ?? product.id;
+    if (!tagged || !token(snapshot) || !(token(productId) ||
+        (typeof productId === 'string' && /^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/.test(productId)))) return 'unknown';
     const ids = rows.map(v => v?.variant_id ?? v?.id);
-    if (!ids.every(token) || new Set(ids).size !== rows.length ||
-        rows.some(v => (v.id != null && v.variant_id != null && v.id !== v.variant_id) ||
+    if (!ids.every(id => token(id) || (typeof id === 'string' && /^gid:\/\/shopify\/ProductVariant\/[1-9]\d{0,19}$/.test(id))) ||
+        new Set(ids).size !== rows.length ||
+        rows.some(v => (v.id != null && v.variant_id != null && v.id !== v.variant_id &&
+          !(product.source === 'external_seed' && v.id === productId + ':' + v.variant_id)) ||
           (v.product_id != null && v.product_id !== (product.product_id ?? product.id)) ||
           (v.merchant_id != null && v.merchant_id !== product.merchant_id))) return 'partial';
   }
@@ -215,4 +234,28 @@ function hasOptionRequest(query, product) {
   return Boolean(request(query, product)?.text);
 }
 
-module.exports = { assess, coverage, hasOptionRequest };
+// This is a display-only check for a sole observed listing. A shade
+// number and its name may be printed on separate axes. Neither axis
+// alone authorizes choosing a variant.
+function listingSupports(query, product, variant) {
+  const req = request(query, product);
+  if (!req?.text) return false;
+  const values = optionsOf(variant);
+  if (!values.length || values.some(o => !o.name || !o.value ||
+      nonMerchandise.test(o.name) || nonMerchandise.test(o.value))) return false;
+  const options = values.map(o => {
+    if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
+    return o;
+  });
+  const printedSize = value => value.replace(/\s*\/\s*/g, ' ')
+    .replace(/^(extra ){1,3}(large|small)$/, (s, _, base) => 'x'.repeat(s.split(' ').length - 1) + base[0])
+    .replace(/^(x{1,3})-(large|small)$/, (_, prefix, base) => prefix + base[0])
+    .replace(/^(youth|petite|tall) (large|small|medium)$/, (_, group, size) => group + ' ' + size[0]);
+  if (options.some(o => forms(o).has(req.text) ||
+      (sizeRole.test(o.name) && printedSize(o.value) === printedSize(req.text)))) return true;
+  return !consume(req.text, options).rest || options.some(o =>
+    /^(?:shade|color)$/.test(o.name) && [...forms(o)].some(value =>
+      req.text.startsWith(value + ' ') && !consume(req.text.slice(value.length + 1), options.filter(x => x !== o)).rest));
+}
+
+module.exports = { assess, coverage, hasOptionRequest, listingSupports };

@@ -328,7 +328,15 @@ function isToyLikeText(text) {
   return includesAny(String(text || '').toLowerCase(), TOY_KEYWORDS);
 }
 
+// A sizing exception requires an independent, whole apparel term.
+function hasApparelTitle(text) {
+  const words = ' ' + String(text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ';
+  return [...HUMAN_OUTERWEAR_KEYWORDS, ...HUMAN_APPAREL_GENERAL_KEYWORDS].some(term =>
+    words.includes(' ' + term.replace(/[^\p{L}\p{N}]+/gu, ' ') + ' '));
+}
+
 module.exports = {
+  hasApparelTitle,
   injectPivotaAttributes,
   buildProductText,
   isToyLikeText,

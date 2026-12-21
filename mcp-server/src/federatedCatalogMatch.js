@@ -1,7 +1,7 @@
 // Pure, request-local discovery. The caller must check every returned seller and
 // brand before releasing an item. No product, offer or checkout reference is minted.
 import optionEvidence from "../../src/services/catalogOptionEvidence.js";
-import { commonParent, incompleteCatalog, observedCoverage, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, incompleteCatalog, observedCoverage, observedListing, requestedOption } from "./catalogOptionProof.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
@@ -185,7 +185,7 @@ export function matchCatalogProducts(products, {
     const comparison = optionEvidence.assess(query, p);
     const coverage = observedCoverage(p, source, market, currency);
     if (coverage !== "complete") {
-      partialProducts.add(p.id);
+      if (coverage === "partial" || source !== GLOBAL || !observedListing(p)) partialProducts.add(p.id);
       if (coverage === "partial" || comparison?.status === "supported") incomplete = true;
     }
     const sellerPages = new Map();
@@ -202,7 +202,7 @@ export function matchCatalogProducts(products, {
       sellerPages.set(seller, key);
       const identity = [p.id, p.title, p.brand, v.seller_product_id, v.seller.id, v.seller.name, e.alias];
       if (!groups.has(key)) groups.set(key, {
-        owner: p, schema: p.options, productId: p.id, identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
+        owner: p, coverage, schema: p.options, productId: p.id, identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
         domains: [...new Set([e.host, e.alias].filter(Boolean))],
         // The null sentinel requires the authoritative policy to check all
         // brand exclusions in this market, including on the Shopify alias.
@@ -258,15 +258,17 @@ export function matchCatalogProducts(products, {
     .sort((a, b) => b.rank - a.rank).slice(0, Math.min(limit, 10)).map(g => {
       // Score controls visibility only. Compare the full sibling group before
       // filtering or capping. A single surviving row proves no buyer preference.
-      const choice = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
+      const candidate = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
         ? requestedOption(query, g.title, g.brand, g.siblings, g.schema) : null;
-      const lead = choice && g.options.find(o => o.shopify_variant_id === (choice.source_id ?? choice.id));
+      const observed = candidate && g.options.find(o => o.shopify_variant_id === (candidate.source_id ?? candidate.id));
+      const lead = g.coverage === "complete" ? observed : null;
       const url = lead ? lead.product_url : commonParent(g.siblings.map(v => v.url));
-      const options = lead ? [lead, ...g.options.filter(o => o !== lead)] : g.options;
+      const options = observed ? [observed, ...g.options.filter(o => o !== observed)] : g.options;
       return { domains: g.domains, brands: g.brands, item: {
         source, title: g.title, brand: g.brand, merchant_domain: g.host,
         ...(g.rank === RELATED_FORMAT ? { related_format: true } : {}),
         ...(url ? { product_url: url } : {}),
+        ...(observed && !lead ? { observed_shopify_variant_id: observed.shopify_variant_id, variant_coverage: "unknown" } : {}),
         ...(lead ? { matched_shopify_variant_id: lead.shopify_variant_id } : {}),
         ...(lead?.shcgid ? { shcgid: lead.shcgid, shclid: lead.shclid } : {}),
         catalog_list_price: lead?.catalog_list_price ?? null,

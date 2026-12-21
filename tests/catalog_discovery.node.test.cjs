@@ -566,3 +566,40 @@ test('a complete shade takes precedence over words that can also denote apparel 
   const title = 'Lipstick #02 Fig';
   assert.equal(exactProductRank(title, { title, variants: [{ title: '#02 Fig (Refill)' }] }), 1);
 });
+
+test('visible product relevance and stale confidence are reconciled without lifting any veto', t => {
+  setFlag(t, ROUTING, '1');
+  const { finalizeCatalogPage } = require('../src/services/catalogDiscovery');
+  function check(query, titles, metadata = {}) {
+    const input = { products: titles.map(title => ({ title })), has_good_match: true, match_confidence: 0.8,
+      total: titles.length, pagination: { total_count:5, has_more:true, total_pages:5 },
+      metadata:{primary_lane:'general_catalog', search_decision:{ final_decision:'products_returned' }, ...metadata} };
+    return finalizeCatalogPage(input, { query });
+  }
+  for (const [q, titles] of [['running shoes',['Magic Foot Peeling Shoes','Run Bone Conduction Headphones']],
+    ['cotton t-shirt',[]],['ceramic coffee mug',['Camping Stove']],['backpack',['Pillow']]]) {
+    const answer = check(q, titles);
+    assert.deepEqual(answer.products, [], q);
+    assert.equal(answer.has_good_match,false);
+    assert.equal(answer.match_confidence,0);
+    assert.equal(answer.pagination.total_count,0);
+    assert.equal(answer.pagination.has_more,false);
+    assert.equal(answer.metadata.search_decision.final_decision,'no_candidates');
+    assert.equal(answer.metadata.partial,true);
+  }
+  const rows = ['LED Vanity Mirror','Bluetooth Headphone','Wireless Headphones'];
+  assert.deepEqual(check('wireless headphones',rows).products.map(p=>p.title), [rows[2],rows[1]]);
+  assert.equal(check('running shoes',['Red Running Shoes']).products.length,1);
+  const foundation = { title: 'Long Lasting Foundation', product_type: 'foundation' };
+  const other = { title:'Chair Cover',category:'furniture' };
+  const page = finalizeCatalogPage({products:[other,foundation],total:18,pagination:{next_cursor:'next',has_more:true},
+    metadata:{primary_lane:'general_catalog'}},{query:'foundation makeup'});
+  assert.deepEqual(page.products,[foundation]);
+  assert.equal(page.pagination.next_cursor,'next');
+  assert.equal(page.pagination.has_more,true);
+  assert.equal(page.total,undefined);
+  const locked = {decision_locked:true,final_decision:'strict_empty'};
+  assert.equal(check('wireless headphones',rows,{search_decision:locked}).metadata.search_decision,locked);
+  process.env[ROUTING]='0';
+  assert.equal(check('wireless headphones',rows).products.length,3);
+});

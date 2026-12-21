@@ -726,7 +726,87 @@ function seedLookupPage(card) {
   } catch { return null; }
 }
 
+// A literal category query needs evidence of its subject. Never use
+// descriptions (which commonly list unrelated products), or turn a
+// rejected page into a definitive catalog miss or a new source grant.
+function literalRelevance(query, row) {
+  const title = terms(row?.title || row?.name || row?.canonical_title);
+  const requested = terms(query);
+  if (!title.length || !requested.length) return 0;
+  if (exactProductRank(query, row) === 3) return 3;
+  const singular = s => s.length > 4 && !s.endsWith('ss') ? s.replace(/s$/, '') : s;
+  const words = new Set([...title, ...terms(row.brand || row.vendor),
+    ...terms(row.product_type), ...terms(row.category), ...terms(row.canonical_category)].map(singular));
+  const tokens = requested.map(singular);
+  if (tokens.every(t => words.has(t))) return 2;
+  // Category words do not have a fixed order. An explicit classification
+  // also present in the listing title is independent evidence for a parent.
+  const classes = [row.product_type, row.category, row.canonical_category].map(terms);
+  if (classes.some(c => c.length && c.every(t => tokens.includes(singular(t)) &&
+      title.some(w => singular(w) === singular(t))))) return 1;
+  if (optionEvidence.hasOptionRequest(query, { title: row.title || row.name, brand: row.brand }) &&
+      Array.isArray(row.variants) && row.variants.length) return 1;
+  // Subject alone can be a candidate, never an exact match. For example
+  // "wireless headphones" may be titled "Bluetooth Headphones".
+  if (words.has(tokens.at(-1)) && !title.some(t => /^(peels?|peeling|masks?|cases?|covers?|holders?|replacement)$/.test(t)
+      && !tokens.includes(singular(t)))) return 1;
+  return 0;
+}
+
+function finalizeCatalogPage(body, search) {
+  if (!Array.isArray(body?.products)) return body;
+  const decision = body.metadata?.search_decision;
+  const simple = generalCatalogEnabled() && body.metadata?.primary_lane === 'general_catalog' &&
+    !body.metadata?.partial && !body.metadata?.incomplete && !body.metadata?.fallback_triggered &&
+    generalCatalogSearch(search, false) && eligibleCatalogResponse(body) &&
+    !decision?.catalog_match && !seedStatus(body.metadata) &&
+    /^[\p{L} -]+$/u.test(search.query) && terms(search.query).length <= 4;
+  const rows = body.products;
+  let products = rows, weak = false;
+  if (simple && rows.length) {
+    const scored = rows.map(row => ({ row, score: literalRelevance(search.query, row) }));
+    const sorted = scored.filter(x => x.score).sort((a,b) => b.score - a.score);
+    products = sorted.map(x => x.row);
+    weak = sorted[0]?.score === 1;
+  }
+  const n = products.length, filtered = n !== rows.length;
+  const stale = !n && (body.has_good_match || body.match_confidence > 0 ||
+    decision?.final_decision === 'products_returned' || body.final_decision === 'products_returned');
+  if (!filtered && !weak && !stale && products.every((p,i) => p === rows[i])) return body;
+  const out = { ...body, products };
+  if (filtered || weak || stale) {
+    out.has_good_match = false;
+    out.match_confidence = 0;
+    delete out.match_tier;
+    if (!body.clarification) delete out.reply;
+  }
+  if (filtered || stale) {
+    // Limit counts to the visible page. Preserve real cursors on a
+    // subsequent page rather than implying the catalog is exhausted.
+    if (firstCatalogPage(search)) {
+      const more = body.next_cursor || body.next_page_token || body.pagination?.next_cursor ||
+        body.pagination?.cursor || body.pagination?.next_page_token ||
+        (rows.length > 0 && body.total > rows.length && (body.has_more || body.pagination?.has_more));
+      if (more) delete out.total;
+      else out.total = n;
+      if (body.pagination) {
+        const { total_count, total_pages, ...rest } = body.pagination;
+        out.pagination = more ? rest : { ...rest, total_count: n, total_pages: n ? 1 : 0, has_more: false };
+      }
+      if ('has_more' in out && !more) out.has_more = false;
+    }
+    out.metadata = { ...body.metadata, partial: true };
+    if (!n && out.final_decision === 'products_returned') out.final_decision = 'no_candidates';
+    if (!n && decision?.final_decision === 'products_returned') {
+      out.metadata.search_decision = { ...decision, final_decision: 'no_candidates' };
+      delete out.metadata.search_decision.catalog_match;
+    }
+  }
+  return out;
+}
+
 module.exports = {
+  finalizeCatalogPage, literalRelevance,
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

@@ -3,7 +3,7 @@ const {
   buildDeterministicIntentWithMeta,
   _debug: intentLlmDebug = {},
 } = require('./intentLlm');
-const { injectPivotaAttributes, buildProductText, isToyLikeText } = require('./productTagger');
+const { injectPivotaAttributes, buildProductText, isToyLikeText, hasApparelTitle } = require('./productTagger');
 const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = require('../services/servingCurrencyGuard');
 const {
@@ -3673,7 +3673,7 @@ function getProductObject(product) {
 
 function isAdultProduct(product, sizingQuery = '') {
   const title = String(product?.title || '').trim().toLowerCase();
-  if (!title || !sizingQuery.toLowerCase().startsWith(title + ' ') ||
+  if (!title || !sizingQuery.toLowerCase().startsWith(title + ' ') || !hasApparelTitle(title) ||
       !Array.isArray(product?.variants) || product.variants.length > 100 ||
       !/^(?:x{0,3}[sl]|m|small|medium|large)$/i.test(sizingQuery.slice(title.length + 1))) {
     return isLingerieLikeProduct(product);
@@ -3681,6 +3681,20 @@ function isAdultProduct(product, sizingQuery = '') {
   // "Black / Adult / L" describes sizing. Scope this interpretation to
   // a delimited audience + size in the variant label. Retain every other
   // field and every independent exclusion, including words in the title.
+  const independent = [product.title, product.product_type, product.category, product.category_path,
+    product.tags, product.description, product.productType, product.canonical_category, product.attributes, product.options,
+    ...product.variants.flatMap(v => [v?.title, v?.options, v?.selected_options, v?.variant_attributes])];
+  // Reconsider only the audience label. Independent adult classifications
+  // (including structured tags ignored by the legacy tagger) always win.
+  const sensitive = /\b(?:intimates?|erotic|fetish|bondage|vibrators?|dildos?|sex(?:ual|y)?|corsets?|garters?|bustiers?|teddies|babydoll|bralettes?|g[- ]?strings?|harness lingerie|adult[- ]only|nsfw|bdsm)\b/i;
+  let labels;
+  try {
+    labels = independent.map(x => typeof x === 'string' ? x : JSON.stringify(x ?? '')).join(' ').replace(/_/g, ' ');
+  } catch {
+    return true;
+  }
+  if (sensitive.test(labels) || LINGERIE_PATTERNS.some(re => re.test(
+    labels.replace(/(?:^|\/)\s*adult\s*(?=\/)/ig, '/')))) return true;
   const wanted = sizingQuery.slice(title.length + 1).toLowerCase();
   const variants = product.variants.map(v => typeof v?.title === 'string' ? { ...v,
     title: v.title.replace(/(^|\/)\s*adult\s*(?=\/\s*(x{0,3}[sl]|m|small|medium|large)\s*(?:\/|$))/ig,

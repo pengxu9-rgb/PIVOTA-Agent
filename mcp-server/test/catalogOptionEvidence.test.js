@@ -180,7 +180,11 @@ test("apparel audience in a delimited size does not suppress a parent or relax i
   for (const blocked of ["Adult", "Black / Adult / S", "Black / Adult / Novelty", "Lingerie / Adult / L", "Black / Adult / L / Bra"]) {
     assert.equal(run(blocked).products.length, 0, blocked);
   }
-  for (const field of ["title","description"]) assert.equal(run(title, { [field]: "Adult" }).products.length, 0);
+  for (const field of ["title","description","product_type","tags","category"]) {
+    for (const term of ["Adult","Intimates","Sexual Wellness","BDSM","Vibrator","Bridal Corset"]) {
+      assert.equal(run(title, { [field]: field === "tags" ? [term] : term }).products.length, 0, field + term);
+    }
+  }
 });
 
 test("provider evidence stays with the response, market, source and exact siblings", async () => {
@@ -207,7 +211,7 @@ test("provider evidence stays with the response, market, source and exact siblin
   }
 });
 
-test("Global Catalog never promotes a surviving sibling without affirmative coverage", async () => {
+test("Global Catalog distinguishes a direct informational observation from a proven choice", async () => {
   const source = "shopify_global_catalog";
   const args = { query, market, currency, source };
   for (const changes of [
@@ -222,7 +226,15 @@ test("Global Catalog never promotes a surviving sibling without affirmative cove
     assert.equal(results[0].item.catalog_variants[0].shopify_variant_id, product().variants[0].id);
     const legacy = catalogItemsOf(rows, args)[0];
     assert.equal(legacy.matched_shopify_variant_id, undefined);
-    assert.equal(legacy.catalog_list_price, null);
+    if (Object.keys(changes).length === 0) {
+      assert.equal(legacy.observed_shopify_variant_id, product().variants[0].id);
+      assert.equal(legacy.variant_coverage, "unknown");
+      assert.equal(legacy.catalog_list_price.amount_minor, 1299);
+      assert.equal((await import("../src/catalogOptionProof.js")).provenId(legacy), null);
+    } else {
+      assert.equal(legacy.catalog_list_price, null);
+      assert.equal(legacy.observed_shopify_variant_id, undefined);
+    }
     assert.equal(legacy.catalog_variants[0].catalog_list_price.amount_minor, 1299);
   }
   const rows = await fetchRows(source, { ...product(), variants_page_info: { has_next_page: false, has_previous_page: false } });
@@ -272,5 +284,54 @@ test("a malformed duplicate removed before scoring cannot leave an apparently co
       assert.equal(projected.matched_shopify_variant_id, products.length === 1 ? intact.variants[0].id : undefined);
       assert.equal(projected.catalog_list_price?.amount_minor, products.length === 1 ? 1299 : undefined);
     }
+  }
+});
+
+test("incompatible measurements, ambiguous ounces and non-merchandise options never bind", async () => {
+  for (const [role, value, ask] of [["Size","50 ml / 5 g","50 ml"], ["Volume","50 ml / 5 g","50 ml / 5 g"],
+    ["Deposit","Standard","Standard"], ["Subscription","Monthly","Monthly"],
+    ["Warranty","1 Year","1 Year"], ["Type","Refundable Deposit","Refundable Deposit"]]) {
+    const row = { ...product(), options: [{name:role}], variants:[variant(100001,role,value)], variant_count: 1 };
+    assert.equal(evidence.assess("Tee " + ask,row).choice, null);
+    const rows = await fetchRows("shopify_global_catalog", row);
+    const [legacy] = catalogItemsOf(rows, {query:"Tee " + ask, market, currency});
+    assert.equal(legacy.matched_shopify_variant_id, undefined);
+    assert.equal(legacy.observed_shopify_variant_id, undefined);
+  }
+  const pair = [variant(100001,"Size","30 g / 1 oz"),variant(100002,"Size","30 ml / 1 fl oz")];
+  for (const variants of [pair, [...pair].reverse()]) {
+    assert.equal(evidence.assess("Tee 1 oz", {...product(),variants}).choice, null);
+    assert.equal(evidence.assess("Tee 30 ml", {...product(),variants}).choice.id, pair[1].id);
+  }
+});
+
+test("plain multi-option wire responses retain unique information but cannot start a live read", async () => {
+  const source = "shopify_global_catalog";
+  const { provenId } = await import("../src/catalogOptionProof.js");
+  const wanted = variant(100001, "Color", "Red"), other = variant(100002, "Color", "Blue");
+  for (const variants of [[other, wanted], [wanted, other]]) {
+    const rows = await fetchRows(source, { ...product(), options: undefined, variants });
+    const args = { source, query: "Tee Red", market, currency };
+    const [item] = catalogItemsOf(rows,args);
+    const grouped = matchCatalogProducts(rows,args)[0].item;
+    for (const result of [item, grouped]) {
+      assert.equal(result.observed_shopify_variant_id, wanted.id);
+      assert.equal(result.matched_shopify_variant_id, undefined);
+      assert.equal(result.catalog_variants[0].shopify_variant_id, wanted.id);
+      assert.equal(provenId(result), null);
+    }
+    assert.equal(catalogItemsOf(structuredClone(rows),args)[0].observed_shopify_variant_id, undefined);
+    assert.equal(catalogItemsOf(rows,{...args,market:"CA"})[0].observed_shopify_variant_id, undefined);
+  }
+});
+
+test("sole listing retains informational attribution for ordinary trailing words", async () => {
+  for (const [title, suffix] of [["Lip Tint","under $20"],["Lip Tint","review"],["Vitamin C Serum","30ml"],["Tote","bag"]]) {
+    const row = {...product(), title, options:undefined, variants:[{...variant(100001,"Title","Default Title"), options:[]}]};
+    const [item] = catalogItemsOf([row], {query:title+" "+suffix,market,currency});
+    assert.equal(item.product_url,page);
+    assert.equal(item.catalog_list_price.amount_minor,1299);
+    assert.equal(item.catalog_available,true);
+    assert.equal(item.matched_shopify_variant_id,undefined);
   }
 });

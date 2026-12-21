@@ -54,10 +54,24 @@ export function observedCoverage(product, source, market, currency) {
   return observation.state;
 }
 
-// A lone listing may retain its informational fields for a product lookup.
-// Never promote its price as the answer to an unresolved option request.
-export function productLookup(query, product) {
-  return !evidence.hasOptionRequest(query, product);
+// A direct, intact observation can carry a best listing even if the
+// provider omits sibling totals. It cannot grant live price authority.
+export function observedListing(product) {
+  return observations.has(product);
+}
+
+export function soleListing(query, product, variants) {
+  const result = evidence.assess(query, { ...product, variants });
+  if (!result || !evidence.hasOptionRequest(query, product)) return true;
+  // A literal single listing can match a subset of the requested
+  // product words without uniquely resolving every option dimension.
+  if (observations.has(product) && result.status !== "unknown" &&
+      evidence.listingSupports(query, product, variants[0])) return true;
+  if (result.status === "contradicted") return false;
+  // A raw survivor is not an observation. An ambiguous typed request is
+  // also not a reason to promote one of several purchase arrangements.
+  if (result.status === "supported") return Boolean(result.choice && observations.has(product));
+  return !variants[0]?.options?.length || /\b(?:reviews?|under|over|below|above)\b/i.test(query);
 }
 
 // Identity is provider-specific. The shared comparison never mints IDs.

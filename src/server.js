@@ -144,7 +144,8 @@ const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./service
 const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
 const literalBeautyEvidence = require('./services/literalBeautyEvidence');
-const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const catalogVariantProjection = require('./services/catalogVariantProjection');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, finalizeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -13099,6 +13100,7 @@ function projectSearchTransportProduct(product, stats = null) {
       .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_VARIANTS_PER_PRODUCT)
       .map(projectSearchTransportVariant);
     projected.variants_count = product.variants.length;
+    if (generalCatalogEnabled()) catalogVariantProjection.retainCoverage(product, projected);
     if (stats && product.variants.length > projected.variants.length) {
       stats.trimmed_variants += product.variants.length - projected.variants.length;
     }
@@ -17680,6 +17682,12 @@ function isBeautyRecallQueryTimeout(err) {
 
 async function queryBeautyExternalSeedRowsWithTimeout(sql, params, timeoutMs = 1200) {
   const boundedTimeoutMs = Math.max(250, Math.min(3000, Math.trunc(Number(timeoutMs) || 1200)));
+  if (generalCatalogEnabled() && typeof dbModuleForLaneDeadlines.queryWithBudget === 'function' &&
+      dbModuleForLaneDeadlines.remainingDbDeadlineMs?.() != null) {
+    // withClient bypasses lane deadlines. Budget acquisition and statement
+    // together, with the shorter of this scope and the remaining lane.
+    return dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs: boundedTimeoutMs });
+  }
   if (typeof withClient !== 'function') return query(sql, params);
   return withClient(async (client) => {
     try {
@@ -18962,6 +18970,8 @@ function buildCanonicalChainMainlineProduct(row) {
       : {}),
     source_product_id: sourceProductId || undefined,
     ...(firstNonEmptyString(row.source_variant_id) ? { source_variant_id: firstNonEmptyString(row.source_variant_id) } : {}),
+    ...(generalCatalogEnabled() && offerPrice.priced
+      ? catalogVariantProjection.canonicalListing(row, payload, offerPrice.currency) : {}),
     canonical_product_ref: canonicalProductRef,
     pdp_open: {
       path: 'internal',
@@ -24469,6 +24479,12 @@ async function searchBeautyExternalSeedProductsMainline({
   // an empty merge is reported as the primary failure -- and its connection is released at the deadline.
   // Unset keeps today's unbounded leg. Called directly when unset so the canonical call site stays in this
   // function (the stored-name-norm invariant script identifies the mainline by its stack frame).
+  const diagnostics = INVOKE_FPM_STAGE_CONTEXT.getStore();
+  // Both reads overlap. Keep their durations out of the additive stage
+  // total. Reuse the configured database deadline for the seed arm too
+  // during general-search rollout. Never extend a shorter native timeout.
+  const seedStartedAt = Date.now();
+  let seedElapsed;
   const canonicalRowsPromise = (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
     ? runWithDbDeadline(
       { budgetMs: FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS, label: 'beauty_canonical_recall' },
@@ -24489,8 +24505,7 @@ async function searchBeautyExternalSeedProductsMainline({
         duration_ms: Math.max(0, Date.now() - canonicalStartedAt),
       };
     });
-  const [creatorScopedRows, canonicalResult] = await Promise.all([
-    queryBeautyExternalSeedRowsFast({
+  const readSeeds = () => queryBeautyExternalSeedRowsFast({
       market,
       markets,
       queryText,
@@ -24499,9 +24514,19 @@ async function searchBeautyExternalSeedProductsMainline({
       limit: perQueryLimit,
       toolScope: creatorScoped ? 'creator_preferred' : 'all_tools',
       offerScope: primaryOfferScope,
-    }),
+    });
+  const seedBudget = generalCatalogEnabled() && FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS;
+  const seedRead = seedBudget
+    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds) : readSeeds();
+  const [creatorScopedRows, canonicalResult] = await Promise.all([
+    seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
     canonicalRowsPromise,
   ]);
+  if (diagnostics) diagnostics.recall = {
+    canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
+    canonical_timeout: canonicalResult.timeout === true,
+    seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
+  };
   const canonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
     .filter(Boolean);
@@ -33812,10 +33837,12 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   if (op === 'find_products_multi') {
     projected = literalBeautyEvidence.receive(literalBeautyEvidence.strip(projected), resp?.headers, selfInvoked);
   }
-  if (!COMMERCE_CACHED_READ_OPS.has(op)) return projected;
+  const finalSearch = body => op === 'find_products_multi' || op === 'find_products'
+    ? literalBeautyEvidence.copy(body, finalizeCatalogPage(body, payload?.search)) : body;
+  if (!COMMERCE_CACHED_READ_OPS.has(op)) return finalSearch(projected);
   // Review GD-2: the loopback hop's own invoke egress already asked the database about this page (it says so
   // in LEGACY_SEED_PROBE_HEADER), so asking again here would only pay the probe twice for the same rows.
-  if (selfInvoked && resp?.headers && resp.headers[LEGACY_SEED_PROBE_HEADER.toLowerCase()]) return projected;
+  if (selfInvoked && resp?.headers && resp.headers[LEGACY_SEED_PROBE_HEADER.toLowerCase()]) return finalSearch(projected);
   const dropped = await dropUnopenableLegacySeedRows(projected, { noActiveSeeds: legacySeedNoActiveSeeds });
   if (dropped.droppedIds.length) {
     logger.info(
@@ -33823,7 +33850,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       'search: legacy seed rows no lane can open were dropped',
     );
   }
-  return literalBeautyEvidence.copy(projected, dropped.body);
+  return finalSearch(literalBeautyEvidence.copy(projected, dropped.body));
 }
 
 // The resource a partner-identity op acts on, as the backend reads it for the binding
@@ -45140,6 +45167,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         ...(fpmStageBreakdown.length > 0
           ? {
               fpm_stage_breakdown: fpmStageBreakdown,
+              ...(fpmStageBreakdown.recall ? { fpm_parallel_reads: fpmStageBreakdown.recall } : {}),
               fpm_stage_total_ms: fpmStageBreakdown.reduce(
                 (sum, entry) => sum + Math.max(0, Number(entry?.latency_ms || 0) || 0),
                 0,

@@ -56,7 +56,11 @@ const JSONRPC_ERROR_NAMES = Object.freeze({
 
 // The fields a surface or adapter may report, and how each is accepted. Anything else is dropped, so a future
 // caller cannot widen the line by accident.
+const coverageCount = v => Number.isInteger(v) && v >= 0 && v <= 200 ? v : undefined;
 const OBSERVED_FIELDS = Object.freeze({
+  catalog_variant_rows: coverageCount,
+  catalog_snapshot_rows: coverageCount,
+  catalog_complete_rows: coverageCount,
   result_count: (v) => (Number.isInteger(v) && v >= 0 ? v : undefined),
   cache_hit: (v) => (v === true || v === false || v === 'stale' ? v : undefined),
   error_code: (v) => (typeof v === 'string' && ERROR_CODE.test(v) ? v : undefined),
@@ -207,7 +211,8 @@ function createMcpToolCallRecorder() {
     // Only beside the tool error it explains: never on an answer the door gave some other way.
     if (outcome === 'tool_error' && observed.error_reason !== undefined) out.error_reason = observed.error_reason;
     if (outcome === 'tool_error' && observed.upstream_refusal_code !== undefined) out.upstream_refusal_code = observed.upstream_refusal_code;
-    for (const key of ['result_count', 'cache_hit', 'lane', 'lane_source', 'upstream_status']) {
+    for (const key of ['result_count', 'cache_hit', 'lane', 'lane_source', 'upstream_status',
+      'catalog_variant_rows', 'catalog_snapshot_rows', 'catalog_complete_rows']) {
       if (observed[key] !== undefined) out[key] = observed[key];
     }
     const degradedFlags = ['upstream_timeout', 'upstream_degraded', 'fallback_used'].filter((k) => observed[k] === true);
