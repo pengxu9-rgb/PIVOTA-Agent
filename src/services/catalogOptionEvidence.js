@@ -262,10 +262,10 @@ function listingConflict(query, product, variant) {
   if (!req.axis && /^(?:19|20)\d{2}$/.test(text)) return false;
   // Peel off complete, agreeing values before examining a second axis.
   // A partial name such as "Large" inside "X-Large" is never consumed.
+  // The request is respelled whatever it names, so respell every value too.
   const options = values.map(o => {
-    if (/^(?:color|shade)$/.test(o.name)) return { ...o, value: displayColor(o.value) };
     if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
-    return o;
+    return { ...o, value: displayColor(o.value) };
   });
   const scoped = req.axis ? options.filter(o => o.name === req.axis) : options;
   const parsed = consume(text, scoped);
