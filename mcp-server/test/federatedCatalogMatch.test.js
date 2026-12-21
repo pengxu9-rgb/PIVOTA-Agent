@@ -19,6 +19,7 @@ const fig = option(1234, "#01 Fig");
 const red = option(1235, "#02 Red");
 const product = {
   id: "gid://shopify/p/abc", title: "Liquid Blush Serum", brand: "Example", variants: [red, fig],
+  options: [{ name: "Shade", values: [{ label: "#02 Red" }, { label: "#01 Fig" }] }],
 };
 const args = { query: "Example Liquid Blush Serum #01 Fig", source: "shopify_global_catalog", market: "US", currency: "USD" };
 const matches = (row = product, changes = {}) => matchCatalogProducts([row], { ...args, ...changes });

@@ -6,7 +6,8 @@ import { shapeUcpProduct } from "../src/ucpResponseShaper.js";
 import { verifyShortlist } from "../src/recallLive.js";
 
 const parent = "https://store.example/products/tee";
-const product = (variants) => ({ id: "gid://shopify/Product/44", brand: "Studio", title: "Tie Dye Tee", variants });
+const product = (variants) => ({ id: "gid://shopify/Product/44", brand: "Studio", title: "Tie Dye Tee", variants,
+  options: [{ name: "Color" }, { name: "Size" }] });
 function variant(n, color, size) {
   const id = "gid://shopify/ProductVariant/" + n;
   const track = "shcgid=cat&shclid=c" + n;

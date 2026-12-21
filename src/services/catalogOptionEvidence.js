@@ -235,6 +235,33 @@ function hasOptionRequest(query, product) {
   return Boolean(request(query, product)?.text);
 }
 
+// The provider's own list of an option's values, when it supplied one.
+function declaredValues(product) {
+  if (!Array.isArray(product?.options) || product.options.length > 8) return [];
+  return product.options.flatMap(o => Array.isArray(o?.values)
+    ? [{ name: role(o.name), values: o.values.slice(0, 250).map(v => clean(v?.label ?? v)).filter(Boolean) }] : []);
+}
+
+// Enough to call one row the buyer's option. A dropped axis such as Fit is
+// invisible unless the source names its options, and a listed value found on
+// no row proves that siblings are missing. Otherwise the row is only observed.
+function confirmable(product) {
+  if (!Array.isArray(product?.options) || !product.options.length || !Array.isArray(product.variants)) return false;
+  const rows = product.variants.map(optionsOf);
+  return declaredValues(product).every(({ name, values }) =>
+    values.every(value => rows.some(row => row.some(o => o.name === name && o.value === value))));
+}
+
+// Whether this listing's own values account for all of the buyer's extra
+// words. For display only. It is not a witness or a choice.
+function listingAgrees(query, product, variant) {
+  const req = request(query, product);
+  if (!req?.text) return Boolean(req?.whole);
+  const values = optionsOf(variant).filter(o => o.name && o.value && (!req.axis || o.name === req.axis))
+    .map(o => ({ ...o, value: displayColor(o.value) }));
+  return values.length > 0 && !consume(displayColor(req.text.replace(/^in (?:the )?/, '')), values).rest;
+}
+
 // Display is a negative test. A failed strict parse does not mean the
 // supplier contradicted a buyer. Compare only a named or recognizable
 // value with an option actually present on this listing. These spellings
@@ -272,6 +299,17 @@ function listingConflict(query, product, variant) {
   const parsed = consume(text, scoped);
   if (!parsed.rest || parsed.overlap) return false;
   text = parsed.rest;
+  // The provider lists this value, and this row is not it. No vocabulary:
+  // any color, scent or size the seller names is recognized.
+  if (!options.some(o => forms(o).has(text) || ambiguousValue(text, o))) {
+    const elsewhere = declaredValues(product).some(({ name, values }) => (!req.axis || name === req.axis) &&
+      options.some(o => o.name === name && values.some(raw => {
+        const value = displayColor(raw);
+        return value !== o.value && !forms(o).has(value) &&
+          [...forms({ name, value })].some(v => text === v || text.startsWith(v + ' ') || text.endsWith(' ' + v));
+      })));
+    if (elsewhere) return true;
+  }
   // A matching trailing dimension must not mask an earlier mismatch
   // ("White L" against Black / L). Require a whole, separate value.
   if (!req.axis && scoped.length > 1 && !clothing.test(printedSize(text)) &&
@@ -330,4 +368,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, coverage, hasOptionRequest, listingConflict };
+module.exports = { assess, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
