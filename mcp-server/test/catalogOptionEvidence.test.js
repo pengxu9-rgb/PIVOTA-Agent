@@ -254,3 +254,23 @@ test("each seller retains a sole informational listing without a live selection"
   assert.deepEqual(items.map(i => i.product_url), [page, second.url]);
   assert.ok(items.every(i => i.catalog_list_price.amount_minor === 1299 && !i.matched_shopify_variant_id));
 });
+
+test("a malformed duplicate removed before scoring cannot leave an apparently complete product", async () => {
+  const source = "shopify_global_catalog", args = { source, market, currency, query };
+  const intact = { ...product(), variant_count: 1 };
+  const duplicate = { id: intact.id, variants: null };
+  for (const strictDiscovery of [false, true]) {
+    for (const products of [[intact], [intact, duplicate], [duplicate, intact]]) {
+      const client = createHostShopifyCatalogClient({ env: {}, profileUrl: "https://agent.example/profile",
+        fetchImpl: async () => Response.json({ result: { structuredContent: {
+          ucp: { status: "success" }, products,
+        } } }) });
+      const rows = await client.search({ ...args, includeBrand: true, strictDiscovery });
+      assert.equal(rows.length, 1);
+      const projected = strictDiscovery ? matchCatalogProducts(rows, args)[0].item : catalogItemsOf(rows, args)[0];
+      assert.equal(projected.product_url, page);
+      assert.equal(projected.matched_shopify_variant_id, products.length === 1 ? intact.variants[0].id : undefined);
+      assert.equal(projected.catalog_list_price?.amount_minor, products.length === 1 ? 1299 : undefined);
+    }
+  }
+});
