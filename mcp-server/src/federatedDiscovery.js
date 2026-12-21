@@ -170,6 +170,14 @@ function scopedAnswer(value, dialect) {
   return dialect === "ucp" ? { ucp: { version: UCP_RESPONSE_VERSION, status: "success" }, products: [] } : { success: true, products: [], has_more: false };
 }
 
+function withheldScope(value, dialect, primary) {
+  const partial = primary !== "not_found";
+  return { ...scopedAnswer(value, dialect), metadata: { discovery: {
+    primary, sources: { supplemental: "withheld" }, partial, returned: 0,
+    ...(partial ? { guidance: "Results are incomplete. Do not infer that the product is unavailable." } : {}),
+  } } };
+}
+
 function scopedClarification(ucp) {
   const question = "Which product name or model should I look for at that store or brand?";
   return {
@@ -273,23 +281,20 @@ export function federatedCatalogSurface(legacy, {
         // A disclosure restriction cannot turn a valid search into an
         // argument error. Keep a broken route distinguishable from a miss.
         if (scoped && (routeMissing || primaryStatus === "not_found" || discovery.generalCatalogEnabled())) {
-          const partial = primaryStatus !== "not_found";
-          return { ...scopedAnswer(value, dialect), metadata: { discovery: {
-            primary: primaryStatus, sources: { supplemental: "withheld" }, partial, returned: 0,
-            ...(partial ? { guidance: "Results are incomplete. Do not infer that the product is unavailable." } : {}),
-          } } };
+          return withheldScope(value, dialect, primaryStatus);
         }
         if (scoped) reject();
         return value;
       }
 
-      const stillGranted = () => {
+      const grantUnchanged = () => {
         if ((scopedFilter || routeMissing) && !discovery.generalCatalogEnabled()) return false;
         const live = grantOf();
         return live && live.id === grant.id && live.shopify === grant.shopify && live.ranked === grant.ranked
-          && (!shopify || !queryWithheld()) && (!affiliates || (env.RECALL_SOURCE_AFFILIATE === "on"
+          && (!affiliates || (env.RECALL_SOURCE_AFFILIATE === "on"
             && affiliateGrants === env.RECALL_AFFILIATE_GRANTS_JSON));
       };
+      const stillGranted = () => grantUnchanged() && (!shopify || !queryWithheld());
       const outcome = await bounded(grant.id, session?.user_ref || null, async signal => {
         if (!stillGranted()) return { status: "withheld" };
         const gate = { queryWithBudget, signal, market };
@@ -329,8 +334,14 @@ export function federatedCatalogSurface(legacy, {
         const matched = await admittedCandidates([...shops, ...referrals], gate);
         return { status: "ok", sourceStatus, matched };
       });
-      if (!stillGranted()) {
+      const authorized = grantUnchanged();
+      if (!authorized || (shopify && queryWithheld())) {
         if (timeout) throw timeout;
+        // A late disclosure veto discards every provider row. A revoked
+        // agent or source still takes the stronger authorization refusal.
+        if (scoped && authorized && discovery.generalCatalogEnabled()) {
+          return withheldScope(value, dialect, primaryStatus);
+        }
         if (scoped) reject();
         return value;
       }

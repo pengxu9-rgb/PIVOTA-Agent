@@ -17,7 +17,7 @@ const sku = n => 'gid://shopify/ProductVariant/' + (100 + n);
 const provider = (title, variants) => ({
   id, title, brand: 'Frostvale',
   variants: variants.map((v, n) => ({
-    id: sku(n), title: v.title || 'presentation', seller: { name: 'Frostvale', domain: host },
+    id: sku(n), title: v.title || (v.selected_options?.length ? 'presentation' : 'Default Title'), seller: { name: 'Frostvale', domain: host },
     url: 'https://' + host + '/products/listing?variant=' + (100 + n),
     options: (v.selected_options || []).map(({ name, value }) => ({ name, label: value })),
     availability: { available: v.available !== false },
@@ -30,7 +30,84 @@ function enabled(t) {
   process.env[key] = '1';
 }
 
+// Reproduce the independent controller census. Keep the product names
+// strictly in test data. A new product noun must never need registration.
+const productTypes = [
+  'Graphic Tee', 'T-Shirt', 'Hoodie', 'Sweatshirt', 'Crewneck', 'Polo', 'Tank Top',
+  'Leggings', 'Shorts', 'Skirt', 'Cap', 'Beanie', 'Scarf', 'Jersey',
+  'Vest', 'Cardigan', 'Blouse', 'Swimsuit', 'Pajama Set', 'Socks', 'Jacket',
+  'Jeans', 'Runner', 'Sneaker', 'Slippers', 'Clogs', 'Heels', 'Flats',
+  'Slides', 'Mules', 'Cleats', 'Boots', 'Belt', 'Sunglasses', 'Necklace',
+  'Bracelet', 'Earrings', 'Keychain', 'Phone Case', 'Umbrella', 'Wallet', 'Tote Bag',
+  'Watch Strap', 'Pillow', 'Throw Blanket', 'Rug', 'Towel', 'Candle', 'Vase',
+  'Picture Frame', 'Art Print', 'Poster', 'Planter', 'Bowl', 'Mug', 'Kettle',
+  'Skillet', 'Doormat', 'Curtain', 'Duvet Cover', 'Wall Clock', 'Mirror', 'Basket',
+  'Lamp', 'Faucet', 'Cabinet Knob', 'Sofa', 'Couch', 'Armchair', 'Dining Chair',
+  'Bar Stool', 'Bench', 'Ottoman', 'Bookshelf', 'Dresser', 'Nightstand', 'Bed Frame',
+  'Desk', 'Coffee Table', 'Router', 'Monitor', 'Tablet', 'Mouse', 'Charger',
+  'Cable', 'Controller', 'Earphones', 'Headphone', 'Headphones', 'Speaker', 'Smartwatch',
+  'Keyboard', 'Drone', 'Microphone', 'Projector', 'Laptop Sleeve', 'Puzzle', 'Plush',
+  'Action Figure', 'Skateboard', 'Yoga Mat', 'Water Bottle', 'Dog Collar', 'Leash', 'Notebook',
+  'Pencil Case', 'Tie Dye Tee', 'Colored Pencil Set', 'Hair Pomade', 'Helmet', 'Backpack',
+];
+const census = [
+  variant(opt('Color','Black')), variant(opt('Color','Black'),opt('Size','M')), bare('Black / M'),
+  variant(opt('Color','Black / White')), variant(opt('Color','Cream')), variant(opt('Color','Navy / Cream')),
+  variant(opt('Color','Heather Grey')), variant(opt('Finish','Matte')), variant(opt('Finish','Brushed Nickel')),
+  variant(opt('Material','Oak')), variant(opt('Color','Walnut'),opt('Material','Oak')),
+  variant(opt('Size','M')), variant(opt('Size','Large')), {},
+];
+
 function* cases() {
+  for (const noun of [...productTypes, 'Earbud', 'Shade Tree Tee', 'Tie Dye Sweatshirt', 'Cedar Pencil Box',
+    'Kestrel', 'Frostvale Prototype', 'Nimbus Series', 'Papier Peint', 'Tapis', 'Mochila', '手提包']) {
+    const title = 'Northwind ' + noun + ' #02';
+    for (const v of [...census, variant(opt('Colour','Metallic')), variant(opt('Color','Cream / Metallic'))]) {
+      yield ['product census', title, title, v, 3];
+    }
+    for (const wrong of [variant(opt('Color','Black #03')), variant(opt('Color','Wide / M')),
+      variant(opt('Number','03'), opt('Color','Cream')), variant(opt('Shade','Plum'))]) {
+      yield ['contradictory option', title, title, wrong, 0];
+    }
+  }
+  for (const [title, value] of [
+    ['Jumper #02 Large', 'Black X-Large'], ['Jumper #02 Large', 'Black Youth L'],
+    ['Lipstick #02 Fig Mini', 'Fig Full Size'], ['Shirt #02 Small', 'Blue X-Small'],
+  ]) yield ['embedded size conflict', title, title, variant(opt('Color', value)), 0];
+  for (const title of ['Lip Cream','Face Cream','Sofa Velvet','Wall Panel Metallic','Hair Cream','Eyeshadow Cream Metallic']) {
+    for (const finish of ['Matte','Satin','Glossy']) {
+      yield ['name with a finish option', title, title, variant(opt('Finish',finish)), 3];
+    }
+  }
+  const sizes = [
+    ['Large', 'L'], ['Small', 'S'], ['Medium', 'M'], ['X-Large','XL','Extra Large'],
+    ['X-Small','XS','Extra Small'], ['Youth M','Youth Medium'], ['Petite L','Petite / L'],
+    ['XXL','XX-Large','Extra Extra Large'], ['XXS','XX-Small'], ['Tall Large','Tall L'],
+  ];
+  for (const [requested, ...aliases] of sizes) {
+    for (const offered of sizes.flat()) {
+      const expected = [requested, ...aliases].includes(offered) ? 3 : 0;
+      for (const base of ['Unseen Garment', 'Unseen Garment #02']) {
+        const query = base + ' ' + requested;
+        for (const v of [bare('Black / ' + offered), variant(opt('Color','Black'), opt('Size',offered))]) {
+          yield ['size within title', query, query, v, expected];
+          yield ['requested size', base, query, v, expected];
+        }
+      }
+    }
+  }
+  for (const base of ['Lipstick #02 Fig Mini', 'Serum #02 Travel Size', 'Face Serum Mini']) {
+    for (const value of ['Standard', 'Large', 'Small', 'Default Title']) {
+      yield ['format vs size', base, base, variant(opt('Size',value)), 0];
+    }
+  }
+  for (const title of ['Graphic Tee #02', 'Sweatshirt #02', 'Pencil Case #02', 'Tie Dye Tee #02']) {
+    yield ['typed request', title, title + ' Black', variant(opt('Color','Black')), 3];
+    yield ['typed conflict', title, title + ' Black', variant(opt('Color','White')), 0];
+    yield ['unrelated color attribute', title, title, variant(opt('Color','Black / X-Large')), 0];
+    yield ['color conflicts with title', title + ' Cream', title + ' Cream', variant(opt('Color','Plum')), 0];
+    yield ['number conflict', title, title, variant(opt('Color','Black #04')), 0];
+  }
   // Cross every requested value with every offered value. Check raw
   // merchant labels, structured options and the absence of a code.
   for (const [kind, code, role, choices] of [
@@ -64,7 +141,13 @@ function* cases() {
             const title = root + ' ' + request + measure;
             const display = coded && role !== 'Width' ? 'Fig ' + actual : actual;
             for (const v of [variant(opt(role, actual)), bare(display), bare(display + measure)]) {
-              yield [role + ' agreement', title, title, v, actual === request ? 3 : 0];
+              // Velvet can be part of an uncoded name. Explicit finishes
+              // and finishes following a coded shade still have to agree.
+              if (request === 'Velvet' && !coded) {
+                yield ['ambiguous product name', title, title, v, 3];
+                const marked = title.replace('Velvet', 'Velvet Finish');
+                yield ['explicit finish', marked, marked, v, actual === request ? 3 : 0];
+              } else yield [role + ' agreement', title, title, v, actual === request ? 3 : 0];
             }
           }
         }
@@ -73,7 +156,8 @@ function* cases() {
   }
   for (const kind of ['Artist Series', 'Frostvale', 'Mineral Stick', 'Cosmic Collection']) {
     const title = kind + ' #02';
-    yield ['unproven product class', title, title, variant(opt('Color', 'Plum')), 0];
+    // A bare model need not belong to a product type known by the gateway.
+    yield ['unspecified model color', title, title, variant(opt('Color', 'Plum')), 3];
     yield ['same variant evidence', title, title, variant(opt('Color', '#02 Plum')), 3];
   }
   for (const kind of ['Eye Pencil', 'Hair Dye', 'Brow Pencil', 'Hair Colour', 'Lip Liner', 'Cheek Tint', 'Brow Gel', 'Kohl Pencil', 'Color Corrector']) {
@@ -92,7 +176,10 @@ function* cases() {
       yield ['two-tone', title, title, bare(color + ' / XL'), 3];
       yield ['two-tone', title, title, bare(color), 3];
     }
-    for (const invalid of ['Wide / M', 'Wide', 'Black / #08', 'Narrow / Wide', 'Black / Refill', 'Black / US 9', 'Matte']) {
+    for (const tone of ['Matte', 'Metallic', 'Cream', 'Navy / Cream', 'Black / Matte']) {
+      yield ['color role', title, title, variant(opt('Color', tone)), 3];
+    }
+    for (const invalid of ['Wide / M', 'Wide', 'Black / #08', 'Narrow / Wide', 'Black / Refill', 'Black / US 9']) {
       yield ['invalid color', title, title, variant(opt('Color', invalid)), 0];
     }
   }
@@ -323,5 +410,36 @@ test('complete first pages distinguish model colors, unsupported shades and conf
       assert.notEqual(match, 'specific_miss', title);
       assert.equal(result.products[0]?.product_id, 'check', title);
     } else assert.notEqual(match, 'named', title);
+  }
+});
+
+test('all 111 product types retain their eligible exact page across 14 option shapes', async t => {
+  enabled(t);
+  assert.equal(new Set(productTypes).size, 111);
+  assert.equal(census.length, 14);
+  for (const noun of productTypes) {
+    const query = 'Northwind ' + noun + ' #02';
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    for (const sku of census) {
+      const row = { product_id: 'exact', title: query, brand: 'Northwind', price: 12,
+        currency: 'USD', in_stock: true, variants: [sku] };
+      const run = product => applyFindProductsMultiPolicy({
+        intent, requestPayload: adjustedPayload, rawUserQuery: query, generalCatalogHop: true,
+        metadata: { brand_entities: ['Northwind'], brand_query_detected: true },
+        response: { status: 'success', success: true, total: 1, has_more: false, products: [product] },
+      });
+      let answer = run(row);
+      assert.notEqual(answer.metadata.search_decision.catalog_match, 'specific_miss', query);
+      // The bare leash has no product-side pet evidence. Confirm the
+      // independent domain gate stays in force, then supply that evidence.
+      if (noun === 'Leash') {
+        assert.equal(answer.products.length, 0);
+        answer = run({ ...row, category: 'Pet Supplies', description: 'Dog leash and collar for pets' });
+      }
+      assert.equal(answer.metadata.search_decision.catalog_match, 'named', query + ' ' + JSON.stringify(sku));
+      assert.equal(answer.products[0]?.product_id, 'exact');
+    }
   }
 });
