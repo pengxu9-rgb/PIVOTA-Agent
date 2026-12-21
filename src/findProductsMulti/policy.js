@@ -5960,22 +5960,36 @@ function applyFindProductsMultiPolicy({
   // previous decisions on their original paths. Only an explicit product
   // reference may turn a complete page of unrelated candidates into a miss.
   const catalogSearch = requestPayload?.search;
-  const catalogDecision = generalCatalogHop && generalCatalogEnabled() &&
-    !beautyDiscoveryMainline && !['scenario', 'mission', 'gift', 'non_shopping'].includes(queryClass) &&
+  const literalPage = generalCatalogHop && generalCatalogEnabled() &&
+    !beautyDiscoveryMainline && queryClass !== 'non_shopping' &&
     confirmedCatalogPage && firstCatalogPage(catalogSearch) && productSearchText(rawQuery) &&
     !seedStatus(response?.metadata) && eligibleCatalogResponse(response) &&
     !metadata?.search_quality_contract_applied && !metadata?.semantic_contract &&
     !catalogSearch?.category && !catalogSearch?.merchant_id && !catalogSearch?.merchant_ids?.length &&
     !catalogSearch?.in_stock_only && !['price_min', 'price_max', 'min_price', 'max_price'].some(k => catalogSearch?.[k] != null) &&
     !metadata?.search_decision?.decision_locked && !diversityDebug?.strict_empty;
+  const contextualClass = ['scenario', 'mission', 'gift'].includes(queryClass);
+  const catalogDecision = literalPage && !contextualClass;
   const precise = catalogDecision && (specificBeautyTitle(rawQuery, intent) || specificProductText(rawQuery, [
     ...brandEntities, ...(Array.isArray(metadata?.query_understanding?.brand_candidates)
       ? metadata.query_understanding.brand_candidates : []),
   ]));
-  const currency = catalogDecision && servingCurrencyFor({ payload: requestPayload, metadata });
+  const currency = literalPage && servingCurrencyFor({ payload: requestPayload, metadata });
   const eligible = currency ? filtered.filter(row =>
     isPricedInServingCurrency(row, currency) && eligibleCatalogRow(row)) : [];
-  const matches = eligible.filter(row => strongCatalogMatch(rawQuery, row));
+  // Product names can themselves describe a mission or scenario. Accept
+  // only a complete, single, literal and risk-cleared result. Keep it local
+  // by locking this decision, so this exception cannot enable supplementation.
+  const literalSingleton = contextualClass && exhaustedCatalogPage && before === 1 && eligible.length === 1 &&
+    response?.success === true && !response?.metadata?.search_decision && !metadata?.search_decision &&
+    !catalogSearch?.store_domain && !catalogSearch?.brand && !catalogSearch?.filters &&
+    ![response, response?.metadata, response?.metadata?.route_health, response?.metadata?.proxy_search_fallback]
+      .some(f => f?.error_code || f?.fallback_attempted || f?.fallback_adopted || f?.fallback_triggered ||
+        f?.incomplete || f?.partial || f?.status === 'degraded') &&
+    !/\b(?:for|with|want|need|looking)\b/i.test(rawQuery) &&
+    rawQuery.split(/\s+/).length >= 3 && eligible[0].attributes?.pivota?.relevance?.risk_level === 'ok' &&
+    eligible[0].title === rawQuery && strongCatalogMatch(rawQuery, eligible[0]);
+  const matches = catalogDecision || literalSingleton ? eligible.filter(row => strongCatalogMatch(rawQuery, row)) : [];
   const namedMatch = matches.length > 0;
   // A nonmatching page may lose irrelevant rows during domain filtering.
   // Never reinterpret a *filtered-out exact hit*, an entirely suppressed
@@ -6655,6 +6669,7 @@ function applyFindProductsMultiPolicy({
               clarify_triggered: Boolean(clarification),
               strict_empty_triggered: Boolean(strictEmptyByAmbiguity),
               final_decision: finalDecision,
+              ...(literalSingleton ? { decision_locked: true, decision_lock_reason: 'literal_singleton' } : {}),
               ...(namedMatch || specificMiss ? { catalog_match: namedMatch ? 'named' : 'specific_miss' } : {}),
               query_understanding_decision: policyQueryUnderstanding?.decision || null,
               domain_condenser: domainCondenserResult?.debug || null,
@@ -6703,6 +6718,7 @@ function applyFindProductsMultiPolicy({
               clarify_triggered: Boolean(clarification),
               strict_empty_triggered: Boolean(strictEmptyByAmbiguity),
               final_decision: finalDecision,
+              ...(literalSingleton ? { decision_locked: true, decision_lock_reason: 'literal_singleton' } : {}),
               ...(namedMatch || specificMiss ? { catalog_match: namedMatch ? 'named' : 'specific_miss' } : {}),
               query_understanding_decision: policyQueryUnderstanding?.decision || null,
               domain_condenser: domainCondenserResult?.debug || null,

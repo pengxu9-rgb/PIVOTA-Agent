@@ -1,0 +1,224 @@
+'use strict';
+
+// A single independent set of expectations for native listings, Shopify
+// Storefront and Global Catalog. Never compute a provider's expected answer
+// from the primary scorer. Only fixture domains are used.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { exactProductRank, strongCatalogMatch } = require('../src/services/catalogDiscovery');
+const { buildFindProductsMultiContext, applyFindProductsMultiPolicy } = require('../src/findProductsMulti/policy');
+const host = 'shop.example.com';
+const id = 'gid://shopify/Product/52';
+const sources = ['shopify_storefront', 'shopify_global_catalog'];
+const opt = (name, value) => ({ name, value });
+const variant = (...selected_options) => ({ selected_options });
+const bare = title => ({ title });
+const sku = n => 'gid://shopify/ProductVariant/' + (100 + n);
+const provider = (title, variants) => ({
+  id, title, brand: 'Frostvale',
+  variants: variants.map((v, n) => ({
+    id: sku(n), title: v.title || 'presentation', seller: { name: 'Frostvale', domain: host },
+    url: 'https://' + host + '/products/listing?variant=' + (100 + n),
+    options: (v.selected_options || []).map(({ name, value }) => ({ name, label: value })),
+    availability: { available: v.available !== false },
+  })),
+});
+function enabled(t) {
+  const key = 'MCP_GENERAL_CATALOG_SEARCH_ENABLED';
+  const old = process.env[key];
+  t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  process.env[key] = '1';
+}
+
+function* cases() {
+  for (const kind of ['Lipstick', 'Foundation', 'Face Serum']) {
+    for (const shade of ['Fig', 'Rose Gold', 'Light Medium', 'Warm Beige']) {
+      const root = kind + ' #02 ' + shade;
+      const name = opt('Color', shade);
+      const number = opt('Number', '02');
+      const combined = opt('Shade', '#02 ' + shade);
+      for (const suffix of ['', ' Mini', ' 30 ml', ' 1.7 fl. oz.', ' Soft Matte', ' 3.5g (0.12 oz)']) {
+        const title = root + suffix;
+        for (const v of [bare(shade), bare(shade + ' #02'), variant(name), variant(combined),
+          variant(name, number), variant(number, name), variant(number, combined), variant(combined, number)]) {
+          yield ['whole shade', title, title, v, 3];
+        }
+        for (const v of [bare('#03 ' + shade), variant(opt('Shade', '#2 ' + shade)), variant(opt('Color', 'Plum')),
+          variant(opt('Number', '03'), name), variant(name, opt('Number', '03')), bare(shade + ' #03 / 1.7 oz')]) {
+          yield ['conflict', title, title, v, 0];
+        }
+        if (shade.includes(' ')) yield ['partial shade', title, title, variant(opt('Color', shade.split(' ')[0])), 0];
+      }
+      for (const options of [[number, name], [name, number], [combined], [combined, number], [number, combined]]) {
+        yield ['split shade', kind, root, variant(...options), 3];
+        yield ['reversed query', kind, '#02 ' + shade + ' ' + kind, variant(...options), 3];
+      }
+      for (const pack of ['2 Pack', 'Pack of 2', 'Set of 3', 'Refill', 'Deluxe Sample']) {
+        yield ['alternate only', root, root, bare('#02 ' + shade + ' (' + pack + ')'), 1];
+        yield ['explicit format', root, root + ' ' + pack, variant(combined, opt('Style', pack)), 3];
+        yield ['explicit format', kind, root + ' ' + pack, variant(combined, opt('Type', pack)), 3];
+        yield ['requested format missing', kind, root + ' ' + pack, variant(combined), 0];
+        yield ['requested format missing', root, root + ' ' + pack, variant(combined), 0];
+        yield ['requested format conflicts', kind, root + ' ' + pack, variant(combined, opt('Style', 'Pack of 8')), 0];
+        yield ['wrong format shade', root, root, bare('#02 Plum (' + pack + ')'), 0];
+      }
+      for (const [title, wrong] of [['30 ml', '50 ml'], ['3.5g', '5g'], ['1.7 fl oz', '0.5 fl oz']]) {
+        yield ['explicit size', root, root + ' ' + title, variant(name, opt('Size', title)), 3];
+        yield ['explicit size absent', kind, root + ' ' + title, variant(combined), 0];
+        yield ['size conflict', root + ' ' + title, root + ' ' + title, bare('#02 ' + shade + ' ' + wrong), 0];
+        yield ['size conflict', root + ' ' + title, root + ' ' + title, variant(name, opt('Size', wrong)), 0];
+        yield ['size conflict', root + ' ' + title, root + ' ' + title, bare('#02 ' + shade + ' / ' + wrong), 0];
+      }
+    }
+  }
+  for (const kind of ['Graphic Tee','Pendant Lamp','Field Mug','Tote','Trail Runner','Headphones','Desk','Water Bottle']) {
+    const title = kind + ' #07';
+    for (const color of ['Black', 'Deep Blue', 'Rose Gold']) {
+      for (const size of ['M', 'XL', 'US 9.5', 'EU 42']) {
+        const c = opt('Color', color), s = opt('Size', size);
+        for (const v of [variant(c,s), variant(s,c), bare(color + ' / ' + size), bare(size + ' | ' + color)]) {
+          yield ['model', title, title, v, 3];
+        }
+        yield ['conflict', title, title, variant(c, opt('Number','08'),s), 0];
+      }
+    }
+  }
+  for (const kind of ['Trail Shoes', 'Running Boot', 'Court Sneaker']) {
+    for (const system of ['US','EU','UK']) {
+      for (const code of ['', ' #07']) {
+        const title = kind + code + ' ' + system + ' 9.5';
+        for (const size of ['9.5', '10']) {
+          yield ['shoe region', title, title, variant(opt('Shoe Size', system + ' ' + size)), size === '10' ? 0 : 3];
+        }
+      }
+    }
+  }
+  for (const kind of ['Coffee Beans', 'Face Serum', 'Desk Mat', 'Water Bottle']) {
+    for (const [size, wrong] of [['30 ml', '50ml'], ['4.5 kg', '5kg'], ['0.5 fl oz', '1.7 fl. oz.'], ['60cm', '80 cm']]) {
+      const title = kind + ' ' + size;
+      yield ['plain measurement', title, title, variant(opt('Size', wrong)), 0];
+      yield ['plain measurement', title, title, variant(opt('Size', size)), 3];
+    }
+  }
+  for (const kind of ['Dish Soap','Desk Lamp','Lamp','Lipstick #02 Fig','Face Serum #02 Rose Gold']) {
+    for (const name of ['Pack', 'Type', 'Style', 'Quantity', 'Title']) {
+      for (const format of ['1 Pack','Pack of 1','Set of 1','2-Pack','Pack of 2','Refill','Sample']) {
+        yield ['unit', kind, kind, variant(opt(name, format)), format.includes('1') ? 3 : 1];
+      }
+    }
+  }
+}
+
+test('independent variant expectations across three sources', async t => {
+  enabled(t);
+  const { matchCatalogProducts } = await import('../mcp-server/src/federatedCatalogMatch.js');
+  const failures = new Map();
+  let total = 0;
+  for (const [group, title, query, v, expected] of cases()) {
+    const primary = { title, variants: [v] };
+    const row = provider(title, [v]);
+    const ranks = [exactProductRank(query, primary)];
+    for (const source of sources) {
+      const [r] = matchCatalogProducts([row], { query, source, market: 'US', currency: 'USD', sellerHost: host });
+      ranks.push(!r ? 0 : r.item.related_format ? 1 : 3);
+    }
+    total++;
+    // A single generic noun cannot override a primary clarification.
+    if (ranks[0] === (query === 'Lamp' ? 0 : expected) && ranks.slice(1).every(rank => rank === expected)) continue;
+    const key = group + ' expected ' + expected + ' actual ' + ranks.join('/');
+    const summary = failures.get(key) || { count: 0, query, title, v };
+    summary.count++;
+    failures.set(key, summary);
+  }
+  t.diagnostic(total + ' variant cases, each scored by all three sources');
+  for (const [k, v] of failures) t.diagnostic(k + ' ' + JSON.stringify(v));
+  assert.equal(failures.size, 0);
+});
+
+test('option order never hides a matching variant or turns a related product into an exact one', async t => {
+  enabled(t);
+  const { matchCatalogProducts } = await import('../mcp-server/src/federatedCatalogMatch.js');
+  const title = 'Lipstick #02 Rose Gold';
+  const standard = bare('#02 Rose Gold');
+  const related = bare('#02 Rose Gold (Refill)');
+  const wrong = bare('#03 Rose Gold');
+  for (const source of sources) {
+    for (const variants of [[standard, related, wrong], [wrong, related, standard], [related, standard, wrong],
+      [wrong, related], [related, wrong], [wrong]]) {
+      const selected = variants.includes(standard) ? standard : variants.includes(related) ? related : null;
+      const rows = matchCatalogProducts([provider(title, variants)], { query: title, source, market: 'US', currency: 'USD', sellerHost: host });
+      assert.equal(strongCatalogMatch(title, { title, variants }), selected === standard);
+      assert.deepEqual(rows.flatMap(r => r.item.catalog_variants.map(v => v.shopify_variant_id)),
+        selected ? [sku(variants.indexOf(selected))] : []);
+      assert.equal(!!rows[0]?.item.related_format, selected === related);
+    }
+  }
+});
+
+test('a wrong shade cannot erase a real related option in the first-page policy', async t => {
+  enabled(t);
+  const query = 'Frostvale Lipstick #02 Fig';
+  const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+    payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+  });
+  for (const variants of [[bare('#02 Fig (Refill)'), bare('#03 Rose')], [bare('#03 Rose'), bare('#02 Fig (Refill)')]]) {
+    const row = { title: 'Lipstick #02 Fig', brand: 'Frostvale', price: 25, currency: 'USD', product_id: 'mixed', variants };
+    const page = applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload, rawUserQuery: query,
+      generalCatalogHop: true, metadata: {}, response: { success: true, products: [row], total: 1 } });
+    assert.equal(strongCatalogMatch(query, row), false);
+    assert.equal(page.products?.[0]?.product_id, 'mixed');
+    assert.notEqual(page.metadata?.search_decision?.catalog_match, 'exact');
+  }
+});
+
+test('a literal scenario or mission stays local, only after a complete, safe and priced singleton', async t => {
+  enabled(t);
+  const { primaryAllowsSupplement, carryPrimaryDecision } = await import('../mcp-server/src/catalogPrimaryDecision.js');
+  for (const query of ['Frostvale Travel Mug Stencils', 'Frostvale Starter Kit']) {
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const row = { title: query, price: 20, currency: 'USD', product_id: 'single' };
+    const run = (response = {}, options = {}) => applyFindProductsMultiPolicy({
+      intent, requestPayload: adjustedPayload, rawUserQuery: query, generalCatalogHop: true,
+      metadata: {}, response: { success: true, total: 1, products: [row], ...response }, ...options,
+    });
+    const answer = run();
+    assert.equal(answer.metadata.search_decision.decision_lock_reason, 'literal_singleton', query);
+    assert.equal(answer.products[0].product_id, 'single');
+    assert.equal(primaryAllowsSupplement(answer), false);
+    assert.equal(primaryAllowsSupplement(carryPrimaryDecision(answer, { products: answer.products })), false);
+    for (const [response, options] of [
+      [{ metadata: { route_health: { partial: true } } }], [{ metadata: { fallback_adopted: true } }],
+      [{ total: 2 }], [{ has_more: true }], [{ metadata: { external_seed_query_timeout: true } }],
+      [{ metadata: { search_decision: { decision_locked: true, final_decision: 'strict_empty' } } }],
+      [{ metadata: { search_quality_contract_applied: true } }], [{ safety: { rules_applied: ['deny'] } }],
+      [{ products: [row, row], total: 2 }], [{}, { generalCatalogHop: false }],
+      [{}, { requestPayload: { search: { query, market: 'US', page: 2 } } }],
+      ...[{ title: query + ' Pro' }, { currency: 'CAD' }, { price: null }, { available: false },
+        { excluded_by_admission_id: 'deny' }, { suppressed_at: 'today' }].map(change => [{ products: [{ ...row, ...change }] }]),
+    ]) {
+      assert.notEqual(run(response, options).metadata.search_decision?.decision_lock_reason, 'literal_singleton',
+        JSON.stringify([response, options]));
+    }
+  }
+});
+
+test('selection stays bounded and availability, pack and measurement evidence cannot cross SKUs', () => {
+  const root = 'Lipstick #02 Fig';
+  const standard = bare('#02 Fig');
+  const pack = bare('#02 Fig (2 Pack)');
+  const sold = { ...standard, available: false };
+  assert.equal(exactProductRank(root, { title: root, variants: [sold, pack] }), 1);
+  assert.equal(exactProductRank(root, { title: root, variants: [sold, bare('#03 Plum')] }), 0);
+  assert.equal(exactProductRank(root + ' 2 Pack', { title: root, variants: [standard, bare('#03 Plum (2 Pack)')] }), 0);
+  assert.equal(exactProductRank(root + ' 30 ml', { title: root, variants: [standard, bare('#03 Plum / 30ml')] }), 0);
+  for (const title of [root, 'Face Serum', 'Face Serum 30 ml']) {
+    for (const bad of [sold, { variant_attributes: { available_for_sale: false } }, null]) {
+      assert.equal(strongCatalogMatch(title, { title, variants: [bad] }), false);
+    }
+    assert.equal(strongCatalogMatch(title, { title, variants: Array(101).fill(standard) }), false);
+    const query = title + ' 30ml';
+    assert.equal(strongCatalogMatch(query, { title: query, variants: [bare('30.0 ml')] }), true);
+  }
+});

@@ -45,9 +45,12 @@ function scopedBeautyPage(value, fields, empty) {
 // primary. Any remaining veto closes the external path.
 function cleanMiss(value, fields) {
   if ([value.products, value.results].some(rows => rows != null && (!Array.isArray(rows) || rows.length)) ||
-      value.ucp?.status === "error" || value.partial || value.metadata?.partial ||
+      value.ucp?.status === "error" ||
       value.metadata?.query_understanding?.risk_flags?.length || value.metadata?.query_understanding?.context_binding ||
-      fields.some(f => f && (f.search_quality_contract || f.semantic_contract || f.fallback_attempted ||
+      fields.some(f => f && (f.partial || f.incomplete ||
+        [f.status, f.http_status, f.upstream_status].some(s => /^\d{3}$/.test(String(s)) &&
+          !/^(?:2\d\d|404)$/.test(String(s))) ||
+        f.search_quality_contract || f.semantic_contract || f.fallback_attempted ||
         f.fallback_adopted || f.fallback_triggered || f.contraindicated_product_filtered_count ||
         f.decision_lock_reason || f.low_quality_nonempty_detected ||
         (f.error && !misses.has(f.error?.code ?? f.error)) ||

@@ -579,3 +579,66 @@ test("withheld scoped lookups preserve product misses and incomplete routes with
     }
   }
 });
+
+test("seller admission precedes the output limit in either seller order", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old == null) delete process.env[flag]; else process.env[flag] = old; });
+  process.env[flag] = "1";
+  const denied = JSON.parse(JSON.stringify(data).replaceAll("store.example.com", "excluded.example.com")
+    .replace("Product/451", "Product/452").replace("ProductVariant/11", "ProductVariant/12").replace("variant=11", "variant=12"));
+  for (const dialect of ["mcp", "ucp"]) {
+    const request = dialect === "mcp" ? { ...args, page_size: 1 } : {
+      meta: { "ucp-agent": { profile: "https://client.example/profile" } },
+      catalog: { query, context: { address_country: "US", currency: "USD" }, pagination: { limit: 1 } },
+    };
+    for (const search of [[data, denied], [denied, data]]) {
+      for (const exclude of [true, false]) {
+        const f = fixture({ dialect, search, policy: (sql, [domains]) => ({
+          rows: domains.map((d, i) => ({ n: i + 1, allowed: !exclude || d === "store.example.com" })),
+        }) });
+        const answer = await f.run(request);
+        assert.deepEqual(f.kinds(), ["base", "global", "policy"]);
+        assert.equal(f.calls[1].args.limit, 10);
+        assert.equal(answer.shopify_catalog_results?.length, 1);
+        if (exclude) assert.doesNotMatch(JSON.stringify(answer), /excluded\.example/);
+      }
+    }
+  }
+});
+
+test("mixed primary failures never authorize a store read in either dialect or routing mode", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const original = process.env[flag];
+  t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
+  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
+  let checked = 0;
+  for (const mode of ["0", "1"]) {
+    process.env[flag] = mode;
+    for (const dialect of ["mcp", "ucp"]) {
+      const request = dialect === "mcp" ? { ...args, store_domain: "store.example.com" } : { meta: {}, catalog: {
+        query, context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] },
+      } };
+      for (const miss of [{ error_code: "PRODUCT_NOT_FOUND" }, { upstream_status: 404 }]) {
+        for (const scope of ["root", "metadata", "route_health", "proxy_search_fallback", "search_decision"]) {
+          for (const [conflict, code = "CATALOG_INCOMPLETE"] of [
+            [{ http_status: 403 }, "CATALOG_ACCESS_DENIED"], [{ http_status: 503 }, "CATALOG_BUSY"],
+            [{ code: "CATALOG_SEARCH_TIMEOUT" }, "CATALOG_SEARCH_TIMEOUT"],
+            [{ code: "MARKET_NOT_SUPPORTED" }, "MARKET_NOT_SUPPORTED"],
+            [{ strict_empty: true }], [{ fallback_adopted: true }], [{ decision_locked: true }],
+            [{ incomplete: true }], [{ partial: true }], [{ http_status: 409 }],
+          ]) {
+            const payload = scope === "root" ? conflict : { metadata: scope === "metadata" ? conflict : { [scope]: conflict } };
+            const raw = { success: false, products: [], ...miss, ...payload };
+            const base = dialect === "mcp" ? raw : carryPrimaryDecision(raw, { ucp: { status: "success" }, products: [] });
+            const f = fixture({ dialect, base });
+            await assert.rejects(f.run(request), { code }, JSON.stringify({ mode, dialect, raw }));
+            assert.deepEqual(f.kinds(), ["base"]);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checked, 400);
+});

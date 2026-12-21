@@ -308,7 +308,10 @@ export function federatedCatalogSurface(legacy, {
               ? await storefront({ query, sellerHost, market, currency, limit: 5, signal })
               : await search({ query: enriched, market, currency, limit: 10, signal, includeBrand: true, strictDiscovery: true });
             signal.throwIfAborted();
-            const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit });
+            // Apply the caller's page size only after filtering and seller
+            // admission. Stay within the existing fetch and policy budgets.
+            const candidates = discovery.generalCatalogEnabled() ? (sellerHost ? 5 : 10) : limit;
+            const rows = matchCatalogProducts(products, { query, brand, market, currency, sellerHost, source, limit: candidates });
             sourceStatus[source] = "ok";
             return scopedFilter ? rows.filter(scopedFilter) : rows;
           } catch (error) { sourceStatus[source] = statusOf(error); return []; }

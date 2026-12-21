@@ -152,14 +152,19 @@ function formatPiece(text, role) {
     (/^(?:pack|pack size|quantity)$/.test(role) && /^(?:[2-9]|[1-9]\d+)$/.test(text));
 }
 
+function eligibleVariant(variant) {
+  const attrs = variant?.variant_attributes ?? variant;
+  return [variant, attrs].every(v => record(v) && v.available !== false && v.in_stock !== false &&
+    v.available_for_sale !== false && v.availability?.available !== false);
+}
+
 function otherFormatOnly(query, variants) {
   if (!Array.isArray(variants) || !variants.length || variants.length > 100) return false;
   const requested = ' ' + terms(query).join(' ') + ' ';
   let found = false;
   for (const variant of variants) {
     const attrs = variant?.variant_attributes || variant;
-    if ([variant, attrs].some(v => v?.available === false || v?.in_stock === false ||
-        v?.available_for_sale === false || v?.availability?.available === false)) continue;
+    if (!eligibleVariant(variant)) continue;
     const options = attrs?.selected_options ?? variant?.selected_options;
     if (!optionLabels(variant).some((label, i) => {
       if (typeof label !== 'string' || label.length > 512) return false;
@@ -179,8 +184,10 @@ function relatedFormatCandidate(query, row) {
   const title = terms(row?.title || row?.canonical_title || row?.name);
   const brand = terms(row?.brand || row?.vendor);
   const key = terms(query).join(' ');
-  return [title, [...brand, ...title], [...title, ...brand]].some(base => base.join(' ') === key) &&
-    otherFormatOnly(query, row?.variants);
+  if (![title, [...brand, ...title], [...title, ...brand]].some(base => base.join(' ') === key)) return false;
+  // A different shade in the same listing is not a standard option for this shade.
+  if (typeof query === 'string' && /#\d/u.test(query.normalize('NFKC')) && row?.variants?.length) return exactProductRank(query, row) === 1;
+  return otherFormatOnly(query, row?.variants);
 }
 
 function sizeOnly(value, role) {
@@ -235,25 +242,56 @@ function matchesTitleShade(value, role, code, title) {
   return numbered || /^colou?r$/.test(role);
 }
 
+// Compare only like units. A second printed equivalent (50 ml / 1.7 oz)
+// is not evidence of a conversion rate. Never assemble a request from
+// measurements on different SKUs.
+function measures(text) {
+  return Array.from(text.matchAll(/(?:^| )(?:(\d+(?:\.\d+)?) ?(ml|kg|g|fl ?oz|oz|cm|mm|l|lbs?)|(us|eu|uk) (\d+(?:\.\d+)?))(?= |$)/g),
+    ([, amount, unit, system, size]) => [system || unit.replace(' ', '').replace(/^lbs$/, 'lb'), (size || amount).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')]);
+}
+
+function contradictsMeasure(requested, labels) {
+  return requested.length > 0 && labels.some(label => measures(terms(label).join(' ')).some(([unit, amount]) =>
+    requested.some(([u, n]) => unit === u && n !== amount)));
+}
+
+function conflictingVariantSize(query, variant) {
+  return contradictsMeasure(measures(terms(query).join(' ')), optionLabels(variant));
+}
+
+function sellingSuffix(tokens) {
+  for (let i = Math.max(0, tokens.length - 6); i < tokens.length; i++) {
+    const tail = tokens.slice(i).join(' ');
+    if (titleSuffix(tail)) return tail;
+  }
+  return '';
+}
+
 // 1 keeps a related format as a candidate without claiming the buyer
 // requested it. 3 requires all options to agree on this single variant.
-function titleVariantRank(variant, labels, code, title, needsOption = false) {
+function titleVariantRank(variant, labels, code, title, needsOption = false, required = '') {
   const attrs = variant?.variant_attributes ?? variant;
-  if (!record(variant) || !record(attrs) || attrs.available === false || attrs.in_stock === false ||
-      attrs.available_for_sale === false || attrs.availability?.available === false) return 0;
   const options = attrs.selected_options ?? variant.selected_options;
+  if (contradictsMeasure(measures(title.join(' ')), labels)) return 0;
+  if (required) {
+    const amounts = measures(required);
+    const supplied = labels.flatMap(value => measures(terms(value).join(' ')));
+    if (amounts.length ? !amounts.every(([u, n]) => supplied.some(([unit, amount]) => unit === u && amount === n))
+      : !labels.some(value => (' ' + terms(value).join(' ') + ' ').includes(' ' + required + ' '))) return 0;
+  }
   if (!labels.length) {
     return !needsOption && (options == null || (Array.isArray(options) && !options.length)) &&
       [attrs.title, variant.title].every(t => t == null || t === '') ? 3 : 0;
   }
-  let hasShade = false, hasNumber = false, explicitName = false, rank = 3;
+  let hasShade = false, hasNumber = false, numberField = false, explicitName = false, rank = 3;
   for (const [i, raw] of labels.entries()) {
     if (typeof raw !== 'string' || raw.length > 512) return 0;
     const role = optionRole(options, i);
     const value = raw.normalize('NFKC').trim();
     if (/^(?:(?:shade|color|colour) )?(?:number|code|no\.?)$/.test(role)) {
       const tokens = shadeTokens(value);
-      if (hasNumber || tokens.length !== 1 || tokens[0] !== code) return 0;
+      if (numberField || tokens.length !== 1 || tokens[0] !== code) return 0;
+      numberField = true;
       hasNumber = true;
       continue;
     }
@@ -305,13 +343,20 @@ function exactProductRank(query, row) {
   const includes = (tokens, phrase) => (' ' + tokens.join(' ') + ' ').includes(' ' + phrase + ' ');
   const codes = (query.normalize('NFKC').match(/#\d+[\p{L}\p{N}]*/gu) || []).map(code => terms(code)[0]);
   const variants = Array.isArray(row.variants) ? row.variants : [];
-  if (codes.length && variants.length > 100) return 0;
+  if (variants.length > 100 || (variants.length && !variants.some(eligibleVariant))) return 0;
   const whole = bases.some(tokens => tokens.join(' ') === key);
-  if (whole && !codes.length) return otherFormatOnly(query, variants) ? 1 : 3;
+  if (whole && !codes.length) {
+    const dimensions = measures(key);
+    if (dimensions.length && variants.length) {
+      const compatible = variants.filter(v => eligibleVariant(v) && !contradictsMeasure(dimensions, optionLabels(v)));
+      if (!compatible.length) return 0;
+      return otherFormatOnly(query, compatible) ? 1 : 3;
+    }
+    return otherFormatOnly(query, variants) ? 1 : 3;
+  }
   let candidateRank = 0;
   for (const v of variants.slice(0, 100)) {
-    if (v?.available === false || v?.in_stock === false || v?.available_for_sale === false ||
-        v?.availability?.available === false) continue;
+    if (!eligibleVariant(v)) continue;
     const rawLabels = optionLabels(v);
     if (codes.length) {
       // Match the product words separately so a code before the title cannot
@@ -326,6 +371,14 @@ function exactProductRank(query, row) {
         candidateRank = Math.max(candidateRank, rank);
         continue;
       }
+      // A buyer can append a requested size or format to an already
+      // numbered product. The listing supplies the shade, the SKU the suffix.
+      if (title.includes(code)) {
+        const suffix = bases.map(base => q.length > base.length && q.slice(0, base.length).join(' ') === base.join(' ')
+          ? q.slice(base.length).join(' ') : '').find(titleSuffix);
+        if (suffix && titleVariantRank(v, rawLabels, code, [...title, ...terms(suffix)], false, suffix) === 3) return 3;
+        continue;
+      }
       // Remove the known base title before interpreting a leading code.
       // A split Number and Color must be explicitly named on this option.
       for (const base of bases) {
@@ -333,7 +386,8 @@ function exactProductRank(query, row) {
         if (extra < 1 || pos + extra > q.length ||
             [...q.slice(0, pos), ...q.slice(pos + extra)].join(' ') !== base.join(' ')) continue;
         const requested = [...title, ...q.slice(pos, pos + extra)];
-        const rank = titleVariantRank(v, rawLabels, code, requested, true);
+        const suffix = sellingSuffix(q.slice(pos + 1, pos + extra));
+        const rank = titleVariantRank(v, rawLabels, code, requested, true, suffix);
         if (rank === 3) return rank;
         candidateRank = Math.max(candidateRank, rank);
       }
@@ -472,5 +526,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, strongCatalogMatch, conflictingVariantSize, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

@@ -103,6 +103,7 @@ function score(query, title, brand, v) {
   if (query.general) {
     const selected_options = (v.options ?? []).map(o => ({ name: o.name, value: o.label }));
     const row = { title, brand: brand || v.seller.name, variants: [{ title: v.title, selected_options }] };
+    if (!query.coded && discovery.conflictingVariantSize(query.raw, row.variants[0])) return 0;
     related = discovery.otherFormatOnly(query.raw, row.variants);
     if (query.coded) {
       const rank = discovery.exactProductRank(query.raw, row);
