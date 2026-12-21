@@ -20,7 +20,13 @@ const measure = text => {
 const code = /#\d+[\p{L}\p{N}]*/gu;
 
 function optionsOf(v) {
-  const raw = v?.variant_attributes?.selected_options ?? v?.selected_options ?? v?.options;
+  let raw = v?.variant_attributes?.selected_options ?? v?.selected_options ?? v?.options;
+  // Native standard products and external seeds both expose a mapping.
+  if (raw && raw === v.options && typeof raw === 'object' && !Array.isArray(raw)) {
+    const keys = Object.keys(raw);
+    if (keys.length > 8) return [];
+    raw = keys.map(name => ({ name, value: raw[name] }));
+  }
   if (!Array.isArray(raw) || !raw.length || raw.length > 8) return [];
   return raw.map(o => ({
     name: role(o?.name),
@@ -108,7 +114,7 @@ function request(query, product) {
     }
   }
   if (matches.length !== 1) return null;
-  return { text: q.slice(matches[0].length + 1), name };
+  return { text: q.slice(matches[0].length + 1).replace(/^• /u, ''), name };
 }
 
 const unknown = () => ({ status: 'unknown', witnesses: [], choice: null });
@@ -174,4 +180,39 @@ function assess(query, product) {
   return { status: 'supported', witnesses, choice: unique ? witnesses[0] : null };
 }
 
-module.exports = { assess };
+// Count the provider's declared siblings, never the surviving search hits.
+// A supplied cursor, malformed page or mixed snapshot vetoes a matching count.
+// A first-page Storefront connection has its own validated end marker.
+function coverage(product, { firstPageEnded = false, native = false } = {}) {
+  const rows = product?.variants;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 100) return 'partial';
+  const page = product.variants_page_info;
+  const count = product.variant_count;
+  if (product.variants_incomplete || product.complete === false || product.coherent === false ||
+      (count !== undefined && count !== rows.length) ||
+      (page !== undefined && (!page || typeof page !== 'object' || Array.isArray(page) ||
+        page.has_next_page !== false || page.next_cursor != null || page.previous_cursor != null ||
+        (page.has_previous_page !== undefined && page.has_previous_page !== false)))) return 'partial';
+  const snapshot = product.snapshot_id;
+  const token = s => typeof s === 'string' && /^[a-zA-Z0-9._:-]{1,160}$/.test(s);
+  const tagged = rows.some(v => v?.snapshot_id !== undefined);
+  if ((snapshot !== undefined && !token(snapshot)) ||
+      (tagged && (!token(snapshot) || rows.some(v => v?.snapshot_id !== snapshot)))) return 'partial';
+  if (native) {
+    // Stored results can combine observations. A product timestamp or the
+    // time the response was served does not establish sibling provenance.
+    if (!tagged || !token(snapshot) || !token(product.product_id ?? product.id)) return 'unknown';
+    const ids = rows.map(v => v?.variant_id ?? v?.id);
+    if (!ids.every(token) || new Set(ids).size !== rows.length ||
+        rows.some(v => (v.id != null && v.variant_id != null && v.id !== v.variant_id) ||
+          (v.product_id != null && v.product_id !== (product.product_id ?? product.id)) ||
+          (v.merchant_id != null && v.merchant_id !== product.merchant_id))) return 'partial';
+  }
+  return firstPageEnded || count === rows.length || page?.has_previous_page === false ? 'complete' : 'unknown';
+}
+
+function hasOptionRequest(query, product) {
+  return Boolean(request(query, product)?.text);
+}
+
+module.exports = { assess, coverage, hasOptionRequest };

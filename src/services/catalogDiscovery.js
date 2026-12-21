@@ -585,10 +585,13 @@ function catalogDecision(query, row) {
     model: row.model, variants: row.variants, options: row.options, variant_count: row.variant_count,
     variants_page_info: row.variants_page_info,
   });
-  if (comparison?.status === 'unknown') return 'parent';
+  if (comparison?.status === 'unknown' || (row.variants_incomplete && comparison?.status !== 'not_requested')) return 'parent';
   if (comparison?.status === 'supported') {
+    if (optionEvidence.coverage(row, { native: true }) !== 'complete') return 'parent';
     const witness = comparison.choice;
-    if (!witness || !eligibleVariant(witness) ||
+    if (!witness || !eligibleVariant(witness) || ['sold_out', 'out_of_stock', 'outofstock'].includes(witness.availability) ||
+        (Array.isArray(row.offers) && row.offers.some(offer => offer?.variant_id === (witness.variant_id ?? witness.id) &&
+          offer.availability?.in_stock === false)) ||
         otherFormatOnly(query, [witness])) return 'parent';
     // A structured positive can recover a complete size or a reversed
     // shade label that the legacy title ranker cannot parse.
@@ -597,11 +600,26 @@ function catalogDecision(query, row) {
         !conflictingVariantOptions(query, witness, name))) return 'named';
     return 'parent';
   }
-  return rankedProductMatch(query, row, rank) ? 'named' : 'other';
+  const ranked = rankedProductMatch(query, row, rank);
+  if (ranked && Array.isArray(row.variants) && row.variants.length) {
+    const title = row.title || row.canonical_title || row.name;
+    const variantDependent = optionEvidence.hasOptionRequest(query, { title, brand: row.brand || row.vendor }) ||
+      (/#\d/u.test(query) && !/#\d/u.test(title));
+    if (variantDependent && optionEvidence.coverage(row, { native: true }) !== 'complete') return 'parent';
+  }
+  return ranked ? 'named' : 'other';
 }
 
 function strongCatalogMatch(query, row) {
   return catalogDecision(query, row) === 'named';
+}
+
+// Generic query broadening cannot recover missing siblings for a listing
+// that already matches every search term. This does not authorize a named
+// decision, suppress a scoped provider or grant any live lookup.
+function needsNoQueryExpansion(query, row) {
+  const decision = catalogDecision(query, row);
+  return decision === 'named' || (decision === 'parent' && exactProductRank(query, row) === 3);
 }
 
 function rankedProductMatch(query, row, rank) {
@@ -710,5 +728,5 @@ function seedLookupPage(card) {
 
 module.exports = {
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
-  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
+  productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };

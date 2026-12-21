@@ -75,17 +75,18 @@ async function fetchRows(source, row) {
 test("both real adapters preserve independently declared Fit and fail closed on missing alias schema", async () => {
   for (const source of ["shopify_global_catalog", "shopify_storefront"]) {
     for (const options of [[{ name: "Size" }], [{ name: "Size" }, { name: "Fit" }], undefined, [], null]) {
-      const row = { ...product(), options };
+      const row = { ...product(), variant_count: 1, options };
       const rows = await fetchRows(source, row);
       const [group] = matchCatalogProducts(rows, { query, source, market, currency, sellerHost });
       assert.equal(group.item.product_url, page);
-      const native = { title: row.title, options, variants: [{ selected_options: [{ name: "Size", value: "L" }] }] };
+      const native = { title: row.title, options, product_id: "tee", snapshot_id: "a", variant_count: 1,
+        variants: [{ id: "L", snapshot_id: "a", selected_options: [{ name: "Size", value: "L" }] }] };
       const supported = options?.length === 1;
       assert.equal(discovery.strongCatalogMatch(query, native), supported);
       assert.equal(group.item.matched_shopify_variant_id, supported ? row.variants[0].id : undefined);
       assert.equal(group.item.catalog_list_price?.amount_minor, supported ? 1299 : undefined);
-      assert.equal(catalogItemsOf(rows, { query, currency })[0].matched_shopify_variant_id,
-        supported ? row.variants[0].id : undefined);
+      assert.equal(catalogItemsOf(rows, { query, market, currency })[0].matched_shopify_variant_id,
+        supported && source === "shopify_global_catalog" ? row.variants[0].id : undefined);
     }
   }
 });
@@ -120,7 +121,7 @@ test("raw count, pagination and split handles block leads even outside the trans
   }
 });
 
-test("a matching sibling never rescues X-Large or X-Small for the smaller requested size", t => {
+test("a matching sibling never rescues X-Large or X-Small for the smaller requested size", async t => {
   const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED", prior = process.env[flag];
   t.after(() => { if (prior === undefined) delete process.env[flag]; else process.env[flag] = prior; });
   for (const enabled of ["0", "1"]) {
@@ -129,7 +130,8 @@ test("a matching sibling never rescues X-Large or X-Small for the smaller reques
       const exact = variant(100001, "Size", size), wrong = variant(100002, "Size", "X-" + size);
       for (const variants of [[exact, wrong], [wrong, exact]]) {
         for (const source of ["shopify_global_catalog", "shopify_storefront"]) {
-          const [group] = matchCatalogProducts([{ ...product(), variants }],
+          const rows = await fetchRows(source, { ...product(), variant_count: 2, variants });
+          const [group] = matchCatalogProducts(rows,
             { query: "Tee " + size, source, market, currency, sellerHost });
           assert.equal(group.item.matched_shopify_variant_id, exact.id);
           assert.deepEqual(group.item.catalog_variants.map(v => v.shopify_variant_id), [exact.id]);
@@ -179,4 +181,76 @@ test("apparel audience in a delimited size does not suppress a parent or relax i
     assert.equal(run(blocked).products.length, 0, blocked);
   }
   for (const field of ["title","description"]) assert.equal(run(title, { [field]: "Adult" }).products.length, 0);
+});
+
+test("provider evidence stays with the response, market, source and exact siblings", async () => {
+  for (const source of ["shopify_storefront", "shopify_global_catalog"]) {
+    const args = { source, query, market, currency, sellerHost };
+    const read = () => fetchRows(source, { ...product(), variant_count: 1 });
+    const resolve = (rows, changes = {}) => matchCatalogProducts(rows, { ...args, ...changes })[0]?.item;
+    const rows = await read();
+    assert.equal(resolve(rows).matched_shopify_variant_id, rows[0].variants[0].id);
+    assert.equal(resolve(rows, { source: source === "shopify_storefront" ? "shopify_global_catalog" :
+      "shopify_storefront" }).matched_shopify_variant_id, undefined);
+    for (const copy of [structuredClone(rows), JSON.parse(JSON.stringify(rows)), [{ ...rows[0] }]]) {
+      Object.assign(copy[0], { variant_count: 1, complete: true, coherent: true, snapshot_id: "A" });
+      assert.equal(resolve(copy).catalog_list_price, null);
+      assert.equal(catalogItemsOf(copy, args)[0].matched_shopify_variant_id, undefined);
+    }
+    const other = await read();
+    rows[0].variants[0] = other[0].variants[0];
+    assert.equal(resolve(rows).catalog_list_price, null);
+    other[0].variants[0].price.amount++;
+    assert.equal(resolve(other).catalog_list_price, null);
+    const current = await read();
+    assert.equal(catalogItemsOf(current, { ...args, market: "CA" })[0].matched_shopify_variant_id, undefined);
+  }
+});
+
+test("Global Catalog never promotes a surviving sibling without affirmative coverage", async () => {
+  const source = "shopify_global_catalog";
+  const args = { query, market, currency, source };
+  for (const changes of [
+    {}, { variant_count: "1" }, { variant_count: 2 }, { variant_count: 1, variants_page_info: { has_next_page: true } },
+    { variants_page_info: { has_next_page: false } }, { variant_count: 1, variants_page_info: { has_next_page: false, next_cursor: "x" } },
+    { variant_count: 1, snapshot_id: "new", variants: [{ ...product().variants[0], snapshot_id: "old" }] },
+  ]) {
+    const rows = await fetchRows(source, { ...product(), ...changes });
+    const results = matchCatalogProducts(rows, args);
+    assert.equal(results[incompleteCatalog], true);
+    assert.equal(results[0].item.catalog_list_price, null);
+    assert.equal(results[0].item.catalog_variants[0].shopify_variant_id, product().variants[0].id);
+    const legacy = catalogItemsOf(rows, args)[0];
+    assert.equal(legacy.matched_shopify_variant_id, undefined);
+    assert.equal(legacy.catalog_list_price, null);
+    assert.equal(legacy.catalog_variants[0].catalog_list_price.amount_minor, 1299);
+  }
+  const rows = await fetchRows(source, { ...product(), variants_page_info: { has_next_page: false, has_previous_page: false } });
+  assert.equal(matchCatalogProducts(rows, args)[0].item.matched_shopify_variant_id, product().variants[0].id);
+});
+
+test("native mapped options require source coverage, unique IDs, one observation and stock", () => {
+  const blue = { variant_id: "b", options: { Color: "Blue" }, snapshot_id: "one" };
+  const red = { variant_id: "r", options: { Color: "Red" }, snapshot_id: "one" };
+  const row = { product_id: "shirt", title: "Tee", snapshot_id: "one", variant_count: 2, variants: [blue, red] };
+  const decide = extra => discovery.catalogDecision("Tee Red", { ...row, ...extra });
+  assert.equal(decide({}), "named");
+  assert.equal(decide({ variants: [red, blue] }), "named");
+  for (const change of [{ variants: [red] }, { variants_incomplete: true }, { snapshot_id: undefined },
+    { variant_count: undefined }, { variant_count: 1 }, { variants_page_info: { has_next_page: true } },
+    { offers: [{ variant_id: "r", availability: { in_stock: false } }] },
+    ...[{ snapshot_id: "two" }, { snapshot_id: undefined }, { product_id: "other" }, { merchant_id: "other" },
+      { availability: "sold_out" }, { variant_id: "b" }].map(x => ({ variants: [blue, { ...red, ...x }] }))]) {
+    assert.equal(decide(change), "parent", JSON.stringify(change));
+  }
+});
+
+test("each seller retains a sole informational listing without a live selection", async () => {
+  const source = "shopify_global_catalog";
+  const second = { ...variant(100002, "Size", "M"), seller: { name: "Other", domain: "other.example" },
+    url: "https://other.example/products/tee" };
+  const rows = await fetchRows(source, { ...product(), variant_count: 2, variants: [...product().variants, second] });
+  const items = catalogItemsOf(rows, { query: "Tee", market, currency });
+  assert.deepEqual(items.map(i => i.product_url), [page, second.url]);
+  assert.ok(items.every(i => i.catalog_list_price.amount_minor === 1299 && !i.matched_shopify_variant_id));
 });

@@ -174,15 +174,16 @@ test('a hot rollback drops the plain listing even if the upstream still supplies
 
 test('signed-in product names reach the general index with the service credential on two hosted clients', async t => {
   loopback(t, '1', '1');
-  for (const [i, [query, title, brand]] of [
+  for (const [i, [query, title, brand, observed]] of [
     ['Silicone Jelly Roller – Rolling Pin with Contoured Handles'],
     ['Fiskars FiberComp Trowel', 'FiberComp Trowel', 'Fiskars'],
     ['Liquid Blush Serum • #01 Fig', 'Liquid Blush Serum'],
     ['McLaren Senna Jada 1/32', 'Jada McLaren Senna 1/32'],
     ['water bottle'],
     ['Judydoll Liquid Blush Serum', 'Liquid Blush Serum', 'Judydoll'],
+    ['Liquid Blush Serum • #02 Plum', 'Liquid Blush Serum', undefined, true],
   ].entries()) {
-    await t.test(query, async () => {
+    await t.test(query + (observed ? ' with observed siblings' : ''), async () => {
       delete process.env.RECALL_SERVE_AGENT_IDS;
       const matches = [];
       nock('https://backend.example').persist().post('/agent/v2/products/search').query(true)
@@ -196,7 +197,10 @@ test('signed-in product names reach the general index with the service credentia
             ...(i === 0 ? { canonical_url: 'https://shop.example/product/jelly', merchant_domain: 'shop.example',
               provenance: { source_type: 'external_seed', connector: 'external' } } : {}),
             offers: [{ merchant_id: 'm1', price: 12, currency: 'USD' }],
-            variants: [{ variant_id: 'v1', variant_attributes: { title: '#01 Fig' } }] };
+            ...(observed ? { variant_count: 1, snapshot_id: 'a' } : {}),
+            variants: [{ variant_id: 'v1', ...(observed ? { snapshot_id: 'a' } : {}),
+              variant_attributes: { title: observed ? '#02 Plum' : '#01 Fig', ...(observed ?
+                { selected_options: [{ name: 'Shade', value: '#02 Plum' }] } : {}) } }] };
           return [200, { status: 'success', success: true, products: [
             { ...product, product_id: 'other', canonical_title: 'Blush Powder', brand: 'Other' }, product,
           ], total: 2 }];
@@ -209,6 +213,9 @@ test('signed-in product names reach the general index with the service credentia
       assert.equal(matches[0].max_price, undefined);
       assert.equal(matches[0].price_max, undefined);
       assert.equal(matches.length, 1);
+      // A literal match can avoid generic expansion while remaining unresolved.
+      if (query.includes('#01')) assert.notEqual(result.metadata?.search_decision?.catalog_match, 'named');
+      if (observed) assert.equal(result.metadata?.search_decision?.catalog_match, 'named');
       if (i === 0) {
         assert.equal(result.products[0]?.canonical_url, 'https://shop.example/product/jelly');
         assert.equal(result.products[0]?.merchant_domain, 'shop.example');

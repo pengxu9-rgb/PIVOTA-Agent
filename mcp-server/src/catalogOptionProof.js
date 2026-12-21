@@ -28,6 +28,38 @@ export function commonParent(urls) {
   return page && !/[?#]/.test(page) && urls.every(url => url === page) ? page : null;
 }
 
+// Only adapters that received a single response can attest its boundaries.
+// Never infer completeness from the number of surviving matches. Nothing
+// here is serialized or retained after the normalized product is released.
+const observations = new WeakMap();
+
+export function observeProduct(product, raw, { source, market, currency, firstPageEnded = false }) {
+  const status = evidence.coverage(raw, { firstPageEnded });
+  const intact = raw.id === product.id && raw.variants.length === product.variants.length &&
+    raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
+  const state = intact ? status : "partial";
+  if (state === "partial") return state;
+  observations.set(product, { source, market, currency, state, data: JSON.stringify(product),
+    siblings: product.variants.slice() });
+  return state;
+}
+
+export function observedCoverage(product, source, market, currency) {
+  const observation = observations.get(product);
+  if (!observation) return evidence.coverage(product) === "partial" ? "partial" : "unknown";
+  if (source !== observation.source || currency !== observation.currency || market !== observation.market ||
+      observation.siblings.length !== product.variants.length ||
+      observation.siblings.some((v, i) => v !== product.variants[i]) ||
+      JSON.stringify(product) !== observation.data) return "partial";
+  return observation.state;
+}
+
+// A lone listing may retain its informational fields for a product lookup.
+// Never promote its price as the answer to an unresolved option request.
+export function productLookup(query, product) {
+  return !evidence.hasOptionRequest(query, product);
+}
+
 // Identity is provider-specific. The shared comparison never mints IDs.
 export function requestedOption(query, title, brand, variants, options) {
   const ids = new Set();

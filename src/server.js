@@ -144,7 +144,7 @@ const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./service
 const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
 const literalBeautyEvidence = require('./services/literalBeautyEvidence');
-const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -55157,7 +55157,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         !publicBeautyUnifiedSearch &&
         !shouldFallback &&
         !seedStatus(upstreamData?.metadata) &&
-        !(generalCatalogHop && primaryProducts.some(p => strongCatalogMatch(queryText, p))) &&
+        !(generalCatalogHop && primaryProducts.some(p => needsNoQueryExpansion(queryText, p))) &&
         primaryUsableCount < requestedLimit &&
         FIND_PRODUCTS_MULTI_SECOND_STAGE_EXPANSION_MODE !== 'off'
       ) {

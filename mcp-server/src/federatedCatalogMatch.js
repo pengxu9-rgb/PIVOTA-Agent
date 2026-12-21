@@ -1,7 +1,7 @@
 // Pure, request-local discovery. The caller must check every returned seller and
 // brand before releasing an item. No product, offer or checkout reference is minted.
 import optionEvidence from "../../src/services/catalogOptionEvidence.js";
-import { commonParent, incompleteCatalog, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, incompleteCatalog, observedCoverage, requestedOption } from "./catalogOptionProof.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
@@ -165,11 +165,10 @@ export function matchCatalogProducts(products, {
   const groups = new Map();
   let incomplete = Boolean(products[incompleteCatalog]);
   const ids = new Map();
-  const partialProducts = new Set();
+  const partialProducts = new Set(), seenProducts = new Set();
   const observed_at = new Date().toISOString();
   for (const p of products) {
-    if (p?.[incompleteCatalog] || p?.variants_page_info?.has_next_page || p?.variants_page_info?.next_cursor ||
-        (p?.variant_count != null && p.variant_count !== p.variants?.length)) {
+    if (p?.id && (p[incompleteCatalog] || seenProducts.has(p.id))) {
       partialProducts.add(p.id);
       incomplete = true;
     }
@@ -177,12 +176,18 @@ export function matchCatalogProducts(products, {
         || (!p.brand && (source !== GLOBAL || brand)) || (brand && !sameWords(brand, p.brand))
         || typeof p.id !== "string" || !(PRODUCT.test(p.id) || (source === GLOBAL && UPID.test(p.id)))
         || !Array.isArray(p.variants) || p.variants.length > 100) { partialProducts.add(p?.id); incomplete = true; continue; }
+    seenProducts.add(p.id);
     const name = p.title.normalize("NFC").toLowerCase();
     const raw = query.normalize("NFC").toLowerCase();
     // "Case for Phone X" is not the phone. Matching the accessory's
     // whole name remains valid, including when the buyer names a brand.
     if (name.includes(" for ") && !raw.includes(" for ") && name.split(" for ").at(-1) === raw) continue;
     const comparison = optionEvidence.assess(query, p);
+    const coverage = observedCoverage(p, source, market, currency);
+    if (coverage !== "complete") {
+      partialProducts.add(p.id);
+      if (coverage === "partial" || comparison?.status === "supported") incomplete = true;
+    }
     const sellerPages = new Map();
     for (const v of p.variants) {
       const e = evidence(v, currency, expected);

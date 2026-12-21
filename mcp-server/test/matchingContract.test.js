@@ -129,8 +129,17 @@ function productOf(input) {
 
 function nativeRow(p) {
   return { title: p.title, brand: p.brand, options: p.options, variants: p.variants.map(v => ({
-    title: v.title, selected_options: v.options.map(({ name, label }) => ({ name, value: label })),
+    id: v.id.split("/").pop(), title: v.title, selected_options: v.options.map(({ name, label }) => ({ name, value: label })),
   })) };
+}
+
+// Counterfactual control for every native row, independent of the expected
+// label. This models a source explicitly reporting an exhaustive first page
+// and one correlated snapshot. It must never replace the stripped-row probe.
+function fullNative(row) {
+  return { ...row, product_id: "fixture", snapshot_id: "rev-A",
+    variants_page_info: { has_previous_page: false, has_next_page: false },
+    variants: row.variants.map(v => ({ ...v, snapshot_id: "rev-A" })) };
 }
 
 // Only compare observable legacy behavior. A strong native product decision
@@ -152,7 +161,19 @@ function collectGaps(on) {
     if (input.axes) native.options = input.axes.map(name => ({ name }));
     const strong = discovery.strongCatalogMatch(query, native);
     if (on && strong && !e.uniqueMatch && e.requestedAttributes !== "not_requested") record("primaryStop", id);
-    if (on && !strong && e.uniqueMatch) record("primaryMiss", id);
+    const observed = discovery.strongCatalogMatch(query, fullNative(native));
+    if (e.view === "parent") {
+      const legacy = catalogItemsOf(products, { query, market, currency })[0];
+      if (legacy?.matched_shopify_variant_id || (legacy?.catalog_list_price && ["M36", "M44b", "M44c", "M44f"].includes(id))) {
+        record("legacyUnverified", id);
+      }
+    }
+    if (on && e.uniqueMatch) {
+      // A matching sibling must survive on the unverified parent and must
+      // stop retrieval on a fully observed control. Test BOTH for each case.
+      if (discovery.catalogDecision(query, native) !== "parent") record("unverifiedPrimary", id);
+      if (!observed) record("primaryMiss", id);
+    }
     for (const source of [storeSource, globalSource]) {
       const [group] = matchCatalogProducts(products, { query, source, market, currency, sellerHost: domain });
       const item = group?.item;
@@ -171,17 +192,11 @@ function collectGaps(on) {
 
 for (const on of [false, true]) test("legacy scorer gap inventory, general search " + on, t => {
   flag(t, on);
-  const allowed = on ? {
-    primaryStop: ["M36", "M44b", "M44c", "M44f"],
-  } : {};
-  for (const source of [globalSource, storeSource]) {
-    // These raw scorer inputs are indistinguishable from complete rows.
-    allowed[source + ".parentPrice"] = ["M36", "M44b", "M44c", "M44f"];
-  }
-  checkGaps(t, collectGaps(on), allowed);
+  checkGaps(t, collectGaps(on), {});
 });
 
-const shades = () => productOf({ title, rows: { v1: { Color: "Fig" }, v2: { Color: "Plum" } } });
+const shades = () => ({ ...productOf({ title, rows: { v1: { Color: "Fig" }, v2: { Color: "Plum" } } }),
+  variant_count: 2 });
 const args = { query: title, market, page_size: 5 };
 const context = () => ({ auth_mode: "api_key", agent_id: agent });
 const authorize = async (_, [domains]) => ({ rows: domains.map((_, i) => ({ n: i + 1, allowed: true })) });
@@ -198,7 +213,7 @@ function catalog(products, pagination) {
 
 function storeProduct(product, hasNextPage = false) {
   return { id: product.id, title: product.title, vendor: product.brand, handle: "serum",
-    onlineStoreUrl: parent, requiresSellingPlan: false,
+    onlineStoreUrl: parent, requiresSellingPlan: false, options: product.options,
     variants: { pageInfo: { hasNextPage }, nodes: product.variants.map(v => ({
       id: v.id, title: v.title, availableForSale: true, price: { amount: String(v.price.amount / 100), currencyCode: currency },
       selectedOptions: v.options.map(o => ({ name: o.name, value: o.label })),
@@ -211,6 +226,30 @@ function storefront(nodes) {
     localization: { country: { isoCode: market, currency: { isoCode: currency } } },
   } }) });
 }
+
+test("every positive survives complete Storefront and Global Catalog wire observations", async t => {
+  let positives = 0;
+  for (const { id, input, query, expect } of cases) {
+    if (!expect.uniqueMatch) continue;
+    positives++;
+    const product = productOf(input);
+    product.options = input.axes.map(name => ({ name }));
+    product.variants_page_info = { has_next_page: false, has_previous_page: false };
+    const wanted = product.variants[Object.keys(input.rows).indexOf(expect.uniqueMatch)].id;
+    for (const source of [storeSource, globalSource]) {
+      const args = { query, market, currency, sellerHost: domain, source, strictDiscovery: true };
+      const rows = source === storeSource ? await storefront([storeProduct(product)])(args)
+        : await catalog([product])(args);
+      for (const on of [false, true]) {
+        flag(t, on);
+        const [group] = matchCatalogProducts(rows, args);
+        assert.equal(group?.item.matched_shopify_variant_id, wanted, id + "/" + source + "/" + on);
+        if (source === globalSource) assert.equal(catalogItemsOf(rows, args)[0].matched_shopify_variant_id, wanted, id);
+      }
+    }
+  }
+  assert.equal(positives, 12);
+});
 
 function surface(options = {}) {
   const primary = { callTool: async () => ({ success: true, products: [] }) };
@@ -380,7 +419,7 @@ test("product pagination and unrelated malformed listings do not erase an intact
     for (const strictDiscovery of [true, false]) {
       const rows = await search({ query, market, currency, strictDiscovery, includeBrand: true });
       const item = strictDiscovery ? matchCatalogProducts(rows, { query, source: globalSource, market, currency })[0].item
-        : catalogItemsOf(rows, { query, currency }).find(row => row.product_url === parent);
+        : catalogItemsOf(rows, { query, market, currency }).find(row => row.product_url === parent);
       assert.equal(item.matched_shopify_variant_id, p.variants[1].id);
       assert.equal(item.catalog_list_price.amount_minor, p.variants[1].price.amount);
     }
@@ -590,12 +629,16 @@ test("P03/P04 observe product policy before evidence reaches a host", async t =>
       payload: { search: { query, market } }, metadata: {}, generalCatalogHop: true,
     });
     const row = { ...nativeRow(productOf(input)), product_id: "fixture", currency, price: 12 };
-    const page = policy.applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
-      rawUserQuery: query, generalCatalogHop: true, metadata: {}, response: { success: true, products: [row], total: 1 } });
+    const run = product => policy.applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
+      rawUserQuery: query, generalCatalogHop: true, metadata: {}, response: { success: true, products: [product], total: 1 } });
+    const page = run(row);
     const decision = page.metadata?.search_decision?.catalog_match;
+    const complete = run(fullNative(row));
     if (expect.uniqueMatch) {
       assert.equal(page.products?.[0]?.product_id, row.product_id);
-      assert.equal(decision, "named");
+      assert.equal(decision, undefined);
+      assert.equal(complete.products[0].product_id, row.product_id);
+      assert.equal(complete.metadata.search_decision.catalog_match, "named");
     } else {
       if (decision === "named") decisions.push(id + ".named");
       if (decision === "specific_miss") decisions.push(id + ".miss");
@@ -649,7 +692,8 @@ test("P04/P14 untyped code probes retain corroborated options across product fam
     const supported = productOf({ title: name, rows: { v1: { Shade: "#02 Plum" } } });
     const positive = query + " Plum";
     if (discovery.strongCatalogMatch(query, nativeRow(ambiguous))) observed.prematureStop.push(name);
-    if (!discovery.strongCatalogMatch(positive, nativeRow(supported))) observed.lostPositive.push("primary/" + name);
+    if (discovery.catalogDecision(positive, nativeRow(supported)) !== "parent" ||
+        !discovery.strongCatalogMatch(positive, fullNative(nativeRow(supported)))) observed.lostPositive.push("primary/" + name);
     for (const source of [globalSource, storeSource]) {
       const options = { source, market, currency, sellerHost: domain };
       const [a] = matchCatalogProducts([ambiguous], { ...options, query });

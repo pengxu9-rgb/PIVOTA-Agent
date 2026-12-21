@@ -205,7 +205,9 @@ test('only a whole product or one consistent option can qualify a precise lookup
   const query = 'Frostvale Face Serum • #03 Plum';
   const title = 'Frostvale Face Serum';
   const option = (...values) => ({ title: '#03 Plum', selected_options: values.map(value => ({ value })) });
-  assert.equal(strongCatalogMatch(query, { title, variants: [option('#03 Plum')] }), true);
+  assert.equal(strongCatalogMatch(query, { title, variants: [option('#03 Plum')] }), false);
+  assert.equal(strongCatalogMatch(query, { title, product_id: 'serum', variant_count: 1, snapshot_id: 'one',
+    variants: [{ ...option('#03 Plum'), id: 'v1', snapshot_id: 'one', selected_options: [{ name: 'Shade', value: '#03 Plum' }] }] }), true);
   for (const variants of [
     [option('#03 Peach'), option('#04 Plum')], [option('#03', 'Plum')], [option('#3 Plum')],
     [option('#03 Peach')], [{ title: '#03 Plum', selected_options: [{}] }],
@@ -281,7 +283,9 @@ test('a code before or after the title matches one option and never selects a va
   const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
   const row = { title: 'Lipstick', brand: 'Frostvale', variants: [{ title: '#02 Fig' }] };
   for (const q of ['#02 Lipstick', 'Frostvale #02 Lipstick', 'Lipstick #02', 'Lipstick #02 Fig']) {
-    assert.equal(strongCatalogMatch(q, row), true, q);
+    assert.equal(strongCatalogMatch(q, row), false, q);
+    assert.equal(strongCatalogMatch(q, { ...row, product_id: 'lip', variant_count: 1, snapshot_id: 'one',
+      variants: [{ ...row.variants[0], id: 'v1', snapshot_id: 'one' }] }), true, q);
   }
   for (const q of ['Lipstick #02 Plum', '#2 Lipstick', 'Frostvale #03 Lipstick']) {
     assert.equal(strongCatalogMatch(q, row), false, q);

@@ -297,13 +297,30 @@ test('independent variant expectations across three sources', async t => {
 
 test('partner catalog preserves sole listing data across the complete product census', async t => {
   const { catalogItemsOf } = await import('../mcp-server/src/globalCatalogServeDoor.js');
-  let total = 0;
+  let total = 0, withheld = 0;
   for (const [, title, query, variant] of cases()) {
     const p = provider(title, [variant]);
     const v = p.variants[0];
     v.source_id = v.id + '?shcgid=fixture&shclid=option';
     v.price = { amount: 995, currency: 'USD' };
-    const [item] = catalogItemsOf([p], { query, currency: 'USD' });
+    // Always preserve every original field for the product itself. Also
+    // measure the original buyer queries separately. If a query asks for an
+    // option without source coverage, keep those fields on the option only.
+    const [asked] = catalogItemsOf([p], { query, currency: 'USD' });
+    assert.equal(asked.matched_shopify_variant_id, undefined);
+    if (!asked.catalog_list_price) {
+      withheld++;
+      assert.notEqual(query, title);
+      assert.equal(asked.catalog_available, null);
+      assert.equal(asked.shcgid, undefined);
+    }
+    const original = asked.catalog_list_price ? asked : asked.catalog_variants[0];
+    assert.equal(original.product_url, v.url);
+    assert.equal(original.shcgid, 'fixture');
+    assert.equal(original.shclid, 'option');
+    assert.equal(original.catalog_list_price.amount_minor, 995);
+    assert.equal(original.catalog_available, v.availability.available);
+    const [item] = catalogItemsOf([p], { query: title, currency: 'USD' });
     assert.equal(item.product_url, v.url);
     assert.equal(item.shcgid, 'fixture');
     assert.equal(item.shclid, 'option');
@@ -313,6 +330,7 @@ test('partner catalog preserves sole listing data across the complete product ce
     assert.equal(item.price_is_informational, true);
     total++;
   }
+  assert.equal(withheld, 1564, 'review changes to the partner field census');
   assert.equal(total, 10000);
 });
 
