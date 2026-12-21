@@ -46,6 +46,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Neither Jest nor the *.node.test.cjs runner discovers this isolated ESM package.
+  shop-pay:
+    name: Shop Pay offline tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tests/universal-checkout
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked Checkout Kit test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run discovery, contract and wallet tests offline
+        run: NODE_OPTIONS="--require=$GITHUB_WORKSPACE/tests/_support/netGuard.cjs" npm test
+
   # THE SUITES JEST STRUCTURALLY CANNOT SEE. jest.config.js testMatch is
   # `**/tests/**/*.test.(js|ts)`, so every `*.node.test.cjs` file is invisible to
   # the shard matrix below — including tests written specifically to pin behaviour

@@ -25,6 +25,8 @@ tests
 # fixture; re-include it so the image carries the ratchet that ships with the code.
 !tests/fixtures/external_seed_sentinel_watermarks.json
 scripts/demo-*.mjs
+# Operator-only Shopify tools/list probe. Keep it out of the gateway build context.
+scripts/probe-ucp-universal.mjs
 docs/integrations/*.md
 
 # google-github-actions/auth writes its credential file into the workspace (gha-creds-<hash>.json,
