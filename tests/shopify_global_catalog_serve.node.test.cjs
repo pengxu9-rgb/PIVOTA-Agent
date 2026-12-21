@@ -239,6 +239,9 @@ test('listed agent, /mcp: products untouched, catalog items in their own field: 
   assert.equal(line.agent_id, LISTED);
   assert.equal(line.reason, 'ok');
   assert.equal(line.appended, 10);
+  assert.equal(line.bound_leads, 0);
+  assert.equal(line.incomplete_responses, 1);
+  assert.match(out.shopify_catalog_note, /prepare_purchase/);
   assert.equal(line.duplicates, 1);
   const text = JSON.stringify(cap.info);
   for (const s of [QUERY, 'example.com', 'gid://', 'shclid', 'clk-', '12900', 'Trail runner']) assert.equal(text.includes(s), false, s);

@@ -164,19 +164,21 @@ export function matchCatalogProducts(products, {
   const groups = new Map();
   let incomplete = Boolean(products[incompleteCatalog]);
   const ids = new Map();
+  const partialProducts = new Set();
   const observed_at = new Date().toISOString();
   for (const p of products) {
+    if (p?.[incompleteCatalog]) partialProducts.add(p.id);
     if (!validLabel(p?.title) || (p.brand != null && !validLabel(p.brand))
         || (!p.brand && (source !== GLOBAL || brand)) || (brand && !sameWords(brand, p.brand))
         || typeof p.id !== "string" || !(PRODUCT.test(p.id) || (source === GLOBAL && UPID.test(p.id)))
-        || !Array.isArray(p.variants) || p.variants.length > 100) { incomplete = true; continue; }
+        || !Array.isArray(p.variants) || p.variants.length > 100) { partialProducts.add(p?.id); incomplete = true; continue; }
     for (const v of p.variants) {
       const e = evidence(v, currency, expected);
-      if (!e || (PRODUCT.test(p.id) && v.seller_product_id && p.id !== v.seller_product_id)) { incomplete = true; continue; }
+      if (!e || (PRODUCT.test(p.id) && v.seller_product_id && p.id !== v.seller_product_id)) { partialProducts.add(p.id); incomplete = true; continue; }
       const key = e.host + "/" + e.handle;
       const identity = [p.id, p.title, p.brand, v.seller_product_id, v.seller.id, v.seller.name, e.alias];
       if (!groups.has(key)) groups.set(key, {
-        identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
+        productId: p.id, identity: JSON.stringify(identity), rank: 0, options: [], siblings: [],
         domains: [...new Set([e.host, e.alias].filter(Boolean))],
         // The null sentinel requires the authoritative policy to check all
         // brand exclusions in this market, including on the Shopify alias.
@@ -219,7 +221,7 @@ export function matchCatalogProducts(products, {
     .sort((a, b) => b.rank - a.rank).slice(0, Math.min(limit, 10)).map(g => {
       // Score controls visibility only. Compare the full sibling group before
       // filtering or capping. A single surviving row proves no buyer preference.
-      const choice = !incomplete && g.rank !== RELATED_FORMAT
+      const choice = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
         ? requestedOption(query, g.title, g.brand, g.siblings) : null;
       const lead = choice && g.options.find(o => o.shopify_variant_id === (choice.source_id ?? choice.id));
       const url = lead ? lead.product_url : commonParent(g.siblings.map(v => v.url));

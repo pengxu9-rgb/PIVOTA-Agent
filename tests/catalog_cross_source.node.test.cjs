@@ -295,6 +295,27 @@ test('independent variant expectations across three sources', async t => {
   assert.equal(failures.size, 0);
 });
 
+test('partner catalog preserves sole listing data across the complete product census', async t => {
+  const { catalogItemsOf } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  let total = 0;
+  for (const [, title, query, variant] of cases()) {
+    const p = provider(title, [variant]);
+    const v = p.variants[0];
+    v.source_id = v.id + '?shcgid=fixture&shclid=option';
+    v.price = { amount: 995, currency: 'USD' };
+    const [item] = catalogItemsOf([p], { query, currency: 'USD' });
+    assert.equal(item.product_url, v.url);
+    assert.equal(item.shcgid, 'fixture');
+    assert.equal(item.shclid, 'option');
+    assert.equal(item.catalog_list_price.amount_minor, 995);
+    assert.equal(item.catalog_available, v.availability.available);
+    assert.equal(item.variant_id, undefined);
+    assert.equal(item.price_is_informational, true);
+    total++;
+  }
+  assert.equal(total, 10000);
+});
+
 test('option order never hides a matching variant or turns a related product into an exact one', async t => {
   enabled(t);
   const { matchCatalogProducts } = await import('../mcp-server/src/federatedCatalogMatch.js');

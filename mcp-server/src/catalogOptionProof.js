@@ -73,7 +73,7 @@ export function requestedOption(query, title, brand, variants) {
     const names = v.options.map(o => clean(o?.name)).sort();
     if (new Set(names).size !== names.length || v.options.some(o => !clean(o?.label))) return null;
     // Only known option roles can bind. Unknown roles still display as choices.
-    if (!names.every(axis => /^(?:colou?r|shade|size|width|fit|length|style|finish|material|fabric|frame colou?r|scent|capacity|volume|weight|pack size|flavou?r|pattern|model)$/u.test(axis))) return null;
+    if (!names.every(axis => /^(?:colou?r|shade|size|shoe size|title|type|width|fit|length|style|finish|material|fabric|frame colou?r|scent|capacity|volume|weight|pack size|flavou?r|pattern|model)$/u.test(axis))) return null;
     const axes = JSON.stringify(names);
     if (schema && schema !== axes) return null;
     schema = axes;

@@ -94,8 +94,9 @@ export function offerKeyOf(item, sourceName) {
     if (!Array.isArray(item.catalog_variants)) return "";
     const pages = new Set(item.catalog_variants.map(v =>
       typeof v?.product_url === "string" ? pageKeyOf(v.product_url.split("?")[0]) : ""));
-    if (pages.size !== 1 || pages.has("")) return "";
-    return "choices:" + [...pages][0];
+    if (pages.has("")) return "";
+    if (pages.size === 1) return "page:" + [...pages][0];
+    return "choices:" + JSON.stringify([...pages].sort());
   }
   const page = pageKeyOf(item.product_url || item.destination_url || item.merchant_canonical_url || item.url || item.source_url,
     /^(?:gid:\/\/shopify\/ProductVariant\/)?\d+$/.test(variant) ? variant : null);

@@ -8,7 +8,6 @@ import policy from "../../src/findProductsMulti/policy.js";
 import affiliate from "../../src/services/recallAffiliate.js";
 import { parseUcpItemId, findRealVariant } from "../src/ucpVariantIds.js";
 import discovery from "../../src/services/catalogDiscovery.js";
-import { incompleteCatalog } from "../src/catalogOptionProof.js";
 import { matchCatalogProducts } from "../src/federatedCatalogMatch.js";
 import { federatedCatalogSurface } from "../src/federatedDiscovery.js";
 import { createHostShopifyCatalogClient } from "../src/hostShopifyCatalogClient.js";
@@ -145,8 +144,6 @@ function collectGaps(on) {
     if (e.product === "suppressed" || input.parentLink === false) continue;
     const product = productOf(input);
     const products = [product];
-    // Only pass observed coverage, never the expected decision or comparison intent.
-    if (input.allSiblings === false || input.sameSnapshot === false || !input.axes) products[incompleteCatalog] = true;
     const shouldShow = e.view !== "omit";
     const strong = discovery.strongCatalogMatch(query, nativeRow(product));
     if (on && strong && !e.uniqueMatch && e.requestedAttributes !== "not_requested") record("primaryStop", id);
@@ -176,6 +173,8 @@ for (const on of [false, true]) test("legacy scorer gap inventory, general searc
   for (const source of [globalSource, storeSource]) {
     allowed[source + ".missing"] = on ? ["M24", "M31", "M32", "M38"]
       : "M06 M10 M21 M23 M24 M29 M31 M32 M38 M21b M29b".split(" ");
+    // These raw scorer inputs are indistinguishable from complete rows.
+    allowed[source + ".parentPrice"] = ["M36", "M44b", "M44c", "M44f"];
     if (!on) allowed[source + ".conflict"] = ["M25", "M26"];
   }
   checkGaps(t, collectGaps(on), allowed);
@@ -189,10 +188,10 @@ const response = payload => new Response(JSON.stringify(payload), {
   headers: { "content-type": "application/json", "x-shopify-api-version": "2026-04" },
 });
 
-function catalog(products) {
+function catalog(products, pagination) {
   return createHostShopifyCatalogClient({
     env: {}, profileUrl: "https://agent.example/profile",
-    fetchImpl: async () => response({ result: { structuredContent: { ucp: { status: "success" }, products } } }),
+    fetchImpl: async () => response({ result: { structuredContent: { ucp: { status: "success" }, products, pagination } } }),
   }).search;
 }
 
@@ -362,6 +361,27 @@ test("catalog-only MCP and UCP return a bound option or the shared parent, inclu
       fig.price.currency = currency;
       product.variant_count = 3;
       assert.equal((await call(title + " Plum")).catalog_list_price, null);
+    }
+  }
+});
+
+test("product pagination and unrelated malformed listings do not erase an intact match", async () => {
+  const query = title + " Plum";
+  const p = shades(), invalid = shades();
+  invalid.id = "gid://shopify/Product/93845";
+  for (const [i,v] of invalid.variants.entries()) {
+    v.id = "gid://shopify/ProductVariant/" + (220000+i);
+    v.url = parent + "-other";
+    v.price.currency = "CAD";
+  }
+  for (const products of [[p], [invalid, p], [p, invalid]]) {
+    const search = catalog(products, { has_next_page: true, next_cursor: "next" });
+    for (const strictDiscovery of [true, false]) {
+      const rows = await search({ query, market, currency, strictDiscovery, includeBrand: true });
+      const item = strictDiscovery ? matchCatalogProducts(rows, { query, source: globalSource, market, currency })[0].item
+        : catalogItemsOf(rows, { query, currency }).find(row => row.product_url === parent);
+      assert.equal(item.matched_shopify_variant_id, p.variants[1].id);
+      assert.equal(item.catalog_list_price.amount_minor, p.variants[1].price.amount);
     }
   }
 });

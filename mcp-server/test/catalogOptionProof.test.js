@@ -60,7 +60,7 @@ test("coverage, identity and option schema must survive normalization", () => {
     unselected(project(rows));
   }
   const p = product(pair());
-  for (const products of [[p, structuredClone(p)], Object.assign([p], { [incompleteCatalog]: true })]) {
+  for (const products of [[p, structuredClone(p)], [Object.assign({}, p, { [incompleteCatalog]: true })]]) {
     unselected(catalogItemsOf(products, { query: exact, currency: "USD" })[0]);
   }
   const unknown = pair();
@@ -89,4 +89,28 @@ test("a serialized, transplanted or edited option cannot start a live check", as
     reader: { topK: 10, liveBudgetMs: 100, read: async () => { reads++; return []; } },
   });
   assert.equal(reads, 0);
+});
+
+test("a complete sole listing retains its informational fields without inventing option evidence", () => {
+  const single = pair()[0];
+  const row = project([single], "Tie Dye Tee");
+  assert.equal(row.product_url, single.url);
+  assert.equal(row.shclid, "c100001");
+  assert.equal(row.catalog_available, false);
+  assert.equal(row.catalog_list_price.amount_minor, 1001);
+  assert.equal(row.matched_shopify_variant_id, undefined);
+  assert.equal(provenId(row), null);
+  const p = product([single]);
+  p.title = null;
+  assert.equal(catalogItemsOf([p])[0].title, single.title);
+});
+
+test("different option pages remain visible as choices without a default", () => {
+  for (const page of [parent + "-blue", parent + "/", parent.replace("store.", "www.store."), parent.replace("/products", "/en/products")]) {
+    const rows = pair();
+    rows[1].url = rows[1].url.replace(parent, page);
+    const item = project(rows);
+    unselected(item);
+    assert.deepEqual(item.catalog_variants.map(v => v.product_url), rows.map(v => v.url));
+  }
 });

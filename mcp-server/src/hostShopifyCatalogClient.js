@@ -130,25 +130,29 @@ export function createHostShopifyCatalogClient({
       if (!Array.isArray(products) || (strict && products.length > catalog.pagination.limit)) throw unavailable();
       const check = (strict || (name === "search_catalog" && includeBrand)) ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
       const result = [];
-      let partial = data.pagination?.has_next_page === true || Boolean(data.pagination?.next_cursor);
+      // Product pagination says nothing about sibling coverage.
+      const incomplete = new Set();
       for (const p of products) {
         if (typeof p?.id !== "string" || !GID.test(p.id) || !Array.isArray(p.variants)) continue;
         if (strict && p.variants.length > 100) continue;
         // Compatibility results may still list options, but a lossy
         // normalization must never turn one into an exact selection.
-        if (!strict && check && p.variants.some(v => !check(v, currency))) partial = true;
+        if (!strict && check && p.variants.some(v => !check(v, currency))) incomplete.add(p.id);
         const variants = p.variants.map(v => strict && !check(v, currency)
           ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
         if (p.variants.length !== variants.length || p.variants.length > 100 ||
             p.variants_page_info?.has_next_page === true ||
-            (p.variant_count != null && p.variant_count !== p.variants.length)) partial = true;
+            p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
         if (variants.length) result.push({
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
         });
       }
       if (strict && products.length && !result.length) throw unavailable();
-      if (name === "search_catalog" && (partial || products.length !== result.length)) {
+      if (name === "search_catalog" && (incomplete.size || products.length !== result.length)) {
+        for (const product of result) {
+          if (incomplete.has(product.id)) Object.defineProperty(product, incompleteCatalog, { value: true });
+        }
         Object.defineProperty(result, incompleteCatalog, { value: true });
       }
       return result;

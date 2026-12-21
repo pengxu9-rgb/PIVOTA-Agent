@@ -194,6 +194,10 @@ test('listed: /mcp keeps its products as they were and adds the catalog items in
   }
   assert.equal(items[0].product_url, 'https://shop-x.example.com/products/item-11');
   assert.equal(items[0].catalog_variants[0].shopify_variant_id, 'gid://shopify/ProductVariant/11?shcgid=cat-1&shclid=clk-11');
+  assert.equal(items[0].shcgid, 'cat-1');
+  assert.equal(items[0].shclid, 'clk-11');
+  assert.equal(items[0].catalog_list_price.amount_minor, 2511);
+  assert.equal(items[0].catalog_available, true);
   assert.equal(items[0].catalog_variants[0].shcgid, 'cat-1');
   assert.equal(items[0].catalog_variants[0].shclid, 'clk-11');
   assert.equal(items[0].price_is_informational, true);

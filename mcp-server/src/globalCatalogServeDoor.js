@@ -72,8 +72,8 @@ export const SERVE_BREAKER_OPEN_MS = 60 * 1000;
 export const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
 export const CATALOG_RESULTS_FIELD = "shopify_catalog_results";
 export const CATALOG_NOTE_FIELD = "shopify_catalog_note";
-export const HOW_TO_BUY = "Shopify Global Catalog results are informational. Use the buyer's chosen option in catalog_variants "
-  + "with its original link and attribution. Never default to the first option. Confirm the exact variant, price and stock with the store before purchase.";
+export const HOW_TO_BUY = "Shopify Global Catalog results are informational. This is not a quote. Use the buyer's chosen option in catalog_variants "
+  + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase.";
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
@@ -264,14 +264,16 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
     for (const variants of bySeller.values()) {
       const pages = variants.map(pageUrlOf);
       const hosts = new Set(pages.filter(Boolean).map(page => new URL(page).hostname.toLowerCase()));
-      if (hosts.size !== 1) continue;
-      const [merchant_domain] = hosts;
+      if (!hosts.size) continue;
+      const merchant_domain = hosts.size === 1 ? [...hosts][0] : sellerKeyOf(variants[0]);
       const owners = new Set(variants.map(v => JSON.stringify([v.seller?.id, v.seller_product_id])));
       const paths = new Set(pages.filter(Boolean).map(page => new URL(page).pathname));
-      if (paths.size !== 1) continue;
-      const candidate = !products[incompleteCatalog] && complete && owners.size === 1 && pages.every(Boolean)
-        ? requestedOption(query, product.title, product.brand, variants) : null;
-      const lead = candidate && currency && variants.every(v => !v.price || v.price.currency === currency) ? candidate : null;
+      const coherent = !product[incompleteCatalog] && complete && owners.size === 1 && pages.every(Boolean)
+        && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
+      const choice = coherent && currency ? requestedOption(query, product.title, product.brand, variants) : null;
+      // Partner compatibility for an intact single-option product. Its
+      // informational fields never establish buyer intent or a live read.
+      const lead = choice || (coherent && product.variants.length === 1 && optionNumber(variants[0]) ? variants[0] : null);
       const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
       // Cap after resolution. Keep a proven match even when it was beyond the cap.
       const visible = lead ? [lead, ...variants.filter(v => v !== lead)] : variants;
@@ -283,17 +285,19 @@ export function catalogItemsOf(products, { observedAt = null, query, currency } 
           catalog_list_price: listPriceOf(v), catalog_available: availableOf(v),
         };
       });
-      if (!shown.length || !text(product.title)) continue;
+      const title = text(product.title) || shown.find(v => v.title)?.title;
+      if (!shown.length || !title) continue;
       items.push({
         source: SERVE_SOURCE,
-        title: text(product.title),
+        title,
         merchant_domain,
         ...(productUrl ? { product_url: productUrl } : {}),
-        ...(lead ? {
-          [optionProof]: Object.freeze({ number: optionNumber(lead), url: productUrl,
-            tracked: lead.source_id ?? lead.id, host: merchant_domain }),
-          matched_shopify_variant_id: lead.source_id ?? lead.id,
-          ...attributionOf(lead.url),
+        ...(choice ? {
+          [optionProof]: Object.freeze({ number: optionNumber(choice), url: productUrl,
+            tracked: choice.source_id ?? choice.id, host: merchant_domain }),
+          matched_shopify_variant_id: choice.source_id ?? choice.id,
+        } : {}),
+        ...(lead ? { ...attributionOf(lead.url),
           ...attributionOf(lead.source_id ?? lead.id) } : {}),
         catalog_list_price: listPriceOf(lead),
         catalog_available: availableOf(lead),
@@ -496,7 +500,9 @@ export function createGlobalCatalogServe({
       const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, currency: p.currency, observedAt: new Date(now()).toISOString() });
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
-      line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
+      line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
+        bound_leads: merged.value?.[CATALOG_RESULTS_FIELD]?.filter?.(item => item?.[optionProof]).length ?? 0,
+        incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
       return merged.value;
     } catch {
       return value;
