@@ -270,6 +270,14 @@ export function federatedCatalogSurface(legacy, {
         .enabled({ query, market });
       if (!shopify && !affiliates) {
         if (timeout) throw timeout;
+        // A disclosure restriction cannot turn a valid search into an
+        // argument error. Keep a broken route distinguishable from a miss.
+        if (scoped && (routeMissing || primaryStatus === "not_found")) {
+          return { ...scopedAnswer(value, dialect), metadata: { discovery: {
+            primary: primaryStatus, sources: { supplemental: "withheld" }, partial: routeMissing, returned: 0,
+            ...(routeMissing ? { guidance: "Results are incomplete. Do not infer that the product is unavailable." } : {}),
+          } } };
+        }
         if (scoped) reject();
         return value;
       }
@@ -342,7 +350,9 @@ export function federatedCatalogSurface(legacy, {
       if (partial) metadata.discovery.guidance = "Results may be incomplete. Do not retry automatically or infer that a product is unavailable.";
       try { log?.info?.({ event: "federated_catalog_search", primary: primaryStatus, sources, partial, returned: seen.size }); } catch { /* no data */ }
       return { ...answer, metadata,
-        ...(shopItems.length ? { shopify_catalog_results: shopItems, shopify_catalog_note: NOTE } : {}),
+        ...(shopItems.length ? { shopify_catalog_results: shopItems, shopify_catalog_note: shopItems.some(i => i.related_format)
+          ? NOTE + " Items marked related_format are alternative packs, refills or samples. Confirm the requested format separately."
+          : NOTE } : {}),
         ...(links.length ? { affiliate_catalog_results: links, affiliate_catalog_note: NOTE } : {}) };
     },
   };

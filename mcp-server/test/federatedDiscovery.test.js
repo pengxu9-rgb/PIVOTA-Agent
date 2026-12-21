@@ -475,7 +475,10 @@ test("scoped 404 recovery respects source grants, route uncertainty and negative
     assert.equal((await denied.run(store)).shopify_catalog_results, undefined);
     assert.deepEqual(denied.kinds(), ["base", "policy"]);
     const withheld = fixture({ base, withheld: true });
-    await assert.rejects(withheld.run(store));
+    const skipped = await withheld.run(store);
+    assert.equal(skipped.metadata.discovery.primary, "unavailable");
+    assert.equal(skipped.metadata.discovery.partial, true);
+    assert.equal(skipped.metadata.discovery.sources.supplemental, "withheld");
     assert.deepEqual(withheld.kinds(), ["base"]);
   }
   for (const base of [{ success: false, products: [], error_code: "PRODUCT_NOT_FOUND" },
@@ -552,4 +555,27 @@ test("404 cannot bypass access denial, explicit failure, exclusions or a missing
   const revoked = fixture({ base: miss, store: () => { revoked.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS = ""; return [data]; } });
   await assert.rejects(revoked.run(scoped));
   assert.equal(revoked.kinds().includes("global"), false);
+});
+
+test("withheld scoped lookups preserve product misses and incomplete routes without a provider request", async t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const old = process.env[flag];
+  t.after(() => { if (old == null) delete process.env[flag]; else process.env[flag] = old; });
+  process.env[flag] = "1";
+  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
+  for (const dialect of ["mcp", "ucp"]) {
+    for (const missingRoute of [false, true]) {
+      const raw = { success: false, products: [], ...(missingRoute ? { upstream_status: 404 } : { error_code: "PRODUCT_NOT_FOUND" }) };
+      const base = dialect === "mcp" ? raw : carryPrimaryDecision(raw, { ucp: { status: "success" }, products: [] });
+      const f = fixture({ dialect, base, withheld: true });
+      const scoped = dialect === "mcp" ? { ...args, brand: "Example" } : { meta: {}, catalog: { query,
+        context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] } } };
+      const result = await f.run(scoped);
+      assert.equal(result.metadata.discovery.primary, missingRoute ? "unavailable" : "not_found");
+      assert.equal(result.metadata.discovery.partial, missingRoute);
+      assert.equal(result.metadata.discovery.returned, 0);
+      assert.deepEqual(result.products, []);
+      assert.deepEqual(f.kinds(), ["base"]);
+    }
+  }
 });
