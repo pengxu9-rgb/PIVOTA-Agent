@@ -269,7 +269,7 @@ function listedOptions(product) {
   const variants = [];
   for (const row of rows) {
     const id = row?.variant_id ?? row?.id;
-    const values = Object.hasOwn(block.variants, id) ? block.variants[id] : null;
+    const values = block.variants[id];
     if (!Array.isArray(values) || values.length !== options.length ||
         !values.every((value, i) => options[i].values.includes(value))) return null;
     // The row may carry an option of its own. It must be one of these.

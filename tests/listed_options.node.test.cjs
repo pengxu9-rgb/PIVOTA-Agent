@@ -181,6 +181,10 @@ test('kept rows show the shop\'s own option names and claim nothing about the re
     retainListedOptions(row, kept);
     assert.deepEqual(kept.variants[0], { variant_id: row.variants[0].variant_id, ...own });
   }
+  const twice = shop({ Color: ['Black'], Colour: ['Red'] }, [['Black', 'Red']]);
+  const bare = { variants: [{ variant_id: '9000' }] };
+  retainListedOptions(twice, bare);
+  assert.deepEqual(bare.variants, [{ variant_id: '9000' }]);
   for (const value of ['see https://store.example', 'a@b.example']) {
     const unsafe = shop({ Color: [value] }, [[value]]);
     const out = { variants: [{ variant_id: '9000' }] };
