@@ -13100,7 +13100,10 @@ function projectSearchTransportProduct(product, stats = null) {
       .slice(0, FIND_PRODUCTS_MULTI_TRANSPORT_MAX_VARIANTS_PER_PRODUCT)
       .map(projectSearchTransportVariant);
     projected.variants_count = product.variants.length;
-    if (generalCatalogEnabled()) catalogVariantProjection.retainCoverage(product, projected);
+    if (generalCatalogEnabled()) {
+      catalogVariantProjection.retainCoverage(product, projected);
+      catalogVariantProjection.retainListedOptions(product, projected);
+    }
     if (stats && product.variants.length > projected.variants.length) {
       stats.trimmed_variants += product.variants.length - projected.variants.length;
     }

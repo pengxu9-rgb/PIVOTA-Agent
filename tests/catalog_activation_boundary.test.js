@@ -26,6 +26,19 @@ test('the search transport preserves only intact seller evidence on the enabled 
   expect(projectSearchTransportProduct({...row,variant_count:2}).snapshot_id).toBeUndefined();
 });
 
+test('the shop option list reaches a served row only on the enabled route, and never as the raw block', () => {
+  const { every_combination: product } = require('./fixtures/search_listed_options_v2.json');
+  const { listed_options: listed, ...plain } = product;
+  process.env[key]='0';
+  expect(projectSearchTransportProduct(product)).toEqual(projectSearchTransportProduct(plain));
+  process.env[key]='1';
+  const out = projectSearchTransportProduct(product);
+  expect(out.variants[1].selected_options).toEqual([{name:'Color',value:'Black'},{name:'Size',value:'M'}]);
+  expect(JSON.stringify(out)).not.toContain('listed_options');
+  expect(out.variant_count).toBeUndefined();
+  expect(out.snapshot_id).toBeUndefined();
+});
+
 test('under a live deadline the seed read bounds pool acquisition and query together', async () => {
   db.remainingDbDeadlineMs.mockReturnValue(800);
   db.queryWithBudget.mockResolvedValue({rows:[]});

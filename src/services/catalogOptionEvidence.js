@@ -128,10 +128,10 @@ function request(query, product) {
 const unknown = () => ({ status: 'unknown', witnesses: [], choice: null });
 const absent = () => ({ status: 'not_requested', witnesses: [], choice: null });
 
-function assess(query, product) {
+function assess(query, product, limit = 100) {
   const req = request(query, product);
   const variants = product.variants;
-  if (!req || !Array.isArray(variants) || !variants.length || variants.length > 100) return null;
+  if (!req || !Array.isArray(variants) || !variants.length || variants.length > limit) return null;
   const ids = variants.map(v => v?.variant_id ?? v?.id).filter(id => id != null).map(String);
   if (new Set(ids).size !== ids.length) return unknown();
   if (product.coherent === false) return unknown();
@@ -252,6 +252,54 @@ function confirmable(product) {
     values.every(value => rows.some(row => row.some(o => o.name === name && o.value === value))));
 }
 
+// Read `listed_options` from native search (backend services/seed_option_evidence.py):
+// every option the shop names, every value it lists, and each served row's own values.
+// Null unless the block is well formed and covers exactly the rows it arrived with.
+const MAX_COMBINATIONS = 1000;
+function listedOptions(product) {
+  const block = product?.listed_options;
+  const rows = product?.variants;
+  if (!block || typeof block !== 'object' || !Array.isArray(block.options) || !Array.isArray(rows) ||
+      !block.options.length || block.options.length > 3 || !rows.length || rows.length > 100 ||
+      !block.variants || typeof block.variants !== 'object' || Array.isArray(block.variants) ||
+      Object.keys(block.variants).length !== rows.length) return null;
+  const options = block.options.map(o => ({ name: o?.name, values: o?.values }));
+  if (!options.every(o => clean(o.name) && Array.isArray(o.values) && o.values.length > 0 && o.values.length <= 100 &&
+      o.values.every(clean)) || new Set(options.map(o => role(o.name))).size !== options.length) return null;
+  const variants = [];
+  for (const row of rows) {
+    const id = row?.variant_id ?? row?.id;
+    const values = Object.hasOwn(block.variants, id) ? block.variants[id] : null;
+    if (!Array.isArray(values) || values.length !== options.length ||
+        !values.every((value, i) => options[i].values.includes(value))) return null;
+    // The row may carry an option of its own. It must be one of these.
+    if (optionsOf(row).some(o => !values.some(value => clean(value) === o.value))) return null;
+    variants.push({ row, selected_options: options.map((o, i) => ({ name: o.name, value: values[i] })) });
+  }
+  if (new Set(variants.map(v => v.row.variant_id ?? v.row.id)).size !== rows.length) return null;
+  return { options, variants, allValuesSeen: block.all_values_seen === true };
+}
+
+// The served row the buyer's words name, or null. No sibling count is needed:
+// the words must still name that one row if the shop sold EVERY combination of
+// the values it lists. A row we never saw could then only be another one. The
+// result says which option was named. It never says another is not sold.
+function listedChoice(query, product) {
+  if (!product || product.variants_incomplete || product.complete === false || product.coherent === false) return null;
+  const listed = listedOptions(product);
+  if (!listed?.allValuesSeen) return null;
+  const total = listed.options.reduce((n, o) => n * o.values.length, 1);
+  if (total > MAX_COMBINATIONS) return null;
+  const facts = { title: product.title, brand: product.brand, model: product.model, options: listed.options };
+  const seen = assess(query, { ...facts, variants: listed.variants })?.choice;
+  if (!seen) return null;
+  const every = listed.options.reduce((rows, o) => rows.flatMap(row =>
+    o.values.map(value => [...row, { name: o.name, value }])), [[]]).map(selected_options => ({ selected_options }));
+  const only = assess(query, { ...facts, variants: every }, MAX_COMBINATIONS)?.choice;
+  if (!only || !only.selected_options.every((o, i) => o.value === seen.selected_options[i].value)) return null;
+  return { ...seen.row, selected_options: seen.selected_options };
+}
+
 // Whether this listing's own values account for all of the buyer's extra
 // words. For display only. It is not a witness or a choice.
 function listingAgrees(query, product, variant) {
@@ -368,4 +416,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { assess, listedOptions, listedChoice, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };

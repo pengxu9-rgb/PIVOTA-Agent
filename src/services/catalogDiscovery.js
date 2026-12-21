@@ -576,30 +576,37 @@ function eligibleCatalogRow(row) {
     row.serving_eligible !== false && !!terms(row.title || row.canonical_title || row.name).length;
 }
 
+// The product is right. Is this option one a buyer could be shown as named?
+function variantDecision(query, row, rank, witness) {
+  if (!witness || !eligibleVariant(witness) || ['sold_out', 'out_of_stock', 'outofstock'].includes(witness.availability) ||
+      (Array.isArray(row.offers) && row.offers.some(offer => offer?.variant_id === (witness.variant_id ?? witness.id) &&
+        offer.availability?.in_stock === false)) ||
+      otherFormatOnly(query, [witness])) return 'parent';
+  // A structured positive can recover a complete size or a reversed
+  // shade label that the legacy title ranker cannot parse.
+  const name = row.title || row.canonical_title || row.name;
+  return rank === 3 || (!/#\d/u.test(name) && terms(query).length >= 2 &&
+    !conflictingVariantOptions(query, witness, name)) ? 'named' : 'parent';
+}
+
 // Ranking remains a retrieval hint. Stopping retrieval and declaring a
 // specific miss both require a separate decision about option evidence.
 function catalogDecision(query, row) {
   if (!eligibleCatalogRow(row)) return 'other';
   const rank = exactProductRank(query, row);
+  const facts = { title: row.title || row.canonical_title || row.name, brand: row.brand || row.vendor, model: row.model };
+  // Only a positive. Without a named row, the listing is judged as if the shop's
+  // own option list had never arrived, so that list can not hide or reject it.
+  const listed = optionEvidence.listedChoice(query, { ...row, ...facts });
+  if (listed) return variantDecision(query, row, rank, listed);
   const comparison = optionEvidence.assess(query, {
-    title: row.title || row.canonical_title || row.name, brand: row.brand || row.vendor,
-    model: row.model, variants: row.variants, options: row.options, variant_count: row.variant_count,
+    ...facts, variants: row.variants, options: row.options, variant_count: row.variant_count,
     variants_page_info: row.variants_page_info,
   });
   if (comparison?.status === 'unknown' || (row.variants_incomplete && comparison?.status !== 'not_requested')) return 'parent';
   if (comparison?.status === 'supported') {
     if (optionEvidence.coverage(row, { native: true }) !== 'complete') return 'parent';
-    const witness = comparison.choice;
-    if (!witness || !eligibleVariant(witness) || ['sold_out', 'out_of_stock', 'outofstock'].includes(witness.availability) ||
-        (Array.isArray(row.offers) && row.offers.some(offer => offer?.variant_id === (witness.variant_id ?? witness.id) &&
-          offer.availability?.in_stock === false)) ||
-        otherFormatOnly(query, [witness])) return 'parent';
-    // A structured positive can recover a complete size or a reversed
-    // shade label that the legacy title ranker cannot parse.
-    const name = row.title || row.canonical_title || row.name;
-    if (rank === 3 || (!/#\d/u.test(name) && terms(query).length >= 2 &&
-        !conflictingVariantOptions(query, witness, name))) return 'named';
-    return 'parent';
+    return variantDecision(query, row, rank, comparison.choice);
   }
   const ranked = rankedProductMatch(query, row, rank);
   if (ranked && Array.isArray(row.variants) && row.variants.length) {

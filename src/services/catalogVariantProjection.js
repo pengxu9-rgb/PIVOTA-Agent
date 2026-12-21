@@ -1,6 +1,6 @@
 'use strict';
 
-const { coverage } = require('./catalogOptionEvidence');
+const { coverage, listedOptions } = require('./catalogOptionEvidence');
 const { createHash } = require('node:crypto');
 const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const label = s => typeof s === 'string' && s.trim().length > 0 && s.length <= 128 &&
@@ -62,4 +62,18 @@ function retainCoverage(original, projected) {
   projected.variant_count = original.variant_count ?? variants.length;
 }
 
-module.exports = { canonicalListing, retainCoverage };
+// Name each kept row's options from the shop's own list. For display: it adds
+// no count and no snapshot, so it never looks like proof of the siblings.
+function retainListedOptions(original, projected) {
+  if (!Array.isArray(projected?.variants)) return;
+  const listed = listedOptions(original);
+  if (!listed || !listed.options.every(o => label(o.name)) ||
+      !listed.variants.every(v => v.selected_options.every(o => label(o.value)))) return;
+  const named = new Map(listed.variants.map(v => [v.row.variant_id ?? v.row.id, v.selected_options]));
+  projected.variants = projected.variants.map(v => {
+    const selected_options = named.get(v?.variant_id ?? v?.id);
+    return !selected_options || v.options != null || v.selected_options != null ? v : { ...v, selected_options };
+  });
+}
+
+module.exports = { canonicalListing, retainCoverage, retainListedOptions };
