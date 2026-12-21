@@ -145,6 +145,7 @@ const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
 const literalBeautyEvidence = require('./services/literalBeautyEvidence');
 const catalogVariantProjection = require('./services/catalogVariantProjection');
+const compareCatalogMatches = require('./services/catalogMatchComparison').createCatalogMatchComparison({ log: logger });
 const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, finalizeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
@@ -33837,8 +33838,12 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   if (op === 'find_products_multi') {
     projected = literalBeautyEvidence.receive(literalBeautyEvidence.strip(projected), resp?.headers, selfInvoked);
   }
-  const finalSearch = body => op === 'find_products_multi' || op === 'find_products'
-    ? literalBeautyEvidence.copy(body, finalizeCatalogPage(body, payload?.search)) : body;
+  const finalSearch = body => {
+    if (op !== 'find_products_multi' && op !== 'find_products') return body;
+    const out = literalBeautyEvidence.copy(body, finalizeCatalogPage(body, payload?.search));
+    compareCatalogMatches(out, payload?.search);
+    return out;
+  };
   if (!COMMERCE_CACHED_READ_OPS.has(op)) return finalSearch(projected);
   // Review GD-2: the loopback hop's own invoke egress already asked the database about this page (it says so
   // in LEGACY_SEED_PROBE_HEADER), so asking again here would only pay the probe twice for the same rows.

@@ -812,7 +812,7 @@ function finalizeCatalogPage(body, search) {
 }
 
 module.exports = {
-  finalizeCatalogPage, literalRelevance, relatedSubject,
+  finalizeCatalogPage, literalRelevance, relatedSubject, terms,
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
 };
