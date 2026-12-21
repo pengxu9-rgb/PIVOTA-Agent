@@ -67,6 +67,9 @@ test('a capped card keeps the variant the buyer named, and its price, in the las
   expect(ids(counted)).toEqual(['v0','v1','v2','v3','v4','v5','v6','v9']);
   expect(counted.variants_incomplete).toBe(true);
   expect(counted.snapshot_id).toBeUndefined();
+  // Without a complete set or the shop's list, nothing is named, whatever one row says.
+  const uncounted = { product_id: 'p', title: 'Jeans', variants: rows.map(({ snapshot_id, ...v }) => v) };
+  expect(ids(projectSearchTransportProduct(uncounted, null, 'Jeans 39'))).toEqual(ids({ variants: rows.slice(0, 8) }));
 });
 
 test('under a live deadline the seed read bounds pool acquisition and query together', async () => {
