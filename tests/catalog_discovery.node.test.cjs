@@ -371,10 +371,10 @@ test('whole coded listings survive partial labels and sizes in the actual first-
     });
     for (const variant of [
       {}, { variant_attributes: { selected_options: [] } },
-      ...['#02', '02', 'Shade 02', 'Matte', 'Full Size', 'Travel Size', 'Pack of 2',
+      ...['#02', '02', 'Shade 02', 'Matte', 'Full Size', 'Travel Size',
         '3.5g / 0.12oz', '1.7 fl oz', '1.7 fl. oz.', '50ml/1.7oz', 'US 9', 'EU 42',
-        'S', 'M', 'L', '2-Pack', 'Set of 3', 'Refill', 'Value Size', 'Deluxe Sample',
-        '#02 / Travel Size', title.endsWith('Fig') ? 'Fig' : 'Red'].map(title => ({ title })),
+        'S', 'M', 'L', 'Value Size',
+        '#02 / Travel Size', title.endsWith('Fig') ? 'Fig' : '#02 Red'].map(title => ({ title })),
       { selected_options: [{ name: 'Shade', value: '02' }, { name: 'Finish', value: 'Satin' }] },
       { variant_attributes: { selected_options: [{ name: 'Size', value: 'S' }] } },
       ...['Size', 'Volume'].flatMap(name => ['1.7 fl oz', '1.7 fl. oz.', '50ml/1.7oz', 'US 9', 'EU 42']
@@ -430,4 +430,82 @@ test('whole title evidence survives supporting options without inventing shade a
   ]) assert.equal(rank(title, variant), 0, JSON.stringify(variant));
   assert.equal(rank('Bloom Lipstick #02', options(named('Color', 'Plum'))), 0);
   assert.equal(rank('Bloom Lipstick #02', options(named('Color', '#02 Plum'))), 3);
+});
+
+test('complete first pages keep exact product codes across measurement, finish, clothing and model conventions', async t => {
+  setFlag(t, ROUTING, '1');
+  const option = (name, value) => ({ name, value });
+  const measures = ['0.12 oz (3.5 g)', '50 ml | 1.7 oz', '3.5g 0.12oz', '50mL / 1.7 fl. oz.', '2 kg (4.4 lb)'];
+  for (const [title, options] of [
+    ...measures.flatMap(m => ['Volume', 'Weight', 'Size'].map(k => ['Eau de Parfum #02', [option(k, m)]])),
+    ...['Soft Matte', 'Velvet Matte', 'High Shine'].map(f => ['Lipstick #02 Rose Gold', [option('Finish', f)]]),
+    ['Graphic Tee #02', [option('Color', 'Black'), option('Size', 'M')]],
+    ['Trail Runner Shoe #02', [option('Colour', 'Sun Yellow'), option('Shoe Size', 'US 9')]],
+    ['Fig Lipstick #02', [option('Color', 'Fig')]],
+    ['Rose Gold Lipstick #02', [option('Color', 'Rose Gold')]],
+    ['Studio Chair #02', [option('Color', 'Oak')]],
+    ['Cobalt Headphones #02', [option('Color', 'Navy')]],
+    ['Model Car #02', [option('Color', 'Cobalt')]],
+    ['Tea Blend #02', [option('Weight', '250 g (8.8 oz)')]],
+    ['Lipstick #02 Fig', [option('Shade', 'Fig'), option('Finish', 'Soft Matte')]],
+  ]) {
+    const query = 'Frostvale ' + title;
+    const item = { product_id: 'positive', title, brand: 'Frostvale', price: 20, currency: 'USD',
+      variants: [{ selected_options: options }] };
+    assert.equal(exactProductRank(query, item), 3, JSON.stringify(item));
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const result = applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
+      generalCatalogHop: true, rawUserQuery: query, metadata: {},
+      response: { success: true, products: [item], total: 1 } });
+    assert.deepEqual(result.products.map(p => p.product_id), ['positive'], query);
+    assert.notEqual(result.metadata.search_decision.catalog_match, 'specific_miss');
+  }
+});
+
+test('partial shade words, incompatible finishes and hidden conflicting codes cannot qualify', () => {
+  for (const [title, name, value] of [
+    ['Lipstick #02 Rose Gold', 'Color', 'Rose'], ['Lipstick #02 Rose Gold', 'Shade', '#02 Rose'],
+    ['Fig Lipstick #02', 'Color', 'Plum'], ['Rose Gold Lipstick #02', 'Color', 'Rose'],
+    ['Lipstick #02', '', 'Plum'], ['Lipstick #02 Fig', 'Finish', 'Soft Plum'],
+    ['Lipstick #02 Fig', 'Weight', '0.12 oz (#03)'], ['Lipstick #02 Fig', 'Size', '50ml | 03'],
+    ['Graphic Tee #02', 'Color', '#03 Black'], ['Graphic Tee #02', 'Shade', 'Black'],
+  ]) {
+    const v = name ? { selected_options: [{ name, value }] } : { title: value };
+    assert.equal(exactProductRank(title, { title, variants: [v] }), 0, JSON.stringify(v));
+  }
+});
+
+test('a sample, refill or multipack is only a candidate unless the requested title specifies that format', () => {
+  const { strongCatalogMatch } = require('../src/services/catalogDiscovery');
+  for (const label of ['Deluxe Sample', 'Refill', 'Set of 3', 'Pack of 2', '2-Pack', '4 pack']) {
+    for (const name of ['', 'Pack', 'Quantity', 'Style', 'Type']) {
+      const variant = name ? { selected_options: [{ name, value: label }] } : { title: label };
+      const row = { title: 'Lipstick #02 Fig', variants: [variant] };
+      assert.equal(exactProductRank(row.title, row), 1, label + name);
+      assert.equal(strongCatalogMatch(row.title, row), false);
+      assert.equal(strongCatalogMatch('Daily Cleanser', { ...row, title: 'Daily Cleanser' }), false);
+      const title = row.title + ' ' + label;
+      assert.equal(strongCatalogMatch(title, { title, variants: [variant] }), true);
+      assert.equal(strongCatalogMatch(row.title, { ...row, variants: [variant, { title: 'Full Size' }] }), true);
+    }
+  }
+});
+
+test('a same-title sample does not prove absence, while an unrelated sample cannot prevent a specific miss', async t => {
+  setFlag(t, ROUTING, '1');
+  const query = 'Frostvale Lipstick #02 Fig';
+  const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+    payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+  });
+  for (const title of ['Lipstick #02 Fig', 'Lipstick #04 Rose']) {
+    const row = { title, brand: 'Frostvale', product_id: 'sample', price: 20, currency: 'USD', variants: [{ title: 'Deluxe Sample' }] };
+    const result = applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
+      generalCatalogHop: true, rawUserQuery: query, metadata: {},
+      response: { success: true, products: [row], total: 1 } });
+    const decision = result.metadata.search_decision.catalog_match;
+    assert.notEqual(decision, 'named');
+    assert.equal(decision === 'specific_miss', title.endsWith('Rose'));
+  }
 });

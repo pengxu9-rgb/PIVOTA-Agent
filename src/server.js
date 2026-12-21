@@ -143,6 +143,7 @@ const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
+const literalBeautyEvidence = require('./services/literalBeautyEvidence');
 const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
@@ -15765,9 +15766,10 @@ function isLiteralBeautyPage(body, req, query, safety) {
   } });
 }
 
-function beautyStorefrontFilter(product, contract, query) {
+function beautyStorefrontFilter(product, contract, query, missingRoute = false) {
   const row = { title: product.title, brand: product.brand };
   const quality = contract || buildSearchQualityContract({ rawQuery: query });
+  if (missingRoute && quality?.target_domain !== 'beauty') return true;
   return isBeautySearchQualityContractApplied(quality) &&
     getSearchQualityContractHardConstraintResult(row, quality, query).eligible &&
     !isBeautyProductContraindicatedForQuery(row, query);
@@ -15781,8 +15783,10 @@ function applyPivotBeautyContractToInvokeSearchResponse({
   generalCatalogHop = false,
   literalCatalogDecision = null,
   finalPass = false,
+  pageEvidence = null,
 } = {}) {
   if (!body || !isPlainObject(body)) return body;
+  body = literalBeautyEvidence.strip(body);
   if (generalCatalogHop && generalCatalogEnabled() && isKernelSearchHop(req)) {
     const signals = getPivotBeautyContractSignals({ req, responseBody: body });
     // A literal title can contain e.g. "face serum". Only suppress the
@@ -15827,9 +15831,13 @@ function applyPivotBeautyContractToInvokeSearchResponse({
       : 'success';
   const routeAuthority = resolvePivotBeautyRouteAuthority(req);
   const safety = buildPivotBeautySafetyContract({ queryText, body });
-  const checkLiteral = generalCatalogEnabled() && !!process.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS && isKernelSearchHop(req);
-  const literalPage = checkLiteral && !fallbackAttempted && (!failureClass || failureClass === 'beauty_mainline_empty') &&
-    (finalPass ? searchDecision.literal_beauty_page === true : isLiteralBeautyPage(body, req, queryText, safety));
+  // The first pass sees the page before our presentation lock. Retain the
+  // finding only inside this response's closure, never in the JSON body.
+  if (pageEvidence && !finalPass && generalCatalogEnabled() && process.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS &&
+      isKernelSearchHop(req) && !fallbackAttempted && (!failureClass || failureClass === 'beauty_mainline_empty') &&
+      isLiteralBeautyPage(body, req, queryText, safety)) {
+    pageEvidence.literal = true;
+  }
   const mainlineLatencyMs = Math.max(
     0,
     Number(routeHealth.primary_latency_ms ?? existingMeta.mainline_latency_ms ?? 0) || 0,
@@ -15921,7 +15929,6 @@ function applyPivotBeautyContractToInvokeSearchResponse({
           firstNonEmptyString(searchDecision.decision_authority, querySource) || null,
         decision_locked: true,
         decision_lock_reason: 'pivot_beauty_contract_v1',
-        ...(checkLiteral ? { literal_beauty_page: literalPage } : {}),
       },
     },
   };
@@ -33798,10 +33805,13 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   }
   // D-06: the kernel's merchant-scoped find_products goes to the backend, outside the invoke egress, so the
   // search projection runs here too (idempotent on a body the loopback egress already projected).
-  const projected = projectInvokeResponse(
+  let projected = projectInvokeResponse(
     op === 'find_products_multi' || op === 'find_products' ? recallProjection.received(result, recallHop) : result,
     { operation: op, door: 'commerce_kernel' },
   );
+  if (op === 'find_products_multi') {
+    projected = literalBeautyEvidence.receive(literalBeautyEvidence.strip(projected), resp?.headers, selfInvoked);
+  }
   if (!COMMERCE_CACHED_READ_OPS.has(op)) return projected;
   // Review GD-2: the loopback hop's own invoke egress already asked the database about this page (it says so
   // in LEGACY_SEED_PROBE_HEADER), so asking again here would only pay the probe twice for the same rows.
@@ -33813,7 +33823,7 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
       'search: legacy seed rows no lane can open were dropped',
     );
   }
-  return dropped.body;
+  return literalBeautyEvidence.copy(projected, dropped.body);
 }
 
 // The resource a partner-identity op acts on, as the backend reads it for the binding
@@ -45240,7 +45250,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     // Skip clarification overlays on an exhausted page. The final egress
     // checks again after all product filters, including deferred probes.
     if (res.statusCode === 200 && emptySeedFailure(searchOp, body)) return originalJson(body);
-    let finalBody = body;
+    const pageEvidence = Object.create(null);
+    let finalBody = literalBeautyEvidence.strip(body);
     try {
       const operation = String(debugRuntime.operation || req?.body?.operation || '')
         .trim()
@@ -45519,6 +45530,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         .toLowerCase();
       finalBody = applyPivotBeautyContractToInvokeSearchResponse({
         body: finalBody,
+        pageEvidence,
         generalCatalogHop,
         literalCatalogDecision,
         req,
@@ -45612,6 +45624,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       // Report the final list; an empty result must not retain pre-filter success.
       finalBody = applyPivotBeautyContractToInvokeSearchResponse({
         body: finalBody,
+        pageEvidence,
         generalCatalogHop,
         literalCatalogDecision,
         req,
@@ -45631,6 +45644,9 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           chosenSource: callerEchoChosenSource,
           chosenMarket: callerEchoChosenMarket,
         });
+      }
+      if (pageEvidence.literal && isKernelSearchHop(req) && finalOperation === 'find_products_multi') {
+        literalBeautyEvidence.send(res);
       }
       setInvokePerfHeaders();
       return originalJson(finalBody);

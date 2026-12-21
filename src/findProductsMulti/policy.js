@@ -8,7 +8,7 @@ const { isExternalSeedRow } = require('../externalSeedIdentity');
 const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = require('../services/servingCurrencyGuard');
 const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
-  specificProductText, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow,
+  specificProductText, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
@@ -5987,7 +5987,9 @@ function applyFindProductsMultiPolicy({
   const specificMiss = canNarrow && exhaustedCatalogPage && currency && !namedMatch && Array.isArray(response?.products) &&
     (response.status === 'success' || response.success === true) &&
     (before === 0 ? !Number(response.total) : eligible.length > 0 && list.every(row =>
-      eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row)));
+      eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && !strongCatalogMatch(rawQuery, row) &&
+      // A different pack or sample is not proof that the listing is absent.
+      !relatedFormatCandidate(rawQuery, row)));
   if (canNarrow && (namedMatch || specificMiss)) filtered = matches;
   const scenarioDerivedAnchorActive =
     SEARCH_SCENARIO_ANCHOR_MODE === 'derived' &&

@@ -1,3 +1,4 @@
+import literalBeautyEvidence from "../../src/services/literalBeautyEvidence.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 
 // UCP drops the original envelope. Retain only the scoped decision and
@@ -9,7 +10,7 @@ function primaryFields(value) {
   return [value, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision];
 }
 
-const misses = new Set(["NOT_FOUND", "PRODUCT_NOT_FOUND", "CATALOG_NOT_FOUND"]);
+const misses = new Set(["NOT_FOUND", "PRODUCT_NOT_FOUND", "CATALOG_NOT_FOUND", "not_found", "product_not_found"]);
 const failures = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_SEARCH_TIMEOUT",
   "CATALOG_BUSY", "MARKET_NOT_SUPPORTED", "market_not_supported", ...misses]);
 
@@ -19,11 +20,11 @@ export function primaryAllowsSupplement(value) {
       f?.status === "degraded" || [f?.status, f?.http_status].some(s => /^[45]\d\d$/.test(String(s))));
 }
 
-function storeOnlyPage(value, fields, empty) {
+function scopedBeautyPage(value, fields, empty) {
   const m = value?.metadata;
   const decision = m?.search_decision;
   const safety = value?.safety;
-  if (!discovery.generalCatalogEnabled() || decision?.literal_beauty_page !== true ||
+  if (!discovery.generalCatalogEnabled() || !literalBeautyEvidence.has(value) ||
       value.pivot_contract_version !== "pivot.agent.v1" || m.pivot_contract_version !== "pivot.agent.v1" ||
       decision.decision_locked !== true || decision.decision_lock_reason !== "pivot_beauty_contract_v1" ||
       decision.final_decision !== (empty ? "beauty_mainline_empty" : "products_returned") ||
@@ -37,6 +38,40 @@ function storeOnlyPage(value, fields, empty) {
     f.fallback_triggered || (f !== decision && f.decision_locked) ||
     (f.failure_class && !(empty && f === m && f.failure_class === "beauty_mainline_empty")) ||
     (f.upstream_status != null && !/^2\d\d$/.test(String(f.upstream_status)))));
+}
+
+// A missing route has not searched the catalog. Allow an independent
+// scoped read only if removing the known transport failure leaves a clean
+// primary. Any remaining veto closes the external path.
+function cleanMiss(value, fields) {
+  if ([value.products, value.results].some(rows => rows != null && (!Array.isArray(rows) || rows.length)) ||
+      value.ucp?.status === "error" || value.partial || value.metadata?.partial ||
+      value.metadata?.query_understanding?.risk_flags?.length || value.metadata?.query_understanding?.context_binding ||
+      fields.some(f => f && (f.search_quality_contract || f.semantic_contract || f.fallback_attempted ||
+        f.fallback_adopted || f.fallback_triggered || f.contraindicated_product_filtered_count ||
+        f.decision_lock_reason || f.low_quality_nonempty_detected ||
+        (f.error && !misses.has(f.error?.code ?? f.error)) ||
+        (f.error_code && !misses.has(f.error_code)) || (f.code && !misses.has(f.code))))) return false;
+  const clean = f => {
+    if (!f || typeof f !== "object" || Array.isArray(f)) return f;
+    const copy = { ...f };
+    for (const key of ["upstream_status", "http_status", "status"]) {
+      if (String(copy[key]) === "404") delete copy[key];
+    }
+    if (["failed", "error"].includes(copy.status)) delete copy.status;
+    if (misses.has(copy.error?.code ?? copy.error)) delete copy.error;
+    return copy;
+  };
+  const sanitized = clean(value);
+  sanitized.success = true;
+  if (sanitized.metadata) {
+    sanitized.metadata = clean(value.metadata);
+    if (typeof sanitized.metadata !== "object" || Array.isArray(sanitized.metadata)) return false;
+    for (const key of ["route_health", "proxy_search_fallback", "search_decision"]) {
+      sanitized.metadata[key] = clean(value.metadata[key]);
+    }
+  }
+  return discovery.eligibleCatalogResponse(sanitized);
 }
 
 function classify(value) {
@@ -54,16 +89,22 @@ function classify(value) {
   const seed = discovery.seedStatus(value?.metadata);
   if (seed === "timeout") return "CATALOG_SEARCH_TIMEOUT";
   if (seed === "overloaded") return "CATALOG_BUSY";
+  // The search window is a pagination limit, not a time budget.
+  if (codes.includes("PRIMARY_SEARCH_WINDOW_EXCEEDED") ||
+      fields.some(f => f?.failure_class === "primary_search_window_exceeded")) return "INVALID_ARGUMENTS";
+  if (codes.includes("BEAUTY_PRIMARY_RECALL_FAILED") ||
+      fields.some(f => f?.failure_class === "beauty_primary_recall_failed")) return "CATALOG_RECALL_FAILED";
   if (seed || !value || fields.some(f => f?.status === "degraded" || f?.degraded_reason)) return "CATALOG_INCOMPLETE";
   if (statuses.includes("404") || codes.some(c => misses.has(c))) {
-    return "not_found";
+    if (!cleanMiss(value, fields)) return "CATALOG_INCOMPLETE";
+    return (codes.includes("PRODUCT_NOT_FOUND") || codes.includes("product_not_found")) ? "product_miss" : "route_missing";
   }
   if (fields.some(f => f?.error || f?.error_code) || value.isError || value.ok === false ||
       value.status === "error" || value.ucp?.status === "error") return "CATALOG_INCOMPLETE";
 
   const empty = (value.metadata?.failure_class ?? value.failure_class) === "beauty_mainline_empty" &&
     Array.isArray(value.products) && !value.products.length && !value.results?.length;
-  if (storeOnlyPage(value, fields, empty)) return empty ? "store_empty" : "store_rows";
+  if (scopedBeautyPage(value, fields, empty)) return empty ? "store_empty" : "store_rows";
   if (empty) {
     const blocked = value.clarification || value.safety?.contraindications_blocked?.length ||
       fields.some(f => f?.strict_empty || f?.strict_empty_triggered || f?.strict_empty_reason ||
