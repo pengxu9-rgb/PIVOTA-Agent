@@ -143,7 +143,7 @@ const { normalizeShopifyAdminHost } = require('./services/shopifyAdminHost');
 const { createPublicNetworkFetch, createMerchantDoorFetch } = require('./services/ucpBuyerAgentClient');
 const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
-const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
+const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, strongCatalogMatch, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
@@ -15737,6 +15737,42 @@ function resolvePivotBeautyRouteAuthority(req) {
   return 'shopping_agent';
 }
 
+// Distinguish a literal search that received only our presentation lock
+// from an existing policy decision. The shared primary never sees a target
+// store or grants a caller access. The enrolled door checks both separately.
+function isLiteralBeautyPage(body, req, query, safety) {
+  const m = body.metadata || {};
+  if (!productSearchText(query) || ownsExplicitBeautyRequest(getPivotBeautyContractSignals({ req, responseBody: body })) ||
+      !Array.isArray(body.products) || body.success !== true || m.fallback_attempted || m.fallback_adopted ||
+      seedStatus(m) || safety.risk_level !== 'info' || safety.contraindications_blocked.length ||
+      m.query_understanding?.risk_flags?.length || m.query_understanding?.context_binding ||
+      m.query_source === 'search_quality_contract_v1_safe_empty') return false;
+  const contract = m.search_quality_contract;
+  if (contract || m.search_quality_contract_applied || m.route_health?.search_quality_contract_applied) {
+    if (!isBeautySearchQualityContractApplied(contract) ||
+        !['brand_category', 'exact_product', 'category_browse', 'brand_browse'].includes(contract.query_class) ||
+        !isPlainObject(contract.hard_constraints) || contract.clarification_allowed !== false ||
+        (contract.hard_constraints.brand != null && !firstNonEmptyString(contract.hard_constraints.brand.canonical,
+          contract.hard_constraints.brand.brand, contract.hard_constraints.brand.alias)) ||
+        typeof contract.effective_query !== 'string' || contract.effective_query.trim().toLowerCase() !== query.trim().toLowerCase()) return false;
+  }
+  // Only the inferred quality constraint is re-applied to a merchant row.
+  // Existing strict empty, safety, error and decision vetoes still win.
+  const beforeQuality = fields => isPlainObject(fields) && fields.search_quality_contract_applied === true
+    ? { ...fields, search_quality_contract_applied: false } : fields;
+  return eligibleCatalogResponse({ ...body, metadata: {
+    ...beforeQuality(m), route_health: beforeQuality(m.route_health),
+  } });
+}
+
+function beautyStorefrontFilter(product, contract, query) {
+  const row = { title: product.title, brand: product.brand };
+  const quality = contract || buildSearchQualityContract({ rawQuery: query });
+  return isBeautySearchQualityContractApplied(quality) &&
+    getSearchQualityContractHardConstraintResult(row, quality, query).eligible &&
+    !isBeautyProductContraindicatedForQuery(row, query);
+}
+
 function applyPivotBeautyContractToInvokeSearchResponse({
   body,
   req,
@@ -15744,6 +15780,7 @@ function applyPivotBeautyContractToInvokeSearchResponse({
   gatewayRequestId = null,
   generalCatalogHop = false,
   literalCatalogDecision = null,
+  finalPass = false,
 } = {}) {
   if (!body || !isPlainObject(body)) return body;
   if (generalCatalogHop && generalCatalogEnabled() && isKernelSearchHop(req)) {
@@ -15790,6 +15827,9 @@ function applyPivotBeautyContractToInvokeSearchResponse({
       : 'success';
   const routeAuthority = resolvePivotBeautyRouteAuthority(req);
   const safety = buildPivotBeautySafetyContract({ queryText, body });
+  const checkLiteral = generalCatalogEnabled() && !!process.env.MCP_FEDERATED_DISCOVERY_AGENT_IDS && isKernelSearchHop(req);
+  const literalPage = checkLiteral && !fallbackAttempted && (!failureClass || failureClass === 'beauty_mainline_empty') &&
+    (finalPass ? searchDecision.literal_beauty_page === true : isLiteralBeautyPage(body, req, queryText, safety));
   const mainlineLatencyMs = Math.max(
     0,
     Number(routeHealth.primary_latency_ms ?? existingMeta.mainline_latency_ms ?? 0) || 0,
@@ -15881,6 +15921,7 @@ function applyPivotBeautyContractToInvokeSearchResponse({
           firstNonEmptyString(searchDecision.decision_authority, querySource) || null,
         decision_locked: true,
         decision_lock_reason: 'pivot_beauty_contract_v1',
+        ...(checkLiteral ? { literal_beauty_page: literalPage } : {}),
       },
     },
   };
@@ -35105,7 +35146,7 @@ async function getCommerceRemoteMcpAdapter() {
       const legacy = recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(primary, shadowOptions),
         globalCatalogServeOptions('mcp')), recallServeOptions());
       return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
-        ...globalCatalogServeOptions('mcp'), primary,
+        ...globalCatalogServeOptions('mcp'), primary, beautyStorefrontFilter,
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       }), {
@@ -36284,7 +36325,7 @@ async function getCommerceUcpMcpAdapter() {
       const legacy = recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')),
         { ...recallServeOptions(), dialect: 'ucp' });
       return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
-        ...globalCatalogServeOptions('ucp'), primary,
+        ...globalCatalogServeOptions('ucp'), primary, beautyStorefrontFilter,
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), dialect: 'ucp', extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       }), {
@@ -45576,6 +45617,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         req,
         operation: finalOperation,
         gatewayRequestId,
+        finalPass: true,
       });
       // The list price tiers and the door caches' price-freshness side channel, on the FINAL list (both no-ops
       // with their flags off).
@@ -57413,6 +57455,7 @@ module.exports._debug = {
   mergeRecommendationModuleWithEnvelope,
   sanitizePdpSimilarResponseModules,
   applyPivotBeautyContractToInvokeSearchResponse,
+  beautyStorefrontFilter,
   mergeInvokeGatewayAuditMetadata,
   normalizeGovernanceShadowBlockContract,
   uiChatBuildLoopBreakRetryArgs,
