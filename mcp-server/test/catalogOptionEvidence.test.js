@@ -344,6 +344,9 @@ test("sole observed listing only withholds the lead on a real option conflict", 
     ["Tee", "Size", "XL", ["Extra Large", "X-Large", "XL for men", "gift", "size inclusive"], ["Large", "size L"]],
     ["Runner", "Shoe Size", "US 9", ["2024", "2026", "US 9 2024", "size inclusive"], ["US 10", "size 10", "10", "size 2024"]],
     ["Coin Cell", "Size", "2016", ["2016", "size 2016"], ["2032", "2025", "size 2032"]],
+    ["Coin Cell", "Size", "1632", ["1632"], ["2032", "2016"]],
+    ["Lamp", "Finish", "Color Changing Glossy", ["color changing glossy", "finish color changing glossy", "Glossy Lamp"], ["finish matte"]],
+    ["Lamp", "Style", "Color Changing 2 Pack", ["color changing 2 pack"], ["3 pack"]],
     ["Tee", "Size", "L", ["size inclusive", "size inclusive L", "size inclusive gift"], ["size inclusive XL", "size inclusive size XL"]],
     ["Tee", "Color", "Blue", ["color changing", "color changing gift", "colour changing blue"], ["color changing red"]],
     ["Tee", "Size", "One Size", ["size L", "size Large", "size inclusive"], []],
@@ -394,6 +397,12 @@ test("color spelling preserves the sole listing without selecting a variant or h
   v.options.push({ name: "Size", label: "L" });
   const source = "shopify_global_catalog";
   const { provenId } = await import("../src/catalogOptionProof.js");
+  // A product claim is only set aside when no value on the listing prints it.
+  const claim = variant(100001, "Color", "Pink");
+  claim.options.push({ name: "Finish", label: "Matte Color Changing" });
+  const [glow] = catalogItemsOf(await fetchRows(source, { ...product(), options: undefined, variants: [claim] }),
+    { query: "Tee Matte Color Changing", market, currency });
+  assert.equal(glow.catalog_list_price?.amount_minor, 1299);
   for (const enabled of ["0", "1"]) {
     process.env[flag] = enabled;
     const rows = await fetchRows(source, { ...product(), options: undefined, variant_count: 1, variants: [v] });

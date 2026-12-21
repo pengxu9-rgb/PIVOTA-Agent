@@ -258,8 +258,9 @@ function listingConflict(query, product, variant) {
   const values = optionsOf(variant).filter(o => o.name && o.value);
   if (!values.length) return false;
   let text = displayColor(req.text.replace(/^in (?:the )?/, ''));
-  // These name a product claim, not a value. Judge the rest of the request.
-  text = text.replace(/(?:^| )(?:colou?r changing|size inclusive)(?= |$)/g, '').trim();
+  // These name a product claim, not a value, unless this listing prints
+  // one as a value. Judge the rest of the request.
+  if (!values.some(o => /\b(?:colou?r changing|size inclusive)\b/.test(o.value))) text = text.replace(/(?:^| )(?:colou?r changing|size inclusive)(?= |$)/g, '').trim();
   // Peel off complete, agreeing values before examining a second axis.
   // A partial name such as "Large" inside "X-Large" is never consumed.
   // The request is respelled whatever it names, so respell every value too.
@@ -279,9 +280,8 @@ function listingConflict(query, product, variant) {
     if (suffixes.length === 1) text = text.slice(0, -suffixes[0].length).trimEnd();
   }
   // A bare model year is not a requested numeric shoe size, unless this
-  // listing prints numbers of that shape, such as a 2032 coin cell.
-  const year = /^(?:19|20)\d{2}$/;
-  if (!req.axis && year.test(text) && !scoped.some(o => year.test(o.value))) return false;
+  // listing prints four-digit values, such as a 1632 coin cell.
+  if (!req.axis && /^(?:19|20)\d{2}$/.test(text) && !scoped.some(o => /^\d{4}$/.test(o.value))) return false;
   const label = /^(size|shoe size|width|shade|colou?r|finish|style|type|material|scent|fabric|volume|weight|capacity) (.+)$/.exec(text);
   const axis = req.axis || (label && role(label[1]));
   if (label && !req.axis) text = label[2];
