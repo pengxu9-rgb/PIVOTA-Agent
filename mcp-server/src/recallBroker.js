@@ -30,6 +30,7 @@
 // items returned, items kept after dedupe, and live checks noted by the caller (`noteLiveCheck`). Derived: recall share
 // (kept / all kept), timeout rate, error rate, live-check pass rate. Counts only: no query, title, URL or price.
 
+import { provenId } from "./catalogOptionProof.js";
 import listing from "../../src/services/recallListing.js";
 
 export const DEFAULT_TOTAL_BUDGET_MS = 5000;
@@ -87,9 +88,15 @@ function domainOf(item) {
 /** The dedupe key of one offer (see MERGE AND DEDUPE above). */
 export function offerKeyOf(item, sourceName) {
   if (!item || typeof item !== "object") return "";
-  const lead = Array.isArray(item.catalog_variants)
-    ? item.catalog_variants.find((v) => v?.product_url === item.product_url) : null;
-  const variant = str(item.source_variant_id ?? item.variant_id ?? item.shopify_variant_id ?? lead?.shopify_variant_id);
+  const variant = str(provenId(item) ?? item.source_variant_id ?? item.variant_id ?? item.shopify_variant_id);
+  if (!item.product_url && sourceName === "shopify_global_catalog" && item.catalog_variants?.length) {
+    // Choice lists with only tracked deep links have no public default URL.
+    if (!Array.isArray(item.catalog_variants)) return "";
+    const pages = new Set(item.catalog_variants.map(v =>
+      typeof v?.product_url === "string" ? pageKeyOf(v.product_url.split("?")[0]) : ""));
+    if (pages.size !== 1 || pages.has("")) return "";
+    return "choices:" + [...pages][0];
+  }
   const page = pageKeyOf(item.product_url || item.destination_url || item.merchant_canonical_url || item.url || item.source_url,
     /^(?:gid:\/\/shopify\/ProductVariant\/)?\d+$/.test(variant) ? variant : null);
   if (page) return `page:${page}`;
@@ -213,12 +220,8 @@ export function createRecallBroker({
         if (!key) continue;
         const existing = byKey.get(key);
         if (existing) {
-          // A catalog match carries attribution even when the primary copy wins.
-          if (source.name === "shopify_global_catalog") {
-            existing.catalog_variants = item.catalog_variants;
-            existing.shcgid = item.shcgid;
-            existing.shclid = item.shclid;
-          }
+          // A common page is not authority to transfer option identity,
+          // attribution, or price. Preserve the original provider as a unit.
           if (existing.source !== source.name && !existing.also_from.includes(source.name)) {
             existing.also_from.push(source.name);
           }

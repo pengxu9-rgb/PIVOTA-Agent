@@ -39,7 +39,7 @@
     "id": "M07", "query": "Lip Oil #02",
     "input": {"title":"Lip Oil","axes":["Shade"],"rows":{"v1":{"Shade":"#2 Plum"}}},
     "intentForComparison": {"shadeCodeLiteral":"#02"},
-    "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"distinct_codes"}
+    "expect": {"product":"candidate","requestedAttributes":"unknown","witnesses":[],"uniqueMatch":null,"view":"parent","reason":"ambiguous_code_padding"}
   },
   {
     "id": "M08", "query": "Router #02",
@@ -264,37 +264,37 @@
     "expect": {"product":"candidate","requestedAttributes":"supported","witnesses":["v1"],"uniqueMatch":"v1","view":"variant","reason":"joint_match"}
   },
   {
-    "id": "M03b", "query": "Lipstick Plum #02 (Color must be Plum)",
+    "id": "M03b", "query": "Lipstick #02 in the color Plum",
     "input": {"title":"Lipstick Plum #02","axes":["Color"],"rows":{"v1":{"Color":"Fig"}}},
     "intentForComparison": {"Color":"Plum"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
   },
   {
-    "id": "M11b", "query": "Faucet #02 Chrome (Finish must be Chrome)",
+    "id": "M11b", "query": "Faucet #02 with a chrome finish",
     "input": {"title":"Faucet #02 Chrome","axes":["Finish"],"rows":{"v1":{"Finish":"Brushed Nickel"}}},
     "intentForComparison": {"Finish":"Chrome"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
   },
   {
-    "id": "M12b", "query": "Desk #02 Walnut (Material must be Walnut)",
+    "id": "M12b", "query": "Desk #02 made of walnut",
     "input": {"title":"Desk #02 Walnut","axes":["Material"],"rows":{"v1":{"Material":"Oak"}}},
     "intentForComparison": {"Material":"Walnut"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
   },
   {
-    "id": "M13b", "query": "Sofa #02 Linen (Fabric must be Linen)",
+    "id": "M13b", "query": "Sofa #02 upholstered in linen",
     "input": {"title":"Sofa #02 Linen","axes":["Fabric"],"rows":{"v1":{"Fabric":"Velvet"}}},
     "intentForComparison": {"Fabric":"Linen"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
   },
   {
-    "id": "M14b", "query": "Sunglasses #02 Tortoise (Frame Color must be Tortoise)",
+    "id": "M14b", "query": "Sunglasses #02 with tortoise frames",
     "input": {"title":"Sunglasses #02 Tortoise","axes":["Frame Color"],"rows":{"v1":{"Frame Color":"Black"}}},
     "intentForComparison": {"Frame Color":"Tortoise"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}
   },
   {
-    "id": "M15b", "query": "Candle #02 Fig (Scent must be Fig)",
+    "id": "M15b", "query": "Candle #02 with a fig scent",
     "input": {"title":"Candle #02 Fig","axes":["Scent"],"rows":{"v1":{"Scent":"Cedar"}}},
     "intentForComparison": {"Scent":"Fig"},
     "expect": {"product":"candidate","requestedAttributes":"contradicted","witnesses":[],"uniqueMatch":null,"view":"omit","reason":"explicit_role_conflict"}

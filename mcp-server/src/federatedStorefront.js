@@ -1,5 +1,6 @@
 // Single, anonymous Shopify read. Eligibility and external query permission
 // belong to the caller. A redirect, another shop or another market ends the read.
+import { incompleteCatalog } from "./catalogOptionProof.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import catalogQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
@@ -133,6 +134,7 @@ export async function searchStorefront({ query, market, currency, sellerHost, li
     const seller = { id: shop.id, name: shop.name, domain: shop.primaryDomain.host, url: origin };
     const products = rows.map(p => productOf(p, seller, currency)).filter(Boolean);
     if (rows.length && !products.length) throw unavailable();
+    if (products.length !== rows.length) Object.defineProperty(products, incompleteCatalog, { value: true });
     return products;
   };
   const timeout = () => new DOMException("Storefront read timed out or cancelled.", "AbortError");

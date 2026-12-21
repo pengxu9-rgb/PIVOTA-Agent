@@ -221,6 +221,11 @@ function descriptionOf(p, title) {
  */
 export function shapeUcpProduct(row, { pdpBase = DEFAULT_PDP_BASE, withVariants = false } = {}) {
   if (!isPlainObject(row)) return { product: undefined, dropped: "not_a_row" };
+  // Supplemental catalog rows are informational even after a merge with
+  // unrelated price/id fields. Never synthesize an item.id from them.
+  if (Array.isArray(row.catalog_variants) || row.price_is_informational === true) {
+    return { product: undefined, dropped: "live_quote_required" };
+  }
   const id = productIdOf(row);
   if (!id) return { product: undefined, dropped: "no_id" };
   // Verification state dominates any stale commerce fields left by an older

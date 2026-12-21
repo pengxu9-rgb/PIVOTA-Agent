@@ -1,3 +1,4 @@
+import { carryPrimaryDecision } from "../src/catalogPrimaryDecision.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
@@ -184,7 +185,7 @@ test("one buyer cannot starve a second buyer on the same agent", async () => {
 });
 
 test("UCP retains nested currency and a single seller constraint", async () => {
-  const f = fixture({ dialect: "ucp", base: { products: [], ucp: { status: "success" } } });
+  const f = fixture({ dialect: "ucp", base: carryPrimaryDecision({ success: true, products: [] }, { products: [], ucp: { status: "success" } }) });
   const req = { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" } } };
   assert((await f.run(req)).shopify_catalog_results);
   assert((await f.run({ ...req, catalog: { ...req.catalog, filters: { shops: ["store.example.com"] } } })).shopify_catalog_results);
@@ -337,7 +338,6 @@ test("a valid scoped clarification never broadens the search or blames the argum
 });
 
 test("scoped beauty decisions preserve scope and typed errors through native and projected UCP", async () => {
-  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
   for (const dialect of ["mcp", "ucp"]) {
     const scoped = dialect === "mcp" ? { ...args, store_domain: "store.example.com" }
       : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
@@ -359,7 +359,6 @@ test("scoped beauty decisions preserve scope and typed errors through native and
 });
 
 test("scoped vetoes with or without rows preserve the cause and close every supplemental path", async () => {
-  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
   for (const dialect of ["mcp", "ucp"]) {
     const scoped = dialect === "mcp" ? { ...args, brand: "Example" }
       : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
@@ -405,7 +404,6 @@ test("typed catalog errors survive a primary veto even with a generic 5xx", asyn
 });
 
 test("scoped native and projected misses are terminal, never a retry instruction", async () => {
-  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
   for (const dialect of ["mcp", "ucp"]) {
     const scoped = dialect === "mcp" ? { ...args, brand: "Example" }
       : { meta: {}, catalog: { query, context: { address_country: "US", currency: "USD" },
@@ -562,7 +560,6 @@ test("withheld scoped lookups preserve product misses and incomplete routes with
   const old = process.env[flag];
   t.after(() => { if (old == null) delete process.env[flag]; else process.env[flag] = old; });
   process.env[flag] = "1";
-  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
   for (const dialect of ["mcp", "ucp"]) {
     for (const missingRoute of [false, true]) {
       const raw = { success: false, products: [], ...(missingRoute ? { upstream_status: 404 } : { error_code: "PRODUCT_NOT_FOUND" }) };
@@ -611,7 +608,6 @@ test("mixed primary failures never authorize a store read in either dialect or r
   const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
   const original = process.env[flag];
   t.after(() => { if (original == null) delete process.env[flag]; else process.env[flag] = original; });
-  const { carryPrimaryDecision } = await import("../src/catalogPrimaryDecision.js");
   let checked = 0;
   for (const mode of ["0", "1"]) {
     process.env[flag] = mode;
@@ -650,7 +646,7 @@ test("withheld successful primary cannot expose a broad hit or report a scoped m
   process.env[flag] = "1";
   for (const dialect of ["mcp", "ucp"]) {
     for (const products of [[], cached.products]) {
-      const base = dialect === "ucp" ? { ucp: { status: "success" }, products } : { success: true, products };
+      const base = dialect === "ucp" ? carryPrimaryDecision({ success: true, products }, { ucp: { status: "success" }, products }) : { success: true, products };
       const f = fixture({ dialect, base, withheld: true });
       const requests = dialect === "ucp" ? [{ meta: {}, catalog: { query,
         context: { address_country: "US", currency: "USD" }, filters: { shops: ["store.example.com"] } } }]

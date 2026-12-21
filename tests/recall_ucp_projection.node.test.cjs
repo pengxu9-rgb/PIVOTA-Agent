@@ -144,12 +144,13 @@ test('transport carries only matching evidence and never trusts a reconstructed 
         page, { operation: 'find_products_multi' },
       );
       assert.deepEqual(projected.live_read, {
+        variant_id: variant,
         status: 'verified', market: 'US', currency: 'USD', checked_at: iso(NOW), variant_in_stock: true,
       });
       const row = { ...projected, price_source: 'live' };
       const { products } = projection.finish({ products: [
         row, JSON.parse(JSON.stringify(row)), { ...row, offer_id: 'other' },
-        { ...row, currency: 'CAD' }, { ...row, price: 35 }, { ...row, variant_id: '123456' },
+        { ...row, source_variant_id: '999999' }, { ...row, currency: 'CAD' }, { ...row, price: 35 }, { ...row, variant_id: '123456' },
         { ...row, destination_url: 'https://other.example/products/tint?variant=' + variant },
       ] });
       assert.deepEqual(products[0].live_read, projected.live_read);

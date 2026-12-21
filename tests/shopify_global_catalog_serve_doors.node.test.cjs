@@ -183,7 +183,7 @@ test('listed: /mcp keeps its products as they were and adds the catalog items in
   // The text content an LLM agent reads carries the new field and the note.
   const text = textContent(out.text);
   assert.match(text, /"shopify_catalog_results": \[/);
-  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog result, for information only: not a quote\./);
+  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog results are informational\..*Never default to the first option\./);
   assert.equal(textContent(unsetOut.text).includes('shopify_catalog'), false);
   const items = catalogItems(value);
   assert.equal(items.length, 2);
@@ -194,8 +194,8 @@ test('listed: /mcp keeps its products as they were and adds the catalog items in
   }
   assert.equal(items[0].product_url, 'https://shop-x.example.com/products/item-11');
   assert.equal(items[0].catalog_variants[0].shopify_variant_id, 'gid://shopify/ProductVariant/11?shcgid=cat-1&shclid=clk-11');
-  assert.equal(items[0].shcgid, 'cat-1');
-  assert.equal(items[0].shclid, 'clk-11');
+  assert.equal(items[0].catalog_variants[0].shcgid, 'cat-1');
+  assert.equal(items[0].catalog_variants[0].shclid, 'clk-11');
   assert.equal(items[0].price_is_informational, true);
   for (const key of ['product_id', 'merchant_id', 'variant_id', 'price', 'currency', 'id']) assert.equal(key in items[0], false, key);
   // ONE catalog search, for the query and market, through the host connector's client (its profile, no catalog id).
@@ -229,7 +229,7 @@ test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the item
   assert.equal(catalogItems(value).length, 2);
   const text = textContent(out.text);
   assert.match(text, /"shopify_catalog_results": \[/);
-  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog result, for information only: not a quote\./);
+  assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog results are informational\..*Never default to the first option\./);
   assert.equal(textContent(unsetOut.text).includes('shopify_catalog'), false);
   assert.equal(out.catalog.length, 1);
   assert.equal(out.serveLines[0].appended, 2);
@@ -289,8 +289,8 @@ test('recall on /ucp/mcp: only a listed agent gets lean results, with one own se
     const catalog = value.results.filter((r) => r.source === 'shopify_global_catalog');
     assert.equal(catalog.length, 2);
     assert.ok(catalog.every((r) => r.buy_status === 'link_only' && r.price === null));
-    assert.equal(catalog[0].shcgid, 'cat-1');
-    assert.equal(catalog[0].shclid, 'clk-11');
+    assert.equal(catalog[0].catalog_variants[0].shcgid, 'cat-1');
+    assert.equal(catalog[0].catalog_variants[0].shclid, 'clk-11');
     assert.equal(catalog[0].catalog_variants[0].shopify_variant_id, CATALOG_PRODUCTS[0].variants[0].id);
     assert.equal(JSON.stringify(catalog).includes('catalog_list_price'), false);
   } finally {

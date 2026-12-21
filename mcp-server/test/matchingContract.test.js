@@ -8,6 +8,7 @@ import policy from "../../src/findProductsMulti/policy.js";
 import affiliate from "../../src/services/recallAffiliate.js";
 import { parseUcpItemId, findRealVariant } from "../src/ucpVariantIds.js";
 import discovery from "../../src/services/catalogDiscovery.js";
+import { incompleteCatalog } from "../src/catalogOptionProof.js";
 import { matchCatalogProducts } from "../src/federatedCatalogMatch.js";
 import { federatedCatalogSurface } from "../src/federatedDiscovery.js";
 import { createHostShopifyCatalogClient } from "../src/hostShopifyCatalogClient.js";
@@ -143,12 +144,15 @@ function collectGaps(on) {
     // These decisions belong to policy or projection, outside the three scorers.
     if (e.product === "suppressed" || input.parentLink === false) continue;
     const product = productOf(input);
+    const products = [product];
+    // Only pass observed coverage, never the expected decision or comparison intent.
+    if (input.allSiblings === false || input.sameSnapshot === false || !input.axes) products[incompleteCatalog] = true;
     const shouldShow = e.view !== "omit";
     const strong = discovery.strongCatalogMatch(query, nativeRow(product));
     if (on && strong && !e.uniqueMatch && e.requestedAttributes !== "not_requested") record("primaryStop", id);
     if (on && !strong && e.uniqueMatch) record("primaryMiss", id);
     for (const source of [storeSource, globalSource]) {
-      const [group] = matchCatalogProducts([product], { query, source, market, currency, sellerHost: domain });
+      const [group] = matchCatalogProducts(products, { query, source, market, currency, sellerHost: domain });
       const item = group?.item;
       if (shouldShow && !item) record(source + ".missing", id);
       if (!shouldShow && item && !item.related_format) record(source + ".conflict", id);
@@ -172,9 +176,7 @@ for (const on of [false, true]) test("legacy scorer gap inventory, general searc
   for (const source of [globalSource, storeSource]) {
     allowed[source + ".missing"] = on ? ["M24", "M31", "M32", "M38"]
       : "M06 M10 M21 M23 M24 M29 M31 M32 M38 M21b M29b".split(" ");
-    allowed[source + ".parentPrice"] = "M01 M03 M08 M11 M12 M13 M14 M15 M36 M44b M44c M44d M44f".split(" ");
-    if (on) allowed[source + ".parentPrice"].push("M21", "M23", "M21b", "M29b");
-    else allowed[source + ".conflict"] = ["M25", "M26"];
+    if (!on) allowed[source + ".conflict"] = ["M25", "M26"];
   }
   checkGaps(t, collectGaps(on), allowed);
 });
@@ -229,7 +231,7 @@ const ucp = { meta: {}, catalog: { query: title, context: { address_country: mar
 
 // Compose the real wrappers in server.js order. Emulate only the primary's
 // verified budget handoff and the remote endpoints. No actual merchant or DB.
-async function orderedPath(federated, reverse) {
+async function orderedPath(federated, reverse, query = title) {
   const p = shades();
   if (reverse) p.variants.reverse();
   const calls = [], reads = [];
@@ -250,7 +252,7 @@ async function orderedPath(federated, reverse) {
   const serve = createGlobalCatalogServe(options);
   const legacy = recallServeSurface(globalCatalogServeSurface(primary, { ...options, serve }), options);
   const rankedPrimary = recallServeSurface(primary, { ...options, extraSources: [], requirePrimary: true });
-  const out = await search(federatedCatalogSurface(legacy, { ...options, primary, rankedPrimary, queryWithBudget: authorize }));
+  const out = await search(federatedCatalogSurface(legacy, { ...options, primary, rankedPrimary, queryWithBudget: authorize }), { ...args, query });
   assert.equal(handedOff, true);
   assert.deepEqual(calls, [federated ? "strict" : "legacy"]);
   const rows = federated ? out.shopify_catalog_results : out.results;
@@ -275,6 +277,9 @@ for (const on of [false, true]) test("P01/P18 legacy and federated wrapper order
     if (legacyCard.catalog_list_price) risk.push(label + "-price");
     const legacy = await orderedPath(false, reverse);
     const current = await orderedPath(true, reverse);
+    const requested = await orderedPath(false, reverse, title + " Plum");
+    assert.deepEqual(requested.reads, ["110002"]);
+    assert.deepEqual((await orderedPath(false, reverse, title + " not Plum")).reads, []);
     assert.deepEqual(current.reads, [], "federated options must not enter the primary shortlist");
     // The helper is also probed independently. The federated path doesn't
     // actually run offerKeyOf on the supplemental item.
@@ -285,7 +290,7 @@ for (const on of [false, true]) test("P01/P18 legacy and federated wrapper order
       risk.push(label + "-read");
     }
   }
-  checkGaps(t, { implicitSelection: risk }, { implicitSelection: ["Fig-key", "Plum-key", "Fig-read", "Plum-read", "Fig-price", "Plum-price"] });
+  checkGaps(t, { implicitSelection: risk }, {});
 });
 
 test("P02/P05/P06 exact option past the display cap, no cross-sibling join or duplicate identity", async t => {
@@ -315,17 +320,50 @@ test("P06/P07/P08 raw omissions cannot prove completeness or uniqueness", async 
   const mixed = await search(surface({ storefront: storefront([extra, storeProduct(shades())]) }), scoped);
   const invalid = shades();
   invalid.variants[1].price.currency = "CAD";
-  const filtered = await search(surface({ search: catalog([invalid]) }));
+  const filtered = await search(surface({ search: catalog([invalid]) }), { ...args, query: title + " Fig" });
   const risks = [];
   if (!mixed.metadata.discovery.partial) risks.push("partialStorePage");
   if (!filtered.metadata.discovery.partial) risks.push("filteredGlobalSibling");
   const item = filtered.shopify_catalog_results?.[0];
+  assert.ok(item?.catalog_variants.length);
   assert.ok(!JSON.stringify(filtered).includes("Plum"));
   if (item?.catalog_list_price) risks.push("singleSurvivorPrice");
   const onlyPartial = await search(surface({ storefront: storefront([extra]) }), scoped);
   assert.equal(onlyPartial.metadata.discovery.partial, true);
   assert.ok(!onlyPartial.shopify_catalog_results);
-  checkGaps(t, { omission: risks }, { omission: ["partialStorePage", "filteredGlobalSibling", "singleSurvivorPrice"] });
+  checkGaps(t, { omission: risks }, {});
+});
+
+test("catalog-only MCP and UCP return a bound option or the shared parent, including after normalization loss", async () => {
+  for (const dialect of ["mcp", "ucp"]) {
+    for (const reverse of [true, false]) {
+      const product = shades();
+      const [fig, plum] = product.variants;
+      if (reverse) product.variants.reverse();
+      const options = { dialect, invokeContext: context, queryWithheld: () => false,
+        env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent }, search: catalog([product]) };
+      const door = globalCatalogServeSurface({ callTool: async () => ({ success: true, products: [] }) },
+        { ...options, serve: createGlobalCatalogServe(options) });
+      const call = async query => {
+        const params = dialect === "ucp" ? { catalog: { query, context: { address_country: market } } } : { ...args, query };
+        return (await search(door, params)).shopify_catalog_results[0];
+      };
+      assert.equal((await call(title)).catalog_list_price, null);
+      const chosen = await call(title + " Plum");
+      assert.equal(chosen.matched_shopify_variant_id, plum.id);
+      assert.equal(chosen.catalog_list_price.amount_minor, plum.price.amount);
+      assert.equal(chosen.variant_id, undefined);
+      // Even when the remaining sibling is a literal match, coverage was lost.
+      fig.price.currency = "CAD";
+      const partial = await call(title + " Plum");
+      assert.equal(partial.product_url, parent);
+      assert.equal(partial.catalog_list_price, null);
+      assert.equal(partial.matched_shopify_variant_id, undefined);
+      fig.price.currency = currency;
+      product.variant_count = 3;
+      assert.equal((await call(title + " Plum")).catalog_list_price, null);
+    }
+  }
 });
 
 test("P09 common GTIN does not merge sellers or sibling IDs", async () => {
@@ -357,7 +395,7 @@ test("P10 stale, partial and reordered live reads", async t => {
       received.push(...cards.map(c => c.source_variant_id));
       return transform(cards.map((card, i) => ({
         ...card, price_source: "merchant_live", price: 10 + i, price_as_of: new Date(now()).toISOString(),
-        live_read: { status: "verified", market, checked_at: new Date(now()).toISOString(), variant_in_stock: true },
+        live_read: { status: "verified", variant_id: card.source_variant_id, market, checked_at: new Date(now()).toISOString(), variant_in_stock: true },
       })));
     } };
     await verifyShortlist(rows, { broker: { health: () => ({}), noteLiveCheck() {} }, market, now, deadline: 2000, reader });
@@ -372,9 +410,18 @@ test("P10 stale, partial and reordered live reads", async t => {
     return cards;
   }), [undefined, undefined]);
   // Fault injection at the adapter boundary. Production may preserve order.
-  const prices = await verify(cards => cards.reverse());
-  const risk = prices.flatMap((p, i) => p != null && p !== 10 + i ? [String(i)] : []);
-  checkGaps(t, { priceMismatch: risk }, { priceMismatch: ["0", "1"] });
+  assert.deepEqual(await verify(cards => cards.reverse()), [10, 11]);
+  assert.deepEqual(await verify(cards => [cards[0], cards[0]]), [undefined, undefined]);
+  assert.deepEqual(await verify(cards => {
+    delete cards[0].live_read.variant_id;
+    cards[1].live_read.variant_id = "110001";
+    return cards;
+  }), [undefined, undefined]);
+  assert.deepEqual(await verify(cards => {
+    cards[0].live_read.host = "other.example";
+    cards[1].destination_url += "-other";
+    return cards;
+  }), [undefined, undefined]);
 });
 
 test("P11/P15 both dialects discard late denials and refuse a replay after revocation", async t => {
@@ -459,7 +506,7 @@ test("P13/P14 whole values and intent clauses across providers", t => {
     ["negative", "Tee not Blue", "Tee", { Color: "Blue" }, false],
     ["accessory", "Phone X", "Case for Phone X", { Color: "Black" }, false],
     ["scale", "Model Car 1/32", "Model Car 1/24", { Color: "Black" }, false],
-    ["leading-zero", "Lip Oil #02", "Lip Oil", { Shade: "#2 Plum" }, false],
+    ["leading-zero", "Lip Oil #02", "Lip Oil", { Shade: "#2 Plum" }, true],
     ["width", "Boot US 9 Wide", "Boot", { Size: "US 9 Narrow" }, false],
     ["pack", "Serum 50 ml", "Serum", { Size: "2 x 25 ml" }, false],
     ["unicode", "Lip Oil ＃０２ Fig", "Lip Oil", { Shade: "#02 Fig" }, true],
@@ -472,6 +519,11 @@ test("P13/P14 whole values and intent clauses across providers", t => {
     for (const [id, query, name, fields, wanted] of probes) {
       const product = productOf({ title: name, rows: { v1: fields } });
       const [r] = matchCatalogProducts([product], { query, market, currency, sellerHost: domain, source });
+      if (id === "leading-zero") {
+        assert.equal(r.item.product_url, parent);
+        assert.equal(r.item.catalog_list_price, null);
+        assert.deepEqual(r.item.catalog_variants, []);
+      }
       if (Boolean(r && !r.item.related_format) !== wanted) gap.push(source + "." + id);
     }
   }
@@ -484,7 +536,7 @@ test("P15 projection veto cannot be reconstructed from a copied public response"
   const projected = carryPrimaryDecision(denied, { products: [], ucp: { status: "success" } });
   assert.equal(primaryAllowsSupplement(projected), false);
   const copy = wire(projected);
-  checkGaps(t, { veto: primaryAllowsSupplement(copy) ? ["lostOnCopy"] : [] }, { veto: ["lostOnCopy"] });
+  checkGaps(t, { veto: primaryAllowsSupplement(copy) ? ["lostOnCopy"] : [] }, {});
 });
 
 test("P16 duplicate buyers consume no extra fetch and an independent buyer can proceed", async t => {
@@ -559,7 +611,7 @@ test("P07/P12 variant-only links and unknown axes never establish a safe parent"
   old.variants[0].options[1].name = "Merchant custom field";
   const changed = await search(surface({ search: catalog([old]) }), { ...args, query: "Tee Large" });
   if (changed.shopify_catalog_results?.[0]?.catalog_list_price) risks.push("unknownAxisPrice");
-  checkGaps(t, { projection: risks }, { projection: ["derivedParent", "unknownAxisPrice"] });
+  checkGaps(t, { projection: risks }, {});
 });
 
 // Public product words stay in fixtures. The list must never become a
@@ -593,6 +645,5 @@ test("P04/P14 untyped code probes retain corroborated options across product fam
   }
   checkGaps(t, observed, {
     prematureStop: knownAmbiguous,
-    ambiguousPrice: knownAmbiguous.flatMap(name => [globalSource + "/" + name, storeSource + "/" + name]),
   });
 });

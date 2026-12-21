@@ -4,6 +4,7 @@ import discovery from "../../src/services/catalogDiscovery.js";
 // UCP drops the original envelope. Retain only the scoped decision and
 // constraints privately. A projection never grants general supplementation.
 const projectedVetoes = new WeakMap();
+const admittedProjections = new WeakSet();
 
 function primaryFields(value) {
   const m = value?.metadata;
@@ -15,6 +16,9 @@ const failures = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "
   "CATALOG_BUSY", "MARKET_NOT_SUPPORTED", "market_not_supported", ...misses]);
 
 export function primaryAllowsSupplement(value) {
+  // A copied UCP envelope loses the private veto along with the original
+  // policy inputs. Require a positive, request-local projection instead.
+  if (value?.ucp && !admittedProjections.has(value)) return false;
   return !projectedVetoes.has(value) && discovery.eligibleCatalogResponse(value) &&
     !primaryFields(value).some(f => f?.error_code || f?.error || failures.has(f?.code) ||
       f?.status === "degraded" || [f?.status, f?.http_status].some(s => /^[45]\d\d$/.test(String(s))));
@@ -127,8 +131,9 @@ export function scopedVetoOutcome(value) {
 }
 
 export function carryPrimaryDecision(primary, projected) {
-  if (projected && typeof projected === "object" && !primaryAllowsSupplement(primary)) {
-    projectedVetoes.set(projected, scopedVetoOutcome(primary));
+  if (projected && typeof projected === "object") {
+    if (primaryAllowsSupplement(primary)) admittedProjections.add(projected);
+    else projectedVetoes.set(projected, scopedVetoOutcome(primary));
   }
   return projected;
 }

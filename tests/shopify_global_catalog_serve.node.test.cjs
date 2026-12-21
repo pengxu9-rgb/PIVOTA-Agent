@@ -200,16 +200,21 @@ test('listed agent, /mcp: products untouched, catalog items in their own field: 
     assert.equal(item.source, 'shopify_global_catalog');
     assert.equal(item.price_is_informational, true);
     assert.equal('how_to_buy' in item, false, 'the note is not repeated per item');
-    assert.match(item.product_url, /^https:\/\/[a-z0-9.-]+\.example\.com\/products\//);
+    if (item.product_url) assert.match(item.product_url, /^https:\/\/[a-z0-9.-]+\.example\.com\/products\//);
   }
+  assert.ok(items.every(i => i.catalog_variants.length && i.catalog_variants.every(v => /^https:\/\/[a-z0-9.-]+\.example\.com\/products\//.test(v.product_url))));
   // The duplicate (shop-b's page, another spelling of our row's URL) is gone.
   assert.equal(items.some((i) => /shop-b\.example\.com/.test(i.product_url)), false);
   // Product 1: the page URL as returned (its query included), shcgid/shclid and the variant ids exactly as returned.
   const first = items[0];
-  assert.equal(first.product_url, 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url');
+  assert.equal(first.product_url, undefined);
+  assert.equal(first.shcgid, undefined);
+  assert.equal(first.shclid, undefined);
+  assert.equal(first.catalog_available, null);
+  assert.equal(first.catalog_variants[0].product_url, 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url');
   assert.equal(first.merchant_domain, 'shop-a.example.com');
-  assert.equal(first.shcgid, 'cat-1');
-  assert.equal(first.shclid, 'clk-1001', 'the tracked variant id carries the click id the catalog minted for it');
+  assert.equal(first.catalog_variants[0].shcgid, 'cat-1');
+  assert.equal(first.catalog_variants[0].shclid, 'clk-1001', 'the tracked variant id carries the click id the catalog minted for it');
   assert.deepEqual(first.catalog_variants.map((v) => v.shopify_variant_id), [
     'gid://shopify/ProductVariant/1001?shcgid=cat-1&shclid=clk-1001',
     'gid://shopify/ProductVariant/1002?shcgid=cat-1&shclid=clk-1002',
@@ -219,7 +224,8 @@ test('listed agent, /mcp: products untouched, catalog items in their own field: 
     product_url: 'https://shop-a.example.com/products/trail-runner?variant=1002', shcgid: 'cat-1', shclid: 'clk-1002',
     catalog_list_price: { amount_minor: 13900, currency: 'USD' }, catalog_available: false,
   });
-  assert.deepEqual(first.catalog_list_price, { amount_minor: 12900, currency: 'USD' });
+  assert.equal(first.catalog_list_price, null);
+  assert.deepEqual(first.catalog_variants[0].catalog_list_price, { amount_minor: 12900, currency: 'USD' });
   // ONE catalog search: the query and market, in the market's currency, one page of 10.
   assert.equal(searchCalls.length, 1);
   assert.equal(searchCalls[0].query, QUERY);
@@ -501,7 +507,7 @@ test('guard: no catalog item, from the real client through the real view, carrie
     for (const field of ['expected_unit_price_minor', 'expected_currency', 'product_url']) assert.ok(problems.includes(field), `${field}: ${problems}`);
     //   prepare_purchase (the live read) needs the variant the buyer chose: the item names none it would take;
     const prepareFields = Object.keys(purchaseLink.prepareTool({}).inputSchema.properties);
-    assert.deepEqual(prepareFields.filter((f) => Object.hasOwn(item, f)).sort(), ['merchant_domain', 'product_url'], 'the lookup keys only');
+    assert.deepEqual(prepareFields.filter((f) => Object.hasOwn(item, f)).sort(), item.product_url ? ['merchant_domain', 'product_url'] : ['merchant_domain'], 'the lookup keys only');
     //   the UCP shaper publishes no product from it (no id, no price), the public projector reads no price, the
     //   variant readers and checkout's own variant reader find no variant, and the price log reads it as unpriced.
     assert.equal(shaper.shapeUcpProduct(item).product, undefined);
@@ -522,10 +528,12 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // The shared marked-price parser prevents budgeted requests from leaving
   // for a query-only source. Pin its imports and audit it for sinks too.
   assert.deepEqual(specs, ['../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
-    './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
+    './catalogOptionProof.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent), false);
+  const proof = fs.readFileSync(path.join(ROOT, 'mcp-server/src/catalogOptionProof.js'), 'utf8');
+  assert.doesNotMatch(proof, /\b(?:require\(|import\s|import\()/);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
