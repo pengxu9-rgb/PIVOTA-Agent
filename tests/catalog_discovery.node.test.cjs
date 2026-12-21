@@ -509,3 +509,52 @@ test('a same-title sample does not prove absence, while an unrelated sample cann
     assert.equal(decision === 'specific_miss', title.endsWith('Rose'));
   }
 });
+
+test('shade names and model colors survive variant formatting without dropping the exact first page', async t => {
+  setFlag(t, ROUTING, '1');
+  const option = (name, value) => ({ selected_options: [{ name, value }] });
+  const examples = [
+    ...['3.5g', 'Mini', '30 ml', 'Soft Matte', '3.5g (0.12 oz)', 'Travel Size'].map(s =>
+      ['Lipstick #02 Fig ' + s, option('Color', 'Fig')]),
+    ['Serum #02 Fig 30 ml', { title: '#02 Fig' }],
+    ['Foundation #02 Light Medium', { title: 'Light Medium' }],
+    ['Foundation #02 Light Medium 30 ml', { title: 'Light Medium' }],
+    ['Graphic Tee #02', { title: 'Black / M' }],
+    ['Graphic Tee #02', option('Title', 'Black / M')],
+    ['Lamp #02', option('Title', 'Default Title')],
+    ['Runner #02', { title: 'US 9.5 / Wide' }],
+    ['Runner #02', option('Width', 'Wide')],
+    ...['Runner', 'Mug', 'Tote', 'Lamp', 'Travel Duffel', 'Record Player'].map(kind => [kind + ' #02', option('Color', 'Black')]),
+    ...['1 pack', '1-Pack', 'Pack of 1', 'Set of 1'].flatMap(value => [
+      ['Foundation #02 Fig', { title: value }], ['Foundation #02 Fig', option('Pack', value)],
+    ]),
+    ['Lipstick #02 Fig Refill', { title: '#02 Fig (Refill)' }],
+  ];
+  for (const [title, variant] of examples) {
+    const query = 'Frostvale ' + title;
+    const item = { product_id: 'exact', title, brand: 'Frostvale', price: 18, currency: 'USD', variants: [variant] };
+    assert.equal(exactProductRank(query, item), 3, JSON.stringify(item));
+    const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US' } }, metadata: {}, generalCatalogHop: true,
+    });
+    const result = applyFindProductsMultiPolicy({ intent, requestPayload: adjustedPayload,
+      generalCatalogHop: true, rawUserQuery: query, metadata: {},
+      response: { success: true, products: [item], total: 1 } });
+    assert.deepEqual(result.products.map(p => p.product_id), ['exact'], query);
+    // Travel is an existing scenario intent. It keeps the product through
+    // its own policy and must not be reclassified by the title matcher.
+    if (intent.query_class === 'scenario') assert.equal(result.metadata.search_decision.final_decision, 'products_returned');
+    else assert.equal(result.metadata.search_decision.catalog_match, 'named', query);
+  }
+});
+
+test('a complete shade takes precedence over words that can also denote apparel size', () => {
+  for (const [title, label] of [
+    ['Foundation #02 Light Medium', 'Light'], ['Foundation #02 Light Medium', '#02 Light'],
+    ['Lipstick #02 Rose Gold Mini', 'Rose'], ['Lipstick #02 Fig 3.5g', '#03 Fig'],
+    ['Lipstick #02 Fig', '#02 Plum (Refill)'], ['Lipstick #02', 'Black / M'],
+    ['Graphic Tee #02', '#03 Black / M'], ['Runner #02', 'US 9.5 / #03'],
+  ]) assert.equal(exactProductRank(title, { title, variants: [{ title: label }] }), 0, title + ' | ' + label);
+  const title = 'Lipstick #02 Fig';
+  assert.equal(exactProductRank(title, { title, variants: [{ title: '#02 Fig (Refill)' }] }), 1);
+});

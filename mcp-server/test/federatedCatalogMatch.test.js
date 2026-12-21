@@ -179,9 +179,41 @@ test("store and global results require the same complete coded shade on one vari
     }
     assert.equal(matches({ ...product, id: fig.seller_product_id },
       { source, sellerHost: host, query: "Liquid Blush #01 Fig" })[0]?.item.catalog_variants[0].title, "#01 Fig");
-    assert.deepEqual(matches({ ...product, id: fig.seller_product_id, variants: [pick(711, ["Style", "Refill"])] },
-      { source, sellerHost: host, query: "Liquid Blush Serum" }), []);
+    const refill = matches({ ...product, id: fig.seller_product_id, variants: [pick(711, ["Style", "Refill"])] },
+      { source, sellerHost: host, query: "Liquid Blush Serum" });
+    assert.equal(refill[0].item.related_format, true);
     assert.deepEqual(matches({ ...product, id: fig.seller_product_id, variants: [pick(710, ["Shade", "#02 Rose Gold"])] },
       { source, sellerHost: host, query: "Liquid Blush Serum #02 Rose" }), []);
+  }
+});
+
+test("pack-only results remain related, lower ranked and distinct from standard options on both sources", t => {
+  const flag = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
+  const previous = process.env[flag];
+  t.after(() => { if (previous == null) delete process.env[flag]; else process.env[flag] = previous; });
+  process.env[flag] = "1";
+  for (const source of ["shopify_storefront", "shopify_global_catalog"]) {
+    for (const [query, format] of [["Battery", "4 Pack"], ["Crew Socks", "3-Pack"], ["Dining Chair", "Set of 2"],
+      ["Face Serum", "Refill"], ["Body Wash", "Deluxe Sample"], ["Lipstick #02 Fig", "#02 Fig (Refill)"]]) {
+      const make = (n, label) => {
+        const handle = "item-" + n;
+        const productId = "gid://shopify/Product/" + n;
+        return { id: productId, title: query, brand: "Example", variants: [{
+          ...option(n, label), handle, seller_product_id: productId, options: [],
+          url: "https://" + host + "/products/" + handle + "?variant=" + n,
+        }] };
+      };
+      const related = make(801, format), regular = make(802, "Default Title");
+      const opts = { ...args, query, source, sellerHost: host };
+      const results = matchCatalogProducts([related, regular], opts);
+      assert.deepEqual(results.map(r => r.item.product_url), [regular.variants[0].url, related.variants[0].url], query);
+      assert.equal(results[1].item.related_format, true);
+      assert.equal(results[0].item.related_format, undefined);
+      for (const single of ["1 Pack", "Pack of 1", "Set of 1"]) {
+        const row = matchCatalogProducts([make(803, single)], opts);
+        assert.equal(row.length, 1);
+        assert.equal(row[0].item.related_format, undefined);
+      }
+    }
   }
 });

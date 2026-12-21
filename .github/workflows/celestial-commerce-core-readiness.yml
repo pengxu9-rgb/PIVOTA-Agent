@@ -209,6 +209,10 @@ jobs:
           bash -n scripts/wait_for_prod_probe_window.sh
 
       - name: Commerce core gates
+        # The in-band Jest run loads the gateway in many isolated suites.
+        # Match the shopping search gate's CI heap without changing runtime settings.
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           npx jest --runInBand \
             tests/celestial_commerce_core_contracts.test.js \

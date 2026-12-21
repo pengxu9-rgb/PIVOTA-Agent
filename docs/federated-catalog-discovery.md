@@ -51,7 +51,9 @@ A phrase inside a longer title is a ranking hint only. A code can precede or fol
 
 A complete coded listing can agree with a neutral size, a matching code, a full shade name, or named Number and Color fields on one variant. Preserve decimals and leading zeroes. Measurements can use parentheses, spaces, slashes or vertical bars. Recognize size and finish labels such as “US 9”, “50 ml | 1.7 oz” and “Soft Matte”. Color can describe a separate choice for an apparel model such as “Graphic Tee #02”. An unnumbered color on “Lipstick #02” needs independent name evidence such as “Fig Lipstick #02”. “Rose” cannot stand in for “Rose Gold”.
 
-A sample, refill or multipack alone cannot establish an exact match for an ordinary full product. Keep a same-title candidate distinct from both a named match and a confirmed absence. Apply the same checks to coded Storefront and Global Catalog options before publishing provider links. Price, stock and purchase eligibility still require separate verification.
+Compare the full shade before interpreting size and finish words. “Light Medium” can be a complete foundation shade. A measured suffix such as “3.5g” may follow “Fig”. Treat “1 Pack”, “Set of 1” and “Pack of 1” as single units. A size paired with a color can describe a model variant such as “Black / M”. Check footwear widths separately.
+
+A sample, refill or multipack alone cannot establish an exact match for an ordinary full product. Keep a same-title candidate distinct from both a named match and a confirmed absence. Apply the same checks to coded Storefront and Global Catalog options before publishing provider links. If the only matching options on a provider listing are alternative formats, return it below ordinary matches with `related_format: true`. When a standard option matches on that same listing, omit alternatives from its option list. Keep seller checks and original link attribution in both cases. Price, stock and purchase eligibility still require separate verification.
 
 ## Scoped sources and recovery
 
@@ -63,6 +65,7 @@ With general search enabled, an approved agent can read the single requested pub
 | --- | --- |
 | Completed, eligible empty search or explicit product miss | Check the permitted source. A successful empty source is a completed miss without retry advice. |
 | Missing search route or generic 404 | Only a clean scoped request can check its permitted source with general search enabled. Report the primary as unavailable and the response as partial even if a product is found. Never infer absence from a broken route. |
+| Query sharing withheld on a scoped miss | Do not contact a source. Keep an explicit product miss as `not_found`. Keep an unavailable route partial and mark the supplemental lookup as withheld. |
 | Beauty primary recall failure | Return `CATALOG_RECALL_FAILED` with retry guidance. The gateway makes no automatic retry or supplemental read. |
 | Search window exceeded | Return `INVALID_ARGUMENTS`. The primary search window is limited to 200 products. |
 | Unknown or degraded response | Return `CATALOG_INCOMPLETE` without automatic retries. |
