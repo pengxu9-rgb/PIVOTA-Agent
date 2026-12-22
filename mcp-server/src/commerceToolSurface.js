@@ -70,6 +70,7 @@ import { storeCartIdempotencyKey, tryEscalateUcpCheckout, refuseUnservedStorefro
 import { kernelQuoteMarketParams, storefrontCartInputSchema, storefrontMarketProblem, tryNativeStorefrontCart } from "./mcpStorefrontCart.js";
 import {
   assertExpectedSeller,
+  partnerFacingCode,
   prepareReapCheckout,
   DISCOUNT_CODE_PATH,
   REAP_CHECKOUT_ID_PREFIX,
@@ -428,7 +429,7 @@ function previewMintInput(input, purchase, hostedStart) {
 }
 // The UCP create_checkout description gains this ONLY while the Reap lane creates AND AgenPas serves the Reap rail
 // (AGENPAS_CONSENT_ENABLED + AGENPAS_RAILS with reap + links minted). Off, tools/list is byte-identical.
-export const AGENPAS_UCP_REAP_CONSENT_SENTENCE = "On the Reap route, while Pivota's consent step is on, a requires_escalation checkout's continue_url is the buyer's own Pivota page (AgenPaz): the buyer reads and accepts Pivota's Terms of Service and Privacy Policy there, and that page opens the payment partner's card or approval page. Send the buyer to continue_url as usual; expires_at is the earlier of the step's deadline and that link's.";
+export const AGENPAS_UCP_REAP_CONSENT_SENTENCE = "On the payment-partner route, while Pivota's consent step is on, a requires_escalation checkout's continue_url is the buyer's own Pivota page (AgenPaz): the buyer reads and accepts Pivota's Terms of Service and Privacy Policy there, and that page opens the payment partner's card or approval page. Send the buyer to continue_url as usual; expires_at is the earlier of the step's deadline and that link's.";
 
 /** A next_action the backend's consent gate holds back: `consent_required: true` and no handoff URL of its own. */
 function isConsentGatedAction(action) {
@@ -1530,13 +1531,13 @@ function reconciliationHold(out) {
 export const PARTNER_HIDDEN_PURCHASE_FIELDS = Object.freeze(["rail", "executor", "rail_purchase_id", "rail_state"]);
 const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
 // The two code fields can name the provider in their VALUE (`reap_status_422`). The buyer page and the reconciliation
-// hold read the backend's own spelling, so the code is renamed only here: `partner_status_422`.
+// hold read the backend's own spelling, so the code is renamed only on the way out: `partner_status_422`
+// (partnerFacingCode, which the UCP checkout's "Reason:" sentence uses too).
 const PROVIDER_CODE_FIELDS = Object.freeze(["last_error_code", "refusal_reason"]);
-const PROVIDER_IN_CODE = /(?<![a-z0-9])(?:reap|prava)(?![a-z0-9])/gi;
 
 function hideProviderInCodes(target) {
   for (const field of PROVIDER_CODE_FIELDS) {
-    if (typeof target[field] === "string") target[field] = target[field].replace(PROVIDER_IN_CODE, "partner");
+    if (typeof target[field] === "string") target[field] = partnerFacingCode(target[field]);
   }
 }
 
@@ -2400,7 +2401,7 @@ export const DISCOUNT_CODE_NOT_APPLIED_MESSAGE = Object.freeze({
   type: "warning",
   code: "discount_code_invalid",
   path: DISCOUNT_CODE_PATH,
-  content: "The offer code was NOT applied: offer codes are honoured only when a checkout fulfilled through the Reap payment partner is CREATED, and this answer is not one. The total shown has no discount from it.",
+  content: "The offer code was NOT applied: offer codes are honoured only when a checkout fulfilled through our payment partner is CREATED, and this answer is not one. The total shown has no discount from it.",
   content_type: "plain",
 });
 
@@ -2408,7 +2409,7 @@ export const DISCOUNT_CODE_NOT_APPLIED_MESSAGE = Object.freeze({
 // checkout never carries it: the Reap lane refuses a code it will not forward, before creating anything.)
 export const DISCOUNT_CODE_NOT_APPLIED_ANY_LANE_MESSAGE = Object.freeze({
   ...DISCOUNT_CODE_NOT_APPLIED_MESSAGE,
-  content: "The offer code was NOT applied: codes are honoured only when a checkout is CREATED through the Reap payment partner or priced by a seller's own storefront that accepts codes, and this answer is neither. The total shown has no discount from it.",
+  content: "The offer code was NOT applied: codes are honoured only when a checkout is CREATED through our payment partner or priced by a seller's own storefront that accepts codes, and this answer is neither. The total shown has no discount from it.",
 });
 
 /**
@@ -2464,17 +2465,17 @@ export function ucpDialectSurface(surface) {
       const tools = merchantCheckoutQuoteDoorOpen() ? [...base, merchantQuoteToolDefinition] : base;
       return reapAgenticLaneEnabled(process.env) ? [...tools, {
         name: "recover_checkout",
-        description: "Pivota vendor read-only recovery of an unresolved Reap checkout. Send the identical original create payload and idempotency key. Never creates a purchase or alternative checkout; unknown outcomes remain unresolved.",
+        description: "Pivota vendor read-only recovery of an unresolved payment-partner checkout. Send the identical original create payload and idempotency key. Never creates a purchase or alternative checkout; unknown outcomes remain unresolved.",
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         inputSchema: UCP_REAP_RECOVER_INPUT_SCHEMA,
       }, {
         name: "resume_checkout",
-        description: "Pivota vendor enrollment continuation of the same retained Reap checkout. Send its exact checkout_id plus the identical original create payload and idempotency key. Requires new purchases enabled. Never creates a replacement, changes original identity, or bypasses merchant, variant or price revalidation.",
+        description: "Pivota vendor enrollment continuation of the same retained payment-partner checkout. Send its exact checkout_id plus the identical original create payload and idempotency key. Requires new purchases enabled. Never creates a replacement, changes original identity, or bypasses merchant, variant or price revalidation.",
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         inputSchema: UCP_REAP_RESUME_INPUT_SCHEMA,
       }, {
         name:"prepare_checkout",
-        description:"Read-only authoritative selected Reap cart SKU preparation. Records selection before first create; never creates, enrolls, quotes or pays. Recovery must never call this tool.",
+        description:"Read-only authoritative selected payment-partner cart SKU preparation. Records selection before first create; never creates, enrolls, quotes or pays. Recovery must never call this tool.",
         annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
         inputSchema:UCP_REAP_RECOVER_INPUT_SCHEMA,
       }] : tools;
@@ -2644,7 +2645,7 @@ export function toToolError(error) {
   if (error.marketAssumed === true) body.market_assumed = requestMarket.marketAssumedLabel();
   if (code === "OPERATION_NOT_ALLOWED" && ["ucp_reap_create_refused", "ucp_reap_create_not_available", "reap_create_paused"].includes(error.detail?.reason)) {
     body.detail = { reason: error.detail.reason };
-    body.recovery = "correct this selected Reap request; no alternate checkout route will be opened";
+    body.recovery = "correct this selected payment-partner request; no alternate checkout route will be opened";
   }
 
   if (error instanceof PivotaCommerceError && code === "QUOTE_REQUIRED" && ["ucp_reap_variant_not_created","ucp_reap_price_not_created"].includes(error.detail?.reason)) body.detail = { reason: error.detail.reason };

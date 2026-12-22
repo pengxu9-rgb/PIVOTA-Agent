@@ -410,6 +410,9 @@ describe("a successful read is the ONLY source of what is displayed", () => {
     assert.match(reason("ENROLLMENT_NOT_ACTIVE"), /Reason: enrollment_not_active\./);
     assert.match(reason("AGENTIC_QUOTE_EXPIRED"), /Reason: agentic_quote_expired\./);
     assert.match(reason("options:sole_label_differs:size"), /Reason: options:sole_label_differs:size\./);
+    // A code that names the payment provider is renamed on the way out, as start_purchase and get_order do.
+    assert.match(reason("reap_status_422"), /Reason: partner_status_422\./);
+    assert.match(reason("details:product_id_not_in_reap_namespace"), /Reason: details:product_id_not_in_partner_namespace\./);
     assert.doesNotMatch(reason("buyer ada@example.test said <no>"), /Reason:/);
   });
 });
