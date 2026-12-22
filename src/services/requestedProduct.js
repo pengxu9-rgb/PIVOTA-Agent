@@ -46,18 +46,23 @@ const PRICE = /^(?:under|below|over|around)$/;
 const CURRENCY = /^(?:usd|sgd|cad|aud|dollars?|bucks)$/;
 const LINK = /^(?:for|fits|compatible|with|without|under|below|over|around|from|by|at)$/;
 const PET = /^(?:pets?|dogs?|puppy|puppies|cats?|kittens?)$/;
+// "Case for iPhone 15 Pro" is not for an iPhone 15.
+const TIER = /^(?:pro|max|plus|mini|ultra|air|fe|se|lite|xl)$/;
+// 8x10, also when written 8 x 10, 8"x10" or 8 in x 10 in.
+const BY = /(\d)\s{0,2}(?:['"′’”]{1,2}|in|inch|inches|cm|mm|ft)?\s{0,2}[x×]\s{0,2}(?=\d)/g;
+const DIMENSIONS = /^\p{N}+(?:x\p{N}+)+$/u;
 // A toy, a picture or a spare part of the thing.
 const NOT_THE_THING = /^(?:toys?|dolls?|dollhouse|pretend|miniature|replica|diecast|look|costume|posters?|stickers?|decals?|replacement|spare)$/;
 const ALIAS = new Map([['grey', 'gray'], ['bluetooth', 'wireless'], ['mens', 'men'], ['womens', 'women'],
   ['colour', 'color'], ['colours', 'colors'], ['outdoors', 'outdoor'], ['indoors', 'indoor']]);
 
-const words = text => (text.slice(0, MAX_TEXT).normalize('NFKC').slice(0, MAX_TEXT).toLowerCase().replace(/['’]s\b/g, '')
+const words = text => (text.slice(0, MAX_TEXT).normalize('NFKC').slice(0, MAX_TEXT).toLowerCase().replace(/['’]s\b/g, '').replace(BY, '$1x')
   .replace(/\b(x+|extra)[\s-](large|small)\b/g, (_, x, size) => `${x === 'extra' ? 'x' : x}${size[0]}`)
   .replace(/\b([23])xl\b/g, (_, n) => `${'x'.repeat(n)}l`)
   .replace(/\b(cast[\s-]iron|die[\s-]cast)\b/g, w => w.replace(/[\s-]/, '')).match(/[\p{L}\p{M}\p{N}]+/gu) || [])
   .map(w => ALIAS.get(w) || w);
 // Words a listing may leave out. A bare number is not one: it can be the model.
-const optional = (word, i, list) => UNSAID.has(word) || MEASURE.test(word) || /^\p{N}+x\p{N}+$/u.test(word) ||
+const optional = (word, i, list) => UNSAID.has(word) || MEASURE.test(word) || DIMENSIONS.test(word) ||
   (NUMBER.test(word) && (UNIT.test(list[i + 1] || '') || /^sized?$/.test(list[i - 1] || ''))) ||
   (UNIT.test(word) && NUMBER.test(list[i - 1] || ''));
 const describes = (word, i, list) => optional(word, i, list) || isOption(word) || ATTRIBUTES.has(word) || /^\p{N}/u.test(word);
@@ -143,11 +148,45 @@ function measures(list) {
   return found;
 }
 
-// The first part of a title that names something: "Desk Lamp - Black | Brand". A leading brand is skipped.
-function namedPart(title, brand) {
+// The first part of a title that names something: "Desk Lamp - Black | Brand". A leading brand is skipped. `described` is
+// what parts that only describe say ("Water Bottle - Stainless Steel", "Water Bottle in Stainless Steel"), but not "Water Bottle, Stainless Steel Lid".
+function readTitle(title, brand) {
   const isBrand = main => main.every(w => brand.includes(w));
-  return withoutCount(title).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)).main)
-    .find(main => productOf(main).name.length && !isBrand(main));
+  const parts = withoutCount(title).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)));
+  const named = parts.find(({ main }) => productOf(main).name.length && !isBrand(main));
+  if (!named) return null;
+  const inMaterial = named.after[0] === 'in' ? splitAtLink(named.after).main : [];
+  return { listed: named.main, described: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flat() };
+}
+
+// "Garden Trowel and Fork Set" has a garden trowel in it. With more after "and" ("Sea Salt and Pepper Grinder Set"),
+// the last word can belong to both.
+function firstOfSet(listed) {
+  const { name, container } = productOf(listed);
+  return container && name.length > 3 && name.at(-2) === 'and' ? name.slice(0, -2) : null;
+}
+
+// Which words of the request are a model the title puts after "for": "iphone 15 case", "Clear Case for iPhone 15".
+// The whole model in one run, with its number: a lone "15" can belong to another phone.
+function modelAfterFor(described, titleWords) {
+  const digit = described.findLastIndex((w, i) => /\p{N}/u.test(w) && !optional(w, i, described));
+  if (digit < 0) return [];
+  // "Galaxy S24" of "galaxy s24 screen protector", but all of "iphone 15 pro".
+  let end = digit + 1;
+  while (TIER.test(described[end] || '')) end++;
+  let start = digit;
+  while (start > 0 && !describes(described[start - 1], start - 1, described)) start--;
+  const last = /^\p{L}/u.test(described[digit]) ? digit : digit - 1;
+  for (; start <= last; start++) {
+    const model = described.slice(start, end);
+    let link = '';
+    for (let i = 0; i < titleWords.length; i++) {
+      if (LINK.test(titleWords[i])) link = [titleWords[i - 1], titleWords[i]].join(' ');
+      if (/^(?!not ).*(?:for|fits|compatible)$|^compatible with$/.test(link) && model.every((w, j) => titleWords[i + j] === w) &&
+        !TIER.test(titleWords[i + model.length] || '')) return model.map((_, j) => start + j);
+    }
+  }
+  return [];
 }
 
 function namesRequestedProduct(query, row) {
@@ -156,10 +195,13 @@ function namesRequestedProduct(query, row) {
   if (!request || typeof title !== 'string') return false;
   const brandText = row.brand || row.vendor;
   const brand = typeof brandText === 'string' ? words(brandText) : [];
-  const listed = namedPart(title, brand);
-  if (!listed) return false;
-  const { name } = productOf(listed);
-  const shared = same(name.at(-1), request.name.at(-1)) ? 1 : sharedProductLength(request.name, name);
+  const read = readTitle(title, brand);
+  if (!read) return false;
+  let { listed } = read;
+  const sharedWith = name => (same(name.at(-1), request.name.at(-1)) ? 1 : sharedProductLength(request.name, name));
+  let shared = sharedWith(productOf(listed).name);
+  const first = !shared && request.name.length > 1 && firstOfSet(listed);
+  if (first) [listed, shared] = [first, sharedWith(first)];
   if (!shared) return false;
 
   const titleWords = words(title);
@@ -172,6 +214,9 @@ function namesRequestedProduct(query, row) {
   const measured = measures(titleWords);
   if (Object.entries(measures(request.all)).some(([unit, numbers]) => contradicts(numbers, measured[unit] || []))) return false;
 
+  const sides = list => list.filter(w => DIMENSIONS.test(w)).map(w => w.split('x').map(Number).sort((a, b) => a - b).join('x'));
+  if (contradicts(sides(request.all), sides(titleWords))) return false;
+
   // "Suitcase without wheels" is not one with wheels, and the other way round.
   if (request.details.length && request.all.includes('without') !== titleWords.includes('without')) return false;
 
@@ -183,9 +228,11 @@ function namesRequestedProduct(query, row) {
 
   // Every other describing word must stand with the product, before any "for ...", or belong to the brand asked for.
   const end = request.name.length;
+  const model = modelAfterFor(request.name.slice(0, end - shared), titleWords);
   return request.all.every((w, i, list) => !isOption(w) || says(w, i, list)) &&
     request.main.every((w, i, list) => (i >= end - shared && i < end) || optional(w, i, list) || isOption(w) || PRICE.test(w) ||
-      CONTAINER.test(w) || has(listed, w) || has(asked, w)) &&
+      CONTAINER.test(w) || has(listed, w) || has(asked, w) ||
+      (ATTRIBUTES.has(w) && read.described.includes(w)) || model.includes(i)) &&
     request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 

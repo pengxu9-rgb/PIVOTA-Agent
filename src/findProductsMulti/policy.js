@@ -11,6 +11,7 @@ const {
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
 const { namesRequestedProduct } = require('../services/requestedProduct');
+const logger = require('../logger');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
@@ -223,6 +224,14 @@ const FPM_CLARIFY_NEVER_EMPTY =
 // turning that off to undo this one rule would undo theirs. Read per call.
 const clarifyKeepsMatches = () => FPM_CLARIFY_NEVER_EMPTY &&
   String(process.env.FPM_CLARIFY_KEEPS_MATCHES || 'true').toLowerCase() !== 'false';
+// Neither the answer nor any other log names the rows removed, so an empty page could not be explained. Listing titles
+// only: never the search.
+function logRejectedRows(rows, kept) {
+  const rejected = rows.filter((row) => !kept.includes(row));
+  const titles = rejected.slice(0, 5).map((row) => String(row?.title || row?.name || row?.canonical_title || '').slice(0, 120));
+  logger.info({ event: 'clarify_rows_rejected', rejected: rejected.length, kept: kept.length, titles },
+    'rows that are not the product requested were removed beside a clarifying question');
+}
 const FPM_DOMAIN_CONDENSER_REORDER_ONLY =
   String(process.env.FPM_DOMAIN_CONDENSER_REORDER_ONLY || 'true').toLowerCase() !== 'false';
 const AMBIGUITY_THRESHOLD_CLARIFY = Math.max(
@@ -6245,9 +6254,10 @@ function applyFindProductsMultiPolicy({
         // gate for reasons that say nothing about the rows: fewer than six of them, or mixed
         // categories. Ask, but keep the rows that are the product requested. The rest still go, so a
         // request naming no product ("surprise me") gets the question alone.
-        filtered = forceClearForAmbiguousRecommend && clarifyKeepsMatches()
-          ? filtered.filter((row) => namesRequestedProduct(rawQuery, row))
-          : [];
+        const judged = forceClearForAmbiguousRecommend && clarifyKeepsMatches();
+        const kept = judged ? filtered.filter((row) => namesRequestedProduct(rawQuery, row)) : [];
+        if (judged && kept.length < filtered.length) logRejectedRows(filtered, kept);
+        filtered = kept;
         postCandidateCount = filtered.length;
       }
       clarification = buildClarification({

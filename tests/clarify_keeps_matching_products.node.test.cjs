@@ -237,6 +237,65 @@ test('a listing is kept only when it is that kind of product', () => {
   for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
 });
 
+test('a material, a model or a size is read where titles put it', () => {
+  const check = (expected, pairs) => {
+    for (const [query, title, brand] of pairs) {
+      assert.equal(namesRequestedProduct(query, { title, brand }), expected, `${query} => ${title}`);
+    }
+  };
+  // A title part that only describes belongs to the product. One that names something else does not.
+  check(true, [['stainless steel water bottle', 'Water Bottle - Stainless Steel'],
+    ['stainless steel water bottle', 'Water Bottle, Stainless Steel, 24oz'], ['stainless steel water bottle', 'Water Bottle (Stainless Steel)'],
+    ['stainless steel water bottle', 'Water Bottle in Stainless Steel with Straw'], ['leather sofa', 'Three Seat Sofa | Leather'],
+    ['kids backpack', 'School Backpack - Kids'], ['wood desk', 'Writing Desk, Wood, Brown']]);
+  check(false, [['stainless steel water bottle', 'Water Bottle, Stainless Steel Lid'], ['stainless steel water bottle', 'Water Bottle Brush - Stainless Steel'],
+    ['stainless steel water bottle', 'Plastic Water Bottle'], ['leather sofa', 'Fabric Sofa, Leather Straps'], ['wireless charger', 'Wall Charger, Wireless Mouse'],
+    ['yoga mat', 'Door Mat - Yoga Studio'], ['office chair', 'Lounge Chair | Office Store'], ['stainless steel water bottle', 'Water Bottle for Stainless Steel']]);
+  // The model after "for", whole.
+  check(true, [['iphone 15 case', 'Clear Case for iPhone 15'], ['iphone 15 case', 'Leather Case Compatible with iPhone 15, Black'],
+    ['iphone 15 pro max case', 'Case for iPhone 15 Pro Max'], ['leather iphone 15 case', 'Leather Case for iPhone 15'], ['ps5 headset', 'Gaming Headset for PS5'],
+    ['galaxy s24 screen protector', 'Glass Screen Protector for Galaxy S24'], ['iphone 15 case', 'Case Fits iPhone 14/iPhone 15']]);
+  check(false, [['iphone 15 case', 'Clear Case for iPhone 14'], ['iphone 15 case', 'Case for iPhone 15 Pro'], ['iphone 15 pro case', 'Case for iPhone 15'],
+    ['iphone 15 case', 'iPhone Case for Pixel 15'], ['iphone 15 case', 'Charger for iPhone 15'], ['iphone 15 case', 'Case, Not for iPhone 15'], ['iphone 15 case', 'iPhone Case, 15'],
+    ['leather iphone 15 case', 'Silicone Case for iPhone 15'], ['iphone 15 case', 'Case with Stand for Pixel 9, by iPhone 15 Fans'],
+    ['galaxy s24 case', 'Case for Galaxy S23'], ['galaxy s24 case', 'Case for Galaxy S24 Ultra']]);
+  // Both sides give sides, in any order and with any spacing.
+  check(true, [['8x10 picture frame', 'Picture Frame 8x10'], ['8x10 picture frame', 'Picture Frame, 10" x 8"'], ['8 x 10 picture frame', 'Picture Frame 8×10 in'],
+    ['8x10 picture frame', 'Wood Picture Frame'], ['12x16x4 box', 'Storage Box'], ['8x10 picture frame', 'Picture Frame 11x14, Matted to 8x10']]);
+  check(false, [['8x10 picture frame', 'Picture Frame 5x7'], ['8x10 picture frame', 'Picture Frame 8 in x 12 in'], ['8 x 10 picture frame', 'Picture Frame 5 x 7'],
+    ['12x16x4 box', 'Storage Box 12x16x6']]);
+  // A set that has the product in it, but not when its last word can belong to both.
+  check(true, [['garden trowel', 'Garden Trowel and Fork Set'], ['garden trowel', '2 Piece Garden Trowel and Fork Set'], ['garden trowel', 'Garden Fork and Trowel Set']]);
+  check(false, [['sea salt', 'Sea Salt and Pepper Grinder Set'], ['salt', 'Table Salt and Pepper Set'],
+    ['garden trowel', 'Hose and Garden Trowel Rack Hook Set'], ['garden trowel', 'Garden Hose and Fork Set'],
+    ['garden trowel', 'Garden Trowel and Fork']]);
+  // A color or size can be in the brand, if the request names the whole brand.
+  check(true, [['red zentro lamp', 'Desk Lamp', 'Red Zentro'], ['big zentro mug', 'Travel Mug', 'Big Zentro'],
+    ['desk lamp red colour', 'Desk Lamp Red'], ['grey sofa', 'Sofa, Grey Colour']]);
+  check(false, [['red lamp', 'Desk Lamp', 'Red Zentro'], ['big mug', 'Travel Mug', 'Big Zentro'], ['colour printer', 'Laser Printer']]);
+});
+
+test('removed rows are logged with their titles, and never with the search', async t => {
+  const logged = [];
+  t.mock.method(require('../src/logger'), 'info', (...args) => logged.push(args));
+  const events = () => logged.splice(0).filter(([fields]) => fields?.event === 'clarify_rows_rejected');
+  const long = 'Garden Hose '.repeat(30);
+  const noise = ['Vitamin C Serum 30ml', 'Lipstick Set', 'Dog Leash', 'Down Jacket', 'Hiking Backpack'];
+  await decide('garden trowel', ['Garden Trowel', long, ...noise].map((x, i) => row(x, i)));
+  const [[fields], ...more] = events();
+  assert.deepEqual(more, []);
+  assert.deepEqual(fields, { event: 'clarify_rows_rejected', rejected: 6, kept: 1, titles: [long.slice(0, 120), ...noise.slice(0, 4)] });
+  await decide('zentro garden trowel', [row('Yoga Mat')]);
+  const text = JSON.stringify(events());
+  assert.match(text, /Yoga Mat/);
+  assert.doesNotMatch(text, /zentro|trowel/i);
+  await decide('garden trowel', [row('Garden Trowel')]);
+  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
+  t.after(() => delete process.env.FPM_CLARIFY_KEEPS_MATCHES);
+  await decide('garden trowel', [row('Yoga Mat')]);
+  assert.deepEqual(events(), []);
+});
+
 test('gift, mission and scenario requests are unchanged', async () => {
   for (const query of ['best gift', 'gift ideas', 'what should i buy', 'water bottle for travel']) {
     const { intent, out } = await decide(query, [row('Gift Card'), row('Steel Water Bottle', 1)]);
