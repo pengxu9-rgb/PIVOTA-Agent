@@ -22,9 +22,11 @@ const LOOK = new Set(('black white gray grey silver gold red blue green yellow p
 // The thing that has the model: "Filter for Zentro V8 Cordless Vacuum Cleaner".
 const HOST = new Set(('vacuum vacuums cleaner cleaners cordless console consoles phone phones smartphone smartphones cellphone ' +
   'tablet tablets laptop laptops smartwatch printer printers').split(' '));
+// Other platforms after the models: "Headset for Z5 Z4 PC".
+const PLATFORM = /^(?:pc|mac|xbox|switch|nintendo|playstation|android|ios)$/;
 const mayStandBeside = w => LOOK.has(w) || HOST.has(w);
 // Has a model number of its own kind, so "Stand for Headset Z5" and "Stand for Z5/Z4/Controllers" are not for a Z5.
-const ACCESSORY = /^(?:headsets?|headphones?|earphones?|earbuds?|buds|controllers?|gamepads?|joysticks?|chargers?|charging|docks?|stations?|stands?|mounts?|holders?|remotes?|keyboards?|mouse|stylus|cases?|covers?|skins?|cables?|cords?|adapters?|batter(?:y|ies)|lens|speakers?|microphones?|mics?|straps?|bands?|accessor(?:y|ies)|games?)$/;
+const ACCESSORY = /^(?:headsets?|headphones?|earphones?|earbuds?|buds|controllers?|gamepads?|joysticks?|chargers?|charging|docks?|stations?|stands?|mounts?|holders?|remotes?|keyboards?|mouse|stylus|cases?|covers?|skins?|cables?|cords?|adapters?|batter(?:y|ies)|lens|speakers?|microphones?|mics?|straps?|bands?|accessor(?:y|ies)|games?|wheels?|glasses|goggles|rings?)$/;
 const VARIANT = /^(?:pro|max|promax|plus|mini|ultra|fe|se|lite|xl|fold|flip|air)$/;
 // "Zentro Air 5", but "Zentro 5 Air Cushion Case" is for a Zentro 5.
 const VARIANT_BEFORE = /^(?:air|pro)$/;
@@ -67,9 +69,9 @@ const skipLook = (tokens, at) => {
 function mayFollow(tokens, from) {
   // "Zentro Air 13 inch".
   if (/^\p{N}+$/u.test(tokens[from - 1]) && INCH.test(tokens[from] || '')) return mayFollow(tokens, from + 1);
-  // "V7 V8 V10".
+  // "V7 V8 V10" and "Z5 Z4 PC".
   let others = 0;
-  while (others < MAX_MODELS && isSameSeries(tokens[from + others], tokens[from - 1])) others++;
+  while (others < MAX_MODELS && (isSameSeries(tokens[from + others], tokens[from - 1]) || PLATFORM.test(tokens[from + others] || ''))) others++;
   const at = skipLook(tokens, from + others);
   const next = tokens[at];
   if (next === undefined || LINK.test(next)) return true;
@@ -149,9 +151,8 @@ function nextModel(tokens, from) {
 // and in "for Acme V7 and V8" the maker is the first one's.
 function matchAt(tokens, from, first, before, { digit, starts }) {
   while (FILLER.test(tokens[from] || '')) from++;
-  for (let at = from, others = 0; at < tokens.length && at - from <= MAX_WORDS; at++) {
-    const skipped = tokens[at - 1];
-    if (at > from && !isSameSeries(skipped, before[digit]) && (++others > MAX_MAKERS || !isMaker(skipped))) break;
+  for (let at = from; at < tokens.length && at - from <= MAX_WORDS; at++) {
+    if (!areMakers(tokens.slice(from, at).filter(w => !isSameSeries(w, before[digit])))) break;
     for (const start of starts) {
       // The longest name first: "zentro v8 vacuum" of "zentro v8 vacuum filter".
       for (let end = Math.min(before.length, start + MAX_WORDS); end > digit; end--) {
@@ -167,8 +168,9 @@ function matchAt(tokens, from, first, before, { digit, starts }) {
   return null;
 }
 
-const isMaker = w => HAS_LETTER.test(w) && !HAS_DIGIT.test(w) &&
-  ![AND, LINK, NOT_A_MAKER, VARIANT, ACCESSORY].some(pattern => pattern.test(w));
+// "Acme Quux Z5" or "M4 Zentro Air 13", but not "Acme X3 Z5".
+const areMakers = words => words.length <= MAX_MAKERS && (words.length === 1 || !words.some(w => HAS_DIGIT.test(w))) &&
+  words.every(w => HAS_LETTER.test(w) && ![AND, LINK, NOT_A_MAKER, VARIANT, ACCESSORY].some(pattern => pattern.test(w)));
 
 // A title that names the model only as another one: with a variant beside it that nobody asked for ("Zentro 15 Pro Case",
 // "Zentro Air 5"), or as one it does not fit ("Case for Zentro 14, Not for Zentro 15"). "D3 Plus K2" is two things.

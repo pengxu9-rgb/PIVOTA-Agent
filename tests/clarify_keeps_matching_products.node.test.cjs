@@ -327,10 +327,11 @@ test('a model after "for" can have its series, its kind of device, a generation 
   // The maker and the series, but not an accessory with its own model.
   check(true, 'z5 stand', ['Stand for Acme Z5', 'Stand for Acme Quux Z5', 'Stand for Console Z5']);
   check(true, 'acme z5 stand', ['Stand for Acme Quux Z5']);
+  check(true, 'zentro air 13 sleeve', ['Sleeve for M4 Zentro Air 13']);
   check(false, 'acme z5 stand', ['Stand for Quux Z5']);
   check(false, 'z5 stand', ['Stand for Headset Z5', 'Stand for Controller Z5', 'Stand for Acme Headset Z5', 'Stand for Headset Acme Z5',
     'Stand for Acme Quux Zentro Z5', 'Stand for Old Acme Z5', 'Stand for Acme Mini Z5', 'Stand for Acme with Z5', 'Stand for Acme and Quux with Z5',
-    'Stand for Acme X3 Z5', 'Stand for Tables - Z5']);
+    'Stand for Acme X3 Z5', 'Stand for Tables - Z5', 'Stand for Racing Wheel Z5', 'Stand for Quux Glasses Z5', 'Stand for Quux Goggles Z5', 'Stand for Acme Ring Z5']);
   // The device that has the model.
   check(true, 'zentro v8 filter', ['Filter for Zentro V8 Vacuum', 'Filter for Zentro V8 Cordless Vacuum Cleaner, White', 'Filter for Zentro V7 and V8 Vacuums']);
   check(true, 'zentro v8 vacuum filter', ['Filter for Zentro V8 Vacuum']);
@@ -346,6 +347,12 @@ test('a model after "for" can have its series, its kind of device, a generation 
   check(false, 'zentro v10 filter', ['Filter for Zentro V7 and Quux V10']);
   check(false, 'v10 max filter', ['Filter for V7 Max and V10', 'Filter for Acme Max V7, V10']);
   check(false, 'z5 stand', ['Stand for Z5 Z4 Controllers', 'Stand for Z5 G9', 'Stand for Z5 5G Ultra', 'Stand for Z5 Black Z4 Quux']);
+  // Other platforms after the models.
+  check(true, 'z5 headset', ['Quux Headset for Z5 Z4 PC', 'Quux Headset with Mic for Z5 Z4 PC', 'Headset for Z5 PC', 'Headset for Z5 Z4 Switch', 'Headset for Z5 Z4 PC Switch, Black',
+    'Headset for Z5 PC Z4', 'Headset for PC Z5 Z4']);
+  check(true, 'z4 controller', ['Cordless Controller for Z4 Z3 PC']);
+  check(true, 'z5 racing wheel', ['Racing Wheel for Z5 Z4 PC']);
+  check(false, 'z5 stand', ['Stand for Z5 PC Controllers', 'Stand for Z5 Switch Games', 'Stand for Z5 Z4 PC Quux', 'Stand for Z4 PC']);
   // A list can end in a name without a number.
   check(true, 'z5 headset', ['Headset for Z5/Z4/Quux', 'Headset for Z5 and Quux', 'Headset for Z5/Quux/Z4, Black']);
   check(false, 'z5 stand', ['Stand for Z5/Controller', 'Stand for Z5/Z4/Chargers', 'Stand for Z5 and Quux Controllers', 'Stand for Z5/Pro', 'Stand for Z4/Quux']);
