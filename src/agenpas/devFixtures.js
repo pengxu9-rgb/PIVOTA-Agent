@@ -37,6 +37,7 @@ const SCENARIOS = Object.freeze({
   shop_pay: { id: 'sp_000000000000000000000011' },
   // A Mastercard added on the first card page is asked for once more, on another page, after 10 s.
   card_again: { id: 'ap_000000000000000000000012' },
+  card_retry: { id: 'ap_000000000000000000000013' },
 });
 
 // shop_pay: when each link tapped Pay (dev memory only).
@@ -234,13 +235,14 @@ function fixturePurchase(claims, { now, accepted } = {}) {
       }
       return base(id, state);
     }
+    case 'card_retry':
     case 'card_again': {
       const state = step(elapsed, [[0, 'needs_payment_method'], [60, 'locking']]);
       if (state !== 'needs_payment_method') return base(id, state);
       const body = base(id, state, { next_action: action('card_binding', claims.iat) });
       if (elapsed >= 10) {
         body.next_action = { ...body.next_action, url: `${body.next_action.url}${body.next_action.url.includes('?') ? '&' : '?'}again=1` };
-        body.detail.card_step_reason = 'add_mastercard_again';
+        body.detail.card_step_reason = name === 'card_retry' ? 'card_not_added' : 'add_mastercard_again';
       }
       return body;
     }

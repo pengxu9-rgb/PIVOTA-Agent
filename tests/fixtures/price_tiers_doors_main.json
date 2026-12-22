@@ -1,5 +1,6 @@
 {
   "captured_from": "the D-10 gateway head 61f9b6feb (no-market US assumed, before the recommendation price tiers merged in), by tests/_support/priceTiersDoorsChild.cjs run against that tree with every new flag unset; recaptured when gw#2553 merged main, because D-10 labels no-market answers and adds market to the tool schemas",
+  "recaptured": "mcp_real_loopback_search only: a broad search now keeps the listing that is the product requested beside its clarifying question (FPM_CLARIFY_KEEPS_MATCHES). It was the question with no products.",
   "combos": {
     "base": {
       "mcp_search": {
@@ -28,7 +29,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d3a8c39717b4fc5b880763c7ed92da41c5d8ce0956736a7289fc87e5c5fcff35"
+        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
       },
       "public_tools_list": {
         "status": 200,
@@ -126,7 +127,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d3a8c39717b4fc5b880763c7ed92da41c5d8ce0956736a7289fc87e5c5fcff35"
+        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
       },
       "public_tools_list": {
         "status": 200,
@@ -224,7 +225,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d3a8c39717b4fc5b880763c7ed92da41c5d8ce0956736a7289fc87e5c5fcff35"
+        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
       },
       "public_tools_list": {
         "status": 200,
@@ -322,7 +323,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d3a8c39717b4fc5b880763c7ed92da41c5d8ce0956736a7289fc87e5c5fcff35"
+        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
       },
       "public_tools_list": {
         "status": 200,
