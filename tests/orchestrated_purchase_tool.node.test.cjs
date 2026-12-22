@@ -489,6 +489,37 @@ test('the A2A door\'s market refusals (400) are definite, each with its own hone
   assert.equal(err.code, 'CHECKOUT_OUTCOME_UNKNOWN');
 });
 
+test('a phone without its country code: the refusal names the field and the format, and opens nothing', async () => {
+  const start = async (field, where = 'detail', code = 'invalid_address') => {
+    const backend = fakeBackend();
+    const body = houseError(code, 400);
+    if (field !== undefined) (where === 'detail' ? body.detail : body).field = field;
+    backend.state.post = { status: 400, body };
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    assert.equal(posts(backend).length, 1);
+    return err;
+  };
+  for (const where of ['detail', 'top']) {
+    const err = await start('phone', where);
+    assert.equal(err.code, 'OPERATION_NOT_ALLOWED');
+    assert.deepEqual(err.detail, { reason: 'purchase_refused', refusal_code: 'invalid_address', field: 'shipping_address.phone' });
+    assert.match(err.message, /international format.*country code.*\+14155550100/);
+    assert.match(err.recovery, /check it with get_order before starting another; otherwise ask the buyer for the country code, then use a new idempotency_key$/);
+  }
+  // Any other field, no field, or another refusal: the plain refusal, never a claim about the phone.
+  for (const err of [await start(undefined), await start('city'), await start('+1 415'), await start('phone', 'detail', 'invalid_offer_code')]) {
+    assert.equal(err.detail.field, undefined);
+    assert.doesNotMatch(err.message, /phone/);
+  }
+});
+
+test('start_purchase tells the agent the phone format for every country', async () => {
+  const { START_PURCHASE_INPUT_SCHEMA } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  const text = START_PURCHASE_INPUT_SCHEMA.properties.shipping_address.properties.phone.description;
+  assert.match(text, /international format, for every country/);
+  for (const example of text.match(/\+\d+/g)) assert.match(example, /^\+[1-9]\d{6,14}$/);
+});
+
 test('the country refusal that names the countries the route ships to is MARKET_NOT_SUPPORTED; otherwise the definite refusal', async () => {
   const countryRefusal = (markets, where = 'detail') => {
     const body = houseError('shipping_country_unsupported', 400);

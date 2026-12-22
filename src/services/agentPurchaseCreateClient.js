@@ -402,6 +402,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
         const existing = conflictPurchaseId(parsed);
         if (existing) refused.existingPurchaseId = existing;
       }
+      // An invalid_address can name the one field the backend could not use (its name, never its value).
+      if (reason === 'invalid_address') {
+        const field = isPlainObject(parsed.detail) && parsed.detail.field !== undefined ? parsed.detail.field : parsed.field;
+        if (field === 'phone') refused.field = field;
+      }
       // A country refusal names the markets the A2A rail ships to (the backend's, when it sends them).
       if (reason === 'shipping_country_unsupported') {
         const markets = refusalMarkets(parsed);
