@@ -821,6 +821,9 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted', 'binding_not_started',
     // A card that can never pay here: ended before any token was asked for.
     'token_brand_unmeasured', 'mc_card_not_agentpay',
+    // Mastercard Agent Pay: all written before the checkout's confirm.
+    'mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable', 'mc_invalid_payment_method',
+    'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured',
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',

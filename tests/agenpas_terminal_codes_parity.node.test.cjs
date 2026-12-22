@@ -43,6 +43,9 @@ const COPY = Object.freeze({
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
   card_setup: { kind: 'not_submitted', title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.', retry_hint: false, outcome_unknown: false },
   card_cannot_pay: { kind: 'not_submitted', title: "This card can't be used here", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
+  mc_setup_failed: { kind: 'not_submitted', title: "Your Mastercard couldn't be used", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
+  mc_off: { kind: 'not_submitted', title: "Mastercard isn't available right now", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
+  card_currency: { kind: 'not_submitted', title: "This card can't pay in this currency", message: 'No order was placed. Go back to the chat for other options.', retry_hint: false, outcome_unknown: false },
   setup_unresolved: { kind: 'not_submitted', title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.', retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
   card_step_ended: { kind: 'card_step_ended', title: 'The card step ended', message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.', retry_hint: true, outcome_unknown: false },
@@ -73,6 +76,11 @@ const PINNED = [
   ['a2a', 'expired', 'card_consent_expired', 'terms_timed_out'],
   ['a2a', 'failed', 'token_brand_unmeasured', 'card_cannot_pay'],
   ['a2a', 'failed', 'mc_card_not_agentpay', 'card_cannot_pay'],
+  // Mastercard Agent Pay. The last two of the first group are built at run time (a2a_rail.py), so no mirror lists them.
+  ...['mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable', 'mc_invalid_payment_method', 'mc_dtvc_charge_refused']
+    .map((code) => ['a2a', 'failed', code, 'mc_setup_failed']),
+  ['a2a', 'failed', 'mc_checkout_disabled', 'mc_off'],
+  ['a2a', 'failed', 'token_currency_unmeasured', 'card_currency'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
   ['a2a', 'failed', 'approval_consent_missing', 'not_started'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],
@@ -133,6 +141,18 @@ test('parity with backend ec53ab7f6 (both rails): every final code in the mirror
     }
   }
   assert.deepEqual(missing, []);
+});
+
+test('Mastercard failures: a hold on the same purchase still wins, and the wording never says "charged"', () => {
+  for (const code of ['mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable', 'mc_invalid_payment_method',
+    'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured']) {
+    const alone = outcome('a2a', 'failed', code).outcome;
+    // Some are written after the buyer approved the card: say no order was placed, claim nothing about the card.
+    assert.equal(/charged/i.test(`${alone.title} ${alone.message}`), false, code);
+    const body = { purchase_id: 'pp_aaaaaaaaaaaaaaaaaaaaaaaa', rail: 'a2a', rail_purchase_id: ID.a2a, state: 'failed', poll_after_seconds: null,
+      detail: { id: ID.a2a, merchant_domain: 'merchant.example', last_error_code: code, refusal_reason: 'money_result_seen' } };
+    assert.deepEqual(projectPurchaseView(body, { purchaseId: ID.a2a }).outcome, COPY.checking, `${code} beside a hold`);
+  }
 });
 
 test('refused / expired backend codes never read "checking" unless they are on HELD or FINAL_CHECKING', () => {

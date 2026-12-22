@@ -135,7 +135,11 @@ wording. Explicit lists always beat the heuristic. A PARKED
 code (`checkout_step_disabled`, `checkout_schema_incomplete`) on a purchase that is not final shows "Getting things
 ready…" while polling goes on. Pre-store terminal failures whose names look like holds (`binding_answer_unrecognised`,
 `approval_answer_unrecognised`, `token_answer_unrecognised`, `token_mismatch`, `vic_quote_unrecognised`,
-`vic_quote_currency_mismatch`, `vic_order_unresolved`) are on the FAILED list. `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
+`vic_quote_currency_mismatch`, `vic_order_unresolved`) are on the FAILED list. So are the Mastercard Agent Pay failures,
+all written before the checkout's confirm: `mc_picker_mismatch`, `mc_approval_mismatch`, `mc_token_unreadable`,
+`mc_invalid_payment_method` and `mc_dtvc_charge_refused` read "Your Mastercard couldn't be used", `mc_checkout_disabled`
+reads "Mastercard isn't available right now", and `token_currency_unmeasured` reads "This card can't pay in this
+currency", each with "No order was placed". `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
 no charge) is FAILED with its own wording, "This purchase didn't go through and you weren't charged. You can start
 again from the chat.": the only code whose wording says the buyer was not charged, and only when no other code on the purchase is held or
 even hold-shaped (otherwise the checking wording); HELD still beats it. An operator resolution usually lands long after
