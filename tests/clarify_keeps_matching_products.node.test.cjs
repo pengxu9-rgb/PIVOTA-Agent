@@ -237,6 +237,70 @@ test('a listing is kept only when it is that kind of product', () => {
   for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
 });
 
+test('a material or a set is read where titles put it', () => {
+  const check = (expected, pairs) => {
+    for (const [query, title, brand] of pairs) {
+      assert.equal(namesRequestedProduct(query, { title, brand }), expected, `${query} => ${title}`);
+    }
+  };
+  // A title part that only describes belongs to the product.
+  check(true, [['stainless steel water bottle', 'Water Bottle - Stainless Steel'],
+    ['stainless steel water bottle', 'Water Bottle, Stainless Steel, 24oz'], ['stainless steel water bottle', 'Water Bottle (Stainless Steel)'],
+    ['stainless steel water bottle', 'Water Bottle in Stainless Steel with Straw'], ['leather sofa', 'Three Seat Sofa | Leather'],
+    ['kids backpack', 'School Backpack - Kids'], ['wood desk', 'Writing Desk, Wood, Brown'], ['wireless mouse', 'Silent Mouse - Wireless'],
+    ['reusable cup', 'Coffee Cup, Reusable'], ['foldable chair', 'Camping Chair - Foldable, Lightweight'],
+    ['wireless kids headphones', 'Headphones, Wireless, Kids']]);
+  // One that names something else does not.
+  check(false, [['stainless steel water bottle', 'Water Bottle, Stainless Steel Lid'], ['stainless steel water bottle', 'Water Bottle Brush - Stainless Steel'],
+    ['leather sofa', 'Three Seat Sofa, Leather Straps'], ['wireless charger', 'Wall Charger, Wireless Mouse'],
+    ['yoga mat', 'Door Mat - Yoga Studio'], ['office chair', 'Lounge Chair | Office Store'], ['stainless steel water bottle', 'Water Bottle for Stainless Steel'],
+    ['zentro 15 case', 'Zentro Case, 15'], ['matte vase', 'Vase - Matte']]);
+  // Nor does one the rest of the title is against.
+  check(false, [['stainless steel water bottle', 'Glass Water Bottle with Lid, Stainless Steel'], ['stainless steel water bottle', 'Water Bottle with Bamboo Lid - Stainless Steel'],
+    ['wireless mouse', 'Wired Mouse - Wireless'], ['wood table', 'Table, Metal, Wood'], ['leather sofa', 'Fabric Sofa - Leather'],
+    ['kids backpack', "Men's Backpack - Kids"], ['reusable cup', 'Disposable Cup, Reusable'], ['foldable chair', 'Non Folding Chair - Foldable'],
+    ['waterproof jacket', 'Jacket, Not Tested, Waterproof'],
+    ['stainless steel pan', 'Frying Pan without Lid, Stainless Steel']]);
+  check(false, [['leather sofa', 'PU Sofa, Leather'], ['wood desk', 'MDF Desk, Wood'], ['stainless steel mug', 'Pewter Mug, Stainless Steel'],
+    ['mens watch', 'Ladies Watch - Mens'], ['womens watch', 'Gents Watch - Womens'], ['reusable cup', 'Single-Use Cup, Reusable']]);
+  check(true, [['reusable cup', 'Single Wall Cup, Reusable'], ['reusable cup', 'Everyday Use Cup, Reusable']]);
+  // A material can be the name of a color.
+  check(false, [['wood shelf', 'Wall Shelf, Wood Color'], ['wood shelf', 'Wall Shelf, Colour: Wood'], ['wood shelf', 'Wall Shelf in Wood Color'],
+    ['wood shelf', 'Wall Shelf, Color Wood'], ['stainless steel fridge', 'Mini Fridge (Stainless Steel Colour)'],
+    ['stainless fridge', 'Mini Fridge, Stainless Steel Color']]);
+  check(true, [['leather sofa', 'Sofa - Leather Brown Color'], ['leather sofa', 'Sofa, Brown Color, Leather'], ['wood shelf', 'Wall Shelf, Wood, Color: White'],
+    ['foldable chair', 'Camping Chair, Foldable Wood Color']]);
+  // A set that has the product in it, but not when its last word can belong to both.
+  check(true, [['garden trowel', 'Garden Trowel and Fork Set'], ['garden trowel', '2 Piece Garden Trowel and Fork Set'], ['garden trowel', 'Garden Fork and Trowel Set']]);
+  check(false, [['sea salt', 'Sea Salt and Pepper Grinder Set'], ['salt', 'Table Salt and Pepper Set'],
+    ['garden trowel', 'Hose and Garden Trowel Rack Hook Set'], ['garden trowel', 'Garden Hose and Fork Set'], ['garden trowel', 'Garden Trowel and Fork']]);
+  // A color or size can be in the brand, if the request names the whole brand.
+  check(true, [['red zentro lamp', 'Desk Lamp', 'Red Zentro'], ['big zentro mug', 'Travel Mug', 'Big Zentro'],
+    ['desk lamp red colour', 'Desk Lamp Red'], ['grey sofa', 'Sofa, Grey Colour']]);
+  check(false, [['red lamp', 'Desk Lamp', 'Red Zentro'], ['big mug', 'Travel Mug', 'Big Zentro'], ['colour printer', 'Laser Printer']]);
+});
+
+test('removed rows are logged with their titles, and never with the search', async t => {
+  const logged = [];
+  t.mock.method(require('../src/logger'), 'info', (...args) => logged.push(args));
+  const events = () => logged.splice(0).filter(([fields]) => fields?.event === 'clarify_rows_rejected');
+  const long = 'Garden Hose '.repeat(30);
+  const noise = ['Vitamin C Serum 30ml', 'Lipstick Set', 'Dog Leash', 'Down Jacket', 'Hiking Backpack'];
+  await decide('garden trowel', ['Garden Trowel', long, ...noise].map((x, i) => row(x, i)));
+  const [[fields], ...more] = events();
+  assert.deepEqual(more, []);
+  assert.deepEqual(fields, { event: 'clarify_rows_rejected', rejected: 6, kept: 1, titles: [long.slice(0, 120), ...noise.slice(0, 4)] });
+  await decide('zentro garden trowel', [row('Yoga Mat')]);
+  const text = JSON.stringify(events());
+  assert.match(text, /Yoga Mat/);
+  assert.doesNotMatch(text, /zentro|trowel/i);
+  await decide('garden trowel', [row('Garden Trowel')]);
+  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
+  t.after(() => delete process.env.FPM_CLARIFY_KEEPS_MATCHES);
+  await decide('garden trowel', [row('Yoga Mat')]);
+  assert.deepEqual(events(), []);
+});
+
 test('gift, mission and scenario requests are unchanged', async () => {
   for (const query of ['best gift', 'gift ideas', 'what should i buy', 'water bottle for travel']) {
     const { intent, out } = await decide(query, [row('Gift Card'), row('Steel Water Bottle', 1)]);

@@ -26,6 +26,19 @@ const ATTRIBUTES = set('orange clear transparent matte glossy multicolor multico
   'wireless cordless waterproof washable adjustable foldable reusable men mens women womens unisex kid kids boys ' +
   'girls adult adults toddler toddlers baby stainless steel wood wooden metal aluminum aluminium plastic ceramic ' +
   'bamboo cotton leather linen silicone castiron');
+// Which of them a title may say away from the product: "Water Bottle - Stainless Steel". In these groups one rules out
+// another: a glass bottle with "Stainless Steel" elsewhere has a steel lid. The second list of each only rules out.
+const EITHER_OR = [
+  ['stainless steel wood wooden metal aluminum aluminium plastic ceramic bamboo cotton leather linen silicone castiron',
+    'glass crystal fabric nylon polyester wool velvet canvas rubber acrylic marble stone granite copper brass bronze iron titanium ' +
+    'paper cardboard rattan wicker vinyl suede denim silk satin fleece foam resin porcelain clay concrete stoneware enamel melamine ' +
+    'microfiber jute cork felt mesh faux vegan tritan oak pine walnut teak acacia pu pvc fiberglass fibreglass carbon leatherette ' +
+    'chenille corduroy mdf laminate terracotta latex pewter'],
+  ['wireless cordless', 'wired corded'],
+  ['men women unisex kid kids boys girls adult adults toddler toddlers baby', 'boy girl youth junior infant ladies gents'],
+  ['reusable', 'disposable'],
+].map(([say, ruleOut]) => ({ say: set(say), all: set(`${say} ${ruleOut}`) }));
+const FEATURES = set('waterproof washable adjustable foldable portable lightweight');
 // Only after a number: "battery pack" is a product, "2 pack" is not.
 const UNITS = 'oz|ml|g|kg|lbs?|cm|mm|inch|inches|ft|feet|gb|tb|pcs?|pieces?|packs?|panels?|seaters?|count|ct|persons?|people';
 const UNIT = new RegExp(`^(?:${UNITS})$`);
@@ -143,11 +156,37 @@ function measures(list) {
   return found;
 }
 
-// The first part of a title that names something: "Desk Lamp - Black | Brand". A leading brand is skipped.
-function namedPart(title, brand) {
+// The first part of a title that names something: "Desk Lamp - Black | Brand". A leading brand is skipped. `apart` is
+// what parts that only describe say, or "in ..." after the product, but not "Stainless Steel Lid".
+function readTitle(title, brand) {
   const isBrand = main => main.every(w => brand.includes(w));
-  return withoutCount(title).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)).main)
-    .find(main => productOf(main).name.length && !isBrand(main));
+  const parts = withoutCount(title).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)));
+  const named = parts.find(({ main }) => productOf(main).name.length && !isBrand(main));
+  if (!named) return null;
+  const inMaterial = named.after[0] === 'in' ? splitAtLink(named.after).main : [];
+  return { listed: named.main, apart: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flatMap(notColor) };
+}
+
+// "Wood Color" and "Color: Wood" are colors, not wood. In "Leather Brown Color" the color is brown.
+function notColor(list, i, lists) {
+  const at = list.findIndex(w => /^colors?$/.test(w));
+  if (at === 0 || (i && /^colors?$/.test(lists[i - 1].join(' ')))) return [];
+  return at < 0 ? list : list.filter((w, j) => j !== at - 1);
+}
+
+// Said away from the product, with nothing in the title against it. "Not" and "non" can be about anything.
+function saidApart(word, apart, titleWords, request) {
+  if (!apart.includes(word) || titleWords.some(w => /^(?:not|non|without)$/.test(w))) return false;
+  const group = EITHER_OR.find(g => g.say.has(word));
+  const said = titleWords.map((w, i) => (w === 'use' && titleWords[i - 1] === 'single' ? 'disposable' : w));
+  return group ? !said.some(w => group.all.has(w) && !request.all.includes(w)) : FEATURES.has(word);
+}
+
+// "Garden Trowel and Fork Set" has a garden trowel in it. With more after "and" ("Sea Salt and Pepper Grinder Set"),
+// the last word can belong to both.
+function firstOfSet(listed) {
+  const { name, container } = productOf(listed);
+  return container && name.length > 3 && name.at(-2) === 'and' ? name.slice(0, -2) : null;
 }
 
 function namesRequestedProduct(query, row) {
@@ -156,10 +195,13 @@ function namesRequestedProduct(query, row) {
   if (!request || typeof title !== 'string') return false;
   const brandText = row.brand || row.vendor;
   const brand = typeof brandText === 'string' ? words(brandText) : [];
-  const listed = namedPart(title, brand);
-  if (!listed) return false;
-  const { name } = productOf(listed);
-  const shared = same(name.at(-1), request.name.at(-1)) ? 1 : sharedProductLength(request.name, name);
+  const read = readTitle(title, brand);
+  if (!read) return false;
+  let { listed } = read;
+  const sharedWith = name => (same(name.at(-1), request.name.at(-1)) ? 1 : sharedProductLength(request.name, name));
+  let shared = sharedWith(productOf(listed).name);
+  const first = !shared && request.name.length > 1 && firstOfSet(listed);
+  if (first) [listed, shared] = [first, sharedWith(first)];
   if (!shared) return false;
 
   const titleWords = words(title);
@@ -185,7 +227,8 @@ function namesRequestedProduct(query, row) {
   const end = request.name.length;
   return request.all.every((w, i, list) => !isOption(w) || says(w, i, list)) &&
     request.main.every((w, i, list) => (i >= end - shared && i < end) || optional(w, i, list) || isOption(w) || PRICE.test(w) ||
-      CONTAINER.test(w) || has(listed, w) || has(asked, w)) &&
+      CONTAINER.test(w) || has(listed, w) || has(asked, w) ||
+      saidApart(w, read.apart, titleWords, request)) &&
     request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 
