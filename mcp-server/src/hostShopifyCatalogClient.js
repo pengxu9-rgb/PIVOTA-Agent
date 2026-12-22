@@ -151,7 +151,10 @@ export function createHostShopifyCatalogClient({
         const normalized = {
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
           ...((strict || includeBrand) && p.options !== undefined ? {
-            options: Array.isArray(p.options) && p.options.length <= 8 ? p.options.map(o => ({ name: text(o?.name) })) : null,
+            options: Array.isArray(p.options) && p.options.length <= 8 ? p.options.map(o => ({ name: text(o?.name),
+              // The provider can list every size or color beside only one row.
+              ...(Array.isArray(o?.values) ? { values: o.values.slice(0, 250).map(v => text(v?.label)).filter(Boolean) } : {}),
+            })) : null,
           } : {}),
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
         };

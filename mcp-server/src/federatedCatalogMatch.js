@@ -1,7 +1,7 @@
 // Pure, request-local discovery. The caller must check every returned seller and
 // brand before releasing an item. No product, offer or checkout reference is minted.
 import optionEvidence from "../../src/services/catalogOptionEvidence.js";
-import { commonParent, incompleteCatalog, observedCoverage, observedListing, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, observedListing, requestedOption } from "./catalogOptionProof.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import network from "../../src/services/ucpBuyerAgentClient.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
@@ -262,7 +262,7 @@ export function matchCatalogProducts(products, {
       const candidate = !partialProducts.has(g.productId) && g.rank !== RELATED_FORMAT
         ? requestedOption(query, g.title, g.brand, g.siblings, g.schema) : null;
       const observed = candidate && g.options.find(o => o.shopify_variant_id === (candidate.source_id ?? candidate.id));
-      const lead = g.coverage === "complete" ? observed : null;
+      const lead = confirmsOption(g.coverage, g.owner) ? observed : null;
       const url = lead ? lead.product_url : commonParent(g.siblings.map(v => v.url));
       const options = observed ? [observed, ...g.options.filter(o => o !== observed)] : g.options;
       return { domains: g.domains, brands: g.brands, item: {

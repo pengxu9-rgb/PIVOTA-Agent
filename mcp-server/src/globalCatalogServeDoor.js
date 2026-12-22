@@ -49,7 +49,7 @@
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
 
-import { commonParent, incompleteCatalog, observedCoverage, optionNumber, optionProof, observedListing, soleListing, requestedOption } from "./catalogOptionProof.js";
+import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -274,7 +274,7 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
       const candidate = coherent && observedListing(product) && currency
         ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
-      const choice = coverage === "complete" ? candidate : null;
+      const choice = confirmsOption(coverage, product) ? candidate : null;
       // Partner compatibility for an intact single-option product. Its
       // informational fields never establish buyer intent or a live read.
       const lead = candidate || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
@@ -299,6 +299,8 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         ...(productUrl ? { product_url: productUrl } : {}),
         ...(candidate && !choice ? { observed_shopify_variant_id: candidate.source_id ?? candidate.id,
           variant_coverage: "unknown" } : {}),
+        // Shown for its own option. The buyer asked for something it does not confirm.
+        ...(lead && !candidate && unconfirmedRequest(query, product, lead) ? { requested_option_confirmed: false } : {}),
         ...(choice ? {
           [optionProof]: Object.freeze({ number: optionNumber(choice), url: productUrl,
             tracked: choice.source_id ?? choice.id, host: merchant_domain }),

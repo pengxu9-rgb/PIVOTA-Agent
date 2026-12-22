@@ -422,7 +422,14 @@ test("color spelling preserves the sole listing without selecting a variant or h
     for (const suffix of ["Grey XL", "XL Grey", "Blue L", "Grey size inclusive XL", "color changing XL"]) {
       assert.equal(listing("Tee " + suffix).catalog_list_price, null, suffix);
     }
-    assert.equal(provenId(listing("Tee Gray L")), "100001");
+    // An exact match is proof only when the seller also named its options.
+    assert.equal(provenId(listing("Tee Gray L")), null);
+    const declared = await fetchRows(source, { ...product(), options: [{ name: "Color" }, { name: "Size" }], variant_count: 1, variants: [v] });
+    for (const [asked, proof] of [["Gray L", "100001"], ["Grey L", null]]) {
+      const query = "Tee " + asked, [item] = catalogItemsOf(declared, { query, market, currency });
+      assert.equal(provenId(item), proof);
+      assert.equal(Object.hasOwn(item, "requested_option_confirmed"), false);
+    }
     assert.equal(rows[0].variants[0].options[0].label, "Gray");
   }
 });

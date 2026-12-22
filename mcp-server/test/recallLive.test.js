@@ -54,7 +54,8 @@ test("a fresh UCP answer can verify each source, including a catalog duplicate, 
     },
   });
   const own = { ...listing("own", "Tint", 123456), merchant_id: "m", product_id: "own-1", offer_id: "off-1" };
-  const raw = { title: "Cream", id: "gid://shopify/Product/55", variant_count: 1, variants: [{
+  const raw = { title: "Cream", id: "gid://shopify/Product/55", variant_count: 1,
+    options: [{ name: "Size", values: [{ label: "50 ml" }] }], variants: [{
     seller: { domain: "catalog.example" },
     options: [{ name: "Size", label: "50 ml" }], url: listing("catalog", "Cream", 123457).product_url,
     id: "gid://shopify/ProductVariant/123457?shcgid=abc&shclid=xyz",
