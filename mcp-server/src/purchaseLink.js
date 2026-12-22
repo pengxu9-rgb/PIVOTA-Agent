@@ -134,6 +134,7 @@ function shopifyLinkSelector(args) {
     if (!section) continue;
     for (const field of section.split("&")) {
       if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (productUrl.isShopifySearchField(field)) continue;
       return null;
     }
   }
@@ -166,6 +167,7 @@ function guestLinkSelector(args) {
     if (!section) continue;
     for (const field of section.split("&")) {
       if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (shopify && productUrl.isShopifySearchField(field)) continue;
       return null;
     }
   }

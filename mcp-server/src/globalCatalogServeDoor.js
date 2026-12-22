@@ -72,8 +72,10 @@ export const SERVE_BREAKER_OPEN_MS = 60 * 1000;
 export const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
 export const CATALOG_RESULTS_FIELD = "shopify_catalog_results";
 export const CATALOG_NOTE_FIELD = "shopify_catalog_note";
+export const OPTION_FIELDS = "For prepare_purchase, send the chosen option's product_url and, as variant_id, the number in its shopify_variant_id.";
 export const HOW_TO_BUY = "Shopify Global Catalog results are informational. This is not a quote. Use the buyer's chosen option in catalog_variants "
-  + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase.";
+  + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase. "
+  + OPTION_FIELDS;
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";

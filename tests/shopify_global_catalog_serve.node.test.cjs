@@ -178,6 +178,36 @@ test('the view passes every argument through and keeps every member of the surfa
 
 // --- 2. a listed agent -------------------------------------------------------------------------------------------
 
+test('every option served can be bought as served: its link and the number in its id pass each buying step', async (t) => {
+  const { canonicalProductUrl } = require('../src/selection/productUrl');
+  const old = process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED;
+  t.after(() => { if (old === undefined) delete process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED; else process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = old; });
+  // The three forms seen on real answers: the search tag alone, the commission tags, and both.
+  const tags = ['_gsid=Ab1-x&utm_source=shopify&utm_medium=catalog', 'shcgid=cat-1&shclid=clk-url', '_gsid=Ab1&shcgid=cat-1&shclid=clk-url'];
+  const products = tags.map((tag, i) => catalogProduct(i + 1, [1, 2].map((n) => catalogVariant(`${i + 1}00${n}`, `shop-${i}.example.com`,
+    { url: `https://shop-${i}.example.com/products/trail-runner?variant=${i + 1}00${n}&${tag}` }))));
+  const { view } = buildView({ inner: innerSurface({ search_catalog: nativeAnswer() }), search: realClient(products).search });
+  const out = await view.callTool('search_catalog', nativeSearch);
+  assert.match(out.shopify_catalog_note, /For prepare_purchase, send the chosen option's product_url and, as variant_id, the number in its shopify_variant_id\./);
+  const options = catalogItems(out).flatMap((item) => item.catalog_variants.map((v) => ({ ...v, host: item.merchant_domain })));
+  assert.equal(options.length, 6);
+  for (const flag of ['0', '1']) {
+    process.env.AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED = flag;
+    for (const { product_url, shopify_variant_id, host } of options) {
+      const variant_id = /ProductVariant\/(\d+)/.exec(shopify_variant_id)[1];
+      const args = { merchant_domain: host, product_url, variant_id, quantity: 1 };
+      const clean = { merchant_domain: host, product_url: `https://${host}/products/trail-runner`, variant_id };
+      assert.deepEqual(purchaseLink.linkProblems({ ...args, market_country: 'US' }, true), [], product_url);
+      assert.deepEqual(purchaseLink.linkProblems({ ...args, market_country: 'US' }, true, true), [], product_url);
+      assert.deepEqual(purchaseLink.linkProblems({ ...args, expected_currency: 'USD', shipping_address: { country: 'US' } }), [], product_url);
+      assert.deepEqual(purchaseLink.purchaseLinkSelector({ ...args, expected_currency: 'USD', shipping_address: { country: 'US' } }), clean);
+      // The picker and the basket read a link with this.
+      const page = canonicalProductUrl(product_url, { variantId: variant_id });
+      assert.deepEqual([page.ok, page.product_url, page.variant_id], [true, clean.product_url, variant_id]);
+    }
+  }
+});
+
 test('listed agent, /mcp: products untouched, catalog items in their own field: capped at 10, marked, deduped, attribution as returned', async () => {
   const inner = nativeAnswer();
   const before = JSON.stringify(inner);
