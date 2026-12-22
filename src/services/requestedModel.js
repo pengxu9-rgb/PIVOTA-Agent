@@ -19,24 +19,38 @@ const FILLER = /^(?:the|all|new|your|with)$/;
 const LOOK = new Set(('black white gray grey silver gold red blue green yellow pink purple brown beige navy ivory teal ' +
   'turquoise burgundy orange clear transparent matte glossy multicolor waterproof washable leather silicone plastic metal ' +
   'wood wooden cotton stainless steel aluminum aluminium').split(' '));
+// The thing that has the model: "Filter for Zentro V8 Cordless Vacuum Cleaner".
+const HOST = new Set(('vacuum vacuums cleaner cleaners cordless console consoles phone phones smartphone smartphones cellphone ' +
+  'tablet tablets laptop laptops smartwatch printer printers').split(' '));
+const mayStandBeside = w => LOOK.has(w) || HOST.has(w);
+// Has a model number of its own kind, so "Stand for Headset Z5" and "Stand for Z5/Z4/Controllers" are not for a Z5.
+const ACCESSORY = /^(?:headsets?|headphones?|earphones?|earbuds?|buds|controllers?|gamepads?|joysticks?|chargers?|charging|docks?|stations?|stands?|mounts?|holders?|remotes?|keyboards?|mouse|stylus|cases?|covers?|skins?|cables?|cords?|adapters?|batter(?:y|ies)|lens|speakers?|microphones?|mics?|straps?|bands?|accessor(?:y|ies)|games?)$/;
 const VARIANT = /^(?:pro|max|promax|plus|mini|ultra|fe|se|lite|xl|fold|flip|air)$/;
 // "Zentro Air 5", but "Zentro 5 Air Cushion Case" is for a Zentro 5.
 const VARIANT_BEFORE = /^(?:air|pro)$/;
 const COUNT = /^(?:packs?|pcs?|pieces?|count|ct|inch|inches|cm|mm|in|ft)$/;
+const INCH = /^inch(?:es)?$/;
+const ORDINAL = /^\p{N}+(?:st|nd|rd|th)$/u;
+const GENERATION = /^gen(?:eration)?$/;
 // Says the title is not for a model, whichever one it means. "Won't" is read as "won" and "t".
 const REFUSES = /^(?:not|nor|never|neither|cannot|cant|wont|doesnt|dont|isnt|except|excepting|excluding|excludes|unlike|incompatible|than|instead)$/;
 const refusesAt = (tokens, i) => REFUSES.test(tokens[i]) || (tokens[i] === 't' && /n$/.test(tokens[i - 1] || ''));
 const NOT_A_MAKER = /^(?:non|no|but|old|fake|dummy|toy)$/;
+// "Acme Quux Z5": the maker and the series.
+const MAX_MAKERS = 2;
 
 const HAS_DIGIT = /\p{N}/u;
 const HAS_LETTER = /\p{L}/u;
 const tokensOf = text => text.slice(0, MAX_TEXT).normalize('NFKC').toLowerCase().match(TOKEN) || [];
+// The V of V8. "V7 V8" without a comma is two models, but "840 G9" and "S25 5G" are one.
+const seriesOf = word => word?.match(/^(\p{L}+)\p{N}+$/u)?.[1];
+const isSameSeries = (a, b) => seriesOf(a) !== undefined && seriesOf(a) === seriesOf(b);
 const isWord = token => HAS_DIGIT.test(token) || HAS_LETTER.test(token);
 
 // Where the model can start and end among the words before the product: "zentro 15" of "clear zentro 15 case", and then
-// each longer one, as "15 pro" may be the whole name. Null if there is none.
+// each longer one, as "15 pro" may be the whole name. The 13 of "zentro air 13 inch sleeve" is one too. Null if there is none.
 function modelIn(before, isOptional) {
-  const digit = before.findLastIndex((w, i) => HAS_DIGIT.test(w) && !isOptional(w, i, before));
+  const digit = before.findLastIndex((w, i) => HAS_DIGIT.test(w) && (INCH.test(before[i + 1] || '') || !isOptional(w, i, before)));
   if (digit < 0) return null;
   const last = HAS_LETTER.test(before[digit]) ? digit : digit - 1;
   const starts = [];
@@ -45,22 +59,29 @@ function modelIn(before, isOptional) {
 }
 
 const skipLook = (tokens, at) => {
-  while (LOOK.has(tokens[at])) at++;
+  while (mayStandBeside(tokens[at])) at++;
   return at;
 };
 
 // What follows a model in a title: the end, a stop, a look, "with ...", or another model.
 function mayFollow(tokens, from) {
-  const at = skipLook(tokens, from);
+  // "Zentro Air 13 inch".
+  if (/^\p{N}+$/u.test(tokens[from - 1]) && INCH.test(tokens[from] || '')) return mayFollow(tokens, from + 1);
+  // "V7 V8 V10".
+  let others = 0;
+  while (others < MAX_MODELS && isSameSeries(tokens[from + others], tokens[from - 1])) others++;
+  const at = skipLook(tokens, from + others);
   const next = tokens[at];
   if (next === undefined || LINK.test(next)) return true;
+  if (isGeneration(tokens, at)) return mayFollow(tokens, at + 2);
   // "2 Pack".
   if (HAS_DIGIT.test(next)) return COUNT.test(tokens[at + 1] || '') && mayFollow(tokens, at + 2);
-  // "(2023)", "(2 Pack)", "(Clear)", but not "(Pro)" or "(15 Pro)".
+  // "(2023)", "(2 Pack)", "(Clear)", "(10th Generation)", but not "(Pro)" or "(15 Pro)".
   if (OPEN.test(next)) {
     const inside = segment(tokens, at + 1);
     const aside = inside.every(w => LOOK.has(w)) || (/^\p{N}{4}$/u.test(inside[0]) && inside.length === 1) ||
-      (HAS_DIGIT.test(inside[0]) && inside.length === 2 && COUNT.test(inside[1]));
+      (HAS_DIGIT.test(inside[0]) && inside.length === 2 && COUNT.test(inside[1])) ||
+      (isGeneration(inside, 0) && inside.slice(2).every(w => /^\p{N}{4}$/u.test(w)));
     return aside && mayFollow(tokens, at + inside.length + 2);
   }
   if (AND.test(next)) return endsInModel(tokens, at + 1);
@@ -71,19 +92,23 @@ function mayFollow(tokens, from) {
   return !(more.slice(0, 3).some((w, i) => HAS_DIGIT.test(w) && !COUNT.test(more[i + 1] || ''))) || endsInModel(tokens, at + 1);
 }
 
+// "10th Generation".
+const isGeneration = (tokens, at) => ORDINAL.test(tokens[at] || '') && GENERATION.test(tokens[at + 1] || '');
+
 function segment(tokens, from) {
   let end = from;
   while (end < tokens.length && isWord(tokens[end]) && !AND.test(tokens[end]) && !LINK.test(tokens[end])) end++;
   return tokens.slice(from, end);
 }
 
-// "... and Zentro 14 Pro", but not "... and Zentro 4 Controllers".
+// "... and Zentro 14 Pro" or "... and Quux", but not "... and Zentro 4 Controllers" or "... and Pro".
 function endsInModel(tokens, from, left = MAX_MODELS) {
   if (!left) return false;
   const words = segment(tokens, from);
-  while (words.length && LOOK.has(words.at(-1))) words.pop();
+  const isName = words.length === 1 && !VARIANT.test(words[0]) && !ACCESSORY.test(words[0]);
+  while (words.length && mayStandBeside(words.at(-1))) words.pop();
   const last = words.at(-1) || '';
-  if (!HAS_DIGIT.test(last) && !(VARIANT.test(last) && words.some(w => HAS_DIGIT.test(w)))) return false;
+  if (!isName && !HAS_DIGIT.test(last) && !(VARIANT.test(last) && words.some(w => HAS_DIGIT.test(w)))) return false;
   const next = tokens[from + segment(tokens, from).length];
   return !AND.test(next || '') || endsInModel(tokens, from + segment(tokens, from).length + 1, left - 1);
 }
@@ -103,7 +128,7 @@ function modelAfterFor(query, before, isOptional, title, fromProduct) {
     if (!left--) break;
     if (!fromProduct(tokens.slice(partStart, i))) continue;
     for (let at = i + 1, models = 0; at < tokens.length && models < MAX_MODELS; at = nextModel(tokens, at), models++) {
-      const found = matchAt(tokens, at, before, model);
+      const found = matchAt(tokens, at, i + 1, before, model);
       if (found) return found;
     }
   }
@@ -120,21 +145,30 @@ function nextModel(tokens, from) {
   return at + 1;
 }
 
-// The model at this place, after at most one other word: its maker.
-function matchAt(tokens, from, before, { digit, starts }) {
+// The model at this place, after at most its maker, its series and other models of the series. The request can name those too,
+// and in "for Acme V7 and V8" the maker is the first one's.
+function matchAt(tokens, from, first, before, { digit, starts }) {
   while (FILLER.test(tokens[from] || '')) from++;
-  for (const at of [from, from + 1]) {
-    if (at > from && (!HAS_LETTER.test(tokens[from] || '') || NOT_A_MAKER.test(tokens[from]))) break;
+  for (let at = from, others = 0; at < tokens.length && at - from <= MAX_WORDS; at++) {
+    const skipped = tokens[at - 1];
+    if (at > from && !isSameSeries(skipped, before[digit]) && (++others > MAX_MAKERS || !isMaker(skipped))) break;
     for (const start of starts) {
-      for (let end = digit + 1; end <= before.length && end - start <= MAX_WORDS; end++) {
+      // The longest name first: "zentro v8 vacuum" of "zentro v8 vacuum filter".
+      for (let end = Math.min(before.length, start + MAX_WORDS); end > digit; end--) {
         const words = before.slice(start, end);
-        if (!words.every((w, i) => tokens[at + i] === w)) break;
-        if (mayFollow(tokens, at + words.length)) return words.map((_, i) => start + i);
+        if (!words.every((w, i) => tokens[at + i] === w)) continue;
+        if (mayFollow(tokens, at + words.length)) {
+          const makers = tokens.slice(at === from ? first : from, at);
+          return before.flatMap((w, i) => ((i >= start && i < end) || (i < start && makers.includes(w)) ? [i] : []));
+        }
       }
     }
   }
   return null;
 }
+
+const isMaker = w => HAS_LETTER.test(w) && !HAS_DIGIT.test(w) &&
+  ![AND, LINK, NOT_A_MAKER, VARIANT, ACCESSORY].some(pattern => pattern.test(w));
 
 // A title that names the model only as another one: with a variant beside it that nobody asked for ("Zentro 15 Pro Case",
 // "Zentro Air 5"), or as one it does not fit ("Case for Zentro 14, Not for Zentro 15"). "D3 Plus K2" is two things.
@@ -161,4 +195,4 @@ function refusedAt(tokens, at) {
   return false;
 }
 
-module.exports = { modelAfterFor, isAnotherModel };
+module.exports = { modelIn, modelAfterFor, isAnotherModel };
