@@ -12,7 +12,7 @@ import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from 
 import discovery from "../../src/services/catalogDiscovery.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
-import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
+import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, isOrdinaryMiss, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
 
 export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
 export const CONTRACT = "pivota.search_results.v1";
@@ -203,7 +203,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     const broker = brokerFor(extraSources, budgetMs, now);
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
     const status = recalled.sources[0]?.status;
-    partial = status !== "ok" || !isList(inner);
+    partial = status !== "ok" || !(isList(inner) || isOrdinaryMiss(inner));
     // The broker deadline limits supplemental work. The primary still owns
     // its decision and transport deadline. Do not retry or serve other rows.
     if (status === "timeout") return primaryOnly();
@@ -268,6 +268,11 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     // Only UCP supplies an opaque continuation cursor and dialect warnings (e.g. an unapplied filter).
     ...(ucp && page.pagination ? { pagination: page.pagination } : {}),
     ...(ucp && page.messages ? { messages: page.messages } : {}),
+    // What our own search asked or warned about still stands beside other sources' rows. Its reply does not: it was
+    // written for its own page.
+    ...(isObj(page.clarification) ? { clarification: page.clarification } : {}),
+    ...(isObj(page.safety) ? { safety: page.safety } : {}),
+    ...(!ranked.length && text(page.reply) ? { reply: page.reply } : {}),
     note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
       : status === "timeout" ? "Some sources timed out. Results may be incomplete. " + NOTE
       : status ? "Some sources are unavailable. Results may be incomplete. " + NOTE : NOTE,

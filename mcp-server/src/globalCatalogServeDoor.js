@@ -137,6 +137,12 @@ export function servedAgentIdOf(context) {
   return AGENT_ID_RE.test(id) ? id : null;
 }
 
+// Our beauty search marks a page that simply found nothing as failed.
+export function isOrdinaryMiss(value) {
+  return isObj(value) && Array.isArray(value.products) && !value.products.length && !value.error && !value.error_code
+    && value.metadata?.failure_class === "beauty_mainline_empty";
+}
+
 // Supplemental sources receive only text and market. Keep scoped requests
 // on the primary path, including filters not translated by the UCP adapter.
 export function queryOnlySourcesAllowed(args, dialect) {
@@ -374,7 +380,8 @@ export function ownPageKeys(rows) {
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
 export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
-  const listed = isObj(value) && Array.isArray(value.products) && value.success !== false && value.status !== "error"
+  const listed = isObj(value) && Array.isArray(value.products)
+    && ((value.success !== false && value.status !== "error") || (deferDedupe && isOrdinaryMiss(value)))
     && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
