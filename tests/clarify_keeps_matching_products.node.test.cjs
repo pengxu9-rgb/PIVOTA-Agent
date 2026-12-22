@@ -191,6 +191,24 @@ test('a listing is kept only when it is that kind of product', () => {
     ['toaster cheap', '2-Slice Toaster'], ['usb a cable', 'USB A Cable']]) {
     assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
   }
+  // "US" is a country, a leading "over" or "in" says which one, and sizes are compared when both name one.
+  for (const [query, title] of [['us plug adapter', 'UK Plug Adapter'], ['adapter for us', 'Adapter for UK'],
+    ['charger for us plug', 'Charger for UK Plug'], ['us flag', 'Pirate Flag'], ['over ear headphones', 'In-Ear Headphones'],
+    ['in ear headphones', 'Over Ear Headphones'], ['in ear headphones', 'Over Ear Headphones in Black'],
+    ['over the sink rack', 'Under Sink Rack'], ['rack over the sink', 'Under Sink Rack'], ['small backpack', 'Large Backpack'],
+    ['large dog bed', 'Small Dog Bed'], ['size s shirt', 'Shirt Size XL'], ['shoes size 9', 'Shoes Size 7'],
+    ["men's shirt large", "Men's Shirt Small"], ['black light', 'Night Light'], ['white board', 'Cutting Board'],
+    ['white noise machine', 'Pink Noise Machine'], ['white noise machine', 'Noise Machine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['us plug adapter', 'US Plug Adapter'], ['adapter for us', 'Adapter for US'], ['show us desk lamps', 'LED Desk Lamp'],
+    ['give us a tent', 'Camping Tent'], ['over ear headphones', 'Over-Ear Headphones'], ['in ear headphones', 'In-Ear Headphones'],
+    ['over the sink rack', 'Over-the-Sink Dish Rack'], ['for zentro case', 'Zentro Case'], ['lamp under 50', 'Desk Lamp'],
+    ['small backpack', 'Hiking Backpack'], ['small backpack', 'Small Backpack'], ['big dog bed', 'XL Dog Bed'],
+    ['size s shirt', 'Linen Shirt S/M/L'], ["men's shirt large", "Men's Shirt"], ['small bottle', 'Bottle 1 L'],
+    ['black cutting board', 'Bamboo Cutting Board'], ['white noise machine', 'White Noise Machine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
   // Only the first 512 characters of a request or a title are read.
   assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(508)}Lamp` }), true);
   assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(509)}Lamp` }), false);

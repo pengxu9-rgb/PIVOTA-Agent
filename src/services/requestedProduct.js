@@ -30,10 +30,10 @@ const MEASURE = new RegExp(`^(\\p{N}+)(${UNITS})$`, 'u');
 const NUMBER = /^\p{N}+$/u;
 // How a request is phrased, not what it asks for. Only at its start or end: "can" and "top" name products too.
 const OPENING = new RegExp(`^(?:(?:can|could|would) (?:i|you|we)|(?:shop|look|looking|search|searching) for|(?:show|give) (?:me|us)|` +
-  `(?:i|we)(?: am| are| would| will| m| re| d)?|please|need|want|like|to|get|find|buy|purchase|recommend|suggest|me|us|my|our|your|` +
+  `(?:i|we)(?: am| are| would| will| m| re| d)?|please|need|want|like|to|get|find|buy|purchase|recommend|suggest|me|my|our|your|` +
   `an?|the|some|any|best|better|good|great|nice|cheap|cheapest|affordable|popular) `);
 const CLOSING = / (?:please|good|nice|cheap|cheapest|affordable)$/;
-const ARTICLE = /^(?:an?|the|my|our|your|some|any|me|us)$/;
+const ARTICLE = /^(?:an?|the|my|our|your|some|any|me)$/;
 // A request for one of these names no product.
 const GENERIC = set('something anything thing things stuff product products item items gift gifts present presents idea ' +
   'ideas option options 礼物 禮物 东西 東西 recommendation recommendations suggestion suggestions deal deals sale one ones');
@@ -42,6 +42,7 @@ const PRICE = /^(?:under|below|over|around)$/;
 const CURRENCY = /^(?:usd|sgd|cad|aud|dollars?|bucks)$/;
 const LINK = /^(?:for|fits|compatible|with|without|under|below|over|around|from|by|at)$/;
 // Here a color is the kind, not an option: green tea is not chamomile tea.
+const NAMED_AFTER_COLOR = /^(?:lights?|bulbs?|boards?|vinegars?|noise)$/;
 const NAMED_BY_COLOR = /^(?:teas?|wines?|rice|sugar|peppers?|beans?|cheeses?|chocolates?|breads?|onions?|curry)$/;
 const PET = /^(?:pets?|dogs?|puppy|puppies|cats?|kittens?)$/;
 // A toy, a picture or a spare part of the thing.
@@ -49,7 +50,7 @@ const NOT_THE_THING = /^(?:toys?|dolls?|dollhouse|pretend|miniature|replica|diec
 const ALIAS = new Map([['grey', 'gray'], ['bluetooth', 'wireless'], ['mens', 'men'], ['womens', 'women'],
   ['outdoors', 'outdoor'], ['indoors', 'indoor']]);
 
-const words = text => (text.slice(0, MAX_TEXT).normalize('NFKC').slice(0, MAX_TEXT).toLowerCase()
+const words = text => (text.slice(0, MAX_TEXT).normalize('NFKC').slice(0, MAX_TEXT).toLowerCase().replace(/['’]s\b/g, '')
   .replace(/\b(cast[\s-]iron|die[\s-]cast)\b/g, w => w.replace(/[\s-]/, '')).match(/[\p{L}\p{M}\p{N}]+/gu) || [])
   .map(w => ALIAS.get(w) || w);
 // Words a listing may leave out. A bare number is not one: it can be the model.
@@ -91,7 +92,7 @@ function requestedProduct(query) {
   const { name, container } = productOf(main);
   const product = name.at(-1);
   if (!product || GENERIC.has(product)) return null;
-  return { all, main, name, container, details: detailsOf(after) };
+  return { all, main, name, container, details: detailsOf(after), positions: positionsIn(all) };
 }
 
 function phrased(text) {
@@ -111,6 +112,18 @@ function detailsOf(after) {
   });
 }
 
+// "Over ear", "under the sink": where it goes, with the word after it. Not a price ("under 50"), and not a request that
+// just starts with "for" or "from".
+function positionsIn(list) {
+  const first = list.findIndex(w => !LINK.test(w) && w !== 'in' && w !== 'of');
+  return list.flatMap((word, i) => {
+    const next = list[i + 1];
+    if (!next || NUMBER.test(next) || CURRENCY.test(next)) return [];
+    return PRICE.test(word) || (i < first && !/^(?:for|from|of)$/.test(word)) ? [[word, next]] : [];
+  });
+}
+const says = (list, [word, next]) => list.some((w, i) => w === word && same(list[i + 1] || '', next));
+
 // Both say one, and never the same one: a white rug and a red one, 2 people and 6.
 const contradicts = (wanted, listed) => wanted.length > 0 && listed.length > 0 && !wanted.some(w => listed.includes(w));
 const UNIT_NAMES = { inches: 'inch', feet: 'ft', people: 'person' };
@@ -124,6 +137,14 @@ function measures(list) {
   });
   return found;
 }
+
+const LARGER = ['large', 'xl', 'xxl', 'xxxl'];
+const SIZE_NAMES = new Map([['xs', ['xs']], ['s', ['small']], ['small', ['small']], ['小号', ['small']], ['m', ['medium']],
+  ['medium', ['medium']], ['中号', ['medium']], ['l', ['large']], ['large', ['large']], ['xl', ['xl']], ['xxl', ['xxl']],
+  ['xxxl', ['xxxl']], ...['big', 'huge', 'oversized', '大号'].map(w => [w, LARGER])]);
+// "Size 9" as well as "small". The L of "1 L" is not a size.
+const sizesIn = list => list.flatMap((w, i) => (NUMBER.test(w) && /^sized?$/.test(list[i - 1] || '') ? [w] :
+  (w.length === 1 && NUMBER.test(list[i - 1] || '')) ? [] : SIZE_NAMES.get(w) || []));
 
 // The first part of a title that names something: "Desk Lamp - Black | Brand". A leading brand is skipped.
 function namedPart(title, brand) {
@@ -150,6 +171,9 @@ function namesRequestedProduct(query, row) {
   if (request.container && !titleWords.some(w => CONTAINER.test(w))) return false;
   if (titleWords.some(w => PET.test(w)) && !request.all.some(w => PET.test(w))) return false;
   if (contradicts(request.all.filter(w => SHADES.has(w)), titleWords.filter(w => SHADES.has(w)))) return false;
+  if (contradicts(sizesIn(request.all), sizesIn(titleWords))) return false;
+  const placed = titleWords.filter(w => !ARTICLE.test(w));
+  if (!request.positions.every(p => says(placed, p))) return false;
   const sizes = measures(titleWords);
   if (Object.entries(measures(request.all)).some(([unit, numbers]) => contradicts(numbers, sizes[unit] || []))) return false;
 
@@ -159,8 +183,9 @@ function namesRequestedProduct(query, row) {
   // Every describing word must stand with the product, before any "for ...", or belong to the brand asked for.
   const end = request.name.length;
   const asked = brand.every(w => has(request.all, w)) ? brand : [];
-  const kind = w => COLORS.has(w) && NAMED_BY_COLOR.test(request.name.at(-1));
-  return request.main.every((w, i) => (i >= end - shared && i < end) || (optional(w, i, request.main) && !kind(w)) ||
+  const kind = (w, i) => COLORS.has(w) &&
+    (NAMED_BY_COLOR.test(request.name.at(-1)) || NAMED_AFTER_COLOR.test(request.main[i + 1] || ''));
+  return request.main.every((w, i) => (i >= end - shared && i < end) || (optional(w, i, request.main) && !kind(w, i)) ||
     CONTAINER.test(w) || has(listed, w) || has(asked, w)) && request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 
