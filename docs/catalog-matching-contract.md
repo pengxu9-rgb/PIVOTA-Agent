@@ -110,9 +110,10 @@ The fixture checks include deliberate invalid expectations. These component test
 
 `catalogDecision` still combines the shared comparator with `exactProductRank`, which holds lists of shades, sizes, finishes and formats. [The comparison](../src/services/catalogMatchComparison.js) computes the same decision without those lists and logs where the two differ. It never changes a result.
 
-- It reads the policy's rows and recorded decisions before `named` rows replace the page, so a row the old ranker removed is still counted. While general search is off the policy makes no such decision (`action: not_applied`), and both sides are computed on the rows it would have judged.
-- It covers the search policy only. Hosted source matching and query expansion also use `catalogDecision` and are not measured.
-- `stop_changes` is null when a skipped row could change the answer.
+- It reads the policy's rows and recorded decisions before `named` rows replace the page, so a row the old ranker removed is still counted. `action: not_applied` means the policy made no such decision, and both sides are computed on the rows it would have judged. That is every search while general search is off. With it on, it is any search that reached the policy outside the general catalog hop, so filter on `action` as well as `general`.
+- Outside that hop a number in the query can be read as a price limit: "Lipstick #02" as at most 2. Such a search counts as price-limited and is not compared, so numbered shades are under-counted while general search is off.
+- It covers one policy call only, the main one on the ordinary search path. The policy also runs on three other search paths and on a cached fallback page, and hosted source matching and query expansion also use `catalogDecision`. None of those is measured.
+- `stop_changes` is null when a skipped row could change the answer. A row is skipped when it has too many variants or too much text, or a list where one text belongs.
 - The two agree on all 60 contract cases. The contract does not cover product names that themselves contain an option, such as Lipstick #02 Fig.
 - On the 10,000-case census, 5,739 cases must not be named. The current decision names none of them. Evidence alone names 1,114, mostly finish, width, format and partial shade words such as Soft Matte against High Shine. The current ranker was tuned on this census, so its zero is not an independent result.
 - So the old ranker cannot be removed yet. `tests/catalog_cross_source.node.test.cjs` holds that count as a limit that may only go down.
