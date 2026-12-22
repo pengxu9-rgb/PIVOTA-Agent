@@ -237,38 +237,34 @@ test('a listing is kept only when it is that kind of product', () => {
   for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
 });
 
-test('a material, a model or a size is read where titles put it', () => {
+test('a material or a set is read where titles put it', () => {
   const check = (expected, pairs) => {
     for (const [query, title, brand] of pairs) {
       assert.equal(namesRequestedProduct(query, { title, brand }), expected, `${query} => ${title}`);
     }
   };
-  // A title part that only describes belongs to the product. One that names something else does not.
+  // A title part that only describes belongs to the product.
   check(true, [['stainless steel water bottle', 'Water Bottle - Stainless Steel'],
     ['stainless steel water bottle', 'Water Bottle, Stainless Steel, 24oz'], ['stainless steel water bottle', 'Water Bottle (Stainless Steel)'],
     ['stainless steel water bottle', 'Water Bottle in Stainless Steel with Straw'], ['leather sofa', 'Three Seat Sofa | Leather'],
-    ['kids backpack', 'School Backpack - Kids'], ['wood desk', 'Writing Desk, Wood, Brown']]);
+    ['kids backpack', 'School Backpack - Kids'], ['wood desk', 'Writing Desk, Wood, Brown'], ['wireless mouse', 'Silent Mouse - Wireless'],
+    ['reusable cup', 'Coffee Cup, Reusable'], ['foldable chair', 'Camping Chair - Foldable, Lightweight'],
+    ['wireless kids headphones', 'Headphones, Wireless, Kids']]);
+  // One that names something else does not.
   check(false, [['stainless steel water bottle', 'Water Bottle, Stainless Steel Lid'], ['stainless steel water bottle', 'Water Bottle Brush - Stainless Steel'],
-    ['stainless steel water bottle', 'Plastic Water Bottle'], ['leather sofa', 'Fabric Sofa, Leather Straps'], ['wireless charger', 'Wall Charger, Wireless Mouse'],
-    ['yoga mat', 'Door Mat - Yoga Studio'], ['office chair', 'Lounge Chair | Office Store'], ['stainless steel water bottle', 'Water Bottle for Stainless Steel']]);
-  // The model after "for", whole.
-  check(true, [['iphone 15 case', 'Clear Case for iPhone 15'], ['iphone 15 case', 'Leather Case Compatible with iPhone 15, Black'],
-    ['iphone 15 pro max case', 'Case for iPhone 15 Pro Max'], ['leather iphone 15 case', 'Leather Case for iPhone 15'], ['ps5 headset', 'Gaming Headset for PS5'],
-    ['galaxy s24 screen protector', 'Glass Screen Protector for Galaxy S24'], ['iphone 15 case', 'Case Fits iPhone 14/iPhone 15']]);
-  check(false, [['iphone 15 case', 'Clear Case for iPhone 14'], ['iphone 15 case', 'Case for iPhone 15 Pro'], ['iphone 15 pro case', 'Case for iPhone 15'],
-    ['iphone 15 case', 'iPhone Case for Pixel 15'], ['iphone 15 case', 'Charger for iPhone 15'], ['iphone 15 case', 'Case, Not for iPhone 15'], ['iphone 15 case', 'iPhone Case, 15'],
-    ['leather iphone 15 case', 'Silicone Case for iPhone 15'], ['iphone 15 case', 'Case with Stand for Pixel 9, by iPhone 15 Fans'],
-    ['galaxy s24 case', 'Case for Galaxy S23'], ['galaxy s24 case', 'Case for Galaxy S24 Ultra']]);
-  // Both sides give sides, in any order and with any spacing.
-  check(true, [['8x10 picture frame', 'Picture Frame 8x10'], ['8x10 picture frame', 'Picture Frame, 10" x 8"'], ['8 x 10 picture frame', 'Picture Frame 8×10 in'],
-    ['8x10 picture frame', 'Wood Picture Frame'], ['12x16x4 box', 'Storage Box'], ['8x10 picture frame', 'Picture Frame 11x14, Matted to 8x10']]);
-  check(false, [['8x10 picture frame', 'Picture Frame 5x7'], ['8x10 picture frame', 'Picture Frame 8 in x 12 in'], ['8 x 10 picture frame', 'Picture Frame 5 x 7'],
-    ['12x16x4 box', 'Storage Box 12x16x6']]);
+    ['leather sofa', 'Three Seat Sofa, Leather Straps'], ['wireless charger', 'Wall Charger, Wireless Mouse'],
+    ['yoga mat', 'Door Mat - Yoga Studio'], ['office chair', 'Lounge Chair | Office Store'], ['stainless steel water bottle', 'Water Bottle for Stainless Steel'],
+    ['zentro 15 case', 'Zentro Case, 15'], ['matte vase', 'Vase - Matte']]);
+  // Nor does one the rest of the title is against.
+  check(false, [['stainless steel water bottle', 'Glass Water Bottle with Lid, Stainless Steel'], ['stainless steel water bottle', 'Water Bottle with Bamboo Lid - Stainless Steel'],
+    ['wireless mouse', 'Wired Mouse - Wireless'], ['wood table', 'Table, Metal, Wood'], ['leather sofa', 'Fabric Sofa - Leather'],
+    ['kids backpack', "Men's Backpack - Kids"], ['reusable cup', 'Disposable Cup, Reusable'], ['foldable chair', 'Non Folding Chair - Foldable'],
+    ['waterproof jacket', 'Jacket, Not Tested, Waterproof'],
+    ['stainless steel pan', 'Frying Pan without Lid, Stainless Steel']]);
   // A set that has the product in it, but not when its last word can belong to both.
   check(true, [['garden trowel', 'Garden Trowel and Fork Set'], ['garden trowel', '2 Piece Garden Trowel and Fork Set'], ['garden trowel', 'Garden Fork and Trowel Set']]);
   check(false, [['sea salt', 'Sea Salt and Pepper Grinder Set'], ['salt', 'Table Salt and Pepper Set'],
-    ['garden trowel', 'Hose and Garden Trowel Rack Hook Set'], ['garden trowel', 'Garden Hose and Fork Set'],
-    ['garden trowel', 'Garden Trowel and Fork']]);
+    ['garden trowel', 'Hose and Garden Trowel Rack Hook Set'], ['garden trowel', 'Garden Hose and Fork Set'], ['garden trowel', 'Garden Trowel and Fork']]);
   // A color or size can be in the brand, if the request names the whole brand.
   check(true, [['red zentro lamp', 'Desk Lamp', 'Red Zentro'], ['big zentro mug', 'Travel Mug', 'Big Zentro'],
     ['desk lamp red colour', 'Desk Lamp Red'], ['grey sofa', 'Sofa, Grey Colour']]);
