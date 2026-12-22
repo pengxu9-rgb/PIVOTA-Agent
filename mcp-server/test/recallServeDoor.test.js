@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createGlobalCatalogServe, globalCatalogServeSurface, withCatalogItems } from "../src/globalCatalogServeDoor.js";
-import { CONTRACT, recallServeSurface, serveRecall } from "../src/recallServeDoor.js";
+import { CONTRACT, NOTE, recallServeSurface, serveRecall } from "../src/recallServeDoor.js";
+import closestName from "../../src/services/searchClosestName.js";
 
 const AGENT = "agent_0123456789abcdef";
 const OTHER = "agent_fedcba9876543210";
@@ -58,6 +59,15 @@ test("unlisted agents, other tools, synthetic and degraded calls get the inner a
   assert.equal(view.tools, inner.tools);
   assert.equal(view.name, "inner");
   assert.ok(Object.isFrozen(view));
+});
+
+test("closest names only: the line stands before this answer's own note, and only beside rows", async () => {
+  const note = closestName.CLOSEST_NAME_NOTE;
+  const ask = (answer) => recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx() }).callTool("search_catalog", { query: "tee", market: "US" });
+  assert.equal((await ask({ products: [card(1)], note })).note, `${note} ${NOTE}`);
+  assert.equal((await ask({ products: [card(1)], note: "internal lane text" })).note, NOTE);
+  assert.equal((await ask({ products: [card(1)] })).note, NOTE);
+  assert.equal((await ask({ products: [], note })).note, NOTE);
 });
 
 const LIVE = "2026-12-18T15:00:00.000Z";

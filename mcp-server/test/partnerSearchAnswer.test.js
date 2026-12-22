@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 
 import { createCommerceToolSurface } from "../src/commerceToolSurface.js";
 import { createRemoteMcpAdapter } from "../src/remoteMcpAdapter.js";
+import closestName from "../../src/services/searchClosestName.js";
 import {
   PARTNER_SEARCH_DECISION_FIELDS, PARTNER_SEARCH_FIELDS, PARTNER_SEARCH_METADATA_FIELDS,
   UNPRICED_MARKET_REASON, partnerSearchAnswer, partnerSearchAnswerSurface,
@@ -50,6 +51,11 @@ test("a captured 3-product answer: the same products, no internal field, and lit
   assert.ok(partner.length - products < 5 * 1024, `${partner.length - products} characters beside the products`);
   assert.ok(partner.length < 40 * 1024, `${partner.length} characters for 3 products`);
   assert.ok(full.length > partner.length + 30 * 1024, `${full.length} before`);
+});
+
+test("closest names only: the partner reads that no item carries every word of the search", async () => {
+  const { partner } = await answers({ ...PAGE, note: closestName.CLOSEST_NAME_NOTE });
+  assert.equal(JSON.parse(partner).note, closestName.CLOSEST_NAME_NOTE);
 });
 
 test("allowlist: a field the lane adds tomorrow is dropped at every level it could be added", () => {
