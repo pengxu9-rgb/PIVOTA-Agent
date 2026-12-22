@@ -230,25 +230,31 @@ export function marketProblemsDetail(problems, single = false) {
 // that the backend cannot answer at the address with a prefix. Without one, `selector` is what those checks made of
 // the link. They already shorten an address, so an exact variant in the link needs no more proof than before, and a
 // link that names no variant still needs a store proven to be Shopify when more than advertising fields was dropped.
+// Hosted agents always had to send a variant_id, so for them none of these links was taken before: each needs that proof,
+// and an address that a purchase could not start from is refused before the buyer chooses anything.
 //
 // A preview may take the variant the link states. A purchase never does: start_purchase needs the variant_id the buyer
 // approved, and one that disagrees is refused. Nor does it drop a prefix: only a preview can prove that the shorter
 // address is the same product, and it returns that address.
-function readPastedLink(args, prepare, market) {
+function readPastedLink(args, prepare, market, hosted = false) {
   if (!expanded()) return { args, reason: null };
   const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market });
   if (Object.hasOwn(args, "variant_id") && linkSelector(args)) {
     return { args, reason: null, plain: prepare && link.ok && link.moved ? link.product_url : null };
   }
   const known = prepare && !Object.hasOwn(args, "variant_id") ? previewSelector(args) : null;
-  if (known) {
+  if (known && (!hosted || link.ok)) {
     const same = link.ok && !link.shopify_only && link.product_url === known.product_url;
-    return { args: { ...args, ...known }, reason: null, selector: known, read: true, shopifyOnly: !same };
+    return { args: { ...args, ...known }, reason: null, selector: known, read: true, shopifyOnly: !same,
+      moved: hosted && (link.moved || (link.shopify_only && Boolean(known.variant_id))) };
   }
   if (!link.ok) return { args, reason: link.reason };
   if (!prepare && link.moved) return { args, reason: "link_not_prepared" };
   const adopt = prepare && link.variant_id && !Object.hasOwn(args, "variant_id");
-  return { args: { ...args, product_url: link.product_url, ...(adopt ? { variant_id: link.variant_id } : {}) }, reason: null,
+  // A Shopify store names the product without a slash at the end, and that is the address a preview returns.
+  const native = !Object.hasOwn(args, "variant_id") || storefront.NATIVE_ID.test(args.variant_id);
+  const url = prepare && native ? link.product_url.replace(/(\/products\/[^/]+)\/$/i, "$1") : link.product_url;
+  return { args: { ...args, product_url: url, ...(adopt ? { variant_id: link.variant_id } : {}) }, reason: null,
     read: true, moved: link.moved, shopifyOnly: link.shopify_only, adopted: Boolean(adopt) };
 }
 
@@ -289,7 +295,7 @@ function previewSelector(args) {
 
 export function linkProblems(args, prepare = false, hosted = false) {
   const link = readPastedLink(prepare && !hosted ? previewArgs(args) : args, prepare,
-    prepare ? args.market_country : args.shipping_address?.country);
+    prepare ? args.market_country : args.shipping_address?.country, hosted);
   args = link.args;
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
@@ -363,7 +369,7 @@ export function validOptions(page, selected, validId) {
 }
 
 export async function preparePurchase(args, client, hosted = false) {
-  const link = readPastedLink(hosted ? args : previewArgs(args), true, args.market_country);
+  const link = readPastedLink(hosted ? args : previewArgs(args), true, args.market_country, hosted);
   args = link.args;
   let selector = link.reason || (hosted && args.market_country !== "US") ? null : link.selector ?? previewSelector(args);
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });

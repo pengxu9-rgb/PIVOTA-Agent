@@ -261,6 +261,8 @@ Every hosted OAuth client can discover options the same way, US/USD only and wit
 `quantity` and `market_country` still required. `selection_required` carries no selection and no
 `consent_version`. Both come with the exact variant's own `prepare_purchase`. Pass the returned `consent_version`
 unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping` remain US-only.
+A hosted link with a prefix, or with a Shopify field such as `ref` beside its variant, counts only for a store that the
+backend proves is Shopify.
 
 1. Call `prepare_purchase` with the buyer's chosen item. For example
 

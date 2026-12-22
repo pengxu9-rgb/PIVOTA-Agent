@@ -357,6 +357,46 @@ test('a link that prepare took before, with the variant only in the link, is ask
   }
 });
 
+test('a hosted agent gets the same links with proof of Shopify, and never an address that start refuses', async t => {
+  const { state, call, error } = await fixture(t);
+  state.hosted = true;
+  const at = path => 'https://shop.example' + path;
+  const moved = ['/en-us/products/glow-serum?variant=7', '/collections/face/products/glow-serum?variant=7', '/products/glow-serum?ref=red&variant=7'];
+  for (const link of moved) {
+    for (const product_key of ['known-row', 'storefront_live:v1:abc']) {
+      state.reply = [200, { ...chosen({ product_key }), ...consent }];
+      assert.equal((await error('prepare_purchase', { ...base, product_url: at(link) })).detail.verification_reason, 'product_url_mismatch', link);
+    }
+    state.reply = [200, { ...chosen({ product_key: 'shopify_live:v1:abc' }), ...consent }];
+    assert.equal((await call('prepare_purchase', { ...base, product_url: at(link) })).product_url, PDP, link);
+  }
+  // The plain address with its variant says all there is to say. Nothing was dropped, so nothing more is asked.
+  state.reply = [200, { ...chosen({ product_key: 'known-row' }), ...consent }];
+  for (const link of ['/products/glow-serum?variant=7', '/products/glow-serum/?variant=7&gclid=x']) {
+    assert.equal((await call('prepare_purchase', { ...base, product_url: at(link) })).selection.variant_id, '7', link);
+  }
+  state.calls.length = 0;
+  for (const link of ['/products/basket-tote', '/products/basket-tote?variant=7', '/collections/basket-bags/products/glow-serum?variant=7']) {
+    const refusal = await error('prepare_purchase', { ...base, product_url: at(link) });
+    assert.equal(refusal.code, 'INVALID_ARGUMENTS', link);
+    assert.ok(refusal.message.includes(linkMessage('link_unsupported_path').slice(0, -1)), link);
+  }
+  assert.deepEqual(state.calls, []);
+});
+
+test('a slash at the end of a Shopify product address does not reach the store with a field that is new here', async t => {
+  const { state, call } = await fixture(t);
+  for (const hosted of [false, true]) {
+    state.hosted = hosted;
+    state.reply = [200, { ...chosen({ product_key: 'shopify_live:v1:abc' }), ...(hosted ? consent : {}) }];
+    for (const [query, extra] of [['?variant=7&gad_source=1', {}], ['?variant=7&country=US', {}], ['?variant=7#reviews', {}], ['?gad_source=1', { variant_id: '7' }]]) {
+      state.calls.length = 0;
+      const out = await call('prepare_purchase', { ...base, ...extra, product_url: PDP + '/' + query });
+      assert.deepEqual([out.product_url, state.calls.map(c => c.product_url)], [PDP, [PDP]], query);
+    }
+  }
+});
+
 test('an option label that carries an address is never listed to an agent', async t => {
   const { state, error } = await fixture(t);
   const options = { ...base, market: 'US', currency: 'USD', product_name: 'Glow Serum' };
