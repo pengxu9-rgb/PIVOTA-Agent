@@ -33,7 +33,7 @@
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-const { NATIVE_ID, isStorefrontSelection, isStorefrontPath, isStorefrontId } = require('./storefrontProduct');
+const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { promotionFields, productPromotionFields } = require('./agenpazPromotion');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
@@ -163,7 +163,7 @@ function isStorefrontPurchaseLink(body, prepare) {
   if (prepare && body.purpose === 'product_read') {
     const prefix = 'https://' + body.merchant_domain;
     return body.quantity === 1 && Object.hasOwn(linkCurrencies, body.market_country)
-      && body.product_url.startsWith(prefix) && isStorefrontPath(body.product_url.slice(prefix.length))
+      && body.product_url.startsWith(prefix) && isReadablePath(body.product_url.slice(prefix.length))
       && (!Object.hasOwn(body, 'variant_id') || isStorefrontId(body.variant_id));
   }
   if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
