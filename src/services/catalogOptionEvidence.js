@@ -258,8 +258,8 @@ function listingAgrees(query, product, variant) {
   const req = request(query, product);
   if (!req?.text) return Boolean(req?.whole);
   const values = optionsOf(variant).filter(o => o.name && o.value && (!req.axis || o.name === req.axis))
-    .map(o => ({ ...o, value: displayColor(o.value) }));
-  return values.length > 0 && !consume(displayColor(req.text.replace(/^in (?:the )?/, '')), values).rest;
+    .map(shownValue);
+  return values.length > 0 && readings(spoken(req.text), values).list.length > 0;
 }
 
 // Display is a negative test. A failed strict parse does not mean the
@@ -278,6 +278,55 @@ const shoe = /^(?:(us|uk|eu) )?(\d+(?:\.\d+)?)$/;
 const displayColor = value => value.replace(/\bgrey\b/g, 'gray');
 const colors = /^(?:(?:dark|light|deep|pale|bright) )?(?:red|blue|green|black|white|gray|pink|yellow|purple|brown|orange|plum|berry|fig|gold|silver|cream|metallic|navy|beige|rose gold)$/;
 const formats = /^(?:\d+ pack|set of \d+|refill|deluxe sample)$/;
+// A row's or a listed value as the display checks compare it.
+const shownValue = o => o.name === 'number' && /^\d+$/.test(o.value)
+  ? { ...o, value: '#' + o.value } : { ...o, value: displayColor(o.value) };
+// The buyer's words as the display checks read them, with and without a
+// size or number label: "size m", "queen size", "no 5", but also "one size".
+function spoken(text) {
+  const base = displayColor(text.replace(/^(?:in (?:the )?|for )/, ''));
+  const head = base.replace(/^size (?=.)/, '').replace(/^(?:no\.?|number|shade) (?=#?\d+(?: |$))/, '');
+  return [...new Set([base, head, base.replace(/(.) size$/, '$1'), head.replace(/(.) size$/, '$1')])];
+}
+const sizeWords = { s: 'small', m: 'medium', l: 'large' };
+// The ways a buyer writes one value: "extra large", "2x large", "pack of 3",
+// "number 23" or "12 ounce". Display checks only, never evidence.
+function spellings(o) {
+  const { name, value } = o;
+  const out = new Set(forms(o));
+  if (name === 'number' && /^#\d+$/.test(value)) out.add(value.slice(1));
+  const size = sizeRole.test(name) && /^(?:(youth|petite|tall) )?(x{0,3})([sml])$/.exec(printedSize(value));
+  if (size && !(size[3] === 'm' && size[2])) {
+    const [, group, xs, letter] = size, base = sizeWords[letter], k = xs.length;
+    const words = !k ? [letter, base, ...(letter === 'm' ? ['med'] : [])] : [xs + letter, xs + '-' + base,
+      xs + ' ' + base, xs + base, 'extra '.repeat(k) + base, ...(k > 1 ? [k + 'x ' + base, k + 'x-' + base, k + 'x' + letter] : [])];
+    for (const w of words) out.add((group ? group + ' ' : '') + w);
+  }
+  const packed = /^(\d+) pack$/.exec(pack(value));
+  if (packed) for (const w of [packed[1] + ' pack', packed[1] + '-pack', packed[1] + ' packs', 'pack of ' + packed[1]]) out.add(w);
+  if (measuredRole.test(name)) {
+    for (const [n, unit] of measurePair(value)) if (/oz$/.test(unit)) { out.add(n + ' ounce'); out.add(n + ' ounces'); }
+  }
+  return out;
+}
+// Every way to read all of one of the texts as whole values, at most one per
+// option name. Stops at two readings; `complete` is false when it ran out of steps.
+function readings(texts, choices) {
+  const found = new Map(), words = choices.map(c => [c, [...spellings(c)]]);
+  let budget = 2000;
+  const walk = (rest, used, picked) => {
+    if (--budget < 0 || found.size > 1) return;
+    if (!rest) { found.set(picked.map(c => c.name + '=' + c.value).sort().join('|'), picked); return; }
+    for (const [c, ws] of words) {
+      if (used.includes(c.name)) continue;
+      for (const w of ws) {
+        if (rest === w || rest.startsWith(w + ' ')) walk(rest.slice(w.length).trimStart(), [...used, c.name], [...picked, { ...c, word: w }]);
+      }
+    }
+  };
+  for (const text of texts) walk(text, [], []);
+  return { list: [...found.values()], complete: budget >= 0 };
+}
 
 function listingConflict(query, product, variant) {
   const req = request(query, product);
@@ -291,25 +340,35 @@ function listingConflict(query, product, variant) {
   // Peel off complete, agreeing values before examining a second axis.
   // A partial name such as "Large" inside "X-Large" is never consumed.
   // The request is respelled whatever it names, so respell every value too.
-  const options = values.map(o => {
-    if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
-    return { ...o, value: displayColor(o.value) };
-  });
+  const options = values.map(shownValue);
   const scoped = req.axis ? options.filter(o => o.name === req.axis) : options;
   const parsed = consume(text, scoped);
   if (!parsed.rest || parsed.overlap) return false;
-  text = parsed.rest;
-  // The provider lists this value, and this row is not it. No vocabulary:
-  // any color, scent or size the seller names is recognized.
-  if (!options.some(o => forms(o).has(text) || ambiguousValue(text, o))) {
-    const elsewhere = declaredValues(product).some(({ name, values }) => (!req.axis || name === req.axis) &&
-      options.some(o => o.name === name && values.some(raw => {
-        const value = displayColor(raw);
-        return value !== o.value && !forms(o).has(value) &&
-          [...forms({ name, value })].some(v => text === v || text.startsWith(v + ' ') || text.endsWith(' ' + v));
-      })));
-    if (elsewhere) return true;
+  // The provider lists another value, and the whole request reads as it.
+  // No vocabulary: any color, scent or size the seller names is recognized.
+  // Only a whole reading counts: "extra large" ends with "large", "cal king"
+  // with "king", and "number 23" with the row's own "23".
+  const listed = declaredValues(product);
+  if (listed.length) {
+    const choices = new Map();
+    for (const o of scoped) {
+      choices.set(o.name + '=' + o.value, o);
+      for (const { name, values: listedValues } of listed) {
+        if (name !== o.name) continue;
+        for (const raw of listedValues) {
+          const v = shownValue({ name, value: raw });
+          if (!choices.has(name + '=' + v.value)) choices.set(name + '=' + v.value, v);
+        }
+      }
+    }
+    const { list, complete } = readings(spoken(text), [...choices.values()]);
+    if (complete && list.length === 1 && list[0].some(c => {
+      const own = scoped.find(o => o.name === c.name);
+      return c.value !== own.value && !spellings(own).has(c.value) && !spellings(c).has(own.value) &&
+        !ambiguousValue(c.word, own);
+    })) return true;
   }
+  text = parsed.rest;
   // A matching trailing dimension must not mask an earlier mismatch
   // ("White L" against Black / L). Require a whole, separate value.
   if (!req.axis && scoped.length > 1 && !clothing.test(printedSize(text)) &&

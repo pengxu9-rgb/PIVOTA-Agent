@@ -66,11 +66,15 @@ test("a value the seller lists elsewhere withholds this row's price without any 
   // Deliberately includes words no fixed list would hold.
   for (const other of ["Coral", "Teal", "Nude", "Grey", "Zzyzx Dusk", "Rose Gold", "#07 Mauve"]) {
     const p = listing("Lip Tint", [{ Color: "Plum" }], named({ Color: ["Plum", other] }));
-    for (const suffix of [other, "in " + other, other + " gift"]) {
+    for (const suffix of [other, "in " + other]) {
       const { partner } = await both("Lip Tint " + suffix, p);
       assert.equal(partner.catalog_list_price, null, suffix);
       assert.equal(partner.requested_option_confirmed, undefined);
     }
+    // Only the whole request counts. With another word it is unconfirmed, as on main.
+    const { partner } = await both("Lip Tint " + other + " gift", p);
+    assert.equal(partner.catalog_list_price.amount_minor, 1299, other);
+    assert.equal(partner.requested_option_confirmed, false, other);
     assert.equal((await both("Lip Tint Plum", p)).partner.catalog_list_price.amount_minor, 1299);
     assert.equal((await both("Lip Tint", p)).partner.catalog_list_price.amount_minor, 1299);
   }
@@ -81,6 +85,55 @@ test("a value the seller lists elsewhere withholds this row's price without any 
   const code = listing("Lip Oil", [{ Shade: "#2 Plum" }], named({ Shade: ["#2 Plum", "#3 Fig"] }));
   assert.equal((await both("Lip Oil #02", code)).partner.catalog_list_price.amount_minor, 1299);
   assert.equal((await both("Lip Oil #3 Fig", code)).partner.catalog_list_price, null);
+});
+
+test("the buyer's own spelling of this row keeps its price; only another whole listed value withholds it", async () => {
+  // [title, row, listed values, kept and confirmed, kept but unconfirmed, withheld]
+  const sizes = { Size: ["S", "M", "L", "XL"] };
+  for (const [title, row, listed, agree, unconfirmed, withheld] of [
+    ["Tee", { Size: "XL" }, sizes, ["extra large", "x large", "x-large", "xl", "XL", "size extra large", "size xl"], [],
+      ["large", "l", "size l", "small", "medium"]],
+    ["Tee", { Size: "XS" }, { Size: ["XS", "S", "M"] }, ["extra small", "x small", "xs"], [], ["small", "s"]],
+    ["Tee", { Size: "XXL" }, { Size: ["L", "XL", "XXL"] }, ["2x large", "xx large", "extra extra large", "xx-large"], [],
+      ["extra large", "x large", "large"]],
+    ["Tee", { Size: "X-Large" }, { Size: ["Large", "X-Large"] }, ["extra large", "xl"], [], ["large"]],
+    ["Jeans", { Size: "Tall L" }, { Size: ["L", "Tall L"] }, ["tall large", "tall l"], [], ["large", "l"]],
+    ["Jeans", { Size: "Petite S" }, { Size: ["S", "Petite S"] }, ["petite small"], [], ["small"]],
+    ["Tee", { Size: "M" }, { Size: ["S", "M", "L"] }, ["size m", "med", "medium", "size medium"], [], ["size l"]],
+    ["Runner", { Size: "9" }, { Size: ["8", "9", "10"] }, ["size 9", "9"], [], ["size 10", "8"]],
+    ["Sneaker", { Size: "9" }, { Size: ["8", "9", "US 9"] }, ["9"], [], ["us 9"]],
+    ["Ring", { "Ring Size": "7" }, { "Ring Size": ["6", "7", "7.5"] }, ["size 7"], [], ["7.5"]],
+    ["Sheet Set", { Size: "Queen" }, { Size: ["Full", "Queen", "King"] }, ["queen size", "queen"], [], ["king", "king size"]],
+    ["Sheet Set", { Size: "California King" }, { Size: ["Queen", "King", "California King"] }, ["california king"],
+      ["cal king"], ["king"]],
+    ["Mug", { Size: "12oz" }, { Size: ["12oz", "16oz"] }, ["12 ounce", "12 oz"], [], ["16 ounce", "16oz"]],
+    ["Socks", { Size: "3 Pack" }, { Size: ["1 Pack", "3 Pack", "6 Pack"] }, ["pack of 3", "3-pack"], [], ["pack of 6"]],
+    ["Candle", { Pack: "2-Pack" }, { Pack: ["1-Pack", "2-Pack", "3-Pack"] }, ["2 pack", "pack of 2"], [], ["3 pack"]],
+    ["Jersey", { Size: "L", Number: "23" }, { Size: ["S", "M", "L"], Number: ["10", "23"] },
+      ["23", "#23", "number 23", "l 23", "large #23"], [], ["10", "#10", "number 10", "m 23", "medium"]],
+    ["Lip Liner", { Number: "5" }, { Number: ["4", "5", "6"] }, ["5", "#5", "no 5", "number 5", "shade 5"], ["5 gift", "no 5 gift"],
+      ["4", "#6", "no 6"]],
+    ["Tee", { Color: "Navy" }, { Color: ["Navy", "Navy Stripe"] }, ["navy"], [], ["navy stripe"]],
+    ["Tee", { Color: "Jet Black" }, { Color: ["Black", "Jet Black"] }, ["jet black"], [], ["black"]],
+    ["Tee", { Color: "Black", Size: "XL" }, { Color: ["Black", "White"], Size: ["L", "XL"] },
+      ["black extra large", "black x large", "xl black"], [], ["white xl", "white extra large", "black large"]],
+    ["Ring", { Color: "Rose Gold" }, { Color: ["Rose", "Gold", "Rose Gold"] }, ["rose gold"], ["gold rose"], ["rose", "gold"]],
+    ["Hat", { Size: "One Size" }, { Size: ["One Size"] }, ["one size", "in one size", "size one size"], ["one"], []],
+    ["Tee", { Size: "One Size" }, { Size: ["One Size", "Plus Size"] }, ["one size"], [], ["plus size", "size plus size"]],
+    ["Phone Case", { Model: "iPhone 15 Pro" }, { Model: ["iPhone 15", "iPhone 15 Pro"] }, ["for iphone 15 pro"], [],
+      ["iphone 15", "for iphone 15"]],
+  ]) {
+    const p = listing(title, [row], named(listed));
+    for (const [words, price, flag] of [
+      ...agree.map(w => [w, 1299, undefined]), ...unconfirmed.map(w => [w, 1299, false]), ...withheld.map(w => [w, null, undefined]),
+    ]) {
+      const { partner } = await both(title + " " + words, p);
+      const label = title + " " + words + " on " + Object.values(row).join("/");
+      assert.equal(partner.catalog_list_price?.amount_minor ?? null, price, label);
+      assert.equal(partner.requested_option_confirmed, flag, label);
+      assert.equal(partner.product_url, url, label);
+    }
+  }
 });
 
 test("a kept sole listing says when it does not confirm the request", async () => {
