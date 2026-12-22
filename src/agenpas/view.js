@@ -1446,6 +1446,10 @@ function buildView(body, {
   if (screen === 'add_card' && action && action.kind === 'card_binding' && detail.card_step_reason === 'add_mastercard_again') {
     view.card_again = true;
   }
+  // The card page before this one ended without a card (a passkey not completed, say): the page says so and offers another.
+  if (screen === 'add_card' && action && action.kind === 'card_binding' && detail.card_step_reason === 'card_not_added') {
+    view.card_retry = true;
+  }
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).

@@ -1237,4 +1237,12 @@ test('card_again: only on the card step, beside its page, for the exact reason',
   for (const reason of [undefined, true, 'other']) assert.equal('card_again' in read('needs_payment_method', reason), false);
   assert.equal('card_again' in read('needs_payment_method', 'add_mastercard_again', null), false);
   assert.equal('card_again' in read('locking', 'add_mastercard_again'), false);
+  // The card page before this one ended without a card: the same rule, its own member, never both.
+  assert.equal(read('needs_payment_method', 'card_not_added').card_retry, true);
+  assert.equal('card_again' in read('needs_payment_method', 'card_not_added'), false);
+  for (const reason of [undefined, true, 'other', 'add_mastercard_again']) {
+    assert.equal('card_retry' in read('needs_payment_method', reason), false);
+  }
+  assert.equal('card_retry' in read('needs_payment_method', 'card_not_added', null), false);
+  assert.equal('card_retry' in read('locking', 'card_not_added'), false);
 });

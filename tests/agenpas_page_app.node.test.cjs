@@ -2014,6 +2014,28 @@ test('card asked again: the finished card page closes, the page says why, and on
   assert.equal(pop.opened[1].w.closed, true, 'closed once the card is in');
 });
 
+test('card not added: the failed card page closes, the page says so, and each new page is offered by its own button', async () => {
+  const pop = popupRecorder();
+  const retryView = (n) => view({ card_retry: true, action: { ...view().action, url: `${AGAIN_URL}${n}` } });
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: retryView(2) },
+    { status: 200, body: retryView(3) }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  for (const n of [2, 3]) {
+    h.runNext();
+    await settle();
+    assert.equal(pop.opened[n - 2].w.closed, true, 'the failed page is over');
+    assert.match(h.text(), /Your card wasn't added/);
+    assert.match(h.text(), /asked for a passkey/);
+    assert.match(h.text(), /You haven't been charged/);
+    assert.doesNotMatch(h.text(), /Waiting for your card/);
+    assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
+    click(hostedLinks(h).filter((a) => a.textContent === 'Try adding a card again')[0]);
+    assert.deepEqual(pop.opened[n - 1].w.location.replaces, [`${AGAIN_URL}${n}`]);
+  }
+});
+
 test('card asked again on a phone: the wait on the first page gives way to the new button', async () => {
   const h = harness({ answers: [{ status: 200, body: view() }, { status: 200, body: againView() }] });
   h.start();
