@@ -77,3 +77,13 @@ export function requestedOption(query, title, brand, variants, options) {
   const result = evidence.assess(query, { title, brand, variants, options });
   return result?.choice ?? null;
 }
+
+// Complete siblings alone do not confirm a choice. See confirmable().
+export function confirmsOption(coverage, product) {
+  return coverage === "complete" && evidence.confirmable(product);
+}
+
+// The buyer named something this sole listing does not itself confirm.
+export function unconfirmedRequest(query, product, variant) {
+  return evidence.hasOptionRequest(query, product) && !evidence.listingAgrees(query, product, variant);
+}

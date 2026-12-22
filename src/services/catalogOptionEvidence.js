@@ -128,10 +128,10 @@ function request(query, product) {
 const unknown = () => ({ status: 'unknown', witnesses: [], choice: null });
 const absent = () => ({ status: 'not_requested', witnesses: [], choice: null });
 
-function assess(query, product) {
+function assess(query, product, limit = 100) {
   const req = request(query, product);
   const variants = product.variants;
-  if (!req || !Array.isArray(variants) || !variants.length || variants.length > 100) return null;
+  if (!req || !Array.isArray(variants) || !variants.length || variants.length > limit) return null;
   const ids = variants.map(v => v?.variant_id ?? v?.id).filter(id => id != null).map(String);
   if (new Set(ids).size !== ids.length) return unknown();
   if (product.coherent === false) return unknown();
@@ -235,6 +235,96 @@ function hasOptionRequest(query, product) {
   return Boolean(request(query, product)?.text);
 }
 
+// The provider's own list of an option's values, when it supplied one.
+function declaredValues(product) {
+  if (!Array.isArray(product?.options) || product.options.length > 8) return [];
+  return product.options.flatMap(o => Array.isArray(o?.values)
+    ? [{ name: role(o.name), values: o.values.slice(0, 250).map(v => clean(v?.label ?? v)).filter(Boolean) }] : []);
+}
+
+// Enough to call one row the buyer's option. A dropped axis such as Fit is
+// invisible unless the source names its options, and a listed value found on
+// no row proves that siblings are missing. Otherwise the row is only observed.
+function confirmable(product) {
+  if (!Array.isArray(product?.options) || !product.options.length || !Array.isArray(product.variants)) return false;
+  const rows = product.variants.map(optionsOf);
+  return declaredValues(product).every(({ name, values }) =>
+    values.every(value => rows.some(row => row.some(o => o.name === name && o.value === value))));
+}
+
+// Read `listed_options` from native search (backend services/seed_option_evidence.py):
+// every option the shop names, every value it lists, and each served row's own values.
+// Null unless the block is well formed and covers exactly the rows it arrived with.
+const MAX_COMBINATIONS = 1000;
+function listedOptions(product) {
+  const block = product?.listed_options;
+  const rows = product?.variants;
+  if (!block || typeof block !== 'object' || !Array.isArray(block.options) || !Array.isArray(rows) ||
+      !block.options.length || block.options.length > 3 || !rows.length || rows.length > 100 ||
+      !block.variants || typeof block.variants !== 'object' || Array.isArray(block.variants) ||
+      Object.keys(block.variants).length !== rows.length) return null;
+  const options = block.options.map(o => ({ name: o?.name, values: o?.values }));
+  if (!options.every(o => clean(o.name) && Array.isArray(o.values) && o.values.length > 0 && o.values.length <= 100 &&
+      o.values.every(clean)) || new Set(options.map(o => role(o.name))).size !== options.length) return null;
+  const variants = [];
+  for (const row of rows) {
+    // Every row needs its own id, and the list its own entry for it.
+    const id = row && typeof row === 'object' ? row.variant_id ?? row.id : null;
+    if (!(typeof id === 'string' && id) && !Number.isSafeInteger(id)) return null;
+    const values = Object.hasOwn(block.variants, String(id)) ? block.variants[String(id)] : null;
+    if (!Array.isArray(values) || values.length !== options.length ||
+        !values.every((value, i) => options[i].values.includes(value))) return null;
+    // The row may carry an option of its own. It must be one of these.
+    if (optionsOf(row).some(o => !values.some(value => clean(value) === o.value))) return null;
+    variants.push({ row, selected_options: options.map((o, i) => ({ name: o.name, value: values[i] })) });
+  }
+  if (new Set(variants.map(v => String(v.row.variant_id ?? v.row.id))).size !== rows.length) return null;
+  return { options, variants, allValuesSeen: block.all_values_seen === true };
+}
+
+// The served row the buyer's words name, or null. No sibling count is needed:
+// the words must still name that one row if the shop sold EVERY combination of
+// the values it lists. A row we never saw could then only be another one. The
+// result says which option was named. It never says another is not sold.
+function listedChoice(query, product) {
+  if (!product || product.variants_incomplete || product.complete === false || product.coherent === false) return null;
+  const listed = listedOptions(product);
+  if (!listed?.allValuesSeen) return null;
+  const total = listed.options.reduce((n, o) => n * o.values.length, 1);
+  if (total > MAX_COMBINATIONS) return null;
+  const facts = { title: product.title, brand: product.brand, model: product.model, options: listed.options };
+  const seen = assess(query, { ...facts, variants: listed.variants })?.choice;
+  if (!seen) return null;
+  const every = listed.options.reduce((rows, o) => rows.flatMap(row =>
+    o.values.map(value => [...row, { name: o.name, value }])), [[]]).map(selected_options => ({ selected_options }));
+  const only = assess(query, { ...facts, variants: every }, MAX_COMBINATIONS)?.choice;
+  if (!only || !only.selected_options.every((o, i) => o.value === seen.selected_options[i].value)) return null;
+  return { ...seen.row, selected_options: seen.selected_options };
+}
+
+// The row the buyer's words name, by the shop's own list or by a complete set
+// of rows, whatever its stock. Null when the words leave any doubt.
+function namedOption(query, product) {
+  if (!query || !product || !Array.isArray(product.variants)) return null;
+  const facts = { title: product.title || product.canonical_title || product.name,
+    brand: product.brand || product.vendor, model: product.model };
+  const listed = listedChoice(query, { ...product, ...facts });
+  if (listed) return product.variants.find(v => (v?.variant_id ?? v?.id) === (listed.variant_id ?? listed.id)) ?? null;
+  if (coverage(product, { native: true }) !== 'complete') return null;
+  return assess(query, { ...facts, variants: product.variants, options: product.options,
+    variant_count: product.variant_count, variants_page_info: product.variants_page_info })?.choice ?? null;
+}
+
+// Whether this listing's own values account for all of the buyer's extra
+// words. For display only. It is not a witness or a choice.
+function listingAgrees(query, product, variant) {
+  const req = request(query, product);
+  if (!req?.text) return Boolean(req?.whole);
+  const values = optionsOf(variant).filter(o => o.name && o.value && (!req.axis || o.name === req.axis))
+    .map(shownValue);
+  return values.length > 0 && readings(spoken(req.text), values).list.length > 0;
+}
+
 // Display is a negative test. A failed strict parse does not mean the
 // supplier contradicted a buyer. Compare only a named or recognizable
 // value with an option actually present on this listing. These spellings
@@ -251,6 +341,55 @@ const shoe = /^(?:(us|uk|eu) )?(\d+(?:\.\d+)?)$/;
 const displayColor = value => value.replace(/\bgrey\b/g, 'gray');
 const colors = /^(?:(?:dark|light|deep|pale|bright) )?(?:red|blue|green|black|white|gray|pink|yellow|purple|brown|orange|plum|berry|fig|gold|silver|cream|metallic|navy|beige|rose gold)$/;
 const formats = /^(?:\d+ pack|set of \d+|refill|deluxe sample)$/;
+// A row's or a listed value as the display checks compare it.
+const shownValue = o => o.name === 'number' && /^\d+$/.test(o.value)
+  ? { ...o, value: '#' + o.value } : { ...o, value: displayColor(o.value) };
+// The buyer's words as the display checks read them, with and without a
+// size or number label: "size m", "queen size", "no 5", but also "one size".
+function spoken(text) {
+  const base = displayColor(text.replace(/^(?:in (?:the )?|for )/, ''));
+  const head = base.replace(/^size (?=.)/, '').replace(/^(?:no\.?|number|shade) (?=#?\d+(?: |$))/, '');
+  return [...new Set([base, head, base.replace(/(.) size$/, '$1'), head.replace(/(.) size$/, '$1')])];
+}
+const sizeWords = { s: 'small', m: 'medium', l: 'large' };
+// The ways a buyer writes one value: "extra large", "2x large", "pack of 3",
+// "number 23" or "12 ounce". Display checks only, never evidence.
+function spellings(o) {
+  const { name, value } = o;
+  const out = new Set(forms(o));
+  if (name === 'number' && /^#\d+$/.test(value)) out.add(value.slice(1));
+  const size = sizeRole.test(name) && /^(?:(youth|petite|tall) )?(x{0,3})([sml])$/.exec(printedSize(value));
+  if (size && !(size[3] === 'm' && size[2])) {
+    const [, group, xs, letter] = size, base = sizeWords[letter], k = xs.length;
+    const words = !k ? [letter, base, ...(letter === 'm' ? ['med'] : [])] : [xs + letter, xs + '-' + base,
+      xs + ' ' + base, xs + base, 'extra '.repeat(k) + base, ...(k > 1 ? [k + 'x ' + base, k + 'x-' + base, k + 'x' + letter] : [])];
+    for (const w of words) out.add((group ? group + ' ' : '') + w);
+  }
+  const packed = /^(\d+) pack$/.exec(pack(value));
+  if (packed) for (const w of [packed[1] + ' pack', packed[1] + '-pack', packed[1] + ' packs', 'pack of ' + packed[1]]) out.add(w);
+  if (measuredRole.test(name)) {
+    for (const [n, unit] of measurePair(value)) if (/oz$/.test(unit)) { out.add(n + ' ounce'); out.add(n + ' ounces'); }
+  }
+  return out;
+}
+// Every way to read all of one of the texts as whole values, at most one per
+// option name. Stops at two readings; `complete` is false when it ran out of steps.
+function readings(texts, choices) {
+  const found = new Map(), words = choices.map(c => [c, [...spellings(c)]]);
+  let budget = 2000;
+  const walk = (rest, used, picked) => {
+    if (--budget < 0 || found.size > 1) return;
+    if (!rest) { found.set(picked.map(c => c.name + '=' + c.value).sort().join('|'), picked); return; }
+    for (const [c, ws] of words) {
+      if (used.includes(c.name)) continue;
+      for (const w of ws) {
+        if (rest === w || rest.startsWith(w + ' ')) walk(rest.slice(w.length).trimStart(), [...used, c.name], [...picked, { ...c, word: w }]);
+      }
+    }
+  };
+  for (const text of texts) walk(text, [], []);
+  return { list: [...found.values()], complete: budget >= 0 };
+}
 
 function listingConflict(query, product, variant) {
   const req = request(query, product);
@@ -264,13 +403,34 @@ function listingConflict(query, product, variant) {
   // Peel off complete, agreeing values before examining a second axis.
   // A partial name such as "Large" inside "X-Large" is never consumed.
   // The request is respelled whatever it names, so respell every value too.
-  const options = values.map(o => {
-    if (o.name === 'number' && /^\d+$/.test(o.value)) return { ...o, value: '#' + o.value };
-    return { ...o, value: displayColor(o.value) };
-  });
+  const options = values.map(shownValue);
   const scoped = req.axis ? options.filter(o => o.name === req.axis) : options;
   const parsed = consume(text, scoped);
   if (!parsed.rest || parsed.overlap) return false;
+  // The provider lists another value, and the whole request reads as it.
+  // No vocabulary: any color, scent or size the seller names is recognized.
+  // Only a whole reading counts: "extra large" ends with "large", "cal king"
+  // with "king", and "number 23" with the row's own "23".
+  const listed = declaredValues(product);
+  if (listed.length) {
+    const choices = new Map();
+    for (const o of scoped) {
+      choices.set(o.name + '=' + o.value, o);
+      for (const { name, values: listedValues } of listed) {
+        if (name !== o.name) continue;
+        for (const raw of listedValues) {
+          const v = shownValue({ name, value: raw });
+          if (!choices.has(name + '=' + v.value)) choices.set(name + '=' + v.value, v);
+        }
+      }
+    }
+    const { list, complete } = readings(spoken(text), [...choices.values()]);
+    if (complete && list.length === 1 && list[0].some(c => {
+      const own = scoped.find(o => o.name === c.name);
+      return c.value !== own.value && !spellings(own).has(c.value) && !spellings(c).has(own.value) &&
+        !ambiguousValue(c.word, own);
+    })) return true;
+  }
   text = parsed.rest;
   // A matching trailing dimension must not mask an earlier mismatch
   // ("White L" against Black / L). Require a whole, separate value.
@@ -330,4 +490,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, coverage, hasOptionRequest, listingConflict };
+module.exports = { assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };

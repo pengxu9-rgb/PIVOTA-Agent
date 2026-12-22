@@ -582,7 +582,7 @@ test('both partner doors count observed and proven leads separately after dedupl
       const v = catalogVariant(11000+n,'store'+(n === 3 ? 1 : n)+'.example.com',{title:'Plum'});
       v.options = [{name:'Shade',label:'Plum'}];
       if (n === 3) v.url = 'https://store1.example.com/products/item-11001';
-      return {...catalogProduct(n,[v],'Lip Tint'), ...(n === 1 ? {variant_count:1} : {})};
+      return {...catalogProduct(n,[v],'Lip Tint'), ...(n === 1 ? {variant_count:1, options:[{name:'Shade',values:[{label:'Plum'}]}]} : {})};
     });
     const {view,cap} = buildView({dialect,search:realClient(products).search});
     const out = await view.callTool('search_catalog', dialect === 'mcp'

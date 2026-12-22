@@ -196,7 +196,7 @@ for (const on of [false, true]) test("legacy scorer gap inventory, general searc
 });
 
 const shades = () => ({ ...productOf({ title, rows: { v1: { Color: "Fig" }, v2: { Color: "Plum" } } }),
-  variant_count: 2 });
+  options: [{ name: "Color", values: [{ label: "Fig" }, { label: "Plum" }] }], variant_count: 2 });
 const args = { query: title, market, page_size: 5 };
 const context = () => ({ auth_mode: "api_key", agent_id: agent });
 const authorize = async (_, [domains]) => ({ rows: domains.map((_, i) => ({ n: i + 1, allowed: true })) });
