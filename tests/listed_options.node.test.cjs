@@ -214,3 +214,39 @@ test('only the named variant and its own single offer move onto a capped card', 
   assert.deepEqual(ids(cappedVariants(query, without(served('over_the_display_cap')), 8, 3).variants),
     ids(row.variants.slice(0, 8)));
 });
+
+test('a missing row or a list keyed by no row names nothing, and throws nowhere', () => {
+  const query = 'Harbor Tee Shade 13 M';
+  // Each keeps one list entry per row, so only the row check can catch it.
+  const rekey = (row, key) => {
+    const listed = row.listed_options.variants, id = row.variants[3].variant_id;
+    listed[key] = listed[id];
+    delete listed[id];
+  };
+  const broken = [
+    row => { rekey(row, 'undefined'); row.variants[3] = null; },
+    row => { rekey(row, 'null'); row.variants[3] = null; },
+    row => { rekey(row, 'undefined'); delete row.variants[3].variant_id; },
+    row => { rekey(row, ''); row.variants[3] = { variant_id: '' }; },
+    row => { rekey(row, '[object Object]'); row.variants[3] = { variant_id: {} }; },
+    row => { rekey(row, 'v'); row.variants[3] = 'v'; },
+    row => { rekey(row, 'constructor'); row.variants[3] = { variant_id: 'constructor' }; delete row.listed_options.variants.constructor; },
+  ];
+  for (const [i, damage] of broken.entries()) {
+    const row = served('over_the_display_cap');
+    damage(row);
+    assert.equal(evidence.listedOptions(row), null, i);
+    assert.equal(evidence.listedChoice(query, row), null, i);
+    assert.equal(evidence.namedOption(query, row), null, i);
+    assert.notEqual(decide(query, row), 'named', i);
+    const projected = { variants: row.variants.slice(0, 8) };
+    retainListedOptions(row, projected);
+    assert.deepEqual(projected.variants, row.variants.slice(0, 8), i);
+    assert.deepEqual(cappedVariants(query, row, 8, 3).variants, row.variants.slice(0, 8), i);
+  }
+  // A numeric id is read as the list's key.
+  const numeric = served('over_the_display_cap');
+  numeric.variants.forEach(v => { v.variant_id = Number(v.variant_id); });
+  numeric.offers.forEach(o => { o.variant_id = Number(o.variant_id); });
+  assert.equal(evidence.listedChoice(query, numeric)?.variant_id, 41000000000026);
+});

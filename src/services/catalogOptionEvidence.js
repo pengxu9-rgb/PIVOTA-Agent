@@ -268,15 +268,17 @@ function listedOptions(product) {
       o.values.every(clean)) || new Set(options.map(o => role(o.name))).size !== options.length) return null;
   const variants = [];
   for (const row of rows) {
-    const id = row?.variant_id ?? row?.id;
-    const values = block.variants[id];
+    // Every row needs its own id, and the list its own entry for it.
+    const id = row && typeof row === 'object' ? row.variant_id ?? row.id : null;
+    if (!(typeof id === 'string' && id) && !Number.isSafeInteger(id)) return null;
+    const values = Object.hasOwn(block.variants, String(id)) ? block.variants[String(id)] : null;
     if (!Array.isArray(values) || values.length !== options.length ||
         !values.every((value, i) => options[i].values.includes(value))) return null;
     // The row may carry an option of its own. It must be one of these.
     if (optionsOf(row).some(o => !values.some(value => clean(value) === o.value))) return null;
     variants.push({ row, selected_options: options.map((o, i) => ({ name: o.name, value: values[i] })) });
   }
-  if (new Set(variants.map(v => v.row.variant_id ?? v.row.id)).size !== rows.length) return null;
+  if (new Set(variants.map(v => String(v.row.variant_id ?? v.row.id))).size !== rows.length) return null;
   return { options, variants, allValuesSeen: block.all_values_seen === true };
 }
 
@@ -307,7 +309,7 @@ function namedOption(query, product) {
   const facts = { title: product.title || product.canonical_title || product.name,
     brand: product.brand || product.vendor, model: product.model };
   const listed = listedChoice(query, { ...product, ...facts });
-  if (listed) return product.variants.find(v => (v.variant_id ?? v.id) === (listed.variant_id ?? listed.id)) ?? null;
+  if (listed) return product.variants.find(v => (v?.variant_id ?? v?.id) === (listed.variant_id ?? listed.id)) ?? null;
   if (coverage(product, { native: true }) !== 'complete') return null;
   return assess(query, { ...facts, variants: product.variants, options: product.options,
     variant_count: product.variant_count, variants_page_info: product.variants_page_info })?.choice ?? null;
