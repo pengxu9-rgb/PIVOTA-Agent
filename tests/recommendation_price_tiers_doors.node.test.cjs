@@ -22,6 +22,7 @@ const { spawn } = require('node:child_process');
 const MAIN = require('./fixtures/price_tiers_doors_main.json');
 const { revertLineQuantityMaximumEdit, revertIdempotencyKeyDescriptionEdits, revertDuplicateLinesDescriptionEdits, DUPLICATE_LINES_SENTENCE } = require('./_support/lineQuantityMaximumSchemaEdit.cjs');
 const { revertAfterSalesToolListEdit } = require('./_support/afterSalesToolListEdit.cjs');
+const { revertPhoneFormatEdits } = require('./_support/phoneFormatSchemaEdit.cjs');
 const CHILD = path.join(__dirname, '_support', 'priceTiersDoorsChild.cjs');
 const NEW_FLAGS = ['LIST_ROW_PRICE_AS_OF', 'PRICE_STALENESS_DEMOTE', 'UCP_LIVE_SEARCH_READ_TOP_K', 'UCP_LIVE_SEARCH_READ_BUDGET_MS'];
 const ALL_FLAGS = [...NEW_FLAGS, 'DOOR_CACHE_PRICE_FRESHNESS_CAP', 'RELGRAPH_CANDIDATE_PRICE_CHECKED_AT',
@@ -88,7 +89,14 @@ test.before(async () => {
   // with the answer captured on main, so any OTHER change to a tool list still fails here. That both doors do
   // publish them is asserted in the first test, so the reversal cannot pass by finding nothing. Before those, the native
   // list gets back request_after_sales, which it no longer lists (tests/_support/afterSalesToolListEdit.cjs).
+  // Last, the phone format on the UCP checkout's two phone descriptions (tests/_support/phoneFormatSchemaEdit.cjs) is
+  // reversed in EVERY answer, and counted, so the first test can say it is in the UCP list and nowhere else.
   for (const cases of Object.values(R)) {
+    for (const c of Object.values(cases)) {
+      const phones = revertPhoneFormatEdits(c.body);
+      c.phone_format_edits = phones.found;
+      if (phones.body !== c.body) { c.body = phones.body; c.sha256 = sha(phones.body); }
+    }
     for (const name of TOOL_LISTS) {
       const c = cases[name];
       const listed = await revertAfterSalesToolListEdit(c.body);
@@ -109,6 +117,7 @@ test('DEFAULTS: every answer byte-identical to origin/main, search read unset / 
   for (const combo of ['base', 'search_shadow', 'search_enforce', 'prod_like']) {
     assert.deepEqual(shas(R[combo]), MAIN.combos[combo], `${combo}: byte-identical to origin/main`);
     for (const c of Object.values(R[combo])) assert.equal(c.status, 200);
+    for (const [name, c] of Object.entries(R[combo])) assert.deepEqual(c.phone_format_edits, name === 'ucp_tools_list' ? [2, 2] : [0, 0], `${combo} ${name}: phone format`);
     for (const name of TOOL_LISTS) assert.equal(R[combo][name].shared_bounds_published, true, `${combo} ${name}: publishes the shared bounds`);
     for (const name of TOOL_LISTS) assert.equal(R[combo][name].after_sales_unlisted, name === 'mcp_tools_list' ? true : undefined, `${combo} ${name}: request_after_sales`);
     for (const name of TOOL_LISTS) {
