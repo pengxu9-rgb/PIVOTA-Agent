@@ -1820,6 +1820,15 @@
             waiting: 'Waiting for your card…',
           }));
         }
+        if (view.card_retry) {
+          return assurance(view, actionCard(view, {
+            title: "Your card wasn't added",
+            body: "The secure page couldn't finish adding it. Try again, and if you're asked for a passkey, create one or use the one on your device.",
+            note: "You haven't been charged.",
+            button: 'Try adding a card again',
+            waiting: 'Waiting for your card…',
+          }));
+        }
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
@@ -2181,12 +2190,13 @@
   }
 
   /**
-   * The card page the buyer finished is followed by ANOTHER one (`card_again`: their Mastercard, once more). That first
-   * page is over: its window is closed and the wait on it ends, so the page is seen, says why, and offers the new one by
-   * its button. Once per address: the wait on the new page, once opened, is left alone.
+   * The card page the buyer finished is followed by ANOTHER one (`card_again`: their Mastercard, once more;
+   * `card_retry`: the card was not added). That first page is over: its window is closed and the wait on it ends, so the
+   * page is seen, says why, and offers the new one by its button. Once per address: the wait on the new page, once
+   * opened, is left alone.
    */
   function cardAskedAgain(view) {
-    if (!view.card_again || !view.action || ui.cardAgainUrl === view.action.url) return;
+    if (!(view.card_again || view.card_retry) || !view.action || ui.cardAgainUrl === view.action.url) return;
     ui.cardAgainUrl = view.action.url;
     if (ui.waitingKind === 'card_binding') ui.waitingKind = null;
     if (ui.popup && ui.popupKind === 'card_binding' && ui.popupUrl !== view.action.url) closeHostedPopup();
