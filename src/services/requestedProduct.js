@@ -7,7 +7,7 @@
 // place. So find the product word of the request, and require the listing to be that kind of product with every
 // other describing word of the request beside it: "Door Mat for Yoga Studio" is a door mat.
 const { same, sharedProductLength } = require('./catalogSubject');
-const { modelAfterFor, isAnotherModel } = require('./requestedModel');
+const { modelIn, modelAfterFor, isAnotherModel } = require('./requestedModel');
 const { isAnotherSize, withoutSizes } = require('./requestedSize');
 
 const MAX_TEXT = 512;
@@ -63,6 +63,8 @@ const LINK = /^(?:for|fits|compatible|with|without|under|below|over|around|from|
 const PET = /^(?:pets?|dogs?|puppy|puppies|cats?|kittens?)$/;
 // A toy, a picture or a spare part of the thing.
 const NOT_THE_THING = /^(?:toys?|dolls?|dollhouse|pretend|miniature|replica|diecast|look|costume|posters?|stickers?|decals?|replacement|spare)$/;
+const SPARE = /^(?:replacement|spare)$/;
+const FOR = /^(?:for|fits|compatible)$/;
 const ALIAS = new Map([['grey', 'gray'], ['bluetooth', 'wireless'], ['mens', 'men'], ['womens', 'women'],
   ['colour', 'color'], ['colours', 'colors'], ['outdoors', 'outdoor'], ['indoors', 'indoor']]);
 
@@ -111,7 +113,10 @@ function requestedProduct(query) {
   const { name, container } = productOf(main);
   const product = name.at(-1);
   if (!product || GENERIC.has(product)) return null;
-  return { all, main, name, container, details: detailsOf(after), positions: positionsIn(all) };
+  const details = detailsOf(after);
+  // Asks for something that goes with a certain thing, without saying "replacement": "zentro v8 filter", "filter for coffee maker".
+  const isPart = !all.some(w => SPARE.test(w)) && (Boolean(modelIn(name.slice(0, -1), optional)) || (details.length > 0 && after.some(w => FOR.test(w))));
+  return { all, main, name, container, details, isPart, positions: positionsIn(all) };
 }
 
 function phrased(text) {
@@ -166,7 +171,7 @@ function readTitle(title, brand) {
   const named = parts.find(({ main }) => productOf(main).name.length && !isBrand(main));
   if (!named) return null;
   const inMaterial = named.after[0] === 'in' ? splitAtLink(named.after).main : [];
-  return { listed: named.main, apart: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flatMap(notColor) };
+  return { listed: named.main, isForSomething: FOR.test(named.after[0] || ''), apart: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flatMap(notColor) };
 }
 
 // "Wood Color" and "Color: Wood" are colors, not wood. In "Leather Brown Color" the color is brown.
@@ -184,6 +189,12 @@ function saidApart(word, apart, titleWords, request) {
   return group ? !said.some(w => group.all.has(w) && !request.all.includes(w)) : FEATURES.has(word);
 }
 
+// "Replacement Filter for Zentro V8" and "Filter Replacement for Zentro V8" are a filter, but "Zentro V8 Vacuum - Replacement
+// Filter" and "Zentro V8 Vacuum Replacement" are not a vacuum.
+function withoutSpare({ listed, isForSomething }) {
+  return isForSomething || !SPARE.test(listed.at(-1)) ? listed.filter(w => !SPARE.test(w)) : listed;
+}
+
 // "Garden Trowel and Fork Set" has a garden trowel in it. With more after "and" ("Sea Salt and Pepper Grinder Set"),
 // the last word can belong to both.
 function firstOfSet(listed) {
@@ -199,16 +210,17 @@ function namesRequestedProduct(query, row) {
   const brand = typeof brandText === 'string' ? words(brandText) : [];
   const read = readTitle(title, brand);
   if (!read) return false;
-  let { listed } = read;
+  const titleWords = words(title);
+  let listed = request.isPart ? withoutSpare(read) : read.listed;
+  const isSpareOf = listed.length < read.listed.length;
   const sharedWith = name => (same(name.at(-1), request.name.at(-1)) ? 1 : sharedProductLength(request.name, name));
   let shared = sharedWith(productOf(listed).name);
   const first = !shared && request.name.length > 1 && firstOfSet(listed);
   if (first) [listed, shared] = [first, sharedWith(first)];
   if (!shared) return false;
 
-  const titleWords = words(title);
   const has = (list, word) => list.some(w => same(w, word));
-  if (titleWords.some(w => NOT_THE_THING.test(w) && !has(request.all, w))) return false;
+  if (titleWords.some(w => NOT_THE_THING.test(w) && !has(request.all, w) && !(isSpareOf && SPARE.test(w)))) return false;
   if (request.container && !titleWords.some(w => CONTAINER.test(w))) return false;
   if (titleWords.some(w => PET.test(w)) && !request.all.some(w => PET.test(w))) return false;
   const placed = titleWords.filter(w => !ARTICLE.test(w));
@@ -234,7 +246,7 @@ function namesRequestedProduct(query, row) {
   const end = request.name.length;
   const isProduct = list => {
     const { main } = splitAtLink(words(withoutSizes(list.join(' '))));
-    return main.join(' ') === listed.join(' ') || main.every(describes);
+    return (isSpareOf ? main.filter(w => !SPARE.test(w)) : main).join(' ') === listed.join(' ') || main.every(describes);
   };
   const model = modelAfterFor(askedText, request.name.slice(0, end - shared), optional, titleText, isProduct);
   return request.all.every((w, i, list) => !isOption(w) || says(w, i, list)) &&
