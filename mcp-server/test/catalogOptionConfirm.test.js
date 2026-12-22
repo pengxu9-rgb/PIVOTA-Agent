@@ -118,6 +118,10 @@ test("the buyer's own spelling of this row keeps its price; only another whole l
     ["Tee", { Color: "Black", Size: "XL" }, { Color: ["Black", "White"], Size: ["L", "XL"] },
       ["black extra large", "black x large", "xl black"], [], ["white xl", "white extra large", "black large"]],
     ["Ring", { Color: "Rose Gold" }, { Color: ["Rose", "Gold", "Rose Gold"] }, ["rose gold"], ["gold rose"], ["rose", "gold"]],
+    // Values are whole words, two readings are no reading, and "large" may mean "Large Jar".
+    ["Tee", { Color: "Black", Size: "L" }, { Color: ["Black", "Red"], Size: ["S", "L"] }, ["black l"], ["reds"], ["red s", "red"]],
+    ["Sheet Set", { Size: "Queen" }, { Size: ["Queen", "Queen Size", "King"] }, ["queen size", "queen"], [], ["king"]],
+    ["Candle", { Size: "Large Jar" }, { Size: ["Large", "Large Jar"] }, ["large jar"], ["large"], []],
     ["Hat", { Size: "One Size" }, { Size: ["One Size"] }, ["one size", "in one size", "size one size"], ["one"], []],
     ["Tee", { Size: "One Size" }, { Size: ["One Size", "Plus Size"] }, ["one size"], [], ["plus size", "size plus size"]],
     ["Phone Case", { Model: "iPhone 15 Pro" }, { Model: ["iPhone 15", "iPhone 15 Pro"] }, ["for iphone 15 pro"], [],
@@ -185,4 +189,15 @@ test("removing evidence never adds a confirmed match", () => {
     }
   }
   assert.ok(confirmed > 500, "the property must exercise real matches: " + confirmed);
+});
+
+test("reading a request that matches nothing stops early, however many values are listed", { timeout: 5000 }, () => {
+  const axes = Array.from({ length: 8 }, (_, i) => "Axis " + i);
+  const product = { title: "Tee", brand: "Studio",
+    options: axes.map(name => ({ name, values: Array.from({ length: 12 }, (_, k) => ({ label: Array(k + 1).fill("x").join(" ") })) })),
+    variants: [{ id: "v1", options: axes.map((name, i) => ({ name, label: "own " + i })) }] };
+  const started = Date.now();
+  assert.equal(evidence.listingConflict("Tee " + Array(10).fill("x").join(" ") + " y", product, product.variants[0]), false);
+  assert.equal(evidence.listingAgrees("Tee x y", product, product.variants[0]), false);
+  assert.ok(Date.now() - started < 1000, "took " + (Date.now() - started) + " ms");
 });
