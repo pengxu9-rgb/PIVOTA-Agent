@@ -1032,7 +1032,7 @@ test('registered purchase client sees the complete flat URL contract without cha
 
 test('approved storefront link previews and starts keep the exact URL and policy without a catalog call', async t => {
   const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
-  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/products/profile-sneaker/',
+  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/en-us/collections/shoes/products/profile-sneaker/',
     '/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
     '/catalog/product/fresh-shade.html', '/shade/p', '/shop/beauty/serum', '/beauty/serum.html'];
   for (const path of paths) {
@@ -1380,14 +1380,16 @@ test('verification reasons survive prepare and start without echoing untrusted b
         state[key] = [409, payload];
         const failure = await error(name, args);
         assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
-        assert.equal(failure.detail.verification_reason, verification_reason);
+        // The buyer already named the exact item, so prepare never answers that several match it.
+        const known = key === 'prepare' && verification_reason === 'product_ambiguous' ? 'checkout_unverified' : verification_reason;
+        assert.equal(failure.detail.verification_reason, known);
         assert.equal(failure.detail.verified, false);
         assert.equal(failure.detail.can_start_purchase, false);
         assert.ok(failure.detail.suggestion);
         const actions = failure.detail.next_actions;
-        if (verification_reason === 'out_of_stock') {
+        if (known === 'out_of_stock') {
           assert.deepEqual(actions, ['choose_variant', 'find_other_sellers']);
-        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(verification_reason)) {
+        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(known)) {
           assert.deepEqual(actions, ['choose_variant', 'ask_product_link']);
         } else if (verification_reason.startsWith('store_') || verification_reason === 'price_unverified') {
           assert.deepEqual(actions, ['retry_after', 'find_other_sellers']);

@@ -23,13 +23,14 @@ const refused = (raw, opts) => {
 };
 
 test('the shapes a buyer pastes all name the same Shopify product', () => {
-  for (const [raw, variant_id, moved] of [
+  for (const [raw, variant_id, moved, shopify_only = moved] of [
     [PDP, null, false], [PDP + '?', null, false], [PDP + '#', null, false],
     [PDP + '?variant=41234567890123', '41234567890123', false],
     [PDP + '?variant=111&variant=111#variant=111', '111', false],
-    [PDP + '?utm_source=chat.example&utm_medium=referral&gclid=a_b-c&_pos=1&_sid=9f&_ss=r', null, false],
+    [PDP + '?utm_source=chat.example&utm_medium=referral&gclid=a_b-c&_pos=1&_sid=9f&_ss=r', null, false, true],
+    [PDP + '?UTM_SOURCE=x&Gclid=1&utm_' + 'a'.repeat(40) + '=1', null, false],
     [PDP + '?utm_content=%7Bcreative%7D&srsltid=Af:x~y&gad_source=1&gbraid=0A&hsa_acc=12', null, false],
-    [PDP + '?country=US&currency=USD&variant=7', '7', false],
+    [PDP + '?country=US&currency=USD&variant=7', '7', false, true],
     [PDP + '#reviews', null, false], [PDP + '#:~:text=Glow%20serum', null, false],
     ['https://shop.example/collections/face/products/glow-serum', null, true],
     ['https://shop.example/en-us/products/Glow-Serum/?variant=7&fbclid=x', '7', true],
@@ -37,7 +38,7 @@ test('the shapes a buyer pastes all name the same Shopify product', () => {
     ['https://shop.example/en/products/glow-serum', null, true],
     ['https://shop.example/us/products/glow-serum', null, true],
     ['HTTPS://Shop.Example/products/glow-serum', null, false],
-  ]) assert.deepEqual(ok(raw), { host: 'shop.example', product_url: PDP, variant_id, moved }, raw);
+  ]) assert.deepEqual(ok(raw), { host: 'shop.example', product_url: PDP, variant_id, moved, shopify_only }, raw);
   assert.equal(ok('https://www.shop.example/products/x').host, 'www.shop.example');
   // Without a prefix the path is kept as given: other platforms use this route and their paths are literal.
   for (const path of ['/products/Glow', '/products/glow/']) assert.equal(ok('https://shop.example' + path).product_url, 'https://shop.example' + path);
@@ -45,7 +46,7 @@ test('the shapes a buyer pastes all name the same Shopify product', () => {
 
 test('any other storefront page keeps its literal path and loses only tracking', () => {
   for (const url of [PAGE, 'https://shop.example/Seed-Tray/', 'https://shop.example/product-page/seed-tray', 'https://shop.example/p/111']) {
-    assert.deepEqual(ok(url + '?utm_source=x&mc_cid=1&_ga=2.1#description'), { host: 'shop.example', product_url: url, variant_id: null, moved: false });
+    assert.deepEqual(ok(url + '?utm_source=x&mc_cid=1&_ga=2.1#description'), { host: 'shop.example', product_url: url, variant_id: null, moved: false, shopify_only: false });
   }
   // `variant` is a Shopify field. Elsewhere it is known only when it repeats the ID beside it.
   assert.equal(refused(PAGE + '?variant=7'), 'link_unknown_parameter');
@@ -55,9 +56,9 @@ test('any other storefront page keeps its literal path and loses only tracking',
 });
 
 test('a field that may choose an item is never dropped, and look-alikes are not tracking', () => {
-  for (const suffix of ['?cid=ABC123', '?color=blue', '?sku=9', '?size=M&utm_source=x', '?UTM_SOURCE=x', '?utm_=x', '?%67clid=x',
+  for (const suffix of ['?cid=ABC123', '?color=blue', '?sku=9', '?size=M&utm_source=x', '?utm_source=a;color=red', '?gclid=1?variant=8', '?utm_=x', '?%67clid=x',
     '?variant', '?variant=', '?variant=Sku-1', '?variant=0111', '?variant=111;variant=112', '?%76ariant=1', '?selling_plan=7',
-    '?view=quick', '#color=blue', '#/26-size-s', '#blue', '#cart', '#reviews&size=M', '?country', '?token=private']) {
+    '?view=quick', '#color=blue', '#/26-size-s', '#blue', '#cart', '#reviews&size=M', '?country', '?token=private', '?utm_source=x;', '?_POS=1', '?_pos=1;variant=8']) {
     assert.match(refused(PDP + suffix), /^link_(unknown_parameter|market_conflict)$/, suffix);
     assert.match(refused(PAGE + suffix), /^link_unknown_parameter$/, suffix);
   }
@@ -74,6 +75,11 @@ test('two different options, or two different markets, are a conflict and never 
   }
   assert.equal(ok('https://shop.example/en-ca/products/x?country=CA&currency=CAD', { market: 'CA' }).product_url, 'https://shop.example/products/x');
   assert.equal(refused('https://shop.example/en-us/products/x', { market: 'CA' }), 'link_market_conflict');
+  // `/de/` is German or Germany. The buyer's named market settles it, and an unnamed one is never assumed.
+  for (const code of ['de', 'fr', 'es', 'it', 'nl', 'pl', 'pt', 'fi', 'no', 'tr', 'th', 'id', 'ro', 'hu']) {
+    assert.equal(refused('https://shop.example/' + code + '/products/x'), 'link_market_conflict', code);
+    assert.equal(ok('https://shop.example/' + code + '/products/x', { market: 'US' }).product_url, 'https://shop.example/products/x');
+  }
   for (const market of ['GB', 'us', '', null, 7, 'constructor']) assert.equal(refused(PDP + '?currency=USD', { market }), 'link_market_conflict');
 });
 
@@ -82,6 +88,12 @@ test('a dropped prefix is a Shopify rule, so it never carries another platform\'
     assert.equal(refused('https://shop.example' + path, { variantId: 'SKU-1' }), 'link_unsupported_path');
     assert.equal(ok('https://shop.example' + path, { variantId: '7' }).moved, true);
   }
+  // The same holds for Shopify's own fields, on a path that other platforms use too.
+  for (const field of ['ref=red', '_pos=1', 'country=US', 'currency=USD']) {
+    assert.equal(refused(PDP + '?' + field, { variantId: 'SKU-1' }), 'link_unknown_parameter');
+    assert.equal(ok(PDP + '?' + field, { variantId: '7' }).shopify_only, true);
+  }
+  assert.equal(ok(PDP + '?utm_source=x', { variantId: 'SKU-1' }).shopify_only, false);
 });
 
 test('only one product page on a plain https host', () => {
@@ -121,7 +133,8 @@ async function fixture(t, overrides = {}) {
     authHeaders: () => (state.hosted ? hostedAuth : partnerAuth), baseUrl: 'https://backend.example', logger: { warn() {}, info() {} },
     fetchImpl: async (url, request) => {
       state.calls.push(JSON.parse(request.body));
-      return { status: state.reply[0], text: async () => JSON.stringify(state.reply[1]) };
+      const [status, body] = typeof state.reply === 'function' ? state.reply(state.calls.at(-1)) : state.reply;
+      return { status, text: async () => JSON.stringify(body) };
     },
   });
   const never = async () => { throw new Error('no catalog, no direct store read'); };
@@ -156,13 +169,14 @@ test('a pasted link is read at the product address, with the variant the link st
 
 test('an unusable link is answered with its own reason, before any store or backend request', async t => {
   const { state, call, error } = await fixture(t);
-  for (const [product_url, reason, variant_id] of [
+  for (const [product_url, reason, variant_id, namedMarketSettles] of [
     [PAGE + '?cid=ABC123', 'link_unknown_parameter'], ['https://shop.example/en-ca/products/x', 'link_market_conflict'],
-    [PDP + '?variant=7', 'link_variant_conflict', '8'], ['https://shop.example/cart', 'link_unsupported_path'], ['http://shop.example/products/x', 'link_invalid_url'],
+    [PDP + '?variant=7', 'link_variant_conflict', '8'], ['https://shop.example/de/products/x', 'link_market_conflict', undefined, true],
+    ['https://shop.example/cart', 'link_unsupported_path'], ['http://shop.example/products/x', 'link_invalid_url'],
   ]) {
     const args = { product_url, ...(variant_id ? { variant_id } : {}) };
     assert.deepEqual(await call(READ, args), { readable: false, ...NOT_CHECKED, reason, message: linkMessage(reason) });
-    for (const hosted of [false, true]) {
+    for (const hosted of namedMarketSettles ? [] : [false, true]) {
       state.hosted = hosted;
       const refusal = await error('prepare_purchase', { ...base, ...args });
       assert.equal(refusal.code, 'INVALID_ARGUMENTS');
@@ -200,6 +214,7 @@ test('an options answer is all or nothing, and never answers a read that named a
     { variants: Array.from({ length: 51 }, (_, i) => variant(String(i + 1), 100)) },
     ...[{ variant_id: 'SKU-1' }, { variant_id: 8 }, { unit_price_minor: 0 }, { unit_price_minor: 1.5 }, { currency: 'CAD' }, { available: 1 },
       { options: [{ name: 'Shade' }] }, { options: null }, { variant_title: '' }, { variant_title: 'a\nb' }, { selected: true },
+      { variant_title: '<b>8</b>' }, { options: [{ name: 'Shade', value: 'see https://evil.example' }] }, { options: [{ name: '<i>', value: '8' }] },
     ].map(over => ({ variants: [variant('7', 1234), variant('8', 1500, over)] })),
   ];
   for (const over of bad) {
@@ -229,17 +244,98 @@ test('a SKU the store sells under its own ID comes back with the ID that prepare
   }
 });
 
-test('an address with its prefix dropped is trusted only for a store proven to be Shopify', async t => {
+test('what only Shopify ignores is dropped only for a store proven to be Shopify', async t => {
   const { state, call, error } = await fixture(t);
   const product_url = 'https://shop.example/en-us/products/glow-serum';
-  state.reply = [200, { product_read: item({ source: 'structured_page', variant_id: 'SKU-1' }) }];
-  assert.equal((await call(READ, { product_url })).reason, 'link_unsupported_path');
+  for (const [source, variant_id, moved, tracked] of [['shopify', '7', true, true], ['ucp', '7', true, true], ['ucp', 'SKU-1', false, false],
+    ['structured_page', '7', false, false], ['structured_page', 'SKU-1', false, false]]) {
+    state.reply = [200, { product_read: item({ source, variant_id }) }];
+    const label = source + ' ' + variant_id;
+    assert.equal((await call(READ, { product_url })).reason, moved ? undefined : 'link_unsupported_path', label);
+    assert.equal((await call(READ, { product_url: PDP + '?ref=red' })).reason, tracked ? undefined : 'link_unknown_parameter', label);
+    assert.equal((await call(READ, { product_url: PDP + '?utm_source=x' })).readable, true, label);
+    // The caller's own exact native ID needs no other proof when the address itself was not changed.
+    if (variant_id === '7') assert.equal((await call(READ, { product_url: PDP + '?ref=red', variant_id })).readable, true, label);
+  }
   const page = { storefront_page: true, ...base, market: 'US', currency: 'USD', product_name: 'Glow',
     variants: [{ ...variant('SKU-1', 1234), variant_title: null, options: [] }] };
   delete page.market_country;
   state.reply = [200, { execution_rail: 'a2a', options: page }];
   assert.equal((await call('prepare_purchase', { product_url: PDP + '?utm_source=x' })).status, 'selection_required');
-  assert.equal((await error('prepare_purchase', { product_url })).code, 'MERCHANT_UNAVAILABLE');
+  for (const url of [product_url, PDP + '?_pos=1']) {
+    const refusal = await error('prepare_purchase', { product_url: url });
+    assert.equal(refusal.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(refusal.detail.verification_reason, 'product_url_mismatch');
+  }
+});
+
+const chosen = over => ({ execution_rail: 'a2a', selection: { merchant_domain: 'shop.example', market: 'US', currency: 'USD', unit_price_minor: 1234,
+  quantity: 1, product_key: 'p', variant_key: 'v', variant_id: '7', product_name: 'Glow Serum', variant_title: 'Shade 7', item_source: 'cart_link', ...over } });
+const refusedByStore = verification_reason => [409, { error: 'row_variant_unverified', ...(verification_reason ? { verification_reason } : {}) }];
+
+test('an exact link with a prefix is asked as sent, and once more at the product address only when that has no answer', async t => {
+  const { state, call, error } = await fixture(t);
+  const literal = 'https://shop.example/en-us/collections/face/products/glow-serum';
+  const prepare = { ...base, product_url: literal + '?utm_source=x', variant_id: '7' };
+  const sent = () => state.calls.splice(0).map(c => c.product_url);
+
+  // The indexed lane knows the seller's row at this very address: one request, and the answer adds nothing.
+  state.reply = [200, chosen()];
+  assert.ok(!Object.hasOwn(await call('prepare_purchase', prepare), 'product_url'));
+  assert.deepEqual(sent(), [literal]);
+
+  // The live lane refuses the prefix unseen. The product's own address answers, with Shopify's own list as proof.
+  state.reply = c => (c.product_url === literal ? refusedByStore() : [200, chosen({ variants: [variant('7', 1234), variant('8', 1500)] })]);
+  const found = await call('prepare_purchase', prepare);
+  assert.equal(found.product_url, PDP);
+  assert.equal(found.selection.variant_id, '7');
+  assert.deepEqual(sent(), [literal, PDP]);
+
+  // The same answer without that proof may be another platform's page at the shorter address.
+  state.reply = c => (c.product_url === literal ? refusedByStore() : [200, chosen()]);
+  assert.equal((await error('prepare_purchase', prepare)).detail.verification_reason, 'product_url_mismatch');
+  assert.deepEqual(sent(), [literal, PDP]);
+
+  // A store that was asked, an outage, a limit and any other refusal are answers. None is asked again elsewhere.
+  for (const reply of [refusedByStore('out_of_stock'), refusedByStore('store_timeout'), [409, { error: 'seller_excluded' }], [503, {}], [500, {}],
+    [429, { error: 'store_check_rate_limited', retry_after_seconds: 5 }]]) {
+    state.reply = reply;
+    await error('prepare_purchase', prepare);
+    assert.deepEqual(sent(), [literal], JSON.stringify(reply));
+  }
+  // The address itself, without a prefix, is never asked twice.
+  state.reply = refusedByStore();
+  await error('prepare_purchase', { ...prepare, product_url: PDP });
+  assert.deepEqual(sent(), [PDP]);
+  // Another country's folder is kept as sent and never shortened.
+  await error('prepare_purchase', { ...prepare, product_url: 'https://shop.example/en-ca/products/glow-serum' });
+  assert.deepEqual(sent(), ['https://shop.example/en-ca/products/glow-serum']);
+});
+
+test('a variant taken from the link needs the same proof when Shopify-only fields were dropped with it', async t => {
+  const { state, call, error } = await fixture(t);
+  state.reply = [200, chosen()];
+  assert.equal((await call('prepare_purchase', { ...base, product_url: PDP + '?variant=7&utm_source=x' })).product_url, PDP);
+  assert.equal((await error('prepare_purchase', { ...base, product_url: PDP + '?variant=7&ref=red' })).detail.verification_reason, 'product_url_mismatch');
+  assert.equal((await call('prepare_purchase', { ...base, product_url: PDP + '?ref=red', variant_id: '7' })).selection.variant_id, '7');
+  state.reply = [200, chosen({ variants: [variant('7', 1234)] })];
+  assert.equal((await call('prepare_purchase', { ...base, product_url: PDP + '?variant=7&ref=red' })).selection.variant_id, '7');
+});
+
+test('a buyer who already named the option is not asked which one again', async t => {
+  const { state, error } = await fixture(t);
+  state.reply = refusedByStore('product_ambiguous');
+  assert.equal((await error('prepare_purchase', { ...base, product_url: PAGE, variant_id: 'BOOT-7' })).detail.verification_reason, 'checkout_unverified');
+  assert.equal((await error('prepare_purchase', { ...base, product_url: PAGE })).detail.verification_reason, 'product_ambiguous');
+});
+
+test('an unsupported market is the whole answer, whatever the link says about it', async t => {
+  const { state, error } = await fixture(t);
+  for (const suffix of ['', '?currency=GBP', '?country=GB']) for (const path of ['/products/x', '/en-gb/products/x', '/en-ca/products/x']) {
+    const refusal = await error('prepare_purchase', { ...base, market_country: 'GB', product_url: 'https://shop.example' + path + suffix });
+    assert.equal(refusal.code, 'MARKET_NOT_SUPPORTED', path + suffix);
+  }
+  assert.deepEqual(state.calls, []);
 });
 
 test('signed-in hosted agents and API-key partners both list options, then prepare the one the buyer picks', async t => {
@@ -257,13 +353,11 @@ test('signed-in hosted agents and API-key partners both list options, then prepa
     // No consent or selection exists until an exact variant is prepared.
     assert.ok(!listed.selection && !listed.consent_version);
 
-    const selection = { merchant_domain: 'shop.example', market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1, product_key: 'p', variant_key: 'v',
-      variant_id: '7', product_name: 'Glow Serum', variant_title: 'Shade 7', item_source: 'cart_link' };
-    state.reply = [200, { execution_rail: 'a2a', selection, ...(hosted ? consent : {}) }];
+    state.reply = [200, { ...chosen(), ...(hosted ? consent : {}) }];
     for (const args of [{ product_url: listed.product_url, variant_id: '7' }, { product_url: link + '&variant=7' }]) {
-      const chosen = await call('prepare_purchase', { ...base, ...args });
-      assert.equal(chosen.selection.variant_id, '7');
-      assert.equal(chosen.consent_version, hosted ? 'terms-1' : undefined);
+      const picked = await call('prepare_purchase', { ...base, ...args });
+      assert.equal(picked.selection.variant_id, '7');
+      assert.equal(picked.consent_version, hosted ? 'terms-1' : undefined);
       assert.deepEqual(state.calls.at(-1), { ...base, item_source: 'cart_link', product_url: PDP, variant_id: '7' });
     }
     // The backend's own selection still has to be the variant that was asked for.
@@ -278,7 +372,7 @@ test('signed-in hosted agents and API-key partners both list options, then prepa
   assert.ok(m);
 });
 
-test('start never takes a variant from the link, only the approved one beside it', async t => {
+test('start takes no variant from the link, drops no prefix, and sends what it always sent', async t => {
   const { state, call, error } = await fixture(t);
   const start = { ...base, idempotency_key: 'fixture-attempt-001', expected_unit_price_minor: 1234, expected_currency: 'USD', customer_email: 'buyer@example.test',
     consent_version: 'terms-1', shipping_address: { name: 'Example Buyer', phone: '+15550100', address_line1: '1 Example St', city: 'Example', country: 'US' } };
@@ -287,18 +381,25 @@ test('start never takes a variant from the link, only the approved one beside it
   for (const hosted of [false, true]) {
     state.hosted = hosted; state.calls.length = 0;
     for (const args of [{ product_url: PDP + '?variant=7' }, { product_url: PDP + '?variant=7', variant_id: '8' }, { product_url: PAGE + '?cid=1', variant_id: '7' },
-      { product_url: 'https://shop.example/en-ca/products/glow-serum', variant_id: '7' }]) {
+      { product_url: 'https://shop.example/en-ca/products/glow-serum?_pos=1', variant_id: '7' }]) {
       assert.equal((await error('start_purchase', { ...start, ...args })).code, 'INVALID_ARGUMENTS', JSON.stringify(args));
     }
+    // Only a preview can prove that the shorter address is the same product. It returned the address to use.
+    const refusal = await error('start_purchase', { ...start, product_url: 'https://shop.example/en-us/products/glow-serum?_pos=1', variant_id: '7' });
+    assert.ok(refusal.message.includes(linkMessage('link_not_prepared')), refusal.message);
     assert.deepEqual(state.calls, []);
   }
   state.hosted = false;
   // The read of the opened purchase is not under test. The create that was sent is.
-  await call('start_purchase', { ...start, product_url: 'https://shop.example/en-us/products/glow-serum?utm_source=x&variant=7', variant_id: '7' }).catch(() => {});
-  assert.equal(state.calls.length, 1);
-  assert.equal(state.calls[0].product_url, PDP);
-  assert.equal(state.calls[0].variant_id, '7');
-  assert.equal(state.calls[0].idempotency_key.length > 0, true);
+  // A retry has to reach the backend as the same request, so every link that was accepted before is sent as before.
+  for (const [pasted, product_url] of [
+    ['/en-us/products/glow-serum?utm_source=x&variant=7', '/en-us/products/glow-serum'], ['/en-ca/products/Glow/', '/en-ca/products/Glow/'],
+    ['/de/collections/a/products/Glow?GCLID=1', '/de/collections/a/products/Glow'], ['/products/Glow/?UTM_SOURCE=x#utm_term=y', '/products/Glow/'],
+    ['/products/glow-serum?_pos=1&_sid=a&gbraid=b#reviews', '/products/glow-serum'], ['/p/111?utm_source=x', '/p/111']]) {
+    state.calls.length = 0;
+    await call('start_purchase', { ...start, product_url: 'https://shop.example' + pasted, variant_id: '7' }).catch(() => {});
+    assert.deepEqual(state.calls.map(c => [c.product_url, c.variant_id, c.idempotency_key.length > 0]), [['https://shop.example' + product_url, '7', true]], pasted);
+  }
 });
 
 test('with the storefront gateway off, the link lane reads exactly what it always did', async t => {

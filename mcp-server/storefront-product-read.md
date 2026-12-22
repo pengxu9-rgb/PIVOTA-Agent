@@ -4,7 +4,7 @@ The native MCP tool `read_storefront_product` takes an HTTPS `product_url` as th
 
 A product with several options and no `variant_id` returns `status: "selection_required"` with `readable: false` and `variants` (ID, title, option names and values, price, availability). No option is chosen, even when only one is in stock. Show the options, ask the buyer, then read or prepare the product with that `variant_id`. A store whose complete list cannot be proven returns `readable: false` with `reason: "product_ambiguous"`.
 
-Pass the returned `product_url` and `variant_id` to `prepare_purchase` unchanged. When a SKU was sent and the store sells the item under its own product ID, `variant_id` is that ID and `requested_variant_id` is the SKU.
+Pass the returned `product_url` and `variant_id` to `prepare_purchase` unchanged. A readable option is not a promise that it can be bought: `prepare_purchase` checks that and can refuse it. When a SKU was sent and the store sells the item under its own product ID, `variant_id` is that ID and `requested_variant_id` is the SKU.
 
 A successful observation returns `readable`, `product`, `can_start_purchase: false`, `checkout_readiness: "not_checked"` and `payment_readiness: "not_checked"`. The observed price is informational. For a purchase, use a fresh `prepare_purchase` response and request explicit buyer approval under the existing purchase contract. A failed observation cannot establish that a product is sold out.
 

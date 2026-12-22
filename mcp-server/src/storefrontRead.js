@@ -43,9 +43,11 @@ export async function readStorefrontProduct(args, client) {
     throw new ToolValidationError("Use a product page URL, supported market and exact public item ID.");
   }
   const readiness = { can_start_purchase: false, checkout_readiness: "not_checked", payment_readiness: "not_checked" };
-  const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market });
+  const badLink = reason => ({ readable: false, ...readiness, reason, message: pasted.linkMessage(reason) });
+  const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market: args.market_country });
   // Nothing was contacted. Say what is wrong with the link, not that the store or product failed.
-  if (!link.ok) return { readable: false, ...readiness, reason: link.reason, message: pasted.linkMessage(link.reason) };
+  if (!link.ok) return badLink(link.reason);
+  if (!storefront.isStorefrontPath(link.product_url.slice(("https://" + link.host).length))) return badLink("link_unsupported_path");
   const { host, product_url: url } = link;
   const id = args.variant_id ?? link.variant_id;
   const result = await client.preparePurchase({
@@ -83,14 +85,15 @@ export async function readStorefrontProduct(args, client) {
       || typeof p.product_name !== "string" || !p.product_name.trim()
       || p.product_name.length > 255 || /[<>\p{C}]|:\/\//u.test(p.product_name)
       || !["structured_page", "rendered_page", "ucp", "woocommerce", "shopify"].includes(p.source)
-      || (options ? id || p.variants?.length < 2 || !validOptions(p.variants, p, optionId(p.source))
+      || (options ? id || p.variants?.length < 2 || !validOptions(p.variants, p, optionId(p.source)) || !p.variants.every(plainText)
         : !validItem(p, id, mapped))) {
     throw new PivotaCommerceError("MERCHANT_UNAVAILABLE", { op: READ_PRODUCT });
   }
-  // Without its market or collection prefix, the address is the same product on Shopify only.
-  if (link.moved && !["shopify", "ucp"].includes(p.source)) {
-    return { readable: false, ...readiness, reason: "link_unsupported_path", message: pasted.linkMessage("link_unsupported_path") };
-  }
+  // What was dropped from the link says nothing about the item on Shopify only. A catalog answer can come from any
+  // platform: it counts with a native variant ID. When nothing was moved, the caller's own exact ID is proof enough.
+  const proven = p.source === "shopify" || (p.source === "ucp" && storefront.NATIVE_ID.test(p.variant_id));
+  if (!proven && link.moved) return badLink("link_unsupported_path");
+  if (!proven && link.shopify_only && !args.variant_id) return badLink("link_unknown_parameter");
   const notice = cached ? {
     cached_observation: true,
     notice: "Cached listing. Show the observation age. Price and availability may have changed. Verify with prepare_purchase before requesting approval.",
@@ -103,6 +106,9 @@ export async function readStorefrontProduct(args, client) {
   }
   return { readable: true, ...readiness, ...notice, product: { ...p, product_url }, ...promotions.productPromotionFields(result.promotion, p) };
 }
+
+// Store text for the buyer: no markup and no address, as for the product's name.
+const plainText = v => [v.variant_title ?? "", ...v.options.flatMap(o => [o.name, o.value])].every(s => !/[<>\p{C}]|:\/\//u.test(s));
 
 const optionId = source => id => (source === "shopify" ? storefront.NATIVE_ID.test(id) : storefront.isStorefrontId(id));
 

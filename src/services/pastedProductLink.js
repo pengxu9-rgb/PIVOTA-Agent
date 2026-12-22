@@ -13,36 +13,44 @@ const { NATIVE_ID, SHOPIFY_PATH, isStorefrontPath, isStorefrontSelection } = req
 
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const hostKey = host => host.replace(/^www\./, '');
-// Set by ad networks, mail tools and analytics on any site. Matched exactly: an encoded or upper-case key is refused.
+// Set by ad networks, mail tools and analytics on any site, in any case. An encoded key is refused.
 const AD_KEYS = new Set(['gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', 'gad_source', 'gad_campaignid', 'fbclid', 'srsltid',
   'msclkid', 'ttclid', 'twclid', 'yclid', 'li_fat_id', 'igshid', 'igsh', 'epik', 'irclickid', 'irgwc', 'mc_cid', 'mc_eid',
   '_gl', '_ga', '_kx']);
-const isAdKey = key => /^(?:utm|hsa)_[a-z0-9_]{1,32}$/.test(key) || AD_KEYS.has(key);
+const isAdKey = key => /^(?:utm|hsa)_[a-z0-9_]+$/i.test(key) || AD_KEYS.has(key.toLowerCase());
+// A second separator inside a value can start another field (`utm_source=a;color=red`, `gclid=1?variant=8`).
+const isOpaque = value => !/[;?]/.test(value);
 // Page sections. Any other fragment may be a page's own option selector.
 const SECTIONS = new Set(['', 'top', 'main', 'content', 'maincontent', 'reviews', 'description', 'details']);
-// A two-letter prefix is a language only where it is not also in common use as a country folder (`/ca/`, `/uk/`).
-const LANGUAGES = new Set(['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'da', 'sv', 'nb', 'no', 'fi', 'pl', 'cs', 'hu', 'ro',
-  'el', 'tr', 'ja', 'ko', 'zh', 'he', 'th', 'vi', 'id']);
+// A two-letter prefix is a language only where it is not in common use as a country folder (`/ca/`, `/uk/`).
+const LANGUAGES = new Set(['en', 'da', 'sv', 'nb', 'cs', 'el', 'ja', 'ko', 'zh', 'he', 'vi']);
+// Both a language and a country (`/de/`). A language only once the caller names the buyer's market.
+const EITHER = new Set(['es', 'fr', 'de', 'it', 'pt', 'nl', 'no', 'fi', 'pl', 'hu', 'ro', 'tr', 'th', 'id']);
 
 const MESSAGES = Object.freeze({
   link_invalid_url: 'Use the full https address of one product page, without a login, port or special characters.',
-  link_unsupported_path: "This address is not one product's own page. Use the product's own page, not a search, collection, cart or checkout page.",
-  link_unknown_parameter: "Part of this link after '?' or '#' may choose an option, so it was not ignored. Use the plain product page address, then confirm the exact option with the buyer.",
-  link_market_conflict: "This link is for another country or currency. Use the store's page for the buyer's market.",
+  link_unsupported_path: "This address could not be matched to one product's own page. Open the product and use its own page address, not a search, collection, cart or checkout page.",
+  link_unknown_parameter: "Part of this link after '?' or '#' may already choose an option, so it was not ignored. Ask the buyer which option they want, then send the plain product page address with that option's exact variant_id. Never drop that part and take the default.",
+  link_market_conflict: "This link may be for another country or currency. Name the buyer's market and use the store's page for it.",
   link_variant_conflict: 'This link names a different option than variant_id. Ask the buyer which one they want.',
+  link_not_prepared: 'Send the product_url that prepare_purchase returned for this item, not the pasted link.',
 });
 const linkMessage = reason => (Object.hasOwn(MESSAGES, reason) ? MESSAGES[reason] : null);
 const refuse = reason => ({ ok: false, reason });
 
 /**
  * @param {unknown} raw  the link as pasted
- * @param {{ variantId?: unknown, market?: unknown }} [opts]  the variant and market the caller names beside it
- * @returns {{ ok: true, host: string, product_url: string, variant_id: string|null, moved: boolean }
+ * @param {{ variantId?: unknown, market?: unknown }} [opts]  the variant and market the caller names beside it. A
+ *   market it did not name is left out, never defaulted by the caller: the link is then read for the US.
+ * @returns {{ ok: true, host: string, product_url: string, variant_id: string|null, moved: boolean, shopify_only: boolean }
  *          | { ok: false, reason: string }}
- *   `variant_id` is the one the LINK states, never a guess. `moved`: a market or collection prefix was dropped. Both
- *   addresses are one product on Shopify only, so the caller must not use the result for a store proven otherwise.
+ *   `variant_id` is the one the LINK states, never a guess. `moved`: a market or collection prefix was dropped.
+ *   `shopify_only`: that, or a field was dropped because Shopify gives it no say in the item. Elsewhere the same part
+ *   can name another item, so the caller must not use the result unless the store is proven to be Shopify, or (when
+ *   nothing was moved) the caller named the exact variant itself.
  */
-function pastedProductLink(raw, { variantId, market = 'US' } = {}) {
+function pastedProductLink(raw, { variantId, market: named } = {}) {
+  const market = named === undefined ? 'US' : named;
   if (typeof raw !== 'string' || raw.length > 2048 || /[^!-~]/.test(raw)) return refuse('link_invalid_url');
   // Split by hand: URL() would normalize away what must be refused (userinfo, ports, dot segments, backslashes).
   const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/i.exec(raw);
@@ -58,28 +66,36 @@ function pastedProductLink(raw, { variantId, market = 'US' } = {}) {
   if (moved) {
     if (variantId !== undefined && !NATIVE_ID.test(variantId)) return refuse('link_unsupported_path');
     const [, language, region, product] = prefixed;
-    const country = region || (language && !LANGUAGES.has(language) ? language : null);
+    const spoken = LANGUAGES.has(language) || (named !== undefined && EITHER.has(language));
+    const country = region || (language && !spoken ? language : null);
     if (country && country.toUpperCase() !== market) return refuse('link_market_conflict');
     path = '/' + product;
   }
 
-  let stated = null;
+  let stated = null, shopifyOnly = moved;
   const fragment = (m[4] || '').split(':~:')[0];
   const sections = [m[3], SECTIONS.has(fragment.toLowerCase()) ? '' : fragment];
   for (const field of sections.flatMap(s => (s || '').split('&'))) {
     if (field === '') continue;
     const at = field.indexOf('=');
     const key = at < 0 ? field : field.slice(0, at), value = at < 0 ? '' : field.slice(at + 1);
-    if (isAdKey(key) || (shopify && TRACKING_KEYS.has(key))) continue;
+    if (isAdKey(key) && isOpaque(value)) continue;
+    // Shopify's own fields say nothing about the item there. No other platform's SKU travels with them.
+    const native = shopify && (variantId === undefined || NATIVE_ID.test(variantId));
+    if (native && TRACKING_KEYS.has(key) && isOpaque(value)) {
+      shopifyOnly = true;
+      continue;
+    }
     if (key === 'variant' && (shopify ? NATIVE_ID.test(value) : value === variantId)) {
       if (stated !== null && stated !== value) return refuse('link_variant_conflict');
       stated = value;
-    } else if (shopify && (key === 'country' || key === 'currency')) {
+    } else if (native && (key === 'country' || key === 'currency')) {
+      shopifyOnly = true;
       if (value !== (key === 'country' ? market : Object.hasOwn(linkCurrencies, market) && linkCurrencies[market])) return refuse('link_market_conflict');
     } else return refuse('link_unknown_parameter');
   }
   if (stated !== null && variantId !== undefined && variantId !== stated) return refuse('link_variant_conflict');
-  return { ok: true, host, product_url: 'https://' + host + path, variant_id: stated, moved };
+  return { ok: true, host, product_url: 'https://' + host + path, variant_id: stated, moved, shopify_only: shopifyOnly };
 }
 
 module.exports = { pastedProductLink, linkMessage };
