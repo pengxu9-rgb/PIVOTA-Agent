@@ -3,7 +3,7 @@
     "generated_at": "2026-05-26T13:01:11.535Z",
     "source": "reviewed_official_seed_product_intel_report",
     "batch_name": "markato_coconut_hand_balm_official_seed_product_intel_20260526",
-    "inventory": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/markato_active_coconut_source_recheck_20260526/hand_balm_readiness_before_product_intel/commerce_index_kb_readiness_inventory.json",
+    "inventory": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/markato_active_coconut_source_recheck_20260526/hand_balm_readiness_before_product_intel/commerce_index_kb_readiness_inventory.json",
     "selected_cases": 1,
     "reviewer": "codex_markato_active_coconut_quality",
     "reviewer_kind": "assistant",

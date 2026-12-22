@@ -105,7 +105,7 @@ app.get('/products/:id', async (req, res) => {
 
 ```bash
 # 1. 验证服务状态
-cd /Users/pengchydan/Desktop/Pivota\ Agent
+cd ~/Desktop/Pivota\ Agent
 ./monitor-pivota.sh
 
 # 2. 查看集成文档

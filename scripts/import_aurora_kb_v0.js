@@ -14,7 +14,7 @@ const {
   validateManifestAgainstFiles,
 } = require('../src/auroraBff/kbV0/schema');
 
-const DEFAULT_SOURCE_DIR = '/Users/pengchydan/Desktop/aurora/Aurora Chat V2 — KB v0';
+const DEFAULT_SOURCE_DIR = path.join(require('node:os').homedir(), 'Desktop', 'aurora', 'Aurora Chat V2 — KB v0');
 const DEFAULT_DEST_DIR = path.join('data', 'aurora_chat_v2', 'kb_v0');
 const DEFAULT_REPORT_PATH = path.join('reports', 'aurora_kb_v0_import_report.md');
 

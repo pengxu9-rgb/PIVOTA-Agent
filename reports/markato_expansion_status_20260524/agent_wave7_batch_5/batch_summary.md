@@ -77,4 +77,4 @@ Generated: 2026-05-24T06:20:42.390Z
 
 ## Artifact Root
 
-/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5
+~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5

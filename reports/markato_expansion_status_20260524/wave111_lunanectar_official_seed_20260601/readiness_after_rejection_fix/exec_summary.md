@@ -4,7 +4,7 @@ Generated: 2026-06-01T03:02:18.990Z
 
 Scope: active external seeds, market=US, include_attached=true, limit=10
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave111_lunanectar_official_seed_20260601/readiness_after_rejection_fix
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave111_lunanectar_official_seed_20260601/readiness_after_rejection_fix
 
 ## Executive Numbers
 

@@ -2,7 +2,7 @@
   "ok": true,
   "generated_at": "2026-05-26T00:04:34.414Z",
   "mode": "apply",
-  "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave20_nubest_official_pdp_20260526/wave20_nubest_official_candidate_manifest.json",
+  "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave20_nubest_official_pdp_20260526/wave20_nubest_official_candidate_manifest.json",
   "selected_rows": 10,
   "updated": 10,
   "would_update": 0,

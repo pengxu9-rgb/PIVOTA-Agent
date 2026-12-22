@@ -2,7 +2,7 @@
   "generated_at": "2026-05-25T09:05:37.246Z",
   "market": "US",
   "source": "wave16_lucamar_official_shopify_us_catalog_recovery",
-  "source_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/current_extractor_manifest_brand_owned.json",
+  "source_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/current_extractor_manifest_brand_owned.json",
   "curation_policy": "Lucamar official Shopify US-market catalog extract; promote only Baa Ram Ewe body balm PDPs with USD, in-stock commerce facts, official Ingredients, and explicit Daily Ritual how-to. Hold lip balm rows without explicit how-to and avoid new copy/therapeutic-risk rows.",
   "item_count": 3,
   "held_item_count": 2,

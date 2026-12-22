@@ -4,7 +4,7 @@
     "apply": false,
     "market": "US",
     "domain": "",
-    "out": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/rms_force_single_formula_family_dry_run.json",
+    "out": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/rms_force_single_formula_family_dry_run.json",
     "forceFamily": "single_formula",
     "generatedAt": "2026-05-27T17:11:43.424Z"
   },

@@ -139,7 +139,7 @@ checkout, connect to the remote `/mcp` URL above instead.
   "mcpServers": {
     "pivota-local": {
       "command": "node",
-      "args": ["/Users/pengchydan/dev/PIVOTA-Agent/mcp-server/src/server.js"],
+      "args": ["~/dev/PIVOTA-Agent/mcp-server/src/server.js"],
       "env": {
         "PIVOTA_GATEWAY_URL": "https://gateway.example.com",
         "PIVOTA_AGENT_KEY": "ak_..."

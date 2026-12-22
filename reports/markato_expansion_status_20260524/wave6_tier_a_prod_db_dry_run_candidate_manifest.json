@@ -3,7 +3,7 @@
   "market": "US",
   "source": "wave6_parallel_agent_main_review",
   "curation_policy": "Tier A only: no hard rework flags; intended for production DATABASE_URL dry-run only, not apply.",
-  "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json",
+  "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json",
   "item_count": 20,
   "excluded_rework_count": 10,
   "items": [
@@ -430,7 +430,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -750,7 +750,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -1071,7 +1071,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -1391,7 +1391,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -1718,7 +1718,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -2032,7 +2032,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -2371,7 +2371,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -2692,7 +2692,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -3025,7 +3025,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -3346,7 +3346,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -3673,7 +3673,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -3999,7 +3999,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -4325,7 +4325,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -4700,7 +4700,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -5074,7 +5074,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -5437,7 +5437,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -5805,7 +5805,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -6185,7 +6185,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -6540,7 +6540,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     },
     {
@@ -6876,7 +6876,7 @@
           "dry_run_shipping_unknown"
         ],
         "validator_note": "Dry-run insert candidate, but unresolved review fields prevent an unconditional safety pass.",
-        "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
+        "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json"
       }
     }
   ]

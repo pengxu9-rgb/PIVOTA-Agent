@@ -315,7 +315,7 @@ function makeProductAttributesSampleJP({ locale, category, seed, counter, priceT
     category,
     skuId: deterministicId('role', seed, counter),
     name: `${category.toUpperCase()} 役割サンプル ${counter}`,
-    brand: 'Chydan',
+    brand: 'Northwind',
     price: { currency: 'JPY', amount: 1500 + counter * 100 },
     priceTier,
     imageUrl: 'https://example.com/product.png',

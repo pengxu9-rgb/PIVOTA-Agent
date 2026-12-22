@@ -212,7 +212,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "base",
           "evidence": [
             "contract.fixture"
@@ -253,7 +253,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "base",
           "evidence": [
             "contract.fixture"
@@ -296,7 +296,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "eye",
           "evidence": [
             "contract.fixture"
@@ -337,7 +337,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "eye",
           "evidence": [
             "contract.fixture"
@@ -380,7 +380,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "lip",
           "evidence": [
             "contract.fixture"
@@ -421,7 +421,7 @@
           "availabilityByMarket": {
             "US": "in_stock"
           },
-          "brand": "Chydan",
+          "brand": "Northwind",
           "category": "lip",
           "evidence": [
             "contract.fixture"

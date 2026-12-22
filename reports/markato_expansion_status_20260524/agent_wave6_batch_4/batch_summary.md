@@ -68,10 +68,10 @@ Read-only guardrails observed: no `railway up`, no git push, no DB apply/product
 
 ## Key Artifacts
 
-- Batch summary JSON: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/batch_summary.json
-- DB-ready candidate manifest: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/db_ready_candidate_manifest.json
-- Curation summary: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curation_summary.json
-- Curation decisions CSV: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curation_decisions.csv
-- Dry-runs: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs
-- Manifests: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/manifests
-- Reviews: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews
+- Batch summary JSON: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/batch_summary.json
+- DB-ready candidate manifest: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/db_ready_candidate_manifest.json
+- Curation summary: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curation_summary.json
+- Curation decisions CSV: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curation_decisions.csv
+- Dry-runs: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs
+- Manifests: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/manifests
+- Reviews: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews

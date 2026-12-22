@@ -1,6 +1,6 @@
 # Wave6 Markato Batch 1 Summary
 
-Output dir: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1
+Output dir: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1
 
 ## Counts
 
@@ -56,8 +56,8 @@ MASAMI live manifest extraction hit sandbox DNS block; escalated catalog-intelli
 
 ## Key Artifacts
 
-- Curation summary: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curation_summary.json
-- Curation decisions JSON: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curated_decisions.json
-- Curation decisions CSV: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curated_decisions.csv
-- Curated Aetas manifest: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json
-- Aetas no-DB dry-run: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json
+- Curation summary: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curation_summary.json
+- Curation decisions JSON: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curated_decisions.json
+- Curation decisions CSV: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curation/curated_decisions.csv
+- Curated Aetas manifest: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json
+- Aetas no-DB dry-run: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json

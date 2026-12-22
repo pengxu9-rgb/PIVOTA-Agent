@@ -27,7 +27,7 @@ get cited*. Pre-prod, testing with a few K-beauty pilots.
      claims** (Niacinamide ×4, Soy isoflavones ×2).
 5. **Citation baseline measured** — real Gemini `pivota_pdp_attribution_test` =
    **`visibility_score: 0/100`** (expected; pre-index). Script:
-   `/Users/pengchydan/dev/run_pilot_citation_baseline.sh`.
+   `~/dev/run_pilot_citation_baseline.sh`.
 
 ## Resolved incident (do NOT repeat)
 WS1.2 write-back corrupted the pilot's `product_payload` (`seed_data` is a **double-encoded JSON
@@ -93,7 +93,7 @@ demoable.
 - `pivota-agent-ui` was mid-WIP on branch `fix/checkout-payment-surface-layout` (checkout work,
   untouched). It will need a **small merge** when syncing `main` (#250 touched `productJsonLd.ts` /
   `page.tsx`).
-- `/Users/pengchydan/dev/phase1b-grounded-claims-jsonld.patch` superseded by #250 — deleted.
+- `~/dev/phase1b-grounded-claims-jsonld.patch` superseded by #250 — deleted.
 
 ## Memory (persists across sessions)
 `MEMORY.md` index → `pivota-frontier-citation-architecture.md` (north-star + paths live/gated/thin +

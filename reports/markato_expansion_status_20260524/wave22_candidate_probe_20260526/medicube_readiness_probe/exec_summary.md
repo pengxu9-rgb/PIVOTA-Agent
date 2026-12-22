@@ -4,7 +4,7 @@ Generated: 2026-05-26T01:14:18.879Z
 
 Scope: active external seeds, market=US, domain=medicube.us, include_attached=true, limit=80
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave22_candidate_probe_20260526/medicube_readiness_probe
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave22_candidate_probe_20260526/medicube_readiness_probe
 
 ## Executive Numbers
 

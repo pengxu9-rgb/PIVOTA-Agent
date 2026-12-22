@@ -34,7 +34,7 @@ Added `buildCatalogIntentExpansionPredicates()` so:
 Command shape:
 
 ```bash
-railway run --service Postgres-xMr6 --environment production -- bash -lc 'cd /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527 && export DATABASE_URL="$DATABASE_PUBLIC_URL" && export NODE_PATH=/private/tmp/markato-wave-node-deps/node_modules:/Users/pengchydan/dev/PIVOTA-Agent/node_modules && node ...'
+railway run --service Postgres-xMr6 --environment production -- bash -lc 'cd ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527 && export DATABASE_URL="$DATABASE_PUBLIC_URL" && export NODE_PATH=/private/tmp/markato-wave-node-deps/node_modules:~/dev/PIVOTA-Agent/node_modules && node ...'
 ```
 
 The probe used production data with the patched local runtime code and no writes.

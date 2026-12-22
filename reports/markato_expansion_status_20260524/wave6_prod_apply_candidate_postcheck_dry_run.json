@@ -1,12 +1,12 @@
 {
   "generated_at": "2026-05-24T05:55:58.447Z",
-  "manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_prod_apply_candidate_manifest.json",
+  "manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_prod_apply_candidate_manifest.json",
   "mode": "dry_run",
   "database_available": true,
   "correction_script_available": true,
   "apply_result": {
     "generated_at": "2026-05-24T05:55:28.433Z",
-    "input_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_prod_apply_candidate_manifest.json",
+    "input_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_prod_apply_candidate_manifest.json",
     "summary": {
       "mode": "dry_run",
       "database_available": true,

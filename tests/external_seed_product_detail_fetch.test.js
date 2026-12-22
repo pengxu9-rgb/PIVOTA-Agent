@@ -2829,7 +2829,7 @@ describe('external seed product detail hydration', () => {
       }
       if (text.includes('FROM catalog_merchants')) {
         return Promise.resolve({
-          rows: [{ merchant_id: internalMerchantId, merchant_name: 'Chydan' }],
+          rows: [{ merchant_id: internalMerchantId, merchant_name: 'Northwind' }],
         });
       }
       if (text.includes('FROM products_cache')) {
@@ -2872,7 +2872,7 @@ describe('external seed product detail hydration', () => {
     expect(internalOffer).toEqual(expect.objectContaining({
       merchant_id: internalMerchantId,
       product_id: internalProductId,
-      merchant_name: 'Chydan',
+      merchant_name: 'Northwind',
       price: { amount: 5.9, currency: 'USD' },
     }));
     for (const productId of externalProductIds.slice(0, siblingCount)) {

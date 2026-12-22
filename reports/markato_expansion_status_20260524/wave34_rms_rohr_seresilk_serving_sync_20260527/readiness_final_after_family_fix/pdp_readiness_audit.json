@@ -11,7 +11,7 @@
     ],
     "limit": 20000,
     "sampleLimit": 10,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/readiness_final_after_family_fix/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/readiness_final_after_family_fix/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": true,

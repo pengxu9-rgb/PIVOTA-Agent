@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-28T03:01:51.994Z",
   "dry_run": true,
-  "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave41_786_product_intel_review_20260528/786_nail_polish_reviewed_category_manifest.json",
+  "manifest": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave41_786_product_intel_review_20260528/786_nail_polish_reviewed_category_manifest.json",
   "market": "US",
   "allow_overwrite": false,
   "overwrite_confirmed": false,

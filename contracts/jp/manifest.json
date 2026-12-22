@@ -22,11 +22,11 @@
     },
     {
       "path": "fixtures/contracts/jp/kitPlanV0.sample.json",
-      "sha256": "846b4863bf7008e3c05c623d42446bb29895d12dbcab45831f4071d948eb36e2"
+      "sha256": "569ae520360a7805be291a4e3803af3127b6cc7ca9cbbd3868b966c47e624e4f"
     },
     {
       "path": "fixtures/contracts/jp/lookResultV0.sample.json",
-      "sha256": "bf7e1712b4e17462c049db2c2a452748e1b43b75555545edd499397c1a7a20a6"
+      "sha256": "49106acd7023b48500ccf4b657b339d750ca0980ffcdebb23604908a6de1bf7b"
     },
     {
       "path": "fixtures/contracts/jp/lookSpecV0.sample.json",

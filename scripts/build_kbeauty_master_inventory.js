@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_REPORT_DIR =
-  '/Users/pengchydan/dev/PIVOTA-Agent/reports/k_beauty_seed_expansion_20260429';
+  path.join(__dirname, '..', 'reports', 'k_beauty_seed_expansion_20260429');
 const DEFAULT_DTC_BASELINE_CSV =
-  '/Users/pengchydan/Desktop/k_beauty_validated_dtc_seed_list.csv';
+  path.join(require('node:os').homedir(), 'Desktop', 'k_beauty_validated_dtc_seed_list.csv');
 const DEFAULT_CHANNEL_BASELINE_CSV =
-  '/Users/pengchydan/Desktop/k_beauty_validated_channel_seed_list.csv';
+  path.join(require('node:os').homedir(), 'Desktop', 'k_beauty_validated_channel_seed_list.csv');
 
 const KNOWN_SHADOW_HOSTS = Object.freeze({
   Torriden: ['torriden.us'],

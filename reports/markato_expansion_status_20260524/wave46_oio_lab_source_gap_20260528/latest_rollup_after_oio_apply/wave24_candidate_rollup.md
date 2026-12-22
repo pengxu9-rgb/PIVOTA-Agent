@@ -53,11 +53,11 @@ Generated: 2026-05-28T08:10:04.187Z
 
 ## Artifacts
 
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_candidate_rollup.json
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_domain_rollup.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_product_gaps.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_recommended_next_batch.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_source_gap_backlog.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_candidate_rollup.json
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_domain_rollup.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_product_gaps.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_recommended_next_batch.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave46_oio_lab_source_gap_20260528/latest_rollup_after_oio_apply/wave24_source_gap_backlog.csv
 
 ## Guardrails
 

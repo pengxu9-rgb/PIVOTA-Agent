@@ -6187,9 +6187,9 @@ describe('discovery feed service', () => {
       const internalSpy = jest.fn(async () => [
         makeProduct({
           merchant_id: 'merch_internal',
-          product_id: 'internal_chydan_1',
-          title: 'Chydan Lingerie Set',
-          brand: 'Chydan',
+          product_id: 'internal_northwind_1',
+          title: 'Northwind Lingerie Set',
+          brand: 'Northwind',
           category: 'Apparel',
           product_type: 'Lingerie',
         }),

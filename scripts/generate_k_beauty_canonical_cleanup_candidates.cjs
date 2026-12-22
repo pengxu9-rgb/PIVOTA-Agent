@@ -8,7 +8,7 @@ const axios = require('axios').default;
 const { buildExtractRequestBody } = require('./backfill-external-product-seeds-catalog');
 
 const DEFAULT_REPORT_DIR =
-  '/Users/pengchydan/dev/PIVOTA-Agent/reports/k_beauty_seed_expansion_20260429';
+  path.join(__dirname, '..', 'reports', 'k_beauty_seed_expansion_20260429');
 const DEFAULT_CATALOG_BASE_URL =
   process.env.CATALOG_INTELLIGENCE_BASE_URL ||
   process.env.CATALOG_BASE_URL ||

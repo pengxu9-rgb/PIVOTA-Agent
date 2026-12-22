@@ -21,7 +21,7 @@ This note covers the production rollout verification for Aurora Beauty Routine A
 The following backend regression suite passed before final verification:
 
 ```bash
-NODE_PATH=/Users/pengchydan/dev/PIVOTA-Agent/node_modules \
+NODE_PATH=~/dev/PIVOTA-Agent/node_modules \
   node --test tests/aurora_bff_routine_analysis_v2.node.test.cjs
 ```
 

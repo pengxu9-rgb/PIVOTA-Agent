@@ -4,7 +4,7 @@ Generated: 2026-05-25T03:21:19.066Z
 
 Scope: active external seeds, market=US, domain=apiceuticals.com, include_attached=true, limit=20
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/readiness_after_catalog_apply
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/readiness_after_catalog_apply
 
 ## Executive Numbers
 

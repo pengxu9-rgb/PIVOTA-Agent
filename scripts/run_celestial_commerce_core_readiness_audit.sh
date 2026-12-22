@@ -4,9 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENT_CLEAN_REPO="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-AGENT_CANONICAL_REPO="${PIVOTA_AGENT_CANONICAL_REPO:-/Users/pengchydan/dev/PIVOTA-Agent}"
-BACKEND_REPO="${PIVOTA_BACKEND_REPO:-/Users/pengchydan/dev/Pivota-cursor-create-project-directory-structure-8344/pivota-backend}"
-ACP_REPO="${PIVOTA_ACP_REPO:-/Users/pengchydan/dev/pivota-acp-revert}"
+AGENT_CANONICAL_REPO="${PIVOTA_AGENT_CANONICAL_REPO:-$HOME/dev/PIVOTA-Agent}"
+BACKEND_REPO="${PIVOTA_BACKEND_REPO:-$HOME/dev/Pivota-cursor-create-project-directory-structure-8344/pivota-backend}"
+ACP_REPO="${PIVOTA_ACP_REPO:-$HOME/dev/pivota-acp-revert}"
 BASE_URL="${BASE_URL:-https://agent.pivota.cc}"
 BACKEND_PUBLIC_BASE_URL="${BACKEND_PUBLIC_BASE_URL:-https://web-production-fedb.up.railway.app}"
 COMMERCE_CORE_PROD_SMOKE_BASE_URL="${COMMERCE_CORE_PROD_SMOKE_BASE_URL:-https://pivota-agent-production.up.railway.app}"

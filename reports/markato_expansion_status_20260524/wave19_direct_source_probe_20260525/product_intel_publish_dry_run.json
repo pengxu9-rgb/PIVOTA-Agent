@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "mode": "dry_run_validate_replacements",
-  "report": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave19_direct_source_probe_20260525/official_seed_product_intel_report_4.json",
+  "report": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave19_direct_source_probe_20260525/official_seed_product_intel_report_4.json",
   "rows": [
     "live_ext_684249c7a94a1a6f43fdbd77",
     "live_ext_e1c4eb330321ebc6e9672d73",

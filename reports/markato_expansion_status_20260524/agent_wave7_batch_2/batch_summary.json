@@ -7,7 +7,7 @@
     "database_url_unset_for_seed_dry_run": true,
     "seller_only_fallback_used_for_candidates": false,
     "force_filled_ingredients": false,
-    "write_scope": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2"
+    "write_scope": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2"
   },
   "totals": {
     "brands": 4,
@@ -90,12 +90,12 @@
         "requires_seed_correction_count": 0
       },
       "paths": {
-        "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/ashbury_bloom.json",
-        "review_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/ashbury_bloom.json",
-        "review_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/ashbury_bloom.csv",
-        "accepted_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/accepted_manifests/ashbury_bloom.json",
-        "curated_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/ashbury_bloom.json",
-        "dry_run": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/ashbury_bloom.json"
+        "manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/ashbury_bloom.json",
+        "review_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/ashbury_bloom.json",
+        "review_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/ashbury_bloom.csv",
+        "accepted_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/accepted_manifests/ashbury_bloom.json",
+        "curated_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/ashbury_bloom.json",
+        "dry_run": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/ashbury_bloom.json"
       },
       "next_steps": [
         "Hold category/listing output; rerun with official product-detail URLs or an extractor fix that returns single sellable PDPs.",
@@ -139,12 +139,12 @@
         "requires_seed_correction_count": 0
       },
       "paths": {
-        "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/isodent.json",
-        "review_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/isodent.json",
-        "review_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/isodent.csv",
+        "manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/isodent.json",
+        "review_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/isodent.json",
+        "review_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/isodent.csv",
         "accepted_manifest": null,
-        "curated_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/isodent.json",
-        "dry_run": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/isodent.json"
+        "curated_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/isodent.json",
+        "dry_run": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/isodent.json"
       },
       "next_steps": [
         "Do not create seeds from this run; extractor reported 6 products but no transaction-ready PDP rows."
@@ -188,12 +188,12 @@
         "requires_seed_correction_count": 0
       },
       "paths": {
-        "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/natural_deodorant_co.json",
-        "review_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/natural_deodorant_co.json",
-        "review_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/natural_deodorant_co.csv",
+        "manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/natural_deodorant_co.json",
+        "review_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/natural_deodorant_co.json",
+        "review_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/natural_deodorant_co.csv",
         "accepted_manifest": null,
-        "curated_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/natural_deodorant_co.json",
-        "dry_run": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/natural_deodorant_co.json"
+        "curated_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/natural_deodorant_co.json",
+        "dry_run": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/natural_deodorant_co.json"
       },
       "next_steps": [
         "Do not create seeds from this run; recover a non-blocked official PDP source or rerun through approved managed-browser/catalog support."
@@ -236,12 +236,12 @@
         "requires_seed_correction_count": 0
       },
       "paths": {
-        "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/usva_cosmetics.json",
-        "review_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/usva_cosmetics.json",
-        "review_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/usva_cosmetics.csv",
+        "manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/manifests/usva_cosmetics.json",
+        "review_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/usva_cosmetics.json",
+        "review_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/reviews/usva_cosmetics.csv",
         "accepted_manifest": null,
-        "curated_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/usva_cosmetics.json",
-        "dry_run": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/usva_cosmetics.json"
+        "curated_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/curated_manifests/usva_cosmetics.json",
+        "dry_run": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_2/dry_runs/usva_cosmetics.json"
       },
       "next_steps": [
         "Do not create seeds from this run; extractor reported 2 products but no transaction-ready PDP rows."
