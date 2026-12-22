@@ -548,15 +548,7 @@ function extractConstraintSignals(text) {
 
   if (hasFragranceFreeSkincareSignal(raw)) push('fragrance_free');
   if (/\b(unscented|no\s+fragrance|without\s+fragrance|sans\s+parfum)\b/i.test(raw)) push('fragrance_free');
-  if (
-    /\b(pregnan\w*|pregnancy|ttc|trying\s+to\s+conceive|retinol[-\s]?free|retinoid[-\s]?free)\b/i.test(raw) ||
-    /怀孕|懷孕|备孕|備孕|孕期|不要视黄醇|不含视黄醇|避开视黄醇/.test(raw)
-  ) {
-    push('pregnancy_safe');
-    if (/\b(retinol[-\s]?free|retinoid[-\s]?free|avoid\s+retinoid|no\s+retinol)\b/i.test(raw)) {
-      push('avoid_retinoids');
-    }
-  }
+  if (/\b(retinol[-\s]?free|retinoid[-\s]?free)\b|不要视黄醇|不含视黄醇|避开视黄醇/i.test(raw)) push('avoid_retinoids');
   if (/\b(sensitive|sensiti[sz]ed|gentle|rosacea|redness|non[-\s]?irritating)\b/.test(normalized) || /敏感|泛红|泛紅|玫瑰痤疮|酒糟|温和|溫和/.test(raw)) {
     push('sensitive_or_redness');
   }

@@ -317,7 +317,7 @@ block, no block), the step is "not available right now", never an Approve the ba
 **The page**: "Approve your purchase", the card it will pay with ("Visa ending 4242 · Added Nov 20") and, with more
 than one card, **Change**, which opens the list in place ("Choose a card", one radio per card, "Use this card"). The
 buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
-Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card and approve $X" for a new card): the
+Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card" for a new card): the
 tap records the terms and then posts the card (and, on desktop, opens the approval popup inside that same tap). If the
 terms are not recorded, no card is sent and that popup is closed (staging run-through 11-27: "Agree and continue" then
 Approve was one tap too many). **Approve** posts the card; the page then shows the card and "Getting the secure page
@@ -338,7 +338,7 @@ checks and the passkey on the partner's page are the rest. A pick that is no lon
 saved cards changed", never replaced silently by another card.
 
 **Add a new card** (the backend's migration 301): the picker's last option. The card row then reads "A new card ·
-You'll add it on the secure page" and the button "Add card and approve $X", which posts exactly `{"new_card": true}`
+You'll add it on the secure page" and the button "Add card", which posts exactly `{"new_card": true}`
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The

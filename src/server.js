@@ -21196,7 +21196,7 @@ function beautyProductRetinoidStandInReading(product, structuredFields, perField
 }
 
 // A product the retinoid safety rules must keep out: it names a retinoid and does not say it is
-// retinoid-free. Wider than the gate's own retinoidHit (it also reads prescription and
+// retinoid-free (it also reads prescription and
 // non-Latin names, on the raw title, description, ingredients and INCI). Only safety-signalled
 // requests use it, so it never changes a request without a signal.
 function beautyProductIsRetinoidForSafety(product) {
@@ -22025,8 +22025,8 @@ function beautyProductIsLipCareSurface(product) {
 }
 
 function isBeautyProductContraindicatedForQuery(product, queryText = '', intent = null, options = {}) {
-  // Two kinds of rule live here. AVOID rules act on what the query says to avoid
-  // (retinoids, fragrance) or on the skin need it names, and always apply.
+  // Two kinds of rule live here. AVOID rules act on what the query itself says to avoid
+  // (retinoids, fragrance) and always apply. A skin need (sensitive, dry, acne) hides nothing.
   // SURFACE rules reject a product whose shape does not fit the family GUESSED from the
   // query's words ("a lip-care product is wrong for a query containing serum"). For a
   // row admitted on name evidence (src/services/searchNameEvidence.js) the row's own
@@ -22060,21 +22060,13 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   const calmFaceSkincareQuery =
     (families.size > 0 || acneOilControlIntent) &&
     /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|dry|oily|acne|blemish|breakout|pore|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|moisturi[sz]er|cream|cleanser|serum|sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|干皮|乾皮|油皮|痘|粉刺|毛孔|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|保湿|保濕|洁面|潔面|精华|精華|防晒|防曬/i.test(normalizedQuery);
-  const barrierFirstQuery =
-    /\b(sensitive|sensiti[sz]ed|redness|rosacea|dry|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|acne|peeling|stinging|burning)\b|敏感|泛红|泛紅|干皮|乾皮|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|痘|脱皮|脫皮|刺痛/i.test(normalizedQuery);
-  const queryRequestsExfoliatingAcid =
-    /\b(aha|bha|pha|salicylic|glycolic|lactic|mandelic|exfoliat|peel|peeling|resurfacing|p50)\b|刷酸|去角质|去角質|水杨酸|水楊酸|果酸|杏仁酸|焕肤|煥膚/i.test(normalizedQuery);
-  const productLooksLikeExfoliatingAcid =
-    /\b(lotion\s*p50\w*|p50\w*|aha|bha|pha|glycolic|lactic|mandelic|salicylic|resurfacing|peel|peeling|exfoliating|acid\s*(?:toner|lotion|peel|exfoliant)|toner\s*pads?)\b|刷酸|去角质|去角質|水杨酸|水楊酸|果酸|杏仁酸|焕肤|煥膚/i.test(safetyText);
+  const fragranceFreeAsk = /\bfragrance[-\s]?free\b|无香精|無香精/i.test(normalizedQuery);
   const queryRequestsEye = /\b(eye|eyes|undereye|under[-\s]?eye)\b|眼霜|眼部/i.test(normalizedQuery);
   const queryRequestsBody = /\b(body|hand|hands|hair|scalp|lip|lips)\b|身体|身體|护手|護手|头发|頭髮|头皮|頭皮|唇/i.test(normalizedQuery);
   const queryRequestsOil = /\b(face\s*oil|facial\s*oil|dry\s*oil|beauty\s*oil|huile|oil)\b|面油|护肤油|護膚油|美容油/i.test(normalizedQuery);
-  const queryRequestsAntiAging = /\b(anti[-\s]?aging|anti[-\s]?ageing|firming|wrinkle|lift|lifting|mature\s*skin)\b|抗老|抗皱|抗皺|紧致|緊緻|提拉/i.test(normalizedQuery);
   const queryRequestsMask = /\b(mask|mud\s*pack|clay\s*pack|sleeping\s*pack|wash[-\s]?off\s*pack)\b|面膜|泥膜/i.test(normalizedQuery);
   const queryRequestsRoutineSet = /\b(routine|regimen|set|kit|bundle|capsule|starter\s*kit)\b|套装|套組|套組|套组|组合|組合|护理包|護理包/i.test(normalizedQuery);
   const queryRequestsBrushTool = /\b(brush|brushes|makeup\s*brush|tool|tools)\b|刷具|化妆刷|化妝刷|工具/i.test(normalizedQuery);
-  const gentleSensitiveQuery =
-    /\b(sensitive|sensiti[sz]ed|gentle|fragrance[-\s]?free|dry\s*sensitive)\b|敏感|温和|溫和|无香精|無香精|干敏|乾敏/i.test(normalizedQuery);
   const brighteningSerumQuery =
     families.has('serum') &&
     /\b(brighten|brightening|dark\s*spot|uneven\s*tone|tone|vitamin\s*c|ascorbic|azelaic|niacinamide|tranexamic)\b|提亮|淡斑|肤色不均|膚色不均|维\s*c|維\s*c|烟酰胺|煙酰胺|壬二酸|传明酸|傳明酸/i.test(normalizedQuery);
@@ -22082,8 +22074,6 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
     families.has('serum') ||
     /\b(serum|essence|ampoule|suspension|treatment|azelaic|hyaluronic\s+acid|niacinamide|tranexamic|vitamin\s*c)\b|精华|精華|安瓶|壬二酸|玻尿酸|透明质酸|煙酰胺|烟酰胺|传明酸|傳明酸/i.test(normalizedQuery);
   const productLooksLikeOilSurface = /\b(huile|face\s*oil|facial\s*oil|dry\s*oil|beauty\s*oil)\b|面油|护肤油|護膚油|美容油/i.test(titleSurfaceText);
-  const productLooksLikeAntiAging =
-    /\b(anti[-\s]?aging|anti[-\s]?ageing|firming|wrinkle|wrinkles|lift|lifting|merveillance|nuxuriance|global\s+anti[-\s]?aging|exceptional\s+day\s*&?\s*night)\b|抗老|抗皱|抗皺|紧致|緊緻|提拉/i.test(safetyText);
   const productLooksLikeMaskPack = /\b(mud\s*pack|clay\s*pack|sleeping\s*pack|wash[-\s]?off\s*pack|sleeping\s*mask|sheet\s*mask|mask)\b|面膜|泥膜/i.test(titleSurfaceText);
   const productLooksLikeRoutineSet = /\b(am\/pm\s+routine|cult\s+skincare\s+routine|routine|regimen|starter\s*kit|kit|set|duo|trio|bundle|collection|capsule)\b|套装|套組|套组|组合|組合|护理包|護理包/i.test(titleSurfaceText);
   const productLooksLikeBrushTool = /\b(brush\s*cleanser|brushes?|makeup\s*brush|brush\s*cleaning|tool\s*cleanser)\b|刷具|化妆刷|化妝刷|工具/i.test(safetyText);
@@ -22096,40 +22086,17 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   const fragranceFreeClaim = /\b(fragrance[-\s]?free|unscented|no\s+fragrance|without\s+fragrance)\b|无香精|無香精|不含香精/i.test(safetyText);
   const fragranceHit =
     /\b(parfum\/fragrance|parfum|perfume|fragrance|scented|linalool|limonene|citronellol|geraniol|coumarin|hydroxycitronellal|alpha[-\s]?isomethyl\s+ionone|rose\s+ketones)\b|香精|香料/i.test(safetyText);
-  const retinoidHit =
-    /\b(bio[-\s]?retinol|retinol|retinal|retinoid|retinyl|tretinoin|adapalene|hydroxypinacolone|hpr)\b/i.test(safetyText) ||
-    /视黄醇|視黃醇|维a醇|維a醇|维甲酸|維甲酸|a醇/.test(safetyText);
   if (safety.has('avoid_retinoids') && beautyProductIsRetinoidForSafety(product)) return true;
-  if (
-    retinoidHit &&
-    (families.has('sunscreen') || families.has('cleanser') || families.has('moisturizer')) &&
-    !/\b(retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol)\b/i.test(text)
-  ) {
-    return true;
-  }
-  if (
-    retinoidHit &&
-    /\b(sensitive|sensiti[sz]ed|gentle|brightening|fragrance[-\s]?free)\b|敏感|温和|溫和|提亮/i.test(String(queryText || '')) &&
-    !/\b(retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol)\b/i.test(text)
-  ) {
-    return true;
-  }
-  if (calmFaceSkincareQuery && productLooksLikeExfoliatingAcid && !queryRequestsExfoliatingAcid) {
-    return true;
-  }
-  if (barrierFirstQuery && fragranceHit && !fragranceFreeClaim) {
+  if (fragranceFreeAsk && fragranceHit && !fragranceFreeClaim) {
     return true;
   }
   if (applySurfaceRules && calmFaceSkincareQuery && families.has('moisturizer') && productLooksLikeOilSurface && !queryRequestsOil) {
     return true;
   }
-  if (barrierFirstQuery && productLooksLikeAntiAging && !queryRequestsAntiAging) {
-    return true;
-  }
   if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeRoutineSet && !queryRequestsRoutineSet) {
     return true;
   }
-  if ((brighteningSerumQuery || gentleSensitiveQuery) && productLooksLikeVolumePlumpingSerum) {
+  if (brighteningSerumQuery && productLooksLikeVolumePlumpingSerum) {
     return true;
   }
   if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeMaskPack && !queryRequestsMask) {
@@ -22173,7 +22140,18 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   if (
     calmFaceSkincareQuery &&
     /\b(scented|fragrance|parfum|perfume)\b|香精|香料/i.test(primarySurfaceText) &&
-    !/\b(fragrance[-\s]?free|unscented|no\s+fragrance)\b|无香精|無香精/i.test(text)
+    !/\b(fragrance[-\s]?free|unscented|no\s+fragrance)\b|无香精|無香精/i.test(text) &&
+    (/\b(fragrance[-\s]?free|unscented|(?:no|without)\s+fragrance)\b|无香精|無香精/i.test(normalizedQuery) || productLooksLikeFragranceMerchandise(product))
+  ) {
+    return true;
+  }
+  // A perfume is no answer to a skin need ("redness", "dry skin") unless the search asks for one.
+  if (
+    fragranceHit &&
+    !fragranceFreeClaim &&
+    /\b(sensitive|sensiti[sz]ed|redness|rosacea|dry|barrier|repair|gentle|travel|flight|acne|peeling|stinging|burning)\b|敏感|泛红|泛紅|干皮|乾皮|屏障|修护|修護|温和|溫和|旅行|飞行|飛行|痘|脱皮|脫皮|刺痛/i.test(normalizedQuery) &&
+    productLooksLikeFragranceMerchandise(product) &&
+    !/\b(perfumes?|parfum|eau\s+de|colognes?|mists?|fragrances?|scents?)\b|香水|香氛/i.test(normalizedQuery)
   ) {
     return true;
   }
@@ -22202,17 +22180,12 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   }
   if (
     families.has('moisturizer') &&
-    /\b(barrier|repair|sensitive|sensiti[sz]ed|fragrance\s*free|ceramide|panthenol|cica)\b|屏障|修护|修護|敏感|无香精|無香精|神经酰胺|神經醯胺|泛醇/i.test(normalizedQuery) &&
-    /\b(resurfacing|exfoliating|peel|peeling|retinol|retinoid|acid\s*toner|clarifying|aha|bha|salicylic|glycolic|lactic|mandelic)\b|刷酸|去角质|去角質|水杨酸|水楊酸|果酸|视黄醇|視黃醇/i.test(text)
-  ) {
-    return true;
-  }
-  if (
-    families.has('moisturizer') &&
+    !queryRequestsTreatmentSerum &&
+    !/\btoners?\b|化妆水|化妝水|爽肤水|爽膚水/i.test(normalizedQuery) &&
     /\b(barrier|repair|sensitive|sensiti[sz]ed|fragrance\s*free|ceramide|panthenol|cica)\b|屏障|修护|修護|敏感|无香精|無香精|神经酰胺|神經醯胺|泛醇/i.test(normalizedQuery) &&
     /\b(azelaic|salicylic|glycolic|lactic|mandelic|ascorbic|vitamin\s*c|retinol|retinal|aha|bha|pha)\b/i.test(displayText) &&
-    /\b(serum|suspension|solution|treatment|toner|peel|exfoliating|acid)\b/i.test(displayText) &&
-    !/\b(moisturi[sz]er|barrier|repair|ceramide|cica|panthenol|b5)\b/i.test(primarySurfaceText)
+    /\b(serum|suspension|solution|treatment|toner|peel)\b/i.test(displayText) &&
+    !/\b(moisturi[sz]er|cream|cr[eè]me|lotion|emulsion|balm|barrier|repair|ceramide|cica|panthenol|b5)\b/i.test(primarySurfaceText)
   ) {
     return true;
   }
@@ -22555,10 +22528,10 @@ function isWeakSensitiveHighStrengthSerumDisplayCandidate(product = {}, queryTex
 function filterWeakBeautyQualityDisplayCandidates(products = [], queryText = '', minUsefulCount = 4) {
   const list = Array.isArray(products) ? products : [];
   if (list.length <= minUsefulCount) return list;
-  const filtered = list.filter(
-    (product) => !isWeakSensitiveHighStrengthSerumDisplayCandidate(product, queryText),
-  );
-  return filtered.length >= minUsefulCount ? filtered : list;
+  // Gentler serums first; the strong ones follow, none is dropped.
+  const strong = list.filter((product) => isWeakSensitiveHighStrengthSerumDisplayCandidate(product, queryText));
+  if (strong.length === 0 || list.length - strong.length < minUsefulCount) return list;
+  return [...list.filter((product) => !strong.includes(product)), ...strong];
 }
 
 function buildBeautyProductDiversitySignature(product = {}, queryText = '') {
@@ -57445,6 +57418,7 @@ module.exports._debug = {
   beautyProductHasAcneOilControlEvidence,
   scoreBeautyExternalSeedProduct,
   isBeautyProductContraindicatedForQuery,
+  polishBeautyProductRankingForDisplay,
   beautyProductIsRetinoidForSafety,
   beautyProductRetinoidMentionIsStandInOnly,
   resolveBeautyRetinoidSafetyClasses,

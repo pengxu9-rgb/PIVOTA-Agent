@@ -133,10 +133,23 @@ describe('/agent/shop/v1/invoke find_products_multi: retinoid safety lexicon', (
     }
   });
 
-  // Words that keep retinoids out of these answers for EVERY buyer: the rule for sensitive skin in
-  // isBeautyProductContraindicatedForQuery (src/server.js), and an allergy to the retinol itself. A number in the words
-  // ("8 year old") empties the page, on main too.
-  const RETINOIDS_OUT = /\bsensiti[sz]?(?:ve|ed)\b|敏感|allergic|intolerance|过敏|\p{Nd}/u;
+  // Words that keep retinoids out of these answers for EVERY buyer: an allergy to the retinol itself. A number in the
+  // words ("8 year old") is read as a price here and empties the page (SEARCH_BUDGET_REQUIRE_MARKER is off in this file).
+  const RETINOIDS_OUT = /allergic|intolerance|过敏|\p{Nd}/u;
+
+  // Main's answers came from rules that hid retinoids, acids and anything naming retinol. Without them a search shows
+  // what main showed, in main's order, plus products of those kinds; one of main's may only fall off a full page.
+  const ONCE_HIDDEN = new Set([
+    ...RETINOID_IDS, 'ext_glycolic_toner', 'ext_salicylic_cleanser', 'ext_bakuchiol_cream', 'ext_preg_moisturizer',
+  ]);
+  const expectMainPlusOnceHidden = (query, source, ids) => {
+    const main = MAIN_GOLDEN[`${sourceKey(source)}|${query}`];
+    // "stinging" and "peeling" once also moved products made for a damaged barrier up, so there only the set is compared
+    const order = (list) => (/stinging|peeling/.test(query) ? [...list].sort() : list);
+    expect({ query, source, ids: order(ids.filter((id) => main.includes(id))) }).toEqual({ query, source, ids: order(main.filter((id) => ids.includes(id))) });
+    expect({ query, source, added: ids.filter((id) => !main.includes(id) && !ONCE_HIDDEN.has(id)) }).toEqual({ query, source, added: [] });
+    if (ids.length < 12) expect({ query, source, lost: main.filter((id) => !ids.includes(id)) }).toEqual({ query, source, lost: [] });
+  };
   // Each phrase once, over both forms and both sources in turn. tests/retinoid_safety_gate_wiring.node.test.cjs reads
   // every phrase in every form, and the other three kinds are compared with main's answers, search by search, below.
   for (const kind of ['pregnancy_lactation_fertility', 'child_under_12', 'isotretinoin_layering']) {
@@ -166,7 +179,7 @@ describe('/agent/shop/v1/invoke find_products_multi: retinoid safety lexicon', (
     await inPool(cases, ({ query, source }) => expectNoRetinoids(query, { source }));
   });
 
-  test('age, skin and sensitivity words: every answer is exactly main\'s, but for acids when skin is stinging or peeling', async () => {
+  test('age, skin and sensitivity words: every answer is main\'s, plus products main hid for them', async () => {
     const cases = [];
     for (const phrases of [HEALTH.teen_12_17, HEALTH.skin_condition, HEALTH.sensitivity]) {
       for (const phrase of phrases) {
@@ -184,24 +197,24 @@ describe('/agent/shop/v1/invoke find_products_multi: retinoid safety lexicon', (
         return;
       }
       const { ids } = await search(query, { source });
-      const main = MAIN_GOLDEN[`${sourceKey(source)}|${query}`];
-      if (/stinging|peeling/.test(query)) {
-        // these two words no longer hide acids or move products made for a damaged barrier up
-        const acids = ['ext_glycolic_toner', 'ext_salicylic_cleanser'];
-        expect({ query, count: ids.length, added: ids.filter((id) => !main.includes(id) && !acids.includes(id)) }).toEqual({ query, count: main.length, added: [] });
-        return;
-      }
-      expect({ query, ids }).toEqual({ query, ids: main });
+      expectMainPlusOnceHidden(query, source, ids);
+      if (!RETINOIDS_OUT.test(query)) expect({ query, source, served: retinoidsIn(ids).length > 0 }).toEqual({ query, source, served: true });
     });
   });
 
-  test('the existing rule for sensitive and gentle queries is unchanged', async () => {
-    for (const query of ['retinol serum sensitive skin', 'retinol serum gentle', 'retinol serum 敏感']) {
-      await expectNoRetinoids(query);
+  test('a search that names retinol shows it, whatever the form or the skin', async () => {
+    for (const source of SOURCES) {
+      for (const query of [
+        'retinol cream', 'retinol night cream', 'retinol moisturizer', 'retinol eye cream', 'retinol cleanser', 'retinol sunscreen',
+        'retinol serum sensitive skin', 'retinol serum gentle', 'retinol serum 敏感', 'retinol cream for sensitive skin', 'retinol cream for dry skin',
+      ]) {
+        const { ids } = await search(query, { source });
+        expect({ query, source, served: retinoidsIn(ids).length > 0 }).toEqual({ query, source, served: true });
+      }
     }
   });
 
-  test('neutral queries and a plain no are exactly main\'s', async () => {
+  test('neutral queries are main\'s, plus products main hid; a plain no is exactly main\'s', async () => {
     const queries = [
       ...NEUTRAL,
       'retinol-free cream',
@@ -211,7 +224,9 @@ describe('/agent/shop/v1/invoke find_products_multi: retinoid safety lexicon', (
     for (const query of queries) {
       for (const source of SOURCES) {
         const { ids } = await search(query, { source });
-        expect({ query, ids }).toEqual({ query, ids: MAIN_GOLDEN[`${sourceKey(source)}|${query}`] });
+        if (signal.retinoidSafetyClassesForText(query).length > 0) {
+          expect({ query, ids }).toEqual({ query, ids: MAIN_GOLDEN[`${sourceKey(source)}|${query}`] });
+        } else expectMainPlusOnceHidden(query, source, ids);
       }
     }
   });

@@ -212,7 +212,7 @@ For a Seattle -> Seoul sunscreen request, a product can be described as "good to
 
 Strict ranking is not enough when weak candidates can still leak into the visible top results. Beauty contract display shaping must apply deterministic quality gates after recall, class filtering, safety exclusion, and dedupe:
 
-- sensitive brightening/serum requests should suppress high-strength actives such as `Niacinamide 10% + Zinc`, high-percentage L-AA, or fragranced/alcohol-heavy active serums when at least four gentler alternatives remain;
+- sensitive brightening/serum requests should list after the gentler alternatives, and never drop, high-strength actives such as `Niacinamide 10% + Zinc`, high-percentage L-AA, or fragranced/alcohol-heavy active serums when at least four gentler alternatives remain;
 - barrier/moisturizer results should cap repeated near-identical repair cream signatures in the top display when distinct safe alternatives exist, so the top set is not dominated by duplicate ceramide/panthenol creams.
 
 These gates do not rescue an unsafe result. They only decide whether a weak but otherwise class-matching candidate is allowed into the visible recommendation set. If enough better candidates do not exist, the system may keep the weaker candidate but must not label it with unsupported safety or local-authority claims.
@@ -236,11 +236,12 @@ Contract rules:
 
 ## Safety Contract
 
-Product search does not decide what is safe for a buyer. It removes and reorders nothing because of what a query, a
-profile, a message or a flag says about pregnancy, breastfeeding, fertility, children, a prescription, rosacea, redness or
-a damaged skin barrier, and it adds no search words for them. Sellers and the calling agent advise the buyer.
+Product search does not decide what is safe for a buyer. It removes nothing because of what a query, a profile, a message
+or a flag says about pregnancy, breastfeeding, fertility, children, a prescription, acne, rosacea, redness, dry or sensitive
+skin, or a damaged skin barrier: retinoids, acids, anti-aging and fragranced products stay in the results. For a sensitive,
+dry or barrier request it may list gentler products first. Sellers and the calling agent advise the buyer.
 
-Search does honour what the buyer asks to leave out. "Retinol free", "no retinol", "without retinol", or a retinoid in an
+Search does honour what the buyer asks to leave out. "Fragrance free" keeps out products that name a fragrance. "Retinol free", "no retinol", "without retinol", or a retinoid in an
 avoid list blocks retinol, retinoid, tretinoin, retinal, adapalene, HPR, and equivalent aliases, in every product list of
 the answer. An error in that filter leaves the answer as it was; it never empties a page.
 

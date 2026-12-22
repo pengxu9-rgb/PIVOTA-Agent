@@ -28,8 +28,9 @@ const CLIENT_REFERENCE_RE = /^[A-Za-z0-9_.:\/-]{1,128}$/;
 const STATUS = Object.freeze({ awaiting_buyer: "awaiting_buyer", starting: "starting", started: "started", closed: "closed" });
 
 /** How an app opens any buyer page of ours: card and passkey screens need a real browser. */
-export const OPEN_IN_BROWSER_SENTENCE = "In a mobile app, open this link in the phone's default browser, or in an in-app "
-  + "browser tab (SFSafariViewController, Chrome Custom Tabs); never in an iframe or an embedded WebView, where passkeys may not load.";
+export const OPEN_IN_BROWSER_SENTENCE = "In a mobile app, open this link in an in-app browser tab (SFSafariViewController, "
+  + "Chrome Custom Tabs), so the buyer stays in your app, or in the phone's default browser; never in an iframe or an embedded "
+  + "WebView, where passkeys may not load.";
 
 export const PRODUCT_SELECTION_TOOL = {
   name: CREATE_PRODUCT_SELECTION,
