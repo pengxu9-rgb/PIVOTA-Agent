@@ -30,20 +30,25 @@ class NetGuardJestReporter {
   constructor() {
     this._error = null;
     this._seen = new Set();
+    this._dir = null;
+    // A run stopped by Ctrl-C or a TERM never gets to 'exit'. Remove the dir then, and die of
+    // the signal as before -- unless something else (jest's --watch) has its own handler.
+    // Installed BEFORE the dir is made: a signal landing between the two would kill the process by
+    // default and leave the dir behind. Node runs the handler from the event loop, so one that lands
+    // while this constructor runs is handled after it returns, when the dir is known. It is still
+    // null only if making it threw.
+    const onSignal = (signal) => {
+      for (const s of STOP_SIGNALS) process.removeListener(s, onSignal);
+      if (this._dir) fs.rmSync(this._dir, { recursive: true, force: true });
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    for (const s of STOP_SIGNALS) process.on(s, onSignal);
     this._dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netguard-jest-'));
     process.env[guard.RUN_DIR_ENV] = this._dir;
     // Under --runInBand the tests run in THIS process, and a timer a file left behind can still
     // fire after onRunComplete: jest waits for the event loop to drain before exiting. Look once
     // more at exit. (jest's own exit handler only ever raises the exit code, never lowers it.)
     process.once('exit', () => this._atExit());
-    // A run stopped by Ctrl-C or a TERM never gets to 'exit'. Remove the dir then, and die of
-    // the signal as before -- unless something else (jest's --watch) has its own handler.
-    const onSignal = (signal) => {
-      for (const s of STOP_SIGNALS) process.removeListener(s, onSignal);
-      fs.rmSync(this._dir, { recursive: true, force: true });
-      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-    };
-    for (const s of STOP_SIGNALS) process.on(s, onSignal);
   }
 
   // Rows not reported by an earlier run (--watch) or an earlier look at this one.
