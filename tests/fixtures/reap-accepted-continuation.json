@@ -67,7 +67,7 @@
       "type": "info",
       "code": "reap.resolving",
       "path": "$.status",
-      "content": "Pivota has opened this purchase with the payment partner (Reap) and is confirming the item with the merchant. Nothing is charged. Poll get_checkout for the next step.",
+      "content": "Pivota has opened this purchase with the payment partner and is confirming the item with the merchant. Nothing is charged. Poll get_checkout for the next step.",
       "content_type": "plain"
     },
     {
@@ -95,7 +95,7 @@
       "type": "info",
       "code": "reap.lane",
       "path": "$",
-      "content": "This checkout is fulfilled through Reap, a payment partner: the buyer enters a card and approves the total on Reap's own pages, and Reap places the order with the merchant. Pivota never receives card details and does not hold or move money. This checkout cannot be updated or completed through update_checkout / complete_checkout.",
+      "content": "This checkout is fulfilled through our payment partner: the buyer enters a card and approves the total on the partner's own pages, and the partner places the order with the merchant. Pivota never receives card details and does not hold or move money. This checkout cannot be updated or completed through update_checkout / complete_checkout.",
       "content_type": "plain"
     }
   ]

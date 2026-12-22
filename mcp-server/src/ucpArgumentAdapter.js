@@ -297,7 +297,7 @@ const BUYER_SCHEMA = {
       type: "string",
       description:
         "Not read into Pivota's canonical quote, which carries no buyer phone. When the checkout is fulfilled"
-        + " through the Reap payment partner, it is the recipient phone used if the destination carries none, in the same international format.",
+        + " through our payment partner, it is the recipient phone used if the destination carries none, in the same international format.",
     },
     // A PIVOTA EXTENSION member of the permissive `buyer` object — NOT the spec's buyer-consent extension
     // (`dev.ucp.shopping.buyer_consent`, a set of privacy booleans Pivota does not advertise). Read only by the
@@ -309,9 +309,9 @@ const BUYER_SCHEMA = {
       maxLength: CONSENT_VERSION_MAX_LENGTH,
       examples: ["reap-agentic-v1"],
       description:
-        "Optional. The version tag of the Pivota terms the buyer accepted for a purchase fulfilled through the"
-        + " Reap payment partner (at most 32 characters, e.g. \"reap-agentic-v1\"), forwarded verbatim. Needed"
-        + " only for the Reap route: without it that route is not offered (the checkout completes on the"
+        "Optional. The version tag of the Pivota terms the buyer accepted for a purchase fulfilled through our"
+        + " payment partner (at most 32 characters, e.g. \"reap-agentic-v1\"), forwarded verbatim. Needed"
+        + " only for the payment-partner route: without it that route is not offered (the checkout completes on the"
         + " seller's storefront, with an info message `reap.available_with_consent`). Show the buyer the"
         + " terms before sending it.",
     },
@@ -809,11 +809,11 @@ const DISCOUNTS_SCHEMA = {
       items: { type: "string", minLength: 1, maxLength: OFFER_CODE_MAX_LENGTH },
       description:
         "Optional. ONE offer (coupon) code the buyer entered, forwarded verbatim when the checkout is fulfilled"
-        + " through the Reap payment partner -- and ONLY at creation: a code is set on create_checkout and cannot"
+        + " through our payment partner -- and ONLY at creation: a code is set on create_checkout and cannot"
         + " be added or changed by update_checkout. If the merchant refuses it, the purchase continues WITHOUT it"
         + " and get_checkout says so with the UCP rejection warning `discount_code_invalid` or"
         + " `discount_code_expired` at `$.discounts.codes[0]`; the total shown is always the partner's own. A code"
-        + " sent on a checkout that is not a Reap one is not applied (warning `discount_code_invalid`).",
+        + " sent on a checkout that is not a payment-partner one is not applied (warning `discount_code_invalid`).",
     },
   },
 };
@@ -836,7 +836,7 @@ function discountsSchemaDescribed(description) {
 }
 const STOREFRONT_DISCOUNTS_SCHEMA = discountsSchemaDescribed(STOREFRONT_CODE_DESCRIPTION);
 const BOTH_DISCOUNTS_SCHEMA = discountsSchemaDescribed(
-  `${STOREFRONT_CODE_DESCRIPTION} On the Reap route instead: ${DISCOUNTS_SCHEMA.properties.codes.description.replace(/^Optional\. /, "")}`,
+  `${STOREFRONT_CODE_DESCRIPTION} On the payment-partner route instead: ${DISCOUNTS_SCHEMA.properties.codes.description.replace(/^Optional\. /, "")}`,
 );
 
 /** The longest host name DNS allows; the lane's own host rule (`canonicalReapMerchantDomain`) bounds it again. */
@@ -858,7 +858,7 @@ const REAP_EXPECTED_SELLER_SCHEMA = {
       type: "string", enum: ["reap_variant", "cart_link"],
       description: "Optional explicit primary source. Selected before create and preserved for recovery; a refusal never retries another source.",
     },
-    expected_unit_price_minor: {type:"integer",minimum:1,maximum:9007199254740991,description:"Original displayed unit price constraint, paired with expected_currency. Required for new Reap creates; preserved or absent exactly for original recovery."},
+    expected_unit_price_minor: {type:"integer",minimum:1,maximum:9007199254740991,description:"Original displayed unit price constraint, paired with expected_currency. Required for new payment-partner creates; preserved or absent exactly for original recovery."},
     expected_currency: {type:"string",pattern:"^[A-Z]{3}$",examples:["USD"],description:"Original displayed currency, paired with expected_unit_price_minor. Never authorizes catalog pricing."},
     selected_variant_id: { type: "string", minLength: 1, maxLength: 200, description: "Buyer-selected variant id from this product read. Resolved to a catalog SKU by the server; never a caller price or URL." },
     selection: { type: "object", additionalProperties: false,
@@ -874,7 +874,7 @@ const REAP_EXPECTED_SELLER_SCHEMA = {
         "Optional. The seller the buyer was shown, as a bare ASCII host name (`brand.com`; `www.` and case do"
         + " not matter). If ANY item resolves to a different seller, or to one Pivota cannot confirm, the create is"
         + " REFUSED (`QUOTE_REQUIRED`, reason `ucp_seller_mismatch`, the served seller in `merchant_domain` /"
-        + " `merchant_id` of the error detail): nothing is opened and no other route is offered. A Reap checkout"
+        + " `merchant_id` of the error detail): nothing is opened and no other route is offered. A payment-partner checkout"
         + " names its seller in the info messages `reap.merchant_domain` and `reap.merchant_id`.",
     },
   },
@@ -899,7 +899,7 @@ export const REAP_SELLER_EXTENSION_SCHEMA = Object.freeze({
   description:
     "Extends Checkout with the seller the buyer was shown. A create_checkout whose items do not ALL resolve to that"
     + " seller is refused (QUOTE_REQUIRED, reason ucp_seller_mismatch) before any checkout or purchase is opened."
-    + " A checkout fulfilled through Pivota's payment partner (Reap) names its seller in info messages"
+    + " A checkout fulfilled through Pivota's payment partner names its seller in info messages"
     + " reap.merchant_domain and reap.merchant_id at $.line_items[0].",
   version: ucpSpecVersion.UCP_SPEC_VERSION,
   requires: {
@@ -1404,23 +1404,23 @@ const CREATE_CHECKOUT_DESCRIPTION = [
   "be placed without it and `complete_checkout` has no field to carry it.",
   "This call NEVER charges: `checkout.payment` is refused, and payment authorization is",
   "presented inline on `complete_checkout`.",
-  "Some items Pivota does not sell directly can be bought through its payment partner Reap: the answer is then an",
+  "Some items Pivota does not sell directly can be bought through its payment partner: the answer is then an",
   "`incomplete` checkout whose id starts `reap_`; poll `get_checkout` and send the buyer to its `continue_url` to",
   "add a card and approve the total. That route needs `checkout.buyer.consent_version`, a destination with a",
-  "phone number and a last name, and completes on Reap's page, never through `complete_checkout`.",
+  "phone number and a last name, and completes on the payment partner's page, never through `complete_checkout`.",
 ].join(" ");
 /** Appended to the create_checkout description only while the Reap lane is on (`ucpInputSchemasFor`). */
 const CREATE_CHECKOUT_SELLER_SENTENCE = [
   "To be sure the buyer is only ever sold to by the seller they were shown, send that seller's host as",
   "`checkout.reap.expected_merchant_domain` (vendor extension cc.pivota.reap_seller): if any item resolves to",
-  "another seller the create is refused (`ucp_seller_mismatch`) and nothing is opened. A Reap checkout names its",
+  "another seller the create is refused (`ucp_seller_mismatch`) and nothing is opened. A payment-partner checkout names its",
   "seller in the info messages `reap.merchant_domain` and `reap.merchant_id`.",
 ].join(" ");
 /** Appended to the create_checkout description only while offer codes are armed (`ucpInputSchemasFor`). */
 const CREATE_CHECKOUT_OFFER_CODE_SENTENCE = [
-  "On the Reap route the buyer's ONE offer code may be sent as `checkout.discounts.codes`; a code the merchant",
+  "On the payment-partner route the buyer's ONE offer code may be sent as `checkout.discounts.codes`; a code the merchant",
   "refuses is dropped (warning `discount_code_invalid` / `discount_code_expired`), and a code sent on a checkout",
-  "that is not a Reap one is not applied (warning `discount_code_invalid`).",
+  "that is not a payment-partner one is not applied (warning `discount_code_invalid`).",
 ].join(" ");
 
 const CREATE_CHECKOUT_STOREFRONT_CODE_SENTENCE = [
@@ -2399,7 +2399,7 @@ export const UCP_REAP_RESUME_INPUT_SCHEMA = Object.freeze({
   ...UCP_REAP_RECOVER_INPUT_SCHEMA,
   properties: {
     ...UCP_REAP_RECOVER_INPUT_SCHEMA.properties,
-    checkout_id: { type: "string", minLength: 1, maxLength: REAP_CHECKOUT_ID_MAX_CHARS, description: "The exact opaque Reap checkout ID returned for this original create attempt." },
+    checkout_id: { type: "string", minLength: 1, maxLength: REAP_CHECKOUT_ID_MAX_CHARS, description: "The exact opaque payment-partner checkout ID returned for this original create attempt." },
   },
   required: [...UCP_REAP_RECOVER_INPUT_SCHEMA.required, "checkout_id"],
 });

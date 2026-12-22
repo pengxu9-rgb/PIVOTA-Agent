@@ -3,7 +3,7 @@
   "$id": "https://pivota.cc/ucp/schemas/reap_seller.json",
   "name": "cc.pivota.reap_seller",
   "title": "Pivota Expected Seller",
-  "description": "Extends Checkout with the seller the buyer was shown. A create_checkout whose items do not ALL resolve to that seller is refused (QUOTE_REQUIRED, reason ucp_seller_mismatch) before any checkout or purchase is opened. A checkout fulfilled through Pivota's payment partner (Reap) names its seller in info messages reap.merchant_domain and reap.merchant_id at $.line_items[0].",
+  "description": "Extends Checkout with the seller the buyer was shown. A create_checkout whose items do not ALL resolve to that seller is refused (QUOTE_REQUIRED, reason ucp_seller_mismatch) before any checkout or purchase is opened. A checkout fulfilled through Pivota's payment partner names its seller in info messages reap.merchant_domain and reap.merchant_id at $.line_items[0].",
   "version": "2026-04-08",
   "requires": {
     "protocol": {
@@ -33,7 +33,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991,
-          "description": "Original displayed unit price constraint, paired with expected_currency. Required for new Reap creates; preserved or absent exactly for original recovery."
+          "description": "Original displayed unit price constraint, paired with expected_currency. Required for new payment-partner creates; preserved or absent exactly for original recovery."
         },
         "expected_currency": {
           "type": "string",
@@ -128,7 +128,7 @@
           "examples": [
             "brand.com"
           ],
-          "description": "Optional. The seller the buyer was shown, as a bare ASCII host name (`brand.com`; `www.` and case do not matter). If ANY item resolves to a different seller, or to one Pivota cannot confirm, the create is REFUSED (`QUOTE_REQUIRED`, reason `ucp_seller_mismatch`, the served seller in `merchant_domain` / `merchant_id` of the error detail): nothing is opened and no other route is offered. A Reap checkout names its seller in the info messages `reap.merchant_domain` and `reap.merchant_id`."
+          "description": "Optional. The seller the buyer was shown, as a bare ASCII host name (`brand.com`; `www.` and case do not matter). If ANY item resolves to a different seller, or to one Pivota cannot confirm, the create is REFUSED (`QUOTE_REQUIRED`, reason `ucp_seller_mismatch`, the served seller in `merchant_domain` / `merchant_id` of the error detail): nothing is opened and no other route is offered. A payment-partner checkout names its seller in the info messages `reap.merchant_domain` and `reap.merchant_id`."
         }
       }
     },

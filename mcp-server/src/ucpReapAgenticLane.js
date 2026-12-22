@@ -212,6 +212,9 @@ const MAX_ID_CHARS = REAP_CHECKOUT_ID_MAX_CHARS;
 const MAX_PRODUCT_KEY_CHARS = 256;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const REASON_RE = /^[a-z0-9_:.-]{1,64}$/;
+const PROVIDER_IN_CODE = /(?<![a-z0-9])(?:reap|prava)(?![a-z0-9])/gi;
+/** A backend code as a partner reads it: one that names the payment provider (`reap_status_422`) says `partner_status_422`. */
+export const partnerFacingCode = (code) => code.replace(PROVIDER_IN_CODE, "partner");
 const ORDER_REFERENCE_RE = /^[A-Za-z0-9_#:.\-/]{1,128}$/;
 const DEFAULT_POLL_SECONDS = 30;
 const MAX_POLL_SECONDS = 3600;
@@ -860,7 +863,7 @@ function pollMessage(seconds) {
 }
 
 const STATE_MESSAGES = Object.freeze({
-  resolving: "Pivota has opened this purchase with the payment partner (Reap) and is confirming the item with the merchant. Nothing is charged. Poll get_checkout for the next step.",
+  resolving: "Pivota has opened this purchase with the payment partner and is confirming the item with the merchant. Nothing is charged. Poll get_checkout for the next step.",
   needs_enrollment: "The buyer must add a card on the payment partner's secure page at continue_url. Pivota never sees the card. Poll get_checkout afterwards.",
   quoting: "The merchant is pricing this order (item, shipping and tax). Nothing is charged. Poll get_checkout for the approval step.",
   awaiting_approval: "The order is priced. The buyer must review the total and approve it on the payment partner's page at continue_url before expires_at. That window is usually the merchant quote's own TTL (about five minutes from pricing), after which the purchase fails and a new checkout is needed. Nothing is charged until they approve.",
@@ -913,7 +916,7 @@ export const REAP_OFFER_CODE_REFUSED_MESSAGE = Object.freeze({
   type: "warning",
   code: "discount_code_invalid",
   path: "$.discounts.codes[0]",
-  content: "The offer code was not accepted for the Reap payment-partner route (it is empty, too long or contains characters a code cannot carry), so that route was not opened. Resend create_checkout without the code, or with a corrected one, if the buyer wants the Reap route.",
+  content: "The offer code was not accepted for the payment-partner route (it is empty, too long or contains characters a code cannot carry), so that route was not opened. Resend create_checkout without the code, or with a corrected one, if the buyer wants the payment-partner route.",
   content_type: "plain",
 });
 const PENDING_WITHOUT_URL_MESSAGE =
@@ -972,8 +975,8 @@ const VIEW_UNAVAILABLE_MESSAGE = [
   "current view. Poll get_checkout again.",
 ].join(" ");
 const LANE_MESSAGE = [
-  "This checkout is fulfilled through Reap, a payment partner: the buyer enters a card and approves the total on",
-  "Reap's own pages, and Reap places the order with the merchant. Pivota never receives card details and does not",
+  "This checkout is fulfilled through our payment partner: the buyer enters a card and approves the total on",
+  "the partner's own pages, and the partner places the order with the merchant. Pivota never receives card details and does not",
   "hold or move money. This checkout cannot be updated or completed through update_checkout / complete_checkout.",
 ].join(" ");
 
@@ -1150,7 +1153,7 @@ const CONTACT_REENTRY_NEEDED_MESSAGE =
 // The same pause while new Reap purchases are paused here (REAP_AGENTIC_CREATE_ENABLED off): resume_checkout refuses
 // then, and the backend's /resume is unavailable too, so the agent is not sent to a tool that cannot work.
 const CONTACT_REENTRY_UNAVAILABLE_MESSAGE =
-  "This purchase is paused: the buyer's contact details were erased for privacy while it waited, and it will not be priced until they are re-entered. Nothing has been charged. Continuing it is temporarily unavailable because new Reap purchases are paused. Keep polling get_checkout; when this message changes, follow it. Do not create a new checkout for it. If it is not continued in time it ends with reason contact_reentry_lapsed, with nothing charged.";
+  "This purchase is paused: the buyer's contact details were erased for privacy while it waited, and it will not be priced until they are re-entered. Nothing has been charged. Continuing it is temporarily unavailable because new payment-partner purchases are paused. Keep polling get_checkout; when this message changes, follow it. Do not create a new checkout for it. If it is not continued in time it ends with reason contact_reentry_lapsed, with nothing charged.";
 // needs_enrollment's own text says "poll afterwards", which is wrong while the purchase waits for a resume.
 const NEEDS_ENROLLMENT_PAUSED_MESSAGE =
   "The buyer can add a card on the payment partner's secure page at continue_url (Pivota never sees the card), but this purchase will not continue until its contact details are re-entered: follow the reap.contact_reentry_needed or reap.contact_reentry_unavailable message first.";
@@ -1283,7 +1286,7 @@ export function mapReapPurchaseToCheckout({ id, snapshot, view, now = Date.now()
     // `AGENTIC_…`): shown LOWERCASED, and only when the folded value is a plain code.
     const raw = str(own(view, "refusal_reason")) || str(own(view, "last_error_code"));
     const reason = raw ? raw.toLowerCase() : null;
-    const named = reason && REASON_RE.test(reason) ? ` Reason: ${reason}.` : "";
+    const named = reason && REASON_RE.test(reason) ? ` Reason: ${partnerFacingCode(reason)}.` : "";
     // Keyed on the state as well as the code: the backend writes `approval_window_lapsed` on 'failed' only.
     const hint = named && Object.prototype.hasOwnProperty.call(REASON_HINTS, reason) && (REASON_HINT_STATES[reason] || []).includes(state) ? REASON_HINTS[reason] : "";
     messages.push(warning(`reap.purchase_${state}`, `${STATE_MESSAGES[state]}${named}${hint}`));
@@ -1380,8 +1383,8 @@ export const REAP_AVAILABLE_WITH_CONSENT_MESSAGE = Object.freeze({
   code: "reap.available_with_consent",
   path: "$",
   content: [
-    "This item may also be purchasable through Pivota's payment partner Reap, where the buyer adds a card and",
-    "approves the total on Reap's own pages. To be offered that route, send create_checkout again with",
+    "This item may also be purchasable through Pivota's payment partner, where the buyer adds a card and",
+    "approves the total on the partner's own pages. To be offered that route, send create_checkout again with",
     "`checkout.buyer.consent_version` (the version tag of the Pivota terms the buyer accepted) and a destination",
     "carrying `checkout.fulfillment.methods[0].destinations[0].last_name` and",
     "`checkout.fulfillment.methods[0].destinations[0].phone_number`. Until then, this checkout completes on the",
@@ -1523,8 +1526,8 @@ export async function tryReapAgenticCheckout({
       reason: update ? "ucp_reap_update_refused" : "ucp_reap_complete_refused",
       dialect: "ucp",
       acp_message: update
-        ? `This checkout is fulfilled through Reap and cannot be changed here. To buy something different, create a new checkout; to continue this one, poll get_checkout and send the buyer to its continue_url when one is present.${reapOfferCode(ucpArgs) !== undefined ? " An offer code can only be set when a Reap checkout is CREATED (checkout.discounts.codes on create_checkout); to use one, create a new checkout with it." : ""}`
-        : "This checkout completes on Reap's own hosted page, not through complete_checkout — Pivota takes no payment for it. Poll get_checkout and send the buyer to its continue_url to enter a card or approve the total.",
+        ? `This checkout is fulfilled through our payment partner and cannot be changed here. To buy something different, create a new checkout; to continue this one, poll get_checkout and send the buyer to its continue_url when one is present.${reapOfferCode(ucpArgs) !== undefined ? " An offer code can only be set when a payment-partner checkout is CREATED (checkout.discounts.codes on create_checkout); to use one, create a new checkout with it." : ""}`
+        : "This checkout completes on the payment partner's own hosted page, not through complete_checkout — Pivota takes no payment for it. Poll get_checkout and send the buyer to its continue_url to enter a card or approve the total.",
       acp_detail: { reason: "reap_agentic_checkout", completes_at: "continue_url" },
     });
   }
@@ -1933,7 +1936,7 @@ async function createReapCheckout({ params, ctx, executor, ucpArgs, attested, cl
   // must be a refusal, never a null that falls through to another checkout.
   if (!reapAgenticCreateEnabled(env)) {
     throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
-      reason: "reap_create_paused", recovery: "keep polling existing Reap checkouts; new purchases are paused",
+      reason: "reap_create_paused", recovery: "keep polling existing payment-partner checkouts; new purchases are paused",
     });
   }
 
@@ -2029,7 +2032,7 @@ async function createReapCheckout({ params, ctx, executor, ucpArgs, attested, cl
     throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
       reason: "ucp_reap_offer_code_not_accepted",
       dialect: "ucp",
-      acp_message: "This item is checked out through the Reap payment partner, which is not taking offer codes right now. Nothing was created. Create the checkout again WITHOUT checkout.discounts to buy it without the code.",
+      acp_message: "This item is checked out through our payment partner, which is not taking offer codes right now. Nothing was created. Create the checkout again WITHOUT checkout.discounts to buy it without the code.",
       acp_detail: { reason: "reap_offer_codes_not_armed", rejected_field: "checkout.discounts.codes" },
     });
   }

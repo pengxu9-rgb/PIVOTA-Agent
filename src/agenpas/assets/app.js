@@ -185,7 +185,7 @@
 
   // ---- screens -------------------------------------------------------------------------------------------------
 
-  // The words for a store's own quote (the Reap rail) are only for a view that says so: `amounts.ceiling` "quote". Every
+  // The words for a store's own quote (the hosted-page rail) are only for a view that says so: `amounts.ceiling` "quote". Every
   // other value, and none, reads the words that are true of a maximum we built ourselves.
   function ceilingOf(view) {
     return (view.amounts || {}).ceiling;
@@ -546,7 +546,7 @@
       return box;
     }
     var intro = el('p', 'consent-intro');
-    // What the documents are called on the Reap rail: "AgenPaz's" (owner, 2026-12-18; was "Pivota's").
+    // What the documents are called on the hosted-page rail: "AgenPaz's" (owner, 2026-12-18; was "Pivota's").
     var named = storeQuoted(view);
     append(intro, el('span', null, (offered.step === 'card_binding' ? 'Before you add your card, read '
       : offered.step === 'wallet_sign_in' ? 'Before you sign in to Shop, read '
@@ -1112,7 +1112,7 @@
         order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
     }
     // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
-    // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
+    // when they add up to the total charged. A store's quote (the hosted-page rail) is not split here: its parts may not add up to it.
     var am = view.amounts || {};
     if (!order.total_unparsed && am.ceiling === 'allowance' && typeof am.final_total_minor === 'number'
       && typeof am.shipping_minor === 'number'
@@ -1806,7 +1806,7 @@
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
     switch (view.screen) {
       case 'preparing':
-        // The A2A rail asks no store here: its price is our own record's. The Reap rail (`storeQuoted`) keeps its words.
+        // The A2A rail asks no store here: its price is our own record's. The hosted-page rail (`storeQuoted`) keeps its words.
         return progressCard('Getting your order ready', storeQuoted(view)
           ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
@@ -2371,7 +2371,7 @@
       headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       cache: 'no-store',
       // A unified or Shop Pay receipt may have this browser's
-      // purchase-bound Shop session. Direct A2A and Reap links never do.
+      // purchase-bound Shop session. Direct A2A and hosted-page links never do.
       credentials: /^(?:pp|sp)_/.test(match[1]) ? 'same-origin' : 'omit',
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
