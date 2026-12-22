@@ -161,7 +161,7 @@ A query passes relevance when its precision is at least `--query-pass-threshold`
 ### Other checks
 
 - **Zero-result rate:** measured over in-catalog classes. Empty pages are split by the class the response
-  states: `empty_reason` (public tier: `no_match`, `filtered_out`, `upstream_degraded`), or in `metadata`:
+  states: `empty_reason` (public tier and `/mcp`: `no_match`, `filtered_out`, `upstream_degraded`), or in `metadata`:
   `strict_empty_reason`, `products_empty_reason`, `reason`, or a future `empty_class`. Pages that state no
   class count as `unspecified`.
 - **Negative controls:**

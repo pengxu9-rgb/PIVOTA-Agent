@@ -10,7 +10,7 @@ import { createCommerceToolSurface } from "../src/commerceToolSurface.js";
 import { createRemoteMcpAdapter } from "../src/remoteMcpAdapter.js";
 import {
   PARTNER_SEARCH_DECISION_FIELDS, PARTNER_SEARCH_FIELDS, PARTNER_SEARCH_METADATA_FIELDS,
-  partnerSearchAnswer, partnerSearchAnswerSurface,
+  UNPRICED_MARKET_REASON, partnerSearchAnswer, partnerSearchAnswerSurface,
 } from "../src/partnerSearchAnswer.js";
 
 const RAW = JSON.parse(readFileSync(new URL("./fixtures/live_search_raw.json", import.meta.url), "utf8"));
@@ -53,9 +53,9 @@ test("a captured 3-product answer: the same products, no internal field, and lit
 });
 
 test("allowlist: a field the lane adds tomorrow is dropped at every level it could be added", () => {
-  const out = partnerSearchAnswer({ success: true, products: [], new_top: 1,
+  const out = partnerSearchAnswer({ success: true, products: [{ id: 1 }], new_top: 1, empty_reason: "raw",
     metadata: { new_meta: 1, request_id: "r1", search_decision: { catalog_match: "named", new_decision: 1, decision_authority: "x" } } });
-  assert.deepEqual(out, { success: true, products: [],
+  assert.deepEqual(out, { success: true, products: [{ id: 1 }],
     metadata: { request_id: "r1", search_decision: { catalog_match: "named" } } });
   assert.deepEqual(PARTNER_SEARCH_DECISION_FIELDS, ["catalog_match", "clarify_triggered"]);
   for (const key of ["beauty_mainline_filter", "route_health", "search_decision", "service_version", "source_breakdown", "search_trace"]) {
@@ -104,4 +104,38 @@ test("other tools, arguments and errors pass through", async () => {
   assert.equal(await surface.callTool("get_offers", { a: 1 }, { s: 1 }, { o: 1 }), answer);
   assert.deepEqual(calls[0], ["get_offers", { a: 1 }, { s: 1 }, { o: 1 }]);
   await assert.rejects(surface.callTool("boom"), /boom/);
+});
+
+test("decision_lock_reason: only the documented token is sent, never a lane's own", () => {
+  const sent = (decision_lock_reason) => partnerSearchAnswer({ products: [], metadata: { search_decision: { decision_lock_reason } } }).metadata;
+  assert.deepEqual(sent(UNPRICED_MARKET_REASON), { search_decision: { decision_lock_reason: UNPRICED_MARKET_REASON } });
+  for (const other of ["pivot_beauty_contract_v1", "strict_empty_contract", "authoritative_no_fallback", null]) {
+    assert.deepEqual(sent(other), {}, String(other));
+  }
+});
+
+test("empty_reason: the closed set, from the lane's own markers, and only when nothing was found", () => {
+  const reason = (value) => partnerSearchAnswer({ status: "success", products: [], ...value }).empty_reason;
+  const guard = (dropped_count) => ({ metadata: { serving_currency_guard: { serving_currency: "SGD", dropped_count } } });
+  for (const [expected, value] of [
+    ["no_match", {}],
+    ["no_match", { metadata: { strict_empty_reason: "no_candidates", query_source: "agent_products_search" } }],
+    // An ordinary empty beauty page is marked failed by the lane; it is still a miss.
+    ["no_match", { status: "failed", success: false, metadata: { failure_class: "beauty_mainline_empty" } }],
+    ["filtered_out", guard(2)],
+    ["no_match", guard(0)],
+    ["upstream_degraded", { status: "failed" }],
+    ["upstream_degraded", { success: false }],
+    ["upstream_degraded", { error: { code: "X" } }],
+    ["upstream_degraded", { status: "failed", metadata: { failure_class: "beauty_legacy_fallback_blocked" } }],
+    ["upstream_degraded", { status: "failed", metadata: { failure_class: "beauty_mainline_empty", primary_recall_degraded: true } }],
+    ["upstream_degraded", { status: "failed", metadata: { failure_class: "beauty_mainline_empty", route_health: { external_seed_query_timeout: true } } }],
+    ["upstream_degraded", { metadata: { partial: true } }],
+    ["upstream_degraded", { metadata: { query_source: "agent_products_search", proxy_search_fallback: { reason: "upstream_timeout" } } }],
+    ["upstream_degraded", { metadata: { ...guard(2).metadata, degraded_reason: "optional_layer_degraded" } }],
+    [undefined, { products: [{ id: 1 }] }],
+    [undefined, { shopify_catalog_results: [{ id: 1 }] }],
+    [undefined, { affiliate_catalog_results: [{ id: 1 }] }],
+  ]) assert.equal(reason(value), expected, JSON.stringify(value));
+  assert.equal(partnerSearchAnswer({ contract: "pivota.search_results.v1", results: [] }).empty_reason, undefined);
 });

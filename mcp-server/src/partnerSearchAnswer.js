@@ -13,6 +13,8 @@
 // envelope. The full envelope is still what `/agent/shop/v1/invoke` answers, which is where to look when debugging.
 // `/ucp/mcp` and the public tier build their answers from allowlists of their own; `/commerce/mcp` builds cards.
 import discovery from "../../src/services/catalogDiscovery.js";
+import zeroResult from "../../src/findProductsMulti/zeroResultFallthrough.js";
+import { emptySearchReason, isDegradedSearch } from "./emptySearchReason.js";
 
 const SEARCH_TOOL = "search_catalog";
 
@@ -42,6 +44,10 @@ export const PARTNER_SEARCH_METADATA_FIELDS = Object.freeze([
 // Of the lane's decision record: whether a row is the product that was named, and whether to ask the buyer.
 export const PARTNER_SEARCH_DECISION_FIELDS = Object.freeze(["catalog_match", "clarify_triggered"]);
 
+// The one lock reason that is documented for partners (docs/agent-checkout/safety-kernel-contract.md, "The buyer
+// market"). Every other value of `decision_lock_reason` names an internal lane or contract and is not sent.
+export const UNPRICED_MARKET_REASON = "buyer_market_has_no_pricing_currency";
+
 const SEED_SKIP_REASONS = Object.freeze({ timeout: "query_timeout", overloaded: "overloaded", unavailable: "source_unavailable" });
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -56,12 +62,38 @@ function pick(source, fields) {
   return out;
 }
 
-function partnerMetadata(metadata) {
+const { EMPTY_CLASSES, EMPTY_REASONS } = zeroResult;
+
+// The lane's token, or its page when the beauty contract wrapped it: that wrapper writes its own name over the token
+// (applyPivotBeautyContractToInvokeSearchResponse), and leaves `query_source`, which classifyEmptyResponse reads.
+function isUnpricedMarket(value) {
+  return value.metadata?.search_decision?.decision_lock_reason === UNPRICED_MARKET_REASON ||
+    zeroResult.classifyEmptyResponse(value) === EMPTY_REASONS.MARKET_UNPRICED;
+}
+
+// The public tier's closed set (emptySearchReason.js), from what this door can see. Two of its inputs differ:
+//   * The lane marks an ordinary empty beauty page `status: "failed"`, `failure_class: "beauty_mainline_empty"`. Taken
+//     as a failure, every honest miss would tell a partner to retry.
+//   * The lane also answers `status: "success"` after a timeout or an exception, and says so only in fields that are
+//     dropped here. classifyEmptyResponse, the lane's own reader of them, decides.
+function partnerEmptyReason(value) {
+  const metadata = isObj(value.metadata) ? value.metadata : {};
+  const cause = zeroResult.classifyEmptyResponse(value);
+  const ordinaryMiss = metadata.failure_class === "beauty_mainline_empty" && !value.error;
+  const degraded = !isUnpricedMarket(value) && (
+    (ordinaryMiss ? Boolean(discovery.seedStatus(metadata)) : isDegradedSearch(value)) ||
+    metadata.primary_recall_degraded === true || metadata.partial === true || Boolean(metadata.degraded_reason) ||
+    zeroResult.classifyEmptyReason(cause) === EMPTY_CLASSES.DEGRADED);
+  const withheld = metadata.serving_currency_guard?.dropped_count > 0 ||
+    [EMPTY_REASONS.MARKET_UNPRICED, EMPTY_REASONS.SAFETY_FILTERED, EMPTY_REASONS.SERVING_REJECTED].includes(cause);
+  return emptySearchReason({ degraded, withheld });
+}
+
+function partnerMetadata(metadata, unpricedMarket) {
   const out = pick(metadata, PARTNER_SEARCH_METADATA_FIELDS);
-  if (isObj(metadata.search_decision)) {
-    const decision = pick(metadata.search_decision, PARTNER_SEARCH_DECISION_FIELDS);
-    if (Object.keys(decision).length) out.search_decision = decision;
-  }
+  const decision = isObj(metadata.search_decision) ? pick(metadata.search_decision, PARTNER_SEARCH_DECISION_FIELDS) : {};
+  if (unpricedMarket) decision.decision_lock_reason = UNPRICED_MARKET_REASON;
+  if (Object.keys(decision).length) out.search_decision = decision;
   // A partial index read may be recorded only in route_health, which is dropped. Say it in the words the UCP door uses.
   const seed = discovery.seedStatus(metadata);
   if (seed) {
@@ -80,8 +112,13 @@ export function partnerSearchAnswer(value) {
   }
   // The lane answers its rows twice, as `products` and as `results`. `results` alone (pivota.search_results.v1) stays.
   if (Array.isArray(out.products)) delete out.results;
+  // Only when nothing at all was found: beside another source's rows, a reason would read as "no results".
+  if (Array.isArray(out.products) && !out.products.length &&
+      !out.shopify_catalog_results?.length && !out.affiliate_catalog_results?.length) {
+    out.empty_reason = partnerEmptyReason(value);
+  }
   // Present, if only empty, whenever the lane sent one: a caller that reads through it must not start throwing.
-  if (isObj(value.metadata)) out.metadata = partnerMetadata(value.metadata);
+  if (isObj(value.metadata)) out.metadata = partnerMetadata(value.metadata, isUnpricedMarket(value));
   // A backend answer that nests its envelope keeps its rows, under the same rule.
   if (isObj(value.data)) out.data = partnerSearchAnswer(value.data);
   return out;
