@@ -468,6 +468,8 @@
     if (result.changed) feedback = 'The store changed this product. Please choose again.'
     if (result.refused) feedback = REFUSAL_COPY[result.refused.reason] || 'That option is not available through checkout right now. Choose another.'
     if (result.review_required) feedback = 'Checkout could not open that option. Please choose again.'
+    // The buyer's other purchase of this item was paid or may have been: choosing again would be a second order.
+    if (result.refused && result.refused.reason === 'purchase_in_progress') feedback = 'You may already have an order for this item. Check it in your chat before ordering it again.'
     if (result.expired_offer) feedback = 'Your offer expired. Recheck it before continuing.'
     byId('name').textContent = data.name
     byId('merchant').textContent = data.merchant
