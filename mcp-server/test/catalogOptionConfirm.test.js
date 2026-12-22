@@ -104,8 +104,8 @@ test("the buyer's own spelling of this row keeps its price; only another whole l
     ["Sneaker", { Size: "9" }, { Size: ["8", "9", "US 9"] }, ["9"], [], ["us 9"]],
     ["Ring", { "Ring Size": "7" }, { "Ring Size": ["6", "7", "7.5"] }, ["size 7"], [], ["7.5"]],
     ["Sheet Set", { Size: "Queen" }, { Size: ["Full", "Queen", "King"] }, ["queen size", "queen"], [], ["king", "king size"]],
-    ["Sheet Set", { Size: "California King" }, { Size: ["Queen", "King", "California King"] }, ["california king"],
-      ["cal king"], ["king"]],
+    ["Sheet Set", { Size: "California King" }, { Size: ["Queen", "King", "California King"] }, ["california king", "cal king"],
+      [], ["king"]],
     ["Mug", { Size: "12oz" }, { Size: ["12oz", "16oz"] }, ["12 ounce", "12 oz"], [], ["16 ounce", "16oz"]],
     ["Socks", { Size: "3 Pack" }, { Size: ["1 Pack", "3 Pack", "6 Pack"] }, ["pack of 3", "3-pack"], [], ["pack of 6"]],
     ["Candle", { Pack: "2-Pack" }, { Pack: ["1-Pack", "2-Pack", "3-Pack"] }, ["2 pack", "pack of 2"], [], ["3 pack"]],
@@ -117,7 +117,41 @@ test("the buyer's own spelling of this row keeps its price; only another whole l
     ["Tee", { Color: "Jet Black" }, { Color: ["Black", "Jet Black"] }, ["jet black"], [], ["black"]],
     ["Tee", { Color: "Black", Size: "XL" }, { Color: ["Black", "White"], Size: ["L", "XL"] },
       ["black extra large", "black x large", "xl black"], [], ["white xl", "white extra large", "black large"]],
-    ["Ring", { Color: "Rose Gold" }, { Color: ["Rose", "Gold", "Rose Gold"] }, ["rose gold"], ["gold rose"], ["rose", "gold"]],
+    ["Ring", { Color: "Rose Gold" }, { Color: ["Rose", "Gold", "Rose Gold"] }, ["rose gold", "gold rose"], [], ["rose", "gold"]],
+    // Looser spellings: only when no other listed value fits the words.
+    ["Lip Liner", { Number: "2" }, { Number: ["1", "2", "3"] }, ["02", "#02", "no 02", "2"], ["0002"], []],
+    ["Lip Liner", { Number: "02" }, { Number: ["01", "02"] }, ["2", "#2", "02"], [], ["01"]],
+    ["Lip Liner", { Number: "2" }, { Number: ["2", "02"] }, ["2"], ["002"], ["02"]],
+    ["Serum", { Volume: "100 ml / 3.4 fl oz" }, { Volume: ["30 ml / 1 fl oz", "100 ml / 3.4 fl oz"] }, ["3.4 oz", "3.4oz", "3.4 fl oz", "100ml"], [], []],
+    ["Serum", { Volume: "100 ml / 3.4 oz" }, { Volume: ["100 ml / 3.4 oz"] }, ["3.4 fl oz", "3.4 oz"], [], []],
+    ["Serum", { Volume: "1.7 oz" }, { Volume: ["1 oz", "1.7 oz"] }, ["1.7 oz"], ["1.7 fl oz"], []],
+    ["Serum", { Size: "30 ml / 1 fl oz" }, { Size: ["30 ml / 1 fl oz", "1 oz"] }, ["30 ml", "1 fl oz"], ["1 oz"], []],
+    ["Lip Oil", { Shade: "#2 Plum" }, { Shade: ["#2 Plum", "#3 Fig"] }, ["plum", "#2 plum", "plum #2"], ["#02 plum"], ["fig #3"]],
+    ["Lip Oil", { Shade: "Plum #2" }, { Shade: ["Plum #2", "#3 Fig"] }, ["plum"], [], []],
+    ["Lip Oil", { Shade: "#2 Plum" }, { Shade: ["#2 Plum", "#5 Plum"] }, ["#2 plum"], ["plum"], ["#5 plum"]],
+    ["Lip Oil", { Shade: "#2 Plum" }, { Shade: ["#3 Fig"] }, ["#2 plum"], ["plum"], []],
+    ["Lip Oil", { Shade: "#2 Plum" }, { Shade: ["#2 Plum"], Scent: ["Plum"] }, ["#2 plum"], ["plum"], []],
+    ["Hoodie", { Color: "Heather Grey" }, { Color: ["Grey", "Heather Grey"] }, ["grey heather", "gray heather"], [], ["grey"]],
+    ["Hoodie", { Color: "Dark Heather Grey" }, { Color: ["Dark Heather Grey"] }, ["heather dark grey"], [], []],
+    ["Hoodie", { Color: "Black White" }, { Color: ["Black White"] }, ["black white"], ["white black"], []],
+    ["Hoodie", { Color: "Moss on Clay" }, { Color: ["Moss on Clay"] }, ["moss on clay"], ["clay on moss"], []],
+    ["Hoodie", { Color: "Sand Moss" }, { Color: ["Sand Moss", "Moss Sand"] }, ["sand moss"], [], ["moss sand"]],
+    ["Hoodie", { Model: "Pro Max" }, { Model: ["Pro Max"] }, ["pro max"], ["max pro"], []],
+    ["Pants", { Size: "32 x 30" }, { Size: ["32 x 30"] }, ["32 x 30"], ["30 x 32"], []],
+    ["Pants", { Size: "32 30" }, { Size: ["32 30"] }, ["32 30"], ["30 32"], []],
+    ["Hoodie", { Color: "Sand / Moss" }, { Color: ["Sand / Moss"] }, ["sand / moss"], ["moss / sand"], []],
+    // A looser color does not excuse another size.
+    ["Hoodie", { Color: "Heather Grey", Size: "M" }, { Color: ["Heather Grey"], Size: ["M", "L"] },
+      ["grey heather m", "medium grey heather"], ["grey heather l"], ["heather grey l"]],
+    ["Dress", { Size: "L Petite" }, { Size: ["L", "L Petite"] }, ["large petite", "petite large", "petite l"], ["large"], []],
+    ["Sheet Set", { Bed: "Cal King" }, { Bed: ["King", "Cal King"] }, ["california king", "cal king"], [], ["king"]],
+    ["Sheet Set", { Bed: "California King" }, { Bed: ["Cal King", "California King"] }, ["california king"], [], ["cal king"]],
+    // A plain 9 can be a UK or EU size, so only an option that says US confirms "us 9".
+    ["Runner", { "US Size": "9" }, { "US Size": ["8", "9"] }, ["us 9", "9"], ["uk 9"], ["us 8"]],
+    ["Runner", { Size: "9" }, { Size: ["8", "9"] }, ["9"], ["us 9"], []],
+    // Several readings, and none of them is this row.
+    ["Tee", { Color: "Red", Size: "M" }, { Color: ["Red", "Red Rose"], Size: ["M", "Rose M"] }, ["red m"], [], ["red rose m"]],
+    ["Sheet Set", { Size: "King" }, { Size: ["King", "Queen", "Queen Size"] }, ["king size"], [], ["queen size"]],
     // Values are whole words, two readings are no reading, and "large" may mean "Large Jar".
     ["Tee", { Color: "Black", Size: "L" }, { Color: ["Black", "Red"], Size: ["S", "L"] }, ["black l"], ["reds"], ["red s", "red"]],
     ["Sheet Set", { Size: "Queen" }, { Size: ["Queen", "Queen Size", "King"] }, ["queen size", "queen"], [], ["king"]],
@@ -191,13 +225,75 @@ test("removing evidence never adds a confirmed match", () => {
   assert.ok(confirmed > 500, "the property must exercise real matches: " + confirmed);
 });
 
-test("reading a request that matches nothing stops early, however many values are listed", { timeout: 5000 }, () => {
+test("a looser spelling needs the provider's full list", async () => {
+  for (const [title, row, words] of [["Lip Oil", { Shade: "#2 Plum" }, "plum"], ["Lip Liner", { Number: "2" }, "02"],
+    ["Hoodie", { Color: "Heather Grey" }, "grey heather"], ["Serum", { Volume: "100 ml / 3.4 fl oz" }, "3.4 oz"]]) {
+    const [name, value] = Object.entries(row)[0];
+    // 250 is as many values as the adapter keeps, so more may exist.
+    const many = n => [value, ...Array.from({ length: n - 1 }, (_, i) => "Other " + i)];
+    for (const [extra, flag] of [[{}, false], [named({ [name]: null }), false], [named({ [name]: [value] }), undefined],
+      [named({ [name]: many(249) }), undefined], [named({ [name]: many(250) }), false], [named({ [name]: many(300) }), false]]) {
+      const { partner } = await both(title + " " + words, listing(title, [row], extra));
+      assert.equal(partner.requested_option_confirmed, flag, title + JSON.stringify(extra).slice(0, 80));
+      assert.equal(partner.catalog_list_price.amount_minor, 1299);
+    }
+  }
+});
+
+test("the work on word orders is limited for each listing, whatever the request says", () => {
+  const sizes = ["xxl", "xs", "tall", "small", "3xl", "petite"];
+  const values = Array.from({ length: 249 }, (_, k) => [k % 6, (k / 6 | 0) % 6, (k / 36 | 0) % 6].map(i => sizes[i]).join(" "));
+  const names = ["Size", "Shoe Size", "Bed Size", "US Size", "UK Size", "EU Size", "Color", "Shade"];
+  const heavy = "xxl 2xl xx-large extra extra large 2x large xs x-small extra small tall s small 3xl xxxl 3x large petite";
+  for (const count of [1, 3, 8]) {
+    const product = { title: "Tee", brand: "Studio", options: names.slice(0, count).map(name => ({ name, values: values.map(label => ({ label })) })),
+      variants: [{ id: "v", options: names.slice(0, count).map(name => ({ name, label: values[0] })) }] };
+    const run = query => {
+      const work = { left: evidence.MAX_ORDER_STEPS };
+      assert.equal(evidence.listingAgrees("Tee " + query, product, product.variants[0], work), false);
+      return evidence.MAX_ORDER_STEPS - work.left;
+    };
+    // Words the buyer did not write are never reordered.
+    assert.equal(run("red zz"), 0);
+    const few = run("s xxl xxl zz");
+    assert.ok(few > 0 && few <= 200 * count, count + " options took " + few);
+    // Every spelling at once runs out of steps, and stops there.
+    const most = run(heavy + " zz");
+    assert.ok(most > evidence.MAX_ORDER_STEPS && most < evidence.MAX_ORDER_STEPS + 100, count + " options took " + most);
+  }
+  // A long real list with a swapped size is nowhere near the limit.
+  const real = ["Petite", "Tall", "Youth"].flatMap(g => ["XS", "S", "M", "L", "XL", "XXL"].map(s => s + " " + g));
+  const jeans = { title: "Jeans", brand: "Studio", options: [{ name: "Size", values: real.map(label => ({ label })) }], variants: [{ id: "v", options: [{ name: "Size", label: "L Petite" }] }] };
+  const work = { left: evidence.MAX_ORDER_STEPS };
+  assert.equal(evidence.listingAgrees("Jeans large petite", jeans, jeans.variants[0], work), true);
+  assert.ok(evidence.MAX_ORDER_STEPS - work.left < 50);
+});
+
+test("a crafted option list cannot hold up a search", { timeout: 20000 }, () => {
   const axes = Array.from({ length: 8 }, (_, i) => "Axis " + i);
-  const product = { title: "Tee", brand: "Studio",
-    options: axes.map(name => ({ name, values: Array.from({ length: 12 }, (_, k) => ({ label: Array(k + 1).fill("x").join(" ") })) })),
-    variants: [{ id: "v1", options: axes.map((name, i) => ({ name, label: "own " + i })) }] };
-  const started = Date.now();
-  assert.equal(evidence.listingConflict("Tee " + Array(10).fill("x").join(" ") + " y", product, product.variants[0]), false);
-  assert.equal(evidence.listingAgrees("Tee x y", product, product.variants[0]), false);
-  assert.ok(Date.now() - started < 1000, "took " + (Date.now() - started) + " ms");
+  const shop = value => ({ title: "Tee", brand: "Studio",
+    options: axes.map(name => ({ name, values: Array.from({ length: 250 }, (_, k) => ({ label: value(k) })) })),
+    variants: [{ id: "v1", options: axes.map((name, i) => ({ name, label: "own " + i })) }] });
+  const xs = n => Array(n).fill("x").join(" ");
+  for (const [product, query] of [
+    [shop(k => xs(k % 240 + 1)), "Tee " + xs(240) + " y"], [shop(k => xs(k % 12 + 1) + (k > 11 ? " z" + k : "")), "Tee " + xs(40) + " y"],
+  ]) {
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const started = performance.now();
+      assert.equal(evidence.listingConflict(query, product, product.variants[0]), false);
+      assert.equal(evidence.listingAgrees(query, product, product.variants[0]), false);
+      best = Math.min(best, performance.now() - started);
+    }
+    assert.ok(best < 25, "took " + best + " ms");
+  }
+  // A large real list is still read: three options of 250 values each, about
+  // 45,000 characters. Past 50,000 it counts as no list at all.
+  const big = pad => ({ title: "Tee", brand: "Studio", variants: [{ id: "v1", options: [{ name: "Color", label: "Shade 1" + pad }] }],
+    options: ["Color", "Size", "Fit"].map(name => ({ name, values: Array.from({ length: 250 }, (_, k) => ({ label: "Shade " + k + pad })) })) });
+  for (const [length, read] of [[51, true], [70, false]]) {
+    const pad = " " + "p".repeat(length - 1), product = big(pad);
+    assert.equal(evidence.listingConflict("Tee shade 7" + pad, product, product.variants[0]), read);
+    assert.equal(evidence.listingConflict("Tee shade 1" + pad, product, product.variants[0]), false);
+  }
 });
