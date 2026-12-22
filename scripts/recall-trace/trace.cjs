@@ -187,7 +187,7 @@ async function main(argv) {
           rows.push(row);
           write(JSON.stringify(row));
           // A bad key or address fails every search the same way.
-          if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed: ' + row.error);
+          if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed; the rows file says how');
           if (Date.now() > stopAt) throw late;
         } });
     } catch (error) { if (error !== late) throw error; }
