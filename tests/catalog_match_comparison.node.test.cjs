@@ -14,6 +14,8 @@ const search = { query: 'Lipstick #02 Fig', market: 'US' };
 const good = () => row('Lipstick #02 Fig', [['Shade', '#02 Fig']]);
 const wrong = () => row('Lipstick #02 Fig', [['Shade', '#03 Fig']]);
 
+const read = (rows, over = {}) => () => ({ query: search.query, search, rows, action: 'kept', ...over });
+
 function setup(sample, options = {}) {
   const lines = [], pending = [];
   const observe = createCatalogMatchComparison({ env: { CATALOG_MATCH_COMPARISON_SAMPLE: sample }, random: () => 0,
@@ -47,39 +49,120 @@ test('names that contain a code, amount or size are compared by structure', () =
   assert.equal(evidenceDecision('Nail File', good()), 'other');
 });
 
-test('nothing runs unless an exact sample rate is set', () => {
+test('the shop\'s own option list counts as evidence on both sides', () => {
+  const tee = { title: 'Tee', brand: 'Harbor', product_id: 'p1', variant_count: 30, variants: [
+    { variant_id: '1', title: 'Black / M' }, { variant_id: '2', title: 'White / M' }],
+    listed_options: { v: 2, all_values_seen: true, options: [{ name: 'Color', values: ['Black', 'White'] }, { name: 'Size', values: ['S', 'M'] }],
+      variants: { 1: ['Black', 'M'], 2: ['White', 'M'] } } };
+  const { listed_options, ...plain } = tee, sold = { ...tee, variants: [{ ...tee.variants[0], available: false }, tee.variants[1]] };
+  for (const [product, wanted] of [[tee, 'named'], [plain, 'parent'], [sold, 'parent']]) {
+    assert.equal(discovery.catalogDecision('Harbor Tee Black M', product), wanted);
+    assert.equal(evidenceDecision('Harbor Tee Black M', product), wanted);
+  }
+});
+
+test('the current side is the whole decision, not the old rank alone', () => {
+  // The rank alone would name this listing. The decision does not.
+  const partial = row('Lipstick #02 Fig', [['Shade', '#02 Fig'], ['Finish', 'Matte']], { variant_count: 4 });
+  const query = 'Lipstick #02 Fig Matte';
+  assert.equal(discovery.exactProductRank(query, partial), 3);
+  assert.equal(discovery.catalogDecision(query, partial), 'parent');
+  assert.deepEqual(comparePage(query, [partial]).totals, { parent_parent: 1 });
+  // What the policy recorded wins over deciding again.
+  assert.deepEqual(comparePage(query, [partial], new Map([[partial, 'other']])).totals, { other_parent: 1 });
+});
+
+test('nothing runs or is read unless an exact sample rate is set', () => {
   for (const [value, rate] of [[undefined, 0], ['', 0], ['0', 0], ['on', 0], ['1.5', 0], ['-1', 0], [' 1', 0], ['1000001', 0], ['1', 1], ['20', 20]]) {
     assert.equal(sampleRate({ CATALOG_MATCH_COMPARISON_SAMPLE: value }), rate, String(value));
     const s = setup(value);
-    s.observe({ products: [good()] }, search);
+    let reads = 0;
+    s.observe(() => { reads++; return read([good()])(); });
     assert.equal(s.pending.length, rate ? 1 : 0);
+    assert.equal(reads, rate ? 1 : 0);
   }
   const s = setup('20', { random: () => 0.05 });
-  s.observe({ products: [good()] }, search);
+  s.observe(() => assert.fail('read'));
   assert.equal(s.pending.length, 0);
 });
 
-test('runs after the answer, one at a time, on a first page only, and leaves the page alone', () => {
-  const s = setup('1'), body = { products: [good(), wrong()] }, before = structuredClone(body);
-  assert.equal(s.observe(body, search), undefined);
+test('runs later, one page at a time and one row per turn, on a first page only, and leaves the rows alone', () => {
+  const s = setup('1'), rows = [good(), wrong()], before = structuredClone(rows);
+  assert.equal(s.observe(read(rows)), undefined);
   assert.equal(s.lines.length, 0);
-  s.observe(body, search);
+  s.observe(read(rows));
+  assert.equal(s.pending.length, 1);
+  s.pending.shift()();
+  assert.equal(s.lines.length, 0);
   assert.equal(s.pending.length, 1);
   s.run();
-  assert.deepEqual(body, before);
+  assert.deepEqual(rows, before);
   assert.equal(s.lines.length, 1);
-  for (const [b, q] of [[body, { ...search, page: 2 }], [body, { ...search, cursor: 'x' }], [body, {}], [{ products: [] }, search], [null, search]]) {
-    s.observe(b, q);
-    assert.equal(s.pending.length, 0);
+  assert.equal(s.lines[0].action, 'kept');
+  for (const over of [{ search: { ...search, page: 2 } }, { search: { ...search, cursor: 'x' } }, { search: undefined }, { rows: [] },
+    { rows: null }, { query: ' ' }, { query: 'x'.repeat(201) }]) {
+    s.observe(read(rows, over));
+    assert.equal(s.pending.length, 0, JSON.stringify(over));
   }
-  s.observe(body, search);
+  s.observe(() => null);
+  assert.equal(s.pending.length, 0);
+  s.observe(read(rows));
   assert.equal(s.pending.length, 1);
+});
+
+test('a later change to the page cannot change what is compared', () => {
+  const s = setup('1'), item = good();
+  s.observe(read([item], { decisions: new Map([[item, 'named']]) }));
+  item.title = 'Nail File';
+  item.variants = [];
+  s.run();
+  assert.deepEqual(s.lines[0].totals, { named_named: 1 });
+});
+
+test('the default timer waits well past a typical answer', async () => {
+  const lines = [], timers = [], real = global.setTimeout;
+  global.setTimeout = (fn, ms) => { timers.push(ms); return real(fn, 0); };
+  try {
+    createCatalogMatchComparison({ env: { CATALOG_MATCH_COMPARISON_SAMPLE: '1' }, log: { info: o => lines.push(o), warn() {} } })(read([good()]));
+  } finally { global.setTimeout = real; }
+  assert.deepEqual(timers, [2000]);
+  while (!lines.length) await new Promise(done => real(done, 1));
+  assert.equal(lines[0].compared, 1);
+});
+
+test('at most 20 rows are compared, and the rest are counted as skipped', () => {
+  const rows = Array.from({ length: 25 }, good), s = setup('1');
+  s.observe(read(rows));
+  s.run();
+  for (const page of [s.lines[0], comparePage(search.query, rows)]) {
+    assert.equal(page.compared, 20);
+    assert.equal(page.skipped, 5);
+    assert.equal(page.totals.named_named, 20);
+    assert.equal(page.stop_changes, false);
+  }
+});
+
+test('oversized rows and a used-up time budget are skipped, and leave the stop question open', () => {
+  const variants = n => Array.from({ length: n }, (_, i) => ({ id: 'v' + i, title: 'Fig ' + i }));
+  const { variants: _, ...base } = good();
+  for (const big of [{ ...base, variants: variants(101) }, { ...base, variants: [{ id: 'v', title: ' '.repeat(301) + '/ x' }] },
+    { ...base, variants: [{ id: 'v', selected_options: [{ name: 'Color', value: 'x'.repeat(301) }] }] },
+    { ...base, title: 'x'.repeat(301), variants: [] }, { ...base, variants: variants(100).map(v => ({ ...v, title: 'x'.repeat(250) })) }]) {
+    const page = comparePage(search.query, [big, wrong()]);
+    assert.deepEqual([page.compared, page.skipped, page.stop_changes], [1, 1, null]);
+  }
+  assert.equal(comparePage(search.query, [{ ...base, variants: variants(100) }]).compared, 1);
+  let clock = 0;
+  const s = setup('1', { now: () => (clock += 30) });
+  s.observe(read(Array.from({ length: 10 }, good)));
+  s.run();
+  assert.deepEqual([s.lines[0].compared, s.lines[0].skipped, s.lines[0].elapsed_ms, s.lines[0].slowest_row_ms], [4, 6, 120, 30]);
 });
 
 test('the log carries counts by source and no query, title, identifier or free text', () => {
   const s = setup('1');
-  s.observe({ products: [good(), wrong(), { ...good(), source: 'secret-store.example', platform: 'shopify' }, { ...good(), source: 'Private Shop' }] },
-    { ...search, market: 'us secret' });
+  s.observe(read([good(), wrong(), { ...good(), source: 'secret-store.example', platform: 'shopify' }, { ...good(), source: 'Private Shop' }],
+    { search: { ...search, market: 'us secret' } }));
   s.run();
   const [line] = s.lines;
   assert.equal(line.compared, 4);
@@ -98,20 +181,25 @@ test('a page whose stop decision changes is counted separately from row disagree
   assert.equal(comparePage(search.query, [wrong()]).stop_changes, false);
 });
 
-test('a comparison failure cannot reach the search and does not block the next one', () => {
-  const s = setup('1');
-  const bad = { get title() { throw new TypeError('Lipstick #02 Fig'); } };
-  s.observe({ products: [bad] }, search);
-  s.run();
-  assert.equal(s.lines[0].error, 'TypeError');
+test('a failure cannot reach the search and does not block the next one', () => {
+  const s = setup('1'), nasty = { get title() { throw new TypeError('Lipstick #02 Fig'); } };
+  for (const broken of [read([nasty]), () => { throw new TypeError('Lipstick #02 Fig'); },
+    read([{ ...good(), variants: [{ get title() { throw new TypeError('Lipstick #02 Fig'); } }] }])]) {
+    s.observe(broken);
+    s.run();
+    assert.equal(s.lines.at(-1).error, 'TypeError');
+  }
+  assert.equal(s.lines.length, 3);
   assert.doesNotMatch(JSON.stringify(s.lines), /Lipstick/);
-  s.observe({ products: [good()] }, search);
+  s.observe(read([good()]));
   s.run();
-  assert.equal(s.lines[1].compared, 1);
+  assert.equal(s.lines[3].compared, 1);
 });
 
-test('the server compares the finished page once and never reads a decision back', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/server.js'), 'utf8');
-  assert.equal(src.split('compareCatalogMatches(').length - 1, 1);
-  assert.match(src, /const out = literalBeautyEvidence\.copy\(body, finalizeCatalogPage\(body, payload\?\.search\)\);\s*compareCatalogMatches\(out, payload\?\.search\);\s*return out;/);
+test('a logger that always throws stays contained', () => {
+  let calls = 0;
+  const boom = () => { calls++; throw new Error('log down'); };
+  const s = setup('1', { log: { info: boom, warn: boom } });
+  for (const input of [read([good()]), () => { throw null; }, read([good()])]) assert.doesNotThrow(() => { s.observe(input); s.run(); });
+  assert.equal(calls, 3);
 });

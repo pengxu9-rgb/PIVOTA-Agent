@@ -108,6 +108,9 @@ The fixture checks include deliberate invalid expectations. These component test
 
 `catalogDecision` still combines the shared comparator with `exactProductRank`, which holds lists of shades, sizes, finishes and formats. [The comparison](../src/services/catalogMatchComparison.js) computes the same decision without those lists and logs where the two differ. It never changes a result.
 
+- It reads the policy's rows and recorded decisions before `named` rows replace the page, so a row the old ranker removed is still counted. While general search is off the policy makes no such decision (`action: not_applied`), and both sides are computed on the rows it would have judged.
+- It covers the search policy only. Hosted source matching and query expansion also use `catalogDecision` and are not measured.
+- `stop_changes` is null when a skipped row could change the answer.
 - The two agree on all 60 contract cases. The contract does not cover product names that themselves contain an option, such as Lipstick #02 Fig.
 - On the 10,000-case census, 5,739 cases must not be named. The current decision names none of them. Evidence alone names 1,114, mostly finish, width, format and partial shade words such as Soft Matte against High Shine. The current ranker was tuned on this census, so its zero is not an independent result.
 - So the old ranker cannot be removed yet. `tests/catalog_cross_source.node.test.cjs` holds that count as a limit that may only go down.

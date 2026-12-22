@@ -33846,12 +33846,8 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
   if (op === 'find_products_multi') {
     projected = literalBeautyEvidence.receive(literalBeautyEvidence.strip(projected), resp?.headers, selfInvoked);
   }
-  const finalSearch = body => {
-    if (op !== 'find_products_multi' && op !== 'find_products') return body;
-    const out = literalBeautyEvidence.copy(body, finalizeCatalogPage(body, payload?.search));
-    compareCatalogMatches(out, payload?.search);
-    return out;
-  };
+  const finalSearch = body => op === 'find_products_multi' || op === 'find_products'
+    ? literalBeautyEvidence.copy(body, finalizeCatalogPage(body, payload?.search)) : body;
   if (!COMMERCE_CACHED_READ_OPS.has(op)) return finalSearch(projected);
   // Review GD-2: the loopback hop's own invoke egress already asked the database about this page (it says so
   // in LEGACY_SEED_PROBE_HEADER), so asking again here would only pay the probe twice for the same rows.
@@ -56188,6 +56184,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               response.data.products.length === upstreamData?.products?.length,
             metadata: policyMetadata,
             rawUserQuery,
+            compareMatches: compareCatalogMatches,
           });
       // Only this invocation's policy may identify a literal hit or miss.
       // A similarly named upstream field or caller argument has no authority.

@@ -1,8 +1,9 @@
 'use strict';
 
-// Compare today's catalog decision with one made from evidence alone, on a
-// page that was already served. Never changes a result, reads a source or
-// logs a query, title, URL or identifier. Off unless a sample rate is set.
+// Compare today's catalog decision with one made from evidence alone. The
+// search policy hands over its whole rows and its own decisions, before that
+// decision narrows the page. Never changes a result, reads a source or logs a
+// query, title, URL or identifier. Off unless a sample rate is set.
 //
 // catalogDecision still depends on exactProductRank and its lists of shades,
 // sizes, finishes and formats. evidenceDecision has none of them. The logged
@@ -13,6 +14,10 @@ const evidence = require('./catalogOptionEvidence');
 const EVENT = 'catalog_match_comparison';
 const DECISIONS = ['named', 'parent', 'other'];
 const MAX_ROWS = 20;
+// Limits on the work after an answer. A row over a limit is counted as
+// skipped, never compared in part.
+const MAX_VARIANTS = 100, MAX_LABEL = 300, MAX_ROW_TEXT = 20000, MAX_MS = 100;
+const START_DELAY_MS = 2000;
 const SOURCES = new Set(['external_seed', 'shopify', 'woocommerce', 'shopline', 'shoplazza', 'magento', 'bigcommerce']);
 
 const titleOf = row => row.title || row.canonical_title || row.name;
@@ -60,9 +65,18 @@ function namedProduct(title, variants) {
   return states.includes('agrees') ? 'named' : states.includes('unclear') ? 'parent' : 'other';
 }
 
+const inStock = (row, v) => ![v, v.variant_attributes].some(x => x && (x.available === false || x.in_stock === false ||
+    x.available_for_sale === false || x.availability?.available === false)) &&
+  !['sold_out', 'out_of_stock', 'outofstock'].includes(v.availability) &&
+  !(Array.isArray(row.offers) && row.offers.some(offer => offer?.variant_id === (v.variant_id ?? v.id) &&
+    offer.availability?.in_stock === false));
+
 function evidenceDecision(query, row) {
   if (!discovery.eligibleCatalogRow(row)) return 'other';
   const title = titleOf(row), brand = row.brand || row.vendor;
+  // The shop's own option list is evidence too, as in catalogDecision.
+  const listed = evidence.listedChoice(query, { ...row, title, brand });
+  if (listed) return inStock(row, listed) ? 'named' : 'parent';
   const result = evidence.assess(query, {
     title, brand, model: row.model, variants: row.variants, options: row.options,
     variant_count: row.variant_count, variants_page_info: row.variants_page_info,
@@ -71,10 +85,7 @@ function evidenceDecision(query, row) {
   if (result?.status === 'unknown') return 'parent';
   if (result?.status === 'supported') {
     const v = result.choice;
-    return v && evidence.coverage(row, { native: true }) === 'complete' &&
-      ![v, v.variant_attributes].some(x => x && (x.available === false || x.in_stock === false ||
-        x.available_for_sale === false || x.availability?.available === false)) &&
-      !['sold_out', 'out_of_stock', 'outofstock'].includes(v.availability) ? 'named' : 'parent';
+    return v && evidence.coverage(row, { native: true }) === 'complete' && inStock(row, v) ? 'named' : 'parent';
   }
   const asked = discovery.terms(query), name = discovery.terms(title), maker = discovery.terms(brand);
   if (!asked.length || !name.length) return 'other';
@@ -87,23 +98,54 @@ function evidenceDecision(query, row) {
 
 const sourceOf = row => [row.source, row.platform].map(s => String(s || '').toLowerCase()).find(s => SOURCES.has(s)) || 'other';
 
-function comparePage(query, products) {
-  const totals = {}, sources = {};
-  let compared = 0, disagreed = 0, currentNamed = false, evidenceNamed = false;
-  for (const row of products.slice(0, MAX_ROWS)) {
-    if (!row || typeof row !== 'object') continue;
-    const current = discovery.catalogDecision(query, row), next = evidenceDecision(query, row);
-    const key = current + '_' + next, source = sourceOf(row);
-    totals[key] = (totals[key] || 0) + 1;
-    const group = sources[source] ||= { rows: 0, disagreed: 0 };
-    group.rows++;
-    compared++;
-    if (current !== next) { disagreed++; group.disagreed++; }
-    currentNamed ||= current === 'named';
-    evidenceNamed ||= next === 'named';
+// Too much text or too many variants to compare quickly.
+function oversized(row) {
+  const variants = Array.isArray(row.variants) ? row.variants : [];
+  if (variants.length > MAX_VARIANTS) return true;
+  let total = 0, long = false;
+  const add = value => {
+    const n = typeof value === 'string' ? value.length : 0;
+    total += n;
+    long ||= n > MAX_LABEL;
+  };
+  [row.title, row.canonical_title, row.name, row.brand, row.vendor, row.model].forEach(add);
+  for (const v of variants) for (const x of [v, v?.variant_attributes]) {
+    if (!x || typeof x !== 'object') continue;
+    if (!Array.isArray(x.selected_options)) for (const value of Object.values(x)) add(value);
+    else { add(x.title); for (const o of x.selected_options) { add(o?.name); add(o?.value); } }
   }
-  // A named row can end the search, so that change matters more than any one row.
-  return { compared, disagreed, totals, sources, stop_changes: currentNamed !== evidenceNamed };
+  for (const o of Array.isArray(row.listed_options?.options) ? row.listed_options.options : []) {
+    if (Array.isArray(o?.values)) o.values.forEach(add);
+  }
+  return long || total > MAX_ROW_TEXT;
+}
+
+const newPage = () => ({ compared: 0, skipped: 0, disagreed: 0, totals: {}, sources: {}, currentNamed: false, evidenceNamed: false });
+
+// `decided` is what the policy concluded for this row, when it asked.
+function compareRow(page, query, row, decided) {
+  if (!row || typeof row !== 'object' || oversized(row)) { page.skipped++; return; }
+  const current = decided ?? discovery.catalogDecision(query, row), next = evidenceDecision(query, row);
+  const key = current + '_' + next, group = page.sources[sourceOf(row)] ||= { rows: 0, disagreed: 0 };
+  page.totals[key] = (page.totals[key] || 0) + 1;
+  group.rows++;
+  page.compared++;
+  if (current !== next) { page.disagreed++; group.disagreed++; }
+  page.currentNamed ||= current === 'named';
+  page.evidenceNamed ||= next === 'named';
+}
+
+// A named row can end the search, so that change matters more than any one
+// row. Unknown when a skipped row could have settled it.
+function pageResult({ currentNamed, evidenceNamed, ...counts }) {
+  const stop_changes = currentNamed && evidenceNamed ? false : counts.skipped ? null : currentNamed !== evidenceNamed;
+  return { ...counts, stop_changes };
+}
+
+function comparePage(query, rows, decisions = new Map()) {
+  const page = newPage();
+  rows.forEach((row, i) => i < MAX_ROWS ? compareRow(page, query, row, decisions.get(row)) : page.skipped++);
+  return pageResult(page);
 }
 
 // One in N, 1 to 1000000. Anything else is off.
@@ -112,28 +154,45 @@ function sampleRate(env) {
   return typeof raw === 'string' && /^[1-9]\d{0,6}$/.test(raw) && Number(raw) <= 1000000 ? Number(raw) : 0;
 }
 
-function createCatalogMatchComparison({ env = process.env, log, random = Math.random, defer = setImmediate, now = Date.now } = {}) {
+const later = (fn, ms) => { setTimeout(fn, ms).unref?.(); };
+
+// `read` returns { query, search, rows, decisions, action } and is called only
+// for a sampled search. Rows are copied one level deep, so a later step of the
+// same search cannot change what is compared.
+function createCatalogMatchComparison({ env = process.env, log, random = Math.random, defer = later, now = Date.now } = {}) {
   let busy = false;
-  return function observe(body, search) {
+  const write = (level, line) => { try { log[level]({ event: EVENT, ...line }, EVENT); } catch { /* a log failure stays here */ } };
+  const failed = err => { busy = false; write('warn', { error: err instanceof Error ? err.name : 'Error' }); };
+  return function observe(read) {
     try {
       const rate = sampleRate(env);
-      if (!rate || busy || !Array.isArray(body?.products) || !body.products.length ||
-          typeof search?.query !== 'string' || !search.query.trim() || search.query.length > 200 ||
-          !discovery.firstCatalogPage(search) || random() * rate >= 1) return;
+      if (!rate || busy || random() * rate >= 1) return;
+      const { query, search, rows, decisions, action } = read() || {};
+      if (!Array.isArray(rows) || !rows.length || typeof query !== 'string' || !query.trim() || query.length > 200 ||
+          !discovery.firstCatalogPage(search)) return;
       busy = true;
-      const { query } = search, products = body.products.slice(0, MAX_ROWS);
-      const market = /^[A-Z]{2}$/.test(search.market) ? search.market : 'unstated';
-      // After the answer. This cannot delay or fail the shopper's search.
-      defer(() => {
+      const queue = rows.slice(0, MAX_ROWS).map(row => [row && typeof row === 'object' ? { ...row } : row, decisions?.get(row)]);
+      const page = newPage(), market = /^[A-Z]{2}$/.test(search.market) ? search.market : 'unstated';
+      page.skipped = rows.length - queue.length;
+      let spent = 0, slowest = 0;
+      // Normally well after the answer. One row per turn, so other requests
+      // wait for one row at most if this search is still running.
+      const step = () => {
         try {
-          const start = now(), result = comparePage(query, products);
-          log.info({ event: EVENT, sample: rate, market, general: discovery.generalCatalogEnabled(),
-            coded: /#\d/u.test(query), ...result, elapsed_ms: now() - start }, EVENT);
-        } catch (err) {
-          log.warn({ event: EVENT, error: err?.name || 'Error' }, EVENT);
-        } finally { busy = false; }
-      });
-    } catch { busy = false; }
+          const start = now();
+          compareRow(page, query, ...queue.shift());
+          const took = now() - start;
+          spent += took;
+          slowest = Math.max(slowest, took);
+          if (queue.length && spent < MAX_MS) return defer(step, 0);
+          page.skipped += queue.length;
+          busy = false;
+          write('info', { sample: rate, market, action, general: discovery.generalCatalogEnabled(),
+            coded: /#\d/u.test(query), ...pageResult(page), elapsed_ms: spent, slowest_row_ms: slowest });
+        } catch (err) { failed(err); }
+      };
+      defer(step, START_DELAY_MS);
+    } catch (err) { failed(err); }
   };
 }
 

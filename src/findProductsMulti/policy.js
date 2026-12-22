@@ -5609,6 +5609,7 @@ function applyFindProductsMultiPolicy({
   response, intent, requestPayload, metadata, rawUserQuery, generalCatalogHop = false,
   confirmedCatalogPage = Array.isArray(response?.products),
   exhaustedCatalogPage = generalCatalogHop && completeCatalogPage(response),
+  compareMatches = null,
 }) {
   const gateTrace = [];
   const pushGateTrace = (gateId, applied, decision, reason, costMsEstimate, queryClassValue = null) => {
@@ -5991,14 +5992,14 @@ function applyFindProductsMultiPolicy({
   // previous decisions on their original paths. Only an explicit product
   // reference may turn a complete page of unrelated candidates into a miss.
   const catalogSearch = requestPayload?.search;
-  const literalPage = generalCatalogHop && generalCatalogEnabled() &&
-    !beautyDiscoveryMainline && queryClass !== 'non_shopping' &&
+  const literalRequest = () => !beautyDiscoveryMainline && queryClass !== 'non_shopping' &&
     confirmedCatalogPage && firstCatalogPage(catalogSearch) && productSearchText(rawQuery) &&
     !seedStatus(response?.metadata) && eligibleCatalogResponse(response) &&
     !metadata?.search_quality_contract_applied && !metadata?.semantic_contract &&
     !catalogSearch?.category && !catalogSearch?.merchant_id && !catalogSearch?.merchant_ids?.length &&
     !catalogSearch?.in_stock_only && !['price_min', 'price_max', 'min_price', 'max_price'].some(k => catalogSearch?.[k] != null) &&
     !metadata?.search_decision?.decision_locked && !diversityDebug?.strict_empty;
+  const literalPage = generalCatalogHop && generalCatalogEnabled() && literalRequest();
   const contextualClass = ['scenario', 'mission', 'gift'].includes(queryClass);
   const catalogDecision = literalPage && !contextualClass;
   const precise = catalogDecision && (specificBeautyTitle(rawQuery, intent) || specificProductText(rawQuery, [
@@ -6040,6 +6041,13 @@ function applyFindProductsMultiPolicy({
       eligibleCatalogRow(row) && isPricedInServingCurrency(row, currency) && outcome(row) === 'other' &&
       // A different pack or sample is not proof that the listing is absent.
       !relatedFormatCandidate(rawQuery, row)));
+  // Log only, for a sample. While general search is off there is no decision to
+  // copy, so compare the rows it would have judged.
+  compareMatches?.(() => (literalPage || literalRequest()) && !contextualClass ? {
+    query: rawQuery, search: catalogSearch, decisions: outcomes,
+    rows: literalPage ? eligible : filtered.filter(eligibleCatalogRow),
+    action: !literalPage ? 'not_applied' : canNarrow && namedMatch ? 'named_only' : specificMiss ? 'miss' : 'kept',
+  } : null);
   if (canNarrow && (namedMatch || specificMiss)) filtered = matches;
   const scenarioDerivedAnchorActive =
     SEARCH_SCENARIO_ANCHOR_MODE === 'derived' &&
