@@ -485,6 +485,7 @@ const {
   isServedPriceAsOfEnabled: isCanonicalServedPriceAsOfEnabled,
 } = require('./services/canonicalCatalogSearch');
 const searchNameEvidence = require('./services/searchNameEvidence');
+const searchClosestName = require('./services/searchClosestName');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -18896,6 +18897,8 @@ function buildCanonicalChainMainlineProduct(row) {
     merchant_id: merchantId,
     // Set only by the canonical SQL's name-evidence arm (searchNameEvidence.js).
     ...(row.name_evidence_admitted === true ? { [searchNameEvidence.NAME_EVIDENCE_ADMITTED]: true } : {}),
+    // Set only by the closest-name arm (searchClosestName.js), for a row that lacks some word of the search.
+    ...(searchClosestName.closestNameHits(row) != null ? { [searchClosestName.CLOSEST_NAME_HITS]: searchClosestName.closestNameHits(row) } : {}),
     merchant_name: firstNonEmptyString(row.merchant_name, brand, merchantId),
     platform: firstNonEmptyString(row.platform, row.merchant_primary_platform, merchantId === EXTERNAL_SEED_MERCHANT_ID ? EXTERNAL_SEED_PLATFORM : 'catalog'),
     platform_product_id: sourceProductId || productId,
@@ -19708,8 +19711,11 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
       && !searchProductIdentityIsAccessory({ title: queryText || contract.effective_query })) {
     reasons.push('accessory_for_product_query');
   }
+  // The canonical SQL admits the brand's closest-named items when no item carries every word, and marks them
+  // (searchClosestName.js). Read the mark; every other reason below still stands.
   if (
     hard.exact_product_anchor &&
+    product[searchClosestName.CLOSEST_NAME_HITS] == null &&
     !productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)
   ) {
     reasons.push('exact_product_mismatch');
@@ -19824,6 +19830,8 @@ function scoreBeautySearchQualityContract({ product, contract = null, queryText 
   if (productMatchesSearchQualityBrand(product, hard.brand, candidateText)) score += hard.brand ? 34 : 0;
   if (hard.exact_product_anchor) {
     if (productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)) score += 120;
+    // Between the two: every word of the name counts, and no count reaches a name that carries them all.
+    else if (product[searchClosestName.CLOSEST_NAME_HITS] != null) score += Math.min(110, 60 * product[searchClosestName.CLOSEST_NAME_HITS] - 160);
     else score -= 160;
   }
   if (hard.category_path_prefix && beautyProductMatchesCategoryPathPrefix(product, hard.category_path_prefix)) {
@@ -23610,6 +23618,9 @@ function scoreBeautyExternalSeedProduct({
   // A row the contract admitted on its own name's evidence: the family and category
   // below were guessed from the query's words, and the row's name carries all of them.
   const admittedByNameEvidence = Boolean(contractGate.category_waived_by_name_evidence);
+  // Or on the closest name in its brand, where the SQL already held it to the kind the search names
+  // (searchClosestName.js): "moist cream, calming herbal scent" is guessed to be a fragrance.
+  const guessedKindWaived = admittedByNameEvidence || product[searchClosestName.CLOSEST_NAME_HITS] != null;
   if (isBeautyProductContraindicatedForQuery(product, queryText, intent, { admittedByNameEvidence })) {
     return { product, relevant: false, score: -100 };
   }
@@ -23648,10 +23659,10 @@ function scoreBeautyExternalSeedProduct({
   ) {
     return { product, relevant: false, score: -49 };
   }
-  if (targetFamilies.length > 0 && familyMatches.length === 0 && !admittedByNameEvidence) {
+  if (targetFamilies.length > 0 && familyMatches.length === 0 && !guessedKindWaived) {
     return { product, relevant: false, score: -40 };
   }
-  if (explicitCategoryPathQuery && !categoryPathMatch && !categoryLexicalMatch && !admittedByNameEvidence) {
+  if (explicitCategoryPathQuery && !categoryPathMatch && !categoryLexicalMatch && !guessedKindWaived) {
     return { product, relevant: false, score: -45 };
   }
   if (hasStrictLipstickQueryIntent(queryText) && !beautyProductMatchesStrictLipstickIntent(product)) {
@@ -24573,6 +24584,10 @@ async function searchBeautyExternalSeedProductsMainline({
       search_quality_contract: projectSearchQualityContractForMetadata(searchQualityContract),
       search_quality_contract_applied: searchQualityContractApplied,
       search_quality_contract_mode: SEARCH_QUALITY_CONTRACT_V1_MODE,
+      // How many of these are the brand's closest-named items, not an item carrying every word (searchClosestName.js).
+      ...(pagedProducts.some((product) => product[searchClosestName.CLOSEST_NAME_HITS] != null)
+        ? { closest_name_returned_count: pagedProducts.filter((product) => product[searchClosestName.CLOSEST_NAME_HITS] != null).length }
+        : {}),
       ...(searchQualityContractRelaxedForMultiFamily
         ? { search_quality_contract_relaxed_for_multi_family: true }
         : {}),

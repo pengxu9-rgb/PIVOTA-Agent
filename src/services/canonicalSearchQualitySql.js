@@ -6,6 +6,7 @@ const { normalizeBrandText, resolveBoundBrandSiblingSpellings } = require('../fi
 const { MAX_CARRIERS, MULTI_PRODUCT_NAME_PATTERN, nameEvidenceAdmissionEnabled, queryDistinctiveTokens,
   queryNamesMultiProduct } = require('./searchNameEvidence');
 const { queryWantsMultiProductSet } = require('./beautyRelevanceGate');
+const { buildClosestNameSql, closestNameEnabled } = require('./searchClosestName');
 
 // Normalize common Latin accents and middle-dot styling on both query and row identity.
 // This is not a general Unicode transliterator; reviewed aliases cover alternate spellings.
@@ -135,9 +136,26 @@ function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, d
   }
   let where = defaultWhere;
   let nameEvidence = null;
+  let closestName = null;
   if (hard.exact_product_anchor) {
     const tokens = [...new Set(identityValue(hard.exact_product_anchor).split(' ').filter((token) => token.length >= 2))];
-    if (tokens.length) where = tokens.map((token) => `${ownName} ~ ${bind(`(^| )${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($| )`)}`).join(' AND ');
+    const patterns = tokens.map((token) => `(^| )${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($| )`);
+    // No item may carry every word ("... for dry skin"): then the brand's closest-named items answer. searchClosestName.js.
+    if (hard.brand && closestNameEnabled()) {
+      const requestedText = identityValue(contract.effective_query);
+      closestName = buildClosestNameSql({
+        anchor: hard.exact_product_anchor,
+        hard,
+        fullNamePatterns: patterns,
+        ownNameSql: ownName,
+        titleSql: identitySql('p.title'),
+        kindPatterns: FORM_RULES.filter(([re]) => re.test(requestedText)).map(([, pattern]) => pattern),
+        setPattern: MULTI_PRODUCT_NAME_PATTERN,
+        bind,
+      });
+    }
+    if (closestName) where = `${closestName.rankSql} IS NOT NULL`;
+    else if (patterns.length) where = patterns.map((pattern) => `${ownName} ~ ${bind(pattern)}`).join(' AND ');
   } else if (contract.query_class === 'brand_browse' && hard.brand) {
     // The resolved brand IS the query. Framing words ("products", "show me")
     // must not introduce a second full-phrase text requirement.
@@ -293,7 +311,7 @@ function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, d
     const namedObject = `regexp_replace(regexp_replace(${ownName}, '(^| )brush on( |$)', ' ', 'g'), '(with|includes?|including)[ ]+((a|an|built in)[ ]+)?(brush(es)?|applicators?|mirrors?|sponges?|puffs?)([ ]|$).*$', '', 'g')`;
     where = `(${where}) AND NOT (${namedObject} ~ ${bind(toolPattern)})`;
   }
-  return { where: `(${where}) AND $2::text IS NOT NULL`, brandWhere, nameEvidence };
+  return { where: `(${where}) AND $2::text IS NOT NULL`, brandWhere, nameEvidence, closestName };
 }
 module.exports = {
   buildCanonicalSearchQualitySql, buildBrandIdentityPredicate, brandIdentityBindKeys, normalizedBrandIdentitySql, brandIdentityKey, CANONICAL_OWN_BRAND_SQL,

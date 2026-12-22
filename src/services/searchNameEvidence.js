@@ -124,6 +124,8 @@ function queryDistinctiveTokens(queryText, hardConstraints = null) {
 module.exports = {
   FLAG,
   NAME_EVIDENCE_ADMITTED,
+  NON_DISTINCTIVE,
+  brandTokens,
   IDENTITY_ACCENTED,
   IDENTITY_FOLDED,
   MAX_CARRIERS,

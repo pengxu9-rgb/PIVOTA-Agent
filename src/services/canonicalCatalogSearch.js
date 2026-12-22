@@ -59,6 +59,7 @@
 'use strict';
 
 const { buildCanonicalSearchQualitySql, storedNameNormEnabled } = require('./canonicalSearchQualitySql');
+const { COLUMN: CLOSEST_NAME_COLUMN, applyClosestName } = require('./searchClosestName');
 const { storedFoldVerified } = require('./storedNameNormProbe');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
@@ -1684,10 +1685,17 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   //    admitted row takes an extra slot instead of evicting a row the category recalls. This
   //    deliberately exceeds CANDIDATE_LIMIT_MAX / ROW_LIMIT_MAX by exactly MAX_CARRIERS.
   const nameEvidence = qualityScope.nameEvidence || null;
-  const nameEvidenceRankArm = nameEvidence ? `\n          ${nameEvidence.rankSql}` : '';
+  // CLOSEST NAME (searchClosestName.js): zero bytes unless its flag built an arm for an exact-name search in a brand. The
+  // count ranks, so the LIMIT keeps the best-named rows, and travels with the row, so applyClosestName can choose.
+  const closestName = qualityScope.closestName || null;
+  const closestNameProjectionSql = closestName ? `\n        ${closestName.rankSql} AS ${CLOSEST_NAME_COLUMN},` : '';
+  const closestNameOuterColumnSql = closestName ? `\n      c.${CLOSEST_NAME_COLUMN},` : '';
+  const closestNameRankArm = closestName ? `\n          LEAST(${closestName.rankSql}, 60) * 5 +` : '';
+  const nameEvidenceRankArm = (nameEvidence ? `\n          ${nameEvidence.rankSql}` : '') + closestNameRankArm;
   const nameEvidenceCteSql = nameEvidence ? `${nameEvidence.cteSql},\n    ` : '';
-  const nameEvidenceProjectionSql = nameEvidence ? `\n        ${nameEvidence.admittedSql} AS name_evidence_admitted,` : '';
-  const nameEvidenceOuterColumnSql = nameEvidence ? '\n      c.name_evidence_admitted,' : '';
+  const nameEvidenceProjectionSql = (nameEvidence ? `\n        ${nameEvidence.admittedSql} AS name_evidence_admitted,` : '')
+    + closestNameProjectionSql;
+  const nameEvidenceOuterColumnSql = (nameEvidence ? '\n      c.name_evidence_admitted,' : '') + closestNameOuterColumnSql;
   if (nameEvidence) {
     params[2] = candidateLimit + nameEvidence.extraCandidates;
     params[3] = rowLimit + nameEvidence.extraCandidates;
@@ -2191,7 +2199,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
     setDiversityCteSql += `,
     candidate_products AS (
       -- Display columns for the survivors only, by primary key (1:1). See isNarrowRankEnabled.
-      SELECT${wideColumnsSql}${setDiversityEnabled ? '\n        k.is_multi_product_set,' : ''}${nameEvidence ? '\n        k.name_evidence_admitted,' : ''}
+      SELECT${wideColumnsSql}${setDiversityEnabled ? '\n        k.is_multi_product_set,' : ''}${nameEvidence ? '\n        k.name_evidence_admitted,' : ''}${closestName ? `\n        k.${CLOSEST_NAME_COLUMN},` : ''}
         k.rank_score${setDiversityEnabled ? ',\n        k.set_quota_demoted' : ''}
       FROM candidate_keys k
       JOIN catalog_products p ON p.product_key = k.product_key
@@ -2293,7 +2301,8 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   `;
 
   const result = await pgQuery(sql, params);
-  const rows = Array.isArray(result?.rows) ? result.rows : [];
+  const foundRows = Array.isArray(result?.rows) ? result.rows : [];
+  const rows = closestName ? applyClosestName(foundRows, closestName) : foundRows;
   // #1927 part 2 — the head cap. The quota above changes WHICH rows survive the
   // cut; it deliberately leaves the first `setQuota` sets in their natural
   // positions, so on the measured query the top-8 was still 4/8 sets after the
