@@ -139,7 +139,10 @@ ready…" while polling goes on. Pre-store terminal failures whose names look li
 all written before the checkout's confirm: `mc_picker_mismatch`, `mc_approval_mismatch`, `mc_token_unreadable`,
 `mc_invalid_payment_method` and `mc_dtvc_charge_refused` read "Your Mastercard couldn't be used", `mc_checkout_disabled`
 reads "Mastercard isn't available right now", and `token_currency_unmeasured` reads "This card can't pay in this
-currency", each with "No order was placed". `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
+currency", each with "No order was placed". Three more are written before the confirm: `checkout_live_proof_refused` (the
+final check on the store's checkout refused it, and the cancel was definite) reads "We stopped before ordering",
+`guest_cart_unavailable` reads "The store's cart couldn't be set up" and offers no retry (a cart may be left at the
+store), and `guest_cart_relay_required` reads "This item can't be bought here right now". `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
 no charge) is FAILED with its own wording, "This purchase didn't go through and you weren't charged. You can start
 again from the chat.": the only code whose wording says the buyer was not charged, and only when no other code on the purchase is held or
 even hold-shaped (otherwise the checking wording); HELD still beats it. An operator resolution usually lands long after
