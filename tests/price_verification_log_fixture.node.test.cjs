@@ -23,6 +23,8 @@
 //   PRICE_LOG_FIXTURE_WRITE=<this repo>/tests/fixtures/price_verification_log/door_answers.json \
 //     PRICE_LOG_FIXTURE_COMMIT=$(git rev-parse HEAD) node --test tests/price_verification_log_fixture.node.test.cjs
 // The harness requires nothing from the price log, so it runs unchanged on such a tree.
+// One case was recaptured after the log existed, on a tree where every other case still matched its first capture:
+// `mcp_real_loopback_search`, whose search now keeps its matching product (the fixture's `recaptured` says why).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

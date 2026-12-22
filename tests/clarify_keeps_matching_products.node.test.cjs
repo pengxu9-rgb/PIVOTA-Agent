@@ -1,0 +1,323 @@
+'use strict';
+
+// A broad non-beauty request is both searched and questioned. A short page, or one with mixed
+// categories, must not cost the buyer the products that name what they asked for.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const nock = require('nock');
+const { holdLoopbackPort, requestTo } = require('./_support/loopbackServer.cjs');
+const base = 'https://clarify-keeps.example';
+const { server, port } = holdLoopbackPort();
+
+Object.assign(process.env, {
+  NODE_ENV: 'test', AURORA_BFF_USE_MOCK: 'true', AGENT_CHECKOUT_STRICT: '1',
+  AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1', COMMERCE_READ_CACHE_ENABLED: '1', AGENT_CHECKOUT_UCP_TOOL_DOOR_ENABLED: '1',
+  CONFIRMATION_SECRET: 'fixture-confirmation-secret-0123456789',
+  PAYMENT_WEBHOOK_SECRET: 'fixture-webhook-secret-0123456789',
+  PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'catalog-service-fixture',
+  SELF_INVOKE_BASE: 'http://127.0.0.1:' + port,
+});
+for (const name of ['MCP_GENERAL_CATALOG_SEARCH_ENABLED', 'FPM_CLARIFY_NEVER_EMPTY', 'FPM_CLARIFY_KEEPS_MATCHES', 'PUBLIC_READ_MCP_ENABLED',
+  'DATABASE_URL']) delete process.env[name];
+nock.disableNetConnect();
+nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
+
+const policyPath = require.resolve('../src/findProductsMulti/policy');
+const { applyFindProductsMultiPolicy, buildFindProductsMultiContext } = require(policyPath);
+const { namesRequestedProduct } = require('../src/services/requestedProduct');
+server.on('request', require('../src/server'));
+test.afterEach(() => nock.cleanAll());
+test.after(() => {
+  nock.enableNetConnect();
+  server.close();
+  server.closeAllConnections();
+});
+
+const row = (title, i = 0, extra = {}) => ({ product_id: 'p' + i, merchant_id: 'm1', title, price: 20, currency: 'USD',
+  in_stock: true, ...extra });
+const titles = out => out.products.map(p => p.title);
+
+async function decide(query, products, apply = applyFindProductsMultiPolicy) {
+  const { intent, adjustedPayload } = await buildFindProductsMultiContext({
+    payload: { search: { query, market: 'US', limit: products.length } }, metadata: {} });
+  return { intent, out: apply({ intent, rawUserQuery: query, requestPayload: adjustedPayload, metadata: {},
+    response: { status: 'success', success: true, products } }) };
+}
+
+function assertAsked(out, products) {
+  assert.deepEqual(titles(out), products);
+  assert.ok(out.clarification?.question);
+  assert.equal(out.metadata.search_decision.final_decision,
+    products.length ? 'products_returned_with_clarification' : 'clarify');
+}
+
+test('a page of fewer than six keeps the matching products and asks', async () => {
+  for (const [query, title] of [['stainless steel water bottle', 'Stainless Steel Water Bottle 24 oz'],
+    ['garden trowel', 'Garden Trowel, Wood Handle']]) {
+    for (const n of [1, 5]) {
+      const page = Array.from({ length: n }, (_, i) => row(`${title} ${i}`, i));
+      const { intent, out } = await decide(query, page);
+      assert.equal(intent.query_class, 'exploratory');
+      assert.equal(intent.ambiguity.needs_clarification, true);
+      assertAsked(out, page.map(p => p.title));
+    }
+  }
+});
+
+test('a page of mixed categories keeps only the matching products, at any size', async () => {
+  const noise = ['Doll House Toy Set', 'Down Jacket', 'Vitamin C Serum 30ml', 'Lipstick Set', 'Dog Leash',
+    'Hiking Backpack', 'Toddler Potty Trainer', 'Necklace'];
+  for (const n of [4, noise.length]) {
+    const { out } = await decide('yoga mat', [...noise.slice(0, n), 'Premium Yoga Mat 6mm'].map((t, i) => row(t, i)));
+    assertAsked(out, ['Premium Yoga Mat 6mm']);
+  }
+});
+
+test('no matching product, or no product named, still gets the question alone', async () => {
+  const page = ['Doll House Toy Set', 'Down Jacket', 'Vitamin C Serum 30ml', 'Garden Hose 50 ft'].map((t, i) => row(t, i));
+  for (const query of ['desk lamp', 'surprise me', 'any recommendations', 'show me best sellers', '推荐点东西']) {
+    const { out } = await decide(query, page);
+    assertAsked(out, []);
+  }
+});
+
+test('a color, a size or a place in the request is not the product', async () => {
+  const other = ['Phone Case Black', 'Black Dress', 'Office Chair Mat', 'Coffee Table Book', 'Travel Pillow Large',
+    'Kitchen Knife', 'Doll House Toy Set', 'Down Jacket'];
+  for (const [query, wanted] of [['yoga mat black', 'Premium Yoga Mat 6mm, Black'], ['desk lamp in black', 'LED Desk Lamp - Black'],
+    ['picture frame in black', 'Wood Picture Frame 8x10 Black'], ['lamp for office', 'LED Office Lamp'],
+    ['storage box large', 'Storage Box Set, Large'], ['timer for kitchen', 'Digital Kitchen Timer'],
+    ['headphones wireless', 'Bluetooth Headphones'], ['table', 'Oak Dining Table'], ['phone', 'Android Phone 128GB']]) {
+    const { out } = await decide(query, [...other, wanted].map((t, i) => row(t, i)));
+    assertAsked(out, [wanted]);
+  }
+  for (const [query, ...wrong] of [['phone case black', 'Black Hoodie'], ['yoga mat for beginners', 'Beginners Guitar Kit'],
+    ['something good', 'Good Vibes Mug'], ['tote bag large', 'Dog Bed Large'], ['mat black', 'Black Hoodie'],
+    ['stuff for the kitchen', 'Kids Water Bottle', 'Good Vibes Mug'], ['red', 'Red Lipstick', 'Red Midi Dress']]) {
+    const { out } = await decide(query, wrong.map((t, i) => row(t, i)));
+    assert.deepEqual(titles(out), [], query);
+  }
+  for (const query of ['something black', 'black', 'something for the office', 'recommend something good']) {
+    const { out } = await decide(query, [...other, 'Good Genes Serum'].map((t, i) => row(t, i)));
+    assertAsked(out, []);
+  }
+});
+
+test('a listing is kept only when it is that kind of product', () => {
+  for (const [query, title, brand] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
+    ['water bottles', 'Insulated Water Bottle 24 oz'], ['harbor shoes', 'Trail Shoes', 'Harbor'], ['desk lamp', 'Harbor | Desk Lamp', 'Harbor'],
+    ['wireless headphones', 'Bluetooth Headphones'], ['瑜伽垫 黑色', '加厚 瑜伽垫 黑色'], ['ring light', 'LED Ring Light, 10 inch'],
+    ['battery pack', 'USB Battery Pack'], ['usb charging cable', 'USB-C charging cable'], ['toaster', '2-Slice Toaster Stainless Steel'], ['tv stand', 'TV Stand for 65 Inch TVs'],
+    ['plug in night light', 'Plug In Night Light'], ['desk', 'Standing Desk, Adjustable Height'],
+    ['vase', 'Glass Vase in Blue'], ['knife set', 'Chef Knife Set'], ['orange juice', 'Orange Juice 1L'],
+    ['i need a tent please', '2-Person Tent']]) {
+    assert.equal(namesRequestedProduct(query, { title, brand }), true, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['coffee table', 'Coffee Table Book'], ['yoga mat', 'Yoga Mat Bag'],
+    ['yoga mat', 'Office Chair Mat'], ['yoga mat indigo', 'Phone Case Indigo'], ['harbor watch', 'Harbor Watch Band'],
+    ['picture frame', 'Bike Frame'], ['harbor shoes', 'Running Shoes'], ['瑜伽垫 黑色', '雨伞 黑色'], ['手机 黑色', '手机壳 黑色'],
+    ['ring light', 'Wedding Ring'], ['battery pack', 'AA Battery'], ['leather sofa', 'Fabric Couch'], ['sofa', 'Sofa Cover'], ['desk lamp', 'Bulb for Desk Lamp'], ['laptop', 'Laptop Stand Aluminum'],
+    ['knife set', 'Doll House Toy Set'], ['knife set', 'Bread Knife'], ['rug 5x7', '5x7 Picture Frame'],
+    ['gift for him', 'Birthday Gift'], ['cell phone', 'Cell Phone Stand Black'], ['new products', 'New Harbor Shoes'], ['', 'Desk Lamp']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  // Every describing word counts, beside the product and before any "for" or "with".
+  for (const [query, title] of [['yoga mat', 'Door Mat for Yoga Studio'], ['wall clock', 'Alarm Clock with Wall Adapter'],
+    ['coffee maker', 'Portable Ice Maker for Iced Coffee'], ['office chair', 'Dining Chair for Home Office'],
+    ['hot water bottle', 'Kids Water Bottle'], ['gas water heater', 'Electric Water Heater'],
+    ['car phone holder', 'Shower Phone Holder'], ['baby monitor', 'Computer Monitor'], ['projector', 'Screen, Stand, Projector'],
+    ['case for tablet', 'Pencil Case'], ['yoga mat black', 'Yoga Mat Purple'], ['piano', 'Toy Piano']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['hot water bottle', 'Rubber Hot Water Bottle with Cover'], ['black yoga mat', 'Yoga Mat 6mm, Black'],
+    ['stainless steel water bottle', 'Water Bottle Stainless Steel'], ['case for tablet', 'Tablet Case'],
+    ['toy piano', 'Toy Piano'], ['headphones bluetooth', 'Wireless Headphones']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // What follows "for" is compared whatever the product is. These are in no word list.
+  for (const product of ['band', 'cartridge', 'ink', 'blade', 'belt', 'hose', 'skin', 'dock', 'stylus', 'lens', 'tires',
+    'gasket', 'nozzle', 'controller', 'saddle', 'collar', 'earpads', 'wiper blades', 'spark plug', 'power supply',
+    'memory card', 'brush head', 'key fob', 'widget', 'case', 'charger', 'filter']) {
+    const keeps = title => namesRequestedProduct(`${product} for zentro`, { title });
+    for (const title of [`${product} for Zentro`, `Zentro ${product}`, `Black ${product} compatible with Zentro`]) assert.equal(keeps(title), true, title);
+    for (const title of [`${product} for Mirado`, `Mirado ${product}`, product]) assert.equal(keeps(title), false, `${product} for zentro => ${title}`);
+  }
+  for (const [query, title] of [['case for zentro 15', 'Case for Zentro 14'], ['band compatible with zentro', 'Band for Mirado'], ['zentro 15 case', 'Zentro 14 Case'],
+    ['mat for bathroom', 'Yoga Mat'], ['lamp for office', 'Lamp for Bedroom'], ['lamp for office', 'Bedroom Lamp'], ['timer for kitchen', 'Timer for Swimming'], ['table for kitchen', 'Pool Table'],
+    ['curtains for bedroom', 'Shower Curtain'], ['mirror for bathroom', 'Car Mirror'], ['pump for garden', 'Breast Pump'],
+    ['lamp for office', 'Desk Lamp'], ['shoes for women', 'Trail Shoes'], ['motorcycle', 'Die Cast Motorcycle'],
+    ['leather sofa', 'Leather Look Sofa'],
+    ['shoes for women', "Men's Shoes"], ['stroller', 'Pet Stroller'], ['tent', 'Pet Tent'], ['iron', 'Pan, Cast Iron'],
+    ['iron', 'Cast Iron'], ['2 person tent', '6 Person Tent'], ['55 inch tv stand', 'TV Stand 32 Inches'],
+    ['water bottle 32oz', 'Water Bottle 64 oz'], ['9v battery', 'AA Battery'], ['silver toaster', 'Copper Toaster'],
+    ['white rug', 'Charcoal Rug']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['case for zentro 15 under 30', 'Zentro 15 Case'], ['shoes for women', "Men's & Women's Shoes"],
+    ['shoes for women', "Women's Trail Shoes"], ['dog stroller', 'Dog Stroller'], ['cast iron skillet', 'Cast-Iron Skillet'],
+    ['2 person tent', '2-Person Tent'], ['tent', 'Camping Tent 4 Person'], ['55 inch tv stand', 'TV Stand'],
+    ['9v battery', '9V Battery'], ['2 packs of socks', 'Wool Socks'], ['running shoes size 9', 'Running Shoes']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // Every word after any linking word counts, in any order.
+  for (const product of ['case', 'band', 'lid', 'widget']) {
+    for (const details of ['in black for zentro', 'for zentro in black', 'with cable for zentro', 'for zentro with cable', 'by acme for zentro',
+      'for zentro by acme', 'without logo for zentro', 'for zentro without logo', 'under 30 for zentro', 'for zentro under 30 dollars']) {
+      const query = `${product} ${details}`;
+      const extra = [/black/.test(details) && 'Black', /cable/.test(details) && 'with Cable', /acme/.test(details) && 'by Acme', /logo/.test(details) && 'without Logo'].filter(Boolean).join(' ');
+      assert.equal(namesRequestedProduct(query, { title: `${product} for Zentro ${extra}` }), true, query);
+      assert.equal(namesRequestedProduct(query, { title: `${product} for Mirado ${extra}` }), false, query);
+      if (extra) assert.equal(namesRequestedProduct(query, { title: `${product} for Zentro` }), false, query);
+    }
+  }
+  for (const [query, title, brand] of [['suitcase without wheels', 'Suitcase with Wheels'], ['suitcase with wheels', 'Suitcase without Wheels'],
+    ['drill without battery', 'Drill with Battery'], ['desk with drawers', 'Writing Desk'], ['mug by harbor', 'Coffee Mug', 'Acme'],
+    ['mountain tent', 'Beach Tent', 'Mountain Gear']]) {
+    assert.equal(namesRequestedProduct(query, { title, brand }), false, `${query} => ${title}`);
+  }
+  for (const [query, title, brand] of [['suitcase without wheels', 'Suitcase without Wheels'], ['desk with drawers', 'Writing Desk with 3 Drawers'],
+    ['mug by harbor', 'Coffee Mug', 'Harbor'], ['lamp', 'Lamp without Bulb'], ['vase in blue', 'Glass Vase, Blue']]) {
+    assert.equal(namesRequestedProduct(query, { title, brand }), true, `${query} => ${title}`);
+  }
+  // Words that only phrase a request are dropped at its ends, never inside it.
+  for (const [query, title] of [['can opener', 'Bottle Opener'], ['tank top', 'Fish Tank'], ['shop vac', 'Robot Vac'],
+    ['budget planner', 'Meal Planner'], ['usb a cable', 'USB C Cable'], ['lid for can', 'Lid for Pot'],
+    ['green tea', 'Chamomile Tea'], ['red wine', 'Sparkling Wine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['can opener', 'Electric Can Opener'], ['can you find me a tent', 'Camping Tent'],
+    ["i'm looking for a desk lamp please", 'LED Desk Lamp'], ['shop for tents', 'Camping Tent'], ['show me the best laptop', 'Gaming Laptop'],
+    ['i would like to buy a sofa', 'Leather Sofa'], ['case for my zentro', 'Zentro Case'], ['green tea', 'Organic Green Tea'],
+    ['toaster cheap', '2-Slice Toaster'], ['usb a cable', 'USB A Cable']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // "US" is a country, a leading "over" or "in" says which one, and sizes are compared when both name one.
+  for (const [query, title] of [['us plug adapter', 'UK Plug Adapter'], ['adapter for us', 'Adapter for UK'],
+    ['charger for us plug', 'Charger for UK Plug'], ['us flag', 'Pirate Flag'], ['over ear headphones', 'In-Ear Headphones'],
+    ['in ear headphones', 'Over Ear Headphones'], ['in ear headphones', 'Over Ear Headphones in Black'],
+    ['over the sink rack', 'Under Sink Rack'], ['rack over the sink', 'Under Sink Rack'], ['small backpack', 'Large Backpack'],
+    ['large dog bed', 'Small Dog Bed'], ['size s shirt', 'Shirt Size XL'], ['shoes size 9', 'Shoes Size 7'],
+    ["men's shirt large", "Men's Shirt Small"], ['black light', 'Night Light'], ['white board', 'Cutting Board'],
+    ['white noise machine', 'Pink Noise Machine'], ['white noise machine', 'Noise Machine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['us plug adapter', 'US Plug Adapter'], ['adapter for us', 'Adapter for US'], ['show us desk lamps', 'LED Desk Lamp'],
+    ['give us a tent', 'Camping Tent'], ['over ear headphones', 'Over-Ear Headphones'], ['in ear headphones', 'In-Ear Headphones'],
+    ['over the sink rack', 'Over-the-Sink Dish Rack'], ['for zentro case', 'Zentro Case'], ['lamp under 50', 'Desk Lamp'],
+    ['small backpack', 'Small Backpack'], ['big dog bed', 'XL Dog Bed'],
+    ['size s shirt', 'Linen Shirt S/M/L'], ['white noise machine', 'White Noise Machine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // A color or size in the request must be in the title: it can name the kind, not only an option.
+  for (const [query, title] of [['medium roast coffee', 'Dark Roast Coffee'], ['medium firm mattress', 'Extra Firm Mattress'],
+    ['black ink cartridge', 'Color Ink Cartridge'], ['white gold ring', 'Yellow Gold Ring'], ['red wine vinegar', 'Rice Wine Vinegar'],
+    ['medium grain rice', 'Long Grain Rice'], ['medium point pens', 'Fine Point Pens'], ['large print book', 'Print Book'],
+    ['silver polish', 'Nail Polish'], ['green screen', 'Projector Screen'], ['small l shaped desk', 'Large L-Shaped Desk'],
+    ['s hook', 'J Hook'], ['s hook', 'Small J Hook'], ['large tote bag', 'Mini Tote Bag'], ['color ink cartridge', 'Black Ink Cartridge'],
+    ['black cutting board', 'Cutting Board'], ['large jacket', "Men's Jacket"], ['black yoga mat', 'Yoga Mat 6mm'],
+    ['case with black strap', 'Case with Strap'], ['large dog bed', 'Extra Large Dog Bed'], ['large bottle', 'Bottle 1 L'],
+    ['get us plug adapter', 'UK Plug Adapter'], ['wireless over ear headphones', 'Wireless In-Ear Headphones']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['medium roast coffee', 'Medium Roast Coffee'], ['white gold ring', 'White Gold Ring'],
+    ['black cutting board', 'Cutting Board, Black'], ['small l shaped desk', 'Small L-Shaped Desk'], ['s hook', 'Steel S Hook'],
+    ['size l jacket', 'Large Jacket'], ['lamp black color', 'Desk Lamp Black'], ['case with black strap', 'Case with Black Strap'],
+    ['xl dog bed', 'Extra Large Dog Bed'], ['extra-large dog bed', 'Dog Bed XL'], ['xxl hoodie', 'Hoodie 2XL'],
+    ['wireless over ear headphones', 'Wireless Over Ear Headphones'], ['wireless over ear headphones', 'Over-Ear Headphones Wireless'],
+    ['buy us a tent', 'Camping Tent'], ['get us a tent', 'Camping Tent'], ['find us a tent', 'Camping Tent']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // Only the first 512 characters of a request or a title are read.
+  assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(508)}Lamp` }), true);
+  assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(509)}Lamp` }), false);
+  assert.equal(namesRequestedProduct(`lamp${' '.repeat(508)}desk`, { title: 'Oak Lamp' }), true);
+  // Some characters grow when normalized ('ﷺ' to 18), so the text is cut again after that.
+  assert.equal(namesRequestedProduct('lamp', { title: 'ﷺ Lamp' }), true);
+  assert.equal(namesRequestedProduct('lamp', { title: `${'ﷺ'.repeat(100)} Lamp` }), false);
+  for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
+});
+
+test('gift, mission and scenario requests are unchanged', async () => {
+  for (const query of ['best gift', 'gift ideas', 'what should i buy', 'water bottle for travel']) {
+    const { intent, out } = await decide(query, [row('Gift Card'), row('Steel Water Bottle', 1)]);
+    assert.ok(['gift', 'mission', 'scenario'].includes(intent.query_class));
+    assert.deepEqual(out.products, []);
+  }
+});
+
+const CLARIFY_PAGE = ['Garden Trowel, Wood Handle', 'Garden Trowel Set', 'Doll House Toy Set', 'Down Jacket', 'Lipstick Set'];
+const withSwitchOff = async run => {
+  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
+  try { return await run(); } finally { delete process.env.FPM_CLARIFY_KEEPS_MATCHES; }
+};
+
+test('FPM_CLARIFY_KEEPS_MATCHES=false restores the question alone, and changes nothing else', async () => {
+  const page = CLARIFY_PAGE.map((t, i) => row(t, i));
+  await withSwitchOff(async () => assertAsked((await decide('garden trowel', page)).out, []));
+  // FPM_CLARIFY_NEVER_EMPTY=false would also change pages like these.
+  for (const query of ['running shoes', 'black dress', 'wool sweater']) {
+    const rows = [row('Running Shoe'), row('Black Dress', 1), row('Wool Sweater', 2)];
+    const on = (await decide(query, rows)).out;
+    const off = await withSwitchOff(async () => (await decide(query, rows)).out);
+    assert.ok(on.products.length, query);
+    assert.deepEqual([titles(off), off.has_good_match, off.match_tier, off.clarification],
+      [titles(on), on.has_good_match, on.match_tier, on.clarification]);
+  }
+});
+
+test('the older FPM_CLARIFY_NEVER_EMPTY=false still means an empty page', async t => {
+  const cached = require.cache[policyPath];
+  t.after(() => { delete process.env.FPM_CLARIFY_NEVER_EMPTY; require.cache[policyPath] = cached; });
+  process.env.FPM_CLARIFY_NEVER_EMPTY = 'false';
+  delete require.cache[policyPath];
+  const { out } = await decide('yoga mat', [row('Premium Yoga Mat 6mm')], require(policyPath).applyFindProductsMultiPolicy);
+  assertAsked(out, []);
+});
+
+test('the match fields describe the kept rows, as they do for the same rows on a full page', async () => {
+  const signals = out => [out.has_good_match, out.match_tier];
+  const trowels = n => Array.from({ length: n }, (_, i) => row(`Garden Trowel ${i}`, i));
+  const short = (await decide('garden trowel', trowels(3))).out;
+  const full = (await decide('garden trowel', trowels(8))).out;
+  assert.ok(short.clarification);
+  assert.equal(full.clarification, undefined);
+  assert.deepEqual(signals(short), signals(full));
+  assert.deepEqual(signals((await decide('garden trowel', trowels(1))).out), [false, 'weak']);
+});
+
+test('a chat agent repeats the search for a scenario only when it got the question alone', async () => {
+  const { uiChatBuildLoopBreakRetryArgs } = require('../src/server')._debug;
+  const args = { operation: 'find_products_multi', payload: { search: { query: 'garden trowel' } } };
+  const messages = [{ role: 'user', content: 'I want to buy a garden trowel' },
+    { role: 'assistant', content: 'Which scenario?' }, { role: 'user', content: 'date' }];
+  const page = CLARIFY_PAGE.map((t, i) => row(t, i));
+  const alone = await withSwitchOff(async () => (await decide('garden trowel', page)).out);
+  assert.ok(uiChatBuildLoopBreakRetryArgs(args, messages, alone));
+  assert.equal(uiChatBuildLoopBreakRetryArgs(args, messages, (await decide('garden trowel', page)).out), null);
+});
+
+// One backend answer per test: a second search that is not served from the read cache fails.
+const serveOnce = () => nock(base).post('/agent/v2/products/search').query(true).reply(200, { status: 'success',
+  success: true, total: 5, has_more: false, products: CLARIFY_PAGE.map((t, i) => row(t, i, { source: 'external_seed',
+    product_url: `https://shop.example/products/t${i}` })) });
+async function search(path, args) {
+  const { body } = await requestTo(server).post(path).send({ jsonrpc: '2.0', method: 'tools/call', id: 1,
+    params: { name: 'search_catalog', arguments: args } }).expect(200);
+  return body.result.structuredContent || JSON.parse(body.result.content[0].text);
+}
+
+test('the /mcp search returns the matching products with a page of five, and again from the cache', async () => {
+  serveOnce();
+  for (let i = 0; i < 2; i++) {
+    const page = await search('/mcp', { query: 'garden trowel', market: 'US', page_size: 5 });
+    assertAsked(page, CLARIFY_PAGE.slice(0, 2));
+    assert.equal(page.total, 2);
+  }
+});
+
+test('the /ucp/mcp search returns the matching products', async () => {
+  serveOnce();
+  const page = await search('/ucp/mcp', { meta: { 'ucp-agent': { profile: 'https://agent.example/.well-known/ucp-agent' } },
+    catalog: { query: 'garden trowel', context: { address_country: 'US' }, pagination: { limit: 5 } } });
+  assert.deepEqual(titles(page), CLARIFY_PAGE.slice(0, 2));
+});

@@ -56,4 +56,14 @@ function subjectMatch(query, title) {
   return false;
 }
 
-module.exports = { same, accessoryOnly, subjectMatch };
+// Two names for one product at the end of both ("leather couch" and "sofa"): how many words of `a` it takes.
+function sharedProductLength(a, b) {
+  const endsWith = (words, phrase) => phraseAt(words, phrase, words.length - phrase.length);
+  for (const group of groups) {
+    const named = group.find(p => endsWith(a, p));
+    if (named && group.some(p => endsWith(b, p))) return named.length;
+  }
+  return 0;
+}
+
+module.exports = { same, accessoryOnly, subjectMatch, sharedProductLength };
