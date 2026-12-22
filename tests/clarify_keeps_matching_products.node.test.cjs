@@ -105,7 +105,7 @@ test('a color, a size or a place in the request is not the product', async () =>
 
 test('a listing is kept only when it is that kind of product', () => {
   for (const [query, title, brand] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
-    ['water bottles', 'Insulated Water Bottle 24 oz'], ['nike shoes', 'Air Zoom Shoes', 'Nike'],
+    ['water bottles', 'Insulated Water Bottle 24 oz'], ['harbor shoes', 'Trail Shoes', 'Harbor'], ['desk lamp', 'Harbor | Desk Lamp', 'Harbor'],
     ['wireless headphones', 'Bluetooth Headphones'], ['瑜伽垫 黑色', '加厚 瑜伽垫'], ['ring light', 'LED Ring Light, 10 inch'],
     ['battery pack', 'USB Battery Pack'], ['usb charging cable', 'USB-C charging cable'], ['toaster', '2-Slice Toaster Stainless Steel'], ['tv stand', 'TV Stand for 65 Inch TVs'],
     ['plug in night light', 'Plug In Night Light'], ['desk', 'Standing Desk, Adjustable Height'],
@@ -114,13 +114,30 @@ test('a listing is kept only when it is that kind of product', () => {
     assert.equal(namesRequestedProduct(query, { title, brand }), true, `${query} => ${title}`);
   }
   for (const [query, title] of [['coffee table', 'Coffee Table Book'], ['yoga mat', 'Yoga Mat Bag'],
-    ['yoga mat', 'Office Chair Mat'], ['yoga mat indigo', 'Phone Case Indigo'], ['apple watch', 'Apple Watch Band'],
-    ['picture frame', 'Bike Frame'], ['nike shoes', 'Running Shoes'], ['瑜伽垫 黑色', '雨伞 黑色'], ['手机 黑色', '手机壳 黑色'],
+    ['yoga mat', 'Office Chair Mat'], ['yoga mat indigo', 'Phone Case Indigo'], ['harbor watch', 'Harbor Watch Band'],
+    ['picture frame', 'Bike Frame'], ['harbor shoes', 'Running Shoes'], ['瑜伽垫 黑色', '雨伞 黑色'], ['手机 黑色', '手机壳 黑色'],
     ['ring light', 'Wedding Ring'], ['battery pack', 'AA Battery'], ['leather sofa', 'Fabric Couch'], ['sofa', 'Sofa Cover'], ['desk lamp', 'Bulb for Desk Lamp'], ['laptop', 'Laptop Stand Aluminum'],
     ['knife set', 'Doll House Toy Set'], ['knife set', 'Bread Knife'], ['rug 5x7', '5x7 Picture Frame'],
     ['gift for him', 'Birthday Gift'], ['cell phone', 'Cell Phone Stand Black'], ['new products', 'New Balance Shoes'], ['', 'Desk Lamp']]) {
     assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
   }
+  // Every describing word counts, beside the product and before any "for" or "with".
+  for (const [query, title] of [['yoga mat', 'Door Mat for Yoga Studio'], ['wall clock', 'Alarm Clock with Wall Adapter'],
+    ['coffee maker', 'Portable Ice Maker for Iced Coffee'], ['office chair', 'Dining Chair for Home Office'],
+    ['hot water bottle', 'Kids Water Bottle'], ['gas water heater', 'Electric Water Heater'],
+    ['car phone holder', 'Shower Phone Holder'], ['baby monitor', 'Computer Monitor'], ['projector', 'Screen, Stand, Projector'],
+    ['case for tablet', 'Pencil Case'], ['yoga mat black', 'Yoga Mat Purple'], ['piano', 'Toy Piano']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['hot water bottle', 'Rubber Hot Water Bottle with Cover'], ['black yoga mat', 'Yoga Mat 6mm'],
+    ['stainless steel water bottle', 'Water Bottle Stainless Steel'], ['case for tablet', 'Tablet Case'],
+    ['toy piano', 'Toy Piano'], ['headphones bluetooth', 'Wireless Headphones']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // Only the first 512 characters of a request or a title are read.
+  assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(508)}Lamp` }), true);
+  assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(509)}Lamp` }), false);
+  assert.equal(namesRequestedProduct(`lamp${' '.repeat(508)}desk`, { title: 'Oak Lamp' }), true);
   for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
 });
 

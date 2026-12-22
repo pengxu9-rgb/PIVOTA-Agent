@@ -66,4 +66,6 @@ function sharedProductLength(a, b) {
   return 0;
 }
 
-module.exports = { same, accessoryOnly, subjectMatch, sharedProductLength };
+const isAccessory = word => accessory.test(word);
+
+module.exports = { same, accessoryOnly, subjectMatch, sharedProductLength, isAccessory };
