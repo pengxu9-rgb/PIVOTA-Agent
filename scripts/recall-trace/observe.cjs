@@ -105,18 +105,25 @@ function isRead(sql) {
     !/\bfor\s+(?:no\s+key\s+update|update|key\s+share|share)\b/i.test(text);
 }
 
-// True when this role, or any role it may switch to, could change data here. A
-// replica cannot be written at all. The backend script asks the same.
-const CAN_WRITE = `SELECT NOT pg_is_in_recovery() AND EXISTS (
+// True when this role, or any role it may switch to, could change data here or
+// run a program on the server. TEMP that every role has by default is not
+// counted. The backend script asks the same.
+const CAN_WRITE = `SELECT EXISTS (
   SELECT 1 FROM pg_roles r
   WHERE pg_has_role(r.oid, 'MEMBER') AND (
-    EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND CASE
-              WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE, UPDATE')
-              WHEN c.relkind IN ('r', 'p', 'v', 'f') THEN has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
-                OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE')
-              ELSE FALSE END)
-    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE left(n.nspname, 3) <> 'pg_' AND has_schema_privilege(r.oid, n.oid, 'CREATE')))) AS can_write`;
+    r.rolsuper OR r.rolname IN ('pg_execute_server_program', 'pg_write_server_files')
+    OR NOT pg_is_in_recovery() AND (
+      r.rolcreaterole
+      OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND (c.relowner = r.oid OR CASE
+                   WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE, UPDATE')
+                   WHEN c.relkind IN ('r', 'p', 'v', 'f') THEN has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+                     OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE')
+                   ELSE FALSE END))
+      OR EXISTS (SELECT 1 FROM pg_namespace n WHERE left(n.nspname, 3) <> 'pg_' AND has_schema_privilege(r.oid, n.oid, 'CREATE'))
+      OR has_database_privilege(r.oid, current_database(), 'CREATE')
+      OR EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) a
+                 WHERE d.datname = current_database() AND a.grantee = r.oid AND a.privilege_type = 'TEMPORARY')))) AS can_write`;
 
 async function requireReadOnly(query) {
   if ((await query('SHOW default_transaction_read_only')).rows[0]?.default_transaction_read_only !== 'on') {
