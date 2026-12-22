@@ -711,15 +711,15 @@ test('HELD checkout_setup_unresolved in paying (a setup 403 / error card now wri
   assert.equal(project(unified('failed', {}, { last_error_code: 'checkout_setup_refused:http_error:400' })).outcome.kind, 'not_submitted');
 });
 
-// The two item price codes come with the backend's item price check, which merges after this list.
-test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a) and its item price check: the explicit HELD list is exactly the 27 checkout holds, the 7 VIC holds, money_result_seen and the gateway extras', () => {
+// The item price code comes with the backend's item price check, which merges after this list.
+test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a) and its item price check: the explicit HELD list is exactly the 26 checkout holds, the 7 VIC holds, money_result_seen and the gateway extras', () => {
   const BACKEND_CHECKOUT_HOLD = ['checkout_answer_scrubbed', 'checkout_cancel_unresolved', 'checkout_confirm_ambiguous_4xx', 'checkout_confirm_conflict',
     'checkout_confirm_error_card', 'checkout_confirm_not_sent', 'checkout_confirm_pending_check', 'checkout_confirm_text_only',
     'checkout_confirm_unrecognised', 'checkout_confirm_unresolved', 'checkout_order_id_card_shaped', 'checkout_paying_without_task',
     'checkout_payment_no_order', 'checkout_payment_reached_declined', 'checkout_payment_reached_unconfirmed', 'checkout_result_overdue', 'checkout_result_unrecognised', 'checkout_setup_submitted',
     'checkout_setup_unresolved', 'checkout_task_invalid', 'checkout_task_mismatch', 'checkout_total_over_approved',
     'checkout_total_unverified', 'checkout_unknown_script_error', 'checkout_unknown_timeout',
-    'checkout_item_price_mismatch', 'checkout_item_price_unverified'];
+    'checkout_item_price_mismatch'];
   const BACKEND_VIC_HOLD = ['vic_approved_amount_missing', 'vic_currency_mismatch', 'vic_currency_missing', 'vic_order_stale',
     'vic_submit_unresolved', 'vic_total_missing', 'vic_total_over_approved'];
   // Outcome-unknown codes the worker writes outside those two sets (kept explicit, so the shape never decides them).
@@ -730,7 +730,7 @@ test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a
   // The Shop Pay rail's (pivota-backend shop_pay_complete.py: every hold after its one complete was journalled).
   const SHOP_PAY_HOLD = ['complete_outcome_unknown', 'complete_refused_unproven', 'held_complete_answer_unknown',
     'held_waiting_on_store', 'held_buyer_step_unvetted', 'held_token_gone', 'held_settle_not_written', 'held_answer_other_checkout'];
-  assert.equal(BACKEND_CHECKOUT_HOLD.length, 27);
+  assert.equal(BACKEND_CHECKOUT_HOLD.length, 26);
   assert.equal(BACKEND_VIC_HOLD.length, 7);
   // Membership in the EXPLICIT list, not the outcome: the shape regex alone must not be able to satisfy this.
   assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD, ...SHOP_PAY_HOLD].sort());
@@ -810,14 +810,14 @@ test('"weren\'t charged" is said for the two operator codes (not_charged, declin
   }
 });
 
-test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitted codes plus the two operator codes', () => {
+test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitted codes plus the three operator codes', () => {
   const EXPECTED_FAILED = ['checkout_contact_incomplete', 'checkout_relay_refused', 'checkout_lock_invalid', 'checkout_price_missing',
     'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
     'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused', 'checkout_captcha_failed',
     'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported', 'token_request_unresolved', 'vic_eligibility_unknown', 'vic_card_ineligible', 'pay_step_unavailable',
     'binding_answer_unrecognised', 'approval_answer_unrecognised', 'token_answer_unrecognised', 'token_mismatch',
     'vic_quote_unrecognised', 'vic_quote_currency_mismatch', 'vic_order_unresolved', 'operator_confirmed_not_charged',
-    'operator_confirmed_declined',
+    'operator_confirmed_declined', 'operator_confirmed_refunded',
     // A2A pre-store failures listed in the fix round (pivota-backend a2a_rail_worker.py, all before any confirm).
     'binding_page_invalid', 'approval_page_invalid', 'vic_page_missing', 'vic_page_invalid', 'vic_amount_invalid',
     'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted', 'binding_not_started',
@@ -1083,6 +1083,42 @@ test('operator_confirmed_declined: HELD wins beside any hold code; a hold-SHAPED
   // Beside the other operator code: the declined wording (both say not charged; the decline is the more specific).
   const both = project(unified('failed', {}, { refusal_reason: 'operator_confirmed_not_charged', last_error_code: 'operator_confirmed_declined' }));
   assert.equal(both.outcome.kind, 'payment_declined');
+});
+
+// ---- an order the store cancelled or refunded in full (backend finish-refunded) ---------------------------------------
+
+test('FAILED operator_confirmed_refunded: the store cancelled or refunded it, no retry, polling stops, in either field', () => {
+  for (const fields of [{ last_error_code: 'operator_confirmed_refunded' }, { refusal_reason: 'operator_confirmed_refunded' }]) {
+    const view = project(unified('failed', { poll_after_seconds: null }, fields));
+    assert.equal(view.screen, 'failed');
+    assert.equal(view.terminal, true);
+    assert.equal(view.action, null);
+    assert.deepEqual(view.outcome, {
+      kind: 'order_refunded', title: 'The store cancelled or refunded this order',
+      message: 'The store confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go back to the chat for other options.',
+      retry_hint: false, outcome_unknown: false,
+    });
+  }
+  assert.equal(isOutcomeUnknownCode('operator_confirmed_refunded'), false);
+});
+
+test('operator_confirmed_refunded beside another FAILED code: the buyer paid, so nothing else is said', () => {
+  for (const other of [...FAILED_CODES, 'zz_plain_new_code'].filter((code) => code !== 'operator_confirmed_refunded')) {
+    for (const [rr, le] of [[other, 'operator_confirmed_refunded'], ['operator_confirmed_refunded', other]]) {
+      const view = project(unified('failed', {}, { refusal_reason: rr, last_error_code: le }));
+      assert.equal(view.outcome.kind, 'order_refunded', `${rr} + ${le}`);
+    }
+  }
+});
+
+test('operator_confirmed_refunded: HELD and hold-SHAPED codes still win, and "refunded" is not said then', () => {
+  for (const other of [...HELD_CODES, 'vic_status:unrecognised', 'zz_new_unresolved_thing']) {
+    for (const [rr, le] of [[other, 'operator_confirmed_refunded'], ['operator_confirmed_refunded', other]]) {
+      const view = project(unified('failed', { poll_after_seconds: null }, { refusal_reason: rr, last_error_code: le }));
+      assert.equal(view.screen, 'outcome_unknown', `${rr} + ${le}`);
+      assert.equal(/refund|cancel/i.test(`${view.outcome.title} ${view.outcome.message}`), false, `${rr} + ${le}`);
+    }
+  }
 });
 
 // ---- the card the purchase pays with (backend AGENPAS_PAYMENT_CARD_ENABLED) ----------------------------------------
