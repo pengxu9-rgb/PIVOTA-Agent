@@ -23,7 +23,7 @@ const {
   projectPurchaseView, isKnownFinalCode, HELD_CODES, FINAL_CHECKING_CODES,
 } = require('../src/agenpas/view');
 
-const PINNED_BACKEND_SHA = 'f16728747';
+const PINNED_BACKEND_SHA = '94583205d';
 const MIRROR = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'agenpas_backend_final_codes.backend.json'), 'utf8'));
 const BACKEND = Object.freeze({ a2a: MIRROR.a2a, reap: MIRROR.reap });
 
@@ -46,6 +46,9 @@ const COPY = Object.freeze({
   mc_setup_failed: { kind: 'not_submitted', title: "Your Mastercard couldn't be used", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
   mc_off: { kind: 'not_submitted', title: "Mastercard isn't available right now", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
   card_currency: { kind: 'not_submitted', title: "This card can't pay in this currency", message: 'No order was placed. Go back to the chat for other options.', retry_hint: false, outcome_unknown: false },
+  final_check: { kind: 'not_submitted', title: 'We stopped before ordering', message: "A final check on the store's checkout didn't pass, so no order was placed. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
+  cart_failed: { kind: 'not_submitted', title: "The store's cart couldn't be set up", message: "We couldn't prepare this item at the store, so no order was placed. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
+  item_off: { kind: 'not_submitted', title: "This item can't be bought here right now", message: 'No order was placed. Go back to the chat for other options.', retry_hint: false, outcome_unknown: false },
   setup_unresolved: { kind: 'not_submitted', title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.', retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
   card_step_ended: { kind: 'card_step_ended', title: 'The card step ended', message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.', retry_hint: true, outcome_unknown: false },
@@ -81,6 +84,9 @@ const PINNED = [
     .map((code) => ['a2a', 'failed', code, 'mc_setup_failed']),
   ['a2a', 'failed', 'mc_checkout_disabled', 'mc_off'],
   ['a2a', 'failed', 'token_currency_unmeasured', 'card_currency'],
+  ['a2a', 'failed', 'checkout_live_proof_refused', 'final_check'],
+  ['a2a', 'failed', 'guest_cart_unavailable', 'cart_failed'],
+  ['a2a', 'failed', 'guest_cart_relay_required', 'item_off'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
   ['a2a', 'failed', 'approval_consent_missing', 'not_started'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],
@@ -133,7 +139,7 @@ test('the mirror is the pinned backend commit, and it names both rails\' three f
   }
 });
 
-test('parity with backend ec53ab7f6 (both rails): every final code in the mirror is on an explicit gateway list', () => {
+test('parity with the pinned backend commit (both rails): every final code in the mirror is on an explicit gateway list', () => {
   const missing = [];
   for (const [rail, byState] of Object.entries(BACKEND)) {
     for (const [state, codes] of Object.entries(byState)) {
@@ -143,9 +149,10 @@ test('parity with backend ec53ab7f6 (both rails): every final code in the mirror
   assert.deepEqual(missing, []);
 });
 
-test('Mastercard failures: a hold on the same purchase still wins, and the wording never says "charged"', () => {
+test('failures before the confirm: a hold on the same purchase still wins, and the wording never says "charged"', () => {
   for (const code of ['mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable', 'mc_invalid_payment_method',
-    'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured']) {
+    'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured', 'checkout_live_proof_refused',
+    'guest_cart_unavailable', 'guest_cart_relay_required']) {
     const alone = outcome('a2a', 'failed', code).outcome;
     // Some are written after the buyer approved the card: say no order was placed, claim nothing about the card.
     assert.equal(/charged/i.test(`${alone.title} ${alone.message}`), false, code);

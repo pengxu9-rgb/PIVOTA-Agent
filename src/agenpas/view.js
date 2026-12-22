@@ -239,6 +239,10 @@ const FAILED_CODES = new Set([
   // A2A: a Mastercard's setup failed, Mastercard was switched off mid-purchase, or its currency is not taken. Nothing
   // was confirmed at the store on any of them.
   ...MC_SETUP_FAILED_CODES, 'mc_checkout_disabled', 'token_currency_unmeasured',
+  // A2A, all before the checkout's confirm: the final check on the store's checkout refused it and the provider definitely
+  // cancelled (a cancel that is not definite is HELD); the store's cart could not be made; this kind of item needs a
+  // checkout that is switched off.
+  'checkout_live_proof_refused', 'guest_cart_unavailable', 'guest_cart_relay_required',
   // An OPERATOR ended a held checkout after checking the provider's side: no order and no charge
   // (pivota-backend jobs/a2a_rail_operator.py). Its own wording below.
   'operator_confirmed_not_charged',
@@ -770,6 +774,13 @@ function outcomeFor(state, codes) {
       title: "Mastercard isn't available right now", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
     if (segments.includes('token_currency_unmeasured')) return { ...NOT_SUBMITTED_COPY,
       title: "This card can't pay in this currency", message: 'No order was placed. Go back to the chat for other options.' };
+    if (segments.includes('checkout_live_proof_refused')) return { ...NOT_SUBMITTED_COPY,
+      title: 'We stopped before ordering', message: "A final check on the store's checkout didn't pass, so no order was placed. Go back to the chat for other options." };
+    // No retry offered: a cart may have been left at the store.
+    if (segments.includes('guest_cart_unavailable')) return { ...NOT_SUBMITTED_COPY,
+      title: "The store's cart couldn't be set up", message: "We couldn't prepare this item at the store, so no order was placed. Go back to the chat for other options." };
+    if (segments.includes('guest_cart_relay_required')) return { ...NOT_SUBMITTED_COPY,
+      title: "This item can't be bought here right now", message: 'No order was placed. Go back to the chat for other options.' };
     if (segments.some(seg => ['token_refused', 'token_failed', 'token_method_unavailable', 'token_answer_unrecognised',
       'token_mismatch', 'checkout_card_unavailable', 'checkout_token_unavailable'].includes(seg))) return {
       ...NOT_SUBMITTED_COPY, title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.' };
