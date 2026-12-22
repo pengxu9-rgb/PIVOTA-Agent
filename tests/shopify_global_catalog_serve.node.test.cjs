@@ -557,7 +557,9 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   // Both adapters preserve the complete original stack for unenrolled users.
   assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\)/);
   assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\)/);
-  assert.equal((src.match(/createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{/g) || []).length, 2);
+  // The native door's last view keeps partner fields only (partnerSearchAnswer.js); the UCP dialect has its own shaper.
+  assert.equal((src.match(/createRemoteMcpAdapter\(partnerSearchAnswerSurface\(federatedCatalogSurface\(legacy, \{/g) || []).length, 1);
+  assert.equal((src.match(/createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{/g) || []).length, 1);
   assert.equal((src.match(/rankedPrimary: recallServeSurface\(/g) || []).length, 2);
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);

@@ -5,7 +5,7 @@
     "base": {
       "mcp_search": {
         "status": 200,
-        "sha256": "bdd7cb6c38ec32d248a723465bd91e604b86b6cf78dc4fffa3b223371fd7ecf9"
+        "sha256": "63dc27e65144ce089a99dbad567596164f583c1ff780de33132740afb09a6461"
       },
       "ucp_search": {
         "status": 200,
@@ -29,7 +29,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
+        "sha256": "268611151914390db6bc28f82deaaa89ed5f69e2986cb8af1a214d6c54311951"
       },
       "public_tools_list": {
         "status": 200,
@@ -103,7 +103,7 @@
     "search_shadow": {
       "mcp_search": {
         "status": 200,
-        "sha256": "bdd7cb6c38ec32d248a723465bd91e604b86b6cf78dc4fffa3b223371fd7ecf9"
+        "sha256": "63dc27e65144ce089a99dbad567596164f583c1ff780de33132740afb09a6461"
       },
       "ucp_search": {
         "status": 200,
@@ -127,7 +127,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
+        "sha256": "268611151914390db6bc28f82deaaa89ed5f69e2986cb8af1a214d6c54311951"
       },
       "public_tools_list": {
         "status": 200,
@@ -201,7 +201,7 @@
     "search_enforce": {
       "mcp_search": {
         "status": 200,
-        "sha256": "bdd7cb6c38ec32d248a723465bd91e604b86b6cf78dc4fffa3b223371fd7ecf9"
+        "sha256": "63dc27e65144ce089a99dbad567596164f583c1ff780de33132740afb09a6461"
       },
       "ucp_search": {
         "status": 200,
@@ -225,7 +225,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
+        "sha256": "268611151914390db6bc28f82deaaa89ed5f69e2986cb8af1a214d6c54311951"
       },
       "public_tools_list": {
         "status": 200,
@@ -299,7 +299,7 @@
     "prod_like": {
       "mcp_search": {
         "status": 200,
-        "sha256": "bdd7cb6c38ec32d248a723465bd91e604b86b6cf78dc4fffa3b223371fd7ecf9"
+        "sha256": "63dc27e65144ce089a99dbad567596164f583c1ff780de33132740afb09a6461"
       },
       "ucp_search": {
         "status": 200,
@@ -323,7 +323,7 @@
       },
       "mcp_real_loopback_search": {
         "status": 200,
-        "sha256": "d7d6bba0e9f73ad4aed8905c89d6cceb1c25d8b2306d3d692bcfda988758dd75"
+        "sha256": "268611151914390db6bc28f82deaaa89ed5f69e2986cb8af1a214d6c54311951"
       },
       "public_tools_list": {
         "status": 200,

@@ -23,6 +23,7 @@ delete process.env.DATABASE_URL;
 nock.disableNetConnect();
 nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
 server.on('request', require('../src/server'));
+const lane = require('./_support/laneAnswers.cjs').recordLaneAnswers(server);
 test.afterEach(() => nock.cleanAll());
 test.after(() => {
   nock.enableNetConnect();
@@ -72,9 +73,13 @@ for (const [suffix, secondary, skip, reason] of [
     const result = await search(query);
     assert.ok(result.products?.some(p => p.product_id === 'usb_a'));
     if (suffix === 'nested') assert.ok(result.products.some(p => p.product_id === 'usb_b'));
-    assert.equal(result.metadata.external_seed_rows_fetched, 12);
-    assert.notEqual(result.metadata.primary_lane, 'wrong_lane');
-    for (const state of [result.metadata, result.metadata.route_health]) {
+    assert.equal(result.metadata.external_seed_incomplete, true, 'the partner is told the page is partial');
+    assert.equal(result.metadata.external_seed_skip_reason,
+      { query_timeout: 'query_timeout', overloaded: 'overloaded', build_incomplete: 'source_unavailable' }[skip]);
+    const { metadata } = lane.last;
+    assert.equal(metadata.external_seed_rows_fetched, 12);
+    assert.notEqual(metadata.primary_lane, 'wrong_lane');
+    for (const state of [metadata, metadata.route_health]) {
       assert.equal(state.external_seed_incomplete, true);
       assert.equal(state.external_seed_query_timeout, skip === 'query_timeout');
       assert.equal(state.external_seed_skip_reason, skip);
