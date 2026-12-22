@@ -1,0 +1,195 @@
+{
+ "fresh": {
+  "brand": "Example Options",
+  "canonical_category": "external",
+  "canonical_title": "Harbor Tee",
+  "commerce_verification": {
+   "availability_trusted": true,
+   "price_trusted": true,
+   "reasons": [],
+   "required": false,
+   "status": "catalog_facts_accepted"
+  },
+  "dedupe_group_id": "example-options:5965885eaa6ecb7e",
+  "image_refs": [
+   "https://cdn.example/files/tee.jpg"
+  ],
+  "live_lookup": {
+   "currency": "USD",
+   "options": [
+    {
+     "lookup_variant_id": "41000000000001",
+     "title": "S"
+    },
+    {
+     "lookup_variant_id": "41000000000002",
+     "title": "M"
+    }
+   ],
+   "url": "https://option-shop.example/products/harbor-tee"
+  },
+  "normalized_attributes": {},
+  "offers": [
+   {
+    "availability": {
+     "in_stock": true,
+     "inventory_quantity": 999
+    },
+    "capability_flags": [
+     "catalog_search"
+    ],
+    "confidence": 1.0,
+    "connector": "external",
+    "currency": "USD",
+    "freshness_ts": null,
+    "merchant_id": "external_seed",
+    "merchant_sku": null,
+    "offer_id": "offer::external_seed::41000000000001",
+    "payment_offer_badges": [],
+    "payment_offer_evidence": {},
+    "payment_offer_summary": {},
+    "price": "24.0",
+    "savings_presentation": {},
+    "shipping_summary": {},
+    "source_type": "external_seed",
+    "variant_id": "41000000000001"
+   },
+   {
+    "availability": {
+     "in_stock": true,
+     "inventory_quantity": 999
+    },
+    "capability_flags": [
+     "catalog_search"
+    ],
+    "confidence": 1.0,
+    "connector": "external",
+    "currency": "USD",
+    "freshness_ts": null,
+    "merchant_id": "external_seed",
+    "merchant_sku": null,
+    "offer_id": "offer::external_seed::41000000000002",
+    "payment_offer_badges": [],
+    "payment_offer_evidence": {},
+    "payment_offer_summary": {},
+    "price": "24.0",
+    "savings_presentation": {},
+    "shipping_summary": {},
+    "source_type": "external_seed",
+    "variant_id": "41000000000002"
+   }
+  ],
+  "payment_offer_badges": [],
+  "payment_offer_evidence": {},
+  "payment_offer_summary": {},
+  "product_id": "example-options:5965885eaa6ecb7e",
+  "provenance": {
+   "connector": "external",
+   "freshness_ts": null,
+   "merchant_id": "external_seed",
+   "merchant_name": "External",
+   "source_type": "external_seed"
+  },
+  "ranking_features_summary": {
+   "score": null
+  },
+  "recommendation_reason": "merchant-network search candidate",
+  "savings_presentation": {},
+  "variants": [
+   {
+    "variant_attributes": {
+     "title": "S"
+    },
+    "variant_id": "41000000000001"
+   },
+   {
+    "variant_attributes": {
+     "title": "M"
+    },
+    "variant_id": "41000000000002"
+   }
+  ]
+ },
+ "overdue": {
+  "brand": "Example Options",
+  "canonical_category": "external",
+  "canonical_title": "Harbor Tee",
+  "commerce_verification": {
+   "availability_trusted": false,
+   "price_trusted": false,
+   "reasons": [
+    "destination_stale",
+    "stale_snapshot"
+   ],
+   "required": true,
+   "status": "live_quote_required"
+  },
+  "dedupe_group_id": "example-options:5965885eaa6ecb7e",
+  "image_refs": [
+   "https://cdn.example/files/tee.jpg"
+  ],
+  "live_lookup": {
+   "currency": "USD",
+   "options": [
+    {
+     "lookup_variant_id": "41000000000001",
+     "title": "S"
+    },
+    {
+     "lookup_variant_id": "41000000000002",
+     "title": "M"
+    }
+   ],
+   "url": "https://option-shop.example/products/harbor-tee"
+  },
+  "normalized_attributes": {},
+  "offers": [
+   {
+    "availability": {
+     "in_stock": null,
+     "inventory_quantity": null
+    },
+    "capability_flags": [
+     "catalog_search"
+    ],
+    "confidence": 1.0,
+    "connector": "external",
+    "currency": "USD",
+    "freshness_ts": null,
+    "merchant_id": "external_seed",
+    "merchant_sku": null,
+    "offer_id": "offer::external_seed::example-options:5965885eaa6ecb7e",
+    "payment_offer_badges": [],
+    "payment_offer_evidence": {},
+    "payment_offer_summary": {},
+    "price": null,
+    "savings_presentation": {},
+    "shipping_summary": {},
+    "source_type": "external_seed",
+    "variant_id": "example-options:5965885eaa6ecb7e"
+   }
+  ],
+  "payment_offer_badges": [],
+  "payment_offer_evidence": {},
+  "payment_offer_summary": {},
+  "product_id": "example-options:5965885eaa6ecb7e",
+  "provenance": {
+   "connector": "external",
+   "freshness_ts": null,
+   "merchant_id": "external_seed",
+   "merchant_name": "External",
+   "source_type": "external_seed"
+  },
+  "ranking_features_summary": {
+   "score": null
+  },
+  "recommendation_reason": "merchant-network search candidate",
+  "savings_presentation": {},
+  "variants": [
+   {
+    "variant_attributes": {},
+    "variant_id": "example-options:5965885eaa6ecb7e"
+   }
+  ]
+ }
+}

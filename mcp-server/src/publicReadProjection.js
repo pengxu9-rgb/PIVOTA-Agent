@@ -13,6 +13,7 @@
 // value survives.
 
 import { productPriceCheck } from './productPriceCheck.js';
+import closestName from '../../src/services/searchClosestName.js';
 
 const PUBLIC_PRICE_CHECK_REASONS = new Set(['no_market', 'market_not_priced']);
 
@@ -375,7 +376,8 @@ function projectSearchCatalog(raw, { base = DEFAULT_PDP_BASE, limit, emptyReason
           note: emptySearchNote(emptyReason),
           empty_reason: EMPTY_SEARCH_NOTES[emptyReason] ? emptyReason : 'no_match',
         }
-      : {}),
+      // The lane's one note about a page WITH products. Any other text it may carry stays off this tier.
+      : r.note === closestName.CLOSEST_NAME_NOTE ? { note: closestName.CLOSEST_NAME_NOTE } : {}),
   };
 }
 

@@ -6,6 +6,7 @@ import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { randomUUID } from "node:crypto";
 
 import platform from "../../src/config/platform.js";
+import closestName from "../../src/services/searchClosestName.js";
 import { checkOffers, checkSearch } from "./recallSellerProof.js";
 import { createRecallBroker } from "./recallBroker.js";
 import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from "./recallLive.js";
@@ -273,9 +274,11 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     ...(isObj(page.clarification) ? { clarification: page.clarification } : {}),
     ...(isObj(page.safety) ? { safety: page.safety } : {}),
     ...(!ranked.length && text(page.reply) ? { reply: page.reply } : {}),
-    note: partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
+    // Our own rows are only the brand's closest names (UCP carries this in `messages`, above).
+    note: (page.note === closestName.CLOSEST_NAME_NOTE && ranked.length ? closestName.CLOSEST_NAME_NOTE + " " : "") + (
+      partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
       : status === "timeout" ? "Some sources timed out. Results may be incomplete. " + NOTE
-      : status ? "Some sources are unavailable. Results may be incomplete. " + NOTE : NOTE,
+      : status ? "Some sources are unavailable. Results may be incomplete. " + NOTE : NOTE),
   };
 
   try {

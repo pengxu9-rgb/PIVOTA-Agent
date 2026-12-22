@@ -443,6 +443,8 @@ const LIVE_READ_FLAGS = Object.freeze([
   // Search's live merchant price overlay (src/server.js, parseBooleanEnv default false).
   { name: 'SERVE_LIVE_MERCHANT_PRICE' },
   { name: 'RECALL_INVOKE_OVERLAY' },
+  // A search's overdue listings, read at their stores (src/services/searchOverdueRead.js).
+  { name: 'SEARCH_OVERDUE_LIVE_READ' },
   // Cafe24 Global Catalog search lane (src/services/cafe24GlobalCatalog.js readMode).
   { name: 'CAFE24_CATALOG_SEARCH' },
   // Shopify Global Catalog shadow lane on the partner doors (src/services/shopifyGlobalCatalogLane.js readMode).

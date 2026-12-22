@@ -85,6 +85,7 @@ import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { isRestatedProductId, variantIdsFromProductRead } from "../../safety-kernel/src/protocol/buyerIntake.js";
 import { encodeUcpVariantItemId, isPublishableVariantId, realVariantsOf, variantLabelOf, variantPriceOf } from "./ucpVariantIds.js";
 import { productPriceCheck } from "./productPriceCheck.js";
+import closestName from "../../src/services/searchClosestName.js";
 
 export const UCP_RESPONSE_VERSION = "2026-04-08";
 
@@ -385,6 +386,9 @@ export function shapeUcpSearchResponse(native, { params, ucpArgs, pdpBase = DEFA
       content: "This catalog does not apply the request's `filters.categories`: `products` are not narrowed by category. Filter client-side, or narrow the query text.",
       content_type: "plain",
     });
+  }
+  if (products.length > 0 && body.note === closestName.CLOSEST_NAME_NOTE) {
+    messages.push({ type: "info", code: "products.closest_name", path: "$.products", content: closestName.CLOSEST_NAME_NOTE, content_type: "plain" });
   }
   if (droppedNoPrice > 0) {
     messages.push({

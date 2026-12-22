@@ -149,6 +149,7 @@ const compareCatalogMatches = require('./services/catalogMatchComparison').creat
 const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, finalizeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
+const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -485,6 +486,7 @@ const {
   isServedPriceAsOfEnabled: isCanonicalServedPriceAsOfEnabled,
 } = require('./services/canonicalCatalogSearch');
 const searchNameEvidence = require('./services/searchNameEvidence');
+const searchClosestName = require('./services/searchClosestName');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -2933,6 +2935,7 @@ function buildSearchProductsV2Body({
   clientChannel = 'shop',
   gatewayRequestId = null,
   defaultSearchAllMerchants = false,
+  includeLiveLookup = false,
 } = {}) {
   const limit = Math.min(
     Math.max(1, Number(search?.page_size || search?.limit || 20) || 20),
@@ -2995,6 +2998,8 @@ function buildSearchProductsV2Body({
     allow_stale_cache: search?.allow_stale_cache,
     external_seed_strategy: firstNonEmptyString(search?.external_seed_strategy),
     fast_mode: search?.fast_mode,
+    // Ask for the store page and option numbers of each listing (services/searchOverdueRead.js). Absent otherwise.
+    include_live_lookup: includeLiveLookup || undefined,
     request_context: buildInvokeRequestContext({
       payload,
       metadata,
@@ -14720,6 +14725,32 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
   }));
 }
 
+// SEARCH_OVERDUE_LIVE_READ: the first page of a search whose listings the store may price (services/searchOverdueRead.js).
+// Not for a listed recall search: its shortlist makes its own store reads.
+function overdueReadApplies(search) {
+  return overdueReadEnabled() && parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) && syntheticLiveReadsAllowed()
+    && !recallProjection.current() && !(Number(search?.page || 1) > 1) && !(Number(search?.offset || 0) > 0);
+}
+
+async function withOverdueRowsRead(response, search, { intent = null, queryText = '' } = {}) {
+  if (!overdueReadApplies(search) || !Array.isArray(response?.products) || !response.products.some(isOverdue)) return response;
+  // As for the usual overlay: a price read now could be outside the buyer's bound.
+  const budget = resolveBeautyMainlineBudgetConstraint({ search, intent, queryText });
+  if (budget && (budget.min != null || budget.max != null)) return response;
+  const ucpSearchReader = getUcpLiveSearchReader();
+  const { products, stats } = await trackSearchOverlay(readOverdueRows(response.products, {
+    market: search.market,
+    inStockOnly: parseQueryBoolean(search.in_stock_only ?? search.inStockOnly) === true,
+    read: async (cards, ms) => (await overlayLiveMerchantSearchPrices({ products: cards }, {
+      market: search.market, ucpSearchReader, topK: cards.length, liveBudgetMs: ms, pageDeadlineMs: ms, recallLive: true,
+      priceCache: priceCacheHooks, hostGate: priceHostGate,
+      ...(_searchOverlayFetchForTest ? { fetchImpl: _searchOverlayFetchForTest } : {}),
+    })).products,
+  }));
+  logger.info({ event: 'search_overdue_live_read', market: search.market, ...stats }, 'search_overdue_live_read');
+  return { ...response, products };
+}
+
 // The invoke handler's price_verification_served line, from the FINAL body of a find_products_multi or
 // get_pdp_v2 answer (src/observability/priceVerificationLog.js; a no-op unless PRICE_VERIFICATION_LOG). A
 // loopback call (an MCP door's search, unscoped get_product, recommend's price checks) writes none: its door
@@ -18896,6 +18927,8 @@ function buildCanonicalChainMainlineProduct(row) {
     merchant_id: merchantId,
     // Set only by the canonical SQL's name-evidence arm (searchNameEvidence.js).
     ...(row.name_evidence_admitted === true ? { [searchNameEvidence.NAME_EVIDENCE_ADMITTED]: true } : {}),
+    // Set only by the closest-name arm (searchClosestName.js).
+    ...(searchClosestName.closestNameOf(row) ? { [searchClosestName.CLOSEST_NAME]: searchClosestName.closestNameOf(row) } : {}),
     merchant_name: firstNonEmptyString(row.merchant_name, brand, merchantId),
     platform: firstNonEmptyString(row.platform, row.merchant_primary_platform, merchantId === EXTERNAL_SEED_MERCHANT_ID ? EXTERNAL_SEED_PLATFORM : 'catalog'),
     platform_product_id: sourceProductId || productId,
@@ -19708,8 +19741,11 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
       && !searchProductIdentityIsAccessory({ title: queryText || contract.effective_query })) {
     reasons.push('accessory_for_product_query');
   }
+  // The canonical SQL decided on the name of a marked row (searchClosestName.js): it carries every word, or it is one of
+  // the brand's closest when none does. Read the mark; every other reason below still stands.
   if (
     hard.exact_product_anchor &&
+    !product[searchClosestName.CLOSEST_NAME] &&
     !productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)
   ) {
     reasons.push('exact_product_mismatch');
@@ -19823,7 +19859,9 @@ function scoreBeautySearchQualityContract({ product, contract = null, queryText 
   }
   if (productMatchesSearchQualityBrand(product, hard.brand, candidateText)) score += hard.brand ? 34 : 0;
   if (hard.exact_product_anchor) {
-    if (productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)) score += 120;
+    if (product[searchClosestName.CLOSEST_NAME]?.full || productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)) score += 120;
+    // Between the two: every word of the name counts, and no count reaches a name that carries them all.
+    else if (product[searchClosestName.CLOSEST_NAME]) score += Math.min(110, 60 * product[searchClosestName.CLOSEST_NAME].hits - 160);
     else score -= 160;
   }
   if (hard.category_path_prefix && beautyProductMatchesCategoryPathPrefix(product, hard.category_path_prefix)) {
@@ -23610,6 +23648,8 @@ function scoreBeautyExternalSeedProduct({
   // A row the contract admitted on its own name's evidence: the family and category
   // below were guessed from the query's words, and the row's name carries all of them.
   const admittedByNameEvidence = Boolean(contractGate.category_waived_by_name_evidence);
+  // Or by the closest-name rule, when the name, the SQL or the search itself says more than the guess does.
+  const guessedKindWaived = admittedByNameEvidence || searchClosestName.closestNameOutranksGuess(product, queryText);
   if (isBeautyProductContraindicatedForQuery(product, queryText, intent, { admittedByNameEvidence })) {
     return { product, relevant: false, score: -100 };
   }
@@ -23648,10 +23688,10 @@ function scoreBeautyExternalSeedProduct({
   ) {
     return { product, relevant: false, score: -49 };
   }
-  if (targetFamilies.length > 0 && familyMatches.length === 0 && !admittedByNameEvidence) {
+  if (targetFamilies.length > 0 && familyMatches.length === 0 && !guessedKindWaived) {
     return { product, relevant: false, score: -40 };
   }
-  if (explicitCategoryPathQuery && !categoryPathMatch && !categoryLexicalMatch && !admittedByNameEvidence) {
+  if (explicitCategoryPathQuery && !categoryPathMatch && !categoryLexicalMatch && !guessedKindWaived) {
     return { product, relevant: false, score: -45 };
   }
   if (hasStrictLipstickQueryIntent(queryText) && !beautyProductMatchesStrictLipstickIntent(product)) {
@@ -24474,6 +24514,7 @@ async function searchBeautyExternalSeedProductsMainline({
   });
   const balancedProducts = balanceBeautyMainlineFamilyCoverage(rankedProducts, beautyIntent, safeLimit);
   const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
   )).length;
@@ -24535,6 +24576,10 @@ async function searchBeautyExternalSeedProductsMainline({
     page: safePage,
     page_size: pagedProducts.length,
     reply: pagedProducts.length > 0 ? null : 'No matching beauty products found on the mainline catalog path.',
+    // Said only when no ranked product, on any page, carries every word: beside one that does, it would be untrue.
+    ...(closestNameReturnedCount > 0 && rankedProducts.every(searchClosestName.isClosestOnly)
+      ? { note: searchClosestName.CLOSEST_NAME_NOTE }
+      : {}),
     metadata: {
       query_source: querySource,
       ...(promptInspect ? { prompt_inspect: promptInspect } : {}),
@@ -24573,6 +24618,8 @@ async function searchBeautyExternalSeedProductsMainline({
       search_quality_contract: projectSearchQualityContractForMetadata(searchQualityContract),
       search_quality_contract_applied: searchQualityContractApplied,
       search_quality_contract_mode: SEARCH_QUALITY_CONTRACT_V1_MODE,
+      // How many of these are the brand's closest-named items, not an item carrying every word (searchClosestName.js).
+      ...(closestNameReturnedCount > 0 ? { closest_name_returned_count: closestNameReturnedCount } : {}),
       ...(searchQualityContractRelaxedForMultiFamily
         ? { search_quality_contract_relaxed_for_multi_family: true }
         : {}),
@@ -53406,6 +53453,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             gatewayRequestId,
             defaultSearchAllMerchants:
               !merchantId && merchantIds.length === 0 && !shouldScopeToCreatorCatalog,
+            includeLiveLookup: overdueReadApplies(search),
           });
           searchPrimaryContract = 'agent_v2';
         }
@@ -54347,6 +54395,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             clientChannel,
             gatewayRequestId,
             defaultSearchAllMerchants: secondaryQueryParams?.search_all_merchants === true,
+            includeLiveLookup: operation === 'find_products_multi' && overdueReadApplies(payload?.search),
           }),
         };
       }
@@ -56613,7 +56662,9 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       listPriceTiers.listPriceTiersActive() &&
       searchTopKSettings(process.env, process.env.UCP_LIVE_SEARCH_READ).topK > 0
       ? await maybeOverlayLiveSearchPriceRaw(enrichedWithBeautyExpert, recallSearch)
-      : enrichedWithBeautyExpert;
+      : operation === 'find_products_multi' && response.status === 200 && recallSearch
+        ? await withOverdueRowsRead(enrichedWithBeautyExpert, recallSearch, { intent: effectiveIntent, queryText: rawUserQuery })
+        : enrichedWithBeautyExpert;
     return res.status(response.status).json(
       projectFindProductsMultiTransportResponse(recallPage, { operation, search: queryParams,
         query: String(rawUserQuery || '').trim() }),
@@ -57435,6 +57486,7 @@ module.exports._debug = {
   collapseNearDuplicateScoredBeautyProducts,
   buildBeautyExternalSeedRecallPatterns,
   maybeOverlayLiveSearchPrice,
+  withOverdueRowsRead,
   finalizeSearchListPriceTiers,
   // The gateway-side synthetic gates (src/guardrails/syntheticContext.js).
   setCachedShopifyMerchantCurrency,

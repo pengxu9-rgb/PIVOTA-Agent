@@ -1,3 +1,4 @@
+import closestName from "../../src/services/searchClosestName.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -63,6 +64,15 @@ test("projected search product exposes only the allowlisted keys", () => {
     }
     assert.ok(["in_stock", "out_of_stock", "unknown"].includes(p.availability));
   }
+});
+
+test("closest names only: the page says so, and no other text of the lane's is let through", () => {
+  const note = closestName.CLOSEST_NAME_NOTE;
+  assert.equal(projectSearchCatalog({ ...liveSearchRaw, note }, { limit: 3 }).note, note);
+  assert.equal("note" in projectSearchCatalog({ ...liveSearchRaw, note: "internal lane text" }, { limit: 3 }), false);
+  assert.equal("note" in projectSearchCatalog(liveSearchRaw, { limit: 3 }), false);
+  // An empty page keeps its own explanation.
+  assert.equal(projectSearchCatalog({ products: [], note }, { limit: 3 }).note, "No products matched this search.");
 });
 
 test("unpriced discovery rows preserve their safe commerce verification state", () => {
