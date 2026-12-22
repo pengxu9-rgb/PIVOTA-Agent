@@ -312,6 +312,10 @@ a pasted link to the product's own address before the existing URL checks, which
 A link the URL checks already accept is sent exactly as it always was. The backend keys a purchase to its request, so a retry
 must stay the same request. For such a link with a prefix and a separate `variant_id`, `prepare_purchase` asks once more at
 the product's own address, and only when the backend refused the first address without a reason from the store.
+It also asks once more, with the slash, when a slash at the end was dropped and the page says that this is not its address.
+
+A product name may hold a word like `basket`, `order` or `login` (`/products/basket-tote`). A name made only of such words
+and numbers (`/products/cart-add`, `/products/order-1234`) is refused.
 
 If `prepare_purchase` returns a `product_url`, use it in `start_purchase`. Start never drops a prefix itself: it answers
 that the prepared address is needed. After a rollback, a purchase that was started from a link only this version accepts

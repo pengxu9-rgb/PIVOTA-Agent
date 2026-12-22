@@ -47,7 +47,7 @@ export async function readStorefrontProduct(args, client) {
   const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market: args.market_country });
   // Nothing was contacted. Say what is wrong with the link, not that the store or product failed.
   if (!link.ok) return badLink(link.reason);
-  if (!storefront.isStorefrontPath(link.product_url.slice(("https://" + link.host).length))) return badLink("link_unsupported_path");
+  if (!storefront.isReadablePath(link.product_url.slice(("https://" + link.host).length))) return badLink("link_unsupported_path");
   const { host, product_url: url } = link;
   const id = args.variant_id ?? link.variant_id;
   const result = await client.preparePurchase({
