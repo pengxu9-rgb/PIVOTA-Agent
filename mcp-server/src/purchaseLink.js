@@ -225,9 +225,11 @@ export function marketProblemsDetail(problems, single = false) {
 // The link as pasted, reduced to the product's own address BEFORE any check below (src/services/pastedProductLink.js).
 // Those checks are unchanged and all still run on the result. `market` is the one the caller named, if any.
 //
-// A link that the checks below already take with its variant_id is left exactly as sent. The backend keys a purchase
-// to the request, so the same call must keep producing the same request. `plain` is then the product's own address,
-// for a preview that the backend cannot answer at the address with a prefix.
+// A link that the checks below already take is left to them, so the same call keeps producing the same request: the
+// backend keys a purchase to it. With a separate variant_id, `plain` is then the product's own address, for a preview
+// that the backend cannot answer at the address with a prefix. Without one, `selector` is what those checks made of
+// the link. They already shorten an address, so an exact variant in the link needs no more proof than before, and a
+// link that names no variant still needs a store proven to be Shopify when more than advertising fields was dropped.
 //
 // A preview may take the variant the link states. A purchase never does: start_purchase needs the variant_id the buyer
 // approved, and one that disagrees is refused. Nor does it drop a prefix: only a preview can prove that the shorter
@@ -238,11 +240,22 @@ function readPastedLink(args, prepare, market) {
   if (Object.hasOwn(args, "variant_id") && linkSelector(args)) {
     return { args, reason: null, plain: prepare && link.ok && link.moved ? link.product_url : null };
   }
+  const known = prepare && !Object.hasOwn(args, "variant_id") ? previewSelector(args) : null;
+  if (known) {
+    const same = link.ok && !link.shopify_only && link.product_url === known.product_url;
+    return { args: { ...args, ...known }, reason: null, selector: known, read: true, shopifyOnly: !same };
+  }
   if (!link.ok) return { args, reason: link.reason };
   if (!prepare && link.moved) return { args, reason: "link_not_prepared" };
   const adopt = prepare && link.variant_id && !Object.hasOwn(args, "variant_id");
   return { args: { ...args, product_url: link.product_url, ...(adopt ? { variant_id: link.variant_id } : {}) }, reason: null,
     read: true, moved: link.moved, shopifyOnly: link.shopify_only, adopted: Boolean(adopt) };
+}
+
+/** Whether this product link has a market or collection prefix that the product's own address does not have. */
+export function hasLinkPrefix(url) {
+  const path = expanded() && /^https:\/\/[^/]+(\/.*)$/i.exec(url)?.[1];
+  return Boolean(path) && storefront.SHOPIFY_PATH.test(path) && !/^\/products\//i.test(path);
 }
 
 function previewArgs(args) {
@@ -281,11 +294,11 @@ export function linkProblems(args, prepare = false, hosted = false) {
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   const market = (problem) => { if (problem) problems.push(problem); };
-  const selector = link.reason ? null : prepare ? previewSelector(args) : linkSelector(args);
+  const selector = link.reason ? null : link.selector ?? (prepare ? previewSelector(args) : linkSelector(args));
   // A market this lane does not serve is the whole answer: no other page of the store can help.
   const country = prepare ? marketFieldProblem("market_country", args.market_country, "", hosted)
     : usesHostedShipping(args) ? null : marketFieldProblem("shipping_address.country", args.shipping_address?.country, "", hosted);
-  need("product_url", selector || (link.reason === "link_market_conflict" && country?.unsupported), pasted.linkMessage(link.reason)
+  need("product_url", selector || (link.reason === "link_market_conflict" && country?.unsupported), (link.reason && "was not accepted: " + pasted.linkMessage(link.reason).replace(/[.]$/, ""))
     || "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
   if (prepare) {
     if (!selector?.variant_id) need("quantity", args.quantity === 1, "discovery requires quantity one");
@@ -352,7 +365,7 @@ export function validOptions(page, selected, validId) {
 export async function preparePurchase(args, client, hosted = false) {
   const link = readPastedLink(hosted ? args : previewArgs(args), true, args.market_country);
   args = link.args;
-  let selector = link.reason || (hosted && args.market_country !== "US") ? null : previewSelector(args);
+  let selector = link.reason || (hosted && args.market_country !== "US") ? null : link.selector ?? previewSelector(args);
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
   let result = await client?.preparePurchase?.(body);
@@ -404,14 +417,16 @@ export async function preparePurchase(args, client, hosted = false) {
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
         || Object.keys(o).length !== (shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
         || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)
-        || !o.variants.some(v => v.available)) throw unavailable();
+        || !o.variants.some(v => v.available)
+        || o.variants.some(v => [v.variant_title, ...v.options.flatMap(x => [x.name, x.value])].some(s => s?.includes("://")))) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
       market: o.market, currency: o.currency, product_name: o.product_name, quantity: 1, variants: o.variants };
   }
   if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
   const { product_name, variant_title, variants, ...core } = result.selection;
-  // Only the live Shopify read lists the product's variants beside the selection.
-  if ((moved || (link.adopted && link.shopifyOnly)) && !Array.isArray(variants)) throw anotherPage();
+  // The backend's own key for a live Shopify read. Only that read lists the product's variants beside the selection too.
+  const live = Array.isArray(variants) || String(core.product_key).startsWith("shopify_live:");
+  if ((moved || (link.adopted && link.shopifyOnly)) && !live) throw anotherPage();
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
   if (guest && storefront.SHOPIFY_PATH.test(new URL(selector.product_url).pathname)
