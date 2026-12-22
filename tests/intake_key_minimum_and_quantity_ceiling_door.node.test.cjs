@@ -122,7 +122,6 @@ const nativeMutations = (sid) => ({
   complete_checkout_session: { session_id: sid, payment_authorization: { method: 'placeholder', token: 'placeholder' } },
   create_payment_link: { session_id: sid, customer_email: 'buyer@example.test' },
   cancel_checkout_session: { session_id: sid },
-  request_after_sales: { status: { order_id: 'ord_placeholder', requested_action: 'refund' } },
 });
 
 test('/mcp: a key of 7 characters is refused on every tool that changes state, and nothing is sent anywhere', async () => {
@@ -863,8 +862,15 @@ for (const address of [SHOP, CREATOR]) test(`${address} invoke, strict contract:
   const writes = {
     create_order: (key) => invokeOrder(key),
     submit_payment: (key) => ({ ...(key === undefined ? {} : { idempotency_key: key }), confirmation_token: 'placeholder', payment: { order_id: 'ord_placeholder', expected_amount: 1800, currency: 'USD' } }),
-    request_after_sales: (key) => ({ ...(key === undefined ? {} : { idempotency_key: key }), status: { order_id: 'ord_placeholder', requested_action: 'refund' } }),
   };
+  // request_after_sales is a write whose key decides nothing under the strict contract: absent, short or good, it is
+  // refused in the same words (tests/after_sales_by_store_door.node.test.cjs).
+  const afterSales = (key) => ({ ...(key === undefined ? {} : { idempotency_key: key }), status: { order_id: 'ord_placeholder', requested_action: 'refund' } });
+  for (const key of [undefined, '', 'abcdefg', 'abcdefgh']) {
+    const r = await door.invoke(address, 'request_after_sales', afterSales(key));
+    assert.deepEqual([r.http, r.body.code, r.body.detail], [405, 'OPERATION_NOT_ALLOWED', { reason: 'after_sales_handled_by_store' }], JSON.stringify(key));
+    sentNothing(r, 'request_after_sales');
+  }
   for (const [operation, payload] of Object.entries(writes)) {
     // NO KEY AT ALL: the kernel's contract validator (contractValidation.js), unnamed, exactly as before.
     for (const key of [undefined, '', '   ']) {
@@ -948,7 +954,7 @@ test('tools/list publishes the minimum for every idempotency key and the ceiling
   const ucp = await door.listTools('/ucp/mcp');
   const schemaOf = (tools, name) => tools.find((t) => t.name === name).inputSchema;
 
-  const nativeKeyed = ['create_checkout_session', 'update_checkout_session', 'complete_checkout_session', 'create_payment_link', 'cancel_checkout_session', 'request_after_sales'];
+  const nativeKeyed = ['create_checkout_session', 'update_checkout_session', 'complete_checkout_session', 'create_payment_link', 'cancel_checkout_session'];
   for (const tool of nativeKeyed) {
     assert.equal(schemaOf(mcp, tool).properties.idempotency_key.minLength, 8, tool);
     assert.ok(schemaOf(mcp, tool).required.includes('idempotency_key'), `${tool}: required, as before`);
@@ -971,8 +977,8 @@ test('tools/list publishes the minimum for every idempotency key and the ceiling
       }
     }
   }
-  // Six native tools take a key. Every UCP tool's `meta` declares the member (three of them require it).
-  assert.equal(keySchemas, 6 + ucp.length);
+  // Five native tools take a key. Every UCP tool's `meta` declares the member (three of them require it).
+  assert.equal(keySchemas, nativeKeyed.length + ucp.length);
 
   for (const tool of ['create_checkout_session', 'update_checkout_session']) {
     assert.deepEqual(schemaOf(mcp, tool).properties.quote.properties.items.items.properties.quantity, { type: 'integer', minimum: 1, maximum: 999 }, tool);

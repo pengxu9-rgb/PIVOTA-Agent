@@ -73,7 +73,6 @@ const NATIVE_CALLS = {
   complete_checkout_session: { session_id: 'q_1', payment_authorization: { method: 'placeholder' } },
   create_payment_link: { session_id: 'q_1', customer_email: 'buyer@example.test' },
   cancel_checkout_session: { session_id: 'q_1' },
-  request_after_sales: { status: { order_id: 'o_1', requested_action: 'refund' } },
 };
 const ucpCheckout = (quantity, product = CONTRACTED.product_id) => ({
   line_items: [{ item: { id: product }, quantity }],

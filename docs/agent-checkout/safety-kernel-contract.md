@@ -92,7 +92,8 @@ pivota_quote         -> { quote_id, expires_at, locked_totals, merchant_of_recor
 pivota_create_order  { order.quote_id, idempotency_key }      -> { order_id, amount_total }
 pivota_pay           { order_id, confirmation_token, idempotency_key, expected_amount }
    -> succeeded | failed | requires_action(redirect_url|qr_code|instructions)
-pivota_orders        get_order_status / request_after_sales
+pivota_orders        get_order_status / request_after_sales (always refused: the store that sold the order handles returns
+                     and refunds; safety-kernel/src/protocol/afterSalesAnswer.cjs)
 ```
 
 Note the confirmation token is minted around the quote→order boundary; the exact

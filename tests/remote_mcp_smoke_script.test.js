@@ -17,7 +17,6 @@ const TOOL_NAMES = [
   'complete_checkout_session',
   'cancel_checkout_session',
   'get_order',
-  'request_after_sales',
 ];
 
 function readJson(req) {

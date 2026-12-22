@@ -8,7 +8,7 @@ The Pivota Shopping Agent provides a standardized interface for Large Language M
 
 ## Features
 
-- 🛍️ **Unified Shopping Operations**: Search products, create orders, process payments, track shipments, and handle after-sales
+- 🛍️ **Unified Shopping Operations**: Search products, create orders, process payments, and track shipments
 - 🤖 **LLM-Optimized**: Designed for integration with ChatGPT, Claude, Gemini, and other AI platforms
 - 🔐 **Secure Gateway**: Handles authentication and request routing to Pivota Infrastructure
 - 🌐 **Protocol Support**: Native support for ACP and AP2 protocols
@@ -99,7 +99,8 @@ Accepts operations:
 - `create_order` - Create a shopping order
 - `submit_payment` - Process payment
 - `get_order_status` - Track order status
-- `request_after_sales` - Handle returns/refunds
+
+Returns, refunds and exchanges are handled by the store that sold the order; no operation requests them.
 
 See [API Mapping Documentation](docs/pivota-api-mapping.md) for details.
 

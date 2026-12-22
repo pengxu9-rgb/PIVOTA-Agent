@@ -375,7 +375,7 @@ test('the alias keeps its own labels: the creator channel on the legacy backend 
 test('the matrix reaches the kernel, the backend and the legacy handler (the comparison is not of refusals only)', () => {
   const at = (id) => runs.alias.results.find((r) => r.id === id);
   const paths = (r) => pastAuth(r).map((o) => `${o.method} ${o.path.split('?')[0]}`);
-  // Strict on: the kernel prices, orders, charges once, refunds.
+  // Strict on: the kernel prices, orders, charges once, and never asks for a refund (the store's to make).
   const quote = at('strict=1,submit=1|flow:preview_quote');
   assert.equal(quote.status, 200);
   assert.match(quote.body.quote_id, /^q_[0-9a-f-]{36}$/, 'a kernel quote id, not the backend quote id');
@@ -384,7 +384,8 @@ test('the matrix reaches the kernel, the backend and the legacy handler (the com
   assert.equal(at('strict=1,submit=1|flow:submit_payment').status, 200);
   assert.deepEqual(paths(at('strict=1,submit=1|flow:submit_payment')), ['POST /agent/v2/payments/checkout-sessions']);
   assert.deepEqual(paths(at('strict=1,submit=1|flow:submit_payment(replay)')), [], 'the replay charges nothing');
-  assert.deepEqual(paths(at('strict=1,submit=1|flow:request_after_sales')), ['POST /agent/v2/orders/ORD_PLACEHOLDER/refunds']);
+  const afterSales = at('strict=1,submit=1|flow:request_after_sales');
+  assert.deepEqual([errorCode(afterSales), paths(afterSales)], ['OPERATION_NOT_ALLOWED', []]);
   // Strict off: the legacy handler answers, as before.
   const legacyQuote = at('strict=0,submit=0|flow:preview_quote');
   assert.equal(legacyQuote.status, 200);
@@ -412,15 +413,19 @@ test('strict on: every money operation on the alias is answered by the strict ro
 });
 
 test('strict on: a key holder with no verified buyer is refused on the alias, with nothing sent', () => {
-  const cases = runs.alias.results.filter((r) => r.strict && r.submit_enabled && r.id.endsWith('|key')
-    && ['preview_quote', 'create_order', 'submit_payment', 'request_after_sales'].includes(r.operation));
-  assert.equal(cases.length, 5, 'four operations, and the padded spelling of submit_payment');
+  const withKey = runs.alias.results.filter((r) => r.strict && r.submit_enabled && r.id.endsWith('|key'));
+  const cases = withKey.filter((r) => ['preview_quote', 'create_order', 'submit_payment'].includes(r.operation));
+  assert.equal(cases.length, 4, 'three operations, and the padded spelling of submit_payment');
   for (const r of cases) {
     assert.equal(r.status, 401, r.id);
     assert.equal(errorCode(r), 'USER_AUTH_REQUIRED', r.id);
     assert.deepEqual(pastAuth(r), [], r.id);
     assert.equal(r.audits[0].event, 'user_auth_blocked', r.id);
   }
+  // An after-sales request is refused for every buyer, so this caller is not sent to sign one in for it.
+  const [afterSales, ...more] = withKey.filter((r) => r.operation === 'request_after_sales');
+  assert.deepEqual(more, []);
+  assert.deepEqual([afterSales.status, errorCode(afterSales), pastAuth(afterSales)], [405, 'OPERATION_NOT_ALLOWED', []]);
 });
 
 test('submit_payment switch off: the alias refuses submit_payment by name, before auth, with nothing sent', () => {

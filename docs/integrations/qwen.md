@@ -60,8 +60,7 @@ const functionDefinition = {
           "get_product_detail", // 获取商品详情
           "create_order",     // 创建订单
           "submit_payment",   // 提交支付
-          "get_order_status", // 查询订单状态
-          "request_after_sales" // 申请售后
+          "get_order_status" // 查询订单状态（退货、退款由售出商品的店铺处理）
         ]
       },
       payload: {

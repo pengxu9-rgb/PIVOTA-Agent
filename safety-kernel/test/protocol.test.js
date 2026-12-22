@@ -601,7 +601,8 @@ test('every capability ID is bound to its operations IN THE CONTRACT, published 
       'create_checkout_session', 'update_checkout_session', 'get_checkout_session',
       'complete_checkout_session', 'create_payment_link', 'cancel_checkout_session',
     ],
-    'dev.ucp.shopping.order': ['get_order', 'request_after_sales'],
+    // request_after_sales is refused permanently (the store handles a return or refund), so no profile may offer it.
+    'dev.ucp.shopping.order': ['get_order'],
     'dev.ucp.common.identity_linking': ['start_identity_linking'],
     'dev.ucp.shopping.ap2_mandate': [],
     // A modifier of checkout, OPT-IN (only advertised while buyer offer codes are armed on the Reap lane).

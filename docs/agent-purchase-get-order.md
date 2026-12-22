@@ -31,12 +31,20 @@ Fields:
 - `source: 'agent_purchase'`.
 - `next_action.action_url`: the rail-hosted page the buyer must open (card binding or approval), when there
   is one. It is preserved verbatim through the result sanitizer, as checkout handoffs are.
+- `after_sales`: only on a `completed` purchase with nothing left to settle. `handled_by` is always `store`: returns,
+  refunds, exchanges and order problems belong to the store that sold the order, and Pivota cannot request them.
+  `store_domain` is the purchase's `detail.merchant_domain` (left out when there is none), and `message` tells the
+  buyer how to reach the store. No link, and nothing about the store's own return policy. A paid kernel order carries
+  the same block without `store_domain`, and a storefront hand-off carries it with the seller's host once its order was
+  observed there. `start_purchase` answers never carry it. A leftover `request_after_sales` call is refused in the same
+  words whatever id it names and whoever asks, not as retriable, with nothing read or sent (`OPERATION_NOT_ALLOWED` /
+  `after_sales_handled_by_store`).
 
 ## Errors
 
 | Situation | Error |
 |---|---|
-| Not this buyer's, or does not exist | `QUOTE_NOT_FOUND` / `order_not_found` (same as an unknown kernel order) |
+| Not this buyer's, or does not exist | `QUOTE_NOT_FOUND` / `order_not_found` (same as an unknown kernel order). The words say to check the id, and that the store can answer about an order already placed; never to get a new price. |
 | Backend unreachable, dial off, timeout, unmapped state | `MERCHANT_UNAVAILABLE` (retriable). Says nothing about the purchase; never start a second purchase on it. |
 | The door has no agent API key (MCP OAuth, checkout token) | `OPERATION_NOT_ALLOWED` / `agent_api_key_required` |
 | The backend rejects the caller's credentials (401) | `OPERATION_NOT_ALLOWED` / `caller_credentials_rejected` (non-retriable) |
