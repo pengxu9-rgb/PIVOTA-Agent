@@ -819,6 +819,13 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     // A2A pre-store failures listed in the fix round (pivota-backend a2a_rail_worker.py, all before any confirm).
     'binding_page_invalid', 'approval_page_invalid', 'vic_page_missing', 'vic_page_invalid', 'vic_amount_invalid',
     'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted', 'binding_not_started',
+    // A card that can never pay here: ended before any token was asked for.
+    'token_brand_unmeasured', 'mc_card_not_agentpay',
+    // Mastercard Agent Pay: all written before the checkout's confirm.
+    'mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable', 'mc_invalid_payment_method',
+    'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured',
+    // The final check on the store's checkout, and the store's cart: also before the confirm.
+    'checkout_live_proof_refused', 'guest_cart_unavailable', 'guest_cart_relay_required',
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',
@@ -1219,4 +1226,17 @@ test('ceiling_parts: null when they do not add up, a part is not a whole amount,
   assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_source: 'quote_v1', ceiling_parts: PARTS }), null);
   assert.equal(partsFor({ quoted_total_minor: 2379, ceiling_parts: PARTS }), null);
   assert.equal(partsFor({ quoted_total_minor: 2380, ceiling_source: 'allowance_v1', ceiling_parts: PARTS }), null);
+});
+
+test('card_again: only on the card step, beside its page, for the exact reason', () => {
+  const next = { type: 'open_url', kind: 'card_binding', url: CARD_PAGE, expires_at: '2026-11-17T12:15:00Z' };
+  const read = (state, reason, action = next) => {
+    const body = unified(state, action ? { next_action: action } : {});
+    body.detail = { ...body.detail, card_step_reason: reason };
+    return project(body);
+  };
+  assert.equal(read('needs_payment_method', 'add_mastercard_again').card_again, true);
+  for (const reason of [undefined, true, 'other']) assert.equal('card_again' in read('needs_payment_method', reason), false);
+  assert.equal('card_again' in read('needs_payment_method', 'add_mastercard_again', null), false);
+  assert.equal('card_again' in read('locking', 'add_mastercard_again'), false);
 });

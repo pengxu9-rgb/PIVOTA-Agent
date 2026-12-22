@@ -204,6 +204,16 @@ const SHOP_PAY_FAILED_CODES = [
   'create_outcome_unknown', 'cart_link_unreadable', 'checkout_unstorable', 'checkout_read_mismatch',
 ];
 
+/** A2A, needs_payment_method / quoting -> failed: the buyer's card can never pay here. No token, no order. */
+const CARD_CANNOT_PAY_CODES = Object.freeze(['token_brand_unmeasured', 'mc_card_not_agentpay']);
+/**
+ * A2A, Mastercard Agent Pay: the card's setup or its token failed. Every write site is before the checkout's confirm
+ * (a2a_rail_worker.py: `_start_token`, `_token_answer`, `_fetch_mc_token`, `_approval_answer`, `_setup_answer`), some of
+ * them after the buyer approved. So "no order was placed" is true; never word these as if nothing was approved.
+ */
+const MC_SETUP_FAILED_CODES = Object.freeze(['mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable',
+  'mc_invalid_payment_method', 'mc_dtvc_charge_refused']);
+
 /** Terminal, nothing submitted to the store. */
 const FAILED_CODES = new Set([
   'checkout_contact_incomplete', 'checkout_relay_refused', 'checkout_lock_invalid', 'checkout_price_missing',
@@ -223,6 +233,16 @@ const FAILED_CODES = new Set([
   // A2A: the card page was asked for three times after the buyer accepted the terms and none was kept (it ends the row
   // in needs_payment_method, before any token or store step).
   'binding_not_started',
+  // A2A: a card that can never pay here, ended before any token was asked for: neither Visa nor Mastercard
+  // (`token_brand_unmeasured`), or a Mastercard without the setup this checkout needs (`mc_card_not_agentpay`).
+  ...CARD_CANNOT_PAY_CODES,
+  // A2A: a Mastercard's setup failed, Mastercard was switched off mid-purchase, or its currency is not taken. Nothing
+  // was confirmed at the store on any of them.
+  ...MC_SETUP_FAILED_CODES, 'mc_checkout_disabled', 'token_currency_unmeasured',
+  // A2A, all before the checkout's confirm: the final check on the store's checkout refused it and the provider definitely
+  // cancelled (a cancel that is not definite is HELD); the store's cart could not be made; this kind of item needs a
+  // checkout that is switched off.
+  'checkout_live_proof_refused', 'guest_cart_unavailable', 'guest_cart_relay_required',
   // An OPERATOR ended a held checkout after checking the provider's side: no order and no charge
   // (pivota-backend jobs/a2a_rail_operator.py). Its own wording below.
   'operator_confirmed_not_charged',
@@ -746,6 +766,21 @@ function outcomeFor(state, codes) {
       title: 'Card eligibility unconfirmed', message: 'We could not verify this card for AgenPaz. No order was sent.' };
     if (segments.includes('vic_card_ineligible')) return { ...NOT_SUBMITTED_COPY,
       title: 'This card is ineligible', message: 'Choose another card for AgenPaz. No order was sent.' };
+    if (segments.some((seg) => CARD_CANNOT_PAY_CODES.includes(seg))) return { ...NOT_SUBMITTED_COPY,
+      title: "This card can't be used here", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.some((seg) => MC_SETUP_FAILED_CODES.includes(seg))) return { ...NOT_SUBMITTED_COPY,
+      title: "Your Mastercard couldn't be used", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.includes('mc_checkout_disabled')) return { ...NOT_SUBMITTED_COPY,
+      title: "Mastercard isn't available right now", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.includes('token_currency_unmeasured')) return { ...NOT_SUBMITTED_COPY,
+      title: "This card can't pay in this currency", message: 'No order was placed. Go back to the chat for other options.' };
+    if (segments.includes('checkout_live_proof_refused')) return { ...NOT_SUBMITTED_COPY,
+      title: 'We stopped before ordering', message: "A final check on the store's checkout didn't pass, so no order was placed. Go back to the chat for other options." };
+    // No retry offered: a cart may have been left at the store.
+    if (segments.includes('guest_cart_unavailable')) return { ...NOT_SUBMITTED_COPY,
+      title: "The store's cart couldn't be set up", message: "We couldn't prepare this item at the store, so no order was placed. Go back to the chat for other options." };
+    if (segments.includes('guest_cart_relay_required')) return { ...NOT_SUBMITTED_COPY,
+      title: "This item can't be bought here right now", message: 'No order was placed. Go back to the chat for other options.' };
     if (segments.some(seg => ['token_refused', 'token_failed', 'token_method_unavailable', 'token_answer_unrecognised',
       'token_mismatch', 'checkout_card_unavailable', 'checkout_token_unavailable'].includes(seg))) return {
       ...NOT_SUBMITTED_COPY, title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.' };
@@ -1417,6 +1452,11 @@ function buildView(body, {
     link_ttl_minutes: Number.isSafeInteger(linkTtlMinutes) && linkTtlMinutes > 0 ? linkTtlMinutes : null,
     ...(addressRequest && collectShipping && screen === 'shipping_address' ? { address_request: addressRequest } : {}),
   };
+  // The A2A rail asks for a Mastercard the buyer already added once more, on another of the partner's pages (pivota-backend
+  // a2a_purchase_view `card_step_reason`): the page says why. Only beside that page: otherwise no member at all.
+  if (screen === 'add_card' && action && action.kind === 'card_binding' && detail.card_step_reason === 'add_mastercard_again') {
+    view.card_again = true;
+  }
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).

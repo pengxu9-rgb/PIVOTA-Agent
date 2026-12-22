@@ -100,6 +100,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 |---|---|
 | `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
 | `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
+| `needs_payment_method` with `detail.card_step_reason: "add_mastercard_again"` (+ `card_binding` page) | "Add your Mastercard once more": "Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.", "You haven't been charged.", the button "Set up my Mastercard". A first card page still open in our window is closed, and the new page opens only from the button |
 | `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
@@ -134,7 +135,14 @@ wording. Explicit lists always beat the heuristic. A PARKED
 code (`checkout_step_disabled`, `checkout_schema_incomplete`) on a purchase that is not final shows "Getting things
 ready…" while polling goes on. Pre-store terminal failures whose names look like holds (`binding_answer_unrecognised`,
 `approval_answer_unrecognised`, `token_answer_unrecognised`, `token_mismatch`, `vic_quote_unrecognised`,
-`vic_quote_currency_mismatch`, `vic_order_unresolved`) are on the FAILED list. `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
+`vic_quote_currency_mismatch`, `vic_order_unresolved`) are on the FAILED list. So are the Mastercard Agent Pay failures,
+all written before the checkout's confirm: `mc_picker_mismatch`, `mc_approval_mismatch`, `mc_token_unreadable`,
+`mc_invalid_payment_method` and `mc_dtvc_charge_refused` read "Your Mastercard couldn't be used", `mc_checkout_disabled`
+reads "Mastercard isn't available right now", and `token_currency_unmeasured` reads "This card can't pay in this
+currency", each with "No order was placed". Three more are written before the confirm: `checkout_live_proof_refused` (the
+final check on the store's checkout refused it, and the cancel was definite) reads "We stopped before ordering",
+`guest_cart_unavailable` reads "The store's cart couldn't be set up" and offers no retry (a cart may be left at the
+store), and `guest_cart_relay_required` reads "This item can't be bought here right now". `operator_confirmed_not_charged` (an operator ended a held checkout after checking the provider's side: no order,
 no charge) is FAILED with its own wording, "This purchase didn't go through and you weren't charged. You can start
 again from the chat.": the only code whose wording says the buyer was not charged, and only when no other code on the purchase is held or
 even hold-shaped (otherwise the checking wording); HELD still beats it. An operator resolution usually lands long after
