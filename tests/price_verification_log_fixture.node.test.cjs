@@ -23,6 +23,8 @@
 //   PRICE_LOG_FIXTURE_WRITE=<this repo>/tests/fixtures/price_verification_log/door_answers.json \
 //     PRICE_LOG_FIXTURE_COMMIT=$(git rev-parse HEAD) node --test tests/price_verification_log_fixture.node.test.cjs
 // The harness requires nothing from the price log, so it runs unchanged on such a tree.
+// One case was recaptured after the log existed, on a tree where every other case still matched its first capture:
+// `mcp_real_loopback_search`, whose search now keeps its matching product (the fixture's `recaptured` says why).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -72,15 +74,6 @@ function pinnedLines(lines, { flag }) {
 // none: their answer is the pre-log one PLUS that label, which is taken back out (and asserted) here. Every other
 // case names a market, and is compared byte for byte as it always was.
 const NO_MARKET_CASES = new Set(['ucp_search', 'public_search', 'mcp_recommend']);
-// The capture predates FPM_CLARIFY_KEEPS_MATCHES, which keeps the matching cable beside the question this one search
-// asks. That switch alone is off, for this case alone, so the answer is still compared with its pre-log bytes. The
-// new answer is checked in clarify_keeps_matching_products.
-const QUESTION_ONLY_CASE = 'mcp_real_loopback_search';
-async function sendCase(name, options) {
-  if (name !== QUESTION_ONLY_CASE) return doors.send(doors.CASES[name], options);
-  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
-  try { return await doors.send(doors.CASES[name], options); } finally { delete process.env.FPM_CLARIFY_KEEPS_MATCHES; }
-}
 function stripMarketAssumed(text) {
   const o = JSON.parse(text);
   const r = (o && o.result) || {};
@@ -159,7 +152,7 @@ if (WRITE) {
       const want = fixture.cases[name];
       assert.ok(want, `no fixture for ${name}`);
       for (const flag of [false, true]) {
-        const got = snapshot(await sendCase(name, { flag }), { flag, name });
+        const got = snapshot(await doors.send(doors.CASES[name], { flag }), { flag, name });
         const label = `${name} (PRICE_VERIFICATION_LOG ${flag ? 'on' : 'off'})`;
         assert.equal(got.status, want.status, `${label}: status`);
         if (NO_MARKET_CASES.has(name)) {
