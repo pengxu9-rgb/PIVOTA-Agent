@@ -36,7 +36,7 @@ const positionIn = (rows, is) => (Array.isArray(rows) ? rows.findIndex(is) + 1 :
 
 function createObserver() {
   let current = null;
-  const refused = { writes: 0, network: 0, hosts: {} };
+  const refused = { writes: 0, counts_read: 0, network: 0, hosts: {} };
   return {
     refused,
     start(product) {
@@ -58,6 +58,11 @@ function createObserver() {
       refused.network++;
       refused.hosts[address] = (refused.hosts[address] || 0) + 1;
       if (current && !current.guard.hosts.includes(address)) current.guard.hosts.push(address);
+    },
+    // Something took the row count of a refused write for an answer.
+    readCount() {
+      refused.counts_read++;
+      if (current) current.guard.statements++;
     },
     // A plain write returns no rows, so search loses nothing by it. Anything else might have.
     refuseStatement(sql) {
@@ -86,16 +91,38 @@ function sourceOf(sql) {
 // statement may change are timeouts, so nothing can lift the read-only mode.
 const TIMEOUT = '(?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout)';
 const SESSION = new RegExp(`^(?:show\\s|commit\\b|rollback\\b|(?:begin|start\\s+transaction)\\b(?![\\s\\S]*\\bwrite\\b)|reset\\s+${TIMEOUT}\\s*;?$|set\\s+(?:local\\s+|session\\s+)?${TIMEOUT}\\s*(?:=|to\\b))`, 'i');
+const QUOTED = /(?<![\w$])e'(?:\\[\s\S]|''|[^'\\])*'|'(?:[^']|'')*'|(?<![\w$])\$([a-z_]\w*)?\$[\s\S]*?\$\1\$|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//gi;
 function isRead(sql) {
-  // One pass, so a comment mark inside a string is not taken for a comment.
-  const text = String(sql).replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g,
-    m => (m[0] === "'" ? "''" : m[0] === '"' ? m : ' ')).trim();
+  // One pass over strings, quoted names and comments, so none of them can hide in another.
+  const text = String(sql).replace(QUOTED, m => (m[0] === '"' ? m : /^(?:--|\/\*)/.test(m) ? ' ' : ' 0 ')).trim();
+  // Whatever is still open was not read right: refuse it rather than guess.
+  if (/'|\/\*|\*\/|\$\D*\$/.test(text.replace(/"(?:[^"]|"")*"/g, 'x'))) return false;
   if (/;\s*\S/.test(text)) return false;
   if (!/^(?:select|with)\b/i.test(text)) return SESSION.test(text);
   return !/\b(?:into|delete\s+from|truncate|copy|alter|create|drop|grant)\b/i.test(text) &&
     !/\b(?:nextval|setval|set_config|pg_notify|pg_(?:try_)?advisory\w*|pg_(?:cancel|terminate)_backend|dblink\w*|lo_\w+)\b/i.test(text) &&
     !/\bupdate\s+(?:only\s+)?[\w."]+\s+(?:as\s+\w+\s+|\w+\s+)?set\b/i.test(text) &&
     !/\bfor\s+(?:no\s+key\s+update|update|key\s+share|share)\b/i.test(text);
+}
+
+// True when this role, or any role it may switch to, could change data here. A
+// replica cannot be written at all. The backend script asks the same.
+const CAN_WRITE = `SELECT NOT pg_is_in_recovery() AND EXISTS (
+  SELECT 1 FROM pg_roles r
+  WHERE pg_has_role(r.oid, 'MEMBER') AND (
+    EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' AND CASE
+              WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE, UPDATE')
+              WHEN c.relkind IN ('r', 'p', 'v', 'f') THEN has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+                OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE')
+              ELSE FALSE END)
+    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE left(n.nspname, 3) <> 'pg_' AND has_schema_privilege(r.oid, n.oid, 'CREATE')))) AS can_write`;
+
+async function requireReadOnly(query) {
+  if ((await query('SHOW default_transaction_read_only')).rows[0]?.default_transaction_read_only !== 'on') {
+    throw new Error('the database session is not read-only');
+  }
+  if ((await query(CAN_WRITE)).rows[0]?.can_write !== false) throw new Error('the database role can write; use one that can only read');
 }
 
 function watchDatabase(pg, observer) {
@@ -117,7 +144,7 @@ function watchDatabase(pg, observer) {
     const done = [callback, values].find(f => typeof f === 'function') || config.callback;
     if (!isRead(sql)) {
       observer.refuseStatement(sql);
-      const empty = { rows: [], rowCount: 0, fields: [], command: '' };
+      const empty = { rows: [], get rowCount() { observer.readCount(); return 0; }, fields: [], command: '' };
       if (done) { process.nextTick(done, null, empty); return undefined; }
       return Promise.resolve(empty);
     }
@@ -207,4 +234,4 @@ function fenceNetwork(observer, allowed) {
   return () => { net.Socket.prototype.connect = real; };
 }
 
-module.exports = { addressOf, createObserver, fenceNetwork, isRead, pageOf, positionIn, sourceOf, target, watchDatabase, watchHttp, watchPolicy };
+module.exports = { addressOf, createObserver, fenceNetwork, isRead, pageOf, positionIn, requireReadOnly, sourceOf, target, watchDatabase, watchHttp, watchPolicy };

@@ -18,20 +18,20 @@ node scripts/recall-trace/trace.cjs --sample 300 --set-out set.jsonl --out rows.
 Then in the backend:
 
 ```bash
-python scripts/ops/search_recall_trace.py --set set.jsonl --rows rows.jsonl
+python scripts/ops/search_recall_trace.py --set set.jsonl --rows rows.jsonl --out backend.jsonl
 ```
 
 - **Settings.** Search flags decide the result, so use the live service's environment. The summary prints the search flags it ran with. A run with other flags says nothing about production. It also prints `gateway_commit`: compare two runs only when you know which version each one measured.
 - **Key.** In production, the partner door needs `RECALL_TRACE_AGENT_KEY`. The public door needs none.
 - **Doors and page sizes.** The default is `--runs partner:20,partner:5,public:20`. A page of 5 matters because the clarify rule needs 6 rows, so an exploratory query with a small page can come back empty.
 - **Pace.** Searches run one at a time, 250 ms apart. `--max-minutes` stops a run and marks its summary `"complete": false`.
-- **Output.** `RECALL_SUMMARY` holds counts only. The set and the rows name real products and queries: keep them out of the repo and out of shared logs. With `--out -`, the default, rows go to the job log.
+- **Output.** `RECALL_SUMMARY` holds counts only. The set and the rows name real products and queries: keep them out of the repo and out of shared logs. `--out` is required, and only the summary is printed.
 
 ## What a run touches
 
 **A run against the production backend is not read-only.** The deployed backend records every search it answers: one decision row, and one exposure row per product. A run of 300 products makes 2,000 or more searches. Approve it on that basis.
 
-- **Database:** read-only. **Use a database role that can only read.** The tool is the second line: it refuses anything but a plain read before sending it, asks for a read-only session on every connection, and won't start without one. Text rules can't recognise every function that writes.
+- **Database:** read-only. **Use a database role that can only read.** The tool is the second line: it refuses anything but a plain read before sending it, asks for a read-only session on every connection, and won't start without one, or on a role that can write. Text rules can't recognise every function that writes. Connect directly, or through a pooler that passes startup options.
 - **Network:** only this process, the backend and the database, each by exact address and port. Local sockets are refused too, except the database's own. Proxy settings are cleared at the start. Everything refused is counted under `refused`.
 - **Search paths that call another service** (partner catalogs, live store reads, Redis, Firestore) run without it. See `inconclusive`.
 - **Backend logs:** the tracer sets `request_context.channel` to `recall-trace` on the searches it causes. Leave that channel out of any demand report. The backend script writes nothing.
@@ -73,7 +73,7 @@ A miss is named by the last place the product appeared.
 | `after_policy`, `door` | Dropped after the policy step, or by the public door |
 | `inconclusive` | Missed while our own guard was refusing something. `seen_as` is the stage it would have had |
 
-**Inconclusive misses.** A lane that we refuse may have been the one to find the product. Lanes also stop trying after a few failures, so every miss after the first refused connection is marked, not only the ones with a refusal of their own. `guard` on a row lists what was refused during that search, and `earlier` means it happened before. If the refused hosts have nothing to do with search, read `seen_as` instead. A refused write that returns no rows doesn't count, because search gets nothing from it.
+**Inconclusive misses.** A lane that we refuse may have been the one to find the product. Lanes also stop trying after a few failures, so every miss after the first refused connection is marked, not only the ones with a refusal of their own. `guard` on a row lists what was refused during that search, and `earlier` means it happened before. If the refused hosts have nothing to do with search, read `seen_as` instead. A refused write that returns no rows doesn't count, because search gets nothing from it, unless something reads its row count (`counts_read`).
 
 `reworded` on a row is the query the backend was sent when it differs from the one searched.
 

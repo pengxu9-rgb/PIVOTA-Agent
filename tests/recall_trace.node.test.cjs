@@ -21,14 +21,17 @@ const named = (steps, more = {}) => classify({ steps, final: { rank: 0, returned
 test('only plain reads are allowed through', () => {
   for (const sql of ['SELECT 1', '-- note\nselect * from a', 'WITH x AS (SELECT 1) SELECT * FROM x', 'BEGIN', 'COMMIT', 'ROLLBACK',
     "SET LOCAL statement_timeout = '900ms'", 'SET statement_timeout = 900', 'RESET statement_timeout', 'SHOW client_connection_check_interval',
-    'BEGIN ISOLATION LEVEL SERIALIZABLE', "SELECT 'it''s -- not a comment' AS a", "SELECT 'delete from a' AS words", 'SELECT updated_at, set_name FROM a;']) assert.equal(isRead(sql), true, sql);
+    'BEGIN ISOLATION LEVEL SERIALIZABLE', "SELECT $$delete from a; it's$$ AS a", "SELECT $a$ it's $b$ here $a$ AS a", "SELECT E'it\\'s; drop table a' AS a", "SELECT $1::text, $2 FROM a WHERE some'' = ''", 'SELECT "it\'s" FROM a', "SELECT 'it''s -- not a comment' AS a", "SELECT 'delete from a' AS words", 'SELECT updated_at, set_name FROM a;']) assert.equal(isRead(sql), true, sql);
   for (const sql of ['INSERT INTO a VALUES (1)', 'UPDATE a SET b = 1', 'DELETE FROM a', 'WITH x AS (DELETE FROM a RETURNING *) SELECT * FROM x',
     'WITH x AS (UPDATE a SET b = 1 RETURNING *) SELECT * FROM x', 'with x as (update public.a as t set b = 1 returning *) select 1',
     'WITH x AS (INSERT INTO a VALUES (1) RETURNING *) SELECT 1', 'SELECT * FROM a FOR UPDATE', "SELECT nextval('s')", 'TRUNCATE a', 'CREATE TABLE a (b int)',
     'SELECT 1; DELETE FROM a', 'BEGIN READ WRITE', 'SET default_transaction_read_only = off', 'RESET default_transaction_read_only',
     'DISCARD ALL', 'RESET ALL', "SELECT set_config('default_transaction_read_only', 'off', false)", 'SELECT "set_config"(\'a\', \'b\', true)',
     'SELECT * INTO copied FROM a', 'SET TRANSACTION READ WRITE', 'SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE', 'SET ROLE admin',
-    'START TRANSACTION READ WRITE', "SELECT '--'; DELETE FROM a", "SELECT '--', nextval('s')", 'SELECT pg_advisory_lock(1)', 'SELECT * FROM a FOR SHARE']) assert.equal(isRead(sql), false, sql);
+    'START TRANSACTION READ WRITE', "SELECT '--'; DELETE FROM a", "SELECT '--', nextval('s')", 'SELECT pg_advisory_lock(1)', 'SELECT * FROM a FOR SHARE',
+    // A quote inside another kind of string must not hide what follows it.
+    "SELECT $$'$$, pg_advisory_lock(4242), $$'$$", "WITH x AS (SELECT $q$'$q$) , y AS (DELETE FROM a RETURNING *) SELECT $q$'$q$", "SELECT E'\\'', nextval('s'), E'\\''",
+    "SELECT '$$', nextval('s'), '$$'", 'SELECT "\'", nextval(\'s\'), "\'"', 'SELECT 1 /* /* */ , nextval(1) /* */ */', "SELECT 'open", 'SELECT $a$ open', 'SELECT /* open']) assert.equal(isRead(sql), false, sql);
 });
 
 test('a write is answered as empty and never sent; every connection asks to be read-only', async () => {
@@ -52,6 +55,35 @@ test('a write is answered as empty and never sent; every connection asks to be r
     'SELECT * FROM products_cache LIMIT $1', 'SELECT * FROM merchant_stores']);
   assert.equal(observer.refused.writes, 2);
   assert.deepEqual(observer.stop().steps.map(s => [s.step, s.rows, s.position]), [['read:listings', 1, 1], ['read:connected', 1, 1]]);
+});
+
+test('a refused write whose row count is taken for an answer is counted', async () => {
+  class Client { connectionParameters = {}; query() { return Promise.resolve({ rows: [] }); } }
+  const observer = createObserver(), undo = watchDatabase({ Client }, observer), db = new Client();
+  observer.start({ ids: ['p'] });
+  await db.query('UPDATE a SET b = 1');
+  assert.deepEqual([observer.refused.counts_read, observer.stop().guard], [0, null]);
+  observer.start({ ids: ['p'] });
+  assert.equal((await db.query('UPDATE a SET b = 1')).rowCount, 0);
+  undo();
+  assert.deepEqual([observer.refused.counts_read, observer.stop().guard.statements], [1, 1]);
+});
+
+test('it does not start on a session or a role that could write', async t => {
+  const db = require('../src/db'), net = require('node:net'), real = db.query, connect = net.Socket.prototype.connect;
+  t.after(() => { db.query = real; });
+  const env = () => ({ PIVOTA_API_BASE: base, DATABASE_URL: 'postgresql://u@127.0.0.1:1/x' });
+  const answers = (mode, canWrite) => { db.query = async sql => ({ rows: [/^SHOW/.test(sql) ? { default_transaction_read_only: mode } : { can_write: canWrite }] }); };
+  for (const [mode, canWrite, message] of [['off', false, /session is not read-only/], [undefined, false, /session is not read-only/], ['on', true, /role can write/], ['on', undefined, /role can write/]]) {
+    answers(mode, canWrite);
+    await assert.rejects(boot(env()), { message });
+    assert.equal(net.Socket.prototype.connect, connect, 'and it puts everything back');
+  }
+});
+
+test('the rows are never printed', async () => {
+  const { main } = require('../scripts/recall-trace/trace.cjs');
+  await assert.rejects(main(['--sample', '3']), /give --out/);
 });
 
 test('a statement is named by the table it lists, not by one it looks something up in', () => {
@@ -118,7 +150,7 @@ test('a miss is not blamed on search when our guard refused something it asked f
   assert.deepEqual(during(() => { observer.refuseHost('x:1'); observer.refuseHost('x:1'); }), { hosts: ['x:1'], statements: 0, earlier: false });
   // The lane may have stopped trying since.
   assert.deepEqual(during(() => {}), { hosts: [], statements: 0, earlier: true });
-  assert.deepEqual(observer.refused, { writes: 3, network: 2, hosts: { 'x:1': 2 } });
+  assert.deepEqual(observer.refused, { writes: 3, counts_read: 0, network: 2, hosts: { 'x:1': 2 } });
   const guard = { hosts: ['x:1'] };
   assert.deepEqual(verdict('no_match', guard), { stage: 'inconclusive', seen_as: 'no_match' });
   for (const [stage, g] of [['found', guard], ['not_held', guard], ['no_match', null]]) assert.deepEqual(verdict(stage, g), { stage });
@@ -231,7 +263,7 @@ test('real searches through both doors: each miss is named, and nothing else is 
   nock.activate();
   const summary = report(ctx, products, rows, { SEARCH_X: '1', FPM_API_KEY: 'hidden', HOME: '/x' });
   assert.equal(summary.gateway_commit, '0123456789ab');
-  assert.deepEqual(summary.refused, { writes: 0, network: 5, hosts: { '203.0.113.9:81': 1, '203.0.113.9:80': 2, [via.slice(7)]: 2 } });
+  assert.deepEqual(summary.refused, { writes: 0, counts_read: 0, network: 5, hosts: { '203.0.113.9:81': 1, '203.0.113.9:80': 2, [via.slice(7)]: 2 } });
   assert.deepEqual(summary.flags, { FPM_API_KEY: '(set)', SEARCH_X: '1' });
   assert.equal(process.env.FIND_PRODUCTS_MULTI_LLM_ENABLED, 'false');
 });
