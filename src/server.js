@@ -149,6 +149,7 @@ const compareCatalogMatches = require('./services/catalogMatchComparison').creat
 const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, finalizeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
+const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -2934,6 +2935,7 @@ function buildSearchProductsV2Body({
   clientChannel = 'shop',
   gatewayRequestId = null,
   defaultSearchAllMerchants = false,
+  includeLiveLookup = false,
 } = {}) {
   const limit = Math.min(
     Math.max(1, Number(search?.page_size || search?.limit || 20) || 20),
@@ -2996,6 +2998,8 @@ function buildSearchProductsV2Body({
     allow_stale_cache: search?.allow_stale_cache,
     external_seed_strategy: firstNonEmptyString(search?.external_seed_strategy),
     fast_mode: search?.fast_mode,
+    // Ask for the store page and option numbers of each listing (services/searchOverdueRead.js). Absent otherwise.
+    include_live_lookup: includeLiveLookup || undefined,
     request_context: buildInvokeRequestContext({
       payload,
       metadata,
@@ -14719,6 +14723,32 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
     // The buyer market as the search lane resolved it (servingCurrencyGuard.requestedMarketOf), passed by the caller.
     market: typeof buyerMarket === 'string' && buyerMarket.trim() ? buyerMarket.trim() : (typeof search.market === 'string' ? search.market : undefined),
   }));
+}
+
+// SEARCH_OVERDUE_LIVE_READ: the first page of a search whose listings the store may price (services/searchOverdueRead.js).
+// Not for a listed recall search: its shortlist makes its own store reads.
+function overdueReadApplies(search) {
+  return overdueReadEnabled() && parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) && syntheticLiveReadsAllowed()
+    && !recallProjection.current() && !(Number(search?.page || 1) > 1) && !(Number(search?.offset || 0) > 0);
+}
+
+async function withOverdueRowsRead(response, search, { intent = null, queryText = '' } = {}) {
+  if (!overdueReadApplies(search) || !Array.isArray(response?.products) || !response.products.some(isOverdue)) return response;
+  // As for the usual overlay: a price read now could be outside the buyer's bound.
+  const budget = resolveBeautyMainlineBudgetConstraint({ search, intent, queryText });
+  if (budget && (budget.min != null || budget.max != null)) return response;
+  const ucpSearchReader = getUcpLiveSearchReader();
+  const { products, stats } = await trackSearchOverlay(readOverdueRows(response.products, {
+    market: search.market,
+    inStockOnly: parseQueryBoolean(search.in_stock_only ?? search.inStockOnly) === true,
+    read: async (cards, ms) => (await overlayLiveMerchantSearchPrices({ products: cards }, {
+      market: search.market, ucpSearchReader, topK: cards.length, liveBudgetMs: ms, pageDeadlineMs: ms, recallLive: true,
+      priceCache: priceCacheHooks, hostGate: priceHostGate,
+      ...(_searchOverlayFetchForTest ? { fetchImpl: _searchOverlayFetchForTest } : {}),
+    })).products,
+  }));
+  logger.info({ event: 'search_overdue_live_read', market: search.market, ...stats }, 'search_overdue_live_read');
+  return { ...response, products };
 }
 
 // The invoke handler's price_verification_served line, from the FINAL body of a find_products_multi or
@@ -53423,6 +53453,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             gatewayRequestId,
             defaultSearchAllMerchants:
               !merchantId && merchantIds.length === 0 && !shouldScopeToCreatorCatalog,
+            includeLiveLookup: overdueReadApplies(search),
           });
           searchPrimaryContract = 'agent_v2';
         }
@@ -54364,6 +54395,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             clientChannel,
             gatewayRequestId,
             defaultSearchAllMerchants: secondaryQueryParams?.search_all_merchants === true,
+            includeLiveLookup: operation === 'find_products_multi' && overdueReadApplies(payload?.search),
           }),
         };
       }
@@ -56630,7 +56662,9 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       listPriceTiers.listPriceTiersActive() &&
       searchTopKSettings(process.env, process.env.UCP_LIVE_SEARCH_READ).topK > 0
       ? await maybeOverlayLiveSearchPriceRaw(enrichedWithBeautyExpert, recallSearch)
-      : enrichedWithBeautyExpert;
+      : operation === 'find_products_multi' && response.status === 200 && recallSearch
+        ? await withOverdueRowsRead(enrichedWithBeautyExpert, recallSearch, { intent: effectiveIntent, queryText: rawUserQuery })
+        : enrichedWithBeautyExpert;
     return res.status(response.status).json(
       projectFindProductsMultiTransportResponse(recallPage, { operation, search: queryParams,
         query: String(rawUserQuery || '').trim() }),
@@ -57452,6 +57486,7 @@ module.exports._debug = {
   collapseNearDuplicateScoredBeautyProducts,
   buildBeautyExternalSeedRecallPatterns,
   maybeOverlayLiveSearchPrice,
+  withOverdueRowsRead,
   finalizeSearchListPriceTiers,
   // The gateway-side synthetic gates (src/guardrails/syntheticContext.js).
   setCachedShopifyMerchantCurrency,
