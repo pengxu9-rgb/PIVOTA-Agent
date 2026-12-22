@@ -104,7 +104,7 @@ test('both buyer_url tools say to open the link in a real browser, never an embe
   const picker = await import('../mcp-server/src/productSelectionTool.js');
   const basket = await import('../mcp-server/src/basketTool.js');
   for (const tool of [picker.PRODUCT_SELECTION_TOOL, basket.BASKET_TOOL]) assert.ok(tool.description.endsWith(picker.OPEN_IN_BROWSER_SENTENCE), tool.name);
-  assert.match(picker.OPEN_IN_BROWSER_SENTENCE, /default browser, or in an in-app browser tab .*never in an iframe or an embedded WebView/);
+  assert.match(picker.OPEN_IN_BROWSER_SENTENCE, /in an in-app browser tab .*, or in the phone's default browser; never in an iframe or an embedded WebView/);
 });
 
 test('opens_in_app: true adds ?in_app=1 to the link only; it is not sent to the backend; a non-boolean is refused', async t => {
