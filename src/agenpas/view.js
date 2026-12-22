@@ -291,8 +291,8 @@ const HELD_CODES = new Set([
   // After the confirm, the provider's answer echoed a card code and was scrubbed: held, and one of the backend's
   // payment-reached codes (`_CHECKOUT_PAYMENT_REACHED_CODES`): never "not charged".
   'checkout_answer_scrubbed',
-  // Paid, but the store's item price is not the one the buyer approved, or could not be read: it may be another item.
-  'checkout_item_price_mismatch', 'checkout_item_price_unverified',
+  // Paid, but the store's item price is not the one the buyer approved: it may be another item.
+  'checkout_item_price_mismatch',
   'money_result_seen',
   // _VIC_HOLD_CODES
   'vic_order_stale', 'vic_total_over_approved', 'vic_currency_mismatch', 'vic_currency_missing', 'vic_total_missing',
