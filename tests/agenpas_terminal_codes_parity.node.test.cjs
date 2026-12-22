@@ -56,6 +56,7 @@ const COPY = Object.freeze({
   post_checkout_failed: { kind: 'failed', title: "This purchase didn't complete", message: 'Go back to the chat for the latest on this purchase.', retry_hint: false, outcome_unknown: false },
   payment_declined: { kind: 'payment_declined', title: 'Your payment was declined', message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
   market_closed: { kind: 'market_closed', title: "This purchase can't be completed", message: "We can't deliver this order to your country right now, so it has ended. Nothing was ordered and nothing was charged.", retry_hint: false, outcome_unknown: false },
+  duplicate: { kind: 'not_submitted', title: 'You may already have an order for this item', message: 'Another purchase of this item may already have gone through, so this one was closed and nothing was sent to the store for it. See the chat for the other one.', retry_hint: false, outcome_unknown: false },
   checking: { kind: 'outcome_unknown', title: "We're checking with the store", message: "We're checking with the store — don't try again. Your order may already be in progress, and we'll confirm what happened in the chat.", retry_hint: false, outcome_unknown: true },
 });
 
@@ -89,6 +90,8 @@ const PINNED = [
   ['a2a', 'failed', 'guest_cart_relay_required', 'item_off'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
   ['a2a', 'failed', 'approval_consent_missing', 'not_started'],
+  ['a2a', 'failed', 'duplicate_purchase', 'duplicate'],
+  ['a2a', 'refused', 'duplicate_purchase', 'duplicate'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],
   ['a2a', 'failed', 'contact_purged', 'details_needed'],
   ['a2a', 'failed', 'token_payer_missing', 'details_needed'],

@@ -681,6 +681,30 @@ test('a conflict that names the key\'s purchase hands its id to the agent, to re
   assert.deepEqual(second.err.detail, { reason: 'purchase_idempotency_conflict' });
 });
 
+test('a purchase of the item already in progress: the agent gets its id to read, and no way to start another', async () => {
+  const backend = fakeBackend();
+  const named = houseError('purchase_in_progress', 409);
+  named.detail = { error: 'purchase_in_progress', purchase_id: AP, rail: 'a2a' };
+  named.error.details = { ...named.detail };
+  backend.state.post = { status: 409, body: named };
+  const ctx = await build({ backend });
+  const { err } = await withEnv(ON, () => call(ctx, args()));
+  assert.equal(err.code, 'OPERATION_NOT_ALLOWED');
+  assert.equal(err.retriable, false);
+  assert.deepEqual(err.detail, { reason: 'purchase_in_progress', purchase_id: AP });
+  assert.match(err.message, /already has a purchase of this item .* opened nothing/);
+  assert.match(err.recovery, /read the purchase in detail\.purchase_id with get_order/);
+  assert.match(err.recovery, /do not start another purchase of this item while it is open, with any idempotency_key/);
+  assert.doesNotMatch(err.recovery, /new idempotency_key|start again|retry/i);
+  assert.equal(backend.calls.filter((c) => c.method === 'GET').length, 0);
+  // A malformed id is never handed on; the answer still says not to start another.
+  named.detail.purchase_id = 'refused:merchant_not_eligible';
+  named.error.details = { ...named.detail };
+  const second = await withEnv(ON, () => call(ctx, args({ idempotency_key: 'idem-purchase-0010' })));
+  assert.deepEqual(second.err.detail, { reason: 'purchase_in_progress' });
+  assert.match(second.err.recovery, /do not start another purchase/);
+});
+
 test('each layer vets a named purchase on its own: the client keeps only a rail id; the error mapper too', async () => {
   // The client, alone.
   const backend = fakeBackend();
