@@ -10,6 +10,7 @@ const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
+const { namesRequestedProduct } = require('../services/requestedProduct');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
@@ -218,6 +219,10 @@ const FPM_GATE_SIMPLIFY_V1 =
   String(process.env.FPM_GATE_SIMPLIFY_V1 || 'true').toLowerCase() !== 'false';
 const FPM_CLARIFY_NEVER_EMPTY =
   String(process.env.FPM_CLARIFY_NEVER_EMPTY || 'true').toLowerCase() !== 'false';
+// Its own switch, on by default: FPM_CLARIFY_NEVER_EMPTY also covers category and attribute pages, so
+// turning that off to undo this one rule would undo theirs. Read per call.
+const clarifyKeepsMatches = () => FPM_CLARIFY_NEVER_EMPTY &&
+  String(process.env.FPM_CLARIFY_KEEPS_MATCHES || 'true').toLowerCase() !== 'false';
 const FPM_DOMAIN_CONDENSER_REORDER_ONLY =
   String(process.env.FPM_DOMAIN_CONDENSER_REORDER_ONLY || 'true').toLowerCase() !== 'false';
 const AMBIGUITY_THRESHOLD_CLARIFY = Math.max(
@@ -6236,8 +6241,14 @@ function applyFindProductsMultiPolicy({
           (postQualityHardFail || postCandidateCount === 0)));
     if (!clarifyBudgetExhausted && !contextFailOpenApplied) {
       if (shouldClearProductsForClarify) {
-        filtered = [];
-        postCandidateCount = 0;
+        // A broad request ("yoga mat") is also marked as needing a question. Its page can fail the
+        // gate for reasons that say nothing about the rows: fewer than six of them, or mixed
+        // categories. Ask, but keep the rows that are the product requested. The rest still go, so a
+        // request naming no product ("surprise me") gets the question alone.
+        filtered = forceClearForAmbiguousRecommend && clarifyKeepsMatches()
+          ? filtered.filter((row) => namesRequestedProduct(rawQuery, row))
+          : [];
+        postCandidateCount = filtered.length;
       }
       clarification = buildClarification({
         queryClass,
