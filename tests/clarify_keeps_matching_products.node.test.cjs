@@ -26,6 +26,7 @@ const policyPath = require.resolve('../src/findProductsMulti/policy');
 const { applyFindProductsMultiPolicy, buildFindProductsMultiContext } = require(policyPath);
 const { namesRequestedProduct } = require('../src/services/requestedProduct');
 server.on('request', require('../src/server'));
+const lane = require('./_support/laneAnswers.cjs').recordLaneAnswers(server);
 test.afterEach(() => nock.cleanAll());
 test.after(() => {
   nock.enableNetConnect();
@@ -374,7 +375,9 @@ test('the /mcp search returns the matching products with a page of five, and aga
   serveOnce();
   for (let i = 0; i < 2; i++) {
     const page = await search('/mcp', { query: 'garden trowel', market: 'US', page_size: 5 });
-    assertAsked(page, CLARIFY_PAGE.slice(0, 2));
+    assert.deepEqual(titles(page), CLARIFY_PAGE.slice(0, 2));
+    assert.ok(page.clarification?.question);
+    assertAsked(lane.last, CLARIFY_PAGE.slice(0, 2));
     assert.equal(page.total, 2);
   }
 });
