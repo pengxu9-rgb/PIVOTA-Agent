@@ -105,3 +105,17 @@ Tests cover simulated API-key and hosted OAuth contexts and serialized response 
 | Routing and operations | P08, P16–17 and policy probes | Distinguish partial results from an exhausted miss, preserve scope and isolate budgets. Run enabled load and rollback tests with cache versions isolated. |
 
 The fixture checks include deliberate invalid expectations. These component tests cover representative cases in each family. Further required work includes independent raw-parser labels, mutation testing of the shared engine, actual host serialization, cold and warm cache replay, schema drift, realistic load, and release-cohort holdouts. Each escaped defect needs a reproducer and a positive neighbor. Keep original product census coverage, including independent domain exclusions. Freeze targets before filtering and report losses by stage, source, host and market. Do not let abstaining on every ambiguous input hide declining product recall.
+
+## Replacing the old ranker
+
+`catalogDecision` still combines the shared comparator with `exactProductRank`, which holds lists of shades, sizes, finishes and formats. [The comparison](../src/services/catalogMatchComparison.js) computes the same decision without those lists and logs where the two differ. It never changes a result.
+
+- It reads the policy's rows and recorded decisions before `named` rows replace the page, so a row the old ranker removed is still counted. While general search is off the policy makes no such decision (`action: not_applied`), and both sides are computed on the rows it would have judged.
+- It covers the search policy only. Hosted source matching and query expansion also use `catalogDecision` and are not measured.
+- `stop_changes` is null when a skipped row could change the answer.
+- The two agree on all 60 contract cases. The contract does not cover product names that themselves contain an option, such as Lipstick #02 Fig.
+- On the 10,000-case census, 5,739 cases must not be named. The current decision names none of them. Evidence alone names 1,114, mostly finish, width, format and partial shade words such as Soft Matte against High Shine. The current ranker was tuned on this census, so its zero is not an independent result.
+- So the old ranker cannot be removed yet. `tests/catalog_cross_source.node.test.cjs` holds that count as a limit that may only go down.
+- Prefer source evidence over new words. A seller's list of option values can identify a finish or width without a vocabulary.
+- Before removal, require a reviewed sample of production disagreements by source and market, no unexplained `stop_changes`, and new independently judged examples. This log cannot judge which decision is right.
+
