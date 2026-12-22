@@ -1707,7 +1707,7 @@ test('card choice: "Add a new card" posts exactly {new_card: true}, once; then t
   click(use);
   assert.match(h.text(), /A new card/);
   assert.match(h.text(), /You'll add it on the secure page/);
-  const [approve] = buttons(h, 'Add card and approve $23.49');
+  const [approve] = buttons(h, 'Add card');
   assert.ok(approve, h.text());
   click(approve);
   click(approve);
@@ -1738,7 +1738,7 @@ test('card choice: a refused new-card POST says so in its own words, never "Your
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
-  click(buttons(h, 'Add card and approve')[0]);
+  click(buttons(h, 'Add card')[0]);
   await settle();
   assert.match(h.text(), /We couldn't start adding a new card/);
   assert.doesNotMatch(h.text(), /Your saved cards changed/);
@@ -1871,7 +1871,7 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   b.runNext();
   await settle();
   assert.match(b.text(), /Continue to the secure page/);
-  // "Add card and approve": the next step is the card page, not the approval: nothing opened in the tap.
+  // "Add card": the next step is the card page, not the approval: nothing opened in the tap.
   const nc = popupRecorder();
   const n = harness({ desktop: true, open: nc.open, answers: [{ status: 200, body: choiceView() }, { status: 200, body: choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } }) }] });
   n.start();
@@ -1881,7 +1881,7 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(n, 'Add a new card').filter((x) => x.className.includes('btn-primary'))[0]);
-  click(buttons(n, 'Add card and approve')[0]);
+  click(buttons(n, 'Add card')[0]);
   await settle();
   assert.equal(nc.opened.length, 0);
   // Embed mode: the approval is framed on this page, so the popup opened in the tap is closed, never filled.
@@ -2288,7 +2288,7 @@ test('one tap: terms not recorded means no card is sent and the popup opened in 
   }
 });
 
-test('one tap with "Add a new card": "Agree and add card and approve", {new_card: true} after the terms, and no popup', async () => {
+test('one tap with "Add a new card": "Agree and add card", {new_card: true} after the terms, and no popup', async () => {
   const pop = popupRecorder();
   const asked = choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } });
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: pendingChoiceView() }] });
@@ -2302,7 +2302,7 @@ test('one tap with "Add a new card": "Agree and add card and approve", {new_card
   tick(h, checkbox(h));
   advance(h, 4100);
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: asked });
-  click(onetap(h, 'Agree and add card and approve $23.49'));
+  click(onetap(h, 'Agree and add card'));
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true });
   assert.equal(pop.opened.length, 0, 'the next step is the card page, not the approval');
@@ -3056,7 +3056,7 @@ test('a refused sole card needs a buyer tap to add another card', async () => {
   await settle();
   assert.match(h.text(), /Add another card/);
   assert.equal(cardPosts(h).length, 0);
-  click(buttons(h, 'Add card and approve')[0]);
+  click(buttons(h, 'Add card')[0]);
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), {new_card:true});
 });

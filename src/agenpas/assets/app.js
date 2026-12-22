@@ -973,20 +973,21 @@
       card.appendChild(note);
     }
     // The approval terms first: the card is part of what the buyer approves. Approve appears once they are accepted.
-    var verb = wantsNew ? 'Add card and approve' : 'Approve';
     if (choice.consent_pending) {
       // ONE tap: the terms, the card and (for a saved card) the approval popup, together.
       var picked = wantsNew ? { new_card: true } : { handle: current.handle };
       if (view.consent) {
         card.appendChild(consentBlock(view, {
-          label: 'Agree and ' + (wantsNew ? 'add card and approve' : 'approve') + (quoted ? ' ' + quoted : ''),
+          // A new card is only added here; its approval, with the amount, is a later step.
+          label: wantsNew ? 'Agree and add card' : 'Agree and approve' + (quoted ? ' ' + quoted : ''),
           onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
       return card;
     }
-    var approve = el('button', 'btn btn-primary', ui.cardBusy ? 'Approving…' : quoted ? verb + ' ' + quoted : verb);
+    var approve = el('button', 'btn btn-primary', ui.cardBusy ? (wantsNew ? 'Adding…' : 'Approving…')
+      : wantsNew ? 'Add card' : 'Approve' + (quoted ? ' ' + quoted : ''));
     approve.type = 'button';
     approve.disabled = ui.cardBusy;
     approve.addEventListener('click', function () {
