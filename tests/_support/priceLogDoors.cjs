@@ -122,7 +122,8 @@ const maskIds = (text) => String(text)
  * `held`: a port already held with holdLoopbackPort(), for a file that must register its interceptors first.
  * @returns the app, the recorded lines and loopback headers, the cases, and start/stop for test.before/after.
  */
-function createPriceLogDoors({ env = {}, held = holdLoopbackPort() } = {}) {
+// `storeStock`: () => whether the store's one variant is in stock (always, by default).
+function createPriceLogDoors({ env = {}, held = holdLoopbackPort(), storeStock = () => true } = {}) {
   // PORT's server, held before src/server loads (tests/_support/loopbackServer.cjs). A test's own requests go to
   // another one, `server`: an interceptor on LOOPBACK answers the gateway's loopback calls and nothing else.
   const { server: loopbackServer, port } = held;
@@ -181,7 +182,7 @@ function createPriceLogDoors({ env = {}, held = holdLoopbackPort() } = {}) {
     async lookupCatalog(endpoint, { ids }, ...rest) {
       merchantCalls.push(JSON.stringify([endpoint, { ids }, ...rest]));
       const variants = ids.includes(`gid://shopify/ProductVariant/${VARIANT}`)
-        ? [{ id: `gid://shopify/ProductVariant/${VARIANT}`, price: { amount: 2300, currency: 'USD' }, availability: { available: true } }]
+        ? [{ id: `gid://shopify/ProductVariant/${VARIANT}`, price: { amount: 2300, currency: 'USD' }, availability: { available: storeStock() } }]
         : [];
       return {
         ok: true,
