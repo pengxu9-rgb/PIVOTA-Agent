@@ -240,26 +240,33 @@ test("a looser spelling needs the provider's full list", async () => {
   }
 });
 
-test("word orders are built only from words the buyer wrote", () => {
+test("the work on word orders is limited for each listing, whatever the request says", () => {
   const sizes = ["xxl", "xs", "tall", "small", "3xl", "petite"];
   const values = Array.from({ length: 249 }, (_, k) => [k % 6, (k / 6 | 0) % 6, (k / 36 | 0) % 6].map(i => sizes[i]).join(" "));
-  const count = query => {
-    let built = 0;
-    const asked = w => (" " + query + " ").includes(" " + w + " "), memo = new Map();
-    for (const value of values) built += evidence.looseSpellings({ name: "size", value }, asked, memo).size;
-    return built;
-  };
-  // Written out in full, the same list has thousands of word orders.
-  const all = values.reduce((n, value) => n + evidence.looseSpellings({ name: "size", value }, () => true).size, 0);
-  assert.ok(all > 5000, "unbounded " + all);
-  assert.ok(count("s xxl xxl zz") <= 40, "built " + count("s xxl xxl zz"));
-  assert.equal(count("red"), 0);
-  assert.deepEqual([...evidence.looseSpellings({ name: "size", value: "l petite" }, w => ["large", "petite"].includes(w))].sort(),
-    ["large petite", "petite large"]);
-  // The same list through the check itself.
-  const product = { title: "Tee", brand: "Studio", options: Array.from({ length: 8 }, (_, i) => ({ name: i ? "Size " + i : "Size", values: values.map(label => ({ label })) })),
-    variants: [{ id: "v", options: [{ name: "Size", label: values[0] }] }] };
-  assert.equal(evidence.listingAgrees("Tee s xxl xxl zz", product, product.variants[0]), false);
+  const names = ["Size", "Shoe Size", "Bed Size", "US Size", "UK Size", "EU Size", "Color", "Shade"];
+  const heavy = "xxl 2xl xx-large extra extra large 2x large xs x-small extra small tall s small 3xl xxxl 3x large petite";
+  for (const count of [1, 3, 8]) {
+    const product = { title: "Tee", brand: "Studio", options: names.slice(0, count).map(name => ({ name, values: values.map(label => ({ label })) })),
+      variants: [{ id: "v", options: names.slice(0, count).map(name => ({ name, label: values[0] })) }] };
+    const run = query => {
+      const work = { left: evidence.MAX_ORDER_STEPS };
+      assert.equal(evidence.listingAgrees("Tee " + query, product, product.variants[0], work), false);
+      return evidence.MAX_ORDER_STEPS - work.left;
+    };
+    // Words the buyer did not write are never reordered.
+    assert.equal(run("red zz"), 0);
+    const few = run("s xxl xxl zz");
+    assert.ok(few > 0 && few <= 200 * count, count + " options took " + few);
+    // Every spelling at once runs out of steps, and stops there.
+    const most = run(heavy + " zz");
+    assert.ok(most > evidence.MAX_ORDER_STEPS && most < evidence.MAX_ORDER_STEPS + 100, count + " options took " + most);
+  }
+  // A long real list with a swapped size is nowhere near the limit.
+  const real = ["Petite", "Tall", "Youth"].flatMap(g => ["XS", "S", "M", "L", "XL", "XXL"].map(s => s + " " + g));
+  const jeans = { title: "Jeans", brand: "Studio", options: [{ name: "Size", values: real.map(label => ({ label })) }], variants: [{ id: "v", options: [{ name: "Size", label: "L Petite" }] }] };
+  const work = { left: evidence.MAX_ORDER_STEPS };
+  assert.equal(evidence.listingAgrees("Jeans large petite", jeans, jeans.variants[0], work), true);
+  assert.ok(evidence.MAX_ORDER_STEPS - work.left < 50);
 });
 
 test("a crafted option list cannot hold up a search", { timeout: 20000 }, () => {

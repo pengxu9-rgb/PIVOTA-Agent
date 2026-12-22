@@ -329,7 +329,7 @@ function namedOption(query, product) {
 
 // Whether this listing's own values account for all of the buyer's extra
 // words. For display only. It is not a witness or a choice.
-function listingAgrees(query, product, variant) {
+function listingAgrees(query, product, variant, work = { left: MAX_ORDER_STEPS }) {
   const req = request(query, product);
   if (!req?.text) return Boolean(req?.whole);
   const values = optionsOf(variant).filter(o => o.name && o.value && (!req.axis || o.name === req.axis))
@@ -345,8 +345,11 @@ function listingAgrees(query, product, variant) {
   if (!loose.size) return false;
   const own = new Set(values.map(o => o.name + '=' + o.value));
   const asked = w => text.some(t => (' ' + t + ' ').includes(' ' + w + ' ')), sizes = new Map();
-  const choices = listedChoices(values, listed.filter(l => !req.axis || l.name === req.axis))
-    .map(c => ({ ...c, words: new Set([...spellings(c), ...(loose.has(c.name) ? looseSpellings(c, asked, sizes) : [])]) }));
+  const choices = [];
+  for (const c of listedChoices(values, listed.filter(l => !req.axis || l.name === req.axis))) {
+    choices.push({ ...c, words: new Set([...spellings(c), ...(loose.has(c.name) ? looseSpellings(c, asked, sizes, work) : [])]) });
+    if (work.left < 0) return false;
+  }
   return everyReading(text, choices, picked => picked.every(c => own.has(c.name + '=' + c.value)));
 }
 
@@ -404,9 +407,11 @@ function spellings(o) {
 // for a value printed in ml, a shade without its code, or a swapped word order.
 // Used only by listingAgrees, and only against the provider's full list.
 const joiners = /^(?:and|or|with|on|in|over|x|to|of|by|no|not|the)$/;
-// `asked` says whether the buyer wrote a word. Word orders are built only from
-// words the buyer wrote, so the cost follows the request and not the list.
-function looseSpellings({ name, value }, asked, sizes = new Map()) {
+// `asked` says whether the buyer wrote a word, and only those words are
+// reordered. A crafted request can write them all, so `work.left` also limits
+// the steps for one listing. Below zero, the answer is "not confirmed".
+const MAX_ORDER_STEPS = 2000;
+function looseSpellings({ name, value }, asked, sizes, work) {
   const out = new Set();
   const number = name === 'number' && /^#0*(\d+)$/.exec(value);
   if (number) for (const zeros of ['', '0', '00']) { out.add(zeros + number[1]); out.add('#' + zeros + number[1]); }
@@ -431,6 +436,7 @@ function looseSpellings({ name, value }, asked, sizes = new Map()) {
       written.push(said);
     }
     const swap = (left, text) => {
+      if (--work.left < 0) return;
       if (!left.length) { out.add(text); return; }
       left.forEach((ws, k) => ws.forEach(w => swap(left.filter((_, m) => m !== k), text ? text + ' ' + w : w)));
     };
@@ -558,4 +564,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { looseSpellings, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { MAX_ORDER_STEPS, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
