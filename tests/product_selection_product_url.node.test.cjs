@@ -25,6 +25,8 @@ test('shared shapes of one product page canonicalize to the same key', () => {
     'https://shop.example/products/glow-serum?pr_prod_strat=e5&pr_rec_id=9a&pr_rec_pid=1&pr_ref_pid=2&pr_seq=uniform',
     'https://shop.example/products/glow-serum?gclid=Cj0K&fbclid=IwAR&msclkid=7&ttclid=E',
     'https://shop.example/products/glow-serum?utm_source=x#utm_content=y',
+    'https://shop.example/products/glow-serum?_gsid=Ab1-x&utm_source=shopify&utm_medium=catalog',
+    'https://shop.example/products/glow-serum?shcgid=01cat&shclid=c-9_x.y~z',
     'https://shop.example/products/glow-serum?',
     'https://shop.example/products/glow-serum#',
   ];
@@ -34,6 +36,16 @@ test('shared shapes of one product page canonicalize to the same key', () => {
     assert.equal(out.product_url, CANON, url);
     assert.equal(out.handle, 'glow-serum', url);
     assert.equal(out.variant_id, null, url);
+  }
+});
+
+test('the tags of Shopify\'s catalog search never change the variant, and only their exact spelling is dropped', () => {
+  const tags = '_gsid=Ab1-x&shcgid=01cat&shclid=c-9_x.y~z';
+  assert.equal(canonicalProductUrl(`${CANON}?variant=42&${tags}`).variant_id, '42');
+  assert.equal(canonicalProductUrl(`${CANON}?variant=42&${tags}`, { variantId: '43' }).reason, REASON.VARIANT_CONFLICT);
+  for (const query of ['SHCGID=x', '%73hcgid=x', 'gsid=x', 'shclid2=x', 'shclid=a;variant=43', 'shclid=a?variant=43', `_gsid=${'a'.repeat(513)}`,
+    `${tags}&color=red`]) {
+    assert.deepEqual(canonicalProductUrl(`${CANON}?${query}`), { ok: false, reason: REASON.UNKNOWN_PARAMETER }, query);
   }
 });
 

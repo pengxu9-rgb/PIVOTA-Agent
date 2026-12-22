@@ -13,7 +13,7 @@ import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from 
 import discovery from "../../src/services/catalogDiscovery.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
-import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, isOrdinaryMiss, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
+import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, isOrdinaryMiss, OPTION_FIELDS, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
 
 export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
 export const CONTRACT = "pivota.search_results.v1";
@@ -21,7 +21,7 @@ export const SERVED_TOOL = "search_catalog";
 export const BUDGET_MS = 5000;
 export const MAX_RESULTS = 40;
 export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links do not confirm availability or purchase eligibility. "
-  + "Use only the buyer’s chosen option, never list order. A price_range appears only when every shown option was checked, and covers those in stock. Confirm price and stock at checkout.";
+  + "Use only the buyer’s chosen option, never list order. A price_range appears only when every shown option was checked, and covers those in stock. Confirm price and stock at checkout. " + OPTION_FIELDS;
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const idText = (v) => (typeof v === "string" || (typeof v === "number" && Number.isFinite(v)) ? String(v).slice(0, 200) : null);
