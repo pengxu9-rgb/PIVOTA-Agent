@@ -1983,6 +1983,49 @@ test('card terms: "Open the secure page again" while the card page is open bring
   assert.deepEqual(pop.opened[1].w.location.replaces, [BIND_URL]);
 });
 
+// The buyer added a Mastercard on the first card page; the backend asks for it once more, on another page.
+const AGAIN_URL = 'https://pay.partner.example/bind?s=again';
+const againView = () => view({ card_again: true, action: { ...view().action, url: AGAIN_URL } });
+
+test('card asked again: the finished card page closes, the page says why, and only its button opens the new page', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: againView() },
+    { status: 200, body: { ...againView(), poll_after_seconds: 6 } }, { status: 200, body: choiceView() }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  assert.match(h.text(), /Waiting for your card/);
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[0].w.closed, true, 'the first page is over');
+  assert.match(h.text(), /Add your Mastercard once more/);
+  assert.match(h.text(), /one-time setup/);
+  assert.match(h.text(), /You haven't been charged/);
+  assert.doesNotMatch(h.text(), /Waiting for your card/);
+  assert.equal(pop.opened.length, 1, 'nothing opens by itself');
+  click(hostedLinks(h).filter((a) => a.textContent === 'Set up my Mastercard')[0]);
+  assert.deepEqual(pop.opened[1].w.location.replaces, [AGAIN_URL]);
+  h.runNext();  // a later read of the same request leaves the wait and the open page alone
+  await settle();
+  assert.match(h.text(), /Waiting for your card/);
+  assert.equal(pop.opened[1].w.closed, false);
+  h.runNext();
+  await settle();
+  assert.equal(pop.opened[1].w.closed, true, 'closed once the card is in');
+});
+
+test('card asked again on a phone: the wait on the first page gives way to the new button', async () => {
+  const h = harness({ answers: [{ status: 200, body: view() }, { status: 200, body: againView() }] });
+  h.start();
+  await settle();
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  assert.match(h.text(), /Waiting for your card/);
+  h.runNext();
+  await settle();
+  const link = hostedLinks(h).filter((a) => a.textContent === 'Set up my Mastercard')[0];
+  assert.equal(link && link.href, AGAIN_URL, h.text());
+});
+
 test('a re-issued session (same kind, new URL) is loaded into the open window by its button; the same URL only brought forward', async () => {
   const pop = popupRecorder();
   const BIND_B = 'https://pay.partner.example/bind?s=2';
