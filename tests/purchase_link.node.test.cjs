@@ -341,6 +341,16 @@ test('only a preparing ChatGPT product-link start gets the Review and pay previe
   assert.equal(new URL(pending.agenpas_url).searchParams.has('preview'), false);
 });
 
+test('a stated payment method travels with a product link, and our own routing of it stays', async t => {
+  const { state, call, error } = await fixture(t, { START_PURCHASE_PAYMENT_METHOD_ENABLED: '1' });
+  const visa = { type: 'card', network: 'visa' };
+  await call('start_purchase', { ...start, payment_method: visa });
+  assert.deepEqual(state.calls[0].body.payment_method, visa);
+  assert.deepEqual(state.calls[0].body.payment_preference, { rail: 'a2a', source: 'link_policy' });
+  assert.equal((await error('start_purchase', { ...start, payment_method: { type: 'card' } })).code, 'INVALID_ARGUMENTS');
+  assert.equal((await error('start_purchase', { ...start, payment_method: visa, payment_preference: { rail: 'a2a' } })).code, 'INVALID_ARGUMENTS');
+});
+
 test('one A2A create, original key on replay and a signed buyer page; never re-read the URL in the gateway', async t => {
   const { state, call, error } = await fixture(t, { START_PURCHASE_DOOR_READ_ENABLED: '1' });
   const { purchaseIdempotencyKey } = await import('../mcp-server/src/orchestratedPurchaseTool.js');

@@ -63,7 +63,7 @@ export function withProductLinks(tool, guest = false) {
   const schema = tool.inputSchema;
   return {
     ...tool,
-    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
+    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link" + (schema.properties.payment_preference ? " and omit payment_preference" : "") + ". If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
     inputSchema: {
       ...schema,
       properties: { ...schema.properties, ...linkFields(guest), ...(guest ? { variant_id: storefrontId } : {}) },
@@ -73,7 +73,7 @@ export function withProductLinks(tool, guest = false) {
           ...(guest ? { variant_id: { pattern: storefront.NATIVE_ID.source } } : {}) } },
         { required: ["merchant_domain", "product_url", "variant_id"], properties: {
           merchant_id: false, product_id: false, expected_currency: multi ? { enum: Object.values(pairs) } : { const: "USD" },
-          payment_preference: false,
+          ...(schema.properties.payment_preference ? { payment_preference: false } : {}),
           shipping_address: { properties: { country: multi ? { enum: Object.keys(pairs) } : { const: "US" } } },
         } },
       ],

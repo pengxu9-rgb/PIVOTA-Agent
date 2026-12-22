@@ -353,6 +353,19 @@ test('paid_sent is the approval step, not a charge: only its code segment decide
   assert.equal(project(unified('failed', {}, { last_error_code: 'paid_sent:2:scheme:buyer_action_expired' })).outcome.kind, 'approval_timed_out');
 });
 
+test('a card that is not the kind the buyer said ends with one instruction on either rail, and no partner is named', () => {
+  for (const state of ['failed', 'refused']) {
+    for (const codes of [{ last_error_code: 'card_not_usable_here' },
+      { refusal_reason: 'card_not_usable_here', last_error_code: 'card_not_usable_here' }]) {
+      const { outcome } = project(unified(state, {}, codes));
+      assert.deepEqual(outcome, { kind: 'card_not_usable_here', title: "This card can't be used here",
+        message: 'Go back to the chat to choose another card.', retry_hint: true, outcome_unknown: false }, state);
+    }
+  }
+  // Anything that says money may have moved still wins.
+  assert.equal(project(unified('failed', {}, { refusal_reason: 'card_not_usable_here', last_error_code: 'money_result_seen' })).outcome.outcome_unknown, true);
+});
+
 test('binding_refused:<kind>:<status> reads as the card not being usable', () => {
   const view = project(unified('failed', {}, { refusal_reason: 'binding_refused:card_type:422' }));
   assert.equal(view.outcome.kind, 'card_not_added');

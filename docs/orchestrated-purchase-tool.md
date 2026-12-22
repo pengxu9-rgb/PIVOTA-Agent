@@ -120,7 +120,22 @@ Required: `idempotency_key`, `merchant_id`, `product_id`, `quantity` (1–10), `
 `expected_currency` (the price SHOWN to the buyer), `consent_version` (the terms the buyer accepted),
 `shipping_address` (`name`, `phone`, `address_line1`, `city`, `country`; optional `address_line2`, `state`,
 `postal_code`). Optional: `variant_id` (required when the product has more than one variant),
-`customer_email` (ignored when the verified credential attests one), `payment_preference.rail`.
+`customer_email` (ignored when the verified credential attests one), and one way to say how to pay:
+`payment_preference.rail`, or, while `START_PURCHASE_PAYMENT_METHOD_ENABLED` is on, `payment_method` in its place.
+
+`payment_method` is how the buyer SAID they want to pay: `{"type":"card","network":"visa"}` (or `mastercard`), or
+`{"type":"wallet","wallet":"shop_pay"}`. It names no partner: Pivota picks who takes the payment, and neither the agent
+nor the buyer is told. Send it only when the buyer said it; keep it unchanged on a retry. It is not the buyer's proof:
+that is the card they add and the approval they give on the buyer page. When nothing takes it, the call opens nothing
+and answers `OPERATION_NOT_ALLOWED` with `detail.refusal_code: payment_method_not_available` and, when there are any,
+`detail.payment_methods`, the ways to pay available instead. If the buyer then adds a card of another kind that can't be
+used, the purchase ends before anything is charged and the page sends them back to the chat to choose another card.
+The switch changes what every agent is shown, and decides the listing only: a call that sends `payment_method` is passed on either way, so a retry after the
+switch goes off still finds its purchase. Deploy the backend that reads the field first, and turn its
+`PAYMENT_METHOD_CHOICE_ENABLED` on before this switch. To go back, turn this one off first.
+
+With the switch on, `payment_preference.rail` is not listed (it names partners). A caller that still sends it on a catalog
+start is answered as before; a product link refuses it, as before.
 
 `shipping_address.phone` is in international format for every country: `+`, the country code, then the number
 (`+14155550100`, `+6561234567`). Ask the buyer for a missing country code; do not guess it. A route that needs it

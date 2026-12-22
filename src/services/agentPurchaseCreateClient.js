@@ -31,6 +31,7 @@
  */
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
+const { readPaymentMethods } = require('./paymentMethods');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
@@ -80,6 +81,9 @@ const CREATE_REFUSALS = Object.freeze({
   seller_identity_unverified: 409, row_currency_mismatch: 409, row_price_stale: 409,
   row_variant_ambiguous: 409, idempotency_conflict: 409, price_changed: 409,
   amount_over_limit: 409,
+  // No payment program that is on takes the method the buyer stated (services/payment_orchestration/payment_programs.py):
+  // decided after the key lookup and before any read of the store or write.
+  payment_method_not_available: 400,
   // The buyer already has a purchase of this item that was paid or may have been (pivota-backend
   // routes/agent_commerce_purchases.py `_refuse_if_in_progress`), raised inside the create's transaction before its insert.
   purchase_in_progress: 409,
@@ -414,6 +418,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
       if (reason === 'shipping_country_unsupported') {
         const markets = refusalMarkets(parsed);
         if (markets) refused.markets = markets;
+      }
+      if (reason === 'payment_method_not_available') {
+        const methods = readPaymentMethods(parsed);
+        if (methods) refused.payment_methods = methods;
       }
       // A market refusal's data (src/services/marketNotSupported.js), only when every member reads as our codes.
       if (reason === 'market_not_supported') {
