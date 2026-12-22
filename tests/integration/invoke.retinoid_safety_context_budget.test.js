@@ -13,7 +13,7 @@ const request = require('supertest');
 // only for the product-search operations that use it (RETINOID_SAFETY_CONTEXT_OPERATIONS in
 // src/server.js). This suite drives the real /agent/shop/v1/invoke route with large bodies: the
 // reader never runs for other operations, stays within a time budget, keeps no long text in its
-// cache, and treats an over-limit context as a safety signal (retinoids out), never as silence.
+// cache, and reads a request over a limit up to that limit: what lies beyond it changes nothing.
 
 const execFileAsync = promisify(execFile);
 const RETENTION_CHILD = path.join(__dirname, '..', '_support', 'retinoidContextReaderRetentionChild.cjs');
@@ -24,11 +24,11 @@ const ROWS = [
   { id: RETINOID_ID, product_id: RETINOID_ID, merchant_id: 'merch_budget_fixture', title: 'Retinol Night Serum', description: 'Night serum with retinol.', product_type: 'Serum', status: 'published', inventory_quantity: 5, price: 30, currency: 'USD', image_url: 'https://fixture-cdn.invalid/b1.jpg' },
   { id: PLAIN_ID, product_id: PLAIN_ID, merchant_id: 'merch_budget_fixture', title: 'Hyaluronic Hydrating Serum', description: 'Hydrating serum.', product_type: 'Serum', status: 'published', inventory_quantity: 5, price: 20, currency: 'USD', image_url: 'https://fixture-cdn.invalid/b2.jpg' },
 ];
-const ENV_KEYS = ['PIVOTA_API_BASE', 'PIVOTA_API_KEY', 'API_MODE', 'DATABASE_URL', 'FIND_PRODUCTS_MULTI_VECTOR_ENABLED', 'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED', 'BEAUTY_RETINOID_SOFT_SAFETY_TIER'];
+const ENV_KEYS = ['PIVOTA_API_BASE', 'PIVOTA_API_KEY', 'API_MODE', 'DATABASE_URL', 'FIND_PRODUCTS_MULTI_VECTOR_ENABLED', 'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED'];
 
 jest.setTimeout(180000);
 
-describe('retinoid safety context reader: operations, budgets and fail-closed overflow', () => {
+describe('retinoid safety context reader: operations, budgets and errors', () => {
   let app;
   let prevEnv;
   const calls = [];
@@ -45,7 +45,6 @@ describe('retinoid safety context reader: operations, budgets and fail-closed ov
       PIVOTA_API_BASE: UPSTREAM, PIVOTA_API_KEY: 'test_key', API_MODE: 'REAL', DATABASE_URL: 'postgres://fixture-db.invalid/test',
       FIND_PRODUCTS_MULTI_VECTOR_ENABLED: 'false', AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED: 'false', GATEWAY_RATE_LIMIT_ENABLED: 'false',
     });
-    delete process.env.BEAUTY_RETINOID_SOFT_SAFETY_TIER;
     nock(UPSTREAM).persist().get(/.*/).reply(200, { status: 'success', success: true, products: [], total: 0 });
     nock(UPSTREAM).persist().post(/.*/).reply(200, { status: 'success', success: true, products: [], total: 0 });
     jest.doMock('../../src/db', () => ({ query: async (sql) => (String(sql).includes('COUNT(*)::int AS total') ? { rows: [{ total: 0 }] } : { rows: [] }) }));
@@ -123,54 +122,57 @@ describe('retinoid safety context reader: operations, budgets and fail-closed ov
   test('operations other than product search never run the reader, whatever the body carries', async () => {
     const before = calls.length;
     for (const operation of ['resolve_product_group', 'find_similar_products', 'products.recommendations', 'resolve_product_candidates']) {
-      await post(operation, { messages: bigMessages(5), user_profile: { pregnancy_status: 'pregnant' }, search: { query: 'serum' } });
+      await post(operation, { messages: bigMessages(5), user_profile: { allergies: ['retinol'] }, search: { query: 'serum' } });
     }
     expect(calls.length).toBe(before);
   });
 
-  test('find_products_multi runs it once; a 5 MB turn is over the limit, so retinoids are kept out', async () => {
+  const search = (payload) => post('find_products_multi', { ...payload, search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
+  const idsOf = (resp) => (resp.body.products || []).map((p) => p.product_id);
+
+  test('find_products_multi runs it once; the start of a 5 MB turn is read, and nothing past the limit', async () => {
     const before = calls.length;
-    const resp = await post('find_products_multi', { messages: bigMessages(5), search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
+    const resp = await search({ messages: bigMessages(5) });
     expect(resp.status).toBe(200);
     expect(calls.length).toBe(before + 1);
-    expect(calls[calls.length - 1].classes).toEqual([actualSignal.OVER_LIMIT_CLASS]);
-    const ids = (resp.body.products || []).map((p) => p.product_id);
-    expect(ids).not.toContain(RETINOID_ID);
-    expect(ids).toContain(PLAIN_ID);
+    expect(calls[calls.length - 1].classes).toEqual([]);
+    expect(idsOf(resp)).toEqual([RETINOID_ID, PLAIN_ID]);
+    const [{ content }] = bigMessages(5);
+    expect(idsOf(await search({ messages: [{ role: 'user', content: `no retinol ${content}` }] }))).toEqual([PLAIN_ID]);
+    expect(idsOf(await search({ messages: [{ role: 'user', content: `${content} no retinol` }] }))).toEqual([RETINOID_ID, PLAIN_ID]);
   });
 
-  test('a wide, deep profile (a million values, under every per-list limit) stops at the node budget and gates', async () => {
+  test('a wide, deep profile (a million values, under every per-list limit) stops at the node budget', async () => {
     // 6 MB of JSON, under the body limit
     const tree = (width, depth, leaf) => (depth === 0 ? leaf : Array.from({ length: width }, () => tree(width, depth - 1, leaf)));
-    const resp = await post('find_products_multi', { user_profile: { pregnancy_status: tree(100, 3, false) }, search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
+    const resp = await search({ user_profile: { notes: tree(100, 3, false) } });
     expect(resp.status).toBe(200);
     const last = calls[calls.length - 1];
-    expect(last.classes).toContain(actualSignal.OVER_LIMIT_CLASS);
+    expect(last.classes).toEqual([]);
     expect(last.ms).toBeLessThan(25);
-    expect((resp.body.products || []).map((p) => p.product_id)).not.toContain(RETINOID_ID);
+    expect(idsOf(resp)).toEqual([RETINOID_ID, PLAIN_ID]);
   });
 
-  test('a reader that throws fails closed: the request is treated as carrying a signal', async () => {
+  test('a reader that throws leaves the answer as it was', async () => {
     readerThrows = true;
     try {
-      const resp = await post('find_products_multi', { messages: [{ role: 'user', content: 'I have oily skin' }], search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
+      const resp = await search({ messages: [{ role: 'user', content: 'I have oily skin' }] });
       expect(resp.status).toBe(200);
-      const ids = (resp.body.products || []).map((p) => p.product_id);
-      expect(ids).not.toContain(RETINOID_ID);
-      expect(ids).toContain(PLAIN_ID);
+      expect(idsOf(resp)).toEqual([RETINOID_ID, PLAIN_ID]);
     } finally {
       readerThrows = false;
     }
   });
 
-  test('200k short turns: over the limit, gated, and read in well under the budget', async () => {
+  test('200k short turns: the first ones are read, well under the time budget', async () => {
     const turns = Array.from({ length: 200000 }, (_, i) => ({ role: 'user', content: `turn ${i}` }));
-    const resp = await post('find_products_multi', { messages: turns, search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
+    turns[3].content = 'no retinol';
+    const resp = await search({ messages: turns });
     expect(resp.status).toBe(200);
     const last = calls[calls.length - 1];
-    expect(last.classes).toEqual([actualSignal.OVER_LIMIT_CLASS]);
+    expect(last.classes).toEqual(['retinoid_negation']);
     expect(last.ms).toBeLessThan(50);
-    expect((resp.body.products || []).map((p) => p.product_id)).not.toContain(RETINOID_ID);
+    expect(idsOf(resp)).not.toContain(RETINOID_ID);
   });
 
   test('a normal request with a neutral context still serves the retinoid (no false gate)', async () => {
@@ -195,7 +197,7 @@ describe('retinoid safety context reader: operations, budgets and fail-closed ov
     const start = calls.length;
     try {
       for (let i = 0; i < 30; i += 1) {
-        const content = `reading ${i} ${'x'.repeat(1024 * 1024)}`;
+        const content = `reading ${i}, no retinol ${'x'.repeat(1024 * 1024)}`;
         const resp = await rawPost(port, 'find_products_multi', { messages: [{ role: 'user', content }], search: { query: 'serum', page: 1, limit: 10, in_stock_only: true } });
         expect(resp.status).toBe(200);
         const ids = (resp.body.products || []).map((p) => p.product_id);
@@ -207,10 +209,9 @@ describe('retinoid safety context reader: operations, budgets and fail-closed ov
     }
     const runs = calls.slice(start);
     expect(runs).toHaveLength(30);
-    for (const run of runs) {
-      expect(run.classes).toEqual([actualSignal.OVER_LIMIT_CLASS]);
-      expect(run.ms).toBeLessThan(25);
-    }
+    for (const run of runs) expect(run.classes).toEqual(['retinoid_negation']);
+    // the middle one: a single run also measures what else the machine was doing
+    expect(runs.map((run) => run.ms).sort((a, b) => a - b)[15]).toBeLessThan(25);
     const keys = actualSignal._internal.classifyCacheKeys();
     expect(keys.every((k) => k.length <= 256)).toBe(true);
     expect(actualSignal._internal.classifyCacheSize()).toBeLessThanOrEqual(2000);
@@ -224,7 +225,7 @@ describe('retinoid safety context reader: operations, budgets and fail-closed ov
     const { stdout } = await execFileAsync(process.execPath, ['--expose-gc', RETENTION_CHILD], { cwd: path.join(__dirname, '..', '..'), timeout: 60000 });
     const retention = JSON.parse(stdout.trim().split('\n').pop());
     expect(retention.readerRuns).toBe(30);
-    expect(retention.overLimitRuns).toBe(30);
+    expect(retention.refusedRuns).toBe(30);
     // Each arm holds its last body on the stack, about 1 MB. If the blind arm ever keeps tens of MB, something
     // in the harness is pinning the bodies, and the difference below means nothing until that is found.
     expect(retention.blindMb).toBeLessThan(5);

@@ -310,7 +310,7 @@ test('descriptions follow the configured link lifetime', async () => {
   await withEnv({ ...ON_ALL, AGENPAS_LINK_TTL_SECONDS: '600' }, async () => {
     const sp = surface.tools.find((t) => t.name === 'start_purchase').description;
     const go = surface.tools.find((t) => t.name === 'get_order').description;
-    assert.match(sp, /works for 10 minutes\.$/);
+    assert.match(sp, /works for 10 minutes\. In a mobile app, open this link in an in-app browser tab .*or in the phone's default browser; never in an iframe or an embedded WebView, where passkeys may not load\.$/);
     assert.match(go, /valid 10 minutes/);
     assert.equal(/30 minutes/.test(sp + go), false);
   });

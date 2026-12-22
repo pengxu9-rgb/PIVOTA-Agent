@@ -284,26 +284,18 @@ test('contraindications: a marked row skips the SURFACE rules', () => {
   assert.equal(isBeautyProductContraindicatedForQuery(lip, q, intent, { admittedByNameEvidence: true }), false);
 });
 
-test('contraindications: EVERY safety rule still applies to a marked row, each on an input only it catches', () => {
+test('contraindications: EVERY avoid rule still applies to a marked row, each on an input only it catches', () => {
   // Each input was verified to be caught by exactly that rule: guarding the rule with the
-  // surface switch flips the result to false. Review of #2230 v3 found only six of the fourteen
-  // safety rules pinned; guarding any of the other eight survived. All fourteen are listed here, in
-  // the order isBeautyProductContraindicatedForQuery (src/server.js) checks them.
+  // surface switch flips the result to false. All six are listed here, in the order
+  // isBeautyProductContraindicatedForQuery (src/server.js) checks them. A skin need hides nothing: see
+  // tests/search_skin_need_hides_nothing.node.test.cjs.
   for (const [rule, query, product] of [
     ['avoid_retinoids (retinoid for a retinol-free query)', 'retinol free serum', { title: 'Night Serum', product_type: 'Serum', description: 'retinol 0.3%' }],
-    ['retinoid for a sunscreen/cleanser/moisturizer query', 'night moisturizer', { title: 'Night Cream', product_type: 'Moisturizer', description: 'retinol 0.1%' }],
-    ['avoid_cooling_strong_cleanser (scrub for a sensitive cleanser query)', 'sensitive skin cleanser', { title: 'Walnut Scrub Cleanser', product_type: 'Cleanser', description: 'walnut scrub' }],
-    ['avoid_exfoliating_acids (acid for a peeling-skin query)', 'peeling skin cream', { title: 'Glycolic Toner Pads', product_type: 'Toner', description: 'glycolic acid' }],
-    ['volume-plumping actives for a gentle query', 'gentle serum', { title: 'Plump Serum', product_type: 'Serum', description: 'volufiline complex' }],
-    ['scented product for a calm-face query', 'face moisturizer', { title: 'Rose Scented Cream', product_type: 'Moisturizer' }],
-    ['resurfacing product for a barrier-ingredient moisturizer query', 'ceramide moisturizer', { title: 'Clarifying Cream', product_type: 'Moisturizer' }],
+    ['volume-plumping actives for a brightening query', 'brightening serum', { title: 'Plump Serum', product_type: 'Serum', description: 'volufiline complex' }],
+    ['scented product for an unscented query', 'unscented face moisturizer', { title: 'Rose Scented Cream', product_type: 'Moisturizer' }],
+    ['perfume for a skin need', 'redness', { title: 'Rose Eau de Parfum', product_type: 'Perfume' }],
     ['acid treatment for a barrier-ingredient moisturizer query', 'ceramide moisturizer', { title: 'Azelaic Acid Suspension 10%', product_type: 'Treatment' }],
-    ['fragrance for a fragrance-averse query', 'fragrance free moisturizer', { title: 'Silk Cream', product_type: 'Moisturizer', description: 'Ingredients: aqua, linalool, limonene' }],
-    ['exfoliating acid for a calm-skin query', 'sensitive skin serum', { title: 'Glow Glycolic Serum', product_type: 'Serum', description: 'glycolic acid 7%' }],
-    ['avoid_retinoids (peel for pregnancy)', 'pregnancy safe peel', { title: 'Radiance Peel Pads', product_type: 'Exfoliant', description: 'aha peel' }],
-    ['cooling irritants for sensitive skin', 'sensitive skin gel', { title: 'Mint Cooling Gel', product_type: 'Gel', description: 'menthol and peppermint' }],
-    ['anti-aging actives for a barrier query', 'barrier repair cream', { title: 'Firming Lifting Cream', product_type: 'Cream', description: 'firming lifting' }],
-    ['retinoid for a brightening query', 'Retinol Night Serum brightening', { title: 'Retinol Night Serum', product_type: 'Serum', description: 'retinol 0.3%' }],
+    ['fragrance for a fragrance-free query', 'fragrance free moisturizer', { title: 'Silk Cream', product_type: 'Moisturizer', description: 'Ingredients: aqua, linalool, limonene' }],
   ]) {
     assert.equal(isBeautyProductContraindicatedForQuery(product, query, inferBeautyMainlineIntent(query), { admittedByNameEvidence: true }), true, rule);
   }

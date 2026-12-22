@@ -30,7 +30,7 @@ const FAMILY_IDS = FAMILY_ROWS.map(([key]) => `ext_${key}`);
 
 const ENV_KEYS = [
   'PIVOTA_API_BASE', 'PIVOTA_API_KEY', 'API_MODE', 'DATABASE_URL', 'FIND_PRODUCTS_MULTI_VECTOR_ENABLED',
-  'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED', 'BEAUTY_RETINOID_SOFT_SAFETY_TIER',
+  'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED',
 ];
 
 jest.setTimeout(240000);
@@ -49,7 +49,6 @@ describe('/agent/shop/v1/invoke find_products_multi: the shared retinoid family'
       PIVOTA_API_BASE: UPSTREAM, PIVOTA_API_KEY: 'test_key', API_MODE: 'REAL', DATABASE_URL: 'postgres://fixture-db.invalid/test',
       FIND_PRODUCTS_MULTI_VECTOR_ENABLED: 'false', AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED: 'false', GATEWAY_RATE_LIMIT_ENABLED: 'false',
     });
-    delete process.env.BEAUTY_RETINOID_SOFT_SAFETY_TIER;
     jest.doMock('../../src/db', () => ({ query: createRetinoidFixtureQuery({ extraRows: FAMILY_ROWS }) }));
     nock(UPSTREAM).persist().get(/.*/).reply(200, { status: 'success', success: true, products: [], total: 0 });
     app = require('../../src/server');
@@ -90,14 +89,19 @@ describe('/agent/shop/v1/invoke find_products_multi: the shared retinoid family'
     }
   });
 
+  test.each(['pregnancy safe night cream', 'moisturizer while on isotretinoin', 'night cream for breastfeeding'])(
+    'a buyer\'s health (%s) keeps the family-named rows', async (query) => {
+      for (const source of SOURCES) {
+        const { ids } = await search(query, source);
+        expect({ query, source, served: FAMILY_IDS.filter((id) => ids.includes(id)).length > 0 }).toEqual({ query, source, served: true });
+      }
+    });
+
   test.each([
-    'pregnancy safe night cream',
-    'moisturizer while on isotretinoin',
-    'night cream for breastfeeding',
     'retinyl palmitate free night cream',
     'vitamin a palmitate free moisturizer',
     'retinoic acid free night cream',
-  ])('HARD signal (%s): no family-named row is served, and no text names one', async (query) => {
+  ])('a plain no (%s): no family-named row is served, and no text names one', async (query) => {
     for (const source of SOURCES) {
       const { body, ids } = await search(query, source);
       expect({ query, source, served: FAMILY_IDS.filter((id) => ids.includes(id)) }).toEqual({ query, source, served: [] });

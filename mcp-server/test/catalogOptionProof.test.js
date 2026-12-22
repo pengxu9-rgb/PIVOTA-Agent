@@ -87,15 +87,33 @@ test("a matching or conflicting option after the display cap still counts", () =
 
 test("a serialized, transplanted or edited option cannot start a live check", async () => {
   const item = project(pair());
-  const inputs = [JSON.parse(JSON.stringify(item)), { ...item, matched_shopify_variant_id: pair()[0].source_id },
+  // Without a named option all shown ones are read, on the same terms.
+  const open = project(pair(), "Tie Dye Tee");
+  const [first, second] = open.catalog_variants;
+  const other = "https://shop.example.com/products/other?variant=100001";
+  const opened = [JSON.parse(JSON.stringify(open)), { ...open, source: "affiliate" }, { ...open, merchant_domain: "other.example.com" },
+    { ...open, commerce_suppressed: true }, { ...open, catalog_variants: [first] }, { ...open, catalog_variants: [first, second, { ...second, shopify_variant_id: "gid://shopify/ProductVariant/100003" }] },
+    { ...open, catalog_variants: [{ ...first, product_url: other }, second] },
+    { ...open, catalog_variants: [{ ...first, shopify_variant_id: "gid://shopify/ProductVariant/999999" }, second] }];
+  // One option that cannot be read (no usable id, a subscription link) leaves its sibling unread too.
+  const noId = pair().map(v => ({ ...v, url: parent }));
+  noId[0].id = noId[0].source_id = "gid://shopify/ProductVariant/x1";
+  const subscription = pair();
+  subscription[0].url += "&selling_plan=7";
+  opened.push(project(noId, "Tie Dye Tee"), project(subscription, "Tie Dye Tee"));
+  const inputs = [...opened, JSON.parse(JSON.stringify(item)), { ...item, matched_shopify_variant_id: pair()[0].source_id },
     { ...item, product_url: parent + "-other" }, { ...item, catalog_variants: [] },
     { ...item, source: "affiliate" }];
-  let reads = 0;
-  await verifyShortlist(inputs.map(item => ({ item, result: { product_url: item.product_url, merchant_domain: item.merchant_domain } })), {
-    now: () => 1000, deadline: 2000, market: "US", broker: { health: () => ({}), noteLiveCheck() {} },
-    reader: { topK: 10, liveBudgetMs: 100, read: async () => { reads++; return []; } },
-  });
-  assert.equal(reads, 0);
+  for (const [rows, expected] of [[inputs, []], [[open], ["100001", "100002"]], [[item], ["100002"]]]) {
+    const reads = [];
+    // One search per row, so that no limit hides a read.
+    for (const row of rows) await verifyShortlist([{ item: row, result: { product_url: row.product_url,
+      merchant_domain: row.merchant_domain, catalog_variants: row.catalog_variants.map(v => ({ ...v })) } }], {
+      now: () => 1000, deadline: 2000, market: "US", broker: { health: () => ({}), noteLiveCheck() {} },
+      reader: { topK: 10, liveBudgetMs: 100, read: async cards => { reads.push(...cards.map(c => c.source_variant_id)); return []; } },
+    });
+    assert.deepEqual(reads, expected);
+  }
 });
 
 test("a complete sole listing retains its informational fields without inventing option evidence", () => {

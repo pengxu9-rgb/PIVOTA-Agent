@@ -164,7 +164,6 @@ describe('find_products_multi: a caller-supplied search_quality_contract is neve
       'SEARCH_BUDGET_REQUIRE_MARKER',
       'SEARCH_QUALITY_CONTRACT_V1_ENABLED',
       'SEARCH_QUALITY_CONTRACT_V1_MODE',
-      'BEAUTY_RETINOID_SOFT_SAFETY_TIER',
     ]) {
       delete process.env[key];
     }
@@ -261,7 +260,7 @@ describe('find_products_multi: a caller-supplied search_quality_contract is neve
     }
   });
 
-  test('with no safety signal, a forged contract cannot change which creams come back; with one, no retinoid is served', async () => {
+  test('a forged contract cannot change which creams come back; after a plain no, no retinoid is served', async () => {
     const { ask } = bootCatalog();
     const FORGERIES = {
       'retinol cream contract': forgedFor('retinol cream'),
@@ -281,14 +280,15 @@ describe('find_products_multi: a caller-supplied search_quality_contract is neve
         expectSameAsClean(label, await ask('face cream', 'search', placement.place(contract)), clean);
       }
     }
-    // A request that signals pregnancy keeps every retinoid out, forged contract or not.
-    const signalled = await ask('pregnancy safe face cream');
+    // A plain no keeps every retinoid out, forged contract or not. The clean page has some to keep out.
+    expect(cleanIds.some((id) => RETINOID_IDS.has(id))).toBe(true);
+    const signalled = await ask('face cream no tretinoin');
     expect([signalled.status, productIds(signalled).length > 0]).toEqual([200, true]);
     expect(productIds(signalled).filter((id) => RETINOID_IDS.has(id))).toEqual([]);
     for (const placement of PLACEMENTS.filter((entry) => entry.shape === 'search')) {
       for (const [name, contract] of Object.entries(FORGERIES)) {
-        const label = ['pregnancy safe face cream', placement.where, name];
-        const attacked = await ask('pregnancy safe face cream', 'search', placement.place(contract));
+        const label = ['face cream no tretinoin', placement.where, name];
+        const attacked = await ask('face cream no tretinoin', 'search', placement.place(contract));
         expect([...label, productIds(attacked).filter((id) => RETINOID_IDS.has(id))]).toEqual([...label, []]);
         expectSameAsClean(label, attacked, signalled);
       }

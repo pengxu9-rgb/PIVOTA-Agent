@@ -1,11 +1,11 @@
 (function () {
   'use strict';
 
-  // The backend's scale for every purchase amount, not ISO 4217's: the Reap ledger
+  // The backend's scale for every purchase amount, not ISO 4217's: the rail's ledger
   // stores these currencies as whole units and every other currency in hundredths,
   // three-decimal ones (KWD, BHD ...) included (pivota-backend
-  // services/reap_webhooks.py _ZERO_DECIMAL_CURRENCIES, minor_to_major). The A2A
-  // markets use the same scale. tests/agenpas_money_scale_parity.node.test.cjs pins
+  // _ZERO_DECIMAL_CURRENCIES, minor_to_major). The A2A markets use the same
+  // scale. tests/agenpas_money_scale_parity.node.test.cjs pins
   // this list to the backend's.
   var ZERO_DECIMAL = ['CLP', 'ISK', 'JPY', 'KMF', 'KRW', 'VND', 'XAF', 'XOF'];
   var zeroDecimal = new Set(ZERO_DECIMAL);

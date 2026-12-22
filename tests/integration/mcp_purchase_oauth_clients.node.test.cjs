@@ -497,7 +497,8 @@ test('partner discovery and markets never widen any hosted OAuth grant', async t
     const read = listed.find(x => x.name === 'prepare_purchase');
     const write = listed.find(x => x.name === 'start_purchase');
     assert.match(read.description, /pass the returned consent_version unchanged/);
-    assert.deepEqual(read.inputSchema.required, ['merchant_domain', 'product_url', 'variant_id', 'quantity', 'market_country']);
+    // Only the choice of variant may be left open. The seller, page, quantity and US market stay required.
+    assert.deepEqual(read.inputSchema.required, ['merchant_domain', 'product_url', 'quantity', 'market_country']);
     assert.equal(read.inputSchema.properties.market_country.const, 'US');
     assert.equal(write.inputSchema.properties.expected_currency.const, 'USD');
     assert.equal(write.inputSchema.properties.shipping_address.properties.country.const, 'US');
@@ -505,7 +506,8 @@ test('partner discovery and markets never widen any hosted OAuth grant', async t
     const before = calls.length;
     assert.ok((await rpc(token, 'prepare_purchase', { product_url: item.product_url })).error);
     const { variant_id, ...noId } = prepare;
-    assert.ok((await rpc(token, 'prepare_purchase', { ...noId, product_url: item.product_url + '?variant=111' })).error);
+    assert.ok((await rpc(token, 'prepare_purchase', { ...noId, quantity: 2 })).error);
+    assert.ok((await rpc(token, 'prepare_purchase', { ...noId, product_url: item.product_url + '?color=red' })).error);
     for (const [country, currency] of [['CA', 'CAD'], ['HK', 'HKD'], ['JP', 'JPY']]) {
       const refused = await rpc(token, 'prepare_purchase', { ...prepare, market_country: country });
       assert.deepEqual(refused.error.detail.supported_markets, ['US']);

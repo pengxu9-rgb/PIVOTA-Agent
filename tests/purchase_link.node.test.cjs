@@ -106,9 +106,17 @@ test('read one public product independently of purchase and consent settings', a
     merchant_domain: link.merchant_domain, quantity: 1, market_country: 'US' });
   assert.equal((await call(name, { product_url: pdp })).product.variant_id, args.variant_id);
   assert.ok(!Object.hasOwn(state.calls[1].body, 'variant_id'));
-  for (const bad of [{ product_url: pdp + '?a=1' }, { product_url: 'https://shop.example/cart/add' },
-    { variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' }]) {
+  for (const bad of [{ variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' },
+    { product_url: 7 }]) {
     await assert.rejects(call(name, { ...args, ...bad }));
+  }
+  // A link problem is an answer about the link. No store and no backend is asked.
+  for (const [product_url, reason] of [[pdp + '?a=1', 'link_unknown_parameter'],
+    ['https://shop.example/cart/add', 'link_unsupported_path']]) {
+    const { message, ...rest } = await call(name, { ...args, product_url });
+    assert.deepEqual(rest, { readable: false, can_start_purchase: false, checkout_readiness: 'not_checked',
+      payment_readiness: 'not_checked', reason });
+    assert.ok(message.length > 20);
   }
   await assert.rejects(call(name, args, {}));
   assert.equal(state.calls.length, 2);
@@ -1232,7 +1240,7 @@ test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric na
       assert.equal((await error(name, { ...base, product_url, variant_id })).code, 'INVALID_ARGUMENTS');
     }
     for (const path of ['/products/Simple', '/products/simple/', '/products/-simple', '/products/simple-',
-      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?utm_campaign=x',
+      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?country=CA',
       '/collections/face/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
       '/shop/GraphQL', '/session/item/x', '/product-page/ADD_TO_CART', '/profile/sku/1', '/item/login.htm',
       '/art-tools/Checkout-Now', '/admin-tools/Mixed-Case', '/delete-item/Gift-Box', '/sign-in/Some-Product',
@@ -1311,7 +1319,7 @@ test('a Shopify picker never silently becomes a single storefront product', asyn
   assert.equal(found.selection, undefined);
   assert.equal(found.storefront_page, undefined);
   for (const path of ['/products/Glow', '/products/glow/', '/en-us/products/glow', '/collections/test/products/glow',
-    '/products/glow?utm_source=x', '/shop/glow']) {
+    '/collections/test/products/glow?utm_source=x', '/shop/glow']) {
     await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
   }
   const { storefront_page, ...untagged } = options;
@@ -1372,14 +1380,16 @@ test('verification reasons survive prepare and start without echoing untrusted b
         state[key] = [409, payload];
         const failure = await error(name, args);
         assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
-        assert.equal(failure.detail.verification_reason, verification_reason);
+        // The buyer already named the exact item, so prepare never answers that several match it.
+        const known = key === 'prepare' && verification_reason === 'product_ambiguous' ? 'checkout_unverified' : verification_reason;
+        assert.equal(failure.detail.verification_reason, known);
         assert.equal(failure.detail.verified, false);
         assert.equal(failure.detail.can_start_purchase, false);
         assert.ok(failure.detail.suggestion);
         const actions = failure.detail.next_actions;
-        if (verification_reason === 'out_of_stock') {
+        if (known === 'out_of_stock') {
           assert.deepEqual(actions, ['choose_variant', 'find_other_sellers']);
-        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(verification_reason)) {
+        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(known)) {
           assert.deepEqual(actions, ['choose_variant', 'ask_product_link']);
         } else if (verification_reason.startsWith('store_') || verification_reason === 'price_unverified') {
           assert.deepEqual(actions, ['retry_after', 'find_other_sellers']);
@@ -1546,6 +1556,61 @@ test('URL-only preview preserves embedded variant and rejects ambiguous requests
   state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, quantity: 2 } }];
   await call('prepare_purchase', { product_url: pdp + '?variant=111', quantity: 2 });
   assert.equal(state.calls.at(-1).body.quantity, 2);
+});
+
+// The links as Shopify's catalog search returns them: always the search tag, and the commission tags when it is signed in.
+const SEARCH_TAGS = ['_gsid=Ab1-x&utm_source=shopify&utm_medium=catalog', 'shcgid=01cat&shclid=c-9_x.y~z', '_gsid=Ab1&shcgid=01cat&shclid=c-9&utm_source=shopify'];
+
+for (const guest of ['0', '1']) {
+  test('a link from Shopify\'s catalog search is checked and bought as the same link without its tags, lane ' + guest, async t => {
+    const { call, state, error } = await fixture(t, { [GUEST_FLAG]: guest }, policyIdentity);
+    const sent = async (name, args) => {
+      const before = state.calls.length;
+      await call(name, args);
+      return state.calls.slice(before).filter(c => c.body).map(c => c.body);
+    };
+    for (const [name, base] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      const plain = await sent(name, { ...base, product_url: pdp + '?variant=111' });
+      assert.equal(plain[0].product_url, pdp);
+      for (const tags of SEARCH_TAGS) {
+        assert.deepEqual(await sent(name, { ...base, product_url: pdp + '?variant=111&' + tags }), plain, name + tags);
+        assert.deepEqual(await sent(name, { ...base, product_url: pdp + '?' + tags }), plain, name + tags);
+      }
+      const count = state.calls.length;
+      for (const query of ['variant=112&' + SEARCH_TAGS[0], SEARCH_TAGS[1] + '&color=red', 'SHCLID=a', '%73hcgid=a', 'shclid=a;variant=112']) {
+        assert.equal((await error(name, { ...base, product_url: pdp + '?' + query })).code, 'INVALID_ARGUMENTS', query);
+      }
+      assert.equal(state.calls.length, count, 'refused before contact');
+    }
+  });
+}
+
+test('the search tags are Shopify\'s: a page on any other path keeps refusing them', async t => {
+  const { state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const path of ['/product-page/seed-tray', '/products/simple']) for (const tags of SEARCH_TAGS) {
+    const product_url = 'https://shop.example' + path + '?' + tags;
+    for (const [name, base] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.equal((await error(name, { ...base, product_url, variant_id: 'Sku-1' })).code, 'INVALID_ARGUMENTS', product_url);
+    }
+  }
+  assert.equal(state.calls.length, 0);
+});
+
+test('a tagged link that names its option needs no variant_id, and one that names none lists the options', async t => {
+  const { call, state } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  for (const tags of SEARCH_TAGS) {
+    assert.equal((await call('prepare_purchase', { product_url: pdp + '?variant=111&' + tags })).selection.variant_id, '111');
+    assert.equal(state.calls.at(-1).body.product_url, pdp);
+  }
+  const option = { variant_id: '111', variant_title: 'Small', available: true, currency: 'USD', unit_price_minor: 1234, options: [{ name: 'Size', value: 'Small' }] };
+  state.prepare = [200, { execution_rail: 'a2a', options: { merchant_domain: link.merchant_domain, market: 'US', currency: 'USD', quantity: 1,
+    product_name: 'Sample', variants: [option, { ...option, variant_id: '112', variant_title: 'Large' }] } }];
+  for (const tags of SEARCH_TAGS) {
+    const found = await call('prepare_purchase', { product_url: pdp + '?' + tags });
+    assert.equal(found.status, 'selection_required');
+    assert.equal(found.product_url, pdp);
+    assert.equal(state.calls.at(-1).body.variant_id, undefined);
+  }
 });
 
 test('URL-only US storefront discovery binds one verified item and preserves the exact SKU', async t => {

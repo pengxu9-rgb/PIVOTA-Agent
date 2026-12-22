@@ -1707,7 +1707,7 @@ test('card choice: "Add a new card" posts exactly {new_card: true}, once; then t
   click(use);
   assert.match(h.text(), /A new card/);
   assert.match(h.text(), /You'll add it on the secure page/);
-  const [approve] = buttons(h, 'Add card and approve $23.49');
+  const [approve] = buttons(h, 'Add card');
   assert.ok(approve, h.text());
   click(approve);
   click(approve);
@@ -1738,7 +1738,7 @@ test('card choice: a refused new-card POST says so in its own words, never "Your
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
-  click(buttons(h, 'Add card and approve')[0]);
+  click(buttons(h, 'Add card')[0]);
   await settle();
   assert.match(h.text(), /We couldn't start adding a new card/);
   assert.doesNotMatch(h.text(), /Your saved cards changed/);
@@ -1871,7 +1871,7 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   b.runNext();
   await settle();
   assert.match(b.text(), /Continue to the secure page/);
-  // "Add card and approve": the next step is the card page, not the approval: nothing opened in the tap.
+  // "Add card": the next step is the card page, not the approval: nothing opened in the tap.
   const nc = popupRecorder();
   const n = harness({ desktop: true, open: nc.open, answers: [{ status: 200, body: choiceView() }, { status: 200, body: choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } }) }] });
   n.start();
@@ -1881,7 +1881,7 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(n, 'Add a new card').filter((x) => x.className.includes('btn-primary'))[0]);
-  click(buttons(n, 'Add card and approve')[0]);
+  click(buttons(n, 'Add card')[0]);
   await settle();
   assert.equal(nc.opened.length, 0);
   // Embed mode: the approval is framed on this page, so the popup opened in the tap is closed, never filled.
@@ -2027,12 +2027,43 @@ test('card not added: the failed card page closes, the page says so, and each ne
     await settle();
     assert.equal(pop.opened[n - 2].w.closed, true, 'the failed page is over');
     assert.match(h.text(), /Your card wasn't added/);
+    assert.match(h.text(), /Used this card with another AI assistant before\? Add a different card, or open this page in another browser\./);
     assert.match(h.text(), /asked for a passkey/);
     assert.match(h.text(), /You haven't been charged/);
     assert.doesNotMatch(h.text(), /Waiting for your card/);
     assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
     click(hostedLinks(h).filter((a) => a.textContent === 'Try adding a card again')[0]);
     assert.deepEqual(pop.opened[n - 1].w.location.replaces, [`${AGAIN_URL}${n}`]);
+  }
+});
+
+test('card not added: another browser is offered with this page\'s own link to copy, in an agent\'s app too', async () => {
+  for (const search of ['', '?in_app=1']) {
+    const h = harness({ search, answers: [{ status: 200, body: view({ card_retry: true, action: { ...view().action, url: AGAIN_URL } }) }] });
+    h.start();
+    await settle();
+    assert.equal(inAppOpen(h), null, 'one offer on this step, not two');
+    assert.equal(h.document.body.children.length, 0, 'no sheet until tapped');
+    click(buttons(h, 'Open in another browser')[0]);
+    const sheet = h.document.body.children[0];
+    const [input] = sheet.all((n) => n.tagName === 'INPUT');
+    const [go] = sheet.all((n) => n.tagName === 'A');
+    assert.equal(input.value, `https://agenpas.example/agenpas/p/${PID}#t=${TOKEN}`);
+    assert.match(sheet.textContent, /paste it into a browser you haven’t added this card in/);
+    assert.match(sheet.textContent, /for this purchase only/);
+    // A tab opened from here would be this same browser: only the link to copy is offered.
+    assert.equal(go.hidden, true);
+    assert.ok(!go.href);
+    assert.equal(h.location.assigned, undefined);
+  }
+});
+
+test('another browser is offered only where a card was not added', async () => {
+  for (const body of [view(), againView(), choiceView()]) {
+    const h = harness({ answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.equal(buttons(h, 'Open in another browser').length, 0);
   }
 });
 
@@ -2257,7 +2288,7 @@ test('one tap: terms not recorded means no card is sent and the popup opened in 
   }
 });
 
-test('one tap with "Add a new card": "Agree and add card and approve", {new_card: true} after the terms, and no popup', async () => {
+test('one tap with "Add a new card": "Agree and add card", {new_card: true} after the terms, and no popup', async () => {
   const pop = popupRecorder();
   const asked = choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } });
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: pendingChoiceView() }] });
@@ -2271,7 +2302,7 @@ test('one tap with "Add a new card": "Agree and add card and approve", {new_card
   tick(h, checkbox(h));
   advance(h, 4100);
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: asked });
-  click(onetap(h, 'Agree and add card and approve $23.49'));
+  click(onetap(h, 'Agree and add card'));
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true });
   assert.equal(pop.opened.length, 0, 'the next step is the card page, not the approval');
@@ -2985,6 +3016,8 @@ test('in an agent\'s app: the card step offers "Open in your browser" with this 
   // The page's own path and token: never `in_app` (the offer stays behind) and never the preview.
   assert.equal(input.value, `https://agenpas.example/agenpas/p/${PID}#t=${TOKEN}`);
   assert.equal(go.href, input.value);
+  assert.equal(go.hidden, false);
+  assert.match(sheet.textContent, /Open this page in Safari or Chrome/);
   assert.equal(go.target, '_blank');
   assert.equal(go.rel, 'noreferrer');
   assert.match(sheet.textContent, /for this purchase only/);
@@ -3023,7 +3056,7 @@ test('a refused sole card needs a buyer tap to add another card', async () => {
   await settle();
   assert.match(h.text(), /Add another card/);
   assert.equal(cardPosts(h).length, 0);
-  click(buttons(h, 'Add card and approve')[0]);
+  click(buttons(h, 'Add card')[0]);
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), {new_card:true});
 });

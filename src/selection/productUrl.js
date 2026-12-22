@@ -19,11 +19,15 @@ const PATH = /^\/(?:([a-z]{2})(?:-([a-z]{2}))?\/)?(?:collections\/[a-z0-9_-]{1,2
 const VARIANT_ID = /^[1-9][0-9]{0,19}$/;
 // Values of tracking keys are opaque; bound their alphabet and length so nothing structured rides along.
 const TRACKING_VALUE = /^[a-z0-9._~%+-]{0,512}$/i;
+const SHOPIFY_SEARCH_KEYS = Object.freeze(['_gsid', 'shcgid', 'shclid']);
 const TRACKING_KEYS = Object.freeze(new Set([
   'gclid', 'fbclid', 'srsltid', 'msclkid', 'ttclid',
   '_pos', '_sid', '_ss', '_psq', '_fid',
   'ref',
   'pr_prod_strat', 'pr_rec_id', 'pr_rec_pid', 'pr_ref_pid', 'pr_seq',
+  // Shopify's catalog search puts these on every product link it returns: the search, and the catalog and click that a
+  // commission is paid on. The item is the path and `variant`.
+  ...SHOPIFY_SEARCH_KEYS,
 ]));
 const isTrackingKey = (key) => key.startsWith('utm_') ? /^utm_[a-z0-9_]{1,32}$/.test(key) : TRACKING_KEYS.has(key);
 
@@ -37,6 +41,12 @@ const REASON = Object.freeze({
 
 const MAX_URL = 2048;
 const MAX_CANONICAL = 512;
+
+/** A `key=value` that Shopify's catalog search adds to a product link. Meaningful on a Shopify product path only. */
+function isShopifySearchField(field) {
+  const eq = field.indexOf('=');
+  return eq > 0 && SHOPIFY_SEARCH_KEYS.includes(field.slice(0, eq)) && TRACKING_VALUE.test(field.slice(eq + 1));
+}
 
 const hostKey = (host) => host.replace(/^www\./, '');
 const refuse = (reason) => ({ ok: false, reason });
@@ -100,4 +110,4 @@ function canonicalProductUrl(raw, opts = {}) {
   return { ok: true, product_url: productUrl, host, host_key: hostKey(host), handle, variant_id: variant, locale };
 }
 
-module.exports = { canonicalProductUrl, hostKey, REASON, TRACKING_KEYS };
+module.exports = { canonicalProductUrl, hostKey, isShopifySearchField, REASON, TRACKING_KEYS };

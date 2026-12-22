@@ -20,6 +20,7 @@ import basketToken from "../../src/basket/token.js";
 import selectionToken from "../../src/selection/token.js";
 import productUrl from "../../src/selection/productUrl.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import { OPEN_IN_BROWSER_SENTENCE } from "./productSelectionTool.js";
 
 export const CREATE_BASKET = "create_basket";
 export const BASKET_PATH_PREFIX = "/agenpaz/b/";
@@ -44,7 +45,7 @@ export const BASKET_TOOL = {
     + "store's total and approve them all on Pivota's page. A store that cannot sell is listed as skipped with its "
     + "reason. Call again with the same client_reference and the same items to read each store's state and get a fresh "
     + "buyer_url. When a store is placed, follow it with get_order using its purchase_id. Nothing is ordered or "
-    + "charged by this call.",
+    + `charged by this call. ${OPEN_IN_BROWSER_SENTENCE}`,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,

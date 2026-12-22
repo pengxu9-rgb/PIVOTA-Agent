@@ -101,7 +101,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 | `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
 | `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
 | `needs_payment_method` with `detail.card_step_reason: "add_mastercard_again"` (+ `card_binding` page) | "Add your Mastercard once more": "Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.", "You haven't been charged.", the button "Set up my Mastercard". A first card page still open in our window is closed, and the new page opens only from the button |
-| `needs_payment_method` with `detail.card_step_reason: "card_not_added"` (+ `card_binding` page) | "Your card wasn't added": "The secure page couldn't finish adding it. Try again, and if you're asked for a passkey, create one or use the one on your device.", "You haven't been charged.", the button "Try adding a card again". The failed page is closed the same way. The backend offers this at most twice, then the purchase ends |
+| `needs_payment_method` with `detail.card_step_reason: "card_not_added"` (+ `card_binding` page) | "Your card wasn't added": "Used this card with another AI assistant before? Add a different card, or open this page in another browser.", "If not, try again. When you're asked for a passkey, create one or use the one on your device.", "You haven't been charged.", the buttons "Try adding a card again" and "Open in another browser" (a sheet with this page's link to copy). The partner answers the same for a skipped passkey and for a card whose passkey this browser holds from another assistant's purchase, so the page names both. The failed page is closed the same way. The backend offers this at most twice, then the purchase ends |
 | `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
@@ -252,7 +252,7 @@ POST's 409: "We can't take the shipping address here any more, so nothing was or
 (a token minted with no buyer approval step: "Our payment partner couldn't take this purchase"), `attempts_exhausted`,
 `approval_consent_missing` (the approval's terms were never accepted; no token was asked for), the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
 `vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted`, `binding_not_started` ("no order
-was sent"), the dead-card statuses `card_binding_failed|disabled|expired` ("Your card couldn't be used"), and
+was sent"), `card_binding_failed` ("Your card wasn't added": a different card, or another browser), the dead-card statuses `card_binding_disabled|expired` ("Your card couldn't be used"), and
 `vic_checkout_failed` (the rail answered "failed" in `paying`: the generic wording, never "no order was sent").
 On the `rp_` rail: `pilot_scope_invalid` / `pilot_scope_refused` (a `_row_scope` refusal before the checkout create:
 "This item can't be bought here right now"), `resolve_failed`, `cart_link_quote_unbuildable`, and, read only on a
@@ -317,7 +317,7 @@ block, no block), the step is "not available right now", never an Approve the ba
 **The page**: "Approve your purchase", the card it will pay with ("Visa ending 4242 · Added Nov 20") and, with more
 than one card, **Change**, which opens the list in place ("Choose a card", one radio per card, "Use this card"). The
 buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
-Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card and approve $X" for a new card): the
+Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card" for a new card): the
 tap records the terms and then posts the card (and, on desktop, opens the approval popup inside that same tap). If the
 terms are not recorded, no card is sent and that popup is closed (staging run-through 11-27: "Agree and continue" then
 Approve was one tap too many). **Approve** posts the card; the page then shows the card and "Getting the secure page
@@ -338,7 +338,7 @@ checks and the passkey on the partner's page are the rest. A pick that is no lon
 saved cards changed", never replaced silently by another card.
 
 **Add a new card** (the backend's migration 301): the picker's last option. The card row then reads "A new card ·
-You'll add it on the secure page" and the button "Add card and approve $X", which posts exactly `{"new_card": true}`
+You'll add it on the secure page" and the button "Add card", which posts exactly `{"new_card": true}`
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The

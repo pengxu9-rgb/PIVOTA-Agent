@@ -5,6 +5,7 @@ import promotions from "../../src/services/agenpazPromotion.js";
 import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
 import storefront from "../../src/services/storefrontProduct.js";
+import pasted from "../../src/services/pastedProductLink.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import sandbox from "../../src/config/sandbox.js";
 import guestBrowserGateway from "../../src/config/agenpazGuestBrowserGateway.js";
@@ -39,17 +40,18 @@ export function linkRail(env = process.env) {
   }
   return LINK_PILOT_RAIL;
 }
-const { PREPARE_PURCHASE, PREPARE_TOOL, GUEST_PREPARE_TOOL, linkFields, storefrontId } = schemas;
+const { PREPARE_PURCHASE, PREPARE_TOOL, GUEST_PREPARE_TOOL, HOSTED_PREPARE_TOOL, linkFields, storefrontId } = schemas;
 export { PREPARE_PURCHASE, PREPARE_TOOL };
 /** prepare_purchase as listed now (read per tools/list and per call). */
 export function prepareTool(env = process.env, hosted = false) {
   if (!guestBrowserGatewayOn(env)) return PREPARE_TOOL;
-  if (hosted || sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
+  if (sandbox.isSandbox(env)) return GUEST_PREPARE_TOOL;
+  if (hosted) return HOSTED_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
+    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. If the answer has a product_url, use it from then on. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
     inputSchema: { ...schema, required: ["product_url"], properties: {
-      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options." },
+      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options. " + schemas.PASTED_LINK },
       market_country: { type: "string", enum: Object.keys(pairs) },
     } },
   };
@@ -134,6 +136,7 @@ function shopifyLinkSelector(args) {
     if (!section) continue;
     for (const field of section.split("&")) {
       if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (productUrl.isShopifySearchField(field)) continue;
       return null;
     }
   }
@@ -166,6 +169,7 @@ function guestLinkSelector(args) {
     if (!section) continue;
     for (const field of section.split("&")) {
       if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (shopify && productUrl.isShopifySearchField(field)) continue;
       return null;
     }
   }
@@ -220,9 +224,51 @@ export function marketProblemsDetail(problems, single = false) {
   };
 }
 
+// The link as pasted, reduced to the product's own address BEFORE any check below (src/services/pastedProductLink.js).
+// Those checks are unchanged and all still run on the result. `market` is the one the caller named, if any.
+//
+// A link that the checks below already take is left to them, so the same call keeps producing the same request: the
+// backend keys a purchase to it. With a separate variant_id, `plain` is then the product's own address, for a preview
+// that the backend cannot answer at the address with a prefix. Without one, `selector` is what those checks made of
+// the link. They already shorten an address, so an exact variant in the link needs no more proof than before, and a
+// link that names no variant still needs a store proven to be Shopify when more than advertising fields was dropped.
+// Hosted agents always had to send a variant_id, so for them none of these links was taken before: each needs that proof,
+// and an address that a purchase could not start from is refused before the buyer chooses anything.
+//
+// A preview may take the variant the link states. A purchase never does: start_purchase needs the variant_id the buyer
+// approved, and one that disagrees is refused. Nor does it drop a prefix: only a preview can prove that the shorter
+// address is the same product, and it returns that address.
+function readPastedLink(args, prepare, market, hosted = false) {
+  if (!expanded()) return { args, reason: null };
+  const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market });
+  if (Object.hasOwn(args, "variant_id") && linkSelector(args)) {
+    return { args, reason: null, plain: prepare && link.ok && link.moved ? link.product_url : null };
+  }
+  const known = prepare && !Object.hasOwn(args, "variant_id") ? previewSelector(args) : null;
+  if (known && (!hosted || link.ok)) {
+    const same = link.ok && !link.shopify_only && link.product_url === known.product_url;
+    return { args: { ...args, ...known }, reason: null, selector: known, read: true, shopifyOnly: !same,
+      moved: hosted && (link.moved || (link.shopify_only && Boolean(known.variant_id))) };
+  }
+  if (!link.ok) return { args, reason: link.reason };
+  if (!prepare && link.moved) return { args, reason: "link_not_prepared" };
+  const adopt = prepare && link.variant_id && !Object.hasOwn(args, "variant_id");
+  // A Shopify store names the product without a slash at the end, and that is the address a preview returns.
+  const native = !Object.hasOwn(args, "variant_id") || storefront.NATIVE_ID.test(args.variant_id);
+  const url = prepare && native ? link.product_url.replace(/(\/products\/[^/]+)\/$/i, "$1") : link.product_url;
+  return { args: { ...args, product_url: url, ...(adopt ? { variant_id: link.variant_id } : {}) }, reason: null,
+    read: true, moved: link.moved, shopifyOnly: link.shopify_only, adopted: Boolean(adopt) };
+}
+
+/** Whether this product link has a market or collection prefix that the product's own address does not have. */
+export function hasLinkPrefix(url) {
+  const path = expanded() && /^https:\/\/[^/]+(\/.*)$/i.exec(url)?.[1];
+  return Boolean(path) && storefront.SHOPIFY_PATH.test(path) && !/^\/products\//i.test(path);
+}
+
 function previewArgs(args) {
   if (!expanded()) return args;
-  const match = typeof args.product_url === "string" && /^https:\/\/([^/?#]+)/.exec(args.product_url);
+  const match = typeof args.product_url === "string" && /^https:\/\/([^/?#]+)/i.exec(args.product_url);
   return { quantity: 1, market_country: "US", merchant_domain: match ? match[1].toLowerCase() : "", ...args };
 }
 
@@ -250,12 +296,18 @@ function previewSelector(args) {
 }
 
 export function linkProblems(args, prepare = false, hosted = false) {
-  if (prepare && !hosted) args = previewArgs(args);
+  const link = readPastedLink(prepare && !hosted ? previewArgs(args) : args, prepare,
+    prepare ? args.market_country : args.shipping_address?.country, hosted);
+  args = link.args;
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   const market = (problem) => { if (problem) problems.push(problem); };
-  const selector = prepare && !hosted ? previewSelector(args) : linkSelector(args);
-  need("product_url", selector, "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
+  const selector = link.reason ? null : link.selector ?? (prepare ? previewSelector(args) : linkSelector(args));
+  // A market this lane does not serve is the whole answer: no other page of the store can help.
+  const country = prepare ? marketFieldProblem("market_country", args.market_country, "", hosted)
+    : usesHostedShipping(args) ? null : marketFieldProblem("shipping_address.country", args.shipping_address?.country, "", hosted);
+  need("product_url", selector || (link.reason === "link_market_conflict" && country?.unsupported), (link.reason && "was not accepted: " + pasted.linkMessage(link.reason).replace(/[.]$/, ""))
+    || "requires the seller's HTTPS product page, a matching domain and an exact variant for checkout");
   if (prepare) {
     if (!selector?.variant_id) need("quantity", args.quantity === 1, "discovery requires quantity one");
     market(marketFieldProblem("market_country", args.market_country, "", hosted));
@@ -269,16 +321,17 @@ export function linkProblems(args, prepare = false, hosted = false) {
       market(marketFieldProblem("shipping_address.country", args.shipping_address?.country, " for a product link", hosted));
     }
     market(marketFieldProblem("expected_currency", args.expected_currency, " for a product link", hosted));
-    const country = usesHostedShipping(args) ? "US" : args.shipping_address?.country;
-    if (!hosted && expanded() && Object.hasOwn(pairs, country) && LINK_MARKETS.currencies.includes(args.expected_currency))
-      need("expected_currency", pairs[country] === args.expected_currency, "must match the delivery market");
+    const deliverTo = usesHostedShipping(args) ? "US" : args.shipping_address?.country;
+    if (!hosted && expanded() && Object.hasOwn(pairs, deliverTo) && LINK_MARKETS.currencies.includes(args.expected_currency))
+      need("expected_currency", pairs[deliverTo] === args.expected_currency, "must match the delivery market");
     need("payment_preference", !Object.hasOwn(args, "payment_preference"), "omit it for a product link");
   }
   return problems;
 }
 
 export function purchaseLinkSelector(args) {
-  const selector = linkSelector(args);
+  const link = readPastedLink(args, false, args.shipping_address?.country);
+  const selector = link.reason ? null : linkSelector(link.args);
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   return selector;
 }
@@ -296,11 +349,17 @@ function matchesPreparedHost(host, selector, guest) {
 // publish it as the selection, or let it contradict the exact variant's proof.
 function validVariantPage(page, selected, storefrontPath = null) {
   if (storefrontPath && (!Array.isArray(page) || page.length !== 1 || page[0]?.available !== true)) return false;
+  return validOptions(page, selected, id => (storefrontPath
+    ? storefront.isStorefrontSelection(storefrontPath, id) : storefront.NATIVE_ID.test(id)));
+}
+
+/** Up to 50 different options, each with an ID `validId` takes, a price in `selected.currency` and its own stock. */
+export function validOptions(page, selected, validId) {
   if (!Array.isArray(page) || !page.length || page.length > 50) return false;
   const seen = new Set();
   const label = s => typeof s === "string" && s.length > 0 && s.length <= 255 && !/[\x00-\x1f\x7f]/.test(s);
   for (const v of page) {
-    if (!v || Object.keys(v).length !== 6 || typeof v.variant_id !== "string" || !(storefrontPath ? storefront.isStorefrontSelection(storefrontPath, v.variant_id) : storefront.NATIVE_ID.test(v.variant_id))
+    if (!v || Object.keys(v).length !== 6 || typeof v.variant_id !== "string" || !validId(v.variant_id)
         || seen.has(v.variant_id) || (v.variant_title !== null && !label(v.variant_title))
         || v.currency !== selected.currency || !Number.isSafeInteger(v.unit_price_minor) || v.unit_price_minor <= 0
         || typeof v.available !== "boolean" || !Array.isArray(v.options)
@@ -312,11 +371,18 @@ function validVariantPage(page, selected, storefrontPath = null) {
 }
 
 export async function preparePurchase(args, client, hosted = false) {
-  if (!hosted) args = previewArgs(args);
-  const selector = hosted ? (args.market_country === "US" && linkSelector(args)) : previewSelector(args);
+  const link = readPastedLink(hosted ? args : previewArgs(args), true, args.market_country, hosted);
+  args = link.args;
+  let selector = link.reason || (hosted && args.market_country !== "US") ? null : link.selector ?? previewSelector(args);
   if (!selector) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { reason: "invalid_request" });
   const body = { ...selector, item_source: "cart_link", quantity: args.quantity, market_country: args.market_country };
-  const result = await client?.preparePurchase?.(body);
+  let result = await client?.preparePurchase?.(body);
+  if (link.plain && result?.kind === "refused" && result.code === "row_variant_unverified" && !result.verification_reason) {
+    // The backend has no such item at the address with a prefix and gave no store evidence. Ask for the product's own.
+    selector = { ...selector, product_url: link.plain };
+    result = await client.preparePurchase({ ...body, product_url: link.plain });
+  }
+  const moved = link.moved || selector.product_url === link.plain;
   const limited = storeLimitError(result, PREPARE_PURCHASE);
   if (limited) throw limited;
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });
@@ -332,19 +398,25 @@ export async function preparePurchase(args, client, hosted = false) {
       : result?.kind === "rejected" ? "caller_credentials_rejected"
         : result?.kind === "forbidden" ? "prepare_not_authorized"
           : ["refused", "not_available"].includes(result?.kind) ? result.code : null;
+    // The page lists several options and the buyer has already named one. Asking which one again cannot help.
+    const why = expanded() && Object.hasOwn(selector, "variant_id") && result.verification_reason === "product_ambiguous"
+      ? "checkout_unverified" : result.verification_reason;
     if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
-      op: PREPARE_PURCHASE, reason,
-      ...(result.verification_reason ? { verification_reason: result.verification_reason } : {}),
+      op: PREPARE_PURCHASE, reason, ...(why ? { verification_reason: why } : {}),
     });
     throw unavailable();
   }
+  // Part of the pasted link was dropped by Shopify's rules, and this store is not proven to be Shopify.
+  const anotherPage = () => new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
+    op: PREPARE_PURCHASE, reason: "row_variant_unverified", verification_reason: "product_url_mismatch" });
   if (!Object.hasOwn(selector, "variant_id")) {
     const o = result.options;
     const page = new URL(selector.product_url);
     const path = page.pathname;
     // A Shopify picker cannot become a generic page just by returning a SKU.
-    // Require the backend's page proof and the caller's *original* literal URL.
+    // Require the backend's page proof and the literal page path. Only an advertising field may have been dropped.
     const shared = o?.storefront_page === true;
+    if (shared && link.shopifyOnly) throw anotherPage();
     if (shared && (!storefront.isSharedProductPage(path) || args.product_url !== selector.product_url
         || o.variants?.[0]?.variant_title !== null || o.variants?.[0]?.options?.length !== 0)) throw unavailable();
     const single = shared || !storefront.SHOPIFY_PATH.test(path);
@@ -353,12 +425,16 @@ export async function preparePurchase(args, client, hosted = false) {
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
         || Object.keys(o).length !== (shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
         || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)
-        || !o.variants.some(v => v.available)) throw unavailable();
+        || !o.variants.some(v => v.available)
+        || o.variants.some(v => [v.variant_title, ...v.options.flatMap(x => [x.name, x.value])].some(s => s?.includes("://")))) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
       market: o.market, currency: o.currency, product_name: o.product_name, quantity: 1, variants: o.variants };
   }
   if (result.execution_rail !== linkRail() || !result.selection) throw unavailable();
   const { product_name, variant_title, variants, ...core } = result.selection;
+  // The backend's own key for a live Shopify read. Only that read lists the product's variants beside the selection too.
+  const live = Array.isArray(variants) || String(core.product_key).startsWith("shopify_live:");
+  if ((moved || (link.adopted && link.shopifyOnly)) && !live) throw anotherPage();
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
   if (guest && storefront.SHOPIFY_PATH.test(new URL(selector.product_url).pathname)
@@ -370,12 +446,14 @@ export async function preparePurchase(args, client, hosted = false) {
       || selection.quantity !== body.quantity || selection.market !== body.market_country
       || !LINK_MARKETS.markets.includes(selection.market) || selection.currency !== pairs[selection.market]
       || !name(product_name) || !name(variant_title)) throw unavailable();
-  // Keep catalog keys internal. Only the original URL and variant together can start this purchase.
+  // Keep catalog keys internal. Only the original URL and variant together can start this purchase, or the address
+  // returned here when the pasted link was reduced to it.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||
       typeof result.consent_version !== "string" || !/^[!-~]{1,32}$/.test(result.consent_version))) throw unavailable();
   return {
     ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}),
     ...(result.execution_rail === LINK_PILOT_RAIL ? promotions.promotionFields(result.promotion, selection.currency) : {}),
+    ...(link.read || moved ? { product_url: selector.product_url } : {}),
     selection: {
       merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
       product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,

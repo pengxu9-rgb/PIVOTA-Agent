@@ -477,9 +477,18 @@ const REASON_GROUPS = [
   {
     kind: 'card_not_added',
     codes: ['binding_refused', 'token_refused', 'token_failed', 'token_method_unavailable', 'method_not_listed',
-      'vic_method_missing', 'card_binding_failed', 'card_binding_disabled', 'card_binding_expired'],
+      'vic_method_missing', 'card_binding_disabled', 'card_binding_expired'],
     title: "Your card couldn't be used",
     message: "The card couldn't be set up for this purchase, so the order wasn't placed.",
+    retry_hint: true,
+  },
+  {
+    // The card page ended without a card: a passkey not completed, or a card this browser already holds a passkey for,
+    // added through another assistant (there the buyer is another buyer to the partner). One code for both.
+    kind: 'card_not_added',
+    codes: ['card_binding_failed'],
+    title: "Your card wasn't added",
+    message: "No order was placed and you weren't charged. Start again from the chat with a different card. If you've used this card with another AI assistant, you can also open the new link in another browser.",
     retry_hint: true,
   },
   {

@@ -185,7 +185,7 @@
 
   // ---- screens -------------------------------------------------------------------------------------------------
 
-  // The words for a store's own quote (the Reap rail) are only for a view that says so: `amounts.ceiling` "quote". Every
+  // The words for a store's own quote (the hosted-page rail) are only for a view that says so: `amounts.ceiling` "quote". Every
   // other value, and none, reads the words that are true of a maximum we built ourselves.
   function ceilingOf(view) {
     return (view.amounts || {}).ceiling;
@@ -546,7 +546,7 @@
       return box;
     }
     var intro = el('p', 'consent-intro');
-    // What the documents are called on the Reap rail: "AgenPaz's" (owner, 2026-12-18; was "Pivota's").
+    // What the documents are called on the hosted-page rail: "AgenPaz's" (owner, 2026-12-18; was "Pivota's").
     var named = storeQuoted(view);
     append(intro, el('span', null, (offered.step === 'card_binding' ? 'Before you add your card, read '
       : offered.step === 'wallet_sign_in' ? 'Before you sign in to Shop, read '
@@ -781,6 +781,7 @@
     var card = el('section', 'card step');
     append(card, el('h1', null, opts.title));
     append(card, el('p', 'muted', opts.body));
+    if (opts.more) append(card, el('p', 'muted', opts.more));
     if (opts.note) append(card, el('p', 'fine', opts.note));
     if (opts.showCard && cardText(view)) {
       var pay = el('dl', 'rows');
@@ -810,6 +811,12 @@
       append(card, waitingBlock(view, opts.waiting));
     } else {
       append(card, hostedButton(view, opts.button));
+    }
+    if (opts.otherBrowser && !linkExpired()) {
+      var other = el('button', 'btn btn-ghost', 'Open in another browser');
+      other.type = 'button';
+      other.addEventListener('click', function () { openInAppSheet(true); });
+      card.appendChild(other);
     }
     return card;
   }
@@ -966,20 +973,21 @@
       card.appendChild(note);
     }
     // The approval terms first: the card is part of what the buyer approves. Approve appears once they are accepted.
-    var verb = wantsNew ? 'Add card and approve' : 'Approve';
     if (choice.consent_pending) {
       // ONE tap: the terms, the card and (for a saved card) the approval popup, together.
       var picked = wantsNew ? { new_card: true } : { handle: current.handle };
       if (view.consent) {
         card.appendChild(consentBlock(view, {
-          label: 'Agree and ' + (wantsNew ? 'add card and approve' : 'approve') + (quoted ? ' ' + quoted : ''),
+          // A new card is only added here; its approval, with the amount, is a later step.
+          label: wantsNew ? 'Agree and add card' : 'Agree and approve' + (quoted ? ' ' + quoted : ''),
           onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
       return card;
     }
-    var approve = el('button', 'btn btn-primary', ui.cardBusy ? 'Approving…' : quoted ? verb + ' ' + quoted : verb);
+    var approve = el('button', 'btn btn-primary', ui.cardBusy ? (wantsNew ? 'Adding…' : 'Approving…')
+      : wantsNew ? 'Add card' : 'Approve' + (quoted ? ' ' + quoted : ''));
     approve.type = 'button';
     approve.disabled = ui.cardBusy;
     approve.addEventListener('click', function () {
@@ -1112,7 +1120,7 @@
         order.reference_withheld ? "Your order number is in the store's confirmation email." : order.reference);
     }
     // The store's own shipping and tax on a purchase whose maximum we built (the A2A rail): the backend keeps them only
-    // when they add up to the total charged. A store's quote (Reap) is not split here: its parts may not add up to it.
+    // when they add up to the total charged. A store's quote (the hosted-page rail) is not split here: its parts may not add up to it.
     var am = view.amounts || {};
     if (!order.total_unparsed && am.ceiling === 'allowance' && typeof am.final_total_minor === 'number'
       && typeof am.shipping_minor === 'number'
@@ -1806,7 +1814,7 @@
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
     switch (view.screen) {
       case 'preparing':
-        // The A2A rail asks no store here: its price is our own record's. The Reap rail (`storeQuoted`) keeps its words.
+        // The A2A rail asks no store here: its price is our own record's. The hosted-page rail (`storeQuoted`) keeps its words.
         return progressCard('Getting your order ready', storeQuoted(view)
           ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
@@ -1823,9 +1831,13 @@
         if (view.card_retry) {
           return assurance(view, actionCard(view, {
             title: "Your card wasn't added",
-            body: "The secure page couldn't finish adding it. Try again, and if you're asked for a passkey, create one or use the one on your device.",
+            // The partner answers the same for both causes, so the page names both. A card's passkey in this browser belongs to
+            // the buyer one assistant brought; through another assistant they are a new buyer, whom that card then refuses.
+            body: "Used this card with another AI assistant before? Add a different card, or open this page in another browser.",
+            more: "If not, try again. When you're asked for a passkey, create one or use the one on your device.",
             note: "You haven't been charged.",
             button: 'Try adding a card again',
+            otherBrowser: true,
             waiting: 'Waiting for your card…',
           }));
         }
@@ -1937,11 +1949,12 @@
 
   function inAppRow(view) {
     if (!IN_APP || !token || !match || view.terminal || !IN_APP_SCREENS[view.screen] || linkExpired()) return null;
+    if (view.screen === 'add_card' && view.card_retry) return null; // that step has its own offer
     if (!ui.inAppRow) {
       ui.inAppRow = el('p', 'in-app-row');
       var open = el('button', 'in-app-open', 'Open in your browser');
       open.type = 'button';
-      open.addEventListener('click', openInAppSheet);
+      open.addEventListener('click', function () { openInAppSheet(false); });
       append(ui.inAppRow, el('span', null, 'Trouble paying in this app? '), open);
     }
     return ui.inAppRow;
@@ -1983,7 +1996,8 @@
     var fine = el('p', 'fine');
     var close = el('button', 'btn btn-ghost', 'Not now');
     close.type = 'button';
-    append(d, title, el('p', 'muted', 'Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.'),
+    var body = el('p', 'muted');
+    append(d, title, body,
       row, status, go, fine, close);
     copy.addEventListener('click', function () { copyLink(input, copy, status); });
     close.addEventListener('click', function () { closeSheet(d); });
@@ -1994,17 +2008,24 @@
       status.textContent = '';
       copy.textContent = 'Copy';
     });
-    ui.inAppSheet = { dialog: d, input: input, copy: copy, status: status, go: go, fine: fine };
+    ui.inAppSheet = { dialog: d, title: title, body: body, input: input, copy: copy, status: status, go: go, fine: fine };
     document.body.appendChild(d);
     return ui.inAppSheet;
   }
 
-  function openInAppSheet() {
+  /** `other`: for another browser than this one, so the link is only copied (a tab opened from here is this browser). */
+  function openInAppSheet(other) {
     if (!token || linkExpired()) return;
     var sheet = inAppSheet();
     var link = browserLink();
+    ui.sheetForOther = other === true;
+    sheet.title.textContent = ui.sheetForOther ? 'Open in another browser' : 'Open in your browser';
+    sheet.body.textContent = ui.sheetForOther
+      ? 'Copy this link and paste it into a browser you haven’t added this card in. You can finish this purchase there.'
+      : 'Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.';
     sheet.input.value = link;
-    sheet.go.href = link;
+    sheet.go.hidden = ui.sheetForOther;
+    if (!ui.sheetForOther) sheet.go.href = link;
     sheet.status.textContent = '';
     sheet.copy.textContent = 'Copy';
     sheet.fine.textContent = 'This link works ' + linkUntil() + ', for this purchase only. Don’t share it.';
@@ -2023,7 +2044,7 @@
     function copied() {
       if (input.value !== link) return;
       button.textContent = 'Copied';
-      status.textContent = 'Link copied. Paste it into Safari or Chrome.';
+      status.textContent = ui.sheetForOther ? 'Link copied. Paste it into another browser.' : 'Link copied. Paste it into Safari or Chrome.';
     }
     function fallback() {
       // Embedded views often have no clipboard API: select the text and try the older command.
@@ -2371,7 +2392,7 @@
       headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       cache: 'no-store',
       // A unified or Shop Pay receipt may have this browser's
-      // purchase-bound Shop session. Direct A2A and Reap links never do.
+      // purchase-bound Shop session. Direct A2A and hosted-page links never do.
       credentials: /^(?:pp|sp)_/.test(match[1]) ? 'same-origin' : 'omit',
       referrerPolicy: 'no-referrer',
     }).then(function (res) {

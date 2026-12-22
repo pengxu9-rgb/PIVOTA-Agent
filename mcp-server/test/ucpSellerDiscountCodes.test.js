@@ -490,10 +490,10 @@ describe('through the UCP door', () => {
     const on = declared(ON);
     assert.equal(on.properties.codes.maxItems, 1);
     assert.match(on.properties.codes.description, /seller's own storefront/);
-    assert.doesNotMatch(on.properties.codes.description, /Reap/);
+    assert.doesNotMatch(on.properties.codes.description, /payment-partner|payment partner/);
     const both = declared({ ...ON, REAP_AGENTIC_LANE_ENABLED: '1', REAP_AGENTIC_CART_LINK_LANE_ENABLED: '1' });
     assert.match(both.properties.codes.description, /seller's own storefront/);
-    assert.match(both.properties.codes.description, /Reap/);
+    assert.match(both.properties.codes.description, /On the payment-partner route instead: /);
   });
 
   test('switches on: the code is accepted, sent and reported end to end', async () => {
@@ -600,7 +600,7 @@ describe('through the UCP door', () => {
   });
 
   test('the generic notice names both lanes while storefront codes are on', () => {
-    assert.match(DISCOUNT_CODE_NOT_APPLIED_ANY_LANE_MESSAGE.content, /Reap/);
+    assert.match(DISCOUNT_CODE_NOT_APPLIED_ANY_LANE_MESSAGE.content, /through our payment partner/);
     assert.match(DISCOUNT_CODE_NOT_APPLIED_ANY_LANE_MESSAGE.content, /seller's own storefront/);
     assert.equal(DISCOUNT_CODE_NOT_APPLIED_ANY_LANE_MESSAGE.code, 'discount_code_invalid');
   });

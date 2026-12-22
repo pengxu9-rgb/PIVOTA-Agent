@@ -27,6 +27,11 @@ const CLIENT_REFERENCE_RE = /^[A-Za-z0-9_.:\/-]{1,128}$/;
 // The backend's partner statuses (routes/agent_product_selections.py _PARTNER_STATUS), passed through as they are.
 const STATUS = Object.freeze({ awaiting_buyer: "awaiting_buyer", starting: "starting", started: "started", closed: "closed" });
 
+/** How an app opens any buyer page of ours: card and passkey screens need a real browser. */
+export const OPEN_IN_BROWSER_SENTENCE = "In a mobile app, open this link in an in-app browser tab (SFSafariViewController, "
+  + "Chrome Custom Tabs), so the buyer stays in your app, or in the phone's default browser; never in an iframe or an embedded "
+  + "WebView, where passkeys may not load.";
+
 export const PRODUCT_SELECTION_TOOL = {
   name: CREATE_PRODUCT_SELECTION,
   description: "Let the signed-in US buyer choose and approve the exact item from a store's product page. "
@@ -34,7 +39,7 @@ export const PRODUCT_SELECTION_TOOL = {
     + "to the buyer verbatim; they choose the size or shade, see the price and continue to checkout on Pivota's page. "
     + "Call again with the same client_reference to read the status and get a fresh buyer_url (the link expires). "
     + "When status is started, follow the purchase with get_order using purchase_id. Nothing is ordered or charged by "
-    + "this call.",
+    + `this call. ${OPEN_IN_BROWSER_SENTENCE}`,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,

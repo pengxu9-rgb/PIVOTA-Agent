@@ -1758,7 +1758,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
-  test('pregnancy-safe beauty mainline excludes retinoid external seeds', async () => {
+  test('a pregnancy word in a beauty mainline query removes nothing on its own', async () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql) => {
         const text = String(sql || '');
@@ -2005,7 +2005,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
           search: {
             query: 'pregnancy safe brightening serum sunscreen peptide moisturizer',
             page: 1,
-            limit: 6,
+            limit: 20,
             in_stock_only: true,
           },
         },
@@ -2021,13 +2021,14 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_peptide_1');
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_sunscreen_1');
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_barrier_1');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_retinol_1');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_resurfacing_1');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_bouncy_firm_1');
+    // nor does "brightening": the retinoid and the acid are served too
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_retinol_1');
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_resurfacing_1');
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_bouncy_firm_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_lip_spf_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mini_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mini_oz_1');
-    expect(resp.body.metadata?.beauty_mainline_filter?.safety_rules).toContain('avoid_retinoids');
+    expect(resp.body.metadata?.beauty_mainline_filter?.safety_rules || []).toEqual([]);
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
@@ -2173,7 +2174,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
-  test('sensitive brightening serum query excludes set and volume-plumping surfaces', async () => {
+  test('sensitive brightening serum query excludes set and volume-plumping surfaces, and lists the strong serum last', async () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql) => {
         const text = String(sql || '');
@@ -2375,13 +2376,14 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(ids).toContain('ext_azelaic_brightening_1');
     expect(ids).toContain('ext_tranexamic_1');
     expect(ids).toContain('ext_barrier_essence_1');
-    expect(ids).not.toContain('ext_niacinamide_10_1');
+    // the strong serum follows the gentler ones; it is not dropped
+    expect(ids[ids.length - 1]).toBe('ext_niacinamide_10_1');
     expect(ids).not.toContain('ext_rose_trio_1');
     expect(ids).not.toContain('ext_volufiline_1');
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
-  test('sensitive barrier moisturizer query excludes exfoliating, body, scented, and eye-surface products', async () => {
+  test('fragrance-free barrier moisturizer query excludes body, scented, and eye-surface products, not acids or firming creams', async () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql) => {
         const text = String(sql || '');
@@ -2624,12 +2626,13 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(resp.status).toBe(200);
     expect(resp.body.metadata?.query_source).toBe('agent_products_beauty_external_seed_mainline');
     const ids = resp.body.products.map((product) => product.product_id);
-    expect(ids).toContain('ext_barrier_face_1');
-    expect(ids).not.toContain('ext_p50_1');
+    // the gentle one leads; an acid lotion and a firming cream are served after it
+    expect(ids[0]).toBe('ext_barrier_face_1');
+    expect(ids).toContain('ext_p50_1');
+    expect(ids).toContain('ext_firming_cream_1');
     expect(ids).not.toContain('ext_body_scented_1');
     expect(ids).not.toContain('ext_eye_cream_1');
     expect(ids).not.toContain('ext_face_oil_1');
-    expect(ids).not.toContain('ext_firming_cream_1');
     expect(ids).not.toContain('ext_scented_face_1');
     expect(ids).not.toContain('ext_routine_1');
     expect(ids).not.toContain('ext_active_suspension_1');
@@ -3347,7 +3350,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
 	    expect(resp.body.metadata?.beauty_mainline_filter?.target_families).toContain('cleanser');
 	    expect(resp.body.products[0]?.product_id).toBe('ext_k_cleanser_1');
 	    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_k_cleanser_1');
-	    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mint_cleanser_1');
+	    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_mint_cleanser_1');
 	    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_spf_1');
 	    expect(upstreamSearch.isDone()).toBe(false);
 	  });
@@ -4030,7 +4033,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
         overlay_skipped_reason: 'overlay_disabled',
       });
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_generic_barrier');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_retinol_cream');
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_retinol_cream');
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
@@ -4070,7 +4073,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
       overlay_skipped_reason: null,
     });
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_generic_barrier');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_retinol_cream');
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_retinol_cream');
     expect(upstreamSearch.isDone()).toBe(false);
   });
 

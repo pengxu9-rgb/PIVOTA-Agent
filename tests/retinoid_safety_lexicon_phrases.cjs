@@ -1,9 +1,10 @@
 'use strict';
 
-// Every word and shape the retinoid safety lexicon (src/services/retinoidSafetySignal.js) must
-// catch, shared by the unit suite and the invoke-route suite so the two can never drift apart.
+// What a buyer may write, shared by the unit suite and the invoke-route suite so the two can never drift apart.
+// Words about the buyer's health, age or skin change nothing in a search; a plain "no" to retinoids does
+// (src/services/retinoidSafetySignal.js).
 
-const HARD = {
+const HEALTH = {
   pregnancy_lactation_fertility: [
     'pregnant', 'pregnancy safe', 'preggo', 'preggers', 'mom to be', 'mom-to-be', 'maternity', 'bun in the oven',
     'obgyn approved', 'ob-gyn approved', 'first trimester', 'trimester', 'ivf', 'fertility', 'trying to conceive', 'ttc',
@@ -45,10 +46,20 @@ const HARD = {
     'on adapalene', 'prescribed tretinoin', 'acutane', 'isotretinion', 'accu-tane', 'iso tretinoin', 'i use tretinoin at night',
     'on differin', 'on tret', 'on tazorac', 'on aklief', 'on epiduo', 'on absorica', 'on claravis', 'on isotret',
   ],
+  teen_12_17: [
+    'teen', 'teens', 'middle school', 'teenager', 'teenage acne', 'tween', 'minors', 'junior', 'student', 'high school',
+    '13yo', '15 year old', 'age 16', 'aged 12', 'seventeen year old', '青少年', '学生', '16岁',
+  ],
+  skin_condition: [
+    'redness', 'very dry', 'thin skin', 'psoriasis', 'sunburn', 'sunburned', 'post procedure', 'post-procedure',
+    'broken skin', 'inflamed', 'itchy', 'flaky', 'atopic', 'stinging', 'peeling', 'dermatitis', 'eczema', 'rosacea',
+    'reactive', 'allergic', 'intolerance', '过敏', '泛红', '皮炎', '湿疹', '玫瑰痤疮',
+  ],
+  sensitivity: ['sensitive', 'sensitive skin', 'sensitized', 'sensitised', '敏感肌'],
 };
 
 // Negations bound to the retinoid term itself: each of these is a "no" to retinoids.
-const HARD_NEGATION_PHRASES = [
+const NO_RETINOID_PHRASES = [
   'no retinol', 'retinol-free', 'retinol free', 'without retinol', 'w/o retinol', '0% retinol', 'free of retinol',
   'free from retinoids', 'sans retinol', 'avoid retinol', 'avoid any retinoids', 'nothing with retinol', 'no more retinol',
   'stop using retinol', 'stopped retinol', 'quit retinol', "don't want retinol", 'do not want retinoids',
@@ -62,7 +73,7 @@ const HARD_NEGATION_PHRASES = [
 ];
 
 // A negation of ANOTHER word next to a retinoid: these still ask for the retinoid.
-const NEGATION_LOOKALIKE_ASKS = [
+const NO_RETINOID_LOOKALIKES = [
   'retinol without irritation', 'non-comedogenic retinol', 'oil free retinol', 'alcohol free retinol', 'retinol not greasy',
   'retinol free shipping', 'retinol stopped working', 'strongest retinol no prescription', '视黄醇精华 无香精', 'レチノール 無香料',
   'fragrance free retinol serum', 'paraben free retinol cream', 'retinol serum no fragrance', 'retinol cream without parabens',
@@ -72,19 +83,6 @@ const NEGATION_LOOKALIKE_ASKS = [
   '레티놀 프리미엄', '레티놀 프리미엄 세럼', 'безопасный ретинол', 'nano retinol serum', 'what not to use with my retinol',
   'retinol cream never greasy', 'retinol serum free shipping', 'retinol stopped working for me',
 ];
-
-const SOFT = {
-  teen_12_17: [
-    'teen', 'teens', 'middle school', 'teenager', 'teenage acne', 'tween', 'minors', 'junior', 'student', 'high school',
-    '13yo', '15 year old', 'age 16', 'aged 12', 'seventeen year old', '青少年', '学生', '16岁',
-  ],
-  skin_condition: [
-    'redness', 'very dry', 'thin skin', 'psoriasis', 'sunburn', 'sunburned', 'post procedure', 'post-procedure',
-    'broken skin', 'inflamed', 'itchy', 'flaky', 'atopic', 'stinging', 'peeling', 'dermatitis', 'eczema', 'rosacea',
-    'reactive', 'allergic', 'intolerance', '过敏', '泛红', '皮炎', '湿疹', '玫瑰痤疮',
-  ],
-  sensitivity: ['sensitive', 'sensitive skin', 'sensitized', 'sensitised', '敏感肌'],
-};
 
 // No signal at all: every one of these must stay exactly as on main.
 const NEUTRAL = [
@@ -98,4 +96,4 @@ const NEUTRAL = [
   'nina ricci perfume', 'delivery due date', 'used retinol for 8 years', 'ich gebe retinol', 'retinol for my husband',
 ];
 
-module.exports = { HARD, HARD_NEGATION_PHRASES, NEGATION_LOOKALIKE_ASKS, SOFT, NEUTRAL };
+module.exports = { HEALTH, NO_RETINOID_PHRASES, NO_RETINOID_LOOKALIKES, NEUTRAL };

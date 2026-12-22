@@ -107,7 +107,10 @@ export function checkStoredSource(name, factory, config = {}) {
     assert.deepEqual(await source.search(request), [{ ...link, source_variant_id: "456789123" }]);
     const out = await door(source, logs)();
     assert.equal(out.results.find((r) => r.source === name).product_url, link.product_url);
-    assert.doesNotMatch(JSON.stringify([out, logs]), /utm_source|456789123|variant_id|feed-sku|aff_id|#ref/);
+    // The note names the field to send for a Shopify option. No row and no log carries a variant.
+    const { note, ...answer } = out;
+    assert.doesNotMatch(JSON.stringify([answer, logs]), /utm_source|456789123|variant_id|feed-sku|aff_id|#ref/);
+    assert.doesNotMatch(note, /utm_source|456789123|feed-sku|aff_id|#ref/);
   });
 
   test(name + ": keeps exactly the listing keys required by the seller", async () => {

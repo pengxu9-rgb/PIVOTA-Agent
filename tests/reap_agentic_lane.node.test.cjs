@@ -735,7 +735,7 @@ test('update_checkout / complete_checkout on a reap_ id are REFUSED with a named
   assert.equal(c.code, 'OPERATION_NOT_ALLOWED');
   assert.equal(u.retriable, false);
   assert.match(u.message, /cannot be changed here/);
-  assert.match(c.message, /Reap's own hosted page/);
+  assert.match(c.message, /the payment partner's own hosted page/);
   assert.equal(ctx.backend.calls.length, 0);
   assert.equal(ctx.executor.seen.some((x) => x.op === 'complete_checkout_session' || x.op === 'update_checkout_session'), false, 'the kernel (and so the issuer registry / mandate verifier) is never reached');
 });
@@ -1749,7 +1749,7 @@ test('S2: armed, update_checkout ACCEPTS `discounts` -- a reap_ checkout refusal
   const armed = keep(await withEnv(CODES_ON, () => outcome(ctx.m, ctx.ucp.callTool('update_checkout', args, SESSION))));
   const e = JSON.parse(armed.err.content[0].text).error;
   assert.equal(e.code, 'OPERATION_NOT_ALLOWED');
-  assert.match(e.message, /only be set when a Reap checkout is CREATED/);
+  assert.match(e.message, /only be set when a payment-partner checkout is CREATED/);
   const unarmed = keep(await withEnv(ON, () => outcome(ctx.m, ctx.ucp.callTool('update_checkout', args, SESSION))));
   assert.equal(JSON.parse(unarmed.err.content[0].text).error.detail.reason, 'ucp_unknown_field');
   // Without a code, the Reap refusal says nothing about codes.

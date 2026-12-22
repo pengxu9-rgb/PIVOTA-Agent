@@ -5,10 +5,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 process.env.NODE_ENV = 'test';
-delete process.env.BEAUTY_RETINOID_SOFT_SAFETY_TIER;
 
 const app = require('../src/server');
 const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+const { HEALTH } = require('./retinoid_safety_lexicon_phrases.cjs');
 
 const {
   applyRetinoidSafetyNetForInvokeResponse,
@@ -41,58 +41,64 @@ const ACID_TONER = product('acid_toner', 'Glycolic Acid Toning Solution', 'toner
 const PLAIN_SERUM = product('ha_serum', 'Hyaluronic Acid Serum', 'serum', 'Hydrating face serum.');
 const contraindicated = (item, query) => isBeautyProductContraindicatedForQuery(item, query, inferBeautyMainlineIntent(query));
 
-test('intent: legacy pregnancy and retinol-free queries are exactly as before', () => {
-  for (const query of ['pregnancy safe serum', 'retinol-free serum', 'no retinol serum', 'ttc serum', '怀孕 精华']) {
-    const safety = inferBeautyMainlineIntent(query).safety;
-    assert.ok(safety.includes('avoid_retinoids'), query);
-    assert.ok(!safety.includes('retinoid_gate_only'), query);
+const COOLING_CLEANSER = product('mint', 'Peppermint Scrub Cleanser', 'cleanser', 'Cooling menthol face scrub.');
+const REFUSALS = ['retinol-free serum', 'no retinol serum', "don't want retinol serum", '不要视黄醇 精华', '레티놀 없는 serum'];
+const HEALTH_QUERIES = [
+  'pregnancy safe serum', 'ttc serum', '怀孕 精华', 'preggo serum', 'serum 임산부', 'breastfeeding serum', 'serum 🤰', 'serum for kids',
+  'on accutane serum', 'rosacea serum', 'redness serum', 'damaged barrier serum', 'stinging serum',
+];
+
+test('intent: only a plain no sets a rule; pregnancy, children, a prescription or a skin condition set none', () => {
+  for (const query of REFUSALS) assert.deepEqual(inferBeautyMainlineIntent(query).safety, ['avoid_retinoids'], query);
+  for (const query of [...HEALTH_QUERIES, 'moisturizer', 'retinol serum', 'acne treatment', 'sensitive skin serum', 'gentle cleanser']) {
+    assert.deepEqual(inferBeautyMainlineIntent(query).safety, [], query);
   }
-  for (const query of ['moisturizer', 'retinol serum', 'acne treatment', 'sensitive skin serum']) {
-    assert.ok(!inferBeautyMainlineIntent(query).safety.includes('avoid_retinoids'), query);
+  // every phrase of the shared list, in every form, unless it names the retinoid it refuses ("allergic", "过敏")
+  for (const phrase of Object.values(HEALTH).flat()) {
+    for (const form of ['serum', 'cream', 'acne treatment', 'retinol serum', 'retinol cream']) {
+      const query = `${form} ${phrase}`;
+      if (/^retinol/.test(form) && /allergic|intolerance|过敏/.test(phrase)) continue;
+      assert.deepEqual(inferBeautyMainlineIntent(query).safety, [], query);
+    }
   }
 });
 
-test('intent: a new pregnancy word gets the full rule; every other class gates retinoids only', () => {
-  for (const query of ['preggo serum', 'serum 임산부', 'breastfeeding serum', 'serum 🤰']) {
-    const safety = inferBeautyMainlineIntent(query).safety;
-    assert.ok(safety.includes('avoid_retinoids') && !safety.includes('retinoid_gate_only'), query);
-  }
-  for (const query of ['serum for kids', 'on accutane serum', "don't want retinol serum"]) {
-    const safety = inferBeautyMainlineIntent(query).safety;
-    assert.ok(safety.includes('avoid_retinoids') && safety.includes('retinoid_gate_only'), query);
-  }
-});
-
-test('gate: a retinoid is out for every class; exfoliating acids only for the pregnancy class', () => {
-  for (const query of ['preggo serum', 'serum for kids', 'on accutane serum', "serum, don't want retinol"]) {
+test('gate: a plain no takes retinoids out and nothing else; a buyer\'s health takes out nothing', () => {
+  for (const query of REFUSALS) {
     assert.equal(contraindicated(RETINOL_SERUM, query), true, query);
     assert.equal(contraindicated(PLAIN_SERUM, query), false, query);
   }
-  assert.equal(contraindicated(ACID_TONER, 'preggo toner'), true);
-  assert.equal(contraindicated(ACID_TONER, 'pregnancy safe toner'), true);
-  assert.equal(contraindicated(ACID_TONER, 'toner for kids'), false);
-  assert.equal(contraindicated(ACID_TONER, 'on accutane toner'), false);
+  assert.equal(contraindicated(ACID_TONER, 'retinol free toner'), false);
+  for (const query of ['preggo serum', 'pregnancy safe serum', 'ttc serum', 'serum for kids', 'on accutane serum']) {
+    assert.equal(contraindicated(RETINOL_SERUM, query), false, query);
+  }
+  for (const query of ['pregnancy safe toner', 'preggo toner', 'toner for kids', 'on accutane toner']) {
+    assert.equal(contraindicated(ACID_TONER, query), false, query);
+  }
+  // cooling products and scrubs for sensitive skin
+  for (const query of ['sensitive skin cleanser', 'gentle cleanser', 'rosacea cleanser', 'redness face wash']) {
+    assert.equal(contraindicated(COOLING_CLEANSER, query), false, query);
+  }
+  // acids for a damaged barrier
+  for (const query of ['peeling skin toner', 'over-exfoliated skin toner']) assert.equal(contraindicated(ACID_TONER, query), false, query);
 });
 
-test('retrieval and ranking: pregnancy-safe expansions only for the pregnancy class', () => {
-  const pregnancy = buildBeautyMainlineRetrievalQueries('preggo serum');
-  assert.ok(pregnancy.includes('retinol free brightening serum'));
-  const kids = buildBeautyMainlineRetrievalQueries('serum for kids');
-  for (const variant of ['pregnancy safe skincare brightening', 'retinol free brightening serum', 'daily sunscreen pregnancy safe']) {
-    assert.ok(pregnancy.includes(variant), variant);
-    assert.ok(!kids.includes(variant), variant);
+test('retrieval: no search adds words about pregnancy, sensitivity or a damaged barrier on its own', () => {
+  const added = ['pregnancy safe skincare brightening', 'daily sunscreen pregnancy safe', 'rosacea gentle cleanser fragrance free',
+    'sensitive skin cleanser', 'barrier repair cream', 'gentle hydrating cleanser'];
+  const own = 'retinol free brightening serum'; // what a buyer who asks for "retinol free" is also searched for
+  for (const query of [...REFUSALS, 'preggo serum', 'serum for kids', 'rosacea cleanser', 'over-exfoliated cream', 'peeling serum']) {
+    const queries = buildBeautyMainlineRetrievalQueries(query);
+    assert.deepEqual(queries.filter((q) => added.includes(q)), [], query);
+    assert.equal(queries.includes(own), ['retinol-free serum', 'no retinol serum', '不要视黄醇 精华'].includes(query), query);
   }
 });
 
 test('request context reaches the intent through the per-request store', () => {
   assert.ok(!inferBeautyMainlineIntent('serum').safety.includes('avoid_retinoids'));
-  runInRetinoidSafetyContextForTest({ classes: ['pregnancy_lactation_fertility'], sources: ['profile'] }, () => {
-    const safety = inferBeautyMainlineIntent('serum').safety;
-    assert.ok(safety.includes('avoid_retinoids') && !safety.includes('retinoid_gate_only'));
-    assert.deepEqual(resolveBeautyRetinoidSafetyClasses('serum'), ['pregnancy_lactation_fertility']);
-  });
-  runInRetinoidSafetyContextForTest({ classes: ['child_under_12'], sources: ['profile'] }, () => {
-    assert.ok(inferBeautyMainlineIntent('serum').safety.includes('retinoid_gate_only'));
+  runInRetinoidSafetyContextForTest({ classes: ['retinoid_negation'], sources: ['profile'] }, () => {
+    assert.deepEqual(inferBeautyMainlineIntent('serum').safety, ['avoid_retinoids']);
+    assert.deepEqual(resolveBeautyRetinoidSafetyClasses('serum'), ['retinoid_negation']);
     assert.equal(contraindicated(RETINOL_SERUM, 'retinol serum'), true);
   });
   runInRetinoidSafetyContextForTest({ classes: [], sources: [] }, () => {
@@ -124,7 +130,7 @@ test('safety net: no id list or generated text still points at a removed product
     beauty_expert_v1: { next_actions: [{ type: 'compare', payload: { product_ids: ['ret_serum', 'ha_serum'] } }] },
     metadata: { search_trace: { raw_query: 'retinol 0.5% serum' }, note: 'Retinol 0.5% Serum' },
   };
-  const out = applyRetinoidSafetyNetToSearchBody(body, ['child_under_12']);
+  const out = applyRetinoidSafetyNetToSearchBody(body, ['retinoid_negation']);
   assert.deepEqual(out.products.map((p) => p.product_id), ['ha_serum']);
   assert.equal(out.reply, '');
   assert.equal(out.assistant_message.content, '');
@@ -133,7 +139,7 @@ test('safety net: no id list or generated text still points at a removed product
   // not prose: left as it is
   assert.equal(out.metadata.search_trace.raw_query, 'retinol 0.5% serum');
   assert.equal(out.metadata.note, 'Retinol 0.5% Serum');
-  assert.deepEqual(out.metadata.retinoid_safety_net, { removed_count: 1, classes: ['child_under_12'], prose_cleared: 2 });
+  assert.deepEqual(out.metadata.retinoid_safety_net, { removed_count: 1, classes: ['retinoid_negation'], prose_cleared: 2 });
   // a title too short to be a name ("Gel") never clears prose
   const shortTitle = product('short', 'Gel', 'serum', 'Night gel with retinol.');
   const kept2 = applyRetinoidSafetyNetToSearchBody({ products: [shortTitle, PLAIN_SERUM], reply: 'Gel textures absorb fast.' }, ['x']);
@@ -145,15 +151,18 @@ test('safety net: no id list or generated text still points at a removed product
   assert.equal(kept.metadata.retinoid_safety_net.prose_cleared, undefined);
 });
 
-test('contract: a retinoid_forward exclusion now rejects retinoid products', () => {
-  const contract = buildSearchQualityContract({ rawQuery: 'pregnancy safe serum', market: 'US' });
+test('contract: a retinoid_forward exclusion rejects retinoid products, and only a plain no sets it', () => {
+  const contract = buildSearchQualityContract({ rawQuery: 'retinol free serum', market: 'US' });
   assert.ok(contract.hard_constraints.exclusions.includes('retinoid_forward'));
-  const gate = getSearchQualityContractHardConstraintResult(RETINOL_SERUM, contract, 'pregnancy safe serum');
+  const gate = getSearchQualityContractHardConstraintResult(RETINOL_SERUM, contract, 'retinol free serum');
   assert.equal(gate.eligible, false);
   assert.ok(gate.reasons.includes('retinoid_forward_excluded'));
-  assert.equal(getSearchQualityContractHardConstraintResult(PLAIN_SERUM, contract, 'pregnancy safe serum').eligible, true);
-  const plainContract = buildSearchQualityContract({ rawQuery: 'face serum', market: 'US' });
-  assert.ok(!getSearchQualityContractHardConstraintResult(RETINOL_SERUM, plainContract, 'face serum').reasons.includes('retinoid_forward_excluded'));
+  assert.equal(getSearchQualityContractHardConstraintResult(PLAIN_SERUM, contract, 'retinol free serum').eligible, true);
+  for (const query of ['face serum', 'pregnancy safe serum', 'trying to conceive serum']) {
+    const other = buildSearchQualityContract({ rawQuery: query, market: 'US' });
+    assert.ok(!other.hard_constraints.exclusions.includes('retinoid_forward'), query);
+    assert.ok(!getSearchQualityContractHardConstraintResult(RETINOL_SERUM, other, query).reasons.includes('retinoid_forward_excluded'), query);
+  }
 });
 
 test('safety net: removes retinoids from every product list in a body, and nothing else', () => {
@@ -167,18 +176,18 @@ test('safety net: removes retinoids from every product list in a body, and nothi
   };
   const untouched = applyRetinoidSafetyNetToSearchBody(body, []);
   assert.equal(untouched, body);
-  const out = applyRetinoidSafetyNetToSearchBody(body, ['child_under_12']);
+  const out = applyRetinoidSafetyNetToSearchBody(body, ['retinoid_negation']);
   assert.deepEqual(out.products.map((p) => p.product_id), ['ha_serum', 'free']);
   assert.deepEqual(out.metadata.beauty_mainline_filter.products.map((p) => p.product_id), ['ha_serum']);
   assert.deepEqual(out.beauty_expert_v1.reco_bundle.lead_picks, []);
   assert.deepEqual(out.beauty_expert_v1.reco_bundle.support_picks.map((p) => p.product_id), ['ha_serum']);
   assert.deepEqual(out.tags, ['retinol', 'serum']);
   assert.equal(out.total, 2);
-  assert.deepEqual(out.metadata.retinoid_safety_net, { removed_count: 3, classes: ['child_under_12'] });
+  assert.deepEqual(out.metadata.retinoid_safety_net, { removed_count: 3, classes: ['retinoid_negation'] });
   assert.equal(out.metadata.query_source, 'x');
   // nothing to remove: the very same body comes back
   const clean = { products: [PLAIN_SERUM], total: 1, metadata: {} };
-  assert.equal(applyRetinoidSafetyNetToSearchBody(clean, ['child_under_12']), clean);
+  assert.equal(applyRetinoidSafetyNetToSearchBody(clean, ['retinoid_negation']), clean);
   // a body without metadata still gets the marker; non-objects pass through
   const bare = applyRetinoidSafetyNetToSearchBody({ products: [RETINOL_SERUM] }, ['x']);
   assert.deepEqual(bare, { products: [], metadata: { retinoid_safety_net: { removed_count: 1, classes: ['x'] } } });
@@ -192,54 +201,47 @@ test('safety net: removes retinoids from every product list in a body, and nothi
   assert.deepEqual(applyRetinoidSafetyNetToSearchBody(retinoidVariant, ['x']).products, []);
 });
 
-test('ranking: pregnancy-safe boosts follow the pregnancy class only', () => {
-  const freeCream = product('free_cream', 'Barrier Moisturizer Retinol-Free', 'moisturizer', 'Retinol-free moisturizer with ceramides.');
-  const peptideCream = product('peptide_cream', 'Peptide Moisturizer', 'moisturizer', 'Face moisturizer with peptides.');
-  const score = (item, classes) => {
-    const run = () => {
-      const intent = inferBeautyMainlineIntent('moisturizer');
-      return scoreBeautyExternalSeedProduct({
-        product: item, queryText: 'moisturizer', intent, normalizedQuery: 'moisturizer', queryTokens: ['moisturizer'],
-      }).score;
-    };
-    return classes ? runInRetinoidSafetyContextForTest({ classes, sources: ['profile'] }, run) : run();
+test('ranking: asking for "retinol free" moves products that say so; a buyer\'s health moves nothing', () => {
+  const freeCream = product('free_cream', 'Daily Cream Retinol-Free', 'cream', 'Face cream.');
+  const barrierCream = product('barrier_cream', 'Barrier Cream', 'cream', 'Face cream.');
+  const acidCream = product('acid_cream', 'Glycolic Cream', 'cream', 'Face cream.');
+  const plainCream = product('plain_cream', 'Daily Cream', 'cream', 'Face cream.');
+  // against a plain cream, so words the search adds anyway cancel out
+  const lead = (item, queryText) => {
+    const score = (p) => scoreBeautyExternalSeedProduct({ product: p, queryText, intent: inferBeautyMainlineIntent('cream'), normalizedQuery: 'cream', queryTokens: ['cream'] }).score;
+    return score(item) - score(plainCream);
   };
-  for (const item of [freeCream, peptideCream]) {
-    assert.equal(score(item, ['child_under_12']), score(item, null), `${item.id}: child`);
-    assert.equal(score(item, ['retinoid_negation']), score(item, null), `${item.id}: negation`);
-    assert.notEqual(score(item, ['pregnancy_lactation_fertility']), score(item, null), `${item.id}: pregnancy`);
+  const before = [freeCream, barrierCream, acidCream].map((item) => lead(item, 'cream today'));
+  for (const ask of ['retinol free cream', 'cream with no retinol', '不要视黄醇 cream']) {
+    assert.deepEqual([freeCream, barrierCream, acidCream].map((item, i) => lead(item, ask) - before[i]), [16, 10, 0], ask);
+  }
+  for (const words of ['cream pregnant', 'cream trying to conceive', 'cream 怀孕', 'cream for kids', 'cream on accutane']) {
+    assert.deepEqual([freeCream, barrierCream, acidCream].map((item) => lead(item, words)), before, words);
   }
 });
 
-test('invoke net: query texts and request context decide; failures fail closed', () => {
+test('invoke net: query texts and request context decide; a failure leaves the answer as it was', () => {
   const body = () => ({ status: 'success', total: 2, products: [RETINOL_SERUM, PLAIN_SERUM], metadata: { query_source: 'x' } });
   const ids = (out) => out.products.map((p) => p.product_id);
   // no signal anywhere: the very same body
   const plain = body();
   assert.equal(applyRetinoidSafetyNetForInvokeResponse({ body: plain, queryTexts: ['retinol serum'] }), plain);
   // a signal in any of the query texts
-  assert.deepEqual(ids(applyRetinoidSafetyNetForInvokeResponse({ body: body(), queryTexts: [null, 'retinol serum', '', 'for my 8 year old'] })), ['ha_serum']);
+  assert.deepEqual(ids(applyRetinoidSafetyNetForInvokeResponse({ body: body(), queryTexts: [null, 'retinol serum', '', 'no retinol'] })), ['ha_serum']);
+  // a buyer's health is not one
+  const health = body();
+  assert.equal(applyRetinoidSafetyNetForInvokeResponse({ body: health, queryTexts: ['retinol serum for my 8 year old', 'I am pregnant'] }), health);
   // each text is read on its own: a negation ending one text does not bind to the name starting the next
   const split = body();
   assert.equal(applyRetinoidSafetyNetForInvokeResponse({ body: split, queryTexts: ['vitamin c serum, no', 'retinol cream', 'vitamin c serum, no'] }), split);
   // a signal in the request context only
-  const ctx = { classes: ['pregnancy_lactation_fertility'], sources: ['profile'] };
+  const ctx = { classes: ['retinoid_negation'], sources: ['profile'] };
   assert.deepEqual(ids(applyRetinoidSafetyNetForInvokeResponse({ body: body(), queryTexts: ['retinol serum'], requestContext: ctx })), ['ha_serum']);
-  // anything that throws: no products, the response still goes out, and the body says why
+  // anything that throws: the very same body, and the error is reported
   const errors = [];
-  const hostile = {
-    status: 'success', metadata: { query_source: 'x' }, reply: 'Retinol 0.5% Serum is the lead.', assistant_message: { content: 'x' },
-    beauty_expert_v1: { reco_bundle: { lead_picks: [RETINOL_SERUM] } },
-  };
+  const hostile = { status: 'success', metadata: { query_source: 'x' }, reply: 'Retinol 0.5% Serum is the lead.' };
   Object.defineProperty(hostile, 'products', { enumerable: true, get() { throw new Error('boom'); } });
-  const out = applyRetinoidSafetyNetForInvokeResponse({ body: hostile, queryTexts: ['serum for kids'], onError: (e) => errors.push(e.message) });
-  assert.deepEqual(out.products, []);
-  assert.equal(out.total, 0);
-  assert.deepEqual(out.metadata, { query_source: 'x', retinoid_safety_net: { error: true } });
-  assert.equal(out.status, 'success');
-  assert.equal(out.reply, '');
-  assert.equal(out.assistant_message, undefined);
-  assert.equal(out.beauty_expert_v1, undefined);
+  assert.equal(applyRetinoidSafetyNetForInvokeResponse({ body: hostile, queryTexts: ['no retinol'], onError: (e) => errors.push(e.message) }), hostile);
   assert.deepEqual(errors, ['boom']);
   // a failure on a non-object body passes it through
   assert.equal(applyRetinoidSafetyNetForInvokeResponse({ body: 'x', queryTexts: null }), 'x');
