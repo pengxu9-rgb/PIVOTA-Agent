@@ -376,7 +376,7 @@ test('a hosted agent gets the same links with proof of Shopify, and never an add
     assert.equal((await call('prepare_purchase', { ...base, product_url: at(link) })).selection.variant_id, '7', link);
   }
   state.calls.length = 0;
-  for (const link of ['/products/cart-add', '/products/checkout-now?variant=7', '/products/basket', '/collections/orders/products/glow-serum?variant=7']) {
+  for (const link of ['/products/cart-add', '/products/order-1234', '/products/checkout-now?variant=7', '/products/basket', '/collections/orders/products/glow-serum?variant=7']) {
     const refusal = await error('prepare_purchase', { ...base, product_url: at(link) });
     assert.equal(refusal.code, 'INVALID_ARGUMENTS', link);
     assert.ok(refusal.message.includes(linkMessage('link_unsupported_path').slice(0, -1)), link);

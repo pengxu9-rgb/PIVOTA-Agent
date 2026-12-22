@@ -7,7 +7,7 @@ const NATIVE_ID = /^[1-9][0-9]{0,19}$/;
 const SHOPIFY_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i;
 // Keep blocking action prefixes. On a verified Shopify path the extra route names must
 // occupy a whole segment ("profile-sneaker" is a product handle), and a product or collection
-// name that has a word of its own is no action: "basket-tote" is a product, "cart-add" is not.
+// name that has a word of its own is no action: "basket-tote" is a product, "cart-add" and "order-1234" are not.
 const ACTION = /\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add[-_]?to[-_]?cart|remove-from-cart)(?:[-_./]|$)/;
 const ROUTE = /\/(?:carts|payments|wishlist|password|auth|oauth|signin|signup|signout|register|session|users?|profile|graphql)/;
 const RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:[-_./]|$)', 'i');
@@ -18,7 +18,7 @@ const ACTION_WORDS = new Set(('account add admin api auth basket cancel cart car
   + 'payments profile register remove reset session show sign signin signout signup start status submit success to up update user '
   + 'users view wishlist wp your').split(' '));
 const plainNames = path => path.replace(/\/(collections|products)\/([a-z0-9_-]+)/gi, (all, kind, name) => (
-  name.toLowerCase().split(/[-_]+/).some(word => word && !ACTION_WORDS.has(word)) ? '/' + kind + '/x' : all));
+  name.toLowerCase().split(/[-_]+/).some(word => /[a-z]/.test(word) && !ACTION_WORDS.has(word)) ? '/' + kind + '/x' : all));
 
 function isStorefrontId(value) {
   return typeof value === 'string' && STOREFRONT_ID.test(value) && /[A-Za-z1-9]/.test(value);
