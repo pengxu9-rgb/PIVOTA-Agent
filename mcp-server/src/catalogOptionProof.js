@@ -4,6 +4,9 @@ import evidence from "../../src/services/catalogOptionEvidence.js";
 // Symbols stay on internal rows and cannot be asserted by JSON input.
 export const optionProof = Symbol("catalog option evidence");
 export const incompleteCatalog = Symbol("incomplete provider response");
+// The options shown from one intact response, for reading all of them at the store. It names none as the buyer's.
+// `sole`: the product is confirmed to come one way only, so there is none to choose.
+export const optionReads = Symbol("catalog options to read");
 
 const variant = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d{0,19})$/;
 
@@ -19,6 +22,12 @@ export function provenId(item) {
       proof.host !== item.merchant_domain || !Array.isArray(item.catalog_variants)) return null;
   const rows = item.catalog_variants.filter(v => v?.shopify_variant_id === proof.tracked);
   return rows.length === 1 && rows[0].product_url === proof.url ? proof.number : null;
+}
+
+// The options observed in the response. A row with a proven option is read for that option or not at all.
+export function readableOptions(item) {
+  const reads = item?.[optionReads];
+  return reads && !item[optionProof] ? reads.options : [];
 }
 
 // A supplier may return the same parent URL on every sibling. A deep link
