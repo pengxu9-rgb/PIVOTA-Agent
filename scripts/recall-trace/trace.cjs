@@ -6,7 +6,7 @@
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
-const { addressOf, createObserver, fenceNetwork, positionIn, target, watchDatabase, watchHttp, watchPolicy } = require('./observe.cjs');
+const { addressOf, createObserver, fenceNetwork, positionIn, requireReadOnly, target, watchDatabase, watchHttp, watchPolicy } = require('./observe.cjs');
 const { STAGES, classify, summarize, verdict } = require('./classify.cjs');
 
 const DOORS = { partner: '/mcp', public: '/public/mcp' };
@@ -26,6 +26,8 @@ function settings(env) {
   const secret = () => randomBytes(24).toString('hex');
   return { AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1', PUBLIC_READ_MCP_ENABLED: '1',
     PUBLIC_READ_MCP_RPM: '100000', PUBLIC_READ_MCP_BURST: '100000', COMMERCE_READ_CACHE_ENABLED: '0',
+    // The server logs its queries.
+    LOG_LEVEL: 'silent',
     // Rerank only reorders, costs money and sends rows to a model vendor.
     FIND_PRODUCTS_MULTI_LLM_ENABLED: 'false', ADMIN_API_KEY: secret(),
     CONFIRMATION_SECRET: env.CONFIRMATION_SECRET || secret(), PAYMENT_WEBHOOK_SECRET: env.PAYMENT_WEBHOOK_SECRET || secret() };
@@ -50,9 +52,7 @@ async function boot(env = process.env) {
   }
   undo.push(fenceNetwork(observer, allowed), watchDatabase(pg, observer));
   const query = env.DATABASE_URL ? require('../../src/db').query : null;
-  if (query && (await query('SHOW default_transaction_read_only')).rows[0]?.default_transaction_read_only !== 'on') {
-    throw new Error('the database session is not read-only');
-  }
+  if (query) try { await requireReadOnly(query); } catch (error) { for (const f of undo) f(); throw error; }
   watchPolicy(require('../../src/findProductsMulti/policy'), observer);
   watchHttp(require('axios'), observer, { backend: env.PIVOTA_API_BASE.replace(/\/+$/, ''), self: () => env.SELF_INVOKE_BASE });
   const app = require('../../src/server');
@@ -159,24 +159,40 @@ async function measure(ctx, products, { runs = parseRuns(), kinds, pause = 250, 
 
 function report(ctx, products, rows, env = process.env) {
   const count = (list, f) => list.reduce((o, x) => ({ ...o, [f(x)]: (o[f(x)] || 0) + 1 }), {});
+  const { hosts, ...refused } = ctx.observer.refused;
   return { event: 'recall_trace_summary', gateway_commit: ctx.commit || 'unknown', products: products.length, by_group: count(products, p => p.group), by_source: count(products, p => p.source),
-    searches: rows.length, table: summarize(rows), stages: STAGES, refused: ctx.observer.refused,
+    searches: rows.length, table: summarize(rows), stages: STAGES, refused: { ...refused, hosts: Object.keys(hosts).length }, // names stay in the rows
     flags: Object.fromEntries(Object.entries(env).filter(([k]) => FLAG.test(k)).map(([k, v]) => [k, SECRETISH.test(k) ? '(set)' : v]).sort()) };
+}
+
+// Errors reach the screen, so they never quote a product, a query or an answer.
+function parseSet(text) {
+  return text.split('\n').flatMap((line, i) => {
+    if (!line) return [];
+    try { return [JSON.parse(line)]; } catch { throw new Error(`line ${i + 1} of the set is not valid JSON`); }
+  });
+}
+
+// A bad key or address fails every search the same way.
+function stopEarly(rows) {
+  if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed; the rows file says how');
 }
 
 async function main(argv) {
   const { values: o } = require('node:util').parseArgs({ args: argv, options: {
     set: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string', default: 'recall-1' }, market: { type: 'string', default: 'US' },
     'set-out': { type: 'string' }, runs: { type: 'string' }, kinds: { type: 'string' }, pause: { type: 'string', default: '250' },
-    out: { type: 'string', default: '-' }, shallow: { type: 'boolean', default: false }, 'max-minutes': { type: 'string', default: '60' } } });
+    out: { type: 'string' }, shallow: { type: 'boolean', default: false }, 'max-minutes': { type: 'string', default: '60' } } });
   if (!o.set === !o.sample) throw new Error('give --set <file> or --sample <count>');
+  if (!o.out) throw new Error('give --out <file>: the rows hold queries, so they are never printed');
+  for (const name of ['log', 'info', 'warn', 'error', 'debug']) console[name] = () => {};
   const ctx = await boot();
   try {
-    const products = o.set ? fs.readFileSync(o.set, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+    const products = o.set ? parseSet(fs.readFileSync(o.set, 'utf8'))
       : await require('./known-products.cjs').sample(ctx.query, { market: o.market, seed: o.seed, total: Number(o.sample) });
     if (o['set-out']) fs.writeFileSync(o['set-out'], products.map(p => JSON.stringify(p) + '\n').join(''), { mode: 0o600 });
-    const write = o.out === '-' ? line => process.stdout.write('RECALL_ROW ' + line + '\n')
-      : (fs.writeFileSync(o.out, '', { mode: 0o600 }), line => fs.appendFileSync(o.out, line + '\n'));
+    fs.writeFileSync(o.out, '', { mode: 0o600 });
+    const write = line => fs.appendFileSync(o.out, line + '\n');
     const stopAt = Date.now() + Number(o['max-minutes']) * 60000;
     const rows = [], late = new Error('out of time');
     try {
@@ -184,8 +200,7 @@ async function main(argv) {
         onRow(row) {
           rows.push(row);
           write(JSON.stringify(row));
-          // A bad key or address fails every search the same way.
-          if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed: ' + row.error);
+          stopEarly(rows);
           if (Date.now() > stopAt) throw late;
         } });
     } catch (error) { if (error !== late) throw error; }
@@ -193,5 +208,5 @@ async function main(argv) {
   } finally { await ctx.close(); }
 }
 
-module.exports = { boot, deeper, measure, parseRuns, probe, report, traceOne };
-if (require.main === module) main(process.argv.slice(2)).then(() => process.exit(0), error => { console.error('RECALL_FAILED ' + error.message); process.exit(1); });
+module.exports = { boot, deeper, main, measure, parseRuns, parseSet, probe, report, stopEarly, traceOne };
+if (require.main === module) main(process.argv.slice(2)).then(() => process.exit(0), error => { process.stderr.write('RECALL_FAILED ' + error.message + '\n'); process.exit(1); });

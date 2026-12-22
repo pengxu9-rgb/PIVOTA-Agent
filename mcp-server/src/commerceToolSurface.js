@@ -2681,7 +2681,7 @@ export function toToolError(error) {
   // (snake_case, never a request value), so they are safe to surface and are what makes the answer actionable.
   if (error instanceof PivotaCommerceError && error.detail?.op === "start_purchase"
       && ["purchase_not_available", "purchase_refused", "agent_api_key_required", "caller_credentials_rejected",
-        "purchase_price_changed", "purchase_idempotency_conflict", "purchase_unavailable"].includes(error.detail.reason)) {
+        "purchase_price_changed", "purchase_idempotency_conflict", "purchase_in_progress", "purchase_unavailable"].includes(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
     if (typeof error.detail.refusal_code === "string" && /^[a-z0-9_]{1,64}$/.test(error.detail.refusal_code)) {
       body.detail.refusal_code = error.detail.refusal_code;
@@ -2697,6 +2697,14 @@ export function toToolError(error) {
       if (typeof error.detail.purchase_id === "string" && /^(?:ap|rp|sp)_[0-9a-f]{24}$/.test(error.detail.purchase_id)) {
         body.detail.purchase_id = error.detail.purchase_id;
         body.recovery = "this key already opened the purchase in detail.purchase_id: read it with get_order before starting another; use a new idempotency_key only for a different purchase the buyer asked for";
+      }
+    }
+    if (error.detail.reason === "purchase_in_progress") {
+      body.message = "This buyer already has a purchase of this item that was paid or may have been, so this call opened nothing.";
+      body.recovery = "find that purchase with get_order and tell the buyer where it stands; do not start another purchase of this item while it is open, with any idempotency_key";
+      if (typeof error.detail.purchase_id === "string" && /^(?:ap|rp|sp)_[0-9a-f]{24}$/.test(error.detail.purchase_id)) {
+        body.detail.purchase_id = error.detail.purchase_id;
+        body.recovery = "read the purchase in detail.purchase_id with get_order and tell the buyer where it stands; do not start another purchase of this item while it is open, with any idempotency_key";
       }
     }
     if (error.detail.reason === "purchase_unavailable") {

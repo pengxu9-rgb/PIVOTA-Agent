@@ -218,7 +218,7 @@ function purchaseClientTools(out, context, env = process.env) {
       annotations: legacy ? tool.annotations : { ...tool.annotations, readOnlyHint: false, destructiveHint: true },
       description: 'Start one US purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
-        'Use a fresh idempotency_key for each new attempt. Retry the same attempt only with identical arguments. ' +
+        'Use a new idempotency_key only for a different purchase the buyer asked for, never while an earlier purchase of the item is open or its outcome is unknown. Retry a purchase with its own key and identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
         'If reconciliation_required is true or retry_allowed is false, only poll get_order.' +
         (env.AGENPAZ_ORDER_TRACKING_ENABLED === '1'
