@@ -3,7 +3,7 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
-const { GUEST_PREPARE_TOOL } = require('./purchaseLinkSchemas');
+const { HOSTED_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
@@ -205,7 +205,7 @@ function purchaseClientTools(out, context, env = process.env) {
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
   const tools = result.tools.map(tool => {
     if (tool.name === 'prepare_purchase') {
-      const read = tool.inputSchema?.properties?.market_country?.enum ? GUEST_PREPARE_TOOL : tool;
+      const read = tool.inputSchema?.properties?.market_country?.enum ? HOSTED_PREPARE_TOOL : tool;
       return { ...tool, inputSchema: read.inputSchema, description: read.description };
     }
     if (tool.name !== 'start_purchase') return tool;

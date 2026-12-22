@@ -257,8 +257,12 @@ the buyer to choose and call `prepare_purchase` again with the returned URL, exa
 same market. Only the fresh selection can be used for the subsequent purchase approval.
 An unambiguous embedded Shopify variant selects that variant directly.
 
-All hosted OAuth clients keep exact selections and US/USD. Pass the returned `consent_version`
+Every hosted OAuth client can discover options the same way, US/USD only and with `merchant_domain`,
+`quantity` and `market_country` still required. `selection_required` carries no selection and no
+`consent_version`. Both come with the exact variant's own `prepare_purchase`. Pass the returned `consent_version`
 unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping` remain US-only.
+A hosted link with a prefix, or with a Shopify field such as `ref` beside its variant, counts only for a store that the
+backend proves is Shopify.
 
 1. Call `prepare_purchase` with the buyer's chosen item. For example
 
@@ -287,6 +291,42 @@ unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping
    iframe or an embedded WebView: passkeys may not load there. Treat the URL as a buyer credential.
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
+
+### Links as buyers paste them
+
+With `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED=1`, outside the partner sandbox, `prepare_purchase` and `start_purchase` reduce
+a pasted link to the product's own address before the existing URL checks, which all still apply (`src/services/pastedProductLink.js`).
+`read_storefront_product` always does. The result does not depend on the calling agent.
+
+- Advertising fields (`utm_*`, `gclid` and the others named in the module) and page-section anchors are dropped. A value
+  holding `;` or `?` is refused, since it can start another field.
+- On a Shopify path, `variant=<id>` supplies the variant for a read or a preview. `start_purchase` never takes a variant from
+  the link: send the approved `variant_id`. Two different IDs are refused.
+- On a Shopify path, Shopify's own fields (`ref`, `_pos` and similar), a matching `country` or `currency`, a language or
+  collection prefix and the buyer's own market prefix are dropped too (`/en-us/collections/a/products/x` is `/products/x`).
+  Another country's prefix, `country` or `currency` is refused. `/de/` can be German or Germany, so it is dropped only when
+  the caller names the buyer's market. These parts mean nothing on Shopify only. The shorter address counts only for a
+  store the backend proves is Shopify, and never carries another platform's SKU.
+- Any other field is refused, not dropped, because it can choose a colour or size.
+
+A link the URL checks already accept is sent exactly as it always was. The backend keys a purchase to its request, so a retry
+must stay the same request. For such a link with a prefix and a separate `variant_id`, `prepare_purchase` asks once more at
+the product's own address, and only when the backend refused the first address without a reason from the store.
+
+If `prepare_purchase` returns a `product_url`, use it in `start_purchase`. Start never drops a prefix itself: it answers
+that the prepared address is needed. After a rollback, a purchase that was started from a link only this version accepts
+can still be retried: send the product's plain address with the same `idempotency_key`.
+
+A read answers a refused link with `readable: false`, one of `link_invalid_url`, `link_unsupported_path`,
+`link_unknown_parameter`, `link_market_conflict` or `link_variant_conflict`, and a message with the next step. Prepare and
+start answer `INVALID_ARGUMENTS` with the same message. Nothing is contacted. An unsupported market stays
+`MARKET_NOT_SUPPORTED`, whatever the link says.
+
+When the caller named an exact variant and the store's page still lists several, prepare reports `checkout_unverified`,
+not `product_ambiguous`: the buyer has already chosen.
+
+Hosted clients cache tool schemas. After this change, refresh the connector's tools so that `prepare_purchase` no longer
+lists `variant_id` as required. A client with the older schema keeps working with exact variants.
 
 ### Storefront product links and retry guidance
 

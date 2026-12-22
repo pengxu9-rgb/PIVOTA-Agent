@@ -106,9 +106,17 @@ test('read one public product independently of purchase and consent settings', a
     merchant_domain: link.merchant_domain, quantity: 1, market_country: 'US' });
   assert.equal((await call(name, { product_url: pdp })).product.variant_id, args.variant_id);
   assert.ok(!Object.hasOwn(state.calls[1].body, 'variant_id'));
-  for (const bad of [{ product_url: pdp + '?a=1' }, { product_url: 'https://shop.example/cart/add' },
-    { variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' }]) {
+  for (const bad of [{ variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' },
+    { product_url: 7 }]) {
     await assert.rejects(call(name, { ...args, ...bad }));
+  }
+  // A link problem is an answer about the link. No store and no backend is asked.
+  for (const [product_url, reason] of [[pdp + '?a=1', 'link_unknown_parameter'],
+    ['https://shop.example/cart/add', 'link_unsupported_path']]) {
+    const { message, ...rest } = await call(name, { ...args, product_url });
+    assert.deepEqual(rest, { readable: false, can_start_purchase: false, checkout_readiness: 'not_checked',
+      payment_readiness: 'not_checked', reason });
+    assert.ok(message.length > 20);
   }
   await assert.rejects(call(name, args, {}));
   assert.equal(state.calls.length, 2);
@@ -1232,7 +1240,7 @@ test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric na
       assert.equal((await error(name, { ...base, product_url, variant_id })).code, 'INVALID_ARGUMENTS');
     }
     for (const path of ['/products/Simple', '/products/simple/', '/products/-simple', '/products/simple-',
-      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?utm_campaign=x',
+      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?country=CA',
       '/collections/face/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
       '/shop/GraphQL', '/session/item/x', '/product-page/ADD_TO_CART', '/profile/sku/1', '/item/login.htm',
       '/art-tools/Checkout-Now', '/admin-tools/Mixed-Case', '/delete-item/Gift-Box', '/sign-in/Some-Product',
@@ -1311,7 +1319,7 @@ test('a Shopify picker never silently becomes a single storefront product', asyn
   assert.equal(found.selection, undefined);
   assert.equal(found.storefront_page, undefined);
   for (const path of ['/products/Glow', '/products/glow/', '/en-us/products/glow', '/collections/test/products/glow',
-    '/products/glow?utm_source=x', '/shop/glow']) {
+    '/collections/test/products/glow?utm_source=x', '/shop/glow']) {
     await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
   }
   const { storefront_page, ...untagged } = options;
@@ -1372,14 +1380,16 @@ test('verification reasons survive prepare and start without echoing untrusted b
         state[key] = [409, payload];
         const failure = await error(name, args);
         assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
-        assert.equal(failure.detail.verification_reason, verification_reason);
+        // The buyer already named the exact item, so prepare never answers that several match it.
+        const known = key === 'prepare' && verification_reason === 'product_ambiguous' ? 'checkout_unverified' : verification_reason;
+        assert.equal(failure.detail.verification_reason, known);
         assert.equal(failure.detail.verified, false);
         assert.equal(failure.detail.can_start_purchase, false);
         assert.ok(failure.detail.suggestion);
         const actions = failure.detail.next_actions;
-        if (verification_reason === 'out_of_stock') {
+        if (known === 'out_of_stock') {
           assert.deepEqual(actions, ['choose_variant', 'find_other_sellers']);
-        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(verification_reason)) {
+        } else if (['variant_mismatch', 'product_ambiguous', 'product_url_mismatch'].includes(known)) {
           assert.deepEqual(actions, ['choose_variant', 'ask_product_link']);
         } else if (verification_reason.startsWith('store_') || verification_reason === 'price_unverified') {
           assert.deepEqual(actions, ['retry_after', 'find_other_sellers']);
