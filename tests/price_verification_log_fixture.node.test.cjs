@@ -28,6 +28,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+// The capture predates the search rule that keeps matching products beside a clarifying question. Off here, so
+// `mcp_real_loopback_search` is still compared with its pre-log answer; that rule has its own test
+// (clarify_keeps_matching_products). Set before the server loads: the policy reads it once.
+process.env.FPM_CLARIFY_NEVER_EMPTY = 'false';
 const { createPriceLogDoors, maskIds } = require('./_support/priceLogDoors.cjs');
 const { revertNoMarketDescriptionEdits } = require('./_support/noMarketDescriptionEdits.cjs');
 

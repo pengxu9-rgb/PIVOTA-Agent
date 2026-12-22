@@ -9,6 +9,7 @@ const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = req
 const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
+  literalRelevance,
 } = require('../services/catalogDiscovery');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
@@ -6236,8 +6237,14 @@ function applyFindProductsMultiPolicy({
           (postQualityHardFail || postCandidateCount === 0)));
     if (!clarifyBudgetExhausted && !contextFailOpenApplied) {
       if (shouldClearProductsForClarify) {
-        filtered = [];
-        postCandidateCount = 0;
+        // A broad request ("yoga mat") is also marked as needing a question. Its page can fail the
+        // gate for reasons that say nothing about the rows: fewer than six of them, or mixed
+        // categories. Ask, but keep the rows that name what was requested. The rest still go, so a
+        // request naming no product ("surprise me") gets the question alone.
+        filtered = forceClearForAmbiguousRecommend && FPM_CLARIFY_NEVER_EMPTY
+          ? filtered.filter((row) => literalRelevance(rawQuery, row) > 0)
+          : [];
+        postCandidateCount = filtered.length;
       }
       clarification = buildClarification({
         queryClass,
