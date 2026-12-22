@@ -810,14 +810,14 @@ test('"weren\'t charged" is said for the two operator codes (not_charged, declin
   }
 });
 
-test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitted codes plus the two operator codes', () => {
+test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitted codes plus the three operator codes', () => {
   const EXPECTED_FAILED = ['checkout_contact_incomplete', 'checkout_relay_refused', 'checkout_lock_invalid', 'checkout_price_missing',
     'checkout_token_unavailable', 'checkout_card_unavailable', 'checkout_setup_incomplete', 'checkout_setup_unrecognised',
     'checkout_setup_refused', 'checkout_confirm_refused', 'checkout_confirm_total_refused', 'checkout_captcha_failed',
     'checkout_form_error', 'checkout_pay_disabled', 'token_currency_unsupported', 'token_request_unresolved', 'vic_eligibility_unknown', 'vic_card_ineligible', 'pay_step_unavailable',
     'binding_answer_unrecognised', 'approval_answer_unrecognised', 'token_answer_unrecognised', 'token_mismatch',
     'vic_quote_unrecognised', 'vic_quote_currency_mismatch', 'vic_order_unresolved', 'operator_confirmed_not_charged',
-    'operator_confirmed_declined',
+    'operator_confirmed_declined', 'operator_confirmed_refunded',
     // A2A pre-store failures listed in the fix round (pivota-backend a2a_rail_worker.py, all before any confirm).
     'binding_page_invalid', 'approval_page_invalid', 'vic_page_missing', 'vic_page_invalid', 'vic_amount_invalid',
     'vic_quote_invalid', 'vic_order_refused', 'vic_quote_refused', 'reconcile_exhausted', 'binding_not_started',
@@ -1083,6 +1083,42 @@ test('operator_confirmed_declined: HELD wins beside any hold code; a hold-SHAPED
   // Beside the other operator code: the declined wording (both say not charged; the decline is the more specific).
   const both = project(unified('failed', {}, { refusal_reason: 'operator_confirmed_not_charged', last_error_code: 'operator_confirmed_declined' }));
   assert.equal(both.outcome.kind, 'payment_declined');
+});
+
+// ---- an order the store cancelled or refunded in full (backend finish-refunded) ---------------------------------------
+
+test('FAILED operator_confirmed_refunded: the store cancelled or refunded it, no retry, polling stops, in either field', () => {
+  for (const fields of [{ last_error_code: 'operator_confirmed_refunded' }, { refusal_reason: 'operator_confirmed_refunded' }]) {
+    const view = project(unified('failed', { poll_after_seconds: null }, fields));
+    assert.equal(view.screen, 'failed');
+    assert.equal(view.terminal, true);
+    assert.equal(view.action, null);
+    assert.deepEqual(view.outcome, {
+      kind: 'order_refunded', title: 'The store cancelled or refunded this order',
+      message: 'The store confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go back to the chat for other options.',
+      retry_hint: false, outcome_unknown: false,
+    });
+  }
+  assert.equal(isOutcomeUnknownCode('operator_confirmed_refunded'), false);
+});
+
+test('operator_confirmed_refunded beside another FAILED code: the buyer paid, so nothing else is said', () => {
+  for (const other of [...FAILED_CODES, 'zz_plain_new_code'].filter((code) => code !== 'operator_confirmed_refunded')) {
+    for (const [rr, le] of [[other, 'operator_confirmed_refunded'], ['operator_confirmed_refunded', other]]) {
+      const view = project(unified('failed', {}, { refusal_reason: rr, last_error_code: le }));
+      assert.equal(view.outcome.kind, 'order_refunded', `${rr} + ${le}`);
+    }
+  }
+});
+
+test('operator_confirmed_refunded: HELD and hold-SHAPED codes still win, and "refunded" is not said then', () => {
+  for (const other of [...HELD_CODES, 'vic_status:unrecognised', 'zz_new_unresolved_thing']) {
+    for (const [rr, le] of [[other, 'operator_confirmed_refunded'], ['operator_confirmed_refunded', other]]) {
+      const view = project(unified('failed', { poll_after_seconds: null }, { refusal_reason: rr, last_error_code: le }));
+      assert.equal(view.screen, 'outcome_unknown', `${rr} + ${le}`);
+      assert.equal(/refund|cancel/i.test(`${view.outcome.title} ${view.outcome.message}`), false, `${rr} + ${le}`);
+    }
+  }
 });
 
 // ---- the card the purchase pays with (backend AGENPAS_PAYMENT_CARD_ENABLED) ----------------------------------------
