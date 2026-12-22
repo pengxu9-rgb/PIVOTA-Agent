@@ -56,10 +56,14 @@ function subjectMatch(query, title) {
   return false;
 }
 
-// Do both end in the same product, or in two names for it ("couch" and "leather sofa")?
-function sameProductPhrase(a, b) {
+// Two names for one product at the end of both ("leather couch" and "sofa"): how many words of `a` it takes.
+function sharedProductLength(a, b) {
   const endsWith = (words, phrase) => phraseAt(words, phrase, words.length - phrase.length);
-  return groups.some(group => group.some(p => endsWith(a, p)) && group.some(p => endsWith(b, p)));
+  for (const group of groups) {
+    const named = group.find(p => endsWith(a, p));
+    if (named && group.some(p => endsWith(b, p))) return named.length;
+  }
+  return 0;
 }
 
-module.exports = { same, accessoryOnly, subjectMatch, sameProductPhrase };
+module.exports = { same, accessoryOnly, subjectMatch, sharedProductLength };

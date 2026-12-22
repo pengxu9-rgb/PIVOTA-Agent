@@ -82,7 +82,7 @@ test('no matching product, or no product named, still gets the question alone', 
 });
 
 test('a color, a size or a place in the request is not the product', async () => {
-  const other = ['Phone Case Black', 'Black Dress', 'Office Chair Cushion', 'Coffee Table Book', 'Travel Pillow Large',
+  const other = ['Phone Case Black', 'Black Dress', 'Office Chair Mat', 'Coffee Table Book', 'Travel Pillow Large',
     'Kitchen Knife', 'Doll House Toy Set', 'Down Jacket'];
   for (const [query, wanted] of [['yoga mat black', 'Premium Yoga Mat 6mm'], ['desk lamp in black', 'LED Desk Lamp'],
     ['picture frame in black', 'Wood Picture Frame 8x10'], ['lamp for office', 'LED Desk Lamp'],
@@ -98,15 +98,19 @@ test('a color, a size or a place in the request is not the product', async () =>
 });
 
 test('a listing is kept only when it is that kind of product', () => {
-  for (const [query, title] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
-    ['water bottle', 'Water Bottle Wide Mouth'], ['tv stand', 'TV Stand for 65 Inch TVs'],
+  for (const [query, title, brand] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
+    ['water bottles', 'Insulated Water Bottle 24 oz'], ['nike shoes', 'Air Zoom Shoes', 'Nike'],
+    ['wireless headphones', 'Bluetooth Headphones'], ['瑜伽垫 黑色', '加厚 瑜伽垫'], ['ring light', 'LED Ring Light, 10 inch'],
+    ['battery pack', 'USB Battery Pack'], ['toaster', '2-Slice Toaster Stainless Steel'], ['tv stand', 'TV Stand for 65 Inch TVs'],
     ['plug in night light', 'Plug In Night Light'], ['desk', 'Standing Desk, Adjustable Height'],
     ['vase', 'Glass Vase in Blue'], ['knife set', 'Chef Knife Set'], ['orange juice', 'Orange Juice 1L'],
     ['i need a tent please', '2-Person Tent']]) {
-    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+    assert.equal(namesRequestedProduct(query, { title, brand }), true, `${query} => ${title}`);
   }
   for (const [query, title] of [['coffee table', 'Coffee Table Book'], ['yoga mat', 'Yoga Mat Bag'],
-    ['sofa', 'Sofa Cover'], ['desk lamp', 'Bulb for Desk Lamp'], ['laptop', 'Laptop Stand Aluminum'],
+    ['yoga mat', 'Office Chair Mat'], ['yoga mat indigo', 'Phone Case Indigo'], ['apple watch', 'Apple Watch Band'],
+    ['picture frame', 'Bike Frame'], ['nike shoes', 'Running Shoes'], ['瑜伽垫 黑色', '雨伞 黑色'], ['手机 黑色', '手机壳 黑色'],
+    ['ring light', 'Wedding Ring'], ['battery pack', 'AA Battery'], ['leather sofa', 'Fabric Couch'], ['sofa', 'Sofa Cover'], ['desk lamp', 'Bulb for Desk Lamp'], ['laptop', 'Laptop Stand Aluminum'],
     ['knife set', 'Doll House Toy Set'], ['knife set', 'Bread Knife'], ['rug 5x7', '5x7 Picture Frame'],
     ['gift for him', 'Birthday Gift'], ['cell phone', 'Cell Phone Stand Black'], ['new products', 'New Balance Shoes'], ['', 'Desk Lamp']]) {
     assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
@@ -132,13 +136,13 @@ test('FPM_CLARIFY_NEVER_EMPTY=false restores the empty page', async t => {
 });
 
 test('the /mcp search returns the matching products with a page of five', async () => {
-  const products = ['Garden Trowel, Wood Handle', 'Hand Trowel', 'Doll House Toy Set', 'Down Jacket', 'Lipstick Set']
+  const products = ['Garden Trowel, Wood Handle', 'Garden Trowel Set', 'Doll House Toy Set', 'Down Jacket', 'Lipstick Set']
     .map((t, i) => row(t, i, { source: 'external_seed', product_url: `https://shop.example/products/t${i}` }));
   nock(base).post('/agent/v2/products/search').query(true)
     .reply(200, { status: 'success', success: true, products, total: 5, has_more: false });
   const { body } = await requestTo(server).post('/mcp').send({ jsonrpc: '2.0', method: 'tools/call', id: 1,
     params: { name: 'search_catalog', arguments: { query: 'garden trowel', market: 'US', page_size: 5 } } }).expect(200);
   const page = body.result.structuredContent || JSON.parse(body.result.content[0].text);
-  assertAsked(page, ['Garden Trowel, Wood Handle', 'Hand Trowel']);
+  assertAsked(page, ['Garden Trowel, Wood Handle', 'Garden Trowel Set']);
   assert.equal(page.total, 2);
 });
