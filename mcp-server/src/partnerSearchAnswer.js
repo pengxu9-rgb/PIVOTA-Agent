@@ -76,6 +76,9 @@ function isUnpricedMarket(value) {
 //     as a failure, every honest miss would tell a partner to retry.
 //   * The lane also answers `status: "success"` after a timeout or an exception, and says so only in fields that are
 //     dropped here. classifyEmptyResponse, the lane's own reader of them, decides.
+// No reason (undefined) for a page that asks the buyer a question, or that answers a request naming nothing to search
+// for: `clarification` or `reply` is the answer, and any of the three would claim something about the catalog. A
+// failure is still said.
 function partnerEmptyReason(value) {
   const metadata = isObj(value.metadata) ? value.metadata : {};
   const cause = zeroResult.classifyEmptyResponse(value);
@@ -84,6 +87,8 @@ function partnerEmptyReason(value) {
     (ordinaryMiss ? Boolean(discovery.seedStatus(metadata)) : isDegradedSearch(value)) ||
     metadata.primary_recall_degraded === true || metadata.partial === true || Boolean(metadata.degraded_reason) ||
     zeroResult.classifyEmptyReason(cause) === EMPTY_CLASSES.DEGRADED);
+  if (!degraded && (value.clarification || metadata.search_decision?.clarify_triggered === true ||
+      [EMPTY_REASONS.CLARIFY, EMPTY_REASONS.POLICY_SAFE_EMPTY].includes(cause))) return undefined;
   const withheld = metadata.serving_currency_guard?.dropped_count > 0 ||
     [EMPTY_REASONS.MARKET_UNPRICED, EMPTY_REASONS.SAFETY_FILTERED, EMPTY_REASONS.SERVING_REJECTED].includes(cause);
   return emptySearchReason({ degraded, withheld });
@@ -115,7 +120,8 @@ export function partnerSearchAnswer(value) {
   // Only when nothing at all was found: beside another source's rows, a reason would read as "no results".
   if (Array.isArray(out.products) && !out.products.length &&
       !out.shopify_catalog_results?.length && !out.affiliate_catalog_results?.length) {
-    out.empty_reason = partnerEmptyReason(value);
+    const reason = partnerEmptyReason(value);
+    if (reason) out.empty_reason = reason;
   }
   // Present, if only empty, whenever the lane sent one: a caller that reads through it must not start throwing.
   if (isObj(value.metadata)) out.metadata = partnerMetadata(value.metadata, isUnpricedMarket(value));

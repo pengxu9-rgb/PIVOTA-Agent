@@ -189,6 +189,10 @@ test('empty-class parsing: public empty_reason, commerce strict_empty_reason, an
   assert.equal(R.readSearch(R.toolPayload(rec(json('commerce_search_strict_empty.json')))).empty_class, 'no_candidates');
   assert.equal(R.emptyClassOf({ products: [], empty_class: 'off_vertical' }, 0), 'off_vertical');
   assert.equal(R.emptyClassOf({ products: [] }, 0), 'unspecified');
+  assert.equal(R.emptyClassOf({ clarification: { question: 'Which?' }, reply: 'Which?' }, 0), 'clarification');
+  assert.equal(R.emptyClassOf({ metadata: { search_decision: { clarify_triggered: true } } }, 0), 'clarification');
+  assert.equal(R.emptyClassOf({ reply: 'Name a product.', metadata: { search_decision: { clarify_triggered: false } } }, 0), 'reply_only');
+  assert.equal(R.emptyClassOf({ empty_reason: 'upstream_degraded', clarification: { question: 'Which?' } }, 0), 'upstream_degraded');
   assert.equal(R.emptyClassOf({ products: [{}] }, 1), null);
   const padded = classifyHttp({}, 200, raw('heartbeat_padded_search.txt'), 'application/json', 11, false);
   assert.equal(R.readSearch(R.toolPayload(padded)).empty_class, 'no_match');
