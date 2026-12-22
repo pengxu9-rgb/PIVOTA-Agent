@@ -44,7 +44,7 @@ import {
   QUANTITY_ABOVE_LINE_MAXIMUM_REASON,
   surfaceableIntakeRefusal,
 } from '../src/protocol/buyerIntake.js';
-import { MUTATING_OPERATIONS } from '../src/protocol/canonicalContract.js';
+import { MUTATING_OPERATIONS, REFUSAL_ONLY_OPERATIONS } from '../src/protocol/canonicalContract.js';
 import { createCanonicalExecutor } from '../src/protocol/canonicalExecutor.js';
 import { createAcpRestAdapter } from '../src/protocol/acpRestAdapter.js';
 import { InMemoryKvStore } from '../src/stores.js';
@@ -305,10 +305,9 @@ const PARAMS_BY_OP = {
   complete_checkout_session: { session_id: 'q_1', payment_authorization: { method: 'placeholder' } },
   create_payment_link: { session_id: 'q_1', customer_email: 'buyer@example.test' },
   cancel_checkout_session: { session_id: 'q_1' },
-  request_after_sales: { status: { order_id: 'o_1', requested_action: 'refund' } },
 };
-// exchange_payment_token is refused whoever asks and whatever it carries, before any of this.
-const KEYED_OPS = MUTATING_OPERATIONS.filter((id) => id !== 'exchange_payment_token');
+// A refusal-only operation is refused whoever asks and whatever it carries, before any of this.
+const KEYED_OPS = MUTATING_OPERATIONS.filter((id) => !REFUSAL_ONLY_OPERATIONS.includes(id));
 
 test('every mutating operation the executor serves is covered by the cases below', () => {
   assert.deepEqual([...KEYED_OPS].sort(), Object.keys(PARAMS_BY_OP).sort());
@@ -735,15 +734,11 @@ test('the shared module: what a refusal says, and that it is as final as its cod
 
 // ---- the key is never altered --------------------------------------------------------------------------------------
 
-test('judging a key changes nothing about it: the executor hands it on exactly as sent', () => {
+test('judging a key changes nothing about it: the executor hands it on exactly as sent', async () => {
   const key = '  idem 0001 ~!#  ';
-  const seen = [];
-  const kernel = {
-    previewQuote: async () => { throw new Error('unused'); },
-    requestAfterSales: async (params) => { seen.push(params.idempotency_key); return { ok: true }; },
-  };
-  return createCanonicalExecutor({ kernel }).execute('request_after_sales', { idempotency_key: key, status: { order_id: 'o_1', requested_action: 'refund' } }, CTX)
-    .then(() => assert.deepEqual(seen, [key]));
+  const { executor, calls } = recordingExecutor();
+  await rejected(executor.execute('complete_checkout_session', { ...PARAMS_BY_OP.complete_checkout_session, idempotency_key: key }, CTX));
+  assert.deepEqual(calls.map((c) => [c.name, JSON.parse(c.args[0])]), [['idempotency.run', ['cs', CTX.user_ref, CTX.acp_session_id, key]]]);
 });
 
 test('the sentence a key schema adds says what is not counted', () => {

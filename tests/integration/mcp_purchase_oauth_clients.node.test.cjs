@@ -385,6 +385,9 @@ test('signed discovery, prepare, simulated start and owner read isolate concurre
     assert.equal(tool.annotations.destructiveHint, id !== 'chatgpt');
     assert.equal(tool.annotations.readOnlyHint, false);
     assert.match(tool.description, /explicit buyer approval/);
+    // A new key is a second purchase: never advised for a retry, or while an earlier one may be paid.
+    assert.match(tool.description, /new idempotency_key only for a different purchase the buyer asked for, never while an earlier purchase of the item is open or its outcome is unknown/);
+    assert.doesNotMatch(tool.description, /(?:fresh|new) idempotency_key for each/);
     assert.equal(tool.inputSchema.oneOf, undefined);
     assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), Object.keys(start).sort());
     assert.ok(tool.inputSchema.required.includes('shipping_address'));

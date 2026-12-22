@@ -29,6 +29,7 @@ import discovery from "../../src/services/catalogDiscovery.js";
 import { CANONICAL_OPERATIONS, canonicalOp, UCP_DIALECT_OPERATIONS } from "../../safety-kernel/src/protocol/canonicalContract.js";
 import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFUSALS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, kernelOutcomeUnknownOf } from "../../safety-kernel/src/errors.js";
 import { sanitizeResult } from "../../safety-kernel/src/protocol/resultSanitizer.js";
+import afterSalesAnswer from "../../safety-kernel/src/protocol/afterSalesAnswer.cjs";
 import agenpasView from "../../src/agenpas/view.js";
 import agenpasCards from "../../src/agenpas/cards.js";
 // The SHARED buyer/address/item intake — the SAME module the ACP REST door uses. See the BUYER INTAKE note
@@ -508,7 +509,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     throw new Error("createCommerceToolSurface requires a canonical executor with execute()");
   }
 
-  const tools = commerceToolDefinitions.map((tool) => ({ ...tool }));
+  const tools = listedCommerceToolDefinitions.map((tool) => ({ ...tool }));
   // The same list with recommend_products' ingredient exclusion wording, served only while that dial is on.
   const ingredientExclusionTools = tools.map(withRecommendIngredientExclusion);
   const previewMerchantQuote = createMerchantQuoteTool({ executor, ...merchantQuote });
@@ -655,6 +656,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     const op = (dialect === TOOL_DIALECTS.ucp ? OP_BY_UCP_TOOL : OP_BY_MCP)[toolName];
     if (!op) throw new UnknownToolError(toolName);
+
+    // A permanently refused operation is answered here, before its arguments, its key and its buyer are looked at: no
+    // correction to any of them makes it possible. The refusal is the executor's own.
+    if (op.refusalOnly) return executor.execute(op.id);
 
     // tool args must be a plain object. Omitted (undefined) → empty; anything else non-object (null, string,
     // number, array) is a malformed call, rejected rather than silently treated as empty.
@@ -999,6 +1004,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       }
       // After the link and the hold, which read the rail: the partner's answer names no payment provider.
       if (purchaseHandoff) sanitized = partnerPurchaseAnswer(sanitized, { orderRead: true });
+      else if (op.id === "get_order") sanitized = withPlacedOrderAfterSales(sanitized);
       // The door cache's price-freshness side channel survives the sanitizer (which rebuilds the value).
       if (op.id === "search_catalog") literalBeautyEvidence.copy(result, sanitized);
       return priceVerificationFacts.withDoorEarliest(sanitized, priceVerificationFacts.doorEarliestOf(result));
@@ -1384,6 +1390,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       }
       return merchantCheckoutQuoteDoorOpen() ? [...declared, merchantQuoteToolDefinition] : declared;
     },
+    // Answered when called, never listed: for the names a door's logs may record (src/server.js rememberMcpToolNames).
+    unlistedToolNames: UNLISTED_COMMERCE_TOOLS,
     callTool,
     isCommerceTool,
     // Server-side recovery only. Never advertised or dispatched as an MCP tool.
@@ -1539,7 +1547,38 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
     if (detail.id !== undefined && (detail.id === railId || /^(?:rp|ap|sp)_[0-9a-f]{24}$/.test(String(detail.id)))) delete detail.id;
     if (detail.state !== undefined && railState !== undefined && detail.state === railState) delete detail.state;
   }
+  // Last: the order-tracking projection above rebuilds the answer from its own list of fields.
+  if (orderRead && placedPurchase(out)) out.after_sales = afterSalesAnswer.storeAfterSales(isPlainObject(detail) ? detail.merchant_domain : undefined);
   return out;
+}
+
+// --- who handles a return or a refund -----------------------------------------------------------------------------
+//
+// The store that sold the order, always (safety-kernel/src/protocol/afterSalesAnswer.cjs). get_order says so, with the
+// store's domain when the answer carries one, once there is an order to return: never on a purchase still under way, one
+// that failed, or one whose outcome is still being checked. start_purchase's answers never carry it.
+//
+// A storefront hand-off carries it once an order was observed at the store: the buyer bought on the store's own checkout.
+
+/** A rail purchase that is placed, with nothing left to settle and no step left for the buyer. */
+function placedPurchase(out) {
+  return out.state === "completed" && ![out, out.detail].filter(isPlainObject)
+    .some((part) => part.reconciliation_required === true || part.retry_allowed === false || part.next_action);
+}
+
+// The backend's order states and payment words (pivota-backend routes/agent_v2.py _order_state_from_row) that say the
+// buyer has paid. A storefront hand-off's `status` is none of them, and its answer has no payment_status.
+const PLACED_ORDER_STATUSES = new Set(["merchant_confirming", "confirmed", "partially_fulfilled", "fulfilled", "refund_pending", "refunded"]);
+const PAID_PAYMENT_STATUSES = new Set(["paid", "completed", "succeeded", "refunded", "partially_refunded"]);
+
+/** get_order's answer for an order this gateway's kernel placed (once paid) or a hand-off, with `after_sales`. */
+function withPlacedOrderAfterSales(out) {
+  if (!isPlainObject(out)) return out;
+  if (out.source === "storefront_handoff") {
+    return out.status === "seller_order_observed" ? { ...out, after_sales: afterSalesAnswer.storeAfterSales(out.handoff?.seller_host) } : out;
+  }
+  if (!PLACED_ORDER_STATUSES.has(out.status) && !PAID_PAYMENT_STATUSES.has(out.payment_status)) return out;
+  return { ...out, after_sales: afterSalesAnswer.storeAfterSales() };
 }
 
 // --- identity ---------------------------------------------------------------------------------------------
@@ -1927,7 +1966,8 @@ function describe(op) {
     create_payment_link:
       "Turn a checkout session into a HOSTED payment page (Stripe Checkout) and return its URL for the buyer to pay on — guest checkout with just an email, no sign-in. Does NOT charge and does NOT need a payment_authorization; the buyer authorizes by paying on the page. Surface the returned checkout_url verbatim; never fabricate it. Requires an idempotency_key.",
     cancel_checkout_session: "Cancel a checkout session / unpaid order you own. Requires sign-in + an idempotency_key.",
-    get_order: "Track an order you own. Read-only.",
+    get_order:
+      "Track an order you own. Read-only. Also use it when the buyer asks about a return, refund, exchange or a problem with a placed order: after_sales says the store that sold it handles these, and names the store when known. Pivota cannot request them.",
     request_after_sales:
       "Request an after-sales action (e.g. refund) on an order you own. Only actions the merchant supports are honored. Requires sign-in + an idempotency_key.",
   };
@@ -2197,6 +2237,15 @@ export const commerceToolDefinitions = definitionsFor(COMMERCE_OPERATIONS, {
   schemaOf: (op) => INPUT_SCHEMAS[op.id],
   describeOf: describe,
 });
+
+// Tools no door lists, though a call by name is still answered (an agent holding an older list, or its own copy of our
+// docs): the operations the contract refuses permanently. request_after_sales: no order on any rail can be refunded,
+// returned or exchanged through Pivota; the store handles it (safety-kernel/src/protocol/afterSalesAnswer.cjs), so
+// listing it promised a buyer something no call could do. `commerceToolDefinitions` keeps every tool the surface answers.
+export const UNLISTED_COMMERCE_TOOLS = Object.freeze(COMMERCE_OPERATIONS.filter((op) => op.refusalOnly).map((op) => op.mcp));
+
+/** The tools a door lists, before its flags add or reword any. */
+export const listedCommerceToolDefinitions = Object.freeze(commerceToolDefinitions.filter((tool) => !UNLISTED_COMMERCE_TOOLS.includes(tool.name)));
 
 // recommend_products' reviewed ingredient exclusion (gw#2582) is DARK unless
 // AGENT_RECOMMEND_INGREDIENT_EXCLUSION_ENABLED (src/agentSignals/recommendIngredientExclusionFlag.js, read per
@@ -2576,6 +2625,9 @@ export function toToolError(error) {
   }
   // A seller not taking orders: its catalog recovery (what to do next) beside its words.
   if (error instanceof PivotaCommerceError && code === "MERCHANT_NOT_ACCEPTING_ORDERS" && typeof error.recovery === "string") body.recovery = error.recovery;
+  // An after-sales request, or a get_order that found nothing: what the agent does instead (afterSalesAnswer.cjs).
+  const afterSalesRecovery = error instanceof PivotaCommerceError ? afterSalesAnswer.recoveryOf(error) : null;
+  if (afterSalesRecovery) body.recovery = afterSalesRecovery;
   // A refusal decided for an assumed US (decision D-10) says so, in the same member an answer would carry.
   if (error.marketAssumed === true) body.market_assumed = requestMarket.marketAssumedLabel();
   if (code === "OPERATION_NOT_ALLOWED" && ["ucp_reap_create_refused", "ucp_reap_create_not_available", "reap_create_paused"].includes(error.detail?.reason)) {

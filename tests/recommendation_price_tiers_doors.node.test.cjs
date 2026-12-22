@@ -21,6 +21,7 @@ const { spawn } = require('node:child_process');
 
 const MAIN = require('./fixtures/price_tiers_doors_main.json');
 const { revertLineQuantityMaximumEdit, revertIdempotencyKeyDescriptionEdits, revertDuplicateLinesDescriptionEdits, DUPLICATE_LINES_SENTENCE } = require('./_support/lineQuantityMaximumSchemaEdit.cjs');
+const { revertAfterSalesToolListEdit } = require('./_support/afterSalesToolListEdit.cjs');
 const CHILD = path.join(__dirname, '_support', 'priceTiersDoorsChild.cjs');
 const NEW_FLAGS = ['LIST_ROW_PRICE_AS_OF', 'PRICE_STALENESS_DEMOTE', 'UCP_LIVE_SEARCH_READ_TOP_K', 'UCP_LIVE_SEARCH_READ_BUDGET_MS'];
 const ALL_FLAGS = [...NEW_FLAGS, 'DOOR_CACHE_PRICE_FRESHNESS_CAP', 'RELGRAPH_CANDIDATE_PRICE_CHECKED_AT',
@@ -85,10 +86,13 @@ test.before(async () => {
   // line-item list (one line per product and variant)
   // (tests/_support/lineQuantityMaximumSchemaEdit.cjs). Exactly those are reversed before a tool list is compared
   // with the answer captured on main, so any OTHER change to a tool list still fails here. That both doors do
-  // publish them is asserted in the first test, so the reversal cannot pass by finding nothing.
+  // publish them is asserted in the first test, so the reversal cannot pass by finding nothing. Before those, the native
+  // list gets back request_after_sales, which it no longer lists (tests/_support/afterSalesToolListEdit.cjs).
   for (const cases of Object.values(R)) {
     for (const name of TOOL_LISTS) {
       const c = cases[name];
+      const listed = await revertAfterSalesToolListEdit(c.body);
+      if (listed.edited) { c.after_sales_unlisted = true; c.body = listed.body; c.sha256 = sha(listed.body); }
       c.duplicate_lines_sentences = c.body.split(DUPLICATE_LINES_SENTENCE).length - 1;
       const reverted = revertDuplicateLinesDescriptionEdits(revertIdempotencyKeyDescriptionEdits(revertLineQuantityMaximumEdit(c.body)));
       // Every sentence published was one of the two reversed edits: none is left anywhere else in the list.
@@ -106,6 +110,7 @@ test('DEFAULTS: every answer byte-identical to origin/main, search read unset / 
     assert.deepEqual(shas(R[combo]), MAIN.combos[combo], `${combo}: byte-identical to origin/main`);
     for (const c of Object.values(R[combo])) assert.equal(c.status, 200);
     for (const name of TOOL_LISTS) assert.equal(R[combo][name].shared_bounds_published, true, `${combo} ${name}: publishes the shared bounds`);
+    for (const name of TOOL_LISTS) assert.equal(R[combo][name].after_sales_unlisted, name === 'mcp_tools_list' ? true : undefined, `${combo} ${name}: request_after_sales`);
     for (const name of TOOL_LISTS) {
       assert.ok(R[combo][name].duplicate_lines_sentences >= 2, `${combo} ${name}: the one-line-per-product-and-variant sentence is on create and on update`);
       assert.equal(R[combo][name].duplicate_lines_sentences_left, 0, `${combo} ${name}: and nowhere but the line-item lists`);

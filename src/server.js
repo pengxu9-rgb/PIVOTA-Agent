@@ -35524,6 +35524,8 @@ function rememberMcpToolNames(surface) {
     for (const tool of surface?.tools || []) {
       if (tool && typeof tool.name === 'string' && tool.name.length <= 64) KNOWN_MCP_TOOL_NAMES.add(tool.name);
     }
+    // Answered though no longer listed, so a call to one is still counted under its own name.
+    for (const name of surface?.unlistedToolNames || []) KNOWN_MCP_TOOL_NAMES.add(name);
   } catch (_) {
     // Labels only.
   }
@@ -36274,7 +36276,9 @@ function registerCommerceStrictInvokeRoute(path, clientChannel) {
           }
 
           const ctx = await deriveStrictCommerceCtxAsync(req);
-          if (!ctx.user_ref || !ctx.acp_session_id) {
+          // request_after_sales is refused for every buyer (safety-kernel/src/protocol/afterSalesAnswer.cjs), so none is
+          // asked to sign in for it.
+          if (operation !== 'request_after_sales' && (!ctx.user_ref || !ctx.acp_session_id)) {
             recordCommerceKernelAudit({
               event: 'user_auth_blocked',
               operation,

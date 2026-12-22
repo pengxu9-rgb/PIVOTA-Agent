@@ -254,6 +254,10 @@ const FAILED_CODES = new Set([
   // approved or captured, no order at the merchant (pivota-backend jobs/a2a_rail_operator.py `close-declined`,
   // db/a2a_rail_ledger.py). Its own wording below.
   'operator_confirmed_declined',
+  // An OPERATOR ended an order that was paid, then held on its item price, after the store confirmed IN WRITING that it
+  // was cancelled or refunded in full (pivota-backend jobs/a2a_rail_operator.py `finish-refunded`). The buyer DID pay:
+  // its own wording below, never "not charged" and never "nothing was ordered".
+  'operator_confirmed_refunded',
   // REAP (pivota-backend services/reap_agentic_purchase.py): only the codes written BEFORE any Reap checkout exists.
   ...REAP_FAILED_CODES,
   ...SHOP_PAY_FAILED_CODES,
@@ -272,6 +276,8 @@ const FINAL_CHECKING_CODES = new Set(['manual_provider_expired', 'manual_provide
  */
 const OPERATOR_NOT_CHARGED_CODES = new Set(['operator_confirmed_not_charged']);
 const OPERATOR_DECLINED_CODES = new Set(['operator_confirmed_declined']);
+/** The one FAILED code of an order that was placed and paid: the store cancelled it or gave the money back. */
+const OPERATOR_REFUNDED_CODES = new Set(['operator_confirmed_refunded']);
 
 /** Held for a check (the backend keeps the purchase in `paying`): the order may exist, or money may have moved. */
 const HELD_CODES = new Set([
@@ -291,8 +297,8 @@ const HELD_CODES = new Set([
   // After the confirm, the provider's answer echoed a card code and was scrubbed: held, and one of the backend's
   // payment-reached codes (`_CHECKOUT_PAYMENT_REACHED_CODES`): never "not charged".
   'checkout_answer_scrubbed',
-  // Paid, but the store's item price is not the one the buyer approved, or could not be read: it may be another item.
-  'checkout_item_price_mismatch', 'checkout_item_price_unverified',
+  // Paid, but the store's item price is not the one the buyer approved: it may be another item.
+  'checkout_item_price_mismatch',
   'money_result_seen',
   // _VIC_HOLD_CODES
   'vic_order_stale', 'vic_total_over_approved', 'vic_currency_mismatch', 'vic_currency_missing', 'vic_total_missing',
@@ -362,6 +368,15 @@ const DECLINED_COPY = Object.freeze({
   title: 'Your payment was declined',
   message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.",
   retry_hint: true,
+  outcome_unknown: false,
+});
+
+/** No retry offered: the store had taken this order as something other than what the buyer approved. */
+const REFUNDED_COPY = Object.freeze({
+  kind: 'order_refunded',
+  title: 'The store cancelled or refunded this order',
+  message: 'The store confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go back to the chat for other options.',
+  retry_hint: false,
   outcome_unknown: false,
 });
 
@@ -755,6 +770,10 @@ function outcomeFor(state, codes) {
   if (c && c.kind === 'failed') {
     // HELD has already won above if any hold code is present. "You weren't charged" is said ONLY when nothing else on
     // the purchase is even hold-SHAPED: a claim that strong needs a clean record; otherwise, the checking wording.
+    // A refunded order was paid: it beats every other FAILED code, which say that nothing was.
+    if (segments.some((seg) => OPERATOR_REFUNDED_CODES.has(seg))) {
+      return segments.some(isHoldShaped) ? { ...OUTCOME_UNKNOWN_COPY } : { ...REFUNDED_COPY };
+    }
     const declined = segments.some((seg) => OPERATOR_DECLINED_CODES.has(seg));
     if (declined || segments.some((seg) => OPERATOR_NOT_CHARGED_CODES.has(seg))) {
       const holdShaped = segments.some(isHoldShaped);

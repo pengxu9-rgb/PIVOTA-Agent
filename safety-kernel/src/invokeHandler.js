@@ -16,8 +16,9 @@
 import { SafetyKernel, PivotaCommerceError, classifyPaymentStatus, IDEMPOTENT_REPLAY_MARKER } from './kernel.js';
 import { invokeErrorOf, validateCanonical, WRITE_OPERATIONS } from './contractValidation.js';
 import { redact } from './redact.js';
+import afterSalesAnswer from './protocol/afterSalesAnswer.cjs';
 
-// Codex P3-2: after-sales IS a kernel money-path op (routes through kernel.requestAfterSales).
+// Codex P3-2: after-sales IS a kernel money-path op: refused here, never forwarded (see handle).
 const KERNEL_MONEY_OPS = new Set(['preview_quote', 'create_order', 'submit_payment', 'request_after_sales']);
 
 // Codex P0-2: the default route must NOT forward arbitrary unknown operations. Only these
@@ -62,10 +63,10 @@ export const ERROR_OBSERVABILITY = Object.freeze({
 
 /**
  * @param {{ kernel: SafetyKernel, upstream: (op:string, payload:object, headers?:object)=>Promise<any>,
- *           log?: {info:Function,warn:Function,error:Function}, afterSalesSupported?: Set<string>,
+ *           log?: {info:Function,warn:Function,error:Function},
  *           audit?: import('./audit.js').AuditLog, metrics?: import('./audit.js').CommerceMetrics }} deps
  */
-export function createInvokeHandler({ kernel, upstream, log = console, afterSalesSupported, audit, metrics }) {
+export function createInvokeHandler({ kernel, upstream, log = console, audit, metrics }) {
   if (!(kernel instanceof SafetyKernel)) throw new Error('createInvokeHandler requires a SafetyKernel');
   if (typeof upstream !== 'function') throw new Error('createInvokeHandler requires an upstream() function');
 
@@ -93,8 +94,14 @@ export function createInvokeHandler({ kernel, upstream, log = console, afterSale
    */
   async function handle(operation, payload, ctx = {}) {
     try {
+      // 0) An after-sales request is answered before its fields are judged: the store that sold the order handles it,
+      //    whatever the request names (protocol/afterSalesAnswer.cjs). Nothing is looked up or sent.
+      if (operation === 'request_after_sales') {
+        throw new PivotaCommerceError('OPERATION_NOT_ALLOWED', afterSalesAnswer.afterSalesRefusalDetail());
+      }
+
       // 1) Strict canonical validation for money/identity-sensitive ops (C3). Reads pass through.
-      validateCanonical(operation, payload, { afterSalesSupported });
+      validateCanonical(operation, payload);
 
       // 2) Route. Money-path ops go THROUGH the kernel (enforces INV-1..INV-5). Everything else
       //    is forwarded to upstream unchanged, preserving the existing discovery/status contract.
@@ -124,14 +131,6 @@ export function createInvokeHandler({ kernel, upstream, log = console, afterSale
           emit(ev, { user_ref: ctx.user_ref, order_id, idempotency_key: payload?.idempotency_key, operation });
           return ok(pr);
         }
-        case 'request_after_sales': {
-          // Kernel-side now (Codex P1-4 closed): idempotent, ownership-enforced, action-gated.
-          const r = await kernel.requestAfterSales(payload, ctx, afterSalesSupported ? { supportedActions: afterSalesSupported } : {});
-          if (emitReplay(operation, payload, r, ctx)) return ok(r);
-          count('after_sales_requested');
-          emit('after_sales_requested', { user_ref: ctx.user_ref, order_id: payload?.status?.order_id, operation });
-          return ok(r);
-        }
         default:
           // Codex P0-2: fail closed. Only known read/discovery ops pass through; an unknown or
           // legacy-mutating op (e.g. confirm_payment) must NOT silently reach upstream and bypass
@@ -150,7 +149,7 @@ export function createInvokeHandler({ kernel, upstream, log = console, afterSale
           count(obs.metric);
           emit(obs.event, {
             user_ref: ctx.user_ref,
-            order_id: payload?.payment?.order_id,
+            order_id: payload?.payment?.order_id || payload?.status?.order_id,
             operation,
             detail: redact({ code: err.code, ...(err.detail || {}) }),
           });

@@ -1,4 +1,4 @@
-import { commerceToolDefinitions } from "../../src/commerceToolSurface.js";
+import { listedCommerceToolDefinitions } from "../../src/commerceToolSurface.js";
 
 const TYPE_MAP = Object.freeze({
   string: "STRING",
@@ -16,7 +16,7 @@ const STRIPPED_SCHEMA_KEYS = new Set([
 ]);
 
 export const GEMINI_FUNCTION_DECLARATIONS = Object.freeze(
-  commerceToolDefinitions.map(({ name, description, inputSchema }) =>
+  listedCommerceToolDefinitions.map(({ name, description, inputSchema }) =>
     Object.freeze({
       name,
       description,

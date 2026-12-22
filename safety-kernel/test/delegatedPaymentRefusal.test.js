@@ -238,7 +238,7 @@ test('contract: exchange_payment_token is flagged refusalOnly and the flag is di
   // ...but the ADVERTISABLE view does not.
   assert.ok(!operationsForCapability('payment', { includeRefusalOnly: false }).includes('exchange_payment_token'));
   // No other operation is refusal-only — a new one must be a deliberate decision, not an accident.
-  assert.deepEqual([...REFUSAL_ONLY_OPERATIONS], ['exchange_payment_token']);
+  assert.deepEqual([...REFUSAL_ONLY_OPERATIONS], ['request_after_sales', 'exchange_payment_token']);
 });
 
 test('UCP profile: the refused operation and its now-empty capability are never advertised', () => {

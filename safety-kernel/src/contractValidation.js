@@ -14,6 +14,7 @@
 import { IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_AFTER_ORDER, KERNEL_NO_ANSWER_AFTER_ORDER, PivotaCommerceError, kernelOutcomeUnknownOf } from './errors.js';
 import intakeBounds from './protocol/intakeBounds.cjs';
 import { intakeBoundRefusal, surfaceableIntakeRefusal } from './protocol/buyerIntake.js';
+import afterSalesAnswer from './protocol/afterSalesAnswer.cjs';
 
 export const WRITE_OPERATIONS = new Set(['create_order', 'submit_payment', 'request_after_sales']);
 
@@ -79,6 +80,12 @@ export function invokeErrorOf(err) {
   if (unknown && unknown.order_id && Object.hasOwn(KERNEL_NO_ANSWER_AFTER_ORDER, unknown.reason)) {
     const words = unknown.answered ? KERNEL_ANSWERED_AFTER_ORDER[unknown.reason] : KERNEL_NO_ANSWER_AFTER_ORDER[unknown.reason];
     return { code: error.code, retriable: error.retriable, message: words.message, recovery: error.recovery, detail: { reason: unknown.reason, order_id: unknown.order_id } };
+  }
+  // An after-sales request: the store that sold the order handles it (protocol/afterSalesAnswer.cjs), with what to do next.
+  const afterSalesRecovery = afterSalesAnswer.recoveryOf(err);
+  if (afterSalesRecovery) {
+    const said = surfaceableIntakeRefusal(err);
+    return { code: error.code, retriable: error.retriable, message: said.message, recovery: afterSalesRecovery, detail: said.detail };
   }
   // ONLY the shared bounds, by their own reasons. Any other intake refusal that ever reaches this door keeps the plain body.
   const surfaced = INVOKE_NAMED_REASONS.has(err.detail?.reason) ? surfaceableIntakeRefusal(err) : null;
