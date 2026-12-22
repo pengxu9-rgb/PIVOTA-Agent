@@ -100,6 +100,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 |---|---|
 | `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
 | `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
+| `needs_payment_method` with `detail.card_step_reason: "add_mastercard_again"` (+ `card_binding` page) | "Add your Mastercard once more": "Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.", "You haven't been charged.", the button "Set up my Mastercard". A first card page still open in our window is closed, and the new page opens only from the button |
 | `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
