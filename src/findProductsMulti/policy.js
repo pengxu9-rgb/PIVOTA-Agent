@@ -9,8 +9,8 @@ const { requestedMarketOf, servingCurrencyFor, isPricedInServingCurrency } = req
 const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
-  literalRelevance,
 } = require('../services/catalogDiscovery');
+const { namesRequestedProduct } = require('../services/requestedProduct');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
 const { buildEyeShadowBrushReply } = require('./eyeShadowBrushAdvisor');
@@ -6239,10 +6239,10 @@ function applyFindProductsMultiPolicy({
       if (shouldClearProductsForClarify) {
         // A broad request ("yoga mat") is also marked as needing a question. Its page can fail the
         // gate for reasons that say nothing about the rows: fewer than six of them, or mixed
-        // categories. Ask, but keep the rows that name what was requested. The rest still go, so a
+        // categories. Ask, but keep the rows that are the product requested. The rest still go, so a
         // request naming no product ("surprise me") gets the question alone.
         filtered = forceClearForAmbiguousRecommend && FPM_CLARIFY_NEVER_EMPTY
-          ? filtered.filter((row) => literalRelevance(rawQuery, row) > 0)
+          ? filtered.filter((row) => namesRequestedProduct(rawQuery, row))
           : [];
         postCandidateCount = filtered.length;
       }

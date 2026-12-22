@@ -1,0 +1,85 @@
+'use strict';
+
+// Does a listing name the product a broad request asks for? Used to keep listings beside a clarifying
+// question, so an unsure answer is no: the buyer still gets the question.
+//
+// Word overlap is not enough. In "yoga mat black" the last word is a color, and in "lamp for office" it is a
+// place. So find the product word of the request, and require the listing to be that kind of product:
+// "Coffee Table Book" is a book, not a table.
+const { same, accessoryOnly, sameProductPhrase } = require('./catalogSubject');
+
+const MAX_TEXT = 512;
+const set = words => new Set(words.split(' '));
+
+// Words that describe a product but never name it. Dropped only from the end, so "orange juice" or
+// "travel pillow" keep theirs. A word that also names a product (cream, rose) is left out.
+const DESCRIPTORS = set('black white grey gray silver gold golden red blue green yellow pink purple brown beige navy ' +
+  'ivory orange teal turquoise burgundy khaki multicolor multicolour clear transparent dark light matte glossy ' +
+  'xs s m l xl xxl xxxl mini small medium large big huge oversized compact portable lightweight ' +
+  'wireless bluetooth cordless waterproof washable adjustable foldable reusable new size sized color colour ' +
+  'men mens women womens unisex kid kids boys girls adult adults toddler toddlers baby ' +
+  'oz ml g kg lb lbs cm mm inch inches ft feet gb tb pc pcs piece pieces pack packs count ct');
+// The request's own phrasing. Never part of the product.
+const FILLER = set('i me my we our you your a an the some any please show find get give need want looking look search ' +
+  'buy shop purchase order recommend suggest best better good great nice cheap cheapest affordable budget top popular ' +
+  'to is are am do does can could would like us');
+// A request for one of these names no product.
+const GENERIC = set('something anything thing things stuff product products item items gift gifts present presents idea ' +
+  'ideas option options recommendation recommendations suggestion suggestions deal deals sale one ones');
+const CONTAINER = /^(?:sets?|kits?|bundles?)$/;
+const LINK = /^(?:for|with|without|under|below|over|around|from|by|at)$/;
+// What a product is sold with or for: "Water Bottle Brush" is a brush.
+const PART = /^(?:mats?|books?|bags?|brush|brushes|bulbs?|racks?|lids?|straws?|filters?|refills?|parts?|carriers?|organi[sz]ers?|cloths?|caps?|legs?|shades?|hooks?|mounts?|toppers?|runners?|stickers?|posters?)$/;
+
+const words = text => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+const describes = word => DESCRIPTORS.has(word) || /^\p{N}/u.test(word);
+const trimEnd = list => {
+  let end = list.length;
+  while (end && describes(list[end - 1])) end--;
+  return list.slice(0, end);
+};
+
+// The words before "for ...", "with ..." or "in black". "In" alone can be part of a name ("plug in light").
+function mainPhrase(list) {
+  let start = 0;
+  while (start < list.length && (LINK.test(list[start]) || list[start] === 'of' || list[start] === 'in')) start++;
+  const rest = list.slice(start);
+  const cut = rest.findIndex((w, i) => LINK.test(w) || (w === 'in' && (i + 1 === rest.length || describes(rest[i + 1]))));
+  return trimEnd(cut < 0 ? rest : rest.slice(0, cut));
+}
+
+// "Set of 4 plates" is about plates.
+const withoutCount = text => text.replace(/\b(?:sets?|packs?|pairs?) of\b(?:\s+\d+)?/gi, ' ');
+
+function requestedProduct(query) {
+  if (typeof query !== 'string') return null;
+  let phrase = mainPhrase(words(withoutCount(query.slice(0, MAX_TEXT))).filter(w => !FILLER.has(w)));
+  const container = phrase.length > 1 && CONTAINER.test(phrase.at(-1));
+  if (container) phrase = trimEnd(phrase.slice(0, -1));
+  return phrase.length && !GENERIC.has(phrase.at(-1)) ? { phrase, container } : null;
+}
+
+// Separators usually set a brand, color or feature apart from the name: "Desk Lamp - Black | Brand".
+const parts = text => withoutCount(text.slice(0, MAX_TEXT)).split(/[,;:|()[\]/&]|\s[-–—]\s/)
+  .map(part => mainPhrase(words(part))).filter(part => part.length);
+
+function isProduct(phrase, listed) {
+  const name = CONTAINER.test(listed.at(-1)) ? trimEnd(listed.slice(0, -1)) : listed;
+  if (!name.length || accessoryOnly(phrase, listed)) return false;
+  if (same(name.at(-1), phrase.at(-1)) || sameProductPhrase(phrase, name)) return true;
+  // "Water Bottle Wide Mouth": the last two words of the request, together, not followed by another product.
+  const pair = phrase.slice(-2);
+  return pair.length === 2 && !describes(pair[0]) && name.some((w, i) => same(w, pair[0]) &&
+    i + 1 < name.length && same(name[i + 1], pair[1]) && !(name[i + 2] && PART.test(name[i + 2])));
+}
+
+function namesRequestedProduct(query, row) {
+  const request = requestedProduct(query);
+  const title = row?.title || row?.name || row?.canonical_title;
+  if (!request || typeof title !== 'string') return false;
+  const titleWords = words(title.slice(0, MAX_TEXT));
+  if (request.container && !titleWords.some(w => CONTAINER.test(w))) return false;
+  return parts(title).some(part => isProduct(request.phrase, part));
+}
+
+module.exports = { namesRequestedProduct };

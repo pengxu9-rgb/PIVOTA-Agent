@@ -24,6 +24,7 @@ nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
 
 const policyPath = require.resolve('../src/findProductsMulti/policy');
 const { applyFindProductsMultiPolicy, buildFindProductsMultiContext } = require(policyPath);
+const { namesRequestedProduct } = require('../src/services/requestedProduct');
 server.on('request', require('../src/server'));
 test.afterEach(() => nock.cleanAll());
 test.after(() => {
@@ -80,10 +81,43 @@ test('no matching product, or no product named, still gets the question alone', 
   }
 });
 
-test('gift and mission requests are unchanged', async () => {
-  for (const query of ['best gift', 'gift ideas', 'what should i buy']) {
-    const { intent, out } = await decide(query, [row('Gift Card'), row('Gift Box Candle', 1)]);
-    assert.ok(['gift', 'mission'].includes(intent.query_class));
+test('a color, a size or a place in the request is not the product', async () => {
+  const other = ['Phone Case Black', 'Black Dress', 'Office Chair Cushion', 'Coffee Table Book', 'Travel Pillow Large',
+    'Kitchen Knife', 'Doll House Toy Set', 'Down Jacket'];
+  for (const [query, wanted] of [['yoga mat black', 'Premium Yoga Mat 6mm'], ['desk lamp in black', 'LED Desk Lamp'],
+    ['picture frame in black', 'Wood Picture Frame 8x10'], ['lamp for office', 'LED Desk Lamp'],
+    ['storage box large', 'Storage Box Set'], ['timer for kitchen', 'Digital Timer'],
+    ['headphones wireless', 'Bluetooth Headphones'], ['table', 'Oak Dining Table'], ['phone', 'Android Phone 128GB']]) {
+    const { out } = await decide(query, [...other, wanted].map((t, i) => row(t, i)));
+    assertAsked(out, [wanted]);
+  }
+  for (const query of ['something black', 'black', 'something for the office', 'recommend something good']) {
+    const { out } = await decide(query, [...other, 'Good Genes Serum'].map((t, i) => row(t, i)));
+    assertAsked(out, []);
+  }
+});
+
+test('a listing is kept only when it is that kind of product', () => {
+  for (const [query, title] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
+    ['water bottle', 'Water Bottle Wide Mouth'], ['tv stand', 'TV Stand for 65 Inch TVs'],
+    ['plug in night light', 'Plug In Night Light'], ['desk', 'Standing Desk, Adjustable Height'],
+    ['vase', 'Glass Vase in Blue'], ['knife set', 'Chef Knife Set'], ['orange juice', 'Orange Juice 1L'],
+    ['i need a tent please', '2-Person Tent']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['coffee table', 'Coffee Table Book'], ['yoga mat', 'Yoga Mat Bag'],
+    ['sofa', 'Sofa Cover'], ['desk lamp', 'Bulb for Desk Lamp'], ['laptop', 'Laptop Stand Aluminum'],
+    ['knife set', 'Doll House Toy Set'], ['knife set', 'Bread Knife'], ['rug 5x7', '5x7 Picture Frame'],
+    ['gift for him', 'Birthday Gift'], ['cell phone', 'Cell Phone Stand Black'], ['new products', 'New Balance Shoes'], ['', 'Desk Lamp']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
+});
+
+test('gift, mission and scenario requests are unchanged', async () => {
+  for (const query of ['best gift', 'gift ideas', 'what should i buy', 'water bottle for travel']) {
+    const { intent, out } = await decide(query, [row('Gift Card'), row('Steel Water Bottle', 1)]);
+    assert.ok(['gift', 'mission', 'scenario'].includes(intent.query_class));
     assert.deepEqual(out.products, []);
   }
 });

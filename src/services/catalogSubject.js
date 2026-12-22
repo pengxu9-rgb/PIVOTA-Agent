@@ -56,4 +56,10 @@ function subjectMatch(query, title) {
   return false;
 }
 
-module.exports = { same, accessoryOnly, subjectMatch };
+// Do both end in the same product, or in two names for it ("couch" and "leather sofa")?
+function sameProductPhrase(a, b) {
+  const endsWith = (words, phrase) => phraseAt(words, phrase, words.length - phrase.length);
+  return groups.some(group => group.some(p => endsWith(a, p)) && group.some(p => endsWith(b, p)));
+}
+
+module.exports = { same, accessoryOnly, subjectMatch, sameProductPhrase };
