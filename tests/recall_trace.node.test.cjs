@@ -9,7 +9,7 @@ const { groupOf, pick, queriesFor, sample, toKnown } = require('../scripts/recal
 
 const base = 'https://recall-origin.example';
 Object.assign(process.env, { NODE_ENV: 'test', AURORA_BFF_USE_MOCK: 'true', LOG_LEVEL: 'silent',
-  PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'fixture', SEARCH_BUDGET_REQUIRE_MARKER: '1' });
+  PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'fixture', AURORA_GIT_SHA: '0123456789abcdef', SEARCH_BUDGET_REQUIRE_MARKER: '1' });
 delete process.env.DATABASE_URL;
 delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
 const { boot, deeper, measure, parseRuns, probe, report } = require('../scripts/recall-trace/trace.cjs');
@@ -168,6 +168,7 @@ test('real searches through both doors: each miss is named, and nothing else is 
   await assert.rejects(fetch('http://203.0.113.9/', { signal: AbortSignal.timeout(2000) }));
   nock.activate();
   const summary = report(ctx, products, rows, { SEARCH_X: '1', FPM_API_KEY: 'hidden', HOME: '/x' });
+  assert.equal(summary.gateway_commit, '0123456789ab');
   assert.deepEqual(summary.refused, { writes: 0, network: 2, hosts: { '203.0.113.9': 2 } });
   assert.deepEqual(summary.flags, { FPM_API_KEY: '(set)', SEARCH_X: '1' });
   assert.equal(process.env.FIND_PRODUCTS_MULTI_LLM_ENABLED, 'false');

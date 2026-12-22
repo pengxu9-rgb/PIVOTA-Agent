@@ -59,6 +59,7 @@ async function ask(ctx, door, query, page_size, market) {
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       ...(door === 'partner' && ctx.agentKey ? { 'x-api-key': ctx.agentKey } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_catalog', arguments: { query, market, page_size } } }) });
+  ctx.commit ||= response.headers.get('x-service-commit');
   const text = await response.text();
   const body = JSON.parse(text.startsWith('{') ? text : text.split('\n').filter(l => l.startsWith('data:')).pop().slice(5));
   if (body.error) return { error: String(body.error.data?.code || body.error.code || body.error) };
@@ -147,7 +148,7 @@ async function measure(ctx, products, { runs = parseRuns(), kinds, pause = 250, 
 
 function report(ctx, products, rows, env = process.env) {
   const count = (list, f) => list.reduce((o, x) => ({ ...o, [f(x)]: (o[f(x)] || 0) + 1 }), {});
-  return { event: 'recall_trace_summary', products: products.length, by_group: count(products, p => p.group), by_source: count(products, p => p.source),
+  return { event: 'recall_trace_summary', gateway_commit: ctx.commit || 'unknown', products: products.length, by_group: count(products, p => p.group), by_source: count(products, p => p.source),
     searches: rows.length, table: summarize(rows), stages: STAGES, refused: ctx.observer.refused,
     flags: Object.fromEntries(Object.entries(env).filter(([k]) => FLAG.test(k)).map(([k, v]) => [k, SECRETISH.test(k) ? '(set)' : v]).sort()) };
 }

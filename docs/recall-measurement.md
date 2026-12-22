@@ -21,7 +21,7 @@ Then in the backend:
 python scripts/ops/search_recall_trace.py --set set.jsonl --rows rows.jsonl
 ```
 
-- **Settings.** Search flags decide the result, so use the live service's environment. The summary prints the search flags it ran with. A run with other flags says nothing about production.
+- **Settings.** Search flags decide the result, so use the live service's environment. The summary prints the search flags it ran with. A run with other flags says nothing about production. It also prints `gateway_commit`: compare two runs only when you know which version each one measured.
 - **Key.** In production, the partner door needs `RECALL_TRACE_AGENT_KEY`. The public door needs none.
 - **Doors and page sizes.** The default is `--runs partner:20,partner:5,public:20`. A page of 5 matters because the clarify rule needs 6 rows, so an exploratory query with a small page can come back empty.
 - **Pace.** Searches run one at a time, 250 ms apart. `--max-minutes` stops a run and marks its summary `"complete": false`.
@@ -70,6 +70,14 @@ A miss is named by the last place the product appeared.
 | `after_policy`, `door` | Dropped after the policy step, or by the public door |
 
 `reworded` on a row is the query the backend was sent when it differs from the one searched.
+
+## Questions for the first run
+
+These come from reading the code. None has been measured, and none should be fixed until a run shows how much it matters.
+
+- **Title search and "outfit".** The gateway adds "outfit" to clothing and shoe queries. The backend's title search needs every main word in the product title, so it can't match those queries. Title search is off by default (`AGENT_EXTERNAL_SEED_TITLE_PROBE_ENABLED`). Replay the backend misses with it off and on, and compare rows with and without `reworded`.
+- **Settings the backend never sees.** The gateway sends `fast_mode` and `allow_stale_cache` only in the URL, but `POST /agent/v2/products/search` reads them from the body, so it uses its own defaults. Replay with `--override '{"fast_mode": true, "allow_stale_cache": false}'` and compare.
+- **Small pages.** Compare `partner:5` with `partner:20`. The gap in `clarify` is the cost of the 6-row minimum.
 
 ## Limits
 
