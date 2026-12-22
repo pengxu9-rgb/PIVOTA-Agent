@@ -6,8 +6,8 @@
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
-const { createObserver, fenceNetwork, positionIn, target, watchDatabase, watchHttp, watchPolicy } = require('./observe.cjs');
-const { STAGES, classify, summarize } = require('./classify.cjs');
+const { addressOf, createObserver, fenceNetwork, positionIn, target, watchDatabase, watchHttp, watchPolicy } = require('./observe.cjs');
+const { STAGES, classify, summarize, verdict } = require('./classify.cjs');
 
 const DOORS = { partner: '/mcp', public: '/public/mcp' };
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -31,26 +31,37 @@ function settings(env) {
     CONFIRMATION_SECRET: env.CONFIRMATION_SECRET || secret(), PAYMENT_WEBHOOK_SECRET: env.PAYMENT_WEBHOOK_SECRET || secret() };
 }
 
-const hostOf = value => { try { return new URL(value).hostname.toLowerCase(); } catch { return null; } };
+const PROXY = /^(?:npm_config_)?(?:(?:https?|all|no|grpc|wss?|socks5?|ftp)_)?proxy$/i;
 const FLAG = /^(?:FPM_|FIND_PRODUCTS|SEARCH_|MCP_GENERAL|MCP_FEDERATED|RECALL_|PIVOT_BEAUTY|CANONICAL_|SHOPPING_|PUBLIC_READ_FIRST|SHOPIFY_GLOBAL_CATALOG)/;
 const SECRETISH = /KEY|SECRET|TOKEN|PASSWORD|URL|AGENT_IDS|HOSTS/;
 
 async function boot(env = process.env) {
   if (!env.PIVOTA_API_BASE) throw new Error('PIVOTA_API_BASE is required');
+  // A proxy would answer for hosts the gate never sees. The gate refuses one
+  // too; clearing the settings lets the backend be reached directly.
+  for (const name of Object.keys(env)) if (PROXY.test(name)) delete env[name];
   Object.assign(env, settings(env));
   const observer = createObserver(), undo = [];
-  const allowed = new Set(['localhost', '127.0.0.1', '::1', hostOf(env.PIVOTA_API_BASE), env.DATABASE_URL && hostOf(env.DATABASE_URL)].filter(Boolean));
-  undo.push(fenceNetwork(observer, () => allowed));
-  const pg = require('pg');
-  undo.push(watchDatabase(pg, observer));
+  const pg = require('pg'), backend = new URL(env.PIVOTA_API_BASE);
+  const allowed = new Set([addressOf(backend.hostname, backend.port || (backend.protocol === 'https:' ? 443 : 80))]);
+  if (env.DATABASE_URL) {
+    const { host, port } = new pg.Client({ connectionString: env.DATABASE_URL });
+    allowed.add(addressOf(host.startsWith('/') ? `${host}/.s.PGSQL.${port}` : host, port));
+  }
+  undo.push(fenceNetwork(observer, allowed), watchDatabase(pg, observer));
+  const query = env.DATABASE_URL ? require('../../src/db').query : null;
+  if (query && (await query('SHOW default_transaction_read_only')).rows[0]?.default_transaction_read_only !== 'on') {
+    throw new Error('the database session is not read-only');
+  }
   watchPolicy(require('../../src/findProductsMulti/policy'), observer);
   watchHttp(require('axios'), observer, { backend: env.PIVOTA_API_BASE.replace(/\/+$/, ''), self: () => env.SELF_INVOKE_BASE });
   const app = require('../../src/server');
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   env.SELF_INVOKE_BASE = 'http://127.0.0.1:' + server.address().port;
+  allowed.add(addressOf('127.0.0.1', server.address().port));
   return { observer, base: env.SELF_INVOKE_BASE, adminKey: env.ADMIN_API_KEY, agentKey: env.RECALL_TRACE_AGENT_KEY,
-    query: env.DATABASE_URL ? require('../../src/db').query : null,
+    query,
     async close() { server.close(); server.closeAllConnections(); for (const f of undo) f(); } };
 }
 
@@ -118,7 +129,7 @@ async function traceOne(ctx, product, kind, run, { market = 'US', deep = true } 
   let answer;
   try { answer = await ask(ctx, run.door, query, run.page_size, market); }
   catch (error) { answer = { error: error.name === 'TimeoutError' ? 'timeout' : String(error.code || error.message).slice(0, 60) }; }
-  const steps = ctx.observer.stop();
+  const { steps, guard } = ctx.observer.stop();
   const ms = Date.now() - started;
   const products = answer.products || [], rank = positionIn(products, target(product));
   const known = { held: product.held, servable: product.servable, steps, final: { rank, returned: products.length, error: answer.error } };
@@ -129,7 +140,7 @@ async function traceOne(ctx, product, kind, run, { market = 'US', deep = true } 
   if (deep && stage === 'not_recalled' && ctx.query) stage = classify({ ...known, probe: depth = await probe(ctx, steps, product) });
   const sent = steps.map(s => s.request?.body?.query).find(q => q && q !== query);
   return { product: product.id, group: product.group, source: product.source, kind, query, ...(sent ? { reworded: sent } : {}), door: run.door, page_size: run.page_size,
-    stage, rank, returned: products.length, ms, ...(answer.error ? { error: answer.error } : {}), ...(diagnosis ? { diagnosis } : {}),
+    ...verdict(stage, guard), rank, returned: products.length, ms, ...(answer.error ? { error: answer.error } : {}), ...(guard ? { guard } : {}), ...(diagnosis ? { diagnosis } : {}),
     ...(depth ? { probe: depth } : {}), steps: steps.map(({ statement, ...s }) => s) };
 }
 
@@ -174,7 +185,7 @@ async function main(argv) {
           rows.push(row);
           write(JSON.stringify(row));
           // A bad key or address fails every search the same way.
-          if (rows.length === 10 && rows.every(r => r.stage === 'error')) throw new Error('the first 10 searches all failed: ' + row.error);
+          if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed: ' + row.error);
           if (Date.now() > stopAt) throw late;
         } });
     } catch (error) { if (error !== late) throw error; }

@@ -36,15 +36,33 @@ const positionIn = (rows, is) => (Array.isArray(rows) ? rows.findIndex(is) + 1 :
 
 function createObserver() {
   let current = null;
+  const refused = { writes: 0, network: 0, hosts: {} };
   return {
-    refused: { writes: 0, network: 0, hosts: {} },
-    start(product) { current = { is: target(product), steps: [] }; },
-    stop() { const steps = current?.steps || []; current = null; return steps; },
+    refused,
+    start(product) {
+      // A lane that keeps failing stops trying, so an earlier refusal can shape a later search.
+      current = { is: target(product), steps: [], guard: { hosts: [], statements: 0, earlier: refused.network > 0 } };
+    },
+    stop() {
+      const { steps = [], guard } = current || {};
+      current = null;
+      return { steps, guard: guard && (guard.hosts.length || guard.statements || guard.earlier) ? guard : null };
+    },
     active: () => Boolean(current),
     add(step, rows, extra = {}) {
       if (!current) return;
       current.steps.push({ step, rows: Array.isArray(rows) ? rows.length : null,
         position: positionIn(rows, current.is), ...extra });
+    },
+    refuseHost(address) {
+      refused.network++;
+      refused.hosts[address] = (refused.hosts[address] || 0) + 1;
+      if (current && !current.guard.hosts.includes(address)) current.guard.hosts.push(address);
+    },
+    // A plain write returns no rows, so search loses nothing by it. Anything else might have.
+    refuseStatement(sql) {
+      refused.writes++;
+      if (current && (!/^\s*(?:insert|update|delete)\b/i.test(sql) || /\breturning\b/i.test(sql))) current.guard.statements++;
     },
   };
 }
@@ -64,30 +82,41 @@ function sourceOf(sql) {
   return best?.name;
 }
 
-// Reads only. A data change inside WITH counts as a write.
+// Reads only. A data change inside WITH counts as a write. The only settings a
+// statement may change are timeouts, so nothing can lift the read-only mode.
+const TIMEOUT = '(?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout)';
+const SESSION = new RegExp(`^(?:show\\s|commit\\b|rollback\\b|(?:begin|start\\s+transaction)\\b(?![\\s\\S]*\\bwrite\\b)|reset\\s+${TIMEOUT}\\s*;?$|set\\s+(?:local\\s+|session\\s+)?${TIMEOUT}\\s*(?:=|to\\b))`, 'i');
 function isRead(sql) {
-  const text = String(sql).replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/'(?:[^']|'')*'/g, "''").trim();
-  return /^(?:select|with|show|set|reset|begin|commit|rollback|discard)\b/i.test(text) &&
-    !/\b(?:insert\s+into|delete\s+from|merge\s+into|truncate|copy|alter|create|drop|grant|nextval|setval)\b/i.test(text) &&
+  // One pass, so a comment mark inside a string is not taken for a comment.
+  const text = String(sql).replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g,
+    m => (m[0] === "'" ? "''" : m[0] === '"' ? m : ' ')).trim();
+  if (/;\s*\S/.test(text)) return false;
+  if (!/^(?:select|with)\b/i.test(text)) return SESSION.test(text);
+  return !/\b(?:into|delete\s+from|truncate|copy|alter|create|drop|grant)\b/i.test(text) &&
+    !/\b(?:nextval|setval|set_config|pg_notify|pg_(?:try_)?advisory\w*|pg_(?:cancel|terminate)_backend|dblink\w*|lo_\w+)\b/i.test(text) &&
     !/\bupdate\s+(?:only\s+)?[\w."]+\s+(?:as\s+\w+\s+|\w+\s+)?set\b/i.test(text) &&
-    !/\bfor\s+(?:no\s+key\s+)?update\b/i.test(text) && !/;\s*\S/.test(text) &&
-    !/^(?:set|begin)\b[\s\S]*read\s+write/i.test(text) && !/^(?:set|reset)\b[\s\S]*read_only/i.test(text);
+    !/\bfor\s+(?:no\s+key\s+update|update|key\s+share|share)\b/i.test(text);
 }
 
 function watchDatabase(pg, observer) {
-  const real = pg.Client.prototype.query, primed = new WeakSet();
+  const real = pg.Client.prototype.query, connect = pg.Client.prototype.connect;
+  // The server refuses writes too, should one get past isRead. Asked for while
+  // connecting, so RESET ALL returns to it and it never outlives the connection.
+  pg.Client.prototype.connect = function (...args) {
+    const how = this.connectionParameters;
+    how.options = [how.options, '-c default_transaction_read_only=on'].filter(Boolean).join(' ');
+    return connect.apply(this, args);
+  };
   pg.Client.prototype.query = function (config, values, callback) {
     const sql = typeof config === 'string' ? config : config?.text;
     if (typeof sql !== 'string' || typeof config?.submit === 'function') {
-      observer.refused.writes++;
+      observer.refuseStatement('');
       throw new Error('recall trace: only plain statements are allowed');
     }
-    // The server refuses writes too, should one get past isRead.
-    if (!primed.has(this)) { primed.add(this); real.call(this, 'SET default_transaction_read_only = on').catch(() => {}); }
     const params = typeof values === 'function' ? undefined : values ?? config.values;
     const done = [callback, values].find(f => typeof f === 'function') || config.callback;
     if (!isRead(sql)) {
-      observer.refused.writes++;
+      observer.refuseStatement(sql);
       const empty = { rows: [], rowCount: 0, fields: [], command: '' };
       if (done) { process.nextTick(done, null, empty); return undefined; }
       return Promise.resolve(empty);
@@ -106,7 +135,7 @@ function watchDatabase(pg, observer) {
     sent.then(result => seen(null, result), error => seen(error));
     return sent;
   };
-  return () => { pg.Client.prototype.query = real; };
+  return () => { Object.assign(pg.Client.prototype, { query: real, connect }); };
 }
 
 function watchHttp(axios, observer, { backend, self }) {
@@ -155,16 +184,21 @@ function watchPolicy(policy, observer) {
   };
 }
 
-// One gate for every outgoing connection, whichever client opens it.
+// Where a connection goes: host:port, or the path of a local socket.
+const addressOf = (host, port) => (String(host).startsWith('/') ? String(host)
+  : String(host || 'localhost').toLowerCase().replace(/^\[|\]$/g, '') + ':' + Number(port));
+
+// One gate for every outgoing connection, whichever client opens it. The port
+// counts: a proxy on this machine would otherwise carry a call anywhere.
 function fenceNetwork(observer, allowed) {
   const real = net.Socket.prototype.connect;
   net.Socket.prototype.connect = function (...args) {
     const first = Array.isArray(args[0]) ? args[0][0] : args[0];
-    const host = typeof first === 'object' ? first?.path ? null : first?.host || 'localhost'
-      : typeof first === 'number' || /^\d+$/.test(first) ? typeof args[1] === 'string' ? args[1] : 'localhost' : null;
-    if (host !== null && !allowed().has(String(host).toLowerCase())) {
-      observer.refused.network++;
-      observer.refused.hosts[host] = (observer.refused.hosts[host] || 0) + 1;
+    const to = first && typeof first === 'object' ? first
+      : /^\d+$/.test(first) ? { port: first, host: typeof args[1] === 'string' ? args[1] : '' } : { path: String(first) };
+    const address = to.path ? String(to.path) : addressOf(to.host, to.port);
+    if (!allowed.has(address)) {
+      observer.refuseHost(address);
       process.nextTick(() => this.destroy(Object.assign(new Error('recall trace: host not allowed'), { code: 'ECONNREFUSED' })));
       return this;
     }
@@ -173,4 +207,4 @@ function fenceNetwork(observer, allowed) {
   return () => { net.Socket.prototype.connect = real; };
 }
 
-module.exports = { createObserver, fenceNetwork, isRead, pageOf, positionIn, sourceOf, target, watchDatabase, watchHttp, watchPolicy };
+module.exports = { addressOf, createObserver, fenceNetwork, isRead, pageOf, positionIn, sourceOf, target, watchDatabase, watchHttp, watchPolicy };

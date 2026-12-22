@@ -2,9 +2,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const http = require('node:http');
 const nock = require('nock');
-const { createObserver, isRead, pageOf, sourceOf, target, watchDatabase } = require('../scripts/recall-trace/observe.cjs');
-const { STAGES, classify, summarize } = require('../scripts/recall-trace/classify.cjs');
+const { addressOf, createObserver, fenceNetwork, isRead, pageOf, sourceOf, target, watchDatabase } = require('../scripts/recall-trace/observe.cjs');
+const { STAGES, classify, summarize, verdict } = require('../scripts/recall-trace/classify.cjs');
 const { groupOf, pick, queriesFor, sample, toKnown } = require('../scripts/recall-trace/known-products.cjs');
 
 const base = 'https://recall-origin.example';
@@ -19,21 +20,27 @@ const named = (steps, more = {}) => classify({ steps, final: { rank: 0, returned
 
 test('only plain reads are allowed through', () => {
   for (const sql of ['SELECT 1', '-- note\nselect * from a', 'WITH x AS (SELECT 1) SELECT * FROM x', 'BEGIN', 'COMMIT', 'ROLLBACK',
-    "SET LOCAL statement_timeout = '900ms'", "SELECT 'delete from a' AS words", 'SELECT updated_at, set_name FROM a;']) assert.equal(isRead(sql), true, sql);
+    "SET LOCAL statement_timeout = '900ms'", 'SET statement_timeout = 900', 'RESET statement_timeout', 'SHOW client_connection_check_interval',
+    'BEGIN ISOLATION LEVEL SERIALIZABLE', "SELECT 'it''s -- not a comment' AS a", "SELECT 'delete from a' AS words", 'SELECT updated_at, set_name FROM a;']) assert.equal(isRead(sql), true, sql);
   for (const sql of ['INSERT INTO a VALUES (1)', 'UPDATE a SET b = 1', 'DELETE FROM a', 'WITH x AS (DELETE FROM a RETURNING *) SELECT * FROM x',
     'WITH x AS (UPDATE a SET b = 1 RETURNING *) SELECT * FROM x', 'with x as (update public.a as t set b = 1 returning *) select 1',
     'WITH x AS (INSERT INTO a VALUES (1) RETURNING *) SELECT 1', 'SELECT * FROM a FOR UPDATE', "SELECT nextval('s')", 'TRUNCATE a', 'CREATE TABLE a (b int)',
-    'SELECT 1; DELETE FROM a', 'BEGIN READ WRITE', 'SET default_transaction_read_only = off', 'RESET default_transaction_read_only']) assert.equal(isRead(sql), false, sql);
+    'SELECT 1; DELETE FROM a', 'BEGIN READ WRITE', 'SET default_transaction_read_only = off', 'RESET default_transaction_read_only',
+    'DISCARD ALL', 'RESET ALL', "SELECT set_config('default_transaction_read_only', 'off', false)", 'SELECT "set_config"(\'a\', \'b\', true)',
+    'SELECT * INTO copied FROM a', 'SET TRANSACTION READ WRITE', 'SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE', 'SET ROLE admin',
+    'START TRANSACTION READ WRITE', "SELECT '--'; DELETE FROM a", "SELECT '--', nextval('s')", 'SELECT pg_advisory_lock(1)', 'SELECT * FROM a FOR SHARE']) assert.equal(isRead(sql), false, sql);
 });
 
-test('a write is answered as empty and never sent; the session is set to refuse writes', async () => {
+test('a write is answered as empty and never sent; every connection asks to be read-only', async () => {
   const sent = [];
-  class Client { query(config, values, callback) {
+  class Client { connectionParameters = { options: '-c a=1' }; connect() { sent.push(this.connectionParameters.options); }
+  query(config, values, callback) {
     sent.push(config.text || config);
     const done = callback || values;
     return typeof done === 'function' ? done(null, { rows: [{ product_id: 'p1' }] }) : Promise.resolve({ rows: [{ product_id: 'p1' }] });
   } }
   const observer = createObserver(), undo = watchDatabase({ Client }, observer), db = new Client();
+  db.connect();
   observer.start({ ids: ['p1'] });
   assert.deepEqual((await db.query('DELETE FROM external_product_seeds')).rows, []);
   await db.query('SELECT * FROM external_product_seeds LIMIT $1', [5]);
@@ -41,10 +48,10 @@ test('a write is answered as empty and never sent; the session is set to refuse 
   await db.query('SELECT * FROM merchant_stores');
   assert.throws(() => db.query({ submit() {}, text: 'SELECT 1' }));
   undo();
-  assert.deepEqual(sent, ['SET default_transaction_read_only = on', 'SELECT * FROM external_product_seeds LIMIT $1',
+  assert.deepEqual(sent, ['-c a=1 -c default_transaction_read_only=on', 'SELECT * FROM external_product_seeds LIMIT $1',
     'SELECT * FROM products_cache LIMIT $1', 'SELECT * FROM merchant_stores']);
   assert.equal(observer.refused.writes, 2);
-  assert.deepEqual(observer.stop().map(s => [s.step, s.rows, s.position]), [['read:listings', 1, 1], ['read:connected', 1, 1]]);
+  assert.deepEqual(observer.stop().steps.map(s => [s.step, s.rows, s.position]), [['read:listings', 1, 1], ['read:connected', 1, 1]]);
 });
 
 test('a statement is named by the table it lists, not by one it looks something up in', () => {
@@ -84,6 +91,7 @@ test('each stage is named by the last place the product appeared', () => {
     door: named([hit, at('gateway', 3)]),
     found: classify({ steps: [], final: { rank: 2 } }),
     error: classify({ steps: [at('gateway', 3)], final: { rank: 0, error: 'timeout' } }),
+    inconclusive: verdict('backend', { hosts: ['x:1'] }).stage,
   };
   for (const [stage, got] of Object.entries(cases)) assert.equal(got, stage);
   assert.deepEqual(Object.keys(cases).sort(), Object.keys(STAGES).sort());
@@ -97,6 +105,43 @@ test('each stage is named by the last place the product appeared', () => {
   // Read after all: whether it may be shown is not what lost it.
   assert.equal(named([hit], { servable: false }), 'lane_filter');
   assert.equal(named([at('backend', 0, { status: 503 })]), 'timeout');
+});
+
+test('a miss is not blamed on search when our guard refused something it asked for', () => {
+  const observer = createObserver(), product = { ids: ['p'] };
+  const during = act => { observer.start(product); act(); return observer.stop().guard; };
+  assert.equal(during(() => {}), null);
+  // A plain write gives search nothing back. One that returns rows, or a refused read, might have.
+  assert.equal(during(() => observer.refuseStatement('INSERT INTO logs VALUES (1)')), null);
+  assert.equal(during(() => observer.refuseStatement('UPDATE a SET b = 1 RETURNING *')).statements, 1);
+  assert.equal(during(() => observer.refuseStatement('SELECT * FROM a FOR UPDATE')).statements, 1);
+  assert.deepEqual(during(() => { observer.refuseHost('x:1'); observer.refuseHost('x:1'); }), { hosts: ['x:1'], statements: 0, earlier: false });
+  // The lane may have stopped trying since.
+  assert.deepEqual(during(() => {}), { hosts: [], statements: 0, earlier: true });
+  assert.deepEqual(observer.refused, { writes: 3, network: 2, hosts: { 'x:1': 2 } });
+  const guard = { hosts: ['x:1'] };
+  assert.deepEqual(verdict('no_match', guard), { stage: 'inconclusive', seen_as: 'no_match' });
+  for (const [stage, g] of [['found', guard], ['not_held', guard], ['no_match', null]]) assert.deepEqual(verdict(stage, g), { stage });
+  const [all] = summarize([{ door: 'partner', page_size: 20, kind: 'title', group: 'other', rank: 0, returned: 0, guard, ...verdict('no_match', guard) }]);
+  assert.deepEqual([all.guarded, all.stages, all.seen_as], [1, { inconclusive: 1 }, { no_match: 1 }]);
+});
+
+test('the gate goes by address and port, and covers local sockets', async t => {
+  assert.deepEqual([addressOf('API.Example', '443'), addressOf('[::1]', 5), addressOf('', 5), addressOf('/run/db/.s.PGSQL.5432', 5432)],
+    ['api.example:443', '::1:5', 'localhost:5', '/run/db/.s.PGSQL.5432']);
+  const net = require('node:net'), observer = createObserver();
+  const server = net.createServer(s => s.end()).listen(0, '127.0.0.1');
+  await new Promise(done => server.once('listening', done));
+  const { port } = server.address(), undo = fenceNetwork(observer, new Set(['127.0.0.1:' + port, '/tmp/allowed.sock']));
+  t.after(() => { undo(); server.close(); });
+  const dial = (...to) => new Promise(done => { const s = net.connect(...to); s.once('connect', () => { s.destroy(); done('open'); }); s.once('error', e => done(e.message)); });
+  assert.equal(await dial(port, '127.0.0.1'), 'open');
+  assert.equal(await dial({ host: '127.0.0.1', port }), 'open');
+  for (const to of [[port + 1, '127.0.0.1'], [{ host: '127.0.0.1', port: port + 1 }], [port], ['/tmp/other.sock'], [{ path: '/tmp/other.sock' }]]) {
+    assert.equal(await dial(...to), 'recall trace: host not allowed', JSON.stringify(to));
+  }
+  assert.doesNotMatch(await dial('/tmp/allowed.sock'), /not allowed/);
+  assert.equal(observer.refused.network, 5);
 });
 
 test('a recall statement is read deeper only when its cut is a parameter of its own', () => {
@@ -141,13 +186,22 @@ test('the summary holds counts, never a product or a query', () => {
 });
 
 test('real searches through both doors: each miss is named, and nothing else is contacted', async t => {
+  // A proxy on this machine that answers for any host.
+  const carried = [], proxy = http.createServer((req, res) => { carried.push(req.url); res.end('{}'); }).on('connect', (req, s) => { carried.push(req.url); s.end(); });
+  await new Promise(done => proxy.listen(0, '127.0.0.1', done));
+  const via = 'http://127.0.0.1:' + proxy.address().port, names = ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'npm_config_proxy'];
+  for (const name of names) process.env[name] = via;
   const ctx = await boot();
+  t.after(() => proxy.close());
+  assert.deepEqual(names.filter(name => name in process.env), []);
   t.after(async () => { nock.cleanAll(); nock.enableNetConnect(); await ctx.close(); });
   const bodies = [];
   const product = i => ({ product_id: 'p' + i, merchant_id: 'external_seed', title: 'Steel Water Bottle ' + i, brand: 'Harbor', source: 'external_seed',
     price: 20, currency: 'USD', in_stock: true, canonical_url: 'https://shop.example/p/' + i, variants: [{ variant_id: 'v' + i, title: 'Default Title', price: 20, currency: 'USD' }] });
   nock(base).persist().post(/\/agent\/v2\/products\/search/).reply(200, (_uri, body) => {
     bodies.push(body);
+    // One search also asks somewhere else, and is refused.
+    if (/hiking/.test(body.query)) require('node:net').connect(81, '203.0.113.9').on('error', () => {});
     ctx.observer.add('read:listings', [], { statement: { sql: 'SELECT private', params: [] } });
     return { status: 'success', products: [...Array(24)].map((_, i) => product(i)), total: 24 };
   });
@@ -162,14 +216,22 @@ test('real searches through both doors: each miss is named, and nothing else is 
   assert.equal(rows[0].reworded, undefined);
   assert.ok(rows[0].steps.some(s => s.step === 'read:listings'));
   assert.equal(rows.some(r => r.steps.some(s => s.statement)), false, 'no statement leaves with a row');
+  const [boots, after] = await measure(ctx, [known(99, 'mountain hiking boots'), known(99, 'folding camp chair')], { runs: parseRuns('partner:20'), pause: 0 });
+  assert.deepEqual([boots.stage, boots.seen_as, boots.guard.hosts], ['inconclusive', 'backend', ['203.0.113.9:81']]);
+  assert.deepEqual([after.stage, after.guard], ['inconclusive', { hosts: [], statements: 0, earlier: true }]);
   // The gate is under every client: an unlisted host is refused before it is dialled.
   nock.restore();
   await assert.rejects(require('axios').get('http://203.0.113.9/', { timeout: 2000 }), { code: 'ECONNREFUSED' });
   await assert.rejects(fetch('http://203.0.113.9/', { signal: AbortSignal.timeout(2000) }));
+  // Set again behind our back, the proxy itself is refused.
+  for (const name of names) process.env[name] = via;
+  for (const scheme of ['http', 'https']) await assert.rejects(require('axios').get(scheme + '://203.0.113.9/', { timeout: 2000 }), { code: 'ECONNREFUSED' });
+  for (const name of names) delete process.env[name];
+  assert.deepEqual(carried, []);
   nock.activate();
   const summary = report(ctx, products, rows, { SEARCH_X: '1', FPM_API_KEY: 'hidden', HOME: '/x' });
   assert.equal(summary.gateway_commit, '0123456789ab');
-  assert.deepEqual(summary.refused, { writes: 0, network: 2, hosts: { '203.0.113.9': 2 } });
+  assert.deepEqual(summary.refused, { writes: 0, network: 5, hosts: { '203.0.113.9:81': 1, '203.0.113.9:80': 2, [via.slice(7)]: 2 } });
   assert.deepEqual(summary.flags, { FPM_API_KEY: '(set)', SEARCH_X: '1' });
   assert.equal(process.env.FIND_PRODUCTS_MULTI_LLM_ENABLED, 'false');
 });

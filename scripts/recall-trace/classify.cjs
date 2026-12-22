@@ -20,6 +20,7 @@ const STAGES = {
   clarify: 'Found, then replaced by a question',
   after_policy: 'Dropped after the policy step',
   door: 'Dropped by the public door',
+  inconclusive: 'Missed while our own guard was refusing something search asked for',
 };
 
 function classify({ held, servable, steps = [], final, diagnosis = null, probe = null }) {
@@ -51,6 +52,9 @@ function classify({ held, servable, steps = [], final, diagnosis = null, probe =
   return probe.position > 0 ? 'outside_batch' : probe.checked ? 'no_match' : 'not_recalled';
 }
 
+// A miss is not blamed on search when our own guard may have caused it.
+const verdict = (stage, guard) => (guard && stage !== 'found' && stage !== 'not_held' ? { stage: 'inconclusive', seen_as: stage } : { stage });
+
 const share = (n, of) => (of ? Math.round(1000 * n / of) / 10 : null);
 
 // Counts only, so it is safe for a job log.
@@ -59,13 +63,15 @@ function summarize(rows) {
   for (const r of rows) {
     for (const key of [[r.door, r.page_size, r.kind, 'all'], [r.door, r.page_size, r.kind, r.group]]) {
       const id = key.join('|');
-      if (!groups.has(id)) groups.set(id, { door: key[0], page_size: key[1], kind: key[2], group: key[3], searches: 0, top5: 0, on_page: 0, empty: 0, reworded: 0, stages: {} });
+      if (!groups.has(id)) groups.set(id, { door: key[0], page_size: key[1], kind: key[2], group: key[3], searches: 0, top5: 0, on_page: 0, empty: 0, reworded: 0, guarded: 0, stages: {}, seen_as: {} });
       const g = groups.get(id);
       g.searches++;
       if (r.rank > 0 && r.rank <= 5) g.top5++;
       if (r.rank > 0) g.on_page++;
       if (!r.returned) g.empty++;
       if (r.reworded) g.reworded++;
+      if (r.guard) g.guarded++;
+      if (r.seen_as) g.seen_as[r.seen_as] = (g.seen_as[r.seen_as] || 0) + 1;
       g.stages[r.stage] = (g.stages[r.stage] || 0) + 1;
     }
   }
@@ -73,4 +79,4 @@ function summarize(rows) {
     empty_pct: share(g.empty, g.searches), stages: Object.fromEntries(Object.entries(g.stages).sort((a, b) => b[1] - a[1])) }));
 }
 
-module.exports = { STAGES, classify, summarize };
+module.exports = { STAGES, classify, summarize, verdict };

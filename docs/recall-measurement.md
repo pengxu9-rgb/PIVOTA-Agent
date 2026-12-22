@@ -29,9 +29,12 @@ python scripts/ops/search_recall_trace.py --set set.jsonl --rows rows.jsonl
 
 ## What a run touches
 
-- **Database:** read-only. Anything that is not a plain read is refused before it is sent, and the session itself refuses writes.
-- **Network:** only this process, the backend and the database. Everything else is refused and counted under `refused`. Search paths that call another service therefore run without it.
-- **Backend logs:** the deployed backend records every search it answers, one decision and one exposure per product. The tracer sets `request_context.channel` to `recall-trace` on those calls. Leave that channel out of any demand report. The backend script writes nothing.
+**A run against the production backend is not read-only.** The deployed backend records every search it answers: one decision row, and one exposure row per product. A run of 300 products makes 2,000 or more searches. Approve it on that basis.
+
+- **Database:** read-only. **Use a database role that can only read.** The tool is the second line: it refuses anything but a plain read before sending it, asks for a read-only session on every connection, and won't start without one. Text rules can't recognise every function that writes.
+- **Network:** only this process, the backend and the database, each by exact address and port. Local sockets are refused too, except the database's own. Proxy settings are cleared at the start. Everything refused is counted under `refused`.
+- **Search paths that call another service** (partner catalogs, live store reads, Redis, Firestore) run without it. See `inconclusive`.
+- **Backend logs:** the tracer sets `request_context.channel` to `recall-trace` on the searches it causes. Leave that channel out of any demand report. The backend script writes nothing.
 - **Load:** a miss can cost one extra read of up to 5,000 rows, plus a few repeat searches for a beauty miss.
 
 ## The set
@@ -68,6 +71,9 @@ A miss is named by the last place the product appeared.
 | `policy` | Dropped by the policy step |
 | `clarify` | Found, then replaced by a question |
 | `after_policy`, `door` | Dropped after the policy step, or by the public door |
+| `inconclusive` | Missed while our own guard was refusing something. `seen_as` is the stage it would have had |
+
+**Inconclusive misses.** A lane that we refuse may have been the one to find the product. Lanes also stop trying after a few failures, so every miss after the first refused connection is marked, not only the ones with a refusal of their own. `guard` on a row lists what was refused during that search, and `earlier` means it happened before. If the refused hosts have nothing to do with search, read `seen_as` instead. A refused write that returns no rows doesn't count, because search gets nothing from it.
 
 `reworded` on a row is the query the backend was sent when it differs from the one searched.
 
