@@ -206,6 +206,13 @@ const SHOP_PAY_FAILED_CODES = [
 
 /** A2A, needs_payment_method / quoting -> failed: the buyer's card can never pay here. No token, no order. */
 const CARD_CANNOT_PAY_CODES = Object.freeze(['token_brand_unmeasured', 'mc_card_not_agentpay']);
+/**
+ * A2A, Mastercard Agent Pay: the card's setup or its token failed. Every write site is before the checkout's confirm
+ * (a2a_rail_worker.py: `_start_token`, `_token_answer`, `_fetch_mc_token`, `_approval_answer`, `_setup_answer`), some of
+ * them after the buyer approved. So "no order was placed" is true; never word these as if nothing was approved.
+ */
+const MC_SETUP_FAILED_CODES = Object.freeze(['mc_picker_mismatch', 'mc_approval_mismatch', 'mc_token_unreadable',
+  'mc_invalid_payment_method', 'mc_dtvc_charge_refused']);
 
 /** Terminal, nothing submitted to the store. */
 const FAILED_CODES = new Set([
@@ -229,6 +236,9 @@ const FAILED_CODES = new Set([
   // A2A: a card that can never pay here, ended before any token was asked for: neither Visa nor Mastercard
   // (`token_brand_unmeasured`), or a Mastercard without the setup this checkout needs (`mc_card_not_agentpay`).
   ...CARD_CANNOT_PAY_CODES,
+  // A2A: a Mastercard's setup failed, Mastercard was switched off mid-purchase, or its currency is not taken. Nothing
+  // was confirmed at the store on any of them.
+  ...MC_SETUP_FAILED_CODES, 'mc_checkout_disabled', 'token_currency_unmeasured',
   // An OPERATOR ended a held checkout after checking the provider's side: no order and no charge
   // (pivota-backend jobs/a2a_rail_operator.py). Its own wording below.
   'operator_confirmed_not_charged',
@@ -754,6 +764,12 @@ function outcomeFor(state, codes) {
       title: 'This card is ineligible', message: 'Choose another card for AgenPaz. No order was sent.' };
     if (segments.some((seg) => CARD_CANNOT_PAY_CODES.includes(seg))) return { ...NOT_SUBMITTED_COPY,
       title: "This card can't be used here", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.some((seg) => MC_SETUP_FAILED_CODES.includes(seg))) return { ...NOT_SUBMITTED_COPY,
+      title: "Your Mastercard couldn't be used", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.includes('mc_checkout_disabled')) return { ...NOT_SUBMITTED_COPY,
+      title: "Mastercard isn't available right now", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true };
+    if (segments.includes('token_currency_unmeasured')) return { ...NOT_SUBMITTED_COPY,
+      title: "This card can't pay in this currency", message: 'No order was placed. Go back to the chat for other options.' };
     if (segments.some(seg => ['token_refused', 'token_failed', 'token_method_unavailable', 'token_answer_unrecognised',
       'token_mismatch', 'checkout_card_unavailable', 'checkout_token_unavailable'].includes(seg))) return {
       ...NOT_SUBMITTED_COPY, title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.' };
