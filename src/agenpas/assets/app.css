@@ -388,6 +388,9 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   font-weight: 600;
   cursor: pointer;
 }
+.browser-note { margin: 4px 0 0; }
+.browser-forget { display: block; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.browser-forget:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .consent-check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .consent-error:empty { display: none; }
 .consent-error { margin-top: 10px; color: var(--stop); }

@@ -29,6 +29,7 @@ All read per request; no restart needed.
 | `AGENPAS_EMBED_HOSTED_PAGES` | off | Off: hosted pages open in a popup or a new tab. On: the page frames them (see below). |
 | `AGENPAS_COLLECT_SHIPPING` | off | Inside `AGENPAS_ENABLED`. On: when the purchase lacks a shipping address or email, the page asks for it (see "Shipping address"). Off: the page says "Go back to the chat to add your address", and the write route does not exist. |
 | `AGENPAS_CARD_PICKER_ENABLED` | off | Inside `AGENPAS_ENABLED`, and only while `AGENPAS_CONSENT_ENABLED` is on too (the approval terms come first; without them every waiting order would read "not available"). On: while the backend says an A2A purchase waits for the buyer's card (its `card_choice`, behind the backend's flag of the same name), the page shows the card it will pay with, lets the buyer pick another saved card and confirms it on Approve (see "Card choice"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. Turn it on together with the backend's flag on `web`, before the backend's worker. |
+| `AGENPAS_BROWSER_MEMORY_ENABLED` | off | Only while `AGENPAS_CARD_PICKER_ENABLED` is in effect, and only where the backend offers it (its flag of the same name; turn that one on first). On: the card step can remember the buyer's browser, so a card added through one assistant is there for the next (see "The remembered browser"). Off: no notice, no cookie, the consent body is as before; saved cards of a purchase already made for a browser still show only there. |
 | `AGENPAS_SHIP_TO_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: an A2A purchase's name and shipping address (the backend's `ship_to`, behind its flag of the same name) are shown wherever the buyer accepts the approval's terms or approves, and without them that step offers nothing (see "Ship to"). Off: the view has exactly its old members, whatever the backend sends. Turn the backend's flag on FIRST and this one off first: on alone, every A2A approval is blocked. |
 | `AGENPAS_CONSENT_ENABLED` | off | On: the card and approval screens can take the buyer's acceptance of Pivota's Terms of Service and Privacy Policy (`POST /agenpas/api/p/<id>/consent`), the API view gains a `consent` member, and `start_purchase` / `get_order` (and, with the Reap rail served, UCP `create_checkout`) each gain one sentence. Off: that route does not exist (the host guard refuses it exactly as before), the view has exactly its old members, and every description is byte-identical. See "Terms and privacy consent". |
 | `AGENPAS_INTERNAL_CONSENT_KEY` | none | The dedicated key (`X-Internal-Key`, at least 32 characters) the gateway presents on the backend's internal consent write. Separate from `AGENPAS_INTERNAL_READ_KEY`, which stays read-only. Missing or short: every consent write is unavailable (503; nothing recorded). |
@@ -353,6 +354,34 @@ is on the AgenPas page itself, so with consent on the `start_purchase` / `get_or
 minted link as `next_action.action_url` too, exactly as for a consent-gated step (see "Agent surfaces"). A returning
 buyer with a saved card has no earlier step to open the page from: without this, nothing told the agent to hand the
 link over (staging run-through 11-27).
+
+## The remembered browser
+
+`AGENPAS_BROWSER_MEMORY_ENABLED` (here and on the backend; `src/agenpas/browserMemory.js`). The payment partner knows a buyer
+per assistant, so one person with two assistants is two buyers there, and a card added through one cannot be added through
+the other in the same browser. With the flag on, the card step's terms carry a short notice, "This browser will remember your
+card, so it also works with your other AI assistants. Don't remember" (or "This browser remembers your card. Not you?").
+
+- **Accepting** posts `remember: true` beside the consent. The router makes a random 32-byte value (or takes the one this
+  browser has), sends the backend its SHA-256 as `browser_buyer`, and, once the backend says `browser: "linked"`, sets it as
+  `__Host-agenpaz_browser` (Secure, HttpOnly, SameSite=Strict, 180 days from the last use). The backend then makes that
+  purchase for the browser instead of the assistant. The value is never logged and never leaves the gateway. "Don't remember"
+  and "Not you?" post `remember: false`: nothing is linked, and the cookie is cleared.
+- **It never costs the buyer the step.** A purchase the backend's worker holds is tried five times over a few seconds; then, or
+  when the backend does not take it, the consent is recorded without the browser, as with the flag off.
+- **Who sees the cards.** The assistant holds the link too, so the link is no proof. A backend body for such a purchase names
+  its browser (`browser_buyer`) beside any saved card. The router checks it for every request, after the shared read: without
+  that browser's cookie the view has no card at all (`card_choice.withheld`, no `payment_card`) and a saved card cannot be
+  picked: the page just asks for a card ("Add a card"), without a word about the others. This holds with the flag off. Paying needs the card's own passkey either way.
+- **Finishing in another browser.** "Open in another browser" passes a hand-over in the link's fragment (`&b=`), an HMAC over
+  this purchase, this link's expiry and the browser. Only a browser with the cookie is given one; the page sends it in
+  `X-Agenpas-Browser`. It shows the cards for this purchase only and does not make the other browser a remembered one.
+- **Limits.** One browser on one device: another device, another browser or an app that keeps its own cookies (iPhone in-app tabs)
+  is another browser. The first acceptance decides for the purchase: a holder of the link who accepts before the buyer does
+  decides it, as for the consent itself. Cards added outside AgenPaz and the other rails' cards are not part of it.
+- **Before the flag goes on**: the privacy notice says that the browser is remembered, for how long, and how to stop it.
+  **Before rolling the gateway back** to a version without this: turn the backend's flag off and let the open links lapse (at
+  most 30 minutes); an older gateway shows a purchase's cards to any holder of its link.
 
 ## Ship to
 
@@ -706,7 +735,8 @@ AGENPAS_PUBLIC_BASE_URL=http://localhost:<port> AGENPAS_LINK_SECRET=<any 32+ cha
 open http://localhost:<port>/agenpas/dev/start?scenario=happy   # redirects to /agenpaz/p/<id>#t=…
 ```
 
-Scenarios: `card_choice` (with `AGENPAS_CARD_PICKER_ENABLED=1`: a returning buyer with two saved cards picks one and
+Scenarios: `browser_memory` (with `AGENPAS_CONSENT_ENABLED=1`, `AGENPAS_CARD_PICKER_ENABLED=1` and
+`AGENPAS_BROWSER_MEMORY_ENABLED=1`: the card step's notice, then two saved cards), `card_choice` (with `AGENPAS_CARD_PICKER_ENABLED=1`: a returning buyer with two saved cards picks one and
 approves, then the approval page and the order on that card; or picks "Add a new card": the card page, then the
 approval on the new card ending 7777), `needs_address` (with `AGENPAS_COLLECT_SHIPPING=1`: the address form, then the card step), `address_consent` (with
 `AGENPAS_COLLECT_SHIPPING=1` and `AGENPAS_CONSENT_ENABLED=1`: the terms on the address screen, then the form, then the card

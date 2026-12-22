@@ -69,6 +69,7 @@ const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 const { clientIpFromRequest } = require('../guardrails/gatewayGuardrails');
 const { SCENARIOS, createFixtures } = require('./devFixtures');
+const browserMemory = require('./browserMemory');
 
 /** What the page that asks can draw, beyond what every version of it could (sent by assets/app.js on every request). */
 const PAGE_SHOWS_HEADER = 'X-Agenpas-Shows';
@@ -648,16 +649,22 @@ function isConsentPost(req, env) {
   return !UNSAFE_PATH_RE.test(raw) && CONSENT_POST_PATH_RE.test(raw);
 }
 
-/** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. */
+// A worker holds the purchase for a moment now and then: the acceptance is sent again, then without the browser.
+const BROWSER_BUSY_TRIES = 5;
+const BROWSER_BUSY_WAIT_MS = 600;
+
+/** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. On the card step also
+ * `remember` (true / false), what the buyer left the notice on. */
 function consentBodyOf(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const keys = Object.keys(body);
+  const keys = Object.keys(body).filter((k) => k !== 'remember');
+  if ('remember' in body && (typeof body.remember !== 'boolean' || body.step !== 'card_binding')) return null;
   if (keys.length !== CONSENT_BODY_KEYS.length || !CONSENT_BODY_KEYS.every((k) => keys.includes(k))) return null;
   const { step, offer_id: offerId, issued_at: issuedAt } = body;
   if (!CONSENT_STEPS.has(step)) return null;
   if (typeof offerId !== 'string' || !CONSENT_OFFER_ID_RE.test(offerId)) return null;
   if (typeof issuedAt !== 'string' || !CONSENT_ISSUED_AT_RE.test(issuedAt)) return null;
-  return { step, offer_id: offerId, issued_at: issuedAt };
+  return { step, offer_id: offerId, issued_at: issuedAt, ...('remember' in body ? { remember: body.remember } : {}) };
 }
 
 /**
@@ -669,6 +676,7 @@ function consentBodyOf(body) {
  *   dropLater?: (fn, ms) => void,                     tests only: the timer that empties the read cache
  *   readCache?: Map,                                  tests only: the read cache itself
  *   consentWriter?: { record: (claims, consent) => Promise<object> },  the backend consent write (purchaseReader.js)
+ *   busyWait?: (ms) => Promise<void>,                 tests only: the pause before an acceptance is sent again
  *   fixtureReader?: { read: Function },               tests only
  *   fixtureConsentWriter?: { record: Function },      tests only
  *   imageFetcher?: { get: (url) => Promise<object> },  the product image fetch (productImage.js; src/server.js wires it)
@@ -686,6 +694,7 @@ function createAgenpasRouter(deps = {}) {
   const fixtures = createFixtures({ now });
   const fixtureReader = deps.fixtureReader || fixtures.reader;
   const fixtureConsentWriter = deps.fixtureConsentWriter || fixtures.consentWriter;
+  const busyWait = deps.busyWait || ((ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
   const fixtureShopPay = deps.fixtureShopPay || fixtures.shopPay;
   let assets = null;
 
@@ -855,6 +864,20 @@ function createAgenpasRouter(deps = {}) {
 
   const drawsShipTo = (req) => req.get(PAGE_SHOWS_HEADER) === 'ship-to';
 
+  /** The view for THIS request (browserMemory.js): saved cards only for the browser they belong to, the card step's notice,
+   * and the hand-over the page's own "another browser" link carries. Without a named browser and with the flag off: `view`. */
+  function forBrowser(view, purchase, env, claims, req) {
+    const buyer = browserMemory.buyerOf(cookieOf(req, browserMemory.COOKIE));
+    const secret = config.linkSecret(env);
+    const out = purchase.browser_buyer !== undefined && !browserMemory.holds({
+      purchase, buyer, handed: firstString(req.headers[browserMemory.HANDOVER_HEADER]), mac: shopMac, macEqual, secret, claims,
+    }) ? browserMemory.withoutCards(view) : view;
+    if (!config.browserMemory(env)) return out;
+    const offered = purchase.browser_memory === true && out.screen === 'add_card' && out.consent && out.consent.step === 'card_binding';
+    const handed = buyer && !out.terminal ? browserMemory.handover(shopMac, secret, claims, buyer) : null;
+    return { ...out, ...(offered ? { browser_memory: buyer ? 'known' : 'new' } : {}), ...(handed ? { browser_handover: handed } : {}) };
+  }
+
   /** `req`: the page's own request, which says whether that page draws the address ("Ship to"). */
   function viewOptions(env, purchaseId, claims, req) {
     return {
@@ -904,7 +927,7 @@ function createAgenpasRouter(deps = {}) {
           shopSessionOk(req, config.linkSecret(env), purchaseId, options.now)) {
         options.shopSessionPurchaseId = purchaseId;
       }
-      const view = projectPurchaseView(answer.purchase, options);
+      const view = forBrowser(projectPurchaseView(answer.purchase, options), answer.purchase, env, verdict.claims, req);
       // Another instance may have accepted Pay after this read began. Give the page
       // only the age at poll start, including time spent in flight before the poll.
       if (view.screen === 'shop_pay_review' && sharedAgeMs !== null) {
@@ -1133,7 +1156,8 @@ function createAgenpasRouter(deps = {}) {
       return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
     }
     if (current.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
-    const projected = projectPurchaseView(current.purchase, viewOptions(env, purchaseId, verdict.claims, req));
+    const projected = forBrowser(projectPurchaseView(current.purchase, viewOptions(env, purchaseId, verdict.claims, req)),
+      current.purchase, env, verdict.claims, req);
     const choice = projected.screen === 'choose_card' ? projected.card_choice : null;
     const card = choice && handle ? choice.cards.find((c) => c.handle === handle) : null;
     // A new card: only while the choice is open (or already asked for); a saved card: only one the read offers (a
@@ -1166,7 +1190,8 @@ function createAgenpasRouter(deps = {}) {
     // Whatever happened, the next poll reads afresh.
     forgetRead(verdict.claims, fixture);
     if (answer && answer.kind === 'accepted') {
-      const view = projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
+      const view = forBrowser(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req)),
+        answer.purchase, env, verdict.claims, req);
       log('info', { surface: 'card_choice', outcome: 'accepted', state: view.state, screen: view.screen });
       return res.status(200).json(view);
     }
@@ -1577,16 +1602,39 @@ function createAgenpasRouter(deps = {}) {
     if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 
     const writer = fixture ? fixtureConsentWriter : backendConsentWriter;
-    let written;
-    try {
-      written = writer && typeof writer.record === 'function'
-        ? await writer.record(verdict.claims, { ...consent, terms_version: toRecord.terms_version, privacy_version: toRecord.privacy_version })
-        : { kind: 'unavailable', code: 'no_writer' };
-    } catch {
-      written = { kind: 'unavailable', code: 'threw' };
+    const { remember, ...accepted } = consent;
+    const terms = { ...accepted, terms_version: toRecord.terms_version, privacy_version: toRecord.privacy_version };
+    const record = async (buyer) => {
+      try {
+        return writer && typeof writer.record === 'function'
+          ? await writer.record(verdict.claims, buyer ? { ...terms, browser_buyer: buyer } : terms)
+          : { kind: 'unavailable', code: 'no_writer' };
+      } catch {
+        return { kind: 'unavailable', code: 'threw' };
+      }
+    };
+    // THE REMEMBERED BROWSER: only what the page's notice was shown for and the buyer left on. It never costs them the step:
+    // a purchase held for a moment is tried again, and one that cannot be made this browser's is accepted as before.
+    const remembering = remember === true && config.browserMemory(env) && answer.purchase.browser_memory === true;
+    const cookie = remembering ? cookieOf(req, browserMemory.COOKIE) : null;
+    const kept = remembering ? (browserMemory.buyerOf(cookie) ? cookie : browserMemory.mintCookie()) : null;
+    let written = null;
+    if (kept) {
+      const buyer = browserMemory.buyerOf(kept);
+      written = await record(buyer);
+      for (let tries = 1; written && written.kind === 'browser_busy' && tries < BROWSER_BUSY_TRIES; tries += 1) {
+        await busyWait(BROWSER_BUSY_WAIT_MS);
+        written = await record(buyer);
+      }
     }
+    if (!written || written.kind === 'browser_busy' || (kept && written.kind === 'refused')) written = await record(null);
     const kind = written && written.kind;
+    // An answer that never came may have been a yes: the page's next try must come with the same cookie.
+    if (kept && kind !== 'recorded' && kind !== 'stale' && kind !== 'too_soon' && kind !== 'refused') browserMemory.setCookie(res, kept);
     if (kind === 'recorded') {
+      if (written.linked === true && kept) browserMemory.setCookie(res, kept);
+      // "Not you?" / "Don't remember": whoever's browser it was, it is forgotten here.
+      else if (remember === false && cookieOf(req, browserMemory.COOKIE)) browserMemory.clearCookie(res);
       forgetRead(verdict.claims, fixture);
       log('info', { surface: 'consent', outcome: 'recorded', step: consent.step });
       return res.status(200).json({ recorded: true });

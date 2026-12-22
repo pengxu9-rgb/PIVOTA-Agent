@@ -3223,7 +3223,7 @@ test('completed receipt keeps a private store link when the number is unavailabl
   assert.doesNotMatch(h.text(), /private-test|tracking|shipment|delivery status|shipping status/i);
 });
 
-test('a bearer receipt offers no store button and only possible Shop receipts send same-origin sessions', async () => {
+test('a bearer receipt offers no store button and only a hosted-page purchase sends no cookies', async () => {
   const { projectPurchaseView } = require('../src/agenpas/view');
   for (const prefix of ['pp_', 'ap_', 'rp_', 'sp_']) {
     const id = prefix + '0'.repeat(24);
@@ -3236,9 +3236,103 @@ test('a bearer receipt offers no store button and only possible Shop receipts se
     h.start();
     await settle();
     assert.equal(h.fetches.length, 1);
-    assert.equal(h.fetches[0].init.credentials, ['sp_', 'pp_'].includes(prefix) ? 'same-origin' : 'omit');
+    assert.equal(h.fetches[0].init.credentials, prefix === 'rp_' ? 'omit' : 'same-origin');
     assert.equal(h.app.all(n => n.tagName === 'A').length, 0);
     assert.match(h.text(), /confirmation email/);
     assert.doesNotMatch(h.text(), /private-test|View your order|order page/);
   }
+});
+
+// ---- the remembered browser (AGENPAS_BROWSER_MEMORY_ENABLED; the API sends `browser_memory`, `card_choice.withheld`, ---
+// ---- `browser_handover`) -----------------------------------------------------------------------------------------------
+
+async function acceptCardStep(h) {
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 503, body: { error: 'unavailable' } });
+  const button = findAll(h, (n) => n.tagName === 'BUTTON' && /^Agree/.test(n.textContent))[0];
+  for (const fn of button.listeners.click) fn();
+  await settle();
+  return h.fetches.find((f) => f.init.method === 'POST');
+}
+
+test('remembered browser: the card step says so, and accepting sends `remember` with the origin\'s cookies', async () => {
+  const h = harness({ answers: [{ status: 200, body: consentView({ browser_memory: 'new' }) }] });
+  h.start();
+  await settle();
+  assert.match(h.text(), /This browser will remember your card, so it also works with your other AI assistants\./);
+  assert.equal(buttons(h, "Don't remember").length, 1);
+  const post = await acceptCardStep(h);
+  assert.deepEqual(JSON.parse(post.init.body), { step: 'card_binding', offer_id: OFFER.id, issued_at: OFFER.issued_at, remember: true });
+  assert.equal(post.init.credentials, 'same-origin');
+  assert.doesNotMatch(h.text(), /remember/, 'said once: not after the terms are accepted');
+});
+
+test('remembered browser: "Don\'t remember" and "Not you?" keep the tick, say so and send `remember: false`', async () => {
+  for (const [memory, label] of [['new', "Don't remember"], ['known', 'Not you?']]) {
+    const h = harness({ answers: [{ status: 200, body: consentView({ browser_memory: memory }) }] });
+    h.start();
+    await settle();
+    if (memory === 'known') assert.match(h.text(), /This browser remembers your card\./);
+    tick(h, checkbox(h));
+    click(buttons(h, label)[0]);
+    await settle();
+    assert.match(h.text(), /This browser won't remember your card\./);
+    assert.equal(checkbox(h).checked, true);
+    assert.equal(buttons(h, label).length, 0);
+    const post = await acceptCardStep(h);
+    assert.equal(JSON.parse(post.init.body).remember, false);
+  }
+});
+
+test('remembered browser: nothing about it on the page without the notice, and no page is opened ahead for a known one', async () => {
+  const plain = harness({ answers: [{ status: 200, body: consentView() }] });
+  plain.start();
+  await settle();
+  assert.doesNotMatch(plain.text(), /This browser/);
+  const opened = [];
+  const h = harness({ desktop: true, open: (...x) => { opened.push(x); return null; }, answers: [{ status: 200, body: consentView({ browser_memory: 'known' }) }] });
+  h.start();
+  await settle();
+  await acceptCardStep(h);
+  assert.equal(opened.length, 0);
+});
+
+test('saved cards of another browser: none is named, and the page just asks for a card', async () => {
+  const withheld = choiceView({ card_choice: { confirmed: false, withheld: true, cards: [] } });
+  const h = harness({ answers: [{ status: 200, body: withheld }, { status: 200, body: choiceView({ card_choice: { confirmed: false, withheld: true, cards: [], new_card: true } }) }] });
+  h.start();
+  await settle();
+  assert.match(h.text(), /Add a card\s*You'll enter it on our payment partner's secure page\./);
+  assert.doesNotMatch(h.text(), /saved card|Approve your purchase|Check the card|Pay with/i);
+  assert.equal(buttons(h, 'Change').length, 0);
+  click(findAll(h, (n) => n.tagName === 'BUTTON' && /^Add card$/.test(n.textContent))[0]);
+  await settle();
+  const post = h.fetches.find((f) => f.init.method === 'POST');
+  assert.deepEqual(JSON.parse(post.init.body), { new_card: true });
+  assert.match(h.text(), /Getting the secure card page ready/);
+  const confirmed = harness({ answers: [{ status: 200, body: choiceView({ card_choice: { confirmed: true, withheld: true, cards: [] } }) }] });
+  confirmed.start();
+  await settle();
+  assert.match(confirmed.text(), /Your saved card/);
+  assert.match(confirmed.text(), /Getting the secure page ready/);
+});
+
+test('the hand-over: read from the link once, kept with the token, sent only as a header, and passed on by "another browser"', async () => {
+  const B = 'h'.repeat(43);
+  const h = harness({ hash: `#t=${TOKEN}&b=${B}`, answers: [{ status: 200, body: choiceView() }] });
+  h.start();
+  await settle();
+  assert.equal(h.fetches[0].init.headers['X-Agenpas-Browser'], B);
+  assert.equal(h.fetches[0].url.includes(B), false);
+  assert.equal(h.replaced.some((u) => String(u).includes(B)), false);
+  assert.equal(h.storage.get(`agenpas:b:${PID}`), B);
+  const plain = harness({ answers: [{ status: 200, body: choiceView() }] });
+  plain.start();
+  await settle();
+  assert.equal('X-Agenpas-Browser' in plain.fetches[0].init.headers, false);
+  const junk = harness({ hash: `#t=${TOKEN}&b=short`, answers: [{ status: 200, body: choiceView() }] });
+  junk.start();
+  await settle();
+  assert.equal('X-Agenpas-Browser' in junk.fetches[0].init.headers, false);
 });

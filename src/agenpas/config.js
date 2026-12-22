@@ -29,6 +29,9 @@
  *                                 confirms it on Approve (POST /agenpas/api/p/:id/card-choice). Counts only while
  *                                 AGENPAS_CONSENT_ENABLED is on too (the approval terms come first). Off: that route does
  *                                 not exist and the page is as before.
+ *   AGENPAS_BROWSER_MEMORY_ENABLED  default OFF (needs the card choice above). On: while the backend offers it (its flag of
+ *                                 the same name), the card step says this browser will remember the buyer's card, and
+ *                                 accepting its terms sets the cookie (browserMemory.js). Turn the backend's on first.
  *   AGENPAS_SHIP_TO_ENABLED       default OFF (inside AGENPAS_ENABLED). On: an A2A purchase's name and shipping address
  *                                 (the backend's `ship_to`, behind its flag of the same name) are shown wherever the
  *                                 buyer accepts the approval's terms or approves, and WITHOUT them that step offers
@@ -118,6 +121,11 @@ function collectShipping(env = process.env) {
 /** The card choice: only with the consent flag on too (the backend takes the card only after the approval terms). */
 function cardPicker(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_CARD_PICKER_ENABLED') && consentEnabled(env);
+}
+
+/** The remembered browser (browserMemory.js): only where a saved card can be chosen. */
+function browserMemory(env = process.env) {
+  return cardPicker(env) && on(env, 'AGENPAS_BROWSER_MEMORY_ENABLED');
 }
 
 /**
@@ -247,6 +255,7 @@ function viewFlags(env = process.env) {
 module.exports = {
   MAX_TTL_SECONDS,
   viewFlags,
+  browserMemory,
   cardPicker,
   shopPay,
   shopPayCheckoutKey,
