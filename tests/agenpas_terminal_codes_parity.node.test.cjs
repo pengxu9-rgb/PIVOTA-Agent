@@ -40,6 +40,7 @@ const COPY = Object.freeze({
   details_needed: { kind: 'details_needed', title: 'Some details were missing', message: 'The store needs a bit more information. Go back to the chat to check your details.', retry_hint: true, outcome_unknown: false },
   checkout_refused: { kind: 'checkout_refused', title: "This purchase couldn't be started", message: "Our payment partner couldn't take this purchase. Go back to the chat for other options.", retry_hint: false, outcome_unknown: false },
   card_not_added: { kind: 'card_not_added', title: "Your card couldn't be used", message: "The card couldn't be set up for this purchase, so the order wasn't placed.", retry_hint: true, outcome_unknown: false },
+  card_page_failed: { kind: 'card_not_added', title: "Your card wasn't added", message: "No order was placed and you weren't charged. Start again from the chat with a different card. If you've used this card with another AI assistant, you can also open the new link in another browser.", retry_hint: true, outcome_unknown: false },
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
   card_setup: { kind: 'not_submitted', title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.', retry_hint: false, outcome_unknown: false },
   card_cannot_pay: { kind: 'not_submitted', title: "This card can't be used here", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
@@ -102,6 +103,7 @@ const PINNED = [
   ['a2a', 'failed', 'attempts_exhausted', 'not_started'],
   ['a2a', 'failed', 'reconcile_exhausted', 'not_submitted'],
   ['a2a', 'failed', 'card_binding_expired', 'card_not_added'],
+  ['a2a', 'failed', 'card_binding_failed', 'card_page_failed'],
   ['a2a', 'failed', 'vic_checkout_failed', 'post_checkout_failed'],
   // The operator's close-declined (a literal in db/a2a_rail_ledger.py's fenced write, not a worker code).
   ['a2a', 'failed', 'operator_confirmed_declined', 'payment_declined'],
