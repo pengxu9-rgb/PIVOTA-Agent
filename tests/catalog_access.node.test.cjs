@@ -28,12 +28,13 @@ policy.applyFindProductsMultiPolicy = (...args) => {
 const app = require('../src/server');
 policy.applyFindProductsMultiPolicy = originalPolicy;
 const ingress = require('./_support/loopbackServer.cjs').serverFor(app);
-let server;
+let server, lane;
 test.before(async () => {
   nock.disableNetConnect();
   nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
   server = app.listen(0, '127.0.0.1');
   await require('node:events').once(server, 'listening');
+  lane = require('./_support/laneAnswers.cjs').recordLaneAnswers(server);
   process.env.SELF_INVOKE_BASE = 'http://127.0.0.1:' + server.address().port;
 });
 test.afterEach(() => nock.cleanAll());
@@ -272,10 +273,13 @@ test('a partial page preserves measured work, marks the timeout and stays out of
   const wire = await search(q);
   const result = wire.structuredContent || JSON.parse(wire.content[0].text);
   assert.equal(result.products?.length, 1, JSON.stringify(result).slice(0, 260));
-  assert.equal(result.metadata.external_seed_query_timeout, true);
-  assert.equal(result.metadata.route_health.external_seed_query_timeout, true);
-  assert.equal(result.metadata.external_seed_rows_fetched, 99);
-  assert.equal(result.metadata.external_seed_rows_built, 2);
+  assert.equal(result.metadata.external_seed_incomplete, true, 'the partner is told the page is partial');
+  assert.equal(result.metadata.external_seed_skip_reason, 'query_timeout');
+  const { metadata } = lane.last;
+  assert.equal(metadata.external_seed_query_timeout, true);
+  assert.equal(metadata.route_health.external_seed_query_timeout, true);
+  assert.equal(metadata.external_seed_rows_fetched, 99);
+  assert.equal(metadata.external_seed_rows_built, 2);
   assertRefusal(await search(q));
   upstream.done();
 });

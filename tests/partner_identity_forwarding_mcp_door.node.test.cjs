@@ -174,7 +174,7 @@ test('flag on: two partners served one cached search each get their own click id
     const a = cardOf(resultA);
     const b = cardOf(resultB);
     for (const r of [resultA, resultB]) {
-      assert.deepEqual(r.metadata?.external_seed_attribution, { candidates: 1, stamped: 1 }, 'counted as the in-search mint was');
+      assert.equal(r.metadata?.external_seed_attribution, undefined, 'the mint count is ours, not the partner\'s');
     }
 
     assert.equal(state.loopbackHeaders.length, 1, 'the second search is a cache hit');

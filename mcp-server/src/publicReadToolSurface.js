@@ -8,10 +8,10 @@
 // get_offers is deliberately NOT on the v1 surface: cross-merchant offers concentrate reseller-sourced
 // listings, which the app-directory sourcing policy excludes (docs/openai_apps_v1_plan.md §1, §5).
 
+import { emptySearchReason, isDegradedSearch, isDegradedUpstream } from "./emptySearchReason.js";
 import { createCommerceToolSurface, UnknownToolError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
 import { projectPublicReadResult, productSummary, MAX_SEARCH_RESULTS } from "./publicReadProjection.js";
 import priceVerificationFacts from "../../src/observability/priceVerificationFacts.js";
-import discovery from "../../src/services/catalogDiscovery.js";
 import {
   filterFirstPartyRows,
   isResellerRow,
@@ -123,14 +123,7 @@ function hasDegradedReads(raw) {
   return Boolean(raw && typeof raw === "object" && Array.isArray(raw.degraded_reads) && raw.degraded_reads.length > 0);
 }
 
-function isDegradedUpstream(raw) {
-  if (!raw || typeof raw !== "object") return false;
-  if (typeof raw.status === "string" && !["success", "ok"].includes(raw.status.trim().toLowerCase())) return true;
-  if (raw.success === false) return true;
-  if (raw.ok === false) return true;
-  if (raw.error) return true;
-  return false;
-}
+// The check itself is isDegradedUpstream in emptySearchReason.js, shared with the native /mcp door.
 
 // HOW LONG AN ANSWER MAY BE PINNED — three tiers, not two.
 //
@@ -392,8 +385,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // "No products matched this search."
     const upstreamMatchedCount =
       toolName === "search_catalog" && raw && Array.isArray(raw.products) ? raw.products.length : 0;
-    const upstreamDegraded = isDegradedUpstream(raw) ||
-      (toolName === "search_catalog" && discovery.seedStatus(raw?.metadata));
+    const upstreamDegraded = toolName === "search_catalog" ? isDegradedSearch(raw) : isDegradedUpstream(raw);
     const upstreamPartial = hasDegradedReads(raw);
     // Lane + degradation markers for the completion log, read before the projector strips the metadata.
     const observed = describeUpstreamEnvelope(raw);
@@ -456,11 +448,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // Degradation outranks filtering: if the lane never answered, nothing was learned about the catalog and
     // no filter verdict is meaningful. Otherwise, rows that arrived and were removed here are a coverage
     // limit of THIS tier, which the note must say rather than deny the products exist.
-    const emptyReason = upstreamDegraded
-      ? "upstream_degraded"
-      : upstreamMatchedCount > 0
-        ? "filtered_out"
-        : "no_match";
+    const emptyReason = emptySearchReason({ degraded: upstreamDegraded, withheld: upstreamMatchedCount > 0 });
     const value = projectPublicReadResult(toolName, raw, { base: PUBLIC_PDP_BASE, limit, emptyReason });
     const emptySearchPage =
       toolName === "search_catalog" && Array.isArray(value.products) && value.products.length === 0;

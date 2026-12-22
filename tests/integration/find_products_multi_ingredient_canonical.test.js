@@ -409,6 +409,9 @@ describe('find_products_multi ingredient_recall_direct canonical extension', () 
     expect(resp.status).toBe(200);
     const titles = resp.body.products.map((product) => product.title);
     expect(titles).toContain('Niacinamide 10% Brightening Serum');
+    // The filter's verdict, never a second copy of the ranked products.
+    expect(resp.body.metadata.beauty_mainline_filter).toEqual(expect.objectContaining({ applied: true }));
+    expect(resp.body.metadata.beauty_mainline_filter).not.toHaveProperty('products');
     expect(titles).not.toContain('Architecture Radiance Hydrating Foundation Broad Spectrum SPF 50+');
     expect(resp.body.metadata).toEqual(
       expect.objectContaining({

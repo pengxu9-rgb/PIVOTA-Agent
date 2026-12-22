@@ -26,6 +26,7 @@ const policyPath = require.resolve('../src/findProductsMulti/policy');
 const { applyFindProductsMultiPolicy, buildFindProductsMultiContext } = require(policyPath);
 const { namesRequestedProduct } = require('../src/services/requestedProduct');
 server.on('request', require('../src/server'));
+const lane = require('./_support/laneAnswers.cjs').recordLaneAnswers(server);
 test.afterEach(() => nock.cleanAll());
 test.after(() => {
   nock.enableNetConnect();
@@ -280,6 +281,78 @@ test('a material or a set is read where titles put it', () => {
   check(false, [['red lamp', 'Desk Lamp', 'Red Zentro'], ['big mug', 'Travel Mug', 'Big Zentro'], ['colour printer', 'Laser Printer']]);
 });
 
+test('a model after "for" counts only when the title is for exactly that model', () => {
+  const check = (expected, query, titles) => {
+    for (const title of titles) assert.equal(namesRequestedProduct(query, { title }), expected, `${query} => ${title}`);
+  };
+  check(true, 'zentro 15 case', ['Clear Case for Zentro 15', 'Slim Case for Acme Zentro 15, Black', 'Slim Case Compatible with Zentro 15',
+    'Leather Case - Fits Zentro 15', 'Case for Zentro 15 Matte Black', 'Case for Zentro 15 with Stand', 'Case for Zentro 15 2 Pack',
+    'Case for Zentro 15 (2023)', 'Case for Zentro 15 (6 Inch)', 'Case for Zentro 15 (Clear)', 'Case for Zentro 14 and Zentro 15',
+    'Case for Zentro 13, Zentro 15 and Zentro 14 Pro', 'Case for Zentro 15 & 15 Pro', 'Case for Zentro 15, Shockproof']);
+  // Another variant, however it is written.
+  check(false, 'zentro 15 case', ['Case for Zentro 15 Pro', 'Case for Zentro 15 ProMax', 'Case for Zentro 15+', 'Case for Zentro 15e', 'Case for Zentro 15.5',
+    'Case for Zentro 15 Quux', 'Case for Zentro 15-Pro', 'Case for Zentro 15 (Pro)', 'Case for Zentro 15 (15 Pro)', 'Case for Zentro 15, Pro',
+    'Case for Zentro 15 Mini Black', 'Case for Zentro 15 2 Pack Pro', 'Case for Quux 15', 'Zentro Case for Quux 15', 'Case for Zentro Pro 15']);
+  // Something for it, or not the case.
+  check(false, 'zentro 15 case', ['Case for Zentro 15 Charger', 'Case for Zentro 15 White Charger', 'Case for Zentro 15 (2023) Charger', 'Case for Zentro 14 and Zentro 15 Charger',
+    'Case for Zentro 15 and Zentro 14 Chargers', 'Case for Zentro 15, Zentro 14 Charger', 'Cable for Zentro 15', 'Phone Case, Cable for Zentro 15',
+    'Phone Stand, Case for Zentro 15']);
+  // One it does not fit.
+  check(false, 'zentro 15 case', ['Case for Zentro 14 (Not Compatible with Zentro 15)', "Case for Zentro 14, Won't Fit Zentro 15",
+    'Case for Zentro 14, Wont Fit Zentro 15', 'Case for All Phones Except Zentro 15', 'Case for Zentro 14, Cannot Fit Zentro 15',
+    'Case for Zentro 14 (Not Zentro 15)', 'Case for Old Zentro 15', 'Case for Zentro 14, No Zentro 15',
+    'Case for Zentro 14 Not Zentro 13, Zentro 15']);
+  // The longer name, when it is the one asked for.
+  check(true, 'zentro 15 pro case', ['Case for Zentro 15 Pro', 'Zentro 15 Pro Case']);
+  check(true, 'zentro 9 quux case', ['Case for Zentro 9 Quux']);
+  check(false, 'zentro 15 pro case', ['Case for Zentro 15', 'Case for Zentro 15 Pro Max', 'Case for Zentro 14, 15 Pro']);
+  check(true, 'z5 stand', ['Cooling Stand for Z5', 'Stand for Z5 and Z4']);
+  check(false, 'z5 stand', ['Stand for Z5 Controller', 'Stand for Z5+', 'Stand for Z5 and Z4 Controllers', 'Stand for Z5 and Z4 and Z3 Controllers']);
+  check(false, 'z5+ stand', ['Stand for Z5']);
+  check(true, 'zentro 24 screen protector', ['Glass Screen Protector for Zentro 24']);
+  check(false, 'zentro 24 screen protector', ['Lens Protector for Zentro 24']);
+  // The same with the model in the product's name, where other words may stand beside it.
+  check(true, 'zentro 15 case', ['Zentro 15 Case', 'Zentro 15 Magnetic Case', 'Zentro 15 Air Cushion Case', 'Zentro 15 Pro and Zentro 15 Case']);
+  check(false, 'zentro 15 case', ['Zentro 15 Pro Case', 'Zentro 15 Plus Clear Case', 'Zentro Air 15 Case']);
+  check(false, 'z5 case', ['Z5+ Case']);
+  check(true, 'case for zentro 15', ['Clear Case for Zentro 15', 'Zentro 15 Case', 'Non-Slip Case for Zentro 15', 'Case for Zentro 15, Not Bulky', 'Case, Not Bulky, for Zentro 15']);
+  check(false, 'case for zentro 15', ['Case for Zentro 15 Pro', 'Case for Zentro 14, Not for Zentro 15', 'Case for Zentro 14, Doesn’t Fit Zentro 15', 'Case for Zentro 14, Wont Fit Zentro 15']);
+  check(true, 'vitamin d3 gummies', ['Vitamin D3 Plus K2 Gummies']);
+});
+
+test('a length by width is compared when both give one', () => {
+  const check = (expected, query, titles) => {
+    for (const title of titles) assert.equal(namesRequestedProduct(query, { title }), expected, `${query} => ${title}`);
+  };
+  check(true, '8x10 picture frame', ['Picture Frame 8x10', 'Picture Frame, 10" x 8"', 'Picture Frame 8 × 10 Inch', 'Black Picture Frame', 'Picture Frame 5x7, 8x10',
+    'Picture Frame 8x10x1', 'Picture Frame 8x10 Set of 2', 'Picture Frame 8x10, 4 Pack']);
+  check(false, '8x10 picture frame', ['Picture Frame 5x7', 'Picture Frame, 11 x 14', 'Picture Frame 8.5x11', 'Picture Frame 20 x 25 cm', 'Picture Frame 5x7 Set of 4',
+    'Picture Frame 8x8', 'Picture Hooks 8x10']);
+  check(true, '8 x 10 picture frame', ['Picture Frame 8x10']);
+  check(true, '8.5x11 picture frame', ['Picture Frame 8 1/2 x 11']);
+  // Rugs: feet and inches, near a whole foot.
+  check(true, '8x10 rug', ['Area Rug 7\'10" x 10\'', 'Area Rug 7\'6" x 9\'6"', 'Area Rug 8 ft x 10 ft', 'Area Rug 96 x 120 Inches', 'Area Rug, 0.5 Inch Thick']);
+  check(false, '8x10 rug', ['Area Rug 5\'3" x 7\'', 'Area Rug 6\'7" x 9\'', 'Area Rug 7\'4" x 9\'4"', 'Area Rug 8\'6" x 10\'6"', 'Area Rug 5 x 8 ft', 'Area Rug 9x12']);
+  check(true, '8 ft x 10 ft rug', ['Area Rug 8x10']);
+  check(false, '8 ft x 10 ft rug', ['Area Rug 8 inch x 10 inch']);
+  // One length asked for: a side must be that long.
+  check(true, '20 inch throw pillow', ['Throw Pillow 20 x 20', '20 inch x 20 inch Throw Pillow', 'Throw Pillow 20", 19.5x19.5', 'Throw Pillow 20 Inch, 19.5x19.5']);
+  check(false, '20 inch throw pillow', ['18 inch x 18 inch Throw Pillow', 'Throw Pillow 18x18', 'Throw Pillow 18x18 (Set of 20)']);
+  check(true, '5 ft table', ['Folding Table 60 x 30 Inches', 'Folding Table, 5 ft']);
+  check(false, '5 ft table', ['Folding Table 48 x 24 Inches']);
+  check(true, '100 cm shelf', ['Wall Shelf 100 x 20 cm', 'Wall Shelf 1000 x 200 mm']);
+  check(false, '18 inch x 18 inch pillow', ['Pillow 20 Inch']);
+  // Not a length by width.
+  check(true, '24 inch monitor', ['Monitor 1920 x 1080']);
+  check(false, '10 ft cable', ['Cable, 6 ft x 2 Pack', 'Cable 6 ft x 2 Pack']);
+  check(false, '2 ft cable', ['Cable, 6 ft x 2 Pack']);
+  check(false, '8x10 photo paper', ['Photo Paper 5x7 Pack of 50']);
+  check(true, '8x10x2 picture frame', ['Picture Frame 8x10']);
+  check(false, '8x8 picture frame', ['Picture Frame 8x10']);
+  // A size is not part of the name.
+  check(true, 'throw pillow', ['Throw Pillow 18 x 18', 'Throw Pillow 18" x 18", Gray']);
+});
+
 test('removed rows are logged with their titles, and never with the search', async t => {
   const logged = [];
   t.mock.method(require('../src/logger'), 'info', (...args) => logged.push(args));
@@ -374,7 +447,9 @@ test('the /mcp search returns the matching products with a page of five, and aga
   serveOnce();
   for (let i = 0; i < 2; i++) {
     const page = await search('/mcp', { query: 'garden trowel', market: 'US', page_size: 5 });
-    assertAsked(page, CLARIFY_PAGE.slice(0, 2));
+    assert.deepEqual(titles(page), CLARIFY_PAGE.slice(0, 2));
+    assert.ok(page.clarification?.question);
+    assertAsked(lane.last, CLARIFY_PAGE.slice(0, 2));
     assert.equal(page.total, 2);
   }
 });

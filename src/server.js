@@ -35191,11 +35191,14 @@ async function getCommerceRemoteMcpAdapter() {
       const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
       const legacy = recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(primary, shadowOptions),
         globalCatalogServeOptions('mcp')), recallServeOptions());
-      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+      // THE LAST VIEW, and it must stay last: a search_catalog answer leaves this door with partner fields only. Every
+      // view above reads the lane's full envelope to decide (mcp-server/src/partnerSearchAnswer.js).
+      const { partnerSearchAnswerSurface } = await import('../mcp-server/src/partnerSearchAnswer.js');
+      return createRemoteMcpAdapter(partnerSearchAnswerSurface(federatedCatalogSurface(legacy, {
         ...globalCatalogServeOptions('mcp'), primary, beautyStorefrontFilter,
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
-      }), {
+      })), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
@@ -52692,7 +52695,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           },
           ...(safetyFilter.applied
             ? {
-                beauty_mainline_filter: safetyFilter,
+                // The counts and rules only: `products` here is the whole filtered list, before paging.
+                beauty_mainline_filter: { ...safetyFilter, products: undefined },
                 contraindicated_product_filtered_count:
                   Number(safetyFilter.removed_contraindicated_count || 0),
               }

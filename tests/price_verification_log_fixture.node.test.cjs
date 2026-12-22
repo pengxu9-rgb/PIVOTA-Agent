@@ -31,6 +31,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createPriceLogDoors, maskIds } = require('./_support/priceLogDoors.cjs');
+const { partnerSearchAnswerText } = require('./_support/partnerSearchAnswerText.cjs');
 const { revertNoMarketDescriptionEdits } = require('./_support/noMarketDescriptionEdits.cjs');
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'price_verification_log', 'door_answers.json');
@@ -39,6 +40,9 @@ const doors = createPriceLogDoors();
 
 test.before(() => doors.start(test.mock.timers));
 test.after(() => doors.stop(test.mock.timers));
+
+// The native door now serves search_catalog with partner fields only: the captured answer through that projection.
+const PARTNER_SEARCH_CASES = new Set(['mcp_search', 'mcp_real_loopback_search']);
 
 const READER_LINE = /(_ucp_live_read$|^pdp_live_read$|^get_offers_)/;
 const PINNED_MSGS = new Set(['mcp tools/call complete', 'invoke request complete']);
@@ -149,8 +153,9 @@ if (WRITE) {
 
   for (const name of Object.keys(doors.CASES)) {
     test(`${name}: the answer and its lines are the pre-log ones, flag off and flag on`, async () => {
-      const want = fixture.cases[name];
-      assert.ok(want, `no fixture for ${name}`);
+      const want = { ...fixture.cases[name] };
+      assert.ok(fixture.cases[name], `no fixture for ${name}`);
+      if (PARTNER_SEARCH_CASES.has(name)) want.text = await partnerSearchAnswerText(want.text);
       for (const flag of [false, true]) {
         const got = snapshot(await doors.send(doors.CASES[name], { flag }), { flag, name });
         const label = `${name} (PRICE_VERIFICATION_LOG ${flag ? 'on' : 'off'})`;

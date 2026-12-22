@@ -189,7 +189,10 @@ function envelopeDegraded(v) {
   return false;
 }
 
-/** The empty-result class a response states, wherever it states it. null when the page is not empty. */
+/**
+ * The empty-result class a response states, wherever it states it. null when the page is not empty. A page that states
+ * none but asks the buyer a question is `clarification`; one that only has text for the buyer is `reply_only`.
+ */
 function emptyClassOf(v, productCount) {
   if (productCount > 0) return null;
   if (!isObj(v)) return 'unspecified';
@@ -198,7 +201,9 @@ function emptyClassOf(v, productCount) {
     str(v.empty_class) || str(v.empty_reason) || str(v.emptyReason) ||
     str(m.empty_class) || str(m.empty_reason) || str(m.emptyReason) ||
     str(m.strict_empty_reason) || str(m.products_empty_reason) || str(m.reason) ||
-    'unspecified'
+    ((isObj(v.clarification) && str(v.clarification.question)) || (isObj(m.search_decision) && m.search_decision.clarify_triggered === true)
+      ? 'clarification' : null) ||
+    (str(v.reply) ? 'reply_only' : 'unspecified')
   );
 }
 
