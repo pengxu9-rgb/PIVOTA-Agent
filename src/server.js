@@ -3601,7 +3601,7 @@ function normalizeCanonicalSearchVariant(variant) {
     option1: firstNonEmptyString(attrs.option1, variant.option1),
     option2: firstNonEmptyString(attrs.option2, variant.option2),
     option3: firstNonEmptyString(attrs.option3, variant.option3),
-    selected_options: Array.isArray(attrs.selected_options) ? attrs.selected_options : undefined,
+    selected_options: [attrs.selected_options, variant.selected_options].find(Array.isArray),
   });
 }
 
