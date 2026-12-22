@@ -261,6 +261,14 @@ test('a material or a set is read where titles put it', () => {
     ['kids backpack', "Men's Backpack - Kids"], ['reusable cup', 'Disposable Cup, Reusable'], ['foldable chair', 'Non Folding Chair - Foldable'],
     ['waterproof jacket', 'Jacket, Not Tested, Waterproof'],
     ['stainless steel pan', 'Frying Pan without Lid, Stainless Steel']]);
+  check(false, [['leather sofa', 'PU Sofa, Leather'], ['wood desk', 'MDF Desk, Wood'], ['stainless steel mug', 'Pewter Mug, Stainless Steel'],
+    ['mens watch', 'Ladies Watch - Mens'], ['womens watch', 'Gents Watch - Womens'], ['reusable cup', 'Single-Use Cup, Reusable']]);
+  check(true, [['reusable cup', 'Single Wall Cup, Reusable'], ['reusable cup', 'Everyday Use Cup, Reusable']]);
+  // A material can be the name of a color.
+  check(false, [['wood shelf', 'Wall Shelf, Wood Color'], ['wood shelf', 'Wall Shelf, Colour: Wood'], ['wood shelf', 'Wall Shelf in Wood Color'],
+    ['wood shelf', 'Wall Shelf, Color Wood'], ['stainless steel fridge', 'Mini Fridge (Stainless Steel Colour)'],
+    ['stainless fridge', 'Mini Fridge, Stainless Steel Color']]);
+  check(true, [['leather sofa', 'Sofa - Leather Brown Color'], ['leather sofa', 'Sofa, Brown Color, Leather'], ['wood shelf', 'Wall Shelf, Wood, Color: White']]);
   // A set that has the product in it, but not when its last word can belong to both.
   check(true, [['garden trowel', 'Garden Trowel and Fork Set'], ['garden trowel', '2 Piece Garden Trowel and Fork Set'], ['garden trowel', 'Garden Fork and Trowel Set']]);
   check(false, [['sea salt', 'Sea Salt and Pepper Grinder Set'], ['salt', 'Table Salt and Pepper Set'],

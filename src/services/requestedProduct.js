@@ -32,9 +32,10 @@ const EITHER_OR = [
   ['stainless steel wood wooden metal aluminum aluminium plastic ceramic bamboo cotton leather linen silicone castiron',
     'glass crystal fabric nylon polyester wool velvet canvas rubber acrylic marble stone granite copper brass bronze iron titanium ' +
     'paper cardboard rattan wicker vinyl suede denim silk satin fleece foam resin porcelain clay concrete stoneware enamel melamine ' +
-    'microfiber jute cork felt mesh faux vegan tritan oak pine walnut teak acacia'],
+    'microfiber jute cork felt mesh faux vegan tritan oak pine walnut teak acacia pu pvc fiberglass fibreglass carbon leatherette ' +
+    'chenille corduroy mdf laminate terracotta latex pewter'],
   ['wireless cordless', 'wired corded'],
-  ['men women unisex kid kids boys girls adult adults toddler toddlers baby', 'boy girl youth junior infant'],
+  ['men women unisex kid kids boys girls adult adults toddler toddlers baby', 'boy girl youth junior infant ladies gents'],
   ['reusable', 'disposable'],
 ].map(([say, ruleOut]) => ({ say: set(say), all: set(`${say} ${ruleOut}`) }));
 const FEATURES = set('waterproof washable adjustable foldable portable lightweight');
@@ -163,14 +164,24 @@ function readTitle(title, brand) {
   const named = parts.find(({ main }) => productOf(main).name.length && !isBrand(main));
   if (!named) return null;
   const inMaterial = named.after[0] === 'in' ? splitAtLink(named.after).main : [];
-  return { listed: named.main, apart: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flat() };
+  return { listed: named.main, apart: [...parts.map(p => p.main), inMaterial].filter(list => list.every(describes)).flatMap(notColor) };
+}
+
+// "Wood Color" and "Color: Wood" are colors, not wood. In "Leather Brown Color" the color is brown.
+function notColor(list, i, lists) {
+  const at = list.findIndex(w => /^colors?$/.test(w));
+  if (at === 0 || (i && /^colors?$/.test(lists[i - 1].join(' ')))) return [];
+  let start = at;
+  while (start > 0 && ATTRIBUTES.has(list[start - 1])) start--;
+  return at < 0 ? list : [...list.slice(0, start), ...list.slice(at + 1)];
 }
 
 // Said away from the product, with nothing in the title against it. "Not" and "non" can be about anything.
 function saidApart(word, apart, titleWords, request) {
   if (!apart.includes(word) || titleWords.some(w => /^(?:not|non|without)$/.test(w))) return false;
   const group = EITHER_OR.find(g => g.say.has(word));
-  return group ? !titleWords.some(w => group.all.has(w) && !request.all.includes(w)) : FEATURES.has(word);
+  const said = titleWords.map((w, i) => (w === 'use' && titleWords[i - 1] === 'single' ? 'disposable' : w));
+  return group ? !said.some(w => group.all.has(w) && !request.all.includes(w)) : FEATURES.has(word);
 }
 
 // "Garden Trowel and Fork Set" has a garden trowel in it. With more after "and" ("Sea Salt and Pepper Grinder Set"),
