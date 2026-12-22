@@ -145,6 +145,7 @@ const { guardedSeed } = require('./services/guardedSeed');
 const recallProjection = require('./services/recallProjection');
 const literalBeautyEvidence = require('./services/literalBeautyEvidence');
 const catalogVariantProjection = require('./services/catalogVariantProjection');
+const compareCatalogMatches = require('./services/catalogMatchComparison').createCatalogMatchComparison({ log: logger });
 const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, generalCatalogSearch, productSearchText, eligibleCatalogResponse, completeCatalogPage, finalizeCatalogPage, needsNoQueryExpansion, rankCatalogPage, seedLookupPage } = require('./services/catalogDiscovery');
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
@@ -56183,6 +56184,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               response.data.products.length === upstreamData?.products?.length,
             metadata: policyMetadata,
             rawUserQuery,
+            compareMatches: compareCatalogMatches,
           });
       // Only this invocation's policy may identify a literal hit or miss.
       // A similarly named upstream field or caller argument has no authority.

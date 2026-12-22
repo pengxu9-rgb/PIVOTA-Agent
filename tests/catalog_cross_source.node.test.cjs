@@ -493,3 +493,23 @@ test('all 111 product types retain their eligible exact page across 14 option sh
     }
   }
 });
+
+// catalogDecision passes this census partly because it was tuned on it. The
+// score still shows what its word lists decide today. Lower the limit when the
+// evidence improves. Do not remove exactProductRank before it reaches zero, or
+// before each remaining case has a reviewed reason.
+test('removal gate for the old ranker: evidence alone still accepts named mismatches', t => {
+  const { catalogDecision } = require('../src/services/catalogDiscovery');
+  const { evidenceDecision } = require('../src/services/catalogMatchComparison');
+  let negatives = 0, current = 0, evidence = 0;
+  for (const [, query, title, v, rank] of cases()) {
+    if (rank === 3) continue;
+    negatives++;
+    const row = { title, brand: 'Frostvale', product_id: 'p', snapshot_id: 'r', variant_count: 1, variants: [{ id: 'v', snapshot_id: 'r', ...v }] };
+    current += catalogDecision(query, row) === 'named';
+    evidence += evidenceDecision(query, row) === 'named';
+  }
+  t.diagnostic(negatives + ' mismatches, wrongly named: current ' + current + ', evidence only ' + evidence);
+  assert.equal(current, 0);
+  assert.ok(evidence <= 1114, 'evidence only: ' + evidence);
+});
