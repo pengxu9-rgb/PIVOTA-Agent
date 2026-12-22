@@ -28,32 +28,29 @@ const UNITS = 'oz|ml|g|kg|lbs?|cm|mm|inch|inches|ft|feet|gb|tb|pcs?|pieces?|pack
 const UNIT = new RegExp(`^(?:${UNITS})$`);
 const MEASURE = new RegExp(`^(\\p{N}+)(${UNITS})$`, 'u');
 const NUMBER = /^\p{N}+$/u;
-// The request's own phrasing. Never part of the product.
-const FILLER = set('i me my we our you your a an the some any please show find get give need want looking look search ' +
-  'buy shop purchase order recommend suggest best better good great nice cheap cheapest affordable budget top popular ' +
-  'to is are am do does can could would like us');
+// How a request is phrased, not what it asks for. Only at its start or end: "can" and "top" name products too.
+const OPENING = new RegExp(`^(?:(?:can|could|would) (?:i|you|we)|(?:shop|look|looking|search|searching) for|(?:show|give) (?:me|us)|` +
+  `(?:i|we)(?: am| are| would| will| m| re| d)?|please|need|want|like|to|get|find|buy|purchase|recommend|suggest|me|us|my|our|your|` +
+  `an?|the|some|any|best|better|good|great|nice|cheap|cheapest|affordable|popular) `);
+const CLOSING = / (?:please|good|nice|cheap|cheapest|affordable)$/;
+const ARTICLE = /^(?:an?|the|my|our|your|some|any|me|us)$/;
 // A request for one of these names no product.
 const GENERIC = set('something anything thing things stuff product products item items gift gifts present presents idea ' +
   'ideas option options 礼物 禮物 东西 東西 recommendation recommendations suggestion suggestions deal deals sale one ones');
 const CONTAINER = /^(?:sets?|kits?|bundles?)$/;
-const FOR = /^(?:for|fits|compatible)$/;
+const PRICE = /^(?:under|below|over|around)$/;
+const CURRENCY = /^(?:usd|sgd|cad|aud|dollars?|bucks)$/;
 const LINK = /^(?:for|fits|compatible|with|without|under|below|over|around|from|by|at)$/;
-// "Lamp for office" is any lamp, so a listing may leave these out. Anything else after "for" is the thing it has to
-// fit ("band for ..."), whatever the product is, and the listing must say it.
-const PLACES = set('home house office apartment bedroom bathroom kitchen living dining garage garden patio yard outdoor ' +
-  'indoor travel camping hiking school gym');
-const PEOPLE = set('men women');
-const UNSTATED = new Set([...PLACES, ...PEOPLE, 'room']);
-// Except for these, which are made for one place: a bathroom mat is not a yoga mat.
-const FITTED = /^(?:mats?|bags?|brush|brushes|bulbs?|racks?|filters?|organi[sz]ers?|covers?|cases?|sheets?|hooks?|mounts?)$/;
+// Here a color is the kind, not an option: green tea is not chamomile tea.
+const NAMED_BY_COLOR = /^(?:teas?|wines?|rice|sugar|peppers?|beans?|cheeses?|chocolates?|breads?|onions?|curry)$/;
 const PET = /^(?:pets?|dogs?|puppy|puppies|cats?|kittens?)$/;
 // A toy, a picture or a spare part of the thing.
-const NOT_THE_THING = /^(?:toys?|dolls?|dollhouse|pretend|miniature|replica|costume|posters?|stickers?|decals?|replacement|spare)$/;
+const NOT_THE_THING = /^(?:toys?|dolls?|dollhouse|pretend|miniature|replica|diecast|look|costume|posters?|stickers?|decals?|replacement|spare)$/;
 const ALIAS = new Map([['grey', 'gray'], ['bluetooth', 'wireless'], ['mens', 'men'], ['womens', 'women'],
   ['outdoors', 'outdoor'], ['indoors', 'indoor']]);
 
 const words = text => (text.slice(0, MAX_TEXT).normalize('NFKC').slice(0, MAX_TEXT).toLowerCase()
-  .replace(/\bcast[\s-]iron\b/g, 'castiron').match(/[\p{L}\p{M}\p{N}]+/gu) || [])
+  .replace(/\b(cast[\s-]iron|die[\s-]cast)\b/g, w => w.replace(/[\s-]/, '')).match(/[\p{L}\p{M}\p{N}]+/gu) || [])
   .map(w => ALIAS.get(w) || w);
 // Words a listing may leave out. A bare number is not one: it can be the model.
 const optional = (word, i, list) => COLORS.has(word) || SIZES.has(word) || MEASURE.test(word) || /^\p{N}+x\p{N}+$/u.test(word) ||
@@ -74,7 +71,7 @@ function splitAtLink(list) {
   const rest = list.slice(start);
   const cut = rest.findIndex((w, i) => LINK.test(w) ||
     (w === 'in' && (i + 1 === rest.length || describes(rest[i + 1], i + 1, rest))));
-  return cut < 0 ? { main: rest, link: '', after: [] } : { main: rest.slice(0, cut), link: rest[cut], after: rest.slice(cut + 1) };
+  return cut < 0 ? { main: rest, after: [] } : { main: rest.slice(0, cut), after: rest.slice(cut) };
 }
 
 // "Set of 4 plates" is about plates.
@@ -89,18 +86,32 @@ function productOf(main) {
 
 function requestedProduct(query) {
   if (typeof query !== 'string') return null;
-  const all = words(withoutCount(query)).filter(w => !FILLER.has(w));
-  const { main, link, after } = splitAtLink(all);
+  const all = phrased(query);
+  const { main, after } = splitAtLink(all);
   const { name, container } = productOf(main);
   const product = name.at(-1);
   if (!product || GENERIC.has(product)) return null;
-  const price = after.findIndex(w => /^(?:under|below|over|around)$/.test(w));
-  const fits = FOR.test(link) ? after.slice(0, price < 0 ? after.length : price) : [];
-  return { all, main, name, container, fitted: FITTED.test(product),
-    target: fits.filter((w, i) => !optional(w, i, fits) && !LINK.test(w) && w !== 'in') };
+  return { all, main, name, container, details: detailsOf(after) };
 }
 
-// Both name one of these, and never the same one: a white rug and a red one, 2 people and 6.
+function phrased(text) {
+  let rest = words(withoutCount(text)).join(' ');
+  for (const pattern of [OPENING, CLOSING]) while (pattern.test(rest)) rest = rest.replace(pattern, '');
+  const list = rest.split(' ').filter(Boolean);
+  return list.filter((w, i) => !ARTICLE.test(w) || !(LINK.test(list[i - 1] || '') || list[i - 1] === 'in'));
+}
+
+// What the request says after "for", "with", "by" and the rest: "case in black for ..." is still for that one thing.
+// Without the linking words, any price, and what a listing may leave out.
+function detailsOf(after) {
+  let price = false;
+  return after.filter((word, i) => {
+    price = PRICE.test(word) || (price && (NUMBER.test(word) || CURRENCY.test(word)));
+    return !price && !LINK.test(word) && word !== 'in' && !optional(word, i, after);
+  });
+}
+
+// Both say one, and never the same one: a white rug and a red one, 2 people and 6.
 const contradicts = (wanted, listed) => wanted.length > 0 && listed.length > 0 && !wanted.some(w => listed.includes(w));
 const UNIT_NAMES = { inches: 'inch', feet: 'ft', people: 'person' };
 function measures(list) {
@@ -138,16 +149,19 @@ function namesRequestedProduct(query, row) {
   if (titleWords.some(w => NOT_THE_THING.test(w) && !has(request.all, w))) return false;
   if (request.container && !titleWords.some(w => CONTAINER.test(w))) return false;
   if (titleWords.some(w => PET.test(w)) && !request.all.some(w => PET.test(w))) return false;
-  if ([SHADES, PEOPLE, PLACES].some(group =>
-    contradicts(request.all.filter(w => group.has(w)), titleWords.filter(w => group.has(w))))) return false;
+  if (contradicts(request.all.filter(w => SHADES.has(w)), titleWords.filter(w => SHADES.has(w)))) return false;
   const sizes = measures(titleWords);
   if (Object.entries(measures(request.all)).some(([unit, numbers]) => contradicts(numbers, sizes[unit] || []))) return false;
 
-  // Every describing word must stand with the product, before any "for ...", or be the brand.
+  // "Suitcase without wheels" is not one with wheels, and the other way round.
+  if (request.details.length && request.all.includes('without') !== titleWords.includes('without')) return false;
+
+  // Every describing word must stand with the product, before any "for ...", or belong to the brand asked for.
   const end = request.name.length;
-  return request.main.every((w, i) => (i >= end - shared && i < end) || optional(w, i, request.main) ||
-    CONTAINER.test(w) || has(listed, w) || has(brand, w)) &&
-    request.target.every(w => has(titleWords, w) || (UNSTATED.has(w) && !request.fitted && !titleWords.some(t => FOR.test(t))));
+  const asked = brand.every(w => has(request.all, w)) ? brand : [];
+  const kind = w => COLORS.has(w) && NAMED_BY_COLOR.test(request.name.at(-1));
+  return request.main.every((w, i) => (i >= end - shared && i < end) || (optional(w, i, request.main) && !kind(w)) ||
+    CONTAINER.test(w) || has(listed, w) || has(asked, w)) && request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 
 module.exports = { namesRequestedProduct };

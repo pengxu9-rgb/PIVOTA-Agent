@@ -85,8 +85,8 @@ test('a color, a size or a place in the request is not the product', async () =>
   const other = ['Phone Case Black', 'Black Dress', 'Office Chair Mat', 'Coffee Table Book', 'Travel Pillow Large',
     'Kitchen Knife', 'Doll House Toy Set', 'Down Jacket'];
   for (const [query, wanted] of [['yoga mat black', 'Premium Yoga Mat 6mm'], ['desk lamp in black', 'LED Desk Lamp'],
-    ['picture frame in black', 'Wood Picture Frame 8x10'], ['lamp for office', 'LED Desk Lamp'],
-    ['storage box large', 'Storage Box Set'], ['timer for kitchen', 'Digital Timer'],
+    ['picture frame in black', 'Wood Picture Frame 8x10'], ['lamp for office', 'LED Office Lamp'],
+    ['storage box large', 'Storage Box Set'], ['timer for kitchen', 'Digital Kitchen Timer'],
     ['headphones wireless', 'Bluetooth Headphones'], ['table', 'Oak Dining Table'], ['phone', 'Android Phone 128GB']]) {
     const { out } = await decide(query, [...other, wanted].map((t, i) => row(t, i)));
     assertAsked(out, [wanted]);
@@ -143,7 +143,10 @@ test('a listing is kept only when it is that kind of product', () => {
     for (const title of [`${product} for Mirado`, `Mirado ${product}`, product]) assert.equal(keeps(title), false, `${product} for zentro => ${title}`);
   }
   for (const [query, title] of [['case for zentro 15', 'Case for Zentro 14'], ['band compatible with zentro', 'Band for Mirado'], ['zentro 15 case', 'Zentro 14 Case'],
-    ['mat for bathroom', 'Yoga Mat'], ['lamp for office', 'Lamp for Bedroom'], ['lamp for office', 'Bedroom Lamp'], ['timer for kitchen', 'Timer for Swimming'],
+    ['mat for bathroom', 'Yoga Mat'], ['lamp for office', 'Lamp for Bedroom'], ['lamp for office', 'Bedroom Lamp'], ['timer for kitchen', 'Timer for Swimming'], ['table for kitchen', 'Pool Table'],
+    ['curtains for bedroom', 'Shower Curtain'], ['mirror for bathroom', 'Car Mirror'], ['pump for garden', 'Breast Pump'],
+    ['lamp for office', 'Desk Lamp'], ['shoes for women', 'Trail Shoes'], ['motorcycle', 'Die Cast Motorcycle'],
+    ['leather sofa', 'Leather Look Sofa'],
     ['shoes for women', "Men's Shoes"], ['stroller', 'Pet Stroller'], ['tent', 'Pet Tent'], ['iron', 'Pan, Cast Iron'],
     ['iron', 'Cast Iron'], ['2 person tent', '6 Person Tent'], ['55 inch tv stand', 'TV Stand 32 Inches'],
     ['water bottle 32oz', 'Water Bottle 64 oz'], ['9v battery', 'AA Battery'], ['silver toaster', 'Copper Toaster'],
@@ -151,15 +154,50 @@ test('a listing is kept only when it is that kind of product', () => {
     assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
   }
   for (const [query, title] of [['case for zentro 15 under 30', 'Zentro 15 Case'], ['shoes for women', "Men's & Women's Shoes"],
-    ['shoes for women', 'Trail Shoes'], ['dog stroller', 'Dog Stroller'], ['cast iron skillet', 'Cast-Iron Skillet'],
+    ['shoes for women', "Women's Trail Shoes"], ['dog stroller', 'Dog Stroller'], ['cast iron skillet', 'Cast-Iron Skillet'],
     ['2 person tent', '2-Person Tent'], ['tent', 'Camping Tent 4 Person'], ['55 inch tv stand', 'TV Stand'],
     ['9v battery', '9V Battery'], ['2 packs of socks', 'Wool Socks'], ['running shoes size 9', 'Running Shoes']]) {
+    assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+  // Every word after any linking word counts, in any order.
+  for (const product of ['case', 'band', 'lid', 'widget']) {
+    for (const details of ['in black for zentro', 'for zentro in black', 'with cable for zentro', 'for zentro with cable', 'by acme for zentro',
+      'for zentro by acme', 'without logo for zentro', 'for zentro without logo', 'under 30 for zentro', 'for zentro under 30 dollars']) {
+      const query = `${product} ${details}`;
+      const extra = [/cable/.test(details) && 'with Cable', /acme/.test(details) && 'by Acme', /logo/.test(details) && 'without Logo'].filter(Boolean).join(' ');
+      assert.equal(namesRequestedProduct(query, { title: `${product} for Zentro ${extra}` }), true, query);
+      assert.equal(namesRequestedProduct(query, { title: `${product} for Mirado ${extra}` }), false, query);
+      if (extra) assert.equal(namesRequestedProduct(query, { title: `${product} for Zentro` }), false, query);
+    }
+  }
+  for (const [query, title, brand] of [['suitcase without wheels', 'Suitcase with Wheels'], ['suitcase with wheels', 'Suitcase without Wheels'],
+    ['drill without battery', 'Drill with Battery'], ['desk with drawers', 'Writing Desk'], ['mug by harbor', 'Coffee Mug', 'Acme'],
+    ['mountain tent', 'Beach Tent', 'Mountain Gear']]) {
+    assert.equal(namesRequestedProduct(query, { title, brand }), false, `${query} => ${title}`);
+  }
+  for (const [query, title, brand] of [['suitcase without wheels', 'Suitcase without Wheels'], ['desk with drawers', 'Writing Desk with 3 Drawers'],
+    ['mug by harbor', 'Coffee Mug', 'Harbor'], ['lamp', 'Lamp without Bulb'], ['vase in blue', 'Glass Vase']]) {
+    assert.equal(namesRequestedProduct(query, { title, brand }), true, `${query} => ${title}`);
+  }
+  // Words that only phrase a request are dropped at its ends, never inside it.
+  for (const [query, title] of [['can opener', 'Bottle Opener'], ['tank top', 'Fish Tank'], ['shop vac', 'Robot Vac'],
+    ['budget planner', 'Meal Planner'], ['usb a cable', 'USB C Cable'], ['lid for can', 'Lid for Pot'],
+    ['green tea', 'Chamomile Tea'], ['red wine', 'Sparkling Wine']]) {
+    assert.equal(namesRequestedProduct(query, { title }), false, `${query} => ${title}`);
+  }
+  for (const [query, title] of [['can opener', 'Electric Can Opener'], ['can you find me a tent', 'Camping Tent'],
+    ["i'm looking for a desk lamp please", 'LED Desk Lamp'], ['shop for tents', 'Camping Tent'], ['show me the best laptop', 'Gaming Laptop'],
+    ['i would like to buy a sofa', 'Leather Sofa'], ['case for my zentro', 'Zentro Case'], ['green tea', 'Organic Green Tea'],
+    ['toaster cheap', '2-Slice Toaster'], ['usb a cable', 'USB A Cable']]) {
     assert.equal(namesRequestedProduct(query, { title }), true, `${query} => ${title}`);
   }
   // Only the first 512 characters of a request or a title are read.
   assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(508)}Lamp` }), true);
   assert.equal(namesRequestedProduct('lamp', { title: `${' '.repeat(509)}Lamp` }), false);
   assert.equal(namesRequestedProduct(`lamp${' '.repeat(508)}desk`, { title: 'Oak Lamp' }), true);
+  // Some characters grow when normalized ('ﷺ' to 18), so the text is cut again after that.
+  assert.equal(namesRequestedProduct('lamp', { title: 'ﷺ Lamp' }), true);
+  assert.equal(namesRequestedProduct('lamp', { title: `${'ﷺ'.repeat(100)} Lamp` }), false);
   for (const listing of [null, {}, { title: 7 }]) assert.equal(namesRequestedProduct('desk lamp', listing), false);
 });
 
