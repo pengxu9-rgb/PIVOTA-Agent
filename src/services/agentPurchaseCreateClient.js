@@ -80,7 +80,13 @@ const CREATE_REFUSALS = Object.freeze({
   seller_identity_unverified: 409, row_currency_mismatch: 409, row_price_stale: 409,
   row_variant_ambiguous: 409, idempotency_conflict: 409, price_changed: 409,
   amount_over_limit: 409,
+  // The buyer already has a purchase of this item that was paid or may have been (pivota-backend
+  // routes/agent_commerce_purchases.py `_refuse_if_in_progress`), raised inside the create's transaction before its insert.
+  purchase_in_progress: 409,
 });
+
+// The refusals that name a purchase of the caller's own: the one its key opened, or the one already in progress.
+const NAMES_A_PURCHASE = new Set(['idempotency_conflict', 'purchase_in_progress']);
 
 // The starter caps' refusal (pivota-backend services/payment_orchestration/starter_caps.py): a newly approved agent's
 // daily order count or spend, across all its buyers, is used up. Raised on the create only, after the idempotency-key
@@ -122,7 +128,7 @@ function clampTimeout(value) {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(n)));
 }
 
-/** The purchase a conflict answer names: `detail.purchase_id` (the app envelope) or a top-level `purchase_id`. */
+/** The purchase a refusal in NAMES_A_PURCHASE names: `detail.purchase_id` (the app envelope) or a top-level `purchase_id`. */
 function conflictPurchaseId(body) {
   if (!isPlainObject(body)) return null;
   const candidates = [isPlainObject(body.detail) ? body.detail.purchase_id : undefined, body.purchase_id];
@@ -389,9 +395,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
         const verification = readVerificationReason(parsed);
         if (verification) refused.verification_reason = verification;
       }
-      // A 409 idempotency_conflict names the purchase the key opened (backend: owner-scoped, so the caller's own),
-      // when it opened one. Read from the documented places only, and only a well-formed rail id.
-      if (reason === 'idempotency_conflict') {
+      // A 409 idempotency_conflict names the purchase the key opened, and a 409 purchase_in_progress the one already
+      // open for this item (backend: owner-scoped, so the caller's own). Read from the documented places only, and only
+      // a well-formed rail id.
+      if (NAMES_A_PURCHASE.has(reason)) {
         const existing = conflictPurchaseId(parsed);
         if (existing) refused.existingPurchaseId = existing;
       }

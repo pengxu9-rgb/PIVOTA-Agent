@@ -37,6 +37,7 @@ const MCP_TOOL_ERROR_REASONS = Object.freeze([
   'ambiguous_prior_attempt',
   'lease_lost_after_op',
   'purchase_idempotency_conflict',
+  'purchase_in_progress',
   // An order that is already being charged, or was.
   'charge_in_progress',
   'charge_pending',
