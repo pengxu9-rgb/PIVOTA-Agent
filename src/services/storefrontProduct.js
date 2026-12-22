@@ -13,9 +13,9 @@ const ROUTE = /\/(?:carts|payments|wishlist|password|auth|oauth|signin|signup|si
 const RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:[-_./]|$)', 'i');
 const SHOPIFY_RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:/|$)', 'i');
 // Words that make a shop's own actions and pages. Mirror storefront_links._ACTION_WORDS.
-const ACTION_WORDS = new Set(('account add admin api auth basket cancel cart carts change checkout checkouts clear complete confirm '
+const ACTION_WORDS = new Set(('account add addto addtocart admin api auth basket cancel cart carts change checkout checkouts clear complete confirm '
   + 'create delete edit from graphql history in internal json login logout my new now oauth order orders out password pay payment '
-  + 'payments profile register remove reset session show sign signin signout signup start status submit success to up update user '
+  + 'payments profile register remove reset session show sign signin signout signup start status submit success to tocart up update user '
   + 'users view wishlist wp your').split(' '));
 const plainNames = path => path.replace(/\/(collections|products)\/([a-z0-9_-]+)/gi, (all, kind, name) => (
   name.toLowerCase().split(/[-_]+/).some(word => /[a-z]/.test(word) && !ACTION_WORDS.has(word)) ? '/' + kind + '/x' : all));
@@ -51,7 +51,8 @@ function isStorefrontSelection(path, id) {
 
 // What a read may be asked for: a store page, or a product's own address that only a Shopify store can answer for.
 function isReadablePath(path) {
-  return isStorefrontPath(path) || (/^\/products\//i.test(path) && path.length <= 200 && isStorefrontSelection(path, '1'));
+  return isStorefrontPath(path)
+    || (typeof path === 'string' && path.length <= 200 && /^\/products\/[a-z0-9_-]+\/?$/.test(path) && isStorefrontPath(plainNames(path)));
 }
 
 module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage, isReadablePath };

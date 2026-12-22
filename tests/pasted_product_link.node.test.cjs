@@ -413,6 +413,16 @@ test('a product whose name holds a word like basket or order is listed, prepared
   }
 });
 
+test('a read refuses a name made only of action words with advice, and nothing is sent', async t => {
+  const { state, call } = await fixture(t);
+  for (const handle of ['auth-now', 'carts-add', 'graphql-123', 'cart-add', 'order-1234', 'addtocart', 'addto-cart', 'Basket-Tote', 'basket']) {
+    const out = await call('read_storefront_product', { product_url: 'https://shop.example/products/' + handle, market_country: 'US' });
+    assert.deepEqual([out.readable, out.reason], [false, 'link_unsupported_path'], handle);
+  }
+  assert.equal((await call('read_storefront_product', { product_url: 'https://shop.example/Products/lip-tote', market_country: 'US' })).reason, 'link_unsupported_path');
+  assert.deepEqual(state.calls, []);
+});
+
 test('a store whose product address ends in a slash is asked for it once more, and only with an exact variant', async t => {
   const { state, call, error } = await fixture(t);
   const slash = PDP + '/';
