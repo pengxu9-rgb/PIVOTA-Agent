@@ -344,8 +344,9 @@ function listingAgrees(query, product, variant) {
     l.values.some(value => shownValue({ name: l.name, value }).value === o.value))).map(o => o.name));
   if (!loose.size) return false;
   const own = new Set(values.map(o => o.name + '=' + o.value));
+  const asked = w => text.some(t => (' ' + t + ' ').includes(' ' + w + ' ')), sizes = new Map();
   const choices = listedChoices(values, listed.filter(l => !req.axis || l.name === req.axis))
-    .map(c => ({ ...c, words: new Set([...spellings(c), ...(loose.has(c.name) ? looseSpellings(c) : [])]) }));
+    .map(c => ({ ...c, words: new Set([...spellings(c), ...(loose.has(c.name) ? looseSpellings(c, asked, sizes) : [])]) }));
   return everyReading(text, choices, picked => picked.every(c => own.has(c.name + '=' + c.value)));
 }
 
@@ -403,7 +404,9 @@ function spellings(o) {
 // for a value printed in ml, a shade without its code, or a swapped word order.
 // Used only by listingAgrees, and only against the provider's full list.
 const joiners = /^(?:and|or|with|on|in|over|x|to|of|by|no|not|the)$/;
-function looseSpellings({ name, value }) {
+// `asked` says whether the buyer wrote a word. Word orders are built only from
+// words the buyer wrote, so the cost follows the request and not the list.
+function looseSpellings({ name, value }, asked, sizes = new Map()) {
   const out = new Set();
   const number = name === 'number' && /^#0*(\d+)$/.exec(value);
   if (number) for (const zeros of ['', '0', '00']) { out.add(zeros + number[1]); out.add('#' + zeros + number[1]); }
@@ -420,7 +423,13 @@ function looseSpellings({ name, value }) {
   const parts = value.split(' ');
   if ((shade || sizeRole.test(name)) && (parts.length === 2 || parts.length === 3) &&
       parts.every(w => /^[\p{L}-]+$/u.test(w) && !joiners.test(w)) && parts.filter(w => colors.test(w)).length < 2) {
-    const written = parts.map(w => shade ? [w] : [...spellings({ name: 'size', value: w })]);
+    const written = [];
+    for (const w of parts) {
+      if (!shade && !sizes.has(w)) sizes.set(w, [...spellings({ name: 'size', value: w })].filter(asked));
+      const said = shade ? [w].filter(asked) : sizes.get(w);
+      if (!said.length) return out;
+      written.push(said);
+    }
     const swap = (left, text) => {
       if (!left.length) { out.add(text); return; }
       left.forEach((ws, k) => ws.forEach(w => swap(left.filter((_, m) => m !== k), text ? text + ' ' + w : w)));
@@ -549,4 +558,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { looseSpellings, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };

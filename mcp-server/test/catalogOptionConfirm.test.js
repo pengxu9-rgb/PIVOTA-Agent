@@ -240,6 +240,28 @@ test("a looser spelling needs the provider's full list", async () => {
   }
 });
 
+test("word orders are built only from words the buyer wrote", () => {
+  const sizes = ["xxl", "xs", "tall", "small", "3xl", "petite"];
+  const values = Array.from({ length: 249 }, (_, k) => [k % 6, (k / 6 | 0) % 6, (k / 36 | 0) % 6].map(i => sizes[i]).join(" "));
+  const count = query => {
+    let built = 0;
+    const asked = w => (" " + query + " ").includes(" " + w + " "), memo = new Map();
+    for (const value of values) built += evidence.looseSpellings({ name: "size", value }, asked, memo).size;
+    return built;
+  };
+  // Written out in full, the same list has thousands of word orders.
+  const all = values.reduce((n, value) => n + evidence.looseSpellings({ name: "size", value }, () => true).size, 0);
+  assert.ok(all > 5000, "unbounded " + all);
+  assert.ok(count("s xxl xxl zz") <= 40, "built " + count("s xxl xxl zz"));
+  assert.equal(count("red"), 0);
+  assert.deepEqual([...evidence.looseSpellings({ name: "size", value: "l petite" }, w => ["large", "petite"].includes(w))].sort(),
+    ["large petite", "petite large"]);
+  // The same list through the check itself.
+  const product = { title: "Tee", brand: "Studio", options: Array.from({ length: 8 }, (_, i) => ({ name: i ? "Size " + i : "Size", values: values.map(label => ({ label })) })),
+    variants: [{ id: "v", options: [{ name: "Size", label: values[0] }] }] };
+  assert.equal(evidence.listingAgrees("Tee s xxl xxl zz", product, product.variants[0]), false);
+});
+
 test("a crafted option list cannot hold up a search", { timeout: 20000 }, () => {
   const axes = Array.from({ length: 8 }, (_, i) => "Axis " + i);
   const shop = value => ({ title: "Tee", brand: "Studio",
