@@ -416,6 +416,7 @@ test("unverified links rank by relevance across sources with integrated rows las
   assert.equal(out.counts.buyable, 0);
   assert.equal(out.results.at(-1).availability, "out_of_stock");
   assert.match(out.note, /do not confirm availability/);
+  assert.match(out.note, /send the chosen option's product_url and, as variant_id, the number in its shopify_variant_id/);
 });
 
 test("scoped requests never fan out to query-only sources, even if the primary times out", async () => {
