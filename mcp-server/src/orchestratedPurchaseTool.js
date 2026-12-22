@@ -35,7 +35,7 @@
 // rail) and never starts another. A create the backend accepted but whose read-back failed still answers with the
 // purchase id (`read_pending`), never an error.
 
-import { linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import { hasLinkPrefix, linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
 import { marketNotSupportedError, storeLimitError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
@@ -411,9 +411,13 @@ async function purchaseResult(created, readClient, log, body) {
         });
         if (market) throw market;
       }
+      // The backend has no such item at an address with a market or collection prefix, and says nothing more. The
+      // address to use is the one that prepare_purchase returned.
+      const verification = body.product_url && (created.verification_reason
+        || (created.code === "row_variant_unverified" && hasLinkPrefix(body.product_url) ? "product_url_mismatch" : null));
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
-        ...(body.product_url && created.verification_reason ? { verification_reason: created.verification_reason } : {}),
+        ...(verification ? { verification_reason: verification } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
         ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
       });
