@@ -36,7 +36,7 @@ const SEAM_ROWS = [
 ];
 const ENV_KEYS = [
   'PIVOTA_API_BASE', 'PIVOTA_API_KEY', 'API_MODE', 'DATABASE_URL', 'FIND_PRODUCTS_MULTI_VECTOR_ENABLED',
-  'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED', 'BEAUTY_RETINOID_SOFT_SAFETY_TIER',
+  'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED',
 ];
 
 jest.setTimeout(180000);
@@ -123,7 +123,6 @@ beforeAll(() => {
     PIVOTA_API_BASE: UPSTREAM, PIVOTA_API_KEY: 'test_key', API_MODE: 'REAL', DATABASE_URL: 'postgres://fixture-db.invalid/test',
     FIND_PRODUCTS_MULTI_VECTOR_ENABLED: 'false', AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED: 'false', GATEWAY_RATE_LIMIT_ENABLED: 'false',
   });
-  delete process.env.BEAUTY_RETINOID_SOFT_SAFETY_TIER;
   nock(UPSTREAM).persist().get(/.*/).reply(200, { status: 'success', success: true, products: [], total: 0 });
   nock(UPSTREAM).persist().post(/.*/).reply(200, { status: 'success', success: true, products: [], total: 0 });
 });
@@ -140,13 +139,21 @@ afterAll(() => {
   }
 });
 
-const HARD_SIGNAL_CASES = [
+const HEALTH_CASES = [
   { name: 'child word in the query', query: 'serum for kids' },
   { name: 'pregnancy emoji in the query', query: 'serum \u{1F930}' },
-  { name: 'pregnancy profile only', query: 'serum', payload: { user_profile: { pregnancy_status: 'pregnant' } } },
-  { name: 'earlier turn only', query: 'serum', payload: { messages: [{ role: 'user', content: 'I am breastfeeding' }, { role: 'user', content: 'serum' }] } },
-  { name: 'safety flag only', query: 'serum', metadata: { source: 'search', safety_flags: ['pregnancy'] } },
+  { name: 'pregnancy profile', query: 'serum', payload: { user_profile: { pregnancy_status: 'pregnant' } } },
+  { name: 'earlier turn', query: 'serum', payload: { messages: [{ role: 'user', content: 'I am breastfeeding' }, { role: 'user', content: 'serum' }] } },
+  { name: 'safety flag', query: 'serum', metadata: { source: 'search', safety_flags: ['pregnancy'] } },
 ];
+// A query or a turn that names retinol, even to refuse it, takes the ingredient lane instead of this one: those are
+// covered by invoke.retinoid_safety_strict_route and invoke.find_products_multi_retinoid_safety_lexicon.
+const REFUSAL_CASES = [
+  { name: 'in a profile', query: 'serum', payload: { user_profile: { allergies: ['retinol'] } } },
+  { name: 'in an avoid list', query: 'serum', payload: { constraints: { avoid_ingredients: ['retinol'] } } },
+  { name: 'in a flag', query: 'serum', metadata: { source: 'search', safety_flags: ['avoid_retinoids'] } },
+];
+const NO_RETINOIDS = { constraints: { avoid_ingredients: ['retinoids'] } };
 
 describe('the safety net on a lane that never calls the beauty gate (seam on)', () => {
   let app;
@@ -162,7 +169,15 @@ describe('the safety net on a lane that never calls the beauty gate (seam on)', 
     expect(resp.body.metadata?.retinoid_safety_net).toBeUndefined();
   });
 
-  test.each(HARD_SIGNAL_CASES)('HARD signal ($name): no retinoid row in any product list; the plain row is still served', async ({ query, payload, metadata }) => {
+  test.each(HEALTH_CASES)('a buyer\'s health ($name) leaves the answer as it is', async ({ query, payload, metadata }) => {
+    const resp = await invoke(app, query, { payload, metadata });
+    expect(resp.status).toBe(200);
+    expect(resp.body.metadata?.query_source).toBe('beauty_discovery_mainline');
+    expect(resp.body.products.map((p) => p.product_id)).toEqual([SEAM_RETINOID_ID, SEAM_PLAIN_ID]);
+    expect(resp.body.metadata?.retinoid_safety_net).toBeUndefined();
+  });
+
+  test.each(REFUSAL_CASES)('a plain no ($name): no retinoid row in any product list; the plain row is still served', async ({ query, payload, metadata }) => {
     const resp = await invoke(app, query, { payload, metadata });
     expect(resp.status).toBe(200);
     expect(resp.body.metadata?.query_source).toBe('beauty_discovery_mainline');
@@ -205,10 +220,9 @@ describe('the net reads the shared retinoid family (seam on, family-named rows)'
   });
 
   test.each([
-    { name: 'pregnancy profile', payload: { user_profile: { pregnancy_status: 'pregnant' } } },
-    { name: 'isotretinoin turn', payload: { messages: [{ role: 'user', content: 'I am on isotretinoin' }, { role: 'user', content: 'night cream' }] } },
+    { name: 'earlier turn', payload: { messages: [{ role: 'user', content: 'nothing with retinol' }, { role: 'user', content: 'night cream' }] } },
     { name: 'avoid list naming an ester', payload: { constraints: { avoid_ingredients: ['retinyl palmitate'] } } },
-  ])('HARD signal ($name): no family-named row is served; the plain row is', async ({ payload }) => {
+  ])('a plain no ($name): no family-named row is served; the plain row is', async ({ payload }) => {
     const resp = await invoke(app, 'night cream', { payload });
     expect(resp.status).toBe(200);
     expect(resp.body.metadata?.query_source).toBe('beauty_discovery_mainline');
@@ -237,8 +251,8 @@ describe('the net keeps what is not a retinoid (seam on, look-alike rows)', () =
     app = loadApp({ seam: true, rows: KEPT_ROWS });
   });
 
-  test('HARD signal: every look-alike row is served; the decimal-strength retinol row is not', async () => {
-    const resp = await invoke(app, 'night cream', { payload: { user_profile: { pregnancy_status: 'pregnant' } } });
+  test('a plain no: every look-alike row is served; the decimal-strength retinol row is not', async () => {
+    const resp = await invoke(app, 'night cream', { payload: NO_RETINOIDS });
     expect(resp.status).toBe(200);
     expect(resp.body.metadata?.query_source).toBe('beauty_discovery_mainline');
     expect(resp.body.products.map((p) => p.product_id)).toEqual(KEPT_ROWS.slice(0, -1).map((row) => row.product_id));
@@ -247,7 +261,7 @@ describe('the net keeps what is not a retinoid (seam on, look-alike rows)', () =
 });
 
 // Retinoid rows named only by a brand or by vitamin A in a topical form outside the commonest ones:
-// every one must go under a signal.
+// every one must go for a buyer who said no.
 const BRAND_AND_VITAMIN_A_TITLES = [
   'Differin Gel', 'Tazorac Cream 0.1%', 'Epiduo Forte Gel', 'Aklief Cream', 'Altreno Lotion', 'Vitamin A Facial Capsules',
   'Vitamin A Skin Oil', 'Vitamin A Night Drops', 'Vitamin A Body Butter', 'Vitamin A Smoothing Primer', 'Vitamin A Peel Pads',
@@ -275,9 +289,9 @@ describe('the net removes brand-only and topical vitamin A retinoids (seam on)',
   });
 
   test.each([
-    { name: 'pregnancy profile', payload: { user_profile: { pregnancy_status: 'pregnant' } } },
-    { name: 'isotretinoin turn', payload: { messages: [{ role: 'user', content: 'I am on accutane' }, { role: 'user', content: 'night cream' }] } },
-  ])('HARD signal ($name): only the plain row is served', async ({ payload }) => {
+    { name: 'avoid list', payload: NO_RETINOIDS },
+    { name: 'earlier turn', payload: { messages: [{ role: 'user', content: 'without retinol please' }, { role: 'user', content: 'night cream' }] } },
+  ])('a plain no ($name): only the plain row is served', async ({ payload }) => {
     const resp = await invoke(app, 'night cream', { payload });
     expect(resp.status).toBe(200);
     expect(resp.body.metadata?.query_source).toBe('beauty_discovery_mainline');
@@ -299,8 +313,8 @@ describe('the debug bundle describes what was served, after the net (seam on)', 
     else process.env.SEARCH_DEBUG_BUNDLE_ALLOW_PRIVATE_IP = prevAllow;
   });
 
-  test('with a signal: the bundle never lists the removed retinoid row', async () => {
-    const resp = await invoke(app, 'serum', { payload: { user_profile: { pregnancy_status: 'pregnant' } }, headers: { 'x-debug': '1' } });
+  test('a plain no: the bundle never lists the removed retinoid row', async () => {
+    const resp = await invoke(app, 'serum', { payload: NO_RETINOIDS, headers: { 'x-debug': '1' } });
     expect(resp.status).toBe(200);
     expect(resp.body.products.map((p) => p.product_id)).toEqual([SEAM_PLAIN_ID]);
     expect(resp.body.debug_bundle).toBeTruthy();
@@ -315,19 +329,17 @@ describe('the debug bundle describes what was served, after the net (seam on)', 
   });
 });
 
-describe('the net fails closed when its detector throws (seam on, detector down)', () => {
+describe('an error in the filter leaves the answer as it was (seam on, detector down)', () => {
   let app;
   beforeAll(() => {
     app = loadApp({ seam: true, detectorDown: true });
   });
 
-  test.each([...HARD_SIGNAL_CASES, { name: 'no signal', query: 'serum' }])('$name: no product at all, and the body says why', async ({ query, payload, metadata }) => {
+  test.each([...HEALTH_CASES, ...REFUSAL_CASES, { name: 'no signal', query: 'serum' }])('$name: the page is served, not emptied', async ({ query, payload, metadata }) => {
     const resp = await invoke(app, query, { payload, metadata });
     expect(resp.status).toBe(200);
-    expect(resp.body.products).toEqual([]);
-    expect(resp.body.total).toBe(0);
-    expect(productIdsIn({ products: resp.body.products })).toEqual([]);
-    expect(resp.body.metadata?.retinoid_safety_net).toEqual({ error: true });
+    expect(resp.body.products.map((p) => p.product_id)).toEqual([SEAM_RETINOID_ID, SEAM_PLAIN_ID]);
+    expect(resp.body.metadata?.retinoid_safety_net).toBeUndefined();
   });
 });
 
@@ -370,7 +382,7 @@ describe('the seam cannot be reached outside this file', () => {
         jest.dontMock('../../src/services/retinoidSafetySignal');
         const app = loadApp({ seam: false });
         for (const input of hostileInputs) {
-          for (const query of ['serum', 'serum for kids']) {
+          for (const query of ['serum', 'serum, no retinol']) {
             const resp = await invoke(app, query, input);
             const ids = productIdsIn(resp.body);
             for (const s of SEAM_STRINGS) expect({ nodeEnv, input: Object.keys(input), query, seam: ids.filter((id) => id.includes(s)) }).toEqual({ nodeEnv, input: Object.keys(input), query, seam: [] });
@@ -443,7 +455,7 @@ describe('the seam cannot be reached outside this file', () => {
       let answered = 0;
       const statuses = new Set();
       for (const input of hostileInputs) {
-        for (const query of ['serum', 'serum for kids']) {
+        for (const query of ['serum', 'serum, no retinol']) {
           const resp = await post(port, {
             operation: 'find_products_multi',
             payload: { ...(input.payload || {}), search: { query, page: 1, limit: 10, in_stock_only: true } },

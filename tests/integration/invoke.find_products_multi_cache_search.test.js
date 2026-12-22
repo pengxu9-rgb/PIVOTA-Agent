@@ -1758,7 +1758,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
-  test('pregnancy-safe beauty mainline excludes retinoid external seeds', async () => {
+  test('a pregnancy word in a beauty mainline query removes nothing on its own', async () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql) => {
         const text = String(sql || '');
@@ -2021,13 +2021,14 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_peptide_1');
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_sunscreen_1');
     expect(resp.body.products.map((product) => product.product_id)).toContain('ext_barrier_1');
+    // "brightening" keeps a retinoid out, as for any other buyer
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_retinol_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_resurfacing_1');
-    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_bouncy_firm_1');
+    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_bouncy_firm_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_lip_spf_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mini_1');
     expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mini_oz_1');
-    expect(resp.body.metadata?.beauty_mainline_filter?.safety_rules).toContain('avoid_retinoids');
+    expect(resp.body.metadata?.beauty_mainline_filter?.safety_rules || []).toEqual([]);
     expect(upstreamSearch.isDone()).toBe(false);
   });
 
@@ -3347,7 +3348,7 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
 	    expect(resp.body.metadata?.beauty_mainline_filter?.target_families).toContain('cleanser');
 	    expect(resp.body.products[0]?.product_id).toBe('ext_k_cleanser_1');
 	    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_k_cleanser_1');
-	    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_mint_cleanser_1');
+	    expect(resp.body.products.map((product) => product.product_id)).toContain('ext_mint_cleanser_1');
 	    expect(resp.body.products.map((product) => product.product_id)).not.toContain('ext_spf_1');
 	    expect(upstreamSearch.isDone()).toBe(false);
 	  });

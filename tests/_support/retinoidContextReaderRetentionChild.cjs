@@ -3,7 +3,7 @@
 // WHAT THE RETINOID SAFETY CONTEXT READER RETAINS, measured in a process of its own. Driven by the memory test
 // in tests/integration/invoke.retinoid_safety_context_budget.test.js, which runs it as
 //   node --expose-gc tests/_support/retinoidContextReaderRetentionChild.cjs
-// and reads the one JSON line it prints: { blindMb, readingMb, readerRuns, overLimitRuns }.
+// and reads the one JSON line it prints: { blindMb, readingMb, readerRuns, refusedRuns }.
 //
 // WHY A PROCESS OF ITS OWN: in the jest worker, heapUsed after a forced GC also moves with everything else that
 // worker holds. On CI shard 4 (2026-11-03) the difference between the arms was 8.07 MB and reproduced locally at
@@ -53,7 +53,7 @@ const arm = (tag, read) => {
   const before = settle();
   for (let i = 0; i < TURNS; i += 1) {
     // A DIFFERENT 1 MB turn every time: a cache keyed by text would keep every one of them.
-    const body = requestBody(`${tag} ${i} ${'x'.repeat(MB)}`);
+    const body = requestBody(`${tag} ${i}, no retinol ${'x'.repeat(MB)}`);
     if (read) runs.push(signal.retinoidSafetyClassesForRequestContext(body).classes.join(','));
   }
   return { mb: (settle() - before) / MB, runs };
@@ -66,6 +66,6 @@ process.stdout.write(
     blindMb: blind.mb,
     readingMb: reading.mb,
     readerRuns: reading.runs.length,
-    overLimitRuns: reading.runs.filter((c) => c === signal.OVER_LIMIT_CLASS).length,
+    refusedRuns: reading.runs.filter((c) => c === signal.RETINOID_REFUSED).length,
   })}\n`,
 );

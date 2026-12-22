@@ -1137,15 +1137,13 @@ const INVOKE_FPM_STAGE_CONTEXT = new AsyncLocalStorage();
 // (searchBeautyExternalSeedProductsMainline) and read on the invoke completion log line. See
 // services/marketTelemetry.js for why it is observed rather than re-derived.
 const INVOKE_MARKET_CONTEXT = new AsyncLocalStorage();
-// Per-request retinoid safety classes carried OUTSIDE the query text: earlier turns, a user
-// profile, ingredient constraints, safety flags (src/services/retinoidSafetySignal.js). Written
-// once at the top of handleInvokeRequest and read by inferBeautyMainlineIntent, so every beauty
-// lane that infers intent from the query also sees what the rest of the request said.
+// Whether the request said no to retinoids OUTSIDE the query text: an earlier turn, a list of ingredients to avoid,
+// a flag (src/services/retinoidSafetySignal.js). Written once at the top of handleInvokeRequest and read by
+// inferBeautyMainlineIntent, so every beauty lane that infers intent from the query also sees it.
 const INVOKE_RETINOID_SAFETY_CONTEXT = new AsyncLocalStorage();
-// The invoke operations whose responses the retinoid safety net filters, and so the only ones that
-// run the retinoid safety context reader: the multi-merchant search (whose beauty lanes also read
-// the context), the single-merchant search and the discovery feed (neither reaches the beauty gate;
-// the net is their only retinoid rule). Every other operation never runs the reader.
+// The invoke operations whose answers leave retinoids out when the buyer said no to them: the multi-merchant search
+// (whose beauty lanes also read the context), the single-merchant search and the discovery feed (neither reaches the
+// beauty gate). Every other operation never runs the reader.
 const RETINOID_SAFETY_CONTEXT_OPERATIONS = new Set(['find_products_multi', 'find_products', 'get_discovery_feed']);
 
 // Collapses the breakdown to {stage: ms} for `metadata.route_trace.node_timings_ms`, the shape
@@ -19775,8 +19773,8 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
     reasons.push('fragrance_product_for_fragrance_free_query');
   }
 
-  // Built by buildSearchQualityContract (src/findProductsMulti/queryUnderstanding.js) for a
-  // pregnancy-safe or avoid-retinoids query, and read by nothing until now.
+  // Built by buildSearchQualityContract (src/findProductsMulti/queryUnderstanding.js) for a query that asks for no
+  // retinoids.
   if (Array.isArray(hard.exclusions) && hard.exclusions.includes('retinoid_forward') && beautyProductIsRetinoidForSafety(product)) {
     reasons.push('retinoid_forward_excluded');
   }
@@ -21341,10 +21339,8 @@ function applyRetinoidSafetyNetToSearchBody(body, classes = []) {
   return next;
 }
 
-// The retinoid safety net for one find_products_multi response: resolve the request's retinoid
-// safety classes (its query texts plus the request context) and strip retinoid products when there
-// are any. If anything here throws, it fails CLOSED: every product goes, the response still goes
-// out, and the body says why.
+// The last filter of one search answer: when the buyer said no to retinoids (in the query texts or the request
+// context), retinoid products are left out. If anything here throws, the answer goes out as it was.
 function applyRetinoidSafetyNetForInvokeResponse({ body, queryTexts = [], requestContext = null, onError = null } = {}) {
   try {
     // Each text is read on its own: joined, a negation at the end of one ("retinol serum, don't want")
@@ -21358,26 +21354,12 @@ function applyRetinoidSafetyNetForInvokeResponse({ body, queryTexts = [], reques
     return applyRetinoidSafetyNetToSearchBody(body, classes);
   } catch (err) {
     if (typeof onError === 'function') onError(err);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-    // Copied field by field: whatever threw above may throw again on a second read.
-    const out = {};
-    for (const key of Object.keys(body)) {
-      try {
-        out[key] = body[key];
-      } catch (_) {
-        // a field that cannot be read is left out
-      }
-    }
-    const metadata = out.metadata && typeof out.metadata === 'object' && !Array.isArray(out.metadata) ? out.metadata : {};
-    // the generated prose and picks describe products that are no longer served
-    for (const key of Object.keys(out)) {
-      if (RETINOID_SAFETY_NET_PROSE_KEYS.has(key) && typeof out[key] === 'string') out[key] = '';
-    }
-    delete out.assistant_message;
-    delete out.beauty_expert_v1;
-    return { ...out, products: [], total: 0, metadata: { ...metadata, retinoid_safety_net: { error: true } } };
+    return body;
   }
 }
+
+// The buyer asks for "retinol free" in so many words.
+const RETINOL_FREE_ASK_RE = /\b(retinol[-\s]?free|retinoid[-\s]?free|avoid\s+retinoid|no\s+retinol)\b|不要视黄醇|不含视黄醇|避开视黄醇/i;
 
 function inferBeautyMainlineIntent(queryText = '') {
   const raw = String(queryText || '');
@@ -21434,48 +21416,10 @@ function inferBeautyMainlineIntent(queryText = '') {
   if (/\b(travel|travel[-\s]?size|portable|flight|carry[-\s]?on)\b/i.test(raw) || /旅行|便携|便攜|飞机|飛機/.test(raw)) {
     safety.add('travel_size_preferred');
   }
-  if (
-    /\b(pregnan\w*|pregnancy|trying\s*to\s*conceive|ttc|retinol[-\s]?free|retinoid[-\s]?free|avoid\s+retinoid|no\s+retinol)\b/i.test(raw) ||
-    /怀孕|懷孕|备孕|備孕|孕期|不要视黄醇|不含视黄醇|避开视黄醇/.test(raw)
-  ) {
+  // The buyer said no to retinoids, in the query or elsewhere in the request. Never inferred from anything about the
+  // buyer (pregnancy, children, a prescription, sensitive skin).
+  if (RETINOL_FREE_ASK_RE.test(raw) || resolveBeautyRetinoidSafetyClasses(raw).length > 0) {
     safety.add('avoid_retinoids');
-  }
-  // The wider retinoid safety lexicon, on the query text and on the rest of the request. A
-  // pregnancy / lactation / fertility signal gets everything avoid_retinoids has always meant
-  // (retinoids AND exfoliating acids out, pregnancy-safe retrieval). Every other class gates
-  // retinoids only: 'retinoid_gate_only' keeps the acid rule, the retrieval variants and the
-  // ranking boosts exactly as they were.
-  const retinoidSafetyClasses = resolveBeautyRetinoidSafetyClasses(raw);
-  if (retinoidSafetyClasses.length > 0) {
-    const legacyAvoidRetinoids = safety.has('avoid_retinoids');
-    safety.add('avoid_retinoids');
-    if (!legacyAvoidRetinoids && !retinoidSafetyClasses.includes('pregnancy_lactation_fertility')) {
-      safety.add('retinoid_gate_only');
-    }
-  }
-  if (
-    /\b(rosacea|redness|sensitive|sensiti[sz]ed|stinging|burning|gentle|fragrance[-\s]?free|dry\s*sensitive)\b/i.test(raw) ||
-    /玫瑰痤疮|酒糟|泛红|泛紅|敏感|刺痛|温和|溫和|无香精|無香精|干敏|乾敏/.test(raw)
-  ) {
-    safety.add('avoid_cooling_irritants');
-  }
-  if (
-    (
-      /\b(rosacea|redness|sensitive|sensiti[sz]ed|stinging|burning)\b/i.test(raw) ||
-      /玫瑰痤疮|酒糟|泛红|泛紅|敏感|刺痛/.test(raw)
-    ) &&
-    (
-      /\b(cleanser|cleansing|face\s*wash|wash)\b/i.test(raw) ||
-      /洁面|潔面|洗面/.test(raw)
-    )
-  ) {
-    safety.add('avoid_cooling_strong_cleanser');
-  }
-  if (
-    /\b(barrier\s*damage|damaged\s*barrier|over[-\s]?exfoliat|peeling|flaking|stinging|burning)\b/i.test(raw) ||
-    /屏障受损|屏障受損|脱皮|脫皮|刺痛|刷酸过度|刷酸過度/.test(raw)
-  ) {
-    safety.add('avoid_exfoliating_acids');
   }
 
   return {
@@ -22081,8 +22025,8 @@ function beautyProductIsLipCareSurface(product) {
 }
 
 function isBeautyProductContraindicatedForQuery(product, queryText = '', intent = null, options = {}) {
-  // Two kinds of rule live here. SAFETY rules act on what the query says to AVOID
-  // (retinoids, pregnancy, fragrance, acids, cooling irritants) and always apply.
+  // Two kinds of rule live here. AVOID rules act on what the query says to avoid
+  // (retinoids, fragrance) or on the skin need it names, and always apply.
   // SURFACE rules reject a product whose shape does not fit the family GUESSED from the
   // query's words ("a lip-care product is wrong for a query containing serum"). For a
   // row admitted on name evidence (src/services/searchNameEvidence.js) the row's own
@@ -22118,8 +22062,6 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
     /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|dry|oily|acne|blemish|breakout|pore|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|moisturi[sz]er|cream|cleanser|serum|sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|干皮|乾皮|油皮|痘|粉刺|毛孔|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|保湿|保濕|洁面|潔面|精华|精華|防晒|防曬/i.test(normalizedQuery);
   const barrierFirstQuery =
     /\b(sensitive|sensiti[sz]ed|redness|rosacea|dry|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|acne|peeling|stinging|burning)\b|敏感|泛红|泛紅|干皮|乾皮|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|痘|脱皮|脫皮|刺痛/i.test(normalizedQuery);
-  const fragranceAverseQuery =
-    barrierFirstQuery || safety.has('avoid_cooling_irritants') || safety.has('avoid_cooling_strong_cleanser');
   const queryRequestsExfoliatingAcid =
     /\b(aha|bha|pha|salicylic|glycolic|lactic|mandelic|exfoliat|peel|peeling|resurfacing|p50)\b|刷酸|去角质|去角質|水杨酸|水楊酸|果酸|杏仁酸|焕肤|煥膚/i.test(normalizedQuery);
   const productLooksLikeExfoliatingAcid =
@@ -22157,17 +22099,7 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   const retinoidHit =
     /\b(bio[-\s]?retinol|retinol|retinal|retinoid|retinyl|tretinoin|adapalene|hydroxypinacolone|hpr)\b/i.test(safetyText) ||
     /视黄醇|視黃醇|维a醇|維a醇|维甲酸|維甲酸|a醇/.test(safetyText);
-  if (safety.has('avoid_retinoids')) {
-    if (beautyProductIsRetinoidForSafety(product)) {
-      return true;
-    }
-    if (
-      !safety.has('retinoid_gate_only') &&
-      /\b(resurfacing|pore\s*refine|clarifying|peel|peeling|exfoliating|aha|bha|salicylic|glycolic|lactic|mandelic)\b|刷酸|去角质|去角質|水杨酸|水楊酸|果酸/i.test(text)
-    ) {
-      return true;
-    }
-  }
+  if (safety.has('avoid_retinoids') && beautyProductIsRetinoidForSafety(product)) return true;
   if (
     retinoidHit &&
     (families.has('sunscreen') || families.has('cleanser') || families.has('moisturizer')) &&
@@ -22177,39 +22109,15 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   }
   if (
     retinoidHit &&
-    /\b(sensitive|sensiti[sz]ed|gentle|brightening|fragrance[-\s]?free|pregnan\w*|trying\s*to\s*conceive|ttc)\b|敏感|温和|溫和|提亮|备孕|備孕|怀孕|懷孕/i.test(String(queryText || '')) &&
+    /\b(sensitive|sensiti[sz]ed|gentle|brightening|fragrance[-\s]?free)\b|敏感|温和|溫和|提亮/i.test(String(queryText || '')) &&
     !/\b(retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol)\b/i.test(text)
   ) {
     return true;
   }
-  if (safety.has('avoid_cooling_strong_cleanser')) {
-    if (
-      /\b(menthol|mint|peppermint|eucalyptus|cooling|scrub|polish|deep\s*clean|deep\s*cleansing|purifying\s*scrub|exfoliating\s*cleanser)\b/i.test(text) ||
-      /薄荷|清凉|清涼|磨砂|去角质洁面|去角質潔面|强清洁|強清潔/.test(text)
-    ) {
-      return true;
-    }
-  }
-  if (safety.has('avoid_cooling_irritants')) {
-    if (
-      /\b(menthol|mint|peppermint|eucalyptus|camphor|cooling)\b/i.test(text) ||
-      /薄荷|清凉|清涼|樟脑|樟腦/.test(text)
-    ) {
-      return true;
-    }
-  }
-  if (safety.has('avoid_exfoliating_acids')) {
-    if (
-      productLooksLikeExfoliatingAcid ||
-      /果酸|水杨酸|水楊酸|杏仁酸|乳酸|刷酸|去角质酸|去角質酸/.test(text)
-    ) {
-      return true;
-    }
-  }
   if (calmFaceSkincareQuery && productLooksLikeExfoliatingAcid && !queryRequestsExfoliatingAcid) {
     return true;
   }
-  if (fragranceAverseQuery && fragranceHit && !fragranceFreeClaim) {
+  if (barrierFirstQuery && fragranceHit && !fragranceFreeClaim) {
     return true;
   }
   if (applySurfaceRules && calmFaceSkincareQuery && families.has('moisturizer') && productLooksLikeOilSurface && !queryRequestsOil) {
@@ -22276,7 +22184,7 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
     (
       // The reviewed lip-gloss name contains "serum"; only the name itself is
       // exempt. A separate face/skin/serum request still rejects lip products.
-      /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|oily|dry|acne|pregnan\w*|ttc|brighten|brightening|moisturi[sz]er|serum|barrier|repair|daily\s+sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|油皮|干皮|乾皮|痘|孕|提亮|保湿|保濕|屏障|修护|修護/.test(
+      /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|oily|dry|acne|brighten|brightening|moisturi[sz]er|serum|barrier|repair|daily\s+sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|油皮|干皮|乾皮|痘|孕|提亮|保湿|保濕|屏障|修护|修護/.test(
         normalizedQuery.replace(/\bmetal\s+serum\s+gloss\b/g, ' '),
       ) ||
       profile.families.length > 1
@@ -22644,34 +22552,11 @@ function isWeakSensitiveHighStrengthSerumDisplayCandidate(product = {}, queryTex
   );
 }
 
-function beautyQueryNeedsPregnancySafeProduct(queryText = '') {
-  return (
-    /\b(pregnan\w*|pregnancy|trying\s*to\s*conceive|ttc|retinol[-\s]?free|retinoid[-\s]?free|avoid\s+retinoid|no\s+retinol)\b/i.test(String(queryText || '')) ||
-    /怀孕|懷孕|备孕|備孕|孕期|不要视黄醇|不含视黄醇|避开视黄醇/i.test(String(queryText || ''))
-  );
-}
-
-function isWeakPregnancyAntiAgingDisplayCandidate(product = {}, queryText = '') {
-  if (!beautyQueryNeedsPregnancySafeProduct(queryText)) return false;
-  if (!beautyProductMatchesFamily(product, 'serum') && !beautyProductMatchesFamily(product, 'moisturizer')) return false;
-  const text = buildBeautyProductSafetyText(product, buildFallbackCandidateText(product));
-  if (!text) return false;
-  const antiAgingSurface =
-    /\b(bouncy|firm|firming|lift|lifting|wrinkle|anti[-\s]?aging|anti[-\s]?ageing|collagen|elasticity|plump|plumping)\b|抗老|抗皱|抗皺|紧致|緊緻|提拉|胶原|膠原/i.test(text);
-  if (!antiAgingSurface) return false;
-  const pregnancyEvidence =
-    /\b(pregnancy[-\s]?safe|pregnancy[-\s]?friendly|retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol)\b/i.test(text) ||
-    /\b(spf|sunscreen|mineral\s+sunscreen|azelaic)\b/i.test(text);
-  return !pregnancyEvidence;
-}
-
 function filterWeakBeautyQualityDisplayCandidates(products = [], queryText = '', minUsefulCount = 4) {
   const list = Array.isArray(products) ? products : [];
   if (list.length <= minUsefulCount) return list;
   const filtered = list.filter(
-    (product) =>
-      !isWeakSensitiveHighStrengthSerumDisplayCandidate(product, queryText) &&
-      !isWeakPregnancyAntiAgingDisplayCandidate(product, queryText),
+    (product) => !isWeakSensitiveHighStrengthSerumDisplayCandidate(product, queryText),
   );
   return filtered.length >= minUsefulCount ? filtered : list;
 }
@@ -23073,19 +22958,7 @@ function buildBeautyMainlineRetrievalQueries(queryText = '', intent = null) {
       push('niacinamide azelaic serum');
     }
   }
-  if (profile.safety.includes('avoid_retinoids') && !profile.safety.includes('retinoid_gate_only')) {
-    push('pregnancy safe skincare brightening');
-    push('retinol free brightening serum');
-    push('daily sunscreen pregnancy safe');
-  }
-  if (profile.safety.includes('avoid_cooling_strong_cleanser')) {
-    push('rosacea gentle cleanser fragrance free');
-    push('sensitive skin cleanser');
-  }
-  if (profile.safety.includes('avoid_exfoliating_acids')) {
-    push('barrier repair cream');
-    push('gentle hydrating cleanser');
-  }
+  if (RETINOL_FREE_ASK_RE.test(raw)) push('retinol free brightening serum');
   return out.slice(0, 8);
 }
 
@@ -23898,18 +23771,9 @@ function scoreBeautyExternalSeedProduct({
   if (bucket === 'skincare' && !explicitCategoryPathQuery) score += 12;
   if ((bucket === 'makeup' || bucket === 'fragrance') && explicitCategoryPathQuery) score += 10;
   if (bucket === 'bodycare' && targetFamilies.includes('moisturizer')) score += 4;
-  if (
-    intent?.safety?.includes('avoid_retinoids') &&
-    !intent.safety.includes('retinoid_gate_only') &&
-    /\b(retinol[-\s]?free|retinoid[-\s]?free|pregnancy[-\s]?safe)\b/i.test(candidateText)
-  ) {
-    score += 16;
-  }
-  if (intent?.safety?.includes('avoid_cooling_strong_cleanser') && /\b(fragrance[-\s]?free|gentle|sensitive|soap[-\s]?free)\b/i.test(candidateText)) {
-    score += 12;
-  }
-  if (intent?.safety?.includes('avoid_exfoliating_acids') && /\b(barrier|repair|ceramide|panthenol|cica|gentle|hydrating)\b/i.test(candidateText)) {
-    score += 12;
+  if (RETINOL_FREE_ASK_RE.test(String(queryText || ''))) {
+    if (/\b(retinol[-\s]?free|retinoid[-\s]?free|pregnancy[-\s]?safe)\b/i.test(candidateText)) score += 16;
+    if (/\b(spf|sunscreen|azelaic|niacinamide|peptide|ceramide|panthenol|barrier|repair|moisturi[sz]er)\b/i.test(candidateText)) score += 10;
   }
   if (hasKBeautyLocalIntent(queryText)) {
     if (beautyProductHasKBeautySignal(product)) score += 18;
@@ -23921,17 +23785,6 @@ function scoreBeautyExternalSeedProduct({
   if (packVariant.travel_size) score += queryHasTravelSizeNeed ? 12 : -7;
   if (packVariant.jumbo_or_value) score += queryHasTravelSizeNeed ? -12 : -8;
   if (packVariant.multi_pack) score += -8;
-  const pregnancyOrRetinolFreeContext =
-    (intent?.safety?.includes('avoid_retinoids') && !intent.safety.includes('retinoid_gate_only')) ||
-    /\b(pregnan\w*|ttc|trying\s*to\s*conceive|retinol[-\s]?free)\b|备孕|備孕|怀孕|懷孕|孕期/i.test(String(queryText || ''));
-  if (pregnancyOrRetinolFreeContext) {
-    if (/\b(spf|sunscreen|azelaic|niacinamide|peptide|ceramide|panthenol|barrier|repair|moisturi[sz]er)\b/i.test(candidateText)) {
-      score += 10;
-    }
-    if (/\b(resurfacing|pore\s*refine|clarifying|peel|peeling|exfoliating|aha|bha|salicylic|glycolic|lactic|mandelic)\b/i.test(candidateText)) {
-      score -= 18;
-    }
-  }
   if (
     /\b(sensitive|sensiti[sz]ed|fragrance\s*free|gentle)\b|敏感|温和|溫和|无香精|無香精/i.test(String(queryText || '')) &&
     /\b(fragrance|parfum|perfume|essential\s*oil|alcohol\s*denat|denatured\s*alcohol)\b|香精|香料|酒精/.test(candidateText) &&
@@ -24925,8 +24778,8 @@ function shouldPreserveIngredientDirectForPivotBeautyContract(queryText, ingredi
   if (
     hasRetinoidIntent &&
     (
-      /\b(pregnan\w*|ttc|trying\s*to\s*conceive|retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol|avoid\s+retinol|avoid\s+retinoids?)\b/i.test(raw) ||
-      /备孕|備孕|怀孕|懷孕|孕期|不用视黄醇|不用視黃醇|避开视黄醇|避開視黃醇/.test(raw)
+      /\b(retinol[-\s]?free|retinoid[-\s]?free|no\s+retinol|without\s+retinol|avoid\s+retinol|avoid\s+retinoids?)\b/i.test(raw) ||
+      /不用视黄醇|不用視黃醇|避开视黄醇|避開視黃醇/.test(raw)
     )
   ) {
     return false;
@@ -45332,8 +45185,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         'failed to apply final identity graph search overlay',
       );
     }
-    // Retinoid safety net: the last line of the retinoid safety rules (see
-    // applyRetinoidSafetyNetForInvokeResponse). It fails closed on its own.
+    // A buyer who said no to retinoids is not shown one (applyRetinoidSafetyNetForInvokeResponse).
     const bodyBeforeRetinoidNet = finalBody;
     if (RETINOID_SAFETY_CONTEXT_OPERATIONS.has(String(debugRuntime.operation || req?.body?.operation || '').trim().toLowerCase())) {
       const payloadBody =
@@ -45353,7 +45205,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         onError: (err) =>
           logger.warn(
             { gateway_request_id: gatewayRequestId, err: err?.message || String(err) },
-            'retinoid safety net failed; serving no products',
+            'retinoid filter failed; serving the answer as it was',
           ),
       });
     }
@@ -45973,7 +45825,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       try {
         retinoidSafetyRequestContext = retinoidSafetySignal.retinoidSafetyClassesForRequestContext(req?.body);
       } catch (_) {
-        retinoidSafetyRequestContext = { classes: ['context_unreadable'], sources: ['error'] };
+        retinoidSafetyRequestContext = { classes: [], sources: ['error'] };
       }
       INVOKE_RETINOID_SAFETY_CONTEXT.enterWith(retinoidSafetyRequestContext);
     }

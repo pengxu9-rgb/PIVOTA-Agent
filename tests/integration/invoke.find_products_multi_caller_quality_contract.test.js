@@ -164,7 +164,6 @@ describe('find_products_multi: a caller-supplied search_quality_contract is neve
       'SEARCH_BUDGET_REQUIRE_MARKER',
       'SEARCH_QUALITY_CONTRACT_V1_ENABLED',
       'SEARCH_QUALITY_CONTRACT_V1_MODE',
-      'BEAUTY_RETINOID_SOFT_SAFETY_TIER',
     ]) {
       delete process.env[key];
     }
