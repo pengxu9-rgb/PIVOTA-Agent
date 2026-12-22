@@ -171,9 +171,7 @@ function readTitle(title, brand) {
 function notColor(list, i, lists) {
   const at = list.findIndex(w => /^colors?$/.test(w));
   if (at === 0 || (i && /^colors?$/.test(lists[i - 1].join(' ')))) return [];
-  let start = at;
-  while (start > 0 && ATTRIBUTES.has(list[start - 1])) start--;
-  return at < 0 ? list : [...list.slice(0, start), ...list.slice(at + 1)];
+  return at < 0 ? list : list.filter((w, j) => j !== at - 1);
 }
 
 // Said away from the product, with nothing in the title against it. "Not" and "non" can be about anything.
