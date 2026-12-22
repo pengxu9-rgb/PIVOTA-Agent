@@ -14,7 +14,7 @@ const listing = (shop, title, id) => ({
   title, product_url: "https://" + shop + ".example/products/tint?variant=" + id, price: 999, availability: "in_stock",
 });
 
-function search({ answer = { products: [] }, extras = [], reader, now, log, handoff = true }) {
+function search({ answer = { products: [] }, extras = [], reader, now, log, getSellerProof, handoff = true }) {
   const surface = {
     async callTool(_tool, _args, _session, options) {
       if (handoff) options?.searchRows?.[DEFER_OVERLAY]?.(true);
@@ -22,8 +22,9 @@ function search({ answer = { products: [] }, extras = [], reader, now, log, hand
     },
   };
   const door = recallServeSurface(surface, {
-    env: { RECALL_SERVE_AGENT_IDS: agent }, invokeContext: () => ({ auth_mode: "api_key", agent_id: agent }),
-    getLiveReader: () => reader, extraSources: extras, log, now,
+    env: { RECALL_SERVE_AGENT_IDS: agent, ...(getSellerProof && { RECALL_SELLER_PROOF: "on" }) },
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: agent }),
+    getLiveReader: () => reader, extraSources: extras, log, now, getSellerProof,
   });
   return (params = args) => door.callTool("search_catalog", params);
 }
@@ -268,4 +269,194 @@ test("conflicting storefront handle or GraphQL identity cannot verify or populat
   assert.equal(calls, 2);
   assert.deepEqual(writes, []);
   assert.ok(page.products.every(p => !p.live_read && p.price == null));
+});
+
+// Shopify's answer for products whose option the buyer has not chosen, through the real catalog client.
+async function catalogRows(products, query = "linen shirt") {
+  const client = createHostShopifyCatalogClient({ env: {}, profileUrl: "https://agent.example/profile",
+    fetchImpl: async () => Response.json({ result: { structuredContent: { ucp: { status: "success" }, products } } }) });
+  const params = { query, market: "US", currency: "USD", includeBrand: true };
+  return catalogItemsOf(await client.search(params), params);
+}
+const shopProduct = (n, sizes, { values = sizes, title = "Linen Shirt", count = sizes.length } = {}) => ({
+  id: "gid://shopify/p/" + n, title, variant_count: count, options: [{ name: "Size", values: values.map((label) => ({ label })) }],
+  variants: sizes.map((label, i) => ({
+    id: `gid://shopify/ProductVariant/${n}0000${i}?shcgid=c&shclid=v${i}`, title: label, options: [{ name: "Size", label }],
+    url: `https://shop${n}.example.com/products/shirt?variant=${n}0000${i}`, seller: { domain: `shop${n}.example.com` },
+    price: { amount: 100, currency: "USD" }, availability: { available: true },
+  })),
+});
+/** `stock`: variant id to [price, in stock]. A variant that is not in it gets no answer. */
+function storeReader(stock, calls = [], extra = {}) {
+  return { topK: 10, liveBudgetMs: 500, ...extra,
+    async read(cards, market) {
+      calls.push(cards.map((c) => c.source_variant_id));
+      if (extra.wait) await extra.wait(cards);
+      const at = new Date().toISOString();
+      return cards.map((card) => {
+        const [price, inStock] = stock[card.source_variant_id] || [];
+        return price === undefined ? card : { ...card, price, price_source: "merchant_live", price_as_of: at,
+          live_read: { status: "verified", variant_id: card.source_variant_id, checked_at: at, market, variant_in_stock: inStock } };
+      });
+    } };
+}
+
+test("each shown option gets its own store price, and the product a range over those in stock", async () => {
+  const rows = await catalogRows([shopProduct(1, ["S", "M", "L"])]);
+  const calls = [];
+  const [row] = (await search({ answer: { products: [], shopify_catalog_results: rows },
+    reader: storeReader({ 100000: [30, true], 100001: [25, true], 100002: [9, false] }, calls) })()).results;
+  assert.deepEqual(calls, [["100000", "100001", "100002"]], "one call for the whole product");
+  assert.deepEqual(row.catalog_variants.map((v) => [v.title, v.price?.amount, v.availability]),
+    [["S", 30, "in_stock"], ["M", 25, "in_stock"], ["L", 9, "out_of_stock"]]);
+  assert.deepEqual(row.price_range, { min: 25, max: 30, currency: "USD" }, "never the sold-out option's price");
+  assert.ok(row.price_as_of);
+  assert.deepEqual([row.price, row.availability, row.variant_id, row.buy_status, row.check, row.reasons],
+    [null, null, undefined, "link_only", "options_checked", ["option_not_chosen"]]);
+});
+
+test("the order of the options changes nothing", async () => {
+  const stock = { 100000: [30, true], 100001: [25, true] };
+  const [forward, backward] = await Promise.all([false, true].map(async (reverse) => {
+    const product = shopProduct(1, ["S", "M"]);
+    if (reverse) product.variants.reverse();
+    const [row] = (await search({ answer: { products: [], shopify_catalog_results: await catalogRows([product]) }, reader: storeReader(stock) })()).results;
+    return [row.price, row.price_range, row.variant_id, row.buy_status, row.catalog_variants.map((v) => [v.title, v.price.amount]).sort()];
+  }));
+  assert.deepEqual(forward, [null, { min: 25, max: 30, currency: "USD" }, undefined, "link_only", [["M", 25], ["S", 30]]]);
+  assert.deepEqual(backward, forward);
+});
+
+test("when not every shown option can be read, the order of the list still decides nothing", async () => {
+  const labels = (n) => Array.from({ length: n }, (_, i) => "Size " + i);
+  // Shown, the reader's limit, options read, options with no answer.
+  for (const [shown, topK, read, silent] of [[12, 10, 0, 0], [15, 10, 0, 0], [5, 3, 0, 0], [10, 10, 10, 0], [10, 10, 10, 1]]) {
+    const stock = Object.fromEntries(labels(shown).slice(0, shown - silent).map((_, i) => ["10000" + i, [10 + 5 * i, true]]));
+    const [forward, backward] = await Promise.all([false, true].map(async (reverse) => {
+      const product = shopProduct(1, labels(shown));
+      if (reverse) product.variants.reverse();
+      const calls = [];
+      const [row] = (await search({ answer: { products: [], shopify_catalog_results: await catalogRows([product]) },
+        reader: storeReader(stock, calls, { topK }) })()).results;
+      assert.equal(calls.flat().length, read, `${shown} shown, limit ${topK}`);
+      const priced = row.catalog_variants.filter((v) => v.price).map((v) => [v.title, v.price.amount]).sort();
+      assert.equal(priced.length, read - silent);
+      return [row.price, row.price_range, row.price_as_of === null, row.buy_status, row.check, row.reasons, priced];
+    }));
+    assert.deepEqual(backward, forward);
+    assert.deepEqual(forward[1], read && !silent ? { min: 10, max: 55, currency: "USD" } : undefined);
+  }
+  // Every answered option is sold out, but one did not answer: the product is not called sold out.
+  const [row] = (await search({ answer: { products: [], shopify_catalog_results: await catalogRows([shopProduct(1, ["S", "M"])]) },
+    reader: storeReader({ 100000: [30, false] }) })()).results;
+  assert.deepEqual([row.reasons, row.price_range], [["option_not_chosen"], undefined]);
+});
+
+test("a product that comes one way takes the store price itself", async () => {
+  const [row] = (await search({ answer: { products: [], shopify_catalog_results: await catalogRows([shopProduct(1, ["One size"])]) },
+    reader: storeReader({ 100000: [30, true] }) })()).results;
+  assert.deepEqual(row.price, { amount: 30, currency: "USD" });
+  assert.deepEqual([row.buy_status, row.check, row.variant_id, row.price_range], ["buyable", "live_verified", "100000", undefined]);
+  assert.equal(new URL(row.product_url).searchParams.get("variant"), "100000");
+
+  // One row of a product that lists more sizes, one whose seller states no count, and a request the only version does
+  // not confirm.
+  for (const rows of [await catalogRows([shopProduct(1, ["S"], { values: ["S", "M"] })]), await catalogRows([{ ...shopProduct(1, ["S"]), variant_count: undefined }]),
+    await catalogRows([shopProduct(1, ["One size"])], "linen shirt size XL")]) {
+    const [other] = (await search({ answer: { products: [], shopify_catalog_results: rows }, reader: storeReader({ 100000: [30, true] }) })()).results;
+    assert.deepEqual([other.price, other.buy_status, other.price_range?.min], [null, "link_only", 30]);
+  }
+  // An answer that contradicts itself starts no read.
+  const calls = [];
+  await search({ answer: { products: [], shopify_catalog_results: await catalogRows([shopProduct(1, ["S"], { count: 5 })]) }, reader: storeReader({}, calls) })();
+  assert.deepEqual(calls, []);
+});
+
+test("products with something in stock come first, and those shown sold out last", async () => {
+  const rows = await catalogRows([shopProduct(1, ["S", "M"]), shopProduct(2, ["S", "M"]), shopProduct(3, ["S", "M"])]);
+  const out = await search({ answer: { products: [], shopify_catalog_results: rows },
+    reader: storeReader({ 100000: [30, false], 100001: [30, false], 300000: [20, false], 300001: [20, true] }) })();
+  assert.deepEqual(out.results.map((r) => [r.merchant_domain, r.reasons[0]]), [
+    ["shop3.example.com", "option_not_chosen"], ["shop2.example.com", "not_live_checked"], ["shop1.example.com", "shown_options_out_of_stock"],
+  ]);
+});
+
+test("one store too slow to answer costs no other store its price", async () => {
+  const many = Array.from({ length: 6 }, (_, i) => "Size " + i);
+  const rows = await catalogRows([shopProduct(1, many), shopProduct(2, many)]);
+  const started = Date.now();
+  const out = await search({ answer: { products: [], shopify_catalog_results: rows },
+    reader: storeReader(Object.fromEntries([1, 2].flatMap((n) => many.map((_, i) => [`${n}0000${i}`, [n * 10 + i, true]]))), [], { liveBudgetMs: 60,
+      wait: (cards) => (cards[0].destination_url.includes("shop1") ? new Promise(() => {}) : null) }) })();
+  assert.ok(Date.now() - started < 2000, "a store that never answers does not hold the search");
+  assert.deepEqual(out.results.map((r) => [r.merchant_domain, r.price_range?.min]), [["shop2.example.com", 20], ["shop1.example.com", undefined]]);
+});
+
+test("the calls to stores stay bounded, however many options a product has", async () => {
+  for (const [options, expected] of [[10, Array(10).fill(10)], [11, []]]) {
+    const calls = [];
+    const rows = await catalogRows(Array.from({ length: 12 }, (_, i) => shopProduct(i + 1, Array.from({ length: options }, (_, k) => "Size " + k))));
+    await search({ answer: { products: [], shopify_catalog_results: rows }, reader: storeReader({}, calls) })();
+    assert.deepEqual(calls.map((c) => c.length), expected);
+  }
+});
+
+test("real store reader: requests one store gets for ten options of a product, and for two such products", async () => {
+  const sizes = Array.from({ length: 10 }, (_, i) => "Size " + i);
+  // The store's catalog answers, or refuses and each product page is read once instead.
+  for (const answers of [true, false]) for (const count of [1, 2]) {
+    const sent = { discovery: 0, lookup: [], page: [] };
+    const products = Array.from({ length: count }, (_, i) => {
+      const product = shopProduct(i + 1, sizes);
+      for (const v of product.variants) {
+        v.url = `https://shop.example.com/products/shirt-${i + 1}?variant=${v.id.match(/(\d+)\?/)[1]}`;
+        v.seller.domain = "shop.example.com";
+      }
+      return product;
+    });
+    const ucpSearchReader = createUcpLiveSearchReader({ mode: "enforce", ucpClient: {
+      async discoverEndpoint(base) { sent.discovery += 1; return { mcpEndpoint: base + "/api/ucp/mcp", status: 200 }; },
+      async lookupCatalog(_, { ids }) {
+        sent.lookup.push(ids.length);
+        if (!answers) return { ok: false, status: 404, error: "refused" };
+        return { ok: true, status: 200, response: { jsonrpc: "2.0", result: { content: [{ type: "text", text: JSON.stringify({
+          products: [1, 2].map((n) => ({ handle: "shirt-" + n, variants: ids.filter((id) => id.includes(`/${n}0000`))
+            .map((id) => ({ id, price: { amount: 1200, currency: "USD" }, availability: { available: true } })) })),
+        }) }] } } };
+      },
+    } });
+    const out = await search({ answer: { products: [], shopify_catalog_results: await catalogRows(products) }, reader: {
+      topK: 10, liveBudgetMs: 1000,
+      async read(cards, market, ms) {
+        return (await overlayLiveMerchantSearchPrices({ products: cards }, { market, topK: 10, ucpSearchReader, recallLive: true,
+          liveBudgetMs: ms, pageDeadlineMs: ms, async fetchImpl(url) { sent.page.push(String(url)); return new Response("", { status: 404 }); },
+        })).products;
+      },
+    } })();
+    assert.equal(sent.discovery, 1);
+    assert.deepEqual(sent.lookup, Array(count).fill(10), "one lookup a product");
+    assert.equal(sent.page.length, answers ? 0 : count, "one page a product");
+    assert.deepEqual(out.results.map((r) => r.price_range?.min), Array(count).fill(answers ? 12 : undefined));
+  }
+});
+
+test("a refused store loses every option price and its place, whether or not an option was needed", async () => {
+  const rows = await catalogRows([shopProduct(1, ["S", "M"]), shopProduct(2, ["One size"]), shopProduct(3, ["S", "M"])]);
+  const stock = { 100000: [30, true], 100001: [25, true], 200000: [40, true], 300000: [20, true], 300001: [600, true] };
+  const asked = [];
+  const getSellerProof = () => ({ baseUrl: "https://backend.example", opsIdentity: { getToken: async () => "a.b.c" },
+    fetchImpl: async (_, init) => {
+      const batch = JSON.parse(init.body);
+      asked.push(...batch.map((b) => [b.host, b.total_minor]));
+      return { ok: true, json: async () => batch.map(({ host, market }) => ({ host, market,
+        ...(host.startsWith("shop3") ? { allowed: true, reason: "trial" } : { allowed: false, reason: "seller_blocked" }) })) };
+    } });
+  const out = await search({ answer: { products: [], shopify_catalog_results: rows }, reader: storeReader(stock), getSellerProof })();
+  assert.deepEqual(asked.sort(), [["shop1.example.com", 2500], ["shop2.example.com", 4000], ["shop3.example.com", 2000]]);
+  assert.deepEqual(out.results.map((r) => [r.merchant_domain, r.reasons[0]]), [
+    ["shop3.example.com", "option_not_chosen"], ["shop1.example.com", "seller_blocked"], ["shop2.example.com", "seller_blocked"]]);
+  for (const row of out.results.slice(1)) {
+    assert.deepEqual([row.price, row.price_range, row.price_as_of, row.buy_status], [null, undefined, null, "link_only"]);
+    for (const option of row.catalog_variants) assert.deepEqual([option.price, option.price_as_of, option.availability], [undefined, undefined, undefined]);
+  }
 });

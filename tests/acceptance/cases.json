@@ -667,9 +667,7 @@
         "kind": "target_eligible",
         "target": "sig_2a7eb9e8b4e72fbd0b9d92fed77fc672"
       },
-      "status": "known_fail",
-      "reason": "passes the hard-constraint gate, then the ranker drops it with no published reason (relevant:false, score -100: a contraindication/surface rule) -- the silent ranker rejection the 2026-09-16 gate census measured",
-      "tracked_by": "plan step 3: publish ranker rejection reasons"
+      "status": "pass"
     },
     {
       "id": "self_sig_51ab43aba24edfcfd9fa5feb4a9e5949",

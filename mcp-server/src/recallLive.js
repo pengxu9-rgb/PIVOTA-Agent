@@ -1,7 +1,7 @@
 // Cross-source live reads for the two listed partner search doors. The inner producer and this
 // shortlist share one read budget. Only a verified loopback can transfer it to this request.
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
-import { provenId } from "./catalogOptionProof.js";
+import { optionReads, provenId, readableOptions } from "./catalogOptionProof.js";
 import { pageKeyOf } from "./recallBroker.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import publicUrl from "../../src/services/publicUrlFetch.js";
@@ -10,6 +10,9 @@ import seedLane from "../../src/services/externalSeedLane.js";
 
 export const DEFER_OVERLAY = Symbol.for("pivota.recall.deferOverlay");
 const MAX_PER_STORE = 2;
+// One store lookup answers up to 10 options, and one reader call takes up to 10 cards.
+const MAX_CARDS_PER_READ = 10;
+const OPTIONS_OUT = "shown_options_out_of_stock";
 
 // Only complete product names move ahead of the source's own ordering.
 export function byRelevance(rows, query) {
@@ -19,8 +22,8 @@ export function byRelevance(rows, query) {
 }
 
 export function groupOf({ item, result }) {
-  if (result.availability === "out_of_stock") return 3;
-  if (result.buy_status === "buyable") return 0;
+  if (result.availability === "out_of_stock" || result.reasons?.includes(OPTIONS_OUT)) return 3;
+  if (result.buy_status === "buyable" || result.catalog_variants?.some((v) => v.availability === "in_stock")) return 0;
   const integrated = item.source === "own_index" && item.merchant_id
     && !seedLane.isExternalSeedLaneProduct(item) && !seedLane.isExternalSeedSupplyMerchantId(item.merchant_id)
     && item.platform !== "external" && !item.external;
@@ -88,6 +91,56 @@ function candidate({ item, result }, currency) {
   return { host, card: { destination_url: url.origin + path, source_variant_id: variant || own, currency } };
 }
 
+// The buyer has not chosen an option, so read the price and stock of every one shown. When that is not possible in one
+// call, read none: reading some would let the order of the list choose for the buyer.
+function optionTargets({ item, result }, currency, limit) {
+  const options = item.source === "shopify_global_catalog" && !live.searchCardHeld(item) ? readableOptions(item) : [];
+  if (options.length > limit || options.length !== result.catalog_variants?.length) return [];
+  const targets = options.map(({ number, url, tracked }) => {
+    // The row must still show the option that was observed.
+    const option = result.catalog_variants.find((v) => v.shopify_variant_id === tracked && v.product_url === url);
+    const target = option && candidate({ item: { shopify_variant_id: number },
+      result: { product_url: url, merchant_domain: result.merchant_domain } }, currency);
+    return target && { ...target, option };
+  });
+  return targets.every(Boolean) ? targets : [];
+}
+
+// Put each option's own price and stock on it. Only a product that comes one way takes them itself: for any other,
+// a price would stand for an option nobody chose. So would a range that leaves out an option the store did not answer.
+function applyOptions({ item, result }, checked, shown) {
+  for (const { option, live: { price, price_as_of, availability } } of checked) Object.assign(option, { price, price_as_of, availability });
+  if (item[optionReads].sole && item.requested_option_confirmed !== false) {
+    const [{ option, live }] = checked;
+    Object.assign(result, live, { product_url: result.product_url ?? option.product_url });
+    return;
+  }
+  const inStock = checked.filter(c => c.live.availability === "in_stock");
+  const all = checked.length === shown;
+  if (all) {
+    const priced = inStock.length ? inStock : checked;
+    const amounts = priced.map(c => c.live.price.amount);
+    result.price_range = { min: Math.min(...amounts), max: Math.max(...amounts), currency: priced[0].live.price.currency };
+    result.price_as_of = checked.map(c => c.live.price_as_of).sort()[0];
+  }
+  result.check = "options_checked";
+  result.reasons = [all && !inStock.length ? OPTIONS_OUT : "option_not_chosen"];
+}
+
+// A product's cards stay together, and one store's products sit side by side, so each store gets the fewest calls.
+// Otherwise the most relevant go first.
+function batchesOf(selected, size) {
+  const byHost = new Map(selected.map((entry) => [entry.host, []]));
+  for (const entry of selected) byHost.get(entry.host).push(entry);
+  const batches = [];
+  for (const entry of [...byHost.values()].flat()) {
+    const last = batches.at(-1);
+    if (last && last.length + entry.targets.length <= size) last.push(...entry.targets.map(t => t.card));
+    else batches.push(entry.targets.map(t => t.card));
+  }
+  return batches;
+}
+
 export async function verifyShortlist(rows, { broker, market, now, deadline, reader }) {
   const currency = marketCurrencyOf(market);
   if (!reader || !currency || now() >= deadline) return;
@@ -95,56 +148,69 @@ export async function verifyShortlist(rows, { broker, market, now, deadline, rea
   const perHost = new Map();
   const perSource = new Map();
   const selected = [];
+  const size = Math.min(reader.topK, MAX_CARDS_PER_READ);
   for (const row of rows) {
-    if (selected.length >= Math.min(reader.topK, 10)) break;
+    if (selected.length >= size) break;
     const source = row.item.source;
     // An unreliable feed gets one recovery probe per search until it produces fresh evidence.
     if (health[source]?.live_failures >= 3 && perSource.has(source)) continue;
-    const target = candidate(row, currency);
-    if (!target || (perHost.get(target.host) || 0) >= MAX_PER_STORE) continue;
-    selected.push({ row, card: target.card });
-    perHost.set(target.host, (perHost.get(target.host) || 0) + 1);
+    const chosen = candidate(row, currency);
+    const targets = chosen ? [chosen] : optionTargets(row, currency, size);
+    const host = targets[0]?.host;
+    if (!host || (perHost.get(host) || 0) >= MAX_PER_STORE) continue;
+    selected.push({ row, host, targets });
+    perHost.set(host, (perHost.get(host) || 0) + 1);
     perSource.set(source, true);
   }
   const started = now();
   const ms = Math.min(reader.liveBudgetMs, deadline - started);
   if (!selected.length || !(ms > 0)) return;
-  let cards;
+  const batches = batchesOf(selected, size);
+  const replies = batches.map(() => null);
   let timer;
-  try {
-    // The shared overlay also enforces this deadline and aborts pending page reads.
-    cards = await Promise.race([
-      reader.read(selected.map((s) => ({ ...s.card })), market, ms),
-      new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
-    ]);
-  } catch { /* a failed live check leaves the links intact */ }
-  finally { clearTimeout(timer); }
-  const finished = now();
+  // The shared overlay also enforces this deadline and aborts pending page reads. A failed or late check leaves its
+  // own links intact, not the other stores'.
+  await Promise.race([
+    Promise.all(batches.map((cards, i) => Promise.resolve().then(() => reader.read(cards.map((c) => ({ ...c })), market, ms))
+      .then((cards) => { replies[i] = { cards, at: now() }; }, () => {}))),
+    new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+  ]);
+  clearTimeout(timer);
   // A reader can omit, reorder or duplicate answers. Require a unique
   // response for the exact merchant page and variant in this request.
   const keyOf = c => JSON.stringify([c.destination_url, c.source_variant_id]);
   const answers = new Map();
   const requested = new Set();
-  for (const { card } of selected) {
+  for (const card of batches.flat()) {
     const key = keyOf(card);
     if (requested.has(key)) answers.set(key, null);
     requested.add(key);
   }
-  if (Array.isArray(cards) && cards.length <= selected.length) {
-    for (const c of cards) {
-      if (typeof c?.destination_url !== "string" || typeof c.source_variant_id !== "string") continue;
-      const key = keyOf(c);
-      answers.set(key, answers.has(key) ? null : c);
+  batches.forEach((batch, i) => {
+    const { cards, at } = replies[i] || {};
+    if (!Array.isArray(cards) || cards.length > batch.length || at > started + ms) return;
+    for (const card of cards) {
+      if (typeof card?.destination_url !== "string" || typeof card.source_variant_id !== "string") continue;
+      const key = keyOf(card);
+      answers.set(key, answers.has(key) ? null : { card, at });
     }
-  }
-  selected.forEach(({ row, card }) => {
-    const answer = answers.get(keyOf(card));
+  });
+  const accept = (result, card) => {
+    const { card: answer, at } = answers.get(keyOf(card)) || {};
     const read = answer?.live_read;
     const page = new URL(card.destination_url);
-    const passed = finished <= started + ms && Boolean(answer)
+    return Boolean(answer)
       && (!read?.host || read.host === page.hostname.replace(/^www\./, ""))
       && (!read?.handle || read.handle === live.productHandleFromUrl(page.href))
-      && applyLive(row.result, answer, market, started, finished);
+      && applyLive(result, answer, market, started, at);
+  };
+  for (const { row, targets } of selected) {
+    let passed;
+    if (targets[0].option) {
+      const checked = targets.map(({ option, card }) => ({ option, card, live: {} })).filter((t) => accept(t.live, t.card));
+      passed = checked.length > 0;
+      if (passed) applyOptions(row, checked, row.result.catalog_variants.length);
+    } else passed = accept(row.result, targets[0].card);
     broker.noteLiveCheck(row.item.source, passed);
-  });
+  }
 }

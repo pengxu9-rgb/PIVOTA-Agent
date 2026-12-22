@@ -318,16 +318,14 @@ for (const on of [false, true]) test("P01/P18 legacy and federated wrapper order
     const current = await orderedPath(true, reverse);
     const requested = await orderedPath(false, reverse, title + " Plum");
     assert.deepEqual(requested.reads, ["110002"]);
-    assert.deepEqual((await orderedPath(false, reverse, title + " not Plum")).reads, []);
+    // Without a proven option, all shown ones are read or none. Reading only some would pick for the buyer.
+    for (const { reads } of [legacy, await orderedPath(false, reverse, title + " not Plum")]) {
+      assert.deepEqual(reads.slice().sort(), ["110001", "110002"]);
+    }
     assert.deepEqual(current.reads, [], "federated options must not enter the primary shortlist");
     // The helper is also probed independently. The federated path doesn't
     // actually run offerKeyOf on the supplemental item.
     if (legacy.key.includes("variant=")) risk.push(label + "-key");
-    assert.ok(legacy.reads.length <= 1);
-    if (legacy.reads.some(Boolean)) {
-      t.diagnostic(label + " first, legacy shortlist requested " + legacy.reads[0]);
-      risk.push(label + "-read");
-    }
   }
   checkGaps(t, { implicitSelection: risk }, {});
 });

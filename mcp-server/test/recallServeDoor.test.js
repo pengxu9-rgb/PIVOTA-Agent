@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { createGlobalCatalogServe, globalCatalogServeSurface, withCatalogItems } from "../src/globalCatalogServeDoor.js";
 import { CONTRACT, recallServeSurface, serveRecall } from "../src/recallServeDoor.js";
 
 const AGENT = "agent_0123456789abcdef";
@@ -505,4 +506,58 @@ test("a verified listing identity stays separate from referral links, stock and 
   assert.equal(item.price, null);
   assert.equal(item.buy_status, "link_only");
   assert.doesNotMatch(JSON.stringify(out), /private/);
+});
+
+const shopRow = (title) => ({ source: "shopify_global_catalog", title, merchant_domain: "s.example",
+  product_url: "https://s.example/products/" + title.toLowerCase().replace(/\W+/g, "-") });
+const servedWith = (answer, options = {}) => recallServeSurface(innerSurface(answer), { env: ENV, invokeContext: ctx(), now, ...options })
+  .callTool("search_catalog", { query: options.query || "gift for her", market: "US" });
+
+test("the question and safety note of our own search stay; its reply only when nothing is shown", async () => {
+  const own = { status: "success", products: [], clarification: { question: "Who is it for?", options: ["Her"] },
+    reply: "Who is it for?", safety: { risk_level: "warn" } };
+  const alone = await servedWith(own);
+  assert.deepEqual([alone.results, alone.clarification, alone.reply, alone.safety], [[], own.clarification, own.reply, own.safety]);
+  const beside = await servedWith({ ...own, shopify_catalog_results: [shopRow("Candle")] });
+  assert.deepEqual([beside.results.length, beside.clarification, beside.reply], [1, own.clarification, undefined]);
+  const plain = await servedWith({ status: "success", products: [card(1)] });
+  for (const field of ["clarification", "reply", "safety"]) assert.equal(field in plain, false, field);
+});
+
+test("a beauty search that found nothing can be filled by another source; one that failed cannot", async () => {
+  const miss = { status: "failed", success: false, products: [], metadata: { failure_class: "beauty_mainline_empty" },
+    shopify_catalog_results: [shopRow("Rose Hand Cream")] };
+  assert.deepEqual((await servedWith(miss)).results.map((r) => r.title), ["Rose Hand Cream"]);
+  // The Shopify step inside this view adds its rows to such a page.
+  const { shopify_catalog_results: _, ...bare } = miss;
+  const env = { ...ENV, SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: AGENT };
+  const search = async () => [{ id: "gid://shopify/p/a", title: "Rose Hand Cream", variants: [{ id: "gid://shopify/ProductVariant/7000001",
+    title: "50 ml", url: "https://s.example.com/products/rose", seller: { domain: "s.example.com" } }] }];
+  // Listing is read from process.env by the option that leaves duplicates to the broker.
+  const before = process.env.RECALL_SERVE_AGENT_IDS;
+  process.env.RECALL_SERVE_AGENT_IDS = AGENT;
+  try {
+    const view = recallServeSurface(globalCatalogServeSurface(innerSurface(bare), { invokeContext: ctx(), serve: createGlobalCatalogServe({ env, search }) }),
+      { env, invokeContext: ctx() });
+    assert.deepEqual((await view.callTool("search_catalog", { query: "rose hand cream", market: "US" })).results.map((r) => r.title), ["Rose Hand Cream"]);
+  } finally {
+    if (before === undefined) delete process.env.RECALL_SERVE_AGENT_IDS;
+    else process.env.RECALL_SERVE_AGENT_IDS = before;
+  }
+  // An agent that does not get the merged search keeps its page as it is.
+  const items = [shopRow("Rose Hand Cream")];
+  assert.equal(withCatalogItems(bare, items).value, bare);
+  assert.equal(withCatalogItems(bare, items, { deferDedupe: true }).listed, true);
+  for (const failed of [{ ...miss, error: { code: "BEAUTY_PRIMARY_RECALL_FAILED" } }, { ...miss, metadata: { failure_class: "beauty_primary_recall_failed" } }]) {
+    assert.equal(await servedWith(failed), failed);
+  }
+});
+
+test("other sources' rows are shown as they come, whatever our own search removed or noted", async () => {
+  const answer = { status: "success", products: [card(1)], shopify_catalog_results: [shopRow("Retinol Serum"), shopRow("Leggings")] };
+  const extraSources = [{ name: "affiliate", kind: "stored", search: async () => [{ title: "Retinol Cream", product_url: "https://a.example/products/r" }] }];
+  const titles = async (own) => (await servedWith({ ...answer, ...own }, { extraSources, query: "retinol serum safe while pregnant" })).results.map((r) => r.title).sort();
+  const all = ["Item 1", "Leggings", "Retinol Cream", "Retinol Serum"];
+  assert.deepEqual(await titles({}), all);
+  assert.deepEqual(await titles({ safety: { risk_level: "warn", contraindications_blocked: ["contraindicated_products:2"] } }), all);
 });

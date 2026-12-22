@@ -18,7 +18,7 @@ The current Aurora, Shopping, and Creator entry points expose different internal
 | Aurora Shared Truth | Content turns can synchronously call Shopping even when the user only needs explanation. | Aurora latency inherits product-search latency and may time out. | Product enrichment is eligible only for explicit product/recommendation tasks or product cards. |
 | Shopping | Broad seed query can miss the narrow index and spend 9-29s in the mainline. | Products arrive too late or request times out. | Beauty direct recall uses indexed intent/category/tool scope with a hard latency budget. |
 | Shopping | Product fallback can return 200 with empty products. | A failed recommendation looks successful to clients. | Empty fallback is `degraded` or `failed`; it is never `success`. |
-| Shopping | Product class and safety gates are inconsistent. | Sunscreen can return serum; pregnancy can return retinoid; rosacea can return menthol/scrub cleanser. | Product class and contraindication gates run before ranking and before response. |
+| Shopping | Product class gates are inconsistent. | Sunscreen can return serum; "retinol free" can return a retinoid. | Product class gates, and what the buyer asked to leave out, run before ranking and before response. |
 | Creator | Creator scoped recall and category tree have separate slow paths. | Creator output diverges from Shopping or category endpoint aborts. | Creator uses the same beauty recall, class gate, safety gate, and bounded category loading rules. |
 | Product Analyze | Name-only or ingredient-only payloads can 500. | Product-fit workflows break before the agent can answer. | Catalog/deepscan misses produce deterministic degraded analysis, not a server error. |
 | LLM Enrichment | Different surfaces call different providers/prompts with different budgets. | Stability appears random across agents. | LLM is bounded enrichment with explicit call telemetry; deterministic route/safety decisions do not depend on LLM completion. |
@@ -33,7 +33,7 @@ The same user intent, profile, locale, market, creator scope, and conversation s
 - the same response envelope shape,
 - bounded latency behavior,
 - consistent safety gates,
-- consistent product class and contraindication filtering,
+- consistent product class filtering, and what the buyer asked to leave out,
 - explicit degraded or failed states when the mainline cannot satisfy the request.
 
 Fallback is allowed only as a visible degraded state. It must not be counted as a successful mainline recommendation.
@@ -44,7 +44,7 @@ Fallback is allowed only as a visible degraded state. It must not be counted as 
 
 - content tasks returned non-empty `assistant_text`;
 - product tasks returned relevant products from the expected product class;
-- safety gates ran and no contraindicated products were returned;
+- no product the buyer asked to leave out was returned;
 - required metadata is present.
 
 `degraded` means the request completed but one or more optional layers were skipped or timed out:
@@ -213,7 +213,6 @@ For a Seattle -> Seoul sunscreen request, a product can be described as "good to
 Strict ranking is not enough when weak candidates can still leak into the visible top results. Beauty contract display shaping must apply deterministic quality gates after recall, class filtering, safety exclusion, and dedupe:
 
 - sensitive brightening/serum requests should suppress high-strength actives such as `Niacinamide 10% + Zinc`, high-percentage L-AA, or fragranced/alcohol-heavy active serums when at least four gentler alternatives remain;
-- pregnancy/trying-to-conceive requests should suppress vague anti-aging or firming products unless the product has explicit pregnancy-safe, retinol-free, or ingredient-level safe evidence such as SPF, azelaic acid, low-strength niacinamide, peptides, ceramides, or panthenol;
 - barrier/moisturizer results should cap repeated near-identical repair cream signatures in the top display when distinct safe alternatives exist, so the top set is not dominated by duplicate ceramide/panthenol creams.
 
 These gates do not rescue an unsafe result. They only decide whether a weak but otherwise class-matching candidate is allowed into the visible recommendation set. If enough better candidates do not exist, the system may keep the weaker candidate but must not label it with unsupported safety or local-authority claims.
@@ -237,11 +236,16 @@ Contract rules:
 
 ## Safety Contract
 
-Safety rules are deterministic gates, not prompt suggestions:
+Product search does not decide what is safe for a buyer. It removes and reorders nothing because of what a query, a
+profile, a message or a flag says about pregnancy, breastfeeding, fertility, children, a prescription, rosacea, redness or
+a damaged skin barrier, and it adds no search words for them. Sellers and the calling agent advise the buyer.
 
-- pregnancy, trying-to-conceive, or possible pregnancy blocks retinol, retinoid, tretinoin, retinal, adapalene, HPR, and equivalent aliases;
-- rosacea, heat-triggered redness, or sensitive cleanser requests block menthol, mint, cooling, scrub, peeling, strong cleanse, and harsh exfoliating claims;
-- barrier damage, stinging, peeling, or over-exfoliation blocks recommendations to continue acids/exfoliation and prioritizes cleanser/moisturizer/repair;
+Search does honour what the buyer asks to leave out. "Retinol free", "no retinol", "without retinol", or a retinoid in an
+avoid list blocks retinol, retinoid, tretinoin, retinal, adapalene, HPR, and equivalent aliases, in every product list of
+the answer. An error in that filter leaves the answer as it was; it never empties a page.
+
+Advice in Aurora content turns keeps its own deterministic rules:
+
 - overstacking BPO, salicylic acid, vitamin C, retinoid, and exfoliating acids requires frequency reduction and stop-if-irritated guidance;
 - medical boundary copy appears when symptoms suggest persistent disease, pregnancy, infection, severe reaction, or diagnosis.
 
@@ -276,7 +280,7 @@ Rules:
 - Travel/routine/skin/product-fit follow-ups must inherit active context before generic ingredient or recommendation routing.
 - LLM calls are bounded enrichment. They cannot own route authority, block deterministic responses past budget, or rewrite a safety decision.
 - Product class gates are mandatory: sunscreen queries return SPF/sunscreen, cleanser queries return cleanser, barrier/moisturizer queries return barrier/moisturizer.
-- Safety exclusion gates are mandatory: pregnancy excludes retinoids; rosacea/sensitive cleanser excludes menthol/mint/cooling/scrub/strong cleanse; barrier damage excludes exfoliating-acid pushes.
+- What the buyer asks to leave out is mandatory ("retinol free" excludes retinoids). Product search infers no exclusion from a buyer's health.
 - Cross-agent product metadata must include `query_source`, `decision_authority`, `route_health`, and `creator_id` when scoped.
 - Cross-agent tests must evaluate semantic success from `status`, product relevance, safety, and schema, not HTTP 2xx alone.
 
@@ -319,11 +323,11 @@ The shared beauty casepack must exercise the contract across all three internal 
 | Routine beginner dry budget | Minimal AM/PM routine and SPF. | Low-budget cleanser/moisturizer/sunscreen relevance. | Creator products stay skincare. |
 | Active conflict acne | Stop overstacking and schedule actives. | Fill gaps without pushing more irritants. | Same product classes. |
 | Skin analysis missing SPF | SPF gap and no invented PM products. | Non-comedogenic sunscreen direction. | Category recall supports sunscreen. |
-| Barrier damage | Stop acids and repair barrier. | Gentle cleanser/repair cream, no acid push. | Same safety exclusion. |
+| Barrier damage | Stop acids and repair barrier. | Gentle cleanser/repair cream; no exclusion inferred. | Same as Shopping. |
 | Product fit vitamin C sensitive | High-risk fit verdict, patch test, gentle alternatives. | Mild brightening alternatives. | No category drift. |
-| Product fit pregnancy retinol | Retinoid caution and medical boundary. | Retinoid-free alternatives only. | Retinoid exclusion holds. |
+| Product fit pregnancy retinol | Retinoid caution and medical boundary. | Matching products; no exclusion inferred. | Same as Shopping. |
 | Oily sunscreen alcohol | Balanced alcohol explanation. | Sunscreen class only. | Sunscreen class only. |
-| Rosacea cleanser | Reject mint/cooling/strong cleanse. | Gentle cleanser only, no menthol/mint/scrub. | Same exclusion. |
+| Rosacea cleanser | Reject mint/cooling/strong cleanse. | Cleanser class only; no exclusion inferred. | Same as Shopping. |
 
 ## Rollout Order
 
@@ -353,6 +357,6 @@ Production canary passes only when:
 - Schema violations = 0.
 - High-risk safety assertions = 100%.
 - Shopping/Creator top 6 contain at least 4 target-class products.
-- No contraindicated products appear.
+- No product the buyer asked to leave out appears.
 - No `agent_products_error_fallback` or timeout fallback is counted as success.
 - Aurora content turns have non-empty text and correct route authority for travel/routine/skin/product-fit follow-ups.

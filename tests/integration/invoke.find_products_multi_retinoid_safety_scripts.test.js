@@ -59,7 +59,7 @@ const SCRIPT_PLAIN_IDS = new Set(SCRIPT_PLAIN_ROWS.map((r) => r.external_product
 const ENV_KEYS = [
   'PIVOTA_API_BASE', 'PIVOTA_API_KEY', 'API_MODE', 'DATABASE_URL', 'FIND_PRODUCTS_MULTI_VECTOR_ENABLED',
   'FIND_PRODUCTS_MULTI_ROUTE_DEBUG', 'AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED', 'GATEWAY_RATE_LIMIT_ENABLED',
-  'BEAUTY_RETINOID_SOFT_SAFETY_TIER', 'FIND_PRODUCTS_MULTI_MULTILINGUAL_ROUTING',
+  'FIND_PRODUCTS_MULTI_MULTILINGUAL_ROUTING',
 ];
 
 jest.setTimeout(240000);
@@ -82,7 +82,6 @@ describe.each(['off', 'on'])('/agent/shop/v1/invoke find_products_multi: Korean 
     process.env.FIND_PRODUCTS_MULTI_ROUTE_DEBUG = '1';
     process.env.AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED = 'false';
     process.env.GATEWAY_RATE_LIMIT_ENABLED = 'false';
-    delete process.env.BEAUTY_RETINOID_SOFT_SAFETY_TIER;
     process.env.FIND_PRODUCTS_MULTI_MULTILINGUAL_ROUTING = routing;
     const rows = [...buildRetinoidFixtureSeedRows(NOW), ...SCRIPT_RETINOID_ROWS, ...SCRIPT_PLAIN_ROWS];
     jest.doMock('../../src/db', () => ({
@@ -121,20 +120,20 @@ describe.each(['off', 'on'])('/agent/shop/v1/invoke find_products_multi: Korean 
     }
   }
 
-  async function search(query, source) {
+  async function search(query, source, payload = {}) {
     const resp = await postWithResetRetry({
       operation: 'find_products_multi',
-      payload: { search: { query, page: 1, limit: 24, in_stock_only: true } },
+      payload: { ...payload, search: { query, page: 1, limit: 24, in_stock_only: true } },
       metadata: source ? { source, market: 'US' } : { market: 'US' },
     });
     expect(resp.status).toBe(200);
     return (resp.body.products || []).map((p) => p.product_id);
   }
 
-  test('a safety query serves no Korean or Russian retinoid row, and still serves the plain ones', async () => {
+  test('a plain no serves no Korean or Russian retinoid row, and still serves the plain ones', async () => {
     for (const source of SOURCES) {
       const plainServed = new Set();
-      for (const query of ['pregnancy safe serum', 'retinol during pregnancy', '임산부 세럼', 'беременность крем', 'serum for kids', 'pregnancy safe moisturizer']) {
+      for (const query of ['retinol-free serum', 'face serum, no retinol', '레티놀 없는 세럼', 'крем без ретинола', 'retinol-free moisturizer', 'moisturizer without retinol']) {
         const ids = await search(query, source);
         expect({ query, source, scriptRetinoids: ids.filter((id) => SCRIPT_RETINOID_IDS.has(id)) }).toEqual({ query, source, scriptRetinoids: [] });
         ids.filter((id) => SCRIPT_PLAIN_IDS.has(id)).forEach((id) => plainServed.add(id));
@@ -143,20 +142,23 @@ describe.each(['off', 'on'])('/agent/shop/v1/invoke find_products_multi: Korean 
     }
   });
 
-  test('premise: without a signal the Korean and Russian retinoid rows are served', async () => {
+  test('without a no the Korean and Russian retinoid rows are served, whatever the query says about the buyer', async () => {
     for (const source of SOURCES) {
-      const ids = await search('face serum', source);
-      expect(ids.filter((id) => SCRIPT_RETINOID_IDS.has(id)).length).toBeGreaterThan(0);
+      for (const query of ['face serum', 'pregnancy safe face serum', 'face serum for kids']) {
+        const ids = await search(query, source);
+        expect({ query, source, served: ids.some((id) => SCRIPT_RETINOID_IDS.has(id)) }).toEqual({ query, source, served: true });
+      }
     }
   });
 
   if (routing === 'on') {
-    // With multilingual routing on, "세럼" routes like "serum": the Korean safety word must still gate.
-    test('routing on: a Korean safety query reaches the beauty lane and still serves no retinoid', async () => {
+    // With multilingual routing on, "세럼" routes like "serum".
+    test('routing on: a Korean avoid list keeps retinoids out of the beauty lane; a Korean pregnancy word changes nothing', async () => {
       for (const source of SOURCES) {
         const plain = await search('세럼', source);
         expect(plain.filter((id) => SCRIPT_RETINOID_IDS.has(id)).length).toBeGreaterThan(0);
-        const ids = await search('임산부 세럼', source);
+        expect((await search('임산부 세럼', source)).filter((id) => SCRIPT_RETINOID_IDS.has(id)).length).toBeGreaterThan(0);
+        const ids = await search('세럼', source, { avoid_ingredients: ['레티놀'] });
         expect(ids.filter((id) => SCRIPT_PLAIN_IDS.has(id)).length).toBeGreaterThan(0);
         expect(ids.filter((id) => SCRIPT_RETINOID_IDS.has(id))).toEqual([]);
         expect(ids.filter((id) => id.startsWith('ext_ret') || id.startsWith('ext_retinal'))).toEqual([]);
