@@ -98,26 +98,34 @@ function evidenceDecision(query, row) {
 
 const sourceOf = row => [row.source, row.platform].map(s => String(s || '').toLowerCase()).find(s => SOURCES.has(s)) || 'other';
 
-// Too much text or too many variants to compare quickly.
+// Too much to compare quickly. A list where one text belongs also counts:
+// turning a long one into text is slow, and no shop sends one.
 function oversized(row) {
   const variants = Array.isArray(row.variants) ? row.variants : [];
+  const listed = row.listed_options && typeof row.listed_options === 'object' ? row.listed_options : {};
   if (variants.length > MAX_VARIANTS) return true;
   let total = 0, long = false;
   const add = value => {
     const n = typeof value === 'string' ? value.length : 0;
-    total += n;
-    long ||= n > MAX_LABEL;
+    total += n || 1; // an empty value still has to be read
+    long ||= n > MAX_LABEL || Array.isArray(value);
+    return long || total > MAX_ROW_TEXT;
   };
-  [row.title, row.canonical_title, row.name, row.brand, row.vendor, row.model].forEach(add);
+  if ([row.title, row.canonical_title, row.name, row.brand, row.vendor, row.model, row.source, row.platform].some(add)) return true;
+  for (const list of [row.options, row.offers]) if (Array.isArray(list)) total += list.length;
   for (const v of variants) for (const x of [v, v?.variant_attributes]) {
     if (!x || typeof x !== 'object') continue;
-    if (!Array.isArray(x.selected_options)) for (const value of Object.values(x)) add(value);
-    else { add(x.title); for (const o of x.selected_options) { add(o?.name); add(o?.value); } }
+    if ([x.title, x.id, x.variant_id].some(Array.isArray)) return true;
+    if (!Array.isArray(x.selected_options)) {
+      if (Object.values(x).some(value => typeof value === 'string' && add(value))) return true;
+    } else if (add(x.title) || x.selected_options.some(o => add(o?.name) || add(o?.value))) return true;
   }
-  for (const o of Array.isArray(row.listed_options?.options) ? row.listed_options.options : []) {
-    if (Array.isArray(o?.values)) o.values.forEach(add);
-  }
-  return long || total > MAX_ROW_TEXT;
+  if (Array.isArray(listed.options) && listed.options.some(o => add(o?.name) || (Array.isArray(o?.values) && o.values.some(add)))) return true;
+  // Last, as only this has to read every key before it can stop. The matcher
+  // would read them all several times.
+  let entries = 0;
+  for (const _ in listed.variants && typeof listed.variants === 'object' ? listed.variants : {}) if (++entries > MAX_VARIANTS) return true;
+  return total > MAX_ROW_TEXT;
 }
 
 const newPage = () => ({ compared: 0, skipped: 0, disagreed: 0, totals: {}, sources: {}, currentNamed: false, evidenceNamed: false });
