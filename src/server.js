@@ -18897,8 +18897,8 @@ function buildCanonicalChainMainlineProduct(row) {
     merchant_id: merchantId,
     // Set only by the canonical SQL's name-evidence arm (searchNameEvidence.js).
     ...(row.name_evidence_admitted === true ? { [searchNameEvidence.NAME_EVIDENCE_ADMITTED]: true } : {}),
-    // Set only by the closest-name arm (searchClosestName.js), for a row that lacks some word of the search.
-    ...(searchClosestName.closestNameHits(row) != null ? { [searchClosestName.CLOSEST_NAME_HITS]: searchClosestName.closestNameHits(row) } : {}),
+    // Set only by the closest-name arm (searchClosestName.js).
+    ...(searchClosestName.closestNameOf(row) ? { [searchClosestName.CLOSEST_NAME]: searchClosestName.closestNameOf(row) } : {}),
     merchant_name: firstNonEmptyString(row.merchant_name, brand, merchantId),
     platform: firstNonEmptyString(row.platform, row.merchant_primary_platform, merchantId === EXTERNAL_SEED_MERCHANT_ID ? EXTERNAL_SEED_PLATFORM : 'catalog'),
     platform_product_id: sourceProductId || productId,
@@ -19711,11 +19711,11 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
       && !searchProductIdentityIsAccessory({ title: queryText || contract.effective_query })) {
     reasons.push('accessory_for_product_query');
   }
-  // The canonical SQL admits the brand's closest-named items when no item carries every word, and marks them
-  // (searchClosestName.js). Read the mark; every other reason below still stands.
+  // The canonical SQL decided on the name of a marked row (searchClosestName.js): it carries every word, or it is one of
+  // the brand's closest when none does. Read the mark; every other reason below still stands.
   if (
     hard.exact_product_anchor &&
-    product[searchClosestName.CLOSEST_NAME_HITS] == null &&
+    !product[searchClosestName.CLOSEST_NAME] &&
     !productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)
   ) {
     reasons.push('exact_product_mismatch');
@@ -19829,9 +19829,9 @@ function scoreBeautySearchQualityContract({ product, contract = null, queryText 
   }
   if (productMatchesSearchQualityBrand(product, hard.brand, candidateText)) score += hard.brand ? 34 : 0;
   if (hard.exact_product_anchor) {
-    if (productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)) score += 120;
+    if (product[searchClosestName.CLOSEST_NAME]?.full || productMatchesSearchQualityExactAnchor(product, hard.exact_product_anchor, candidateText)) score += 120;
     // Between the two: every word of the name counts, and no count reaches a name that carries them all.
-    else if (product[searchClosestName.CLOSEST_NAME_HITS] != null) score += Math.min(110, 60 * product[searchClosestName.CLOSEST_NAME_HITS] - 160);
+    else if (product[searchClosestName.CLOSEST_NAME]) score += Math.min(110, 60 * product[searchClosestName.CLOSEST_NAME].hits - 160);
     else score -= 160;
   }
   if (hard.category_path_prefix && beautyProductMatchesCategoryPathPrefix(product, hard.category_path_prefix)) {
@@ -23618,9 +23618,8 @@ function scoreBeautyExternalSeedProduct({
   // A row the contract admitted on its own name's evidence: the family and category
   // below were guessed from the query's words, and the row's name carries all of them.
   const admittedByNameEvidence = Boolean(contractGate.category_waived_by_name_evidence);
-  // Or on the closest name in its brand, where the SQL already held it to the kind the search names
-  // (searchClosestName.js): "moist cream, calming herbal scent" is guessed to be a fragrance.
-  const guessedKindWaived = admittedByNameEvidence || product[searchClosestName.CLOSEST_NAME_HITS] != null;
+  // Or by the closest-name rule, when the name, the SQL or the search itself says more than the guess does.
+  const guessedKindWaived = admittedByNameEvidence || searchClosestName.closestNameOutranksGuess(product, queryText);
   if (isBeautyProductContraindicatedForQuery(product, queryText, intent, { admittedByNameEvidence })) {
     return { product, relevant: false, score: -100 };
   }
@@ -24485,6 +24484,7 @@ async function searchBeautyExternalSeedProductsMainline({
   });
   const balancedProducts = balanceBeautyMainlineFamilyCoverage(rankedProducts, beautyIntent, safeLimit);
   const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
   )).length;
@@ -24546,6 +24546,10 @@ async function searchBeautyExternalSeedProductsMainline({
     page: safePage,
     page_size: pagedProducts.length,
     reply: pagedProducts.length > 0 ? null : 'No matching beauty products found on the mainline catalog path.',
+    // Said only when no ranked product, on any page, carries every word: beside one that does, it would be untrue.
+    ...(closestNameReturnedCount > 0 && rankedProducts.every(searchClosestName.isClosestOnly)
+      ? { note: searchClosestName.CLOSEST_NAME_NOTE }
+      : {}),
     metadata: {
       query_source: querySource,
       ...(promptInspect ? { prompt_inspect: promptInspect } : {}),
@@ -24585,9 +24589,7 @@ async function searchBeautyExternalSeedProductsMainline({
       search_quality_contract_applied: searchQualityContractApplied,
       search_quality_contract_mode: SEARCH_QUALITY_CONTRACT_V1_MODE,
       // How many of these are the brand's closest-named items, not an item carrying every word (searchClosestName.js).
-      ...(pagedProducts.some((product) => product[searchClosestName.CLOSEST_NAME_HITS] != null)
-        ? { closest_name_returned_count: pagedProducts.filter((product) => product[searchClosestName.CLOSEST_NAME_HITS] != null).length }
-        : {}),
+      ...(closestNameReturnedCount > 0 ? { closest_name_returned_count: closestNameReturnedCount } : {}),
       ...(searchQualityContractRelaxedForMultiFamily
         ? { search_quality_contract_relaxed_for_multi_family: true }
         : {}),

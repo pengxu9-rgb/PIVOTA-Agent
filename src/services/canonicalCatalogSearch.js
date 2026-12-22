@@ -59,7 +59,7 @@
 'use strict';
 
 const { buildCanonicalSearchQualitySql, storedNameNormEnabled } = require('./canonicalSearchQualitySql');
-const { COLUMN: CLOSEST_NAME_COLUMN, applyClosestName } = require('./searchClosestName');
+const { COLUMN: CLOSEST_NAME_COLUMN, RANK_REF: CLOSEST_NAME_RANK_REF, applyClosestName } = require('./searchClosestName');
 const { storedFoldVerified } = require('./storedNameNormProbe');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
@@ -1685,12 +1685,13 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   //    admitted row takes an extra slot instead of evicting a row the category recalls. This
   //    deliberately exceeds CANDIDATE_LIMIT_MAX / ROW_LIMIT_MAX by exactly MAX_CARRIERS.
   const nameEvidence = qualityScope.nameEvidence || null;
-  // CLOSEST NAME (searchClosestName.js): zero bytes unless its flag built an arm for an exact-name search in a brand. The
-  // count ranks, so the LIMIT keeps the best-named rows, and travels with the row, so applyClosestName can choose.
+  // CLOSEST NAME (searchClosestName.js): zero bytes unless its flag built an arm for an exact-name search in a brand. One
+  // LATERAL counts each row's words; the count filters, ranks before everything else (so the LIMIT keeps the best-named
+  // rows), and travels with the row, so applyClosestName can choose.
   const closestName = qualityScope.closestName || null;
-  const closestNameProjectionSql = closestName ? `\n        ${closestName.rankSql} AS ${CLOSEST_NAME_COLUMN},` : '';
+  const closestNameProjectionSql = closestName ? `\n        ${CLOSEST_NAME_RANK_REF} AS ${CLOSEST_NAME_COLUMN},` : '';
   const closestNameOuterColumnSql = closestName ? `\n      c.${CLOSEST_NAME_COLUMN},` : '';
-  const closestNameRankArm = closestName ? `\n          LEAST(${closestName.rankSql}, 60) * 5 +` : '';
+  const closestNameRankArm = closestName ? `\n          ${closestName.rankArmSql}` : '';
   const nameEvidenceRankArm = (nameEvidence ? `\n          ${nameEvidence.rankSql}` : '') + closestNameRankArm;
   const nameEvidenceCteSql = nameEvidence ? `${nameEvidence.cteSql},\n    ` : '';
   const nameEvidenceProjectionSql = (nameEvidence ? `\n        ${nameEvidence.admittedSql} AS name_evidence_admitted,` : '')
@@ -2233,7 +2234,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
       INNER JOIN index_pipeline_state ips
         ON ips.content_key = p.content_key
        AND ips.${eligibilityColumn} = TRUE
-      LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id${payloadLateralSql}
+      LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id${payloadLateralSql}${closestName ? closestName.lateralSql : ''}
       WHERE ${whereClause}
         AND ${pl(activeCatalogProductSourceWhere('p', 'm'))}
         ${pl(externalSeedUnavailableWhere)}

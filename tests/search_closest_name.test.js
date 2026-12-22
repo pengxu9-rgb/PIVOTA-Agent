@@ -1,5 +1,5 @@
 const {
-  applyClosestName, buildClosestNameSql, closestNameEnabled, closestNameHits, COLUMN, FULL_NAME, MAX_TOKENS,
+  CLOSEST_NAME, applyClosestName, buildClosestNameSql, closestNameEnabled, closestNameOf, closestNameOutranksGuess, COLUMN, FULL_NAME, MAX_TOKENS,
 } = require('../src/services/searchClosestName');
 
 const row = (key, rank) => ({ key, [COLUMN]: rank });
@@ -25,19 +25,33 @@ test('a row with every word silences the rest; else the kind answers, or the bes
 });
 
 test('only a row admitted without every word is marked', () => {
-  expect(closestNameHits(row('full', FULL_NAME))).toBeNull();
-  expect(closestNameHits({ key: 'other lane' })).toBeNull();
-  expect(closestNameHits(null)).toBeNull();
-  expect(closestNameHits(row('near', 6))).toBe(3);
-  expect(closestNameHits(row('set', 5))).toBe(3);
+  expect(closestNameOf(row('full', FULL_NAME))).toEqual({ full: true });
+  expect(closestNameOf({ key: 'other lane' })).toBeNull();
+  expect(closestNameOf(null)).toBeNull();
+  expect(closestNameOf(row('near', 6))).toEqual({ hits: 3, kindHeld: false });
+  expect(closestNameOf(row('set', 5))).toEqual({ hits: 3, kindHeld: false });
+  expect(applyClosestName([row('near', 6)], { namesKind: true }).map(closestNameOf)).toEqual([{ hits: 3, kindHeld: true }]);
+});
+
+test('a guessed kind yields only to a held kind, or to a search that says what the item is', () => {
+  const item = (over) => ({ title: 'Soft Morning Body Scrub 200ml', product_type: 'Scrub', category_path: ['beauty', 'body', 'exfoliator'], [CLOSEST_NAME]: { hits: 2, kindHeld: false }, ...over });
+  expect(closestNameOutranksGuess(item(), 'nail polish in a soft morning pink')).toBe(false);
+  expect(closestNameOutranksGuess(item(), 'soft morning scrubs with a clean scent')).toBe(true); // its type
+  expect(closestNameOutranksGuess(item(), 'a soft morning exfoliator')).toBe(true); // its category
+  expect(closestNameOutranksGuess(item({ title: 'Soft Morning Polisher No. 2', product_type: null }), 'soft morning polisher')).toBe(true); // its last word
+  expect(closestNameOutranksGuess(item({ title: 'Pebble Dotty', product_type: 'Balm' }), 'pebble dotty with a calming scent')).toBe(true); // all of its title
+  expect(closestNameOutranksGuess(item({ title: 'Dotty', product_type: 'Balm', category_path: null }), 'something in a dot')).toBe(false);
+  expect(closestNameOutranksGuess(item({ [CLOSEST_NAME]: { hits: 1, kindHeld: true } }), 'nail polish')).toBe(true);
+  expect(closestNameOutranksGuess(item({ [CLOSEST_NAME]: { full: true } }), 'nail polish')).toBe(true);
+  expect(closestNameOutranksGuess(item({ [CLOSEST_NAME]: undefined }), 'soft morning scrub')).toBe(false); // no mark, no say
 });
 
 test('the name is read once however many words there are, and every bind is used', () => {
   const { out, params } = build('stretch feather concealer for very dry skin that also lasts all day at the office', { kindPatterns: ['concealers?'] });
   expect(out.namesKind).toBe(true);
-  expect(out.rankSql.split('OWN').length - 1).toBe(1);
-  expect(out.rankSql.split('TITLE').length - 1).toBe(1);
-  params.forEach((_, i) => expect(out.rankSql).toMatch(new RegExp(`\\$${i + 1}(?!\\d)`)));
+  expect(out.lateralSql.split('OWN').length - 1).toBe(1);
+  expect(out.lateralSql.split('TITLE').length - 1).toBe(1);
+  params.forEach((_, i) => expect(out.lateralSql).toMatch(new RegExp(`\\$${i + 1}(?!\\d)`)));
 });
 
 test('words that name nothing are not counted, short numbers are, plurals meet, and a long message is capped', () => {

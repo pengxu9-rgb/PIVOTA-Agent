@@ -3,6 +3,7 @@ const request = require('supertest');
 const nock = require('nock');
 const { fetchCanonicalChainRows } = require('../../src/services/canonicalCatalogSearch');
 const { buildSearchQualityContract } = require('../../src/findProductsMulti/queryUnderstanding');
+const { CLOSEST_NAME_NOTE } = require('../../src/services/searchClosestName');
 const { insertItems, removeItems, createFixture, fixtureDbQuery } = require('../_support/brandSiblingSpellingsFixture.cjs');
 
 // CLOSEST NAME (src/services/searchClosestName.js, SEARCH_CLOSEST_NAME, default off). A brand plus four or more other
@@ -22,6 +23,7 @@ const ITEMS = [
   { id: 'q_blush', brand: 'Quillora', title: 'Meadow Cloud Blush', category: `${FACE}/blush`, type: 'Blush' },
   { id: 'q_set', brand: 'Quillora', title: 'Meadow Cloud Blush and Puff Gift Set', category: 'beauty/sets', type: 'Blush Set' },
   { id: 'q_balm', brand: 'Quillora', title: 'Pebble Dotty', category: 'beauty/skincare/lip-care', type: 'Lip Balm' },
+  { id: 'q_scrub', brand: 'Quillora', title: 'Soft Morning Body Scrub', category: 'beauty/body-care/scrub', type: 'Body Scrub' },
   { id: 'q_no3', brand: 'Quillora', title: 'No. 3 Bond Mender', category: 'beauty/haircare/treatment', type: 'Hair Care' },
   { id: 'q_no4', brand: 'Quillora', title: 'No. 4 Bond Mender', category: 'beauty/haircare/treatment', type: 'Hair Care' },
   { id: 'q_booster', brand: 'Quillora', title: 'Morning Concentrate', category: 'beauty/skincare/treat/serum', type: 'Booster' },
@@ -68,9 +70,9 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     process.env = priorEnv; jest.dontMock('../../src/db'); jest.resetModules(); nock.cleanAll(); nock.enableNetConnect();
   });
 
-  const search = async (query, limit = 50) => {
+  const search = async (query, limit = 50, page = 1) => {
     const res = await request(origin).post('/agent/shop/v1/invoke').send({ operation: 'find_products_multi',
-      payload: { search: { query, domain: 'beauty', market: 'US', page: 1, limit } }, metadata: { source: 'public_api', market: 'US' } });
+      payload: { search: { query, domain: 'beauty', market: 'US', page, limit } }, metadata: { source: 'public_api', market: 'US' } });
     expect(res.status).toBe(200);
     return { ids: (res.body.products || []).map((p) => p.product_key || p.product_ref?.product_id || p.id), body: res.body };
   };
@@ -86,7 +88,7 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     await boot(null);
     for (const query of EXTRA) expect([query, (await search(query)).ids]).toEqual([query, []]);
     expect(sqlCalls.length).toBeGreaterThan(0);
-    expect(sqlCalls.filter((call) => /closest_name|title_words/.test(call.sql))).toEqual([]);
+    expect(sqlCalls.filter((call) => /closest_name|title_words|LATERAL \(SELECT \(SELECT/.test(call.sql))).toEqual([]);
     // A value that is not an "on" is off.
     await boot('observe');
     expect((await search(EXTRA[0])).ids).toEqual([]);
@@ -98,8 +100,12 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
       const { ids, body } = await search(query);
       expect([query, ids]).toEqual([query, ['q_concealer', 'q_concealer_2']]);
       expect(body.metadata.closest_name_returned_count).toBe(2);
+      expect(body.note).toBe(CLOSEST_NAME_NOTE);
+      // The name of a row is worked out once, whatever reads the count.
+      const [statement] = sqlCalls.filter((call) => /closest_name_rank/.test(call.sql)).slice(-1);
+      expect(statement.sql.split('AS title_words').length - 1).toBe(1);
       expect(body.metadata.search_quality_contract.query_class).toBe('exact_product');
-      expect(JSON.stringify(body)).not.toMatch(/closest_name_rank|closestNameHits/);
+      expect(JSON.stringify(body)).not.toMatch(/closest_name_rank|closest_name_kind_held|kindHeld/);
     }
   });
 
@@ -110,6 +116,7 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     expect(off.ids).toEqual(['o_concealer']);
     expect(on.ids).toEqual(off.ids);
     expect(on.body.metadata).not.toHaveProperty('closest_name_returned_count');
+    expect(on.body).not.toHaveProperty('note');
   });
 
   test('on: a kind the brand does not sell stays an honest empty page', async () => {
@@ -135,6 +142,53 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     expect((await search('Quillora bond mender number 3 since bleach wrecked mine')).ids).toEqual(['q_no3']);
     // "scent" reads as a fragrance to the later scorer; the item's own name decides.
     expect((await search('Quillora pebble dotty calming herbal scent and velvety feel')).ids).toEqual(['q_balm']);
+  });
+
+  test('on: an unrelated item that shares two ordinary words does not answer for another kind of product', async () => {
+    // The scrub is a beauty product by its stored category, so what is measured here is only the guessed kind.
+    await boot('on', { BEAUTY_RANKER_CATALOG_LEAF_SIGNAL_ENABLED: 'true' });
+    // "Nail polish" is not a kind the statement knows, and "soft", "morning" are two words of a body scrub's name.
+    expect((await search('Quillora nail polish in a soft morning pink')).ids).toEqual([]);
+    // The same two words answer when the search says what the item is.
+    expect((await search('Quillora soft morning scrub, something with a clean scent')).ids).toEqual(['q_scrub']);
+  });
+
+  test('on: every page of a search makes the same choice, with and without a full match', async () => {
+    const line = (n, title, prefix) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}_${String(i).padStart(2, '0')}`, brand: 'Quillora', title: `${title} ${i}`, category: `${FACE}/concealer`, type: 'Concealer' }));
+    const full = line(13, 'Harbor Light Linen Concealer Shade', 'full'); const near = line(9, 'Harbor Concealer Mini', 'near');
+    await insertItems(db, [...full, ...near]);
+    try {
+      await boot('on');
+      const pages = async (query) => { const out = []; for (const page of [1, 2, 3]) out.push(await search(query, 10, page)); return out; };
+      // Every word is in the thirteen names: page 2 holds the last three of them, page 3 nothing, and none is a closest one.
+      const exact = await pages('Quillora harbor light linen concealer shade');
+      expect(exact.map((p) => p.ids.length)).toEqual([10, 3, 0]);
+      expect(exact.flatMap((p) => p.ids).sort()).toEqual(full.map((item) => item.id));
+      expect(exact.map((p) => p.body.note)).toEqual([undefined, undefined, undefined]);
+      // One word is in no name: closest items on every page, no repeats, and every page with rows says so.
+      const closest = await pages('Quillora harbor light linen concealer shade tomorrow');
+      const ids = closest.flatMap((p) => p.ids);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.slice(0, 13).sort()).toEqual(full.map((item) => item.id));
+      expect(closest.filter((p) => p.ids.length).map((p) => p.body.note)).toEqual(closest.filter((p) => p.ids.length).map(() => CLOSEST_NAME_NOTE));
+    } finally { await removeItems(db, [...full, ...near]); }
+  });
+
+  test('on: a full match is never cut by the limit, whatever else the other rows score', async () => {
+    // 260 rows with eleven of the twelve words in the title and a merchant-wide canonical page. One row has all twelve, in
+    // the canonical name its store gave and not in the title, so the title words the ranking counts are not its own.
+    const name = (word) => `Saffron Tide Velour Amber Willow Harbor Meadow Linen Cedar ${word} Copper Concealer`;
+    const many = Array.from({ length: 260 }, (_, i) => ({ id: `a_loud_${String(i).padStart(3, '0')}`, brand: 'Quillora', title: `${name('Birch')} ${i}`, category: `${FACE}/concealer`, type: 'Concealer' }));
+    const quiet = { id: 'z_quiet', brand: 'Quillora', title: 'Raven', category: `${FACE}/concealer`, type: 'Concealer' };
+    await insertItems(db, [...many, quiet]);
+    try {
+      await db.query("UPDATE catalog_products SET pdp_scope = 'multi_merchant_canonical' WHERE product_key LIKE 'a_loud_%'");
+      await db.query("UPDATE catalog_products SET product_payload = COALESCE(product_payload, '{}')::jsonb || jsonb_build_object('canonical_title', $1::text) WHERE product_key = 'z_quiet'", [name('Raven')]);
+      for (const rankV2 of ['enabled', 'off']) {
+        await boot('on', { CANONICAL_CATALOG_RANK_V2: rankV2 });
+        expect([rankV2, (await search(`Quillora ${name('Raven')}`, 10)).ids]).toEqual([rankV2, ['z_quiet']]);
+      }
+    } finally { await removeItems(db, [...many, quiet]); }
   });
 
   test('on: the item stands above the set that contains it', async () => {

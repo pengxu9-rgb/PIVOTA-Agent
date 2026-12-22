@@ -29,6 +29,11 @@ test("formatPublicReadToolResult attaches structuredContent + a text summary", (
   assert.match(out.content[0].text, /Found 1 product of 5: Anua Toner\./);
 });
 
+test("a page of closest names says so in the text too", () => {
+  const value = { products: [{ product_id: "sig_1", brand: "Anua", title: "Toner" }], note: "Closest items only." };
+  assert.equal(formatPublicReadToolResult(value, "search_catalog").content[0].text, "Found 1 product: Anua Toner. Closest items only.");
+});
+
 test("summaries are honest for empty / not-found results", () => {
   assert.match(formatPublicReadToolResult({ products: [], note: "No products matched this search." }, "search_catalog").content[0].text, /No products matched/);
   assert.match(formatPublicReadToolResult({ intel: null, note: "No reviewed intelligence for this product yet." }, "get_intel").content[0].text, /No reviewed intelligence/);

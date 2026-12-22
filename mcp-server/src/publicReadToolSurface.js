@@ -524,7 +524,8 @@ function summarizePublicReadValue(value, toolName) {
         .filter(Boolean);
       const lead = `Found ${pluralize(products.length, "product", "products")}`;
       const tail = typeof v.total === "number" && v.total > products.length ? ` of ${v.total}` : "";
-      return names.length ? `${lead}${tail}: ${names.join("; ")}.` : `${lead}${tail}.`;
+      const found = names.length ? `${lead}${tail}: ${names.join("; ")}.` : `${lead}${tail}.`;
+      return v.note ? `${found} ${v.note}` : found;
     }
     case "get_product": {
       if (v.note && !v.product_id) return v.note;

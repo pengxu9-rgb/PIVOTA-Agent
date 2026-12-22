@@ -2,6 +2,7 @@
 // as a pure function, and through the real commerce surface + UCP projection, so the wiring (after the
 // cache, per dialect, on a clone) is proven rather than described.
 
+import closestName from '../../src/services/searchClosestName.js';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -270,6 +271,15 @@ describe('pagination', () => {
     }
     // …and a page that IS full under a stale total still says next (the lane, not the total, is the truth for "more").
     assert.equal(shape({ products: rows(10), total: 1000 }, { page: 5, page_size: 10 }).pagination.has_next_page, true);
+  });
+
+  test('closest names only: said once, as an info message, and only for the note the lane writes for it', () => {
+    const note = closestName.CLOSEST_NAME_NOTE;
+    const said = shape({ products: rows(2), note }).messages.filter((m) => m.code === 'products.closest_name');
+    assert.deepEqual(said, [{ type: 'info', code: 'products.closest_name', path: '$.products', content: note, content_type: 'plain' }]);
+    for (const native of [{ products: rows(2) }, { products: rows(2), note: 'internal lane text' }, { products: [], note }]) {
+      assert.equal((shape(native).messages || []).some((m) => m.code === 'products.closest_name'), false);
+    }
   });
 
   test('total_count is emitted only for a non-negative INTEGER total (schema: integer, minimum 0)', () => {

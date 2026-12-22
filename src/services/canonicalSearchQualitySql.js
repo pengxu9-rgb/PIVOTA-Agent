@@ -6,7 +6,7 @@ const { normalizeBrandText, resolveBoundBrandSiblingSpellings } = require('../fi
 const { MAX_CARRIERS, MULTI_PRODUCT_NAME_PATTERN, nameEvidenceAdmissionEnabled, queryDistinctiveTokens,
   queryNamesMultiProduct } = require('./searchNameEvidence');
 const { queryWantsMultiProductSet } = require('./beautyRelevanceGate');
-const { buildClosestNameSql, closestNameEnabled } = require('./searchClosestName');
+const { RANK_REF, buildClosestNameSql, closestNameEnabled } = require('./searchClosestName');
 
 // Normalize common Latin accents and middle-dot styling on both query and row identity.
 // This is not a general Unicode transliterator; reviewed aliases cover alternate spellings.
@@ -154,7 +154,7 @@ function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, d
         bind,
       });
     }
-    if (closestName) where = `${closestName.rankSql} IS NOT NULL`;
+    if (closestName) where = `${RANK_REF} IS NOT NULL`;
     else if (patterns.length) where = patterns.map((pattern) => `${ownName} ~ ${bind(pattern)}`).join(' AND ');
   } else if (contract.query_class === 'brand_browse' && hard.brand) {
     // The resolved brand IS the query. Framing words ("products", "show me")
