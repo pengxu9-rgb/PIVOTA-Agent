@@ -235,11 +235,23 @@ function hasOptionRequest(query, product) {
   return Boolean(request(query, product)?.text);
 }
 
+const MAX_LISTED = 250;
 // The provider's own list of an option's values, when it supplied one.
 function declaredValues(product) {
   if (!Array.isArray(product?.options) || product.options.length > 8) return [];
   return product.options.flatMap(o => Array.isArray(o?.values)
-    ? [{ name: role(o.name), values: o.values.slice(0, 250).map(v => clean(v?.label ?? v)).filter(Boolean) }] : []);
+    ? [{ name: role(o.name), values: o.values.slice(0, MAX_LISTED).map(v => clean(v?.label ?? v)).filter(Boolean) }] : []);
+}
+
+// The same list for the two display checks. A list too large to read quickly
+// is left out, as if the provider had sent none.
+function shownLists(product) {
+  if (!Array.isArray(product?.options) || product.options.length > 8) return [];
+  let size = 0;
+  for (const o of product.options) {
+    if (Array.isArray(o?.values)) for (const v of o.values.slice(0, MAX_LISTED)) size += String(v?.label ?? v ?? '').length;
+  }
+  return size > 50000 ? [] : declaredValues(product);
 }
 
 // Enough to call one row the buyer's option. A dropped axis such as Fit is
@@ -317,12 +329,28 @@ function namedOption(query, product) {
 
 // Whether this listing's own values account for all of the buyer's extra
 // words. For display only. It is not a witness or a choice.
-function listingAgrees(query, product, variant) {
+function listingAgrees(query, product, variant, work = { left: MAX_ORDER_STEPS }) {
   const req = request(query, product);
   if (!req?.text) return Boolean(req?.whole);
   const values = optionsOf(variant).filter(o => o.name && o.value && (!req.axis || o.name === req.axis))
     .map(shownValue);
-  return values.length > 0 && readings(spoken(req.text), values).list.length > 0;
+  if (!values.length) return false;
+  const text = spoken(req.text);
+  if (everyReading(text, values, () => true)) return true;
+  // A looser spelling names this row only if no other listed value fits it.
+  // So the provider must list this row's value, and list them all.
+  const listed = shownLists(product);
+  const loose = new Set(values.filter(o => listed.some(l => l.name === o.name && l.values.length < MAX_LISTED &&
+    l.values.some(value => shownValue({ name: l.name, value }).value === o.value))).map(o => o.name));
+  if (!loose.size) return false;
+  const own = new Set(values.map(o => o.name + '=' + o.value));
+  const asked = w => text.some(t => (' ' + t + ' ').includes(' ' + w + ' ')), sizes = new Map();
+  const choices = [];
+  for (const c of listedChoices(values, listed.filter(l => !req.axis || l.name === req.axis))) {
+    choices.push({ ...c, words: new Set([...spellings(c), ...(loose.has(c.name) ? looseSpellings(c, asked, sizes, work) : [])]) });
+    if (work.left < 0) return false;
+  }
+  return everyReading(text, choices, picked => picked.every(c => own.has(c.name + '=' + c.value)));
 }
 
 // Display is a negative test. A failed strict parse does not mean the
@@ -358,6 +386,9 @@ function spellings(o) {
   const { name, value } = o;
   const out = new Set(forms(o));
   if (name === 'number' && /^#\d+$/.test(value)) out.add(value.slice(1));
+  // "us 9" only where the option itself says US. A plain 9 can be a UK size.
+  const system = /^(us|uk|eu) size$/.exec(name);
+  if (system && /^\d+(?:\.\d+)?$/.test(value)) out.add(system[1] + ' ' + value);
   const size = sizeRole.test(name) && /^(?:(youth|petite|tall) )?(x{0,3})([sml])$/.exec(printedSize(value));
   if (size && !(size[3] === 'm' && size[2])) {
     const [, group, xs, letter] = size, base = sizeWords[letter], k = xs.length;
@@ -372,23 +403,79 @@ function spellings(o) {
   }
   return out;
 }
-// Every way to read all of one of the texts as whole values, at most one per
-// option name. Stops at two readings; `complete` is false when it ran out of steps.
-function readings(texts, choices) {
-  const found = new Map(), words = choices.map(c => [c, [...spellings(c)]]);
-  let budget = 2000;
+// Ways to write a value that could also mean another one: a padded number, oz
+// for a value printed in ml, a shade without its code, or a swapped word order.
+// Used only by listingAgrees, and only against the provider's full list.
+const joiners = /^(?:and|or|with|on|in|over|x|to|of|by|no|not|the)$/;
+// `asked` says whether the buyer wrote a word, and only those words are
+// reordered. A crafted request can write them all, so `work.left` also limits
+// the steps for one listing. Below zero, the answer is "not confirmed".
+const MAX_ORDER_STEPS = 2000;
+function looseSpellings({ name, value }, asked, sizes, work) {
+  const out = new Set();
+  const number = name === 'number' && /^#0*(\d+)$/.exec(value);
+  if (number) for (const zeros of ['', '0', '00']) { out.add(zeros + number[1]); out.add('#' + zeros + number[1]); }
+  const pair = measuredRole.test(name) ? measurePair(value) : [];
+  if (pair.some(([, unit]) => unit === 'ml')) {
+    for (const [n, unit] of pair) if (/oz$/.test(unit)) for (const w of ['oz', ' oz', ' fl oz']) out.add(n + w);
+  }
+  const shade = /^(?:shade|color)$/.test(name);
+  const coded = shade && (/^#\d+ ([^#]+)$/.exec(value) || /^([^#]+) #\d+$/.exec(value));
+  if (coded) out.add(coded[1]);
+  if (value === 'cal king') out.add('california king');
+  if (value === 'california king') out.add('cal king');
+  // "black white" and "white black" can be two colorways. Leave those alone.
+  const parts = value.split(' ');
+  if ((shade || sizeRole.test(name)) && (parts.length === 2 || parts.length === 3) &&
+      parts.every(w => /^[\p{L}-]+$/u.test(w) && !joiners.test(w)) && parts.filter(w => colors.test(w)).length < 2) {
+    const written = [];
+    for (const w of parts) {
+      if (!shade && !sizes.has(w)) sizes.set(w, [...spellings({ name: 'size', value: w })].filter(asked));
+      const said = shade ? [w].filter(asked) : sizes.get(w);
+      if (!said.length) return out;
+      written.push(said);
+    }
+    const swap = (left, text) => {
+      if (--work.left < 0) return;
+      if (!left.length) { out.add(text); return; }
+      left.forEach((ws, k) => ws.forEach(w => swap(left.filter((_, m) => m !== k), text ? text + ' ' + w : w)));
+    };
+    swap(written, '');
+  }
+  return out;
+}
+// This row's options beside every value the provider lists.
+function listedChoices(options, listed) {
+  const choices = new Map(options.map(o => [o.name + '=' + o.value, o]));
+  for (const { name, values } of listed) {
+    for (const value of values) {
+      const v = shownValue({ name, value });
+      if (!choices.has(name + '=' + v.value)) choices.set(name + '=' + v.value, v);
+    }
+  }
+  return [...choices.values()];
+}
+// Read all of one of the texts as whole values, at most one per option name.
+// True when it can be read, and every way to read it passes the test. False
+// when that takes too long to tell.
+function everyReading(texts, choices, test) {
+  const padded = texts.map(text => ' ' + text + ' ');
+  const words = choices.flatMap(c => [...(c.words ?? spellings(c))]
+    .filter(w => padded.some(text => text.includes(' ' + w + ' '))).map(w => [c, w]));
+  let budget = 20000, found = false, failed = false;
   const walk = (rest, used, picked) => {
-    if (--budget < 0 || found.size > 1) return;
-    if (!rest) { found.set(picked.map(c => c.name + '=' + c.value).sort().join('|'), picked); return; }
-    for (const [c, ws] of words) {
-      if (used.includes(c.name)) continue;
-      for (const w of ws) {
-        if (rest === w || rest.startsWith(w + ' ')) walk(rest.slice(w.length).trimStart(), [...used, c.name], [...picked, { ...c, word: w }]);
+    if (failed) return;
+    if (!rest) { found = true; failed = !test(picked); return; }
+    budget -= words.length;
+    if (budget < 0) { failed = true; return; }
+    for (const [c, w] of words) {
+      if (!used.includes(c.name) && (rest === w || rest.startsWith(w + ' '))) {
+        walk(rest.slice(w.length).trimStart(), [...used, c.name], [...picked, { ...c, word: w }]);
       }
     }
   };
   for (const text of texts) walk(text, [], []);
-  return { list: [...found.values()], complete: budget >= 0 };
+  return found && !failed;
 }
 
 function listingConflict(query, product, variant) {
@@ -410,27 +497,14 @@ function listingConflict(query, product, variant) {
   // The provider lists another value, and the whole request reads as it.
   // No vocabulary: any color, scent or size the seller names is recognized.
   // Only a whole reading counts: "extra large" ends with "large", "cal king"
-  // with "king", and "number 23" with the row's own "23".
-  const listed = declaredValues(product);
-  if (listed.length) {
-    const choices = new Map();
-    for (const o of scoped) {
-      choices.set(o.name + '=' + o.value, o);
-      for (const { name, values: listedValues } of listed) {
-        if (name !== o.name) continue;
-        for (const raw of listedValues) {
-          const v = shownValue({ name, value: raw });
-          if (!choices.has(name + '=' + v.value)) choices.set(name + '=' + v.value, v);
-        }
-      }
-    }
-    const { list, complete } = readings(spoken(text), [...choices.values()]);
-    if (complete && list.length === 1 && list[0].some(c => {
-      const own = scoped.find(o => o.name === c.name);
-      return c.value !== own.value && !spellings(own).has(c.value) && !spellings(c).has(own.value) &&
-        !ambiguousValue(c.word, own);
-    })) return true;
-  }
+  // with "king", and "number 23" with the row's own "23". When there are
+  // several, each must name something this row is not.
+  const listed = shownLists(product).filter(l => scoped.some(o => o.name === l.name));
+  if (listed.length && everyReading(spoken(text), listedChoices(scoped, listed), picked => picked.some(c => {
+    const own = scoped.find(o => o.name === c.name);
+    return c.value !== own.value && !spellings(own).has(c.value) && !spellings(c).has(own.value) &&
+      !ambiguousValue(c.word, own);
+  }))) return true;
   text = parsed.rest;
   // A matching trailing dimension must not mask an earlier mismatch
   // ("White L" against Black / L). Require a whole, separate value.
@@ -490,4 +564,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { MAX_ORDER_STEPS, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
