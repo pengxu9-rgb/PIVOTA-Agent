@@ -495,7 +495,7 @@ test('the view is wired at the /mcp adapter only; no other door, and nothing bel
   // listed-agent serve view (globalCatalogServeDoor.js), which touches search_catalog only, under the
   // outermost recall serve view (mcp-server/src/recallServeDoor.js), which also touches search_catalog only.
   assert.match(server, /const primary = partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\);/);
-  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
+  assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);[^;]*;\s*return createRemoteMcpAdapter\(partnerSearchAnswerSurface\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
   // The UCP door projects the bare surface (under the same outer shadow view).
   assert.match(server, /const primary = ucpDialectSurface\(await getCommerceToolSurface\(\)\);\s*const surface = globalCatalogShadowSurface\(primary, shadowOptions\);/);
   assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\);\s*return createRemoteMcpAdapter\(federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('ucp'\), primary,/);

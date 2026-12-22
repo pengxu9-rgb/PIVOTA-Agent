@@ -25,6 +25,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { requestTo } = require('./_support/loopbackServer.cjs');
 const { createPriceLogDoors, rpc, AGENT_META, maskIds } = require('./_support/priceLogDoors.cjs');
+const { partnerSearchAnswerText } = require('./_support/partnerSearchAnswerText.cjs');
 
 const doors = createPriceLogDoors({ env: { COMMERCE_READ_CACHE_ENABLED: '1', PUBLIC_READ_CACHE_ENABLED: '1' } });
 const { app } = doors;
@@ -138,7 +139,8 @@ function stripMarketAssumed(text) {
 
 for (const name of ['mcp_search', 'ucp_search', 'public_search']) {
   test(`${name} with the cache on: the miss and the replay are the pre-log answer, flag off and on`, async () => {
-    const want = FIXTURE.cases[name].text;
+    const captured = FIXTURE.cases[name].text;
+    const want = name === 'mcp_search' ? await partnerSearchAnswerText(captured) : captured;
     const missOff = await doors.send(doors.CASES[name], { flag: false });
     assert.equal(missOff.headers.length, 1, 'a miss');
     const hitOn = await doors.send(doors.CASES[name], { flag: true });

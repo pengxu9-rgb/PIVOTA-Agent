@@ -24,7 +24,7 @@ const config = {
 const grant = (client_id, changes) => ({
   iss: issuer, aud: resource, sub: 'buyer', jti: 'fixture', client_id, scope: 'pivota.discovery', token_type: 'access', ...changes,
 });
-let app, sign;
+let app, sign, lane;
 const upstream = { success: true, status: 'success', products: [{ product_id: 'sig_probe', title: 'Probe',
   merchant_id: 'm1', currency: 'USD', price: 10, destination_url: 'https://shop.example/p/tray' }] };
 
@@ -49,6 +49,7 @@ test.before(async () => {
   nock.disableNetConnect();
   nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
   app = serverFor(require('../src/server'));
+  lane = require('./_support/laneAnswers.cjs').recordLaneAnswers(app);
 });
 test.beforeEach(() => Object.assign(process.env, config));
 test.afterEach(() => nock.cleanAll());
@@ -165,7 +166,7 @@ test('a hot rollback drops the plain listing even if the upstream still supplies
   process.env.AGENT_V2_PUBLIC_SEED_LOOKUP_ENABLED = '0';
   const result = await rpc(grant(chat), query);
   calls.done();
-  assert.equal(result.metadata?.primary_lane, 'general_catalog');
+  assert.equal(lane.last.metadata?.primary_lane, 'general_catalog');
   assert.equal(result.products?.[0]?.product_id, 'bottle');
   assert.equal(result.products[0].merchant_domain, undefined);
   assert.equal(JSON.stringify(result).includes(canonical_url), false);
@@ -220,8 +221,8 @@ test('signed-in product names reach the general index with the service credentia
         assert.equal(result.products[0]?.canonical_url, 'https://shop.example/product/jelly');
         assert.equal(result.products[0]?.merchant_domain, 'shop.example');
       }
-      assert.equal(result.metadata?.primary_lane, 'general_catalog');
-      assert.equal(result.metadata?.primary_retrieval_contract, 'agent_v2');
+      assert.equal(lane.last.metadata?.primary_lane, 'general_catalog');
+      assert.equal(lane.last.metadata?.primary_retrieval_contract, 'agent_v2');
       assert.equal(result.products?.[0]?.product_id, 'row_' + i, JSON.stringify(result).slice(0, 350));
     });
   }
@@ -254,7 +255,8 @@ test('literal buyer product intent on the signed general lane precedes implicit 
         });
       const result = await rpc(grant(other), query);
       nock.cleanAll();
-      const meta = result.metadata;
+      const meta = lane.last.metadata;
+      assert.equal(result.metadata?.search_decision?.catalog_match, match, 'the partner is told whether the named product matched');
       const summary = JSON.stringify({ requests: requests.map(r => [r.query, r.catalog_surface]),
         status: result.status, success: result.success, products: result.products?.map(p => p.title),
         error: result.error, primary: meta?.primary_lane, final: meta?.search_decision?.final_decision,
@@ -268,7 +270,7 @@ test('literal buyer product intent on the signed general lane precedes implicit 
       assert.equal(meta?.search_decision?.catalog_match, match, summary);
       assert.equal(result.products?.length, decision === 'products_returned' ? 1 : 0, summary);
       const { primaryAllowsSupplement } = await import('../mcp-server/src/catalogPrimaryDecision.js');
-      assert.equal(primaryAllowsSupplement(result), Boolean(match), summary);
+      assert.equal(primaryAllowsSupplement(lane.last), Boolean(match), summary);
       if (match) assert.equal(result.reply ?? null, null);
       if (decision === 'empty') {
         assert.equal(result.clarification, undefined);
