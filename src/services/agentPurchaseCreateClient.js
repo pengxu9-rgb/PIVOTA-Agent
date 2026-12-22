@@ -333,6 +333,9 @@ function createAgentPurchaseCreateClient(deps = {}) {
     // extend the strict selection witness, options response or create request.
     const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;
     if (prepare && status === 200 && body.purpose === 'product_read') {
+      // A read that named no item can be answered with the product's options instead of one of them.
+      if (!Object.hasOwn(body, 'variant_id') && isPlainObject(parsed) && Object.keys(parsed).length === 1
+        && isPlainObject(parsed.product_options)) return { kind: KIND.accepted, product_options: parsed.product_options };
       return isPlainObject(parsed) && Object.keys(parsed).length === 1 + extra && isPlainObject(parsed.product_read)
         ? { kind: KIND.accepted, product_read: parsed.product_read,
           ...productPromotionFields(parsed.promotion, parsed.product_read) }

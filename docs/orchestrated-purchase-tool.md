@@ -257,7 +257,9 @@ the buyer to choose and call `prepare_purchase` again with the returned URL, exa
 same market. Only the fresh selection can be used for the subsequent purchase approval.
 An unambiguous embedded Shopify variant selects that variant directly.
 
-All hosted OAuth clients keep exact selections and US/USD. Pass the returned `consent_version`
+Every hosted OAuth client can discover options the same way, US/USD only and with `merchant_domain`,
+`quantity` and `market_country` still required. `selection_required` carries no selection and no
+`consent_version`. Both come with the exact variant's own `prepare_purchase`. Pass the returned `consent_version`
 unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping` remain US-only.
 
 1. Call `prepare_purchase` with the buyer's chosen item. For example
@@ -285,6 +287,27 @@ unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping
    a system browser tab with its fragment intact. Treat the URL as a buyer credential.
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
+
+### Links as buyers paste them
+
+With `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED=1`, `prepare_purchase`, `start_purchase` and `read_storefront_product`
+reduce a pasted link to the product's own address before the existing URL checks, which all still apply
+(`src/services/pastedProductLink.js`). The result does not depend on the calling agent.
+
+- Known tracking fields and page-section anchors are dropped. The lists are named in the module.
+- On a Shopify path, `variant=<id>` supplies the variant for a read or a preview. `start_purchase` never takes a variant from
+  the link: send the approved `variant_id`. Two different IDs are refused.
+- On a Shopify path, a language or collection prefix and the buyer's own market prefix are dropped (`/en-us/collections/a/products/x`
+  is `/products/x`). Another country's prefix, `country` or `currency` is refused. The shorter address is trusted only
+  for a store the backend proves is Shopify, and never carries another platform's SKU.
+- Any other field is refused, not dropped, because it can choose a colour or size.
+
+A read answers a refused link with `readable: false`, one of `link_invalid_url`, `link_unsupported_path`,
+`link_unknown_parameter`, `link_market_conflict` or `link_variant_conflict`, and a message with the next step. Prepare and
+start answer `INVALID_ARGUMENTS` with the same message. Nothing is contacted.
+
+Hosted clients cache tool schemas. After this change, refresh the connector's tools so that `prepare_purchase` no longer
+lists `variant_id` as required. A client with the older schema keeps working with exact variants.
 
 ### Storefront product links and retry guidance
 

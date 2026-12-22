@@ -106,9 +106,17 @@ test('read one public product independently of purchase and consent settings', a
     merchant_domain: link.merchant_domain, quantity: 1, market_country: 'US' });
   assert.equal((await call(name, { product_url: pdp })).product.variant_id, args.variant_id);
   assert.ok(!Object.hasOwn(state.calls[1].body, 'variant_id'));
-  for (const bad of [{ product_url: pdp + '?a=1' }, { product_url: 'https://shop.example/cart/add' },
-    { variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' }]) {
+  for (const bad of [{ variant_id: null }, { shipping_address: {} }, { payment_preference: {} }, { market_country: 'xx' },
+    { product_url: 7 }]) {
     await assert.rejects(call(name, { ...args, ...bad }));
+  }
+  // A link problem is an answer about the link. No store and no backend is asked.
+  for (const [product_url, reason] of [[pdp + '?a=1', 'link_unknown_parameter'],
+    ['https://shop.example/cart/add', 'link_unsupported_path']]) {
+    const { message, ...rest } = await call(name, { ...args, product_url });
+    assert.deepEqual(rest, { readable: false, can_start_purchase: false, checkout_readiness: 'not_checked',
+      payment_readiness: 'not_checked', reason });
+    assert.ok(message.length > 20);
   }
   await assert.rejects(call(name, args, {}));
   assert.equal(state.calls.length, 2);
@@ -1024,7 +1032,7 @@ test('registered purchase client sees the complete flat URL contract without cha
 
 test('approved storefront link previews and starts keep the exact URL and policy without a catalog call', async t => {
   const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
-  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/en-us/collections/shoes/products/profile-sneaker/',
+  const paths = ['/products/user-manual-kit', '/products/profile-sneaker', '/products/profile-sneaker/',
     '/product/fresh-shade/', '/fresh-shade/', '/item/shade', '/shop/shade.html', '/p/111',
     '/catalog/product/fresh-shade.html', '/shade/p', '/shop/beauty/serum', '/beauty/serum.html'];
   for (const path of paths) {
@@ -1232,7 +1240,7 @@ test('guest storefront expansion keeps unsafe paths, mixed IDs and nonnumeric na
       assert.equal((await error(name, { ...base, product_url, variant_id })).code, 'INVALID_ARGUMENTS');
     }
     for (const path of ['/products/Simple', '/products/simple/', '/products/-simple', '/products/simple-',
-      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?utm_campaign=x',
+      '/products/simple?variant=Sku-1', '/products/simple#variant=Sku-1', '/products/simple?country=CA',
       '/collections/face/products/simple', '/en-us/products/sku', '/products/sku/other', '/p/../item', '/p/%2F',
       '/shop/GraphQL', '/session/item/x', '/product-page/ADD_TO_CART', '/profile/sku/1', '/item/login.htm',
       '/art-tools/Checkout-Now', '/admin-tools/Mixed-Case', '/delete-item/Gift-Box', '/sign-in/Some-Product',
@@ -1311,7 +1319,7 @@ test('a Shopify picker never silently becomes a single storefront product', asyn
   assert.equal(found.selection, undefined);
   assert.equal(found.storefront_page, undefined);
   for (const path of ['/products/Glow', '/products/glow/', '/en-us/products/glow', '/collections/test/products/glow',
-    '/products/glow?utm_source=x', '/shop/glow']) {
+    '/collections/test/products/glow?utm_source=x', '/shop/glow']) {
     await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
   }
   const { storefront_page, ...untagged } = options;
