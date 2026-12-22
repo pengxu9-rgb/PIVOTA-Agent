@@ -518,6 +518,11 @@ test('start_purchase tells the agent the phone format for every country', async 
   const text = START_PURCHASE_INPUT_SCHEMA.properties.shipping_address.properties.phone.description;
   assert.match(text, /international format, for every country/);
   for (const example of text.match(/\+\d+/g)) assert.match(example, /^\+[1-9]\d{6,14}$/);
+  // The other checkout tool's address says the same: its phone goes to the same create.
+  const { readFileSync } = require('node:fs');
+  const adapter = readFileSync(require.resolve('../mcp-server/src/ucpArgumentAdapter.js'), 'utf8');
+  const shared = text.slice(text.indexOf("international format"));
+  assert.ok(adapter.includes(`carried with the address, in ${shared.replace("international format, for", "international format for")}`));
 });
 
 test('the country refusal that names the countries the route ships to is MARKET_NOT_SUPPORTED; otherwise the definite refusal', async () => {

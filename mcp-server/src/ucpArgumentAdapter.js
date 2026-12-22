@@ -297,7 +297,7 @@ const BUYER_SCHEMA = {
       type: "string",
       description:
         "Not read into Pivota's canonical quote, which carries no buyer phone. When the checkout is fulfilled"
-        + " through the Reap payment partner, it is the recipient phone used if the destination carries none.",
+        + " through the Reap payment partner, it is the recipient phone used if the destination carries none, in the same international format.",
     },
     // A PIVOTA EXTENSION member of the permissive `buyer` object — NOT the spec's buyer-consent extension
     // (`dev.ucp.shopping.buyer_consent`, a set of privacy booleans Pivota does not advertise). Read only by the
@@ -494,7 +494,7 @@ const DESTINATION_SCHEMA = {
       },
       first_name: { type: "string", description: "Recipient's first name; joined with `last_name`." },
       last_name: { type: "string", description: "Recipient's last name; joined with `first_name`." },
-      phone_number: { type: "string", description: "Recipient phone, carried with the address." },
+      phone_number: { type: "string", description: "Recipient phone, carried with the address, in international format for every country: '+', the country code, then the number (e.g. '+14155550100', '+6561234567'). Ask the buyer for the country code if it is missing; do not guess it." },
       street_address: { type: "string", description: "Street address (canonical `address_line1`)." },
       extended_address: { type: "string", description: "Apartment/suite (canonical `address_line2`)." },
       address_locality: { type: "string", description: "City (canonical `city`)." },
