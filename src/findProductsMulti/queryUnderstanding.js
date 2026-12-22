@@ -783,7 +783,7 @@ function buildSearchQualityContract({
   if (understanding.hard_negatives?.fragrance_free_skincare) exclusions.push('fragrance_product');
   if (understanding.hard_negatives?.strict_lipstick) exclusions.push('lip_gloss_oil_balm_mask');
   if (understanding.hard_negatives?.strict_shave) exclusions.push('product_not_named_for_shaving');
-  if (constraints.includes('pregnancy_safe') || constraints.includes('avoid_retinoids')) exclusions.push('retinoid_forward');
+  if (constraints.includes('avoid_retinoids')) exclusions.push('retinoid_forward');
 
   return {
     contract_version: SEARCH_QUALITY_CONTRACT_VERSION,
