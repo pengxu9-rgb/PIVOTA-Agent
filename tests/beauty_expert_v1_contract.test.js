@@ -1847,8 +1847,10 @@ describe('beauty_expert_v1 contract', () => {
       },
     );
 
+    // the calmer lotion leads; the resurfacing one follows, it is not dropped
     expect(result.products.map((product) => product.canonical_title)).toEqual([
       'Ultra Repair Face Lotion with Colloidal Oatmeal',
+      'Daily Resurfacing Lotion with 2% Niacinamide',
     ]);
     expect(result.beauty_expert_v1.reco_bundle.lead_picks[0].name).toBe(
       'Ultra Repair Face Lotion with Colloidal Oatmeal',

@@ -1573,8 +1573,11 @@ function applyBeautyIntentProductConstraints(products = [], beautyIntent = {}, {
     if (inBudget.length > 0) filtered = inBudget;
   }
   if (mode !== 'exact_product_assist' && /\b(tretinoin|retinoid|dry|sensitive|barrier)\b/.test(contextText)) {
-    const calmerRows = filtered.filter((product) => !productHasRetinoidActiveConflict(product));
-    if (calmerRows.length > 0) filtered = calmerRows;
+    // Calmer products first; the stronger ones follow, none is dropped.
+    filtered = [
+      ...filtered.filter((product) => !productHasRetinoidActiveConflict(product)),
+      ...filtered.filter((product) => productHasRetinoidActiveConflict(product)),
+    ];
   }
   return filtered;
 }
