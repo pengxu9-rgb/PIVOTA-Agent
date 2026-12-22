@@ -98,6 +98,8 @@ function isRead(sql) {
   // Whatever is still open was not read right: refuse it rather than guess.
   if (/'|\/\*|\*\/|\$\D*\$/.test(text.replace(/"(?:[^"]|"")*"/g, 'x'))) return false;
   if (/;\s*\S/.test(text)) return false;
+  // A name spelled in escapes, U&"n\0065xtval", would not be recognised below.
+  if (/\bu&"/i.test(text)) return false;
   if (!/^(?:select|with)\b/i.test(text)) return SESSION.test(text);
   return !/\b(?:into|delete\s+from|truncate|copy|alter|create|drop|grant)\b/i.test(text) &&
     !/\b(?:nextval|setval|set_config|pg_notify|pg_(?:try_)?advisory\w*|pg_(?:cancel|terminate)_backend|dblink\w*|lo_\w+)\b/i.test(text) &&

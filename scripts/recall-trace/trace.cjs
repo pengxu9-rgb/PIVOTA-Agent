@@ -159,9 +159,23 @@ async function measure(ctx, products, { runs = parseRuns(), kinds, pause = 250, 
 
 function report(ctx, products, rows, env = process.env) {
   const count = (list, f) => list.reduce((o, x) => ({ ...o, [f(x)]: (o[f(x)] || 0) + 1 }), {});
+  const { hosts, ...refused } = ctx.observer.refused;
   return { event: 'recall_trace_summary', gateway_commit: ctx.commit || 'unknown', products: products.length, by_group: count(products, p => p.group), by_source: count(products, p => p.source),
-    searches: rows.length, table: summarize(rows), stages: STAGES, refused: ctx.observer.refused,
+    searches: rows.length, table: summarize(rows), stages: STAGES, refused: { ...refused, hosts: Object.keys(hosts).length }, // names stay in the rows
     flags: Object.fromEntries(Object.entries(env).filter(([k]) => FLAG.test(k)).map(([k, v]) => [k, SECRETISH.test(k) ? '(set)' : v]).sort()) };
+}
+
+// Errors reach the screen, so they never quote a product, a query or an answer.
+function parseSet(text) {
+  return text.split('\n').flatMap((line, i) => {
+    if (!line) return [];
+    try { return [JSON.parse(line)]; } catch { throw new Error(`line ${i + 1} of the set is not valid JSON`); }
+  });
+}
+
+// A bad key or address fails every search the same way.
+function stopEarly(rows) {
+  if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed; the rows file says how');
 }
 
 async function main(argv) {
@@ -174,7 +188,7 @@ async function main(argv) {
   for (const name of ['log', 'info', 'warn', 'error', 'debug']) console[name] = () => {};
   const ctx = await boot();
   try {
-    const products = o.set ? fs.readFileSync(o.set, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+    const products = o.set ? parseSet(fs.readFileSync(o.set, 'utf8'))
       : await require('./known-products.cjs').sample(ctx.query, { market: o.market, seed: o.seed, total: Number(o.sample) });
     if (o['set-out']) fs.writeFileSync(o['set-out'], products.map(p => JSON.stringify(p) + '\n').join(''), { mode: 0o600 });
     fs.writeFileSync(o.out, '', { mode: 0o600 });
@@ -186,8 +200,7 @@ async function main(argv) {
         onRow(row) {
           rows.push(row);
           write(JSON.stringify(row));
-          // A bad key or address fails every search the same way.
-          if (rows.length === 10 && rows.every(r => r.error)) throw new Error('the first 10 searches all failed; the rows file says how');
+          stopEarly(rows);
           if (Date.now() > stopAt) throw late;
         } });
     } catch (error) { if (error !== late) throw error; }
@@ -195,5 +208,5 @@ async function main(argv) {
   } finally { await ctx.close(); }
 }
 
-module.exports = { boot, deeper, main, measure, parseRuns, probe, report, traceOne };
+module.exports = { boot, deeper, main, measure, parseRuns, parseSet, probe, report, stopEarly, traceOne };
 if (require.main === module) main(process.argv.slice(2)).then(() => process.exit(0), error => { process.stderr.write('RECALL_FAILED ' + error.message + '\n'); process.exit(1); });

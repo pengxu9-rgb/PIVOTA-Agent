@@ -73,7 +73,7 @@ A miss is named by the last place the product appeared.
 | `after_policy`, `door` | Dropped after the policy step, or by the public door |
 | `inconclusive` | Missed while our own guard was refusing something. `seen_as` is the stage it would have had |
 
-**Inconclusive misses.** A lane that we refuse may have been the one to find the product. Lanes also stop trying after a few failures, so every miss after the first refused connection is marked, not only the ones with a refusal of their own. `guard` on a row lists what was refused during that search, and `earlier` means it happened before. If the refused hosts have nothing to do with search, read `seen_as` instead. A refused write that returns no rows doesn't count, because search gets nothing from it, unless something reads its row count (`counts_read`).
+**Inconclusive misses.** A lane that we refuse may have been the one to find the product. Lanes also stop trying after a few failures, so every miss after the first refused connection is marked, not only the ones with a refusal of their own. `guard` on a row lists what was refused during that search (the summary only counts the hosts), and `earlier` means it happened before. If the refused hosts have nothing to do with search, read `seen_as` instead. A refused write that returns no rows doesn't count, because search gets nothing from it, unless something reads its row count (`counts_read`).
 
 `reworded` on a row is the query the backend was sent when it differs from the one searched.
 

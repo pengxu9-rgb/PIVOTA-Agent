@@ -13,7 +13,7 @@ Object.assign(process.env, { NODE_ENV: 'test', AURORA_BFF_USE_MOCK: 'true', LOG_
   PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'fixture', AURORA_GIT_SHA: '0123456789abcdef', SEARCH_BUDGET_REQUIRE_MARKER: '1' });
 delete process.env.DATABASE_URL;
 delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
-const { boot, deeper, measure, parseRuns, probe, report } = require('../scripts/recall-trace/trace.cjs');
+const { boot, deeper, main, measure, parseRuns, parseSet, probe, report, stopEarly } = require('../scripts/recall-trace/trace.cjs');
 
 const at = (step, position, extra = {}) => ({ step, rows: 24, position, ...extra });
 const named = (steps, more = {}) => classify({ steps, final: { rank: 0, returned: 0 }, ...more });
@@ -31,7 +31,9 @@ test('only plain reads are allowed through', () => {
     'START TRANSACTION READ WRITE', "SELECT '--'; DELETE FROM a", "SELECT '--', nextval('s')", 'SELECT pg_advisory_lock(1)', 'SELECT * FROM a FOR SHARE',
     // A quote inside another kind of string must not hide what follows it.
     "SELECT $$'$$, pg_advisory_lock(4242), $$'$$", "WITH x AS (SELECT $q$'$q$) , y AS (DELETE FROM a RETURNING *) SELECT $q$'$q$", "SELECT E'\\'', nextval('s'), E'\\''",
-    "SELECT '$$', nextval('s'), '$$'", 'SELECT "\'", nextval(\'s\'), "\'"', 'SELECT 1 /* /* */ , nextval(1) /* */ */', "SELECT 'open", 'SELECT $a$ open', 'SELECT /* open']) assert.equal(isRead(sql), false, sql);
+    "SELECT '$$', nextval('s'), '$$'", 'SELECT "\'", nextval(\'s\'), "\'"', 'SELECT 1 /* /* */ , nextval(1) /* */ */', "SELECT 'open", 'SELECT $a$ open', 'SELECT /* open',
+    // A dollar inside a name does not open a string, and a name may be spelled in escapes.
+    "SELECT a$b$, nextval('s'), c$b$ FROM a", 'SELECT U&"n\\0065xtval"(\'s\')']) assert.equal(isRead(sql), false, sql);
 });
 
 test('a write is answered as empty and never sent; every connection asks to be read-only', async () => {
@@ -73,17 +75,34 @@ test('it does not start on a session or a role that could write', async t => {
   const db = require('../src/db'), net = require('node:net'), real = db.query, connect = net.Socket.prototype.connect;
   t.after(() => { db.query = real; });
   const env = () => ({ PIVOTA_API_BASE: base, DATABASE_URL: 'postgresql://u@127.0.0.1:1/x' });
-  const answers = (mode, canWrite) => { db.query = async sql => ({ rows: [/^SHOW/.test(sql) ? { default_transaction_read_only: mode } : { can_write: canWrite }] }); };
+  let asked;
+  const answers = (mode, canWrite) => { db.query = async sql => (asked = sql, { rows: [/^SHOW/.test(sql) ? { default_transaction_read_only: mode } : { can_write: canWrite }] }); };
   for (const [mode, canWrite, message] of [['off', false, /session is not read-only/], [undefined, false, /session is not read-only/], ['on', true, /role can write/], ['on', undefined, /role can write/]]) {
     answers(mode, canWrite);
-    await assert.rejects(boot(env()), { message });
+    // Should it start after all, close it, or the test run never ends.
+    const own = { ...env(), LOG_LEVEL: 'info' };
+    assert.match(await boot(own).then(async ctx => { await ctx.close(); return 'started'; }, error => error.message), message);
+    assert.equal(own.LOG_LEVEL, 'silent');
     assert.equal(net.Socket.prototype.connect, connect, 'and it puts everything back');
   }
+  // What the role question covers was tried on a real server; this keeps the two widest roles in it.
+  assert.match(asked, /r\.rolsuper OR r\.rolname IN \('pg_execute_server_program', 'pg_write_server_files'\)/);
 });
 
-test('the rows are never printed', async () => {
-  const { main } = require('../scripts/recall-trace/trace.cjs');
+test('nothing about a product or a query reaches the screen', async () => {
   await assert.rejects(main(['--sample', '3']), /give --out/);
+  assert.deepEqual(parseSet('{"id":1}\n\n{"id":2}\n'), [{ id: 1 }, { id: 2 }]);
+  assert.throws(() => parseSet('{"id":1}\nPrivate Words'), { message: 'line 2 of the set is not valid JSON' });
+  const failed = Array(10).fill({ error: 'Private Words' });
+  assert.throws(() => stopEarly(failed), { message: 'the first 10 searches all failed; the rows file says how' });
+  for (const rows of [failed.slice(1), [...failed.slice(1), {}], [...failed, ...failed]]) stopEarly(rows);
+  // The server's own messages go nowhere, from before it starts.
+  const names = ['log', 'info', 'warn', 'error', 'debug'], real = names.map(n => console[n]);
+  delete process.env.PIVOTA_API_BASE;
+  try {
+    await assert.rejects(main(['--sample', '3', '--out', '/dev/null']), /PIVOTA_API_BASE is required/);
+    assert.equal(names.some((n, i) => console[n] === real[i]), false);
+  } finally { process.env.PIVOTA_API_BASE = base; names.forEach((n, i) => { console[n] = real[i]; }); }
 });
 
 test('a statement is named by the table it lists, not by one it looks something up in', () => {
@@ -263,7 +282,7 @@ test('real searches through both doors: each miss is named, and nothing else is 
   nock.activate();
   const summary = report(ctx, products, rows, { SEARCH_X: '1', FPM_API_KEY: 'hidden', HOME: '/x' });
   assert.equal(summary.gateway_commit, '0123456789ab');
-  assert.deepEqual(summary.refused, { writes: 0, counts_read: 0, network: 5, hosts: { '203.0.113.9:81': 1, '203.0.113.9:80': 2, [via.slice(7)]: 2 } });
+  assert.deepEqual(summary.refused, { writes: 0, counts_read: 0, network: 5, hosts: 3 }, 'a store is counted, not named');
   assert.deepEqual(summary.flags, { FPM_API_KEY: '(set)', SEARCH_X: '1' });
   assert.equal(process.env.FIND_PRODUCTS_MULTI_LLM_ENABLED, 'false');
 });
