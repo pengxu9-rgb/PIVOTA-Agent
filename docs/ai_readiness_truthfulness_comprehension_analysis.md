@@ -1,6 +1,6 @@
 # AI-Readiness — Truthfulness & Comprehension Analysis (from live eyeball)
 
-_Deep analysis triggered by the merchant's live-eyeball findings on the Chydan test
+_Deep analysis triggered by the merchant's live-eyeball findings on the Northwind test
 store, 2026-06-18. The structural redesign (Steps 1-5) made the page navigable; this
 is the next, more fundamental layer — is the page TRUTHFUL, and is it COMPREHENSIBLE?
 Code-grounded (deployed main: backend c603de53, portal 0f776dc). Analysis, not fixes._
@@ -16,7 +16,7 @@ Navigable ≠ truthful ≠ comprehensible. These are the deeper layer.
 ---
 
 ## P0 — THE AUDIT MAKES FALSE ENDORSEMENT/FINDABILITY CLAIMS (trust-breaking)
-Maps to merchant findings #2, #3, #4 ("Chydan is independently recommended…", "earns
+Maps to merchant findings #2, #3, #4 ("Northwind is independently recommended…", "earns
 independent category recommendation from youtube/reddit/goodhousekeeping…", "findable…
 listed across [retailers]"). The merchant's instinct — "kind of impossible for a test
 store" — is **correct**. These are false positives.
@@ -39,7 +39,7 @@ YOU":
   flag. **DEFINITELY CONFLATED.**
 - **"findable … listed across {retailers}"** (`merchant_narrative_builder.py:222-225`) →
   `findability_hosts` = retailer-role grounding sources. "Listed across" asserts distribution
-  that isn't verified (no check Chydan's SKU is on those retailers). **OVERSTATED/CONFLATED.**
+  that isn't verified (no check Northwind's SKU is on those retailers). **OVERSTATED/CONFLATED.**
 - The competitor escape hatch only catches `brand`-typed storefronts — editorial/forum hosts
   that discuss a *competitor* are NOT excluded (the code's own docstring concedes this).
 - **The honest-looking copy makes it worse:** the panel says "the only honest 'AI recommends

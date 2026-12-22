@@ -174,7 +174,7 @@ Pass criteria:
 
 ### B. Latest spotcheck (2026-02-09 UTC)
 
-- Sample size: 20 candidate ids (first 20 rows from `/Users/pengchydan/Desktop/product_candidates_master_v0_i18n__人工检测完毕.csv`)
+- Sample size: 20 candidate ids (first 20 rows from `~/Desktop/product_candidates_master_v0_i18n__人工检测完毕.csv`)
 - API `ok=true`: 20/20
 - `raw_ingredient.original_text` present: 20/20
 - cleaned text shorter than original: 18/20
@@ -381,7 +381,7 @@ Conclusion:
 ## 9) Dupe KB CSV Ingest + Chatbox Retrieval Verification (2026-02-10 UTC)
 
 Input CSV:
-- `/Users/pengchydan/Desktop/aurora_kb_ingest_targets200_BIDIRECTIONAL_TOP3TOP2_PLAINJSON_QUOTEALL_TINY.csv`
+- `~/Desktop/aurora_kb_ingest_targets200_BIDIRECTIONAL_TOP3TOP2_PLAINJSON_QUOTEALL_TINY.csv`
 
 Pre-ingest validation:
 - `rows=200/200`, header order exact match, `dupes_json` + `comparables_json` parse pass (`200/200`), rejected rows `0`.

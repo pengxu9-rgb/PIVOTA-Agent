@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_REPORT_DIR =
-  '/Users/pengchydan/dev/PIVOTA-Agent/reports/k_beauty_seed_expansion_20260429';
+  path.join(__dirname, '..', 'reports', 'k_beauty_seed_expansion_20260429');
 
 const REPORT_DIR = path.resolve(process.argv[2] || DEFAULT_REPORT_DIR);
 const GENERATED_AT = new Date().toISOString();

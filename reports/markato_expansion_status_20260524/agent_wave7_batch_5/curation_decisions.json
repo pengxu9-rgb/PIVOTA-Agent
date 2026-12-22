@@ -6,10 +6,10 @@
       "brand": "KHUS KHUS",
       "slug": "khus-khus",
       "domain": "https://khus-khus.com",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/khus-khus.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/khus-khus.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/khus-khus.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/khus-khus.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/khus-khus.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/khus-khus.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -33,10 +33,10 @@
       "brand": "Apiceuticals",
       "slug": "apiceuticals",
       "domain": "https://apiceuticals.com",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/apiceuticals.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/apiceuticals.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/apiceuticals.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/apiceuticals.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/apiceuticals.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/apiceuticals.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -60,10 +60,10 @@
       "brand": "Pairfum",
       "slug": "pairfum",
       "domain": "https://pairfum.com",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/pairfum.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/pairfum.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/pairfum.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/pairfum.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/pairfum.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/pairfum.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor",
@@ -88,10 +88,10 @@
       "brand": "LIME",
       "slug": "lime",
       "domain": "https://en.limecosmetic.com",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/lime.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/lime.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/lime.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/lime.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/lime.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/lime.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -115,10 +115,10 @@
       "brand": "Lazy Society",
       "slug": "lazy-society",
       "domain": "https://lazysociety.co.kr",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/lazy-society.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/lazy-society.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/lazy-society.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/lazy-society.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/lazy-society.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/lazy-society.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -142,10 +142,10 @@
       "brand": "ADVANCED COSMETICA",
       "slug": "advanced-cosmetica",
       "domain": "https://advancedcosmetica.com.au",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/advanced-cosmetica.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/advanced-cosmetica.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/advanced-cosmetica.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/advanced-cosmetica.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/advanced-cosmetica.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/advanced-cosmetica.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -169,10 +169,10 @@
       "brand": "Ilmma Beauty",
       "slug": "ilmma-beauty",
       "domain": "https://ilmmabeauty.com",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/ilmma-beauty.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/ilmma-beauty.json",
       "manifest_error_path": null,
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/ilmma-beauty.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/ilmma-beauty.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/ilmma-beauty.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/ilmma-beauty.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "zero_accepted_items_from_extractor"
@@ -197,9 +197,9 @@
       "slug": "vegan-fox",
       "domain": "https://vegan-fox.com",
       "manifest_path": null,
-      "manifest_error_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/vegan-fox.error.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/vegan-fox.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/vegan-fox.json",
+      "manifest_error_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/manifests/vegan-fox.error.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/reviews/vegan-fox.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_5/curated_manifests/vegan-fox.json",
       "review_ok_to_continue": false,
       "review_blocker_reasons": [
         "manifest_extraction_timeout"

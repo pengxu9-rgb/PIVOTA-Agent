@@ -95,5 +95,5 @@ Worker output inventory for each requested batch directory stayed under its assi
 
 ## Outputs
 
-- /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json
-- /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/consolidated_db_ready_candidate_manifest.json
+- ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json
+- ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/consolidated_db_ready_candidate_manifest.json

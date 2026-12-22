@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-05-28T01:53:11.661Z",
-  "input_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/accepted_manifests/oiluj.json",
+  "input_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/accepted_manifests/oiluj.json",
   "summary": {
     "mode": "dry_run",
     "database_available": false,

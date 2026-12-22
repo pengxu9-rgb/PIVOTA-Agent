@@ -4,7 +4,7 @@ Generated: 2026-05-28T03:18:18.940Z
 
 Scope: active external seeds, market=US, include_attached=true, limit=20000
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/readiness_after_serving_sync
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/readiness_after_serving_sync
 
 ## Executive Numbers
 

@@ -113,7 +113,7 @@ describe('shopifyGid helpers', () => {
     });
     test('returns null for non-GID values (does NOT extract trailing digits)', () => {
       // Critical: must not canonicalize custom IDs that happen to end in digits.
-      expect(canonicalShopifyNumericId('internal_chydan_1')).toBeNull();
+      expect(canonicalShopifyNumericId('internal_northwind_1')).toBeNull();
       expect(canonicalShopifyNumericId('plain_string')).toBeNull();
       expect(canonicalShopifyNumericId('12345')).toBeNull();
       expect(canonicalShopifyNumericId(null)).toBeNull();

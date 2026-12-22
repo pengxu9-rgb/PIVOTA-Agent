@@ -15,7 +15,7 @@
 
 // Demo checkout duplication (T2) — the same catalog carried twice.
 const DEMO_CHECKOUT_MERCHANT_IDS = [
-  'merch_efbc46b4619cfbdf', // "Chydan" / Pivota Test / Pivota Market — PSP+MCP canary (keep)
+  'merch_efbc46b4619cfbdf', // Pivota Test / Pivota Market — PSP+MCP canary (keep)
   'merch_bbd34645bc1950cc', // duplicate demo catalog — retire from index metrics
 ];
 

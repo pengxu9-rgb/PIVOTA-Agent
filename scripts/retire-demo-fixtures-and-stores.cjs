@@ -6,7 +6,7 @@
  *
  * Retire-don't-delete. NO DELETEs. Reversible marker 'demo_retired_2026_07'.
  * Does NOT touch merchants / merchant_onboarding / billing rows.
- * Does NOT touch merch_efbc46b4619cfbdf ("Chydan", the kept checkout canary).
+ * Does NOT touch merch_efbc46b4619cfbdf (the kept checkout canary).
  * Mojawa protection asserted before + after.
  *
  * T2 — retire merch_bbd34645bc1950cc from index/serving metrics:

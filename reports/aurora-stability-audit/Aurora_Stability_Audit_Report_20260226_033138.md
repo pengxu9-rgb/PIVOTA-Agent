@@ -1,7 +1,7 @@
 # Aurora Stability Audit Report
 
 - generated_at_utc: 2026-02-26T03:31:38Z
-- workspace_root: /Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344
+- workspace_root: ~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344
 
 ## Repo Summary
 
@@ -117,14 +117,14 @@
 ### Backend
 
 ### Frontend
-/Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox/src/components/aurora/cards/EnvStressCard 2.tsx
+~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox/src/components/aurora/cards/EnvStressCard 2.tsx
 
 ## _worktrees Pollution Scan
 
 ### Backend
 
 ### Frontend
-/Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox/_worktrees
+~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox/_worktrees
 
 ## Merge Conflict Marker Scan
 

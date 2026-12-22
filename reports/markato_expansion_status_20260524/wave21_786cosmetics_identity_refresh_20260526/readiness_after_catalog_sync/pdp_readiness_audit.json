@@ -18,7 +18,7 @@
     ],
     "limit": 20000,
     "sampleLimit": 10,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_786cosmetics_identity_refresh_20260526/readiness_after_catalog_sync/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_786cosmetics_identity_refresh_20260526/readiness_after_catalog_sync/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": true,

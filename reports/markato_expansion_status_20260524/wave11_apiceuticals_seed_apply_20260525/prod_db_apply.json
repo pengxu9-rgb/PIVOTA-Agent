@@ -1,12 +1,12 @@
 {
   "generated_at": "2026-05-25T03:06:01.957Z",
-  "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/accepted_manifest.json",
+  "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/accepted_manifest.json",
   "mode": "apply",
   "database_available": true,
   "correction_script_available": true,
   "apply_result": {
     "generated_at": "2026-05-25T03:05:31.951Z",
-    "input_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/accepted_manifest.json",
+    "input_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave11_apiceuticals_seed_apply_20260525/accepted_manifest.json",
     "summary": {
       "mode": "apply",
       "database_available": true,

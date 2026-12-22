@@ -53,7 +53,7 @@ Generated: 2026-05-24T05:06:33.348Z
 
 ## Primary Artifacts
 
-- Curation decisions: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curation_decisions.json
-- Batch summary JSON: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json
-- Batch summary Markdown: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.md
-- Seresilk no-DB dry-run: /Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json
+- Curation decisions: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curation_decisions.json
+- Batch summary JSON: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json
+- Batch summary Markdown: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.md
+- Seresilk no-DB dry-run: ~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json

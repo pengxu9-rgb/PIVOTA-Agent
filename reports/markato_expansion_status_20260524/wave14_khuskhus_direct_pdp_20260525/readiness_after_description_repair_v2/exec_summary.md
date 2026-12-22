@@ -4,7 +4,7 @@ Generated: 2026-05-25T07:02:31.661Z
 
 Scope: active external seeds, market=US, domain=khus-khus.com, include_attached=true, limit=100
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave14_khuskhus_direct_pdp_20260525/readiness_after_description_repair_v2
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave14_khuskhus_direct_pdp_20260525/readiness_after_description_repair_v2
 
 ## Executive Numbers
 

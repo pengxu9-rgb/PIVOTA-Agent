@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-05-26T00:03:40.465Z",
-  "input_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave20_nubest_official_pdp_20260526/wave20_nubest_official_candidate_manifest.json",
+  "input_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave20_nubest_official_pdp_20260526/wave20_nubest_official_candidate_manifest.json",
   "summary": {
     "mode": "dry_run",
     "database_available": false,

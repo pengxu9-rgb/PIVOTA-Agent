@@ -11,7 +11,7 @@ Use a clean temporary backend worktree pinned to the backend release SHA. Do not
 
 ## Backend Local Gate
 
-From `/Users/pengchydan/dev/pivota-backend`:
+From `~/dev/pivota-backend`:
 
 ```bash
 export BACKEND_RELEASE_SHA="$(git rev-parse origin/main)"

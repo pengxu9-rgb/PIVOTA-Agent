@@ -3,7 +3,7 @@
   "market": "US",
   "source": "wave12_apiceuticals_direct_pdp_batch",
   "curation_policy": "Single Apiceuticals SKUs only: official direct PDP, production extractor seed_page hit, USD price, in-stock, source-backed INCI/how-to, Honey Balm 404 fallback held.",
-  "source_extract_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/extracts",
+  "source_extract_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/extracts",
   "item_count": 4,
   "held_item_count": 1,
   "held_items": [

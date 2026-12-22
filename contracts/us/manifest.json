@@ -42,7 +42,7 @@
     },
     {
       "path": "fixtures/contracts/us/kitPlanV0.sample.json",
-      "sha256": "ca775b1cbc71ab9511b9b8095939ca3fe0e0c07ff7c6acd53ca92c4b21fa9848"
+      "sha256": "6f0f80e9ed4a356e2ccee7f472eab1df040d2d7b6fba82a96cb8d158722e3299"
     },
     {
       "path": "fixtures/contracts/us/layer1BundleV0.sample.json",
@@ -50,7 +50,7 @@
     },
     {
       "path": "fixtures/contracts/us/lookResultV0.sample.json",
-      "sha256": "8e5bebdaaf222a2032e20878063c8ec48cf62671e6284f77eb723548e60eb1e0"
+      "sha256": "b44fb4b00120f7e964709d71b29627a21e9f3851b245a090c75d4cfe364159bd"
     },
     {
       "path": "fixtures/contracts/us/lookSpecV0.sample.json",

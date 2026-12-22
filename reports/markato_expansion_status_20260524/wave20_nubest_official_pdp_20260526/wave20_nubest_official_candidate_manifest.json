@@ -3,7 +3,7 @@
   "domain": "nubest.com",
   "market": "US",
   "generated_at": "2026-05-26T00:03:21.435Z",
-  "source_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_4/accepted_manifests/nubest.json",
+  "source_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_4/accepted_manifests/nubest.json",
   "source_policy": "Wave20 accepts only NuBest official PDP rows with USD commerce pass, official ingredients, official directions, and in-stock variants.",
   "item_count": 10,
   "source_scanned_count": 21,

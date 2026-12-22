@@ -361,7 +361,7 @@ function makeProductAttributesSample({ locale, category, seed, counter, priceTie
     category,
     skuId: deterministicId('sku', seed, counter),
     name: `${category.toUpperCase()} Sample ${counter}`,
-    brand: 'Chydan',
+    brand: 'Northwind',
     price: { currency: 'USD', amount: 19.99 + counter },
     priceTier,
     imageUrl: 'https://example.com/product.png',

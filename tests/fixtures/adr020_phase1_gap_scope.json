@@ -19,19 +19,19 @@
   "both_lanes_judged": true,
   "passes": [
    {
-    "path": "/private/tmp/claude-501/-Users-pengchydan-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix30.json",
+    "path": "/private/tmp/claude-501/-Users-owner-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix30.json",
     "generated_at": "2026-08-07T12:16:39.414Z",
     "market": "US",
     "limit": 8
    },
    {
-    "path": "/private/tmp/claude-501/-Users-pengchydan-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix31.json",
+    "path": "/private/tmp/claude-501/-Users-owner-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix31.json",
     "generated_at": "2026-08-07T12:24:42.516Z",
     "market": "US",
     "limit": 8
    },
    {
-    "path": "/private/tmp/claude-501/-Users-pengchydan-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix32.json",
+    "path": "/private/tmp/claude-501/-Users-owner-dev-PIVOTA-Agent/7887048a-432f-419c-8898-698e572599d9/scratchpad/parity_fix32.json",
     "generated_at": "2026-08-07T12:32:49.377Z",
     "market": "US",
     "limit": 8

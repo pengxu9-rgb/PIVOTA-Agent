@@ -4,7 +4,7 @@ Generated: 2026-05-26T00:34:10.818Z
 
 Scope: active external seeds, market=US, domain=786cosmetics.com, include_attached=true, limit=80
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_candidate_probe_20260526/786cosmetics_readiness_probe
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_candidate_probe_20260526/786cosmetics_readiness_probe
 
 ## Executive Numbers
 

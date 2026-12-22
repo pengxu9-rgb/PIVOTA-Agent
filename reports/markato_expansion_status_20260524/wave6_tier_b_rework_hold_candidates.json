@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-05-24T05:22:45.198Z",
-  "source_validation_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json",
+  "source_validation_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation/overall_validation.json",
   "hold_policy": "Tier B hard rework rows excluded from the next production DB dry-run manifest.",
   "item_count": 10,
   "candidates": [
