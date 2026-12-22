@@ -2027,12 +2027,43 @@ test('card not added: the failed card page closes, the page says so, and each ne
     await settle();
     assert.equal(pop.opened[n - 2].w.closed, true, 'the failed page is over');
     assert.match(h.text(), /Your card wasn't added/);
+    assert.match(h.text(), /Used this card with another AI assistant before\? Add a different card, or open this page in another browser\./);
     assert.match(h.text(), /asked for a passkey/);
     assert.match(h.text(), /You haven't been charged/);
     assert.doesNotMatch(h.text(), /Waiting for your card/);
     assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
     click(hostedLinks(h).filter((a) => a.textContent === 'Try adding a card again')[0]);
     assert.deepEqual(pop.opened[n - 1].w.location.replaces, [`${AGAIN_URL}${n}`]);
+  }
+});
+
+test('card not added: another browser is offered with this page\'s own link to copy, in an agent\'s app too', async () => {
+  for (const search of ['', '?in_app=1']) {
+    const h = harness({ search, answers: [{ status: 200, body: view({ card_retry: true, action: { ...view().action, url: AGAIN_URL } }) }] });
+    h.start();
+    await settle();
+    assert.equal(inAppOpen(h), null, 'one offer on this step, not two');
+    assert.equal(h.document.body.children.length, 0, 'no sheet until tapped');
+    click(buttons(h, 'Open in another browser')[0]);
+    const sheet = h.document.body.children[0];
+    const [input] = sheet.all((n) => n.tagName === 'INPUT');
+    const [go] = sheet.all((n) => n.tagName === 'A');
+    assert.equal(input.value, `https://agenpas.example/agenpas/p/${PID}#t=${TOKEN}`);
+    assert.match(sheet.textContent, /paste it into a browser you haven’t added this card in/);
+    assert.match(sheet.textContent, /for this purchase only/);
+    // A tab opened from here would be this same browser: only the link to copy is offered.
+    assert.equal(go.hidden, true);
+    assert.ok(!go.href);
+    assert.equal(h.location.assigned, undefined);
+  }
+});
+
+test('another browser is offered only where a card was not added', async () => {
+  for (const body of [view(), againView(), choiceView()]) {
+    const h = harness({ answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    assert.equal(buttons(h, 'Open in another browser').length, 0);
   }
 });
 
@@ -2985,6 +3016,8 @@ test('in an agent\'s app: the card step offers "Open in your browser" with this 
   // The page's own path and token: never `in_app` (the offer stays behind) and never the preview.
   assert.equal(input.value, `https://agenpas.example/agenpas/p/${PID}#t=${TOKEN}`);
   assert.equal(go.href, input.value);
+  assert.equal(go.hidden, false);
+  assert.match(sheet.textContent, /Open this page in Safari or Chrome/);
   assert.equal(go.target, '_blank');
   assert.equal(go.rel, 'noreferrer');
   assert.match(sheet.textContent, /for this purchase only/);

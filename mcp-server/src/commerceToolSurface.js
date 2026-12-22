@@ -54,7 +54,7 @@ import {
 import orderTracking from "../../src/services/orderTracking.js";
 import { deriveUserRef } from "../auth/userRef.js";
 import {
-  CREATE_PRODUCT_SELECTION, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
+  CREATE_PRODUCT_SELECTION, OPEN_IN_BROWSER_SENTENCE, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
 } from "./productSelectionTool.js";
 import { BASKET_TOOL, CREATE_BASKET, basketToolEnabled, createBasket, withBasketUrl } from "./basketTool.js";
 import { createPublicReadCache, stableStringify } from "./publicReadCache.js";
@@ -370,7 +370,7 @@ const minutesText = (minutes) => {
   return `${n} minute${n === 1 ? "" : "s"}`;
 };
 export function agenpasStartPurchaseSentence(minutes) {
-  return `When \`agenpas_url\` is present, give it to the buyer verbatim: it is their own page to add a card, approve and follow this purchase, and it works for ${minutesText(minutes)}.`;
+  return `When \`agenpas_url\` is present, give it to the buyer verbatim: it is their own page to add a card, approve and follow this purchase, and it works for ${minutesText(minutes)}. ${OPEN_IN_BROWSER_SENTENCE}`;
 }
 export function agenpasGetOrderSentence(minutes) {
   return `For a purchase on Pivota's payment partner the answer may carry a fresh \`agenpas_url\` (the buyer's own page for it, valid ${minutesText(minutes)}): give the buyer the newest one if their link has expired.`;

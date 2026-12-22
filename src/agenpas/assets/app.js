@@ -781,6 +781,7 @@
     var card = el('section', 'card step');
     append(card, el('h1', null, opts.title));
     append(card, el('p', 'muted', opts.body));
+    if (opts.more) append(card, el('p', 'muted', opts.more));
     if (opts.note) append(card, el('p', 'fine', opts.note));
     if (opts.showCard && cardText(view)) {
       var pay = el('dl', 'rows');
@@ -810,6 +811,12 @@
       append(card, waitingBlock(view, opts.waiting));
     } else {
       append(card, hostedButton(view, opts.button));
+    }
+    if (opts.otherBrowser && !linkExpired()) {
+      var other = el('button', 'btn btn-ghost', 'Open in another browser');
+      other.type = 'button';
+      other.addEventListener('click', function () { openInAppSheet(true); });
+      card.appendChild(other);
     }
     return card;
   }
@@ -1823,9 +1830,13 @@
         if (view.card_retry) {
           return assurance(view, actionCard(view, {
             title: "Your card wasn't added",
-            body: "The secure page couldn't finish adding it. Try again, and if you're asked for a passkey, create one or use the one on your device.",
+            // The partner answers the same for both causes, so the page names both. A card's passkey in this browser belongs to
+            // the buyer one assistant brought; through another assistant they are a new buyer, whom that card then refuses.
+            body: "Used this card with another AI assistant before? Add a different card, or open this page in another browser.",
+            more: "If not, try again. When you're asked for a passkey, create one or use the one on your device.",
             note: "You haven't been charged.",
             button: 'Try adding a card again',
+            otherBrowser: true,
             waiting: 'Waiting for your card…',
           }));
         }
@@ -1937,11 +1948,12 @@
 
   function inAppRow(view) {
     if (!IN_APP || !token || !match || view.terminal || !IN_APP_SCREENS[view.screen] || linkExpired()) return null;
+    if (view.screen === 'add_card' && view.card_retry) return null; // that step has its own offer
     if (!ui.inAppRow) {
       ui.inAppRow = el('p', 'in-app-row');
       var open = el('button', 'in-app-open', 'Open in your browser');
       open.type = 'button';
-      open.addEventListener('click', openInAppSheet);
+      open.addEventListener('click', function () { openInAppSheet(false); });
       append(ui.inAppRow, el('span', null, 'Trouble paying in this app? '), open);
     }
     return ui.inAppRow;
@@ -1983,7 +1995,8 @@
     var fine = el('p', 'fine');
     var close = el('button', 'btn btn-ghost', 'Not now');
     close.type = 'button';
-    append(d, title, el('p', 'muted', 'Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.'),
+    var body = el('p', 'muted');
+    append(d, title, body,
       row, status, go, fine, close);
     copy.addEventListener('click', function () { copyLink(input, copy, status); });
     close.addEventListener('click', function () { closeSheet(d); });
@@ -1994,17 +2007,24 @@
       status.textContent = '';
       copy.textContent = 'Copy';
     });
-    ui.inAppSheet = { dialog: d, input: input, copy: copy, status: status, go: go, fine: fine };
+    ui.inAppSheet = { dialog: d, title: title, body: body, input: input, copy: copy, status: status, go: go, fine: fine };
     document.body.appendChild(d);
     return ui.inAppSheet;
   }
 
-  function openInAppSheet() {
+  /** `other`: for another browser than this one, so the link is only copied (a tab opened from here is this browser). */
+  function openInAppSheet(other) {
     if (!token || linkExpired()) return;
     var sheet = inAppSheet();
     var link = browserLink();
+    ui.sheetForOther = other === true;
+    sheet.title.textContent = ui.sheetForOther ? 'Open in another browser' : 'Open in your browser';
+    sheet.body.textContent = ui.sheetForOther
+      ? 'Copy this link and paste it into a browser you haven’t added this card in. You can finish this purchase there.'
+      : 'Some apps can’t show card or passkey screens. Open this page in Safari or Chrome to finish there.';
     sheet.input.value = link;
-    sheet.go.href = link;
+    sheet.go.hidden = ui.sheetForOther;
+    if (!ui.sheetForOther) sheet.go.href = link;
     sheet.status.textContent = '';
     sheet.copy.textContent = 'Copy';
     sheet.fine.textContent = 'This link works ' + linkUntil() + ', for this purchase only. Don’t share it.';
@@ -2023,7 +2043,7 @@
     function copied() {
       if (input.value !== link) return;
       button.textContent = 'Copied';
-      status.textContent = 'Link copied. Paste it into Safari or Chrome.';
+      status.textContent = ui.sheetForOther ? 'Link copied. Paste it into another browser.' : 'Link copied. Paste it into Safari or Chrome.';
     }
     function fallback() {
       // Embedded views often have no clipboard API: select the text and try the older command.

@@ -482,4 +482,4 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .in-app-sheet .copy-row input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .in-app-sheet .copy-row input:focus { outline: none; }
 .in-app-sheet .copy { min-height: 40px; min-width: 76px; }
-.in-app-status:empty { display: none; }
+.in-app-status:empty, .in-app-sheet .btn[hidden] { display: none; }

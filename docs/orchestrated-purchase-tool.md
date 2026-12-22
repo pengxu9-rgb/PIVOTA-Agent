@@ -281,8 +281,10 @@ unchanged. Only the buyer accepts terms. The hosted picker and `collect_shipping
    authority. An unknown outcome requires the identical start request with its original key.
    Never switch to catalog IDs, another payment method or a new key to recover it.
 
-3. Continue with the existing buyer page and `get_order`. Open the signed AgenPaz URL in
-   a system browser tab with its fragment intact. Treat the URL as a buyer credential.
+3. Continue with the existing buyer page and `get_order`. Open the signed AgenPaz URL
+   with its fragment intact in the phone's default browser, or in an in-app browser tab
+   (SFSafariViewController, Chrome Custom Tabs). Never use an iframe or an embedded WebView:
+   passkeys may not load there. Treat the URL as a buyer credential.
    If `reconciliation_required` is true or `retry_allowed` is false, keep polling that same
    purchase and escalate unresolved cases. Never submit another purchase.
 
