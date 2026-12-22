@@ -42,6 +42,7 @@ const COPY = Object.freeze({
   card_not_added: { kind: 'card_not_added', title: "Your card couldn't be used", message: "The card couldn't be set up for this purchase, so the order wasn't placed.", retry_hint: true, outcome_unknown: false },
   not_purchasable: { kind: 'not_purchasable', title: "This item can't be bought here right now", message: "This item can't be bought through AgenPaz at the moment. Nothing more needs to be done.", retry_hint: false, outcome_unknown: false },
   card_setup: { kind: 'not_submitted', title: 'Card setup did not finish', message: 'AgenPaz could not finish setting up the card for this purchase.', retry_hint: false, outcome_unknown: false },
+  card_cannot_pay: { kind: 'not_submitted', title: "This card can't be used here", message: 'No order was placed. You can start again from the chat with another card.', retry_hint: true, outcome_unknown: false },
   setup_unresolved: { kind: 'not_submitted', title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.', retry_hint: false, outcome_unknown: false },
   not_submitted: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so no order was sent to the store.", retry_hint: false, outcome_unknown: false },
   card_step_ended: { kind: 'card_step_ended', title: 'The card step ended', message: 'No card was added before the card step ended, so no order was sent to the store. You can start again from the chat.', retry_hint: true, outcome_unknown: false },
@@ -70,6 +71,8 @@ const PINNED = [
   ['a2a', 'failed', 'shipping_country_unsupported', 'market_closed'],
   // Listed before the backend change that writes them is merged: not in the mirror until it is regenerated there.
   ['a2a', 'expired', 'card_consent_expired', 'terms_timed_out'],
+  ['a2a', 'failed', 'token_brand_unmeasured', 'card_cannot_pay'],
+  ['a2a', 'failed', 'mc_card_not_agentpay', 'card_cannot_pay'],
   ['a2a', 'failed', 'binding_not_started', 'not_submitted'],
   ['a2a', 'failed', 'approval_consent_missing', 'not_started'],
   ['a2a', 'refused', 'buyer_email_required', 'details_needed'],

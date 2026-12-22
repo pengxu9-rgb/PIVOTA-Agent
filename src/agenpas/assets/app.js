@@ -71,6 +71,7 @@
   var ui = {
     view: null,
     waitingKind: null,
+    cardAgainUrl: null,
     lastScreen: null,
     popup: null,
     popupTimer: null,
@@ -1810,6 +1811,15 @@
           ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
         // Where the card number is entered is said once, in the page's footer.
+        if (view.card_again) {
+          return assurance(view, actionCard(view, {
+            title: 'Add your Mastercard once more',
+            body: 'Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.',
+            note: "You haven't been charged.",
+            button: 'Set up my Mastercard',
+            waiting: 'Waiting for your card…',
+          }));
+        }
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
@@ -1898,6 +1908,7 @@
       ui.shopReviewFailed = false;
       ui.shopPaid = false;
     }
+    cardAskedAgain(view);
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
@@ -2169,6 +2180,30 @@
     watchPopup();
   }
 
+  /**
+   * The card page the buyer finished is followed by ANOTHER one (`card_again`: their Mastercard, once more). That first
+   * page is over: its window is closed and the wait on it ends, so the page is seen, says why, and offers the new one by
+   * its button. Once per address: the wait on the new page, once opened, is left alone.
+   */
+  function cardAskedAgain(view) {
+    if (!view.card_again || !view.action || ui.cardAgainUrl === view.action.url) return;
+    ui.cardAgainUrl = view.action.url;
+    if (ui.waitingKind === 'card_binding') ui.waitingKind = null;
+    if (ui.popup && ui.popupKind === 'card_binding' && ui.popupUrl !== view.action.url) closeHostedPopup();
+  }
+
+  function closeHostedPopup() {
+    var w = ui.popup;
+    ui.popup = null;
+    ui.popupKind = null;
+    ui.popupUrl = null;
+    if (ui.popupTimer) clearInterval(ui.popupTimer);
+    ui.popupTimer = null;
+    if (!windowClosed(w)) {
+      try { w.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
   function reconcilePopups(view) {
     var p = ui.pendingPopup;
     if (p) {
@@ -2192,17 +2227,7 @@
       }
     }
     var over = ui.popupKind && STEP_OVER[ui.popupKind];
-    if (ui.popup && over && over[view.screen]) {
-      var w = ui.popup;
-      ui.popup = null;
-      ui.popupKind = null;
-      ui.popupUrl = null;
-      if (ui.popupTimer) clearInterval(ui.popupTimer);
-      ui.popupTimer = null;
-      if (!windowClosed(w)) {
-        try { w.close(); } catch (e) { /* ignore */ }
-      }
-    }
+    if (ui.popup && over && over[view.screen]) closeHostedPopup();
   }
 
   function openHosted(action, ev) {
