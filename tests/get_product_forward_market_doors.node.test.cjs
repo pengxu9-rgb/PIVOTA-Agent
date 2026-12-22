@@ -31,6 +31,7 @@ const MAIN = require('./fixtures/get_product_forward_market_main.json');
 const { revertNoMarketDescriptionEdits } = require('./_support/noMarketDescriptionEdits.cjs');
 const { revertLineQuantityMaximumEdit, revertIdempotencyKeyDescriptionEdits, KEY_LENGTH_SENTENCE, revertDuplicateLinesDescriptionEdits, DUPLICATE_LINES_SENTENCE } = require('./_support/lineQuantityMaximumSchemaEdit.cjs');
 const { revertAfterSalesToolListEdit } = require('./_support/afterSalesToolListEdit.cjs');
+const { revertPhoneFormatEdits } = require('./_support/phoneFormatSchemaEdit.cjs');
 const CHILD = path.join(__dirname, '_support', 'getProductDoorsChild.cjs');
 const GP_CASES = ['ucp_gp', 'ucp_gp_ctx_blank', 'ucp_gp_ctx_other', 'ucp_gp_ctx', 'mcp_gp', 'mcp_gp_market', 'public_gp', 'public_gp_market'];
 const sha = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
@@ -102,6 +103,10 @@ test.before(async () => {
         c.duplicate_lines_sentences_left = merged.split(DUPLICATE_LINES_SENTENCE).length - 1;
         c.body = merged; c.sha256 = sha(merged);
       }
+      // And the phone format, stated on the UCP checkout's two phone descriptions.
+      const phones = revertPhoneFormatEdits(c.body);
+      c.phone_format_edits = phones.found;
+      if (phones.body !== c.body) { c.body = phones.body; c.sha256 = sha(phones.body); }
     }
   }
 }, { timeout: 240000 });
@@ -429,5 +434,7 @@ test('the per-line quantity ceiling is the one other tools/list edit: on the two
     assert.equal(cases.mcp_tools.duplicate_lines_sentences_left, 0, `mcp_tools (${combo})`);
     assert.equal(cases.ucp_tools.duplicate_lines_sentences_left, 0, `ucp_tools (${combo})`);
     assert.equal(cases.public_tools.duplicate_lines_sentences, undefined, `public_tools (${combo})`);
+    // The phone format is on create_checkout and update_checkout of the UCP list, and in no other answer.
+    for (const [name, c] of Object.entries(cases)) assert.deepEqual(c.phone_format_edits, name === 'ucp_tools' ? [2, 2] : [0, 0], `${name} phone format (${combo})`);
   }
 });

@@ -405,6 +405,22 @@ test("partnerPurchaseAnswer: drops only what names the provider, in place, keepi
   });
 });
 
+test("partnerPurchaseAnswer: a code that names the provider in its value is renamed, at both levels, and no other text is", async () => {
+  const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
+  for (const [raw, want] of [
+    ["reap_status_422", "partner_status_422"], ["checkout_unresolvable:3:reap_status_404", "checkout_unresolvable:3:partner_status_404"],
+    ["product_id_not_in_reap_namespace", "product_id_not_in_partner_namespace"], ["prava_declined", "partner_declined"],
+    ["price_changed", "price_changed"], ["reappeared", "reappeared"], [null, null],
+  ]) {
+    for (const field of ["last_error_code", "refusal_reason"]) {
+      const out = partnerPurchaseAnswer({ order_id: "pp_" + "1".repeat(24), [field]: raw, detail: { [field]: raw, merchant_domain: "reap.example" } });
+      assert.equal(out[field], want);
+      assert.equal(out.detail[field], want);
+      assert.equal(out.detail.merchant_domain, "reap.example", "a store's own domain is not a code");
+    }
+  }
+});
+
 // detail.id is the rail's own id when EITHER it has a rail id's shape OR it equals rail_purchase_id. Each half alone.
 test("partnerPurchaseAnswer: a rail-shaped detail.id goes even when it is not rail_purchase_id", async () => {
   const { partnerPurchaseAnswer } = await import("../src/commerceToolSurface.js");
