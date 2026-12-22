@@ -37,6 +37,11 @@
   var app = document.getElementById('app');
   var match = PATH_RE.exec(window.location.pathname);
   var TOKEN_KEY = 'agenpas:t:' + (match ? match[1] : '');
+  // Given by the browser the buyer began in, on its "another browser" link (`&b=…`): it lets this one show their saved cards
+  // for this purchase. Kept with the token, sent only in the `X-Agenpas-Browser` header.
+  var HANDOVER_KEY = 'agenpas:b:' + (match ? match[1] : '');
+  var HANDOVER_RE = /^[A-Za-z0-9_-]{43}$/;
+  var handover = '';
   var token = readToken();
 
   // THE LINK TOKEN. It arrives in the URL FRAGMENT (`#t=…`), which no browser sends to a server, is kept in memory,
@@ -45,18 +50,29 @@
   // this page in the same tab, and coming back reloads it without the fragment it was opened with.
   function readToken() {
     var fromHash = '';
+    var handed = '';
     try {
-      fromHash = new URLSearchParams(String(window.location.hash || '').replace(/^#/, '')).get('t') || '';
+      var fragment = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
+      fromHash = fragment.get('t') || '';
+      handed = fragment.get('b') || '';
     } catch (e) {
       fromHash = '';
     }
     if (fromHash) {
+      handover = HANDOVER_RE.test(handed) ? handed : '';
+      try {
+        if (handover) window.sessionStorage.setItem(HANDOVER_KEY, handover);
+        else window.sessionStorage.removeItem(HANDOVER_KEY);
+      } catch (e) { /* storage blocked: memory only */ }
       try { window.sessionStorage.setItem(TOKEN_KEY, fromHash); } catch (e) { /* storage blocked: memory only */ }
       try {
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
       } catch (e) { /* ignore */ }
       return fromHash;
     }
+    try {
+      handover = (match && window.sessionStorage.getItem(HANDOVER_KEY)) || '';
+    } catch (e) { handover = ''; }
     try {
       return (match && window.sessionStorage.getItem(TOKEN_KEY)) || '';
     } catch (e) {
@@ -65,11 +81,19 @@
   }
 
   function forgetToken() {
-    try { window.sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+    try { window.sessionStorage.removeItem(TOKEN_KEY); window.sessionStorage.removeItem(HANDOVER_KEY); } catch (e) { /* ignore */ }
+  }
+
+  // The cookies of this origin (the Shop session, the remembered browser) go with the reads and writes that can need them:
+  // a hosted-page purchase (`rp_`) has neither.
+  function cookieMode() {
+    return /^(?:pp|sp|ap)_/.test(match[1]) ? 'same-origin' : 'omit';
   }
 
   var ui = {
     view: null,
+    // The buyer tapped "Don't remember" / "Not you?" beside the card step's terms.
+    forgetBrowser: false,
     waitingKind: null,
     cardAgainUrl: null,
     lastScreen: null,
@@ -531,6 +555,21 @@
   // separate "Agree and continue" then "Approve" was one tap too many): `label` replaces "Agree and continue", `onTap`
   // runs inside the buyer's own tap (it opens the approval popup), and `then` runs once the consent is recorded (it
   // posts the card), instead of waiting for the next read to show Approve.
+  /** Beside the card step's terms: this browser keeps the buyer's card for their other assistants, unless they say no. */
+  function browserNotice(view) {
+    if (!view.browser_memory || (ui.consent && ui.consent.accepted)) return null;
+    var known = view.browser_memory === 'known';
+    var note = el('p', 'fine browser-note', ui.forgetBrowser ? "This browser won't remember your card."
+      : known ? 'This browser remembers your card. ' : 'This browser will remember your card, so it also works with your other AI assistants. ');
+    note.setAttribute('role', 'status');
+    if (ui.forgetBrowser) return note;
+    var no = el('button', 'browser-forget', known ? 'Not you?' : "Don't remember");
+    no.type = 'button';
+    no.addEventListener('click', function () { ui.forgetBrowser = true; render(); });
+    note.appendChild(no);
+    return note;
+  }
+
   function consentBlock(view, opts) {
     var offered = view.consent;
     var c = ui.consent;
@@ -571,6 +610,7 @@
     append(label, input, el('span', null, named ? 'I agree to the Terms of Service and Privacy Policy'
       : 'I agree to the terms and the privacy notice'));
     box.appendChild(label);
+    append(box, browserNotice(view));
 
     var buttonLabel = opts && opts.label ? opts.label : 'Agree and continue';
     var button = el('button', 'btn btn-primary', c && c.posting ? 'Saving…' : buttonLabel);
@@ -607,6 +647,7 @@
   function writeHeaders(shown) {
     var headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' };
     if (shown) headers['X-Agenpas-Shown'] = shown;
+    if (handover) headers['X-Agenpas-Browser'] = handover;
     return headers;
   }
 
@@ -620,9 +661,11 @@
     fetch('/agenpas/api/p/' + match[1] + '/consent', {
       method: 'POST',
       headers: writeHeaders(shown),
-      body: JSON.stringify({ step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
+      body: JSON.stringify(ui.view && ui.view.browser_memory && c.step === 'card_binding'
+        ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, remember: !ui.forgetBrowser }
+        : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
       cache: 'no-store',
-      credentials: 'omit',
+      credentials: ui.view && ui.view.browser_memory && c.step === 'card_binding' ? 'same-origin' : 'omit',
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
       return res.json().catch(function () { return null; }).then(function (body) {
@@ -793,7 +836,9 @@
     // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
     // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add a card securely" tap.
     if (view.consent && !view.action) {
+      // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
+        && (view.browser_memory !== 'known' || ui.forgetBrowser)
         ? { onTap: function () { preOpenHosted('card_binding', null); } } : undefined));
       return card;
     }
@@ -915,7 +960,9 @@
     // A choice still open: whatever an earlier approval on this page did, this one is not confirmed yet.
     if (!choice.confirmed) ui.cardConfirmed = false;
     var current = selectedCard(choice);
-    var addOnly = choice.choose_another === true && !current;
+    // The saved cards belong to another browser (or somebody else's): none is shown, and the buyer is just asked to add one.
+    var withheld = choice.withheld === true && !choice.confirmed;
+    var addOnly = !current && (choice.choose_another === true || withheld);
     if (addOnly) {
       ui.cardPickerOpen = false;
       ui.cardDraft = NEW_CARD;
@@ -924,20 +971,22 @@
     // The buyer picked "Add a new card" here (or already asked for it): the card row says so, and Approve adds it.
     var wantsNew = !choice.confirmed && (ui.cardDraft === NEW_CARD || choice.new_card === true);
     var card = el('section', 'card step');
-    append(card, el('h1', null, 'Approve your purchase'));
-    if (choice.choose_another) {
+    append(card, el('h1', null, withheld ? 'Add a card' : 'Approve your purchase'));
+    if (withheld) {
+      append(card, el('p', 'muted', "You'll enter it on our payment partner's secure page."));
+    } else if (choice.choose_another) {
       append(card, el('p', 'form-error', addOnly
         ? 'That card is unavailable. Add another card to continue.'
         : 'That card is unavailable. Choose another card to continue.'));
     }
-    append(card, el('p', 'muted', choice.confirmed
+    if (!withheld) append(card, el('p', 'muted', choice.confirmed
       ? "Next, confirm with Face ID or fingerprint on our payment partner's secure page."
       : "Check the card, then approve. You'll confirm with Face ID or fingerprint on our payment partner's secure page."));
     var rows = el('dl', 'rows');
     var row = el('div', 'row card-row');
     var value = el('dd');
-    append(value, el('span', 'card-row-label', wantsNew ? 'A new card' : cardLabel(current)));
-    var added = wantsNew ? "You'll add it on the secure page" : !choice.confirmed && cardAdded(current);
+    append(value, el('span', 'card-row-label', wantsNew ? 'A new card' : current ? cardLabel(current) : 'Your saved card'));
+    var added = wantsNew ? "You'll add it on the secure page" : !choice.confirmed && current && cardAdded(current);
     if (added) append(value, el('span', 'fine card-row-added', added));
     append(row, el('dt', null, 'Pay with'), value);
     // Change: with more than one card, or to add a new one (never once the new card is asked for).
@@ -954,7 +1003,7 @@
       row.appendChild(change);
     }
     // While the picker is open it IS the card line: the row comes back when a card is picked.
-    if (!ui.cardPickerOpen || choice.confirmed) append(card, append(rows, row));
+    if (!withheld && (!ui.cardPickerOpen || choice.confirmed)) append(card, append(rows, row));
     append(card, shipToBlock(view));
     if (choice.confirmed || choice.new_card === true) {
       var prep = el('div', 'waiting');
@@ -1014,7 +1063,7 @@
       headers: writeHeaders(shown),
       body: JSON.stringify(choice),
       cache: 'no-store',
-      credentials: 'omit',
+      credentials: cookieMode(),
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
       return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
@@ -1841,6 +1890,14 @@
             waiting: 'Waiting for your card…',
           }));
         }
+        if (view.browser_memory === 'known' && !ui.forgetBrowser) {
+          return assurance(view, actionCard(view, {
+            title: 'Pay with your saved card',
+            body: "We'll look for the card you added in this browser. If it isn't there, you can add one.",
+            button: 'Add a card securely',
+            waiting: 'Waiting for your card…',
+          }));
+        }
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
@@ -1960,9 +2017,11 @@
     return ui.inAppRow;
   }
 
-  // This page's own link, as another browser needs it: the path it was opened on and the token, nothing else.
+  // This page's own link, as another browser needs it: the path it was opened on and the token, and (from a remembered
+  // browser) the hand-over that shows the buyer's saved cards there for this purchase. Nothing else.
   function browserLink() {
-    return window.location.origin + window.location.pathname.replace(/\/$/, '') + '#t=' + token;
+    var given = (ui.view && ui.view.browser_handover) || handover;
+    return window.location.origin + window.location.pathname.replace(/\/$/, '') + '#t=' + token + (given ? '&b=' + given : '');
   }
 
   function linkUntil() {
@@ -2389,11 +2448,10 @@
     var acceptedAt = ui.shopAcceptedAt;
     fetch('/agenpas/api/p/' + match[1], {
       method: 'GET',
-      headers: { Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
+      headers: Object.assign({ Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
+        handover ? { 'X-Agenpas-Browser': handover } : {}),
       cache: 'no-store',
-      // A unified or Shop Pay receipt may have this browser's
-      // purchase-bound Shop session. Direct A2A and hosted-page links never do.
-      credentials: /^(?:pp|sp)_/.test(match[1]) ? 'same-origin' : 'omit',
+      credentials: cookieMode(),
       referrerPolicy: 'no-referrer',
     }).then(function (res) {
       var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
