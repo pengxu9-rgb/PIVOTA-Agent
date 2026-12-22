@@ -11,13 +11,13 @@ const { server, port } = holdLoopbackPort();
 
 Object.assign(process.env, {
   NODE_ENV: 'test', AURORA_BFF_USE_MOCK: 'true', AGENT_CHECKOUT_STRICT: '1',
-  AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1', COMMERCE_READ_CACHE_ENABLED: '0',
+  AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1', COMMERCE_READ_CACHE_ENABLED: '1', AGENT_CHECKOUT_UCP_TOOL_DOOR_ENABLED: '1',
   CONFIRMATION_SECRET: 'fixture-confirmation-secret-0123456789',
   PAYMENT_WEBHOOK_SECRET: 'fixture-webhook-secret-0123456789',
   PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'catalog-service-fixture',
   SELF_INVOKE_BASE: 'http://127.0.0.1:' + port,
 });
-for (const name of ['MCP_GENERAL_CATALOG_SEARCH_ENABLED', 'FPM_CLARIFY_NEVER_EMPTY', 'PUBLIC_READ_MCP_ENABLED',
+for (const name of ['MCP_GENERAL_CATALOG_SEARCH_ENABLED', 'FPM_CLARIFY_NEVER_EMPTY', 'FPM_CLARIFY_KEEPS_MATCHES', 'PUBLIC_READ_MCP_ENABLED',
   'DATABASE_URL']) delete process.env[name];
 nock.disableNetConnect();
 nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
@@ -91,6 +91,12 @@ test('a color, a size or a place in the request is not the product', async () =>
     const { out } = await decide(query, [...other, wanted].map((t, i) => row(t, i)));
     assertAsked(out, [wanted]);
   }
+  for (const [query, ...wrong] of [['phone case black', 'Black Hoodie'], ['yoga mat for beginners', 'Beginners Guitar Kit'],
+    ['something good', 'Good Vibes Mug'], ['tote bag large', 'Dog Bed Large'], ['mat black', 'Black Hoodie'],
+    ['stuff for the kitchen', 'Kids Water Bottle', 'Good Vibes Mug'], ['red', 'Red Lipstick', 'Red Midi Dress']]) {
+    const { out } = await decide(query, wrong.map((t, i) => row(t, i)));
+    assert.deepEqual(titles(out), [], query);
+  }
   for (const query of ['something black', 'black', 'something for the office', 'recommend something good']) {
     const { out } = await decide(query, [...other, 'Good Genes Serum'].map((t, i) => row(t, i)));
     assertAsked(out, []);
@@ -101,7 +107,7 @@ test('a listing is kept only when it is that kind of product', () => {
   for (const [query, title, brand] of [['sofa', 'Leather Couch, 3 Seater'], ['plates', 'Set of 4 Dinner Plates'],
     ['water bottles', 'Insulated Water Bottle 24 oz'], ['nike shoes', 'Air Zoom Shoes', 'Nike'],
     ['wireless headphones', 'Bluetooth Headphones'], ['瑜伽垫 黑色', '加厚 瑜伽垫'], ['ring light', 'LED Ring Light, 10 inch'],
-    ['battery pack', 'USB Battery Pack'], ['toaster', '2-Slice Toaster Stainless Steel'], ['tv stand', 'TV Stand for 65 Inch TVs'],
+    ['battery pack', 'USB Battery Pack'], ['usb charging cable', 'USB-C charging cable'], ['toaster', '2-Slice Toaster Stainless Steel'], ['tv stand', 'TV Stand for 65 Inch TVs'],
     ['plug in night light', 'Plug In Night Light'], ['desk', 'Standing Desk, Adjustable Height'],
     ['vase', 'Glass Vase in Blue'], ['knife set', 'Chef Knife Set'], ['orange juice', 'Orange Juice 1L'],
     ['i need a tent please', '2-Person Tent']]) {
@@ -126,7 +132,27 @@ test('gift, mission and scenario requests are unchanged', async () => {
   }
 });
 
-test('FPM_CLARIFY_NEVER_EMPTY=false restores the empty page', async t => {
+const CLARIFY_PAGE = ['Garden Trowel, Wood Handle', 'Garden Trowel Set', 'Doll House Toy Set', 'Down Jacket', 'Lipstick Set'];
+const withSwitchOff = async run => {
+  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
+  try { return await run(); } finally { delete process.env.FPM_CLARIFY_KEEPS_MATCHES; }
+};
+
+test('FPM_CLARIFY_KEEPS_MATCHES=false restores the question alone, and changes nothing else', async () => {
+  const page = CLARIFY_PAGE.map((t, i) => row(t, i));
+  await withSwitchOff(async () => assertAsked((await decide('garden trowel', page)).out, []));
+  // FPM_CLARIFY_NEVER_EMPTY=false would also change pages like these.
+  for (const query of ['running shoes', 'black dress', 'wool sweater']) {
+    const rows = [row('Running Shoe'), row('Black Dress', 1), row('Wool Sweater', 2)];
+    const on = (await decide(query, rows)).out;
+    const off = await withSwitchOff(async () => (await decide(query, rows)).out);
+    assert.ok(on.products.length, query);
+    assert.deepEqual([titles(off), off.has_good_match, off.match_tier, off.clarification],
+      [titles(on), on.has_good_match, on.match_tier, on.clarification]);
+  }
+});
+
+test('the older FPM_CLARIFY_NEVER_EMPTY=false still means an empty page', async t => {
   const cached = require.cache[policyPath];
   t.after(() => { delete process.env.FPM_CLARIFY_NEVER_EMPTY; require.cache[policyPath] = cached; });
   process.env.FPM_CLARIFY_NEVER_EMPTY = 'false';
@@ -135,14 +161,50 @@ test('FPM_CLARIFY_NEVER_EMPTY=false restores the empty page', async t => {
   assertAsked(out, []);
 });
 
-test('the /mcp search returns the matching products with a page of five', async () => {
-  const products = ['Garden Trowel, Wood Handle', 'Garden Trowel Set', 'Doll House Toy Set', 'Down Jacket', 'Lipstick Set']
-    .map((t, i) => row(t, i, { source: 'external_seed', product_url: `https://shop.example/products/t${i}` }));
-  nock(base).post('/agent/v2/products/search').query(true)
-    .reply(200, { status: 'success', success: true, products, total: 5, has_more: false });
-  const { body } = await requestTo(server).post('/mcp').send({ jsonrpc: '2.0', method: 'tools/call', id: 1,
-    params: { name: 'search_catalog', arguments: { query: 'garden trowel', market: 'US', page_size: 5 } } }).expect(200);
-  const page = body.result.structuredContent || JSON.parse(body.result.content[0].text);
-  assertAsked(page, ['Garden Trowel, Wood Handle', 'Garden Trowel Set']);
-  assert.equal(page.total, 2);
+test('the match fields describe the kept rows, as they do for the same rows on a full page', async () => {
+  const signals = out => [out.has_good_match, out.match_tier];
+  const trowels = n => Array.from({ length: n }, (_, i) => row(`Garden Trowel ${i}`, i));
+  const short = (await decide('garden trowel', trowels(3))).out;
+  const full = (await decide('garden trowel', trowels(8))).out;
+  assert.ok(short.clarification);
+  assert.equal(full.clarification, undefined);
+  assert.deepEqual(signals(short), signals(full));
+  assert.deepEqual(signals((await decide('garden trowel', trowels(1))).out), [false, 'weak']);
+});
+
+test('a chat agent repeats the search for a scenario only when it got the question alone', async () => {
+  const { uiChatBuildLoopBreakRetryArgs } = require('../src/server')._debug;
+  const args = { operation: 'find_products_multi', payload: { search: { query: 'garden trowel' } } };
+  const messages = [{ role: 'user', content: 'I want to buy a garden trowel' },
+    { role: 'assistant', content: 'Which scenario?' }, { role: 'user', content: 'date' }];
+  const page = CLARIFY_PAGE.map((t, i) => row(t, i));
+  const alone = await withSwitchOff(async () => (await decide('garden trowel', page)).out);
+  assert.ok(uiChatBuildLoopBreakRetryArgs(args, messages, alone));
+  assert.equal(uiChatBuildLoopBreakRetryArgs(args, messages, (await decide('garden trowel', page)).out), null);
+});
+
+// One backend answer per test: a second search that is not served from the read cache fails.
+const serveOnce = () => nock(base).post('/agent/v2/products/search').query(true).reply(200, { status: 'success',
+  success: true, total: 5, has_more: false, products: CLARIFY_PAGE.map((t, i) => row(t, i, { source: 'external_seed',
+    product_url: `https://shop.example/products/t${i}` })) });
+async function search(path, args) {
+  const { body } = await requestTo(server).post(path).send({ jsonrpc: '2.0', method: 'tools/call', id: 1,
+    params: { name: 'search_catalog', arguments: args } }).expect(200);
+  return body.result.structuredContent || JSON.parse(body.result.content[0].text);
+}
+
+test('the /mcp search returns the matching products with a page of five, and again from the cache', async () => {
+  serveOnce();
+  for (let i = 0; i < 2; i++) {
+    const page = await search('/mcp', { query: 'garden trowel', market: 'US', page_size: 5 });
+    assertAsked(page, CLARIFY_PAGE.slice(0, 2));
+    assert.equal(page.total, 2);
+  }
+});
+
+test('the /ucp/mcp search returns the matching products', async () => {
+  serveOnce();
+  const page = await search('/ucp/mcp', { meta: { 'ucp-agent': { profile: 'https://agent.example/.well-known/ucp-agent' } },
+    catalog: { query: 'garden trowel', context: { address_country: 'US' }, pagination: { limit: 5 } } });
+  assert.deepEqual(titles(page), CLARIFY_PAGE.slice(0, 2));
 });

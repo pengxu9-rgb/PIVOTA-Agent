@@ -28,10 +28,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-// The capture predates the search rule that keeps matching products beside a clarifying question. Off here, so
-// `mcp_real_loopback_search` is still compared with its pre-log answer; that rule has its own test
-// (clarify_keeps_matching_products). Set before the server loads: the policy reads it once.
-process.env.FPM_CLARIFY_NEVER_EMPTY = 'false';
 const { createPriceLogDoors, maskIds } = require('./_support/priceLogDoors.cjs');
 const { revertNoMarketDescriptionEdits } = require('./_support/noMarketDescriptionEdits.cjs');
 
@@ -76,6 +72,15 @@ function pinnedLines(lines, { flag }) {
 // none: their answer is the pre-log one PLUS that label, which is taken back out (and asserted) here. Every other
 // case names a market, and is compared byte for byte as it always was.
 const NO_MARKET_CASES = new Set(['ucp_search', 'public_search', 'mcp_recommend']);
+// The capture predates FPM_CLARIFY_KEEPS_MATCHES, which keeps the matching cable beside the question this one search
+// asks. That switch alone is off, for this case alone, so the answer is still compared with its pre-log bytes. The
+// new answer is checked in clarify_keeps_matching_products.
+const QUESTION_ONLY_CASE = 'mcp_real_loopback_search';
+async function sendCase(name, options) {
+  if (name !== QUESTION_ONLY_CASE) return doors.send(doors.CASES[name], options);
+  process.env.FPM_CLARIFY_KEEPS_MATCHES = 'false';
+  try { return await doors.send(doors.CASES[name], options); } finally { delete process.env.FPM_CLARIFY_KEEPS_MATCHES; }
+}
 function stripMarketAssumed(text) {
   const o = JSON.parse(text);
   const r = (o && o.result) || {};
@@ -154,7 +159,7 @@ if (WRITE) {
       const want = fixture.cases[name];
       assert.ok(want, `no fixture for ${name}`);
       for (const flag of [false, true]) {
-        const got = snapshot(await doors.send(doors.CASES[name], { flag }), { flag, name });
+        const got = snapshot(await sendCase(name, { flag }), { flag, name });
         const label = `${name} (PRICE_VERIFICATION_LOG ${flag ? 'on' : 'off'})`;
         assert.equal(got.status, want.status, `${label}: status`);
         if (NO_MARKET_CASES.has(name)) {
