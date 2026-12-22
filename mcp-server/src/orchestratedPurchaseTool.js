@@ -382,6 +382,13 @@ async function purchaseResult(created, readClient, log, body) {
           ...(created.existingPurchaseId ? { purchase_id: created.existingPurchaseId } : {}),
         });
       }
+      if (created.code === "purchase_in_progress") {
+        // Another purchase of this item by this buyer was paid or may have been. A new key would be a second payment.
+        throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
+          op: START_PURCHASE_TOOL, reason: "purchase_in_progress",
+          ...(created.existingPurchaseId ? { purchase_id: created.existingPurchaseId } : {}),
+        });
+      }
       if (created.code === "market_not_supported") {
         // The backend's market refusal (product links only; raised after its key lookup, before any write): the same
         // code and data shape as this tool's own market check. An earlier call with this key still in flight may have

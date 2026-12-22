@@ -243,6 +243,9 @@ const FAILED_CODES = new Set([
   // cancelled (a cancel that is not definite is HELD); the store's cart could not be made; this kind of item needs a
   // checkout that is switched off.
   'checkout_live_proof_refused', 'guest_cart_unavailable', 'guest_cart_relay_required',
+  // A2A: the buyer's other purchase of the same item was paid or may have been (pivota-backend a2a_rail_worker.py
+  // `_mark_payment_write`, before the card details go out). Its own wording below: never "start again".
+  'duplicate_purchase',
   // An OPERATOR ended a held checkout after checking the provider's side: no order and no charge
   // (pivota-backend jobs/a2a_rail_operator.py). Its own wording below.
   'operator_confirmed_not_charged',
@@ -285,9 +288,11 @@ const HELD_CODES = new Set([
   // The provider reported payment-reached with success EXACTLY false and no order id: a measured decline, but still
   // a payment-reached hold until a human closes it on the provider's written word (`operator_confirmed_declined`).
   'checkout_payment_reached_declined',
-  // After the confirm, the provider's answer echoed a card code and was scrubbed: held, and one of the backend's seven
+  // After the confirm, the provider's answer echoed a card code and was scrubbed: held, and one of the backend's
   // payment-reached codes (`_CHECKOUT_PAYMENT_REACHED_CODES`): never "not charged".
   'checkout_answer_scrubbed',
+  // Paid, but the store's item price is not the one the buyer approved, or could not be read: it may be another item.
+  'checkout_item_price_mismatch', 'checkout_item_price_unverified',
   'money_result_seen',
   // _VIC_HOLD_CODES
   'vic_order_stale', 'vic_total_over_approved', 'vic_currency_mismatch', 'vic_currency_missing', 'vic_total_missing',
@@ -760,6 +765,8 @@ function outcomeFor(state, codes) {
     const failedSegs = segments.filter((seg) => FAILED_CODES.has(seg));
     // Keep hold and post-checkout precedence. Additional diagnostics do
     // not turn a card setup issue into a claim about the merchant.
+    if (segments.includes('duplicate_purchase')) return { ...NOT_SUBMITTED_COPY, title: 'You may already have an order for this item',
+      message: 'Another purchase of this item may already have gone through, so this one was closed and nothing was sent to the store for it. See the chat for the other one.' };
     if (segments.includes('token_request_unresolved')) return { ...NOT_SUBMITTED_COPY,
       title: 'Card setup could not be confirmed', message: 'No order was sent to the store. Do not retry while payment setup is under review.' };
     if (segments.includes('vic_eligibility_unknown')) return { ...NOT_SUBMITTED_COPY,

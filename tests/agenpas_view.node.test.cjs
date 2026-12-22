@@ -711,13 +711,15 @@ test('HELD checkout_setup_unresolved in paying (a setup 403 / error card now wri
   assert.equal(project(unified('failed', {}, { last_error_code: 'checkout_setup_refused:http_error:400' })).outcome.kind, 'not_submitted');
 });
 
-test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a): the explicit HELD list is exactly the 25 checkout holds, the 7 VIC holds, money_result_seen and the gateway extras', () => {
+// The two item price codes come with the backend's item price check, which merges after this list.
+test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a) and its item price check: the explicit HELD list is exactly the 27 checkout holds, the 7 VIC holds, money_result_seen and the gateway extras', () => {
   const BACKEND_CHECKOUT_HOLD = ['checkout_answer_scrubbed', 'checkout_cancel_unresolved', 'checkout_confirm_ambiguous_4xx', 'checkout_confirm_conflict',
     'checkout_confirm_error_card', 'checkout_confirm_not_sent', 'checkout_confirm_pending_check', 'checkout_confirm_text_only',
     'checkout_confirm_unrecognised', 'checkout_confirm_unresolved', 'checkout_order_id_card_shaped', 'checkout_paying_without_task',
     'checkout_payment_no_order', 'checkout_payment_reached_declined', 'checkout_payment_reached_unconfirmed', 'checkout_result_overdue', 'checkout_result_unrecognised', 'checkout_setup_submitted',
     'checkout_setup_unresolved', 'checkout_task_invalid', 'checkout_task_mismatch', 'checkout_total_over_approved',
-    'checkout_total_unverified', 'checkout_unknown_script_error', 'checkout_unknown_timeout'];
+    'checkout_total_unverified', 'checkout_unknown_script_error', 'checkout_unknown_timeout',
+    'checkout_item_price_mismatch', 'checkout_item_price_unverified'];
   const BACKEND_VIC_HOLD = ['vic_approved_amount_missing', 'vic_currency_mismatch', 'vic_currency_missing', 'vic_order_stale',
     'vic_submit_unresolved', 'vic_total_missing', 'vic_total_over_approved'];
   // Outcome-unknown codes the worker writes outside those two sets (kept explicit, so the shape never decides them).
@@ -728,7 +730,7 @@ test('parity with backend ec53ab7f6 (hold sets unchanged since be#2910 a7d9b523a
   // The Shop Pay rail's (pivota-backend shop_pay_complete.py: every hold after its one complete was journalled).
   const SHOP_PAY_HOLD = ['complete_outcome_unknown', 'complete_refused_unproven', 'held_complete_answer_unknown',
     'held_waiting_on_store', 'held_buyer_step_unvetted', 'held_token_gone', 'held_settle_not_written', 'held_answer_other_checkout'];
-  assert.equal(BACKEND_CHECKOUT_HOLD.length, 25);
+  assert.equal(BACKEND_CHECKOUT_HOLD.length, 27);
   assert.equal(BACKEND_VIC_HOLD.length, 7);
   // Membership in the EXPLICIT list, not the outcome: the shape regex alone must not be able to satisfy this.
   assert.deepEqual([...HELD_CODES].sort(), [...BACKEND_CHECKOUT_HOLD, ...BACKEND_VIC_HOLD, ...GATEWAY_EXTRAS, ...REAP_HOLD, ...SHOP_PAY_HOLD].sort());
@@ -826,6 +828,8 @@ test('parity: the explicit FAILED list is exactly the backend\'s nothing-submitt
     'mc_dtvc_charge_refused', 'mc_checkout_disabled', 'token_currency_unmeasured',
     // The final check on the store's checkout, and the store's cart: also before the confirm.
     'checkout_live_proof_refused', 'guest_cart_unavailable', 'guest_cart_relay_required',
+    // Another purchase of the same item was paid or may have been: ended before the card details went out.
+    'duplicate_purchase',
     // The Reap rail's codes written before any checkout exists (tests/agenpas_reap_consent.node.test.cjs).
     'enrollment_no_hosted_action', 'enrollment_id_conflict', 'enrollment_row_unreadable', 'enrollment_not_activatable',
     'enrollment_dead', 'enrollment_create_failed', 'enrollment_read_failed', 'no_active_enrollment', 'enrollment_not_active',
