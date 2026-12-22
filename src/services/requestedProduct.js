@@ -7,6 +7,8 @@
 // place. So find the product word of the request, and require the listing to be that kind of product with every
 // other describing word of the request beside it: "Door Mat for Yoga Studio" is a door mat.
 const { same, sharedProductLength } = require('./catalogSubject');
+const { modelAfterFor, isAnotherModel } = require('./requestedModel');
+const { isAnotherSize, withoutSizes } = require('./requestedSize');
 
 const MAX_TEXT = 512;
 const set = words => new Set(words.split(' '));
@@ -104,7 +106,7 @@ function productOf(main) {
 
 function requestedProduct(query) {
   if (typeof query !== 'string') return null;
-  const all = phrased(query);
+  const all = phrased(withoutSizes(query.slice(0, MAX_TEXT)));
   const { main, after } = splitAtLink(all);
   const { name, container } = productOf(main);
   const product = name.at(-1);
@@ -160,7 +162,7 @@ function measures(list) {
 // what parts that only describe say, or "in ..." after the product, but not "Stainless Steel Lid".
 function readTitle(title, brand) {
   const isBrand = main => main.every(w => brand.includes(w));
-  const parts = withoutCount(title).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)));
+  const parts = withoutCount(withoutSizes(title.slice(0, MAX_TEXT))).split(/[,;:|()[\]/&]|\s[-–—]\s/).slice(0, 8).map(part => splitAtLink(words(part)));
   const named = parts.find(({ main }) => productOf(main).name.length && !isBrand(main));
   if (!named) return null;
   const inMaterial = named.after[0] === 'in' ? splitAtLink(named.after).main : [];
@@ -211,8 +213,13 @@ function namesRequestedProduct(query, row) {
   if (titleWords.some(w => PET.test(w)) && !request.all.some(w => PET.test(w))) return false;
   const placed = titleWords.filter(w => !ARTICLE.test(w));
   if (!request.positions.every(p => placedAs(placed, p))) return false;
-  const measured = measures(titleWords);
-  if (Object.entries(measures(request.all)).some(([unit, numbers]) => contradicts(numbers, measured[unit] || []))) return false;
+  const [askedText, titleText] = [query.slice(0, MAX_TEXT), title.slice(0, MAX_TEXT)];
+  const askedMeasures = measures(words(askedText));
+  const measured = measures(words(withoutSizes(titleText)));
+  if (Object.entries(askedMeasures).some(([unit, numbers]) => contradicts(numbers, measured[unit] || []))) return false;
+  const lengths = ['inch', 'ft', 'cm', 'mm'].flatMap(unit => (askedMeasures[unit] || []).filter(n => !measured[unit]?.includes(n)).map(n => [n, unit]));
+  if (isAnotherSize(askedText, titleText, lengths)) return false;
+  if (isAnotherModel(request.all, titleText, optional)) return false;
 
   // "Suitcase without wheels" is not one with wheels, and the other way round.
   if (request.details.length && request.all.includes('without') !== titleWords.includes('without')) return false;
@@ -225,10 +232,15 @@ function namesRequestedProduct(query, row) {
 
   // Every other describing word must stand with the product, before any "for ...", or belong to the brand asked for.
   const end = request.name.length;
+  const isProduct = list => {
+    const { main } = splitAtLink(words(withoutSizes(list.join(' '))));
+    return main.join(' ') === listed.join(' ') || main.every(describes);
+  };
+  const model = modelAfterFor(askedText, request.name.slice(0, end - shared), optional, titleText, isProduct);
   return request.all.every((w, i, list) => !isOption(w) || says(w, i, list)) &&
     request.main.every((w, i, list) => (i >= end - shared && i < end) || optional(w, i, list) || isOption(w) || PRICE.test(w) ||
       CONTAINER.test(w) || has(listed, w) || has(asked, w) ||
-      saidApart(w, read.apart, titleWords, request)) &&
+      saidApart(w, read.apart, titleWords, request) || model.includes(i)) &&
     request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 
