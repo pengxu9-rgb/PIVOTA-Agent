@@ -120,6 +120,7 @@ test("the buyer's own spelling of this row keeps its price; only another whole l
     ["Ring", { Color: "Rose Gold" }, { Color: ["Rose", "Gold", "Rose Gold"] }, ["rose gold", "gold rose"], [], ["rose", "gold"]],
     // Looser spellings: only when no other listed value fits the words.
     ["Lip Liner", { Number: "2" }, { Number: ["1", "2", "3"] }, ["02", "#02", "no 02", "2"], ["0002"], []],
+    ["Lip Liner", { Number: "02" }, { Number: ["01", "02"] }, ["2", "#2", "02"], [], ["01"]],
     ["Lip Liner", { Number: "2" }, { Number: ["2", "02"] }, ["2"], ["002"], ["02"]],
     ["Serum", { Volume: "100 ml / 3.4 fl oz" }, { Volume: ["30 ml / 1 fl oz", "100 ml / 3.4 fl oz"] }, ["3.4 oz", "3.4oz", "3.4 fl oz", "100ml"], [], []],
     ["Serum", { Volume: "100 ml / 3.4 oz" }, { Volume: ["100 ml / 3.4 oz"] }, ["3.4 fl oz", "3.4 oz"], [], []],
@@ -137,6 +138,11 @@ test("the buyer's own spelling of this row keeps its price; only another whole l
     ["Hoodie", { Color: "Sand Moss" }, { Color: ["Sand Moss", "Moss Sand"] }, ["sand moss"], [], ["moss sand"]],
     ["Hoodie", { Model: "Pro Max" }, { Model: ["Pro Max"] }, ["pro max"], ["max pro"], []],
     ["Pants", { Size: "32 x 30" }, { Size: ["32 x 30"] }, ["32 x 30"], ["30 x 32"], []],
+    ["Pants", { Size: "32 30" }, { Size: ["32 30"] }, ["32 30"], ["30 32"], []],
+    ["Hoodie", { Color: "Sand / Moss" }, { Color: ["Sand / Moss"] }, ["sand / moss"], ["moss / sand"], []],
+    // A looser color does not excuse another size.
+    ["Hoodie", { Color: "Heather Grey", Size: "M" }, { Color: ["Heather Grey"], Size: ["M", "L"] },
+      ["grey heather m", "medium grey heather"], ["grey heather l"], ["heather grey l"]],
     ["Dress", { Size: "L Petite" }, { Size: ["L", "L Petite"] }, ["large petite", "petite large", "petite l"], ["large"], []],
     ["Sheet Set", { Bed: "Cal King" }, { Bed: ["King", "Cal King"] }, ["california king", "cal king"], [], ["king"]],
     ["Sheet Set", { Bed: "California King" }, { Bed: ["Cal King", "California King"] }, ["california king"], [], ["cal king"]],
@@ -252,9 +258,13 @@ test("a crafted option list cannot hold up a search", { timeout: 20000 }, () => 
     }
     assert.ok(best < 25, "took " + best + " ms");
   }
-  // A large real list is still read: three options of 250 values each.
-  const big = { title: "Tee", brand: "Studio", variants: [{ id: "v1", options: [{ name: "Color", label: "Deep Shade Number 1" }] }],
-    options: ["Color", "Size", "Fit"].map(name => ({ name, values: Array.from({ length: 250 }, (_, k) => ({ label: "Deep Shade Number " + k })) })) };
-  assert.equal(evidence.listingConflict("Tee deep shade number 7", big, big.variants[0]), true);
-  assert.equal(evidence.listingConflict("Tee deep shade number 1", big, big.variants[0]), false);
+  // A large real list is still read: three options of 250 values each, about
+  // 45,000 characters. Past 50,000 it counts as no list at all.
+  const big = pad => ({ title: "Tee", brand: "Studio", variants: [{ id: "v1", options: [{ name: "Color", label: "Shade 1" + pad }] }],
+    options: ["Color", "Size", "Fit"].map(name => ({ name, values: Array.from({ length: 250 }, (_, k) => ({ label: "Shade " + k + pad })) })) });
+  for (const [length, read] of [[51, true], [70, false]]) {
+    const pad = " " + "p".repeat(length - 1), product = big(pad);
+    assert.equal(evidence.listingConflict("Tee shade 7" + pad, product, product.variants[0]), read);
+    assert.equal(evidence.listingConflict("Tee shade 1" + pad, product, product.variants[0]), false);
+  }
 });
