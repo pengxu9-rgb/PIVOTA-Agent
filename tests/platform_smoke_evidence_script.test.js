@@ -30,7 +30,6 @@ function validEvidence(overrides = {}) {
         'complete_checkout_session',
         'cancel_checkout_session',
         'get_order',
-        'request_after_sales',
       ],
       write_without_verified_identity_failed: true,
       write_without_verified_identity_code: 'USER_AUTH_REQUIRED',
@@ -102,7 +101,7 @@ describe('platform smoke evidence validator', () => {
     expect(result.tools_checked).toEqual(expect.arrayContaining([
       'create_checkout_session',
       'complete_checkout_session',
-      'request_after_sales',
+      'get_order',
     ]));
   });
 

@@ -440,9 +440,9 @@ const toolsOf = (answer) => answer.body.result.tools;
 test('tools/list on /mcp says what the checkout tools answer only while the flag is on', async () => {
   // The surface reads this at load; the child's doors were loaded with it (the fixture's env).
   process.env.UCP_LIVE_PRODUCT_READ = 'shadow';
-  const { commerceToolDefinitions } = await import('../mcp-server/src/commerceToolSurface.js');
+  const { listedCommerceToolDefinitions } = await import('../mcp-server/src/commerceToolSurface.js');
   // Off: the surface's own declarations, byte for byte.
-  assert.equal(JSON.stringify(toolsOf(off['mcp.tools_list'])), JSON.stringify(commerceToolDefinitions));
+  assert.equal(JSON.stringify(toolsOf(off['mcp.tools_list'])), JSON.stringify(listedCommerceToolDefinitions));
   assert.equal(off['mcp.tools_list'].raw.includes('completes_on_seller_storefront'), false);
   const offCreate = toolsOf(off['mcp.tools_list']).find((t) => t.name === 'create_checkout_session');
   assert.deepEqual(Object.keys(offCreate.inputSchema.properties), ['idempotency_key', 'quote']);

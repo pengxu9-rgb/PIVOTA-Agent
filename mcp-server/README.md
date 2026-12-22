@@ -7,7 +7,7 @@ For Grok Bot or ChatGPT Dot, the opt-in `/commerce/mcp` endpoint provides six he
 > | | **Production surface (use this)** | **Legacy local adapter** |
 > |---|---|---|
 > | What | Remote HTTP `POST /mcp` mounted by the gateway (`src/server.js`) over `mcp-server/src/commerceToolSurface.js` + the Safety Kernel canonical executor | Stdio server `mcp-server/src/server.js` (this package's `npm start`) |
-> | Tools | `search_catalog`, `get_product`, `get_alternatives`, `get_offers`, `get_intel`, `create_checkout_session`, `update_checkout_session`, `get_checkout_session`, `complete_checkout_session`, `create_payment_link`, `cancel_checkout_session`, `get_order`, `request_after_sales` | the 5 legacy `pivota_*` tools |
+> | Tools | `search_catalog`, `get_product`, `get_alternatives`, `get_offers`, `get_intel`, `create_checkout_session`, `update_checkout_session`, `get_checkout_session`, `complete_checkout_session`, `create_payment_link`, `cancel_checkout_session`, `get_order` (returns and refunds: the store that sold the order handles them, and `get_order` says so; `request_after_sales` is no longer listed and answers the same when called) | the 5 legacy `pivota_*` tools |
 > | Identity | OAuth 2.1 access token = channel credential **and** verified `user_ref` (no API key) | pre-shared `PIVOTA_AGENT_KEY`; **no per-user identity over stdio** |
 > | Writes / checkout | supported (kernel-enforced, ownership-scoped) | **refused** — stdio carries no session identity, so every money op fails `USER_AUTH_REQUIRED` |
 >

@@ -20,7 +20,6 @@ const REQUIRED_MCP_TOOLS = [
   'get_checkout_session',
   'complete_checkout_session',
   'get_order',
-  'request_after_sales',
 ];
 
 class UsageError extends Error {

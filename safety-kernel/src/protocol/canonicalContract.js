@@ -262,8 +262,12 @@ export const CANONICAL_OPERATIONS = Object.freeze([
     acp: 'order_webhook', ucp: 'order.get', mcp: 'get_order',
   },
   {
+    // PERMANENTLY REFUSED: a return, refund or exchange is the store's to handle, on every rail and for every store
+    // (decision D-03; the backend refuses every refund an agent asks for). A call that still arrives is answered in one
+    // set of words, before any gate, lookup or upstream call. See afterSalesAnswer.cjs.
     id: 'request_after_sales', capability: 'order', kernel: 'request_after_sales',
     mutating: true, requiresUserRef: true, requiresPaymentAuthz: false,
+    refusalOnly: true,
     acp: 'order_webhook', ucp: 'order.after_sales', mcp: 'request_after_sales',
   },
   {

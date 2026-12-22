@@ -13,7 +13,7 @@
 //   get_order                      -> one dispatch over the order-id shape (orderIdShape): a rail purchase (`pp_`/`rp_`/
 //                                     `ap_`) -> the backend ledger read; a storefront hand-off (`esc_`) -> its record;
 //                                     else get_order_status (kernel ownership-gated; a foreign order is not found)
-//   request_after_sales            -> requestAfterSales
+//   request_after_sales            -> refused: the store that sold the order handles it (afterSalesAnswer.cjs)
 //   search_catalog / get_product   -> upstream reads
 //   start_identity_linking         -> handled at the edge (OAuth), not here
 //   exchange_payment_token         -> PERMANENTLY REFUSED (see delegatedPaymentRefusal.js): that operation is
@@ -24,6 +24,7 @@ import { effectiveShippingAddress } from '../kernel.js';
 import { fulfillmentAddressRequiredRefusal, assertIdempotencyKeyAcceptable, assertLineQuantitiesWithinMaximum, assertNoDuplicateLines, intakeRefusal } from './buyerIntake.js';
 import { canonicalOp } from './canonicalContract.js';
 import { delegatedPaymentRefusalDetail } from './delegatedPaymentRefusal.js';
+import afterSalesAnswer from './afterSalesAnswer.cjs';
 
 const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 const isPlainObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -80,12 +81,16 @@ const scopedBaseKey = (rawKey, ctx) => JSON.stringify(['cs', ctx.user_ref ?? nul
 
 /**
  * Build the PivotaCommerceError for a PERMANENTLY-refused canonical operation. One function so the pre-gate
- * refusal and the switch-case backstop can never drift. Takes only the op id — never params: the one operation
- * in this class (`exchange_payment_token` == ACP delegate_payment) carries raw cardholder data.
+ * refusal and the switch-case backstop can never drift. Takes only the op id — never params: one operation in this
+ * class (`exchange_payment_token` == ACP delegate_payment) carries raw cardholder data, and the other
+ * (`request_after_sales`) must read the same whoever asks and whatever order is named.
  */
 function refusalFor(opId) {
   if (opId === 'exchange_payment_token') {
     return new PivotaCommerceError('OPERATION_NOT_ALLOWED', delegatedPaymentRefusalDetail(opId));
+  }
+  if (opId === 'request_after_sales') {
+    return new PivotaCommerceError('OPERATION_NOT_ALLOWED', afterSalesAnswer.afterSalesRefusalDetail());
   }
   return new PivotaCommerceError('OPERATION_NOT_ALLOWED', { op: opId, reason: 'operation_permanently_refused' });
 }
@@ -744,7 +749,8 @@ export function createCanonicalExecutor({
       }
 
       case 'request_after_sales':
-        return kernel.requestAfterSales(params, ctx);
+        // Backstop, as for exchange_payment_token below: the pre-gate check above already threw this.
+        throw refusalFor(opId);
 
       case 'start_identity_linking':
         // OAuth identity linking is performed at the edge (verified token -> ctx.user_ref), not in the kernel.
@@ -761,7 +767,22 @@ export function createCanonicalExecutor({
     }
   }
 
-  return { execute };
+  // EVERY get_order ANSWERED QUOTE_NOT_FOUND SAYS THE SAME WORDS, whichever reader found nothing. The code's own words
+  // are about a quote ("Let me get a new price"), said to an agent asking about an order the buyer may already have
+  // placed. Code and `reason` are unchanged, and so is every other refusal (a hand-off read by an agent or a session
+  // it was not made for keeps STATE_LINKAGE_MISMATCH).
+  async function executeOperation(opId, params, ctx) {
+    try {
+      return await execute(opId, params, ctx);
+    } catch (err) {
+      if (opId === 'get_order' && err instanceof PivotaCommerceError && err.code === 'QUOTE_NOT_FOUND') {
+        throw new PivotaCommerceError('QUOTE_NOT_FOUND', afterSalesAnswer.orderNotFoundDetail(err.detail));
+      }
+      throw err;
+    }
+  }
+
+  return { execute: executeOperation };
 }
 
 // complete = (idempotent, replayable on the base key) resolve locked quote -> verify payment authorization ->

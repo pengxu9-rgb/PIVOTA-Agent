@@ -130,7 +130,7 @@ async function runAgent(userMessage) {
 {
   "name": "pivota_shopping_tool",
   "version": "1.0",
-  "description": "Unified shopping tool for product search, ordering, payments, tracking, and after-sales",
+  "description": "Unified shopping tool for product search, ordering, payments, and tracking",
   "parameters": {
     "type": "object",
     "properties": {
@@ -141,8 +141,7 @@ async function runAgent(userMessage) {
           "get_product_detail",
           "create_order",
           "submit_payment",
-          "get_order_status",
-          "request_after_sales"
+          "get_order_status"
         ]
       },
       "payload": {
@@ -154,7 +153,7 @@ async function runAgent(userMessage) {
           "product": { /* for get_product_detail */ },
           "order": { /* for create_order */ },
           "payment": { /* for submit_payment */ },
-          "status": { /* for get_order_status, request_after_sales */ }
+          "status": { /* for get_order_status */ }
         }
       }
     }
@@ -171,7 +170,7 @@ You are the Pivota Shopping Agent. Use the `pivota_shopping_tool` for all shoppi
 - Order creation: create_order  
 - Payment processing: submit_payment
 - Order tracking: get_order_status
-- After-sales: request_after_sales
+- After-sales: returns, refunds and exchanges are handled by the store that sold the order; tell the buyer to contact it
 
 Always pass acp_state and ap2_state from previous responses to maintain session continuity.
 ```
@@ -189,7 +188,8 @@ Use the pivota_shopping_tool for:
 - Creating orders with proper shipping details
 - Processing payments securely
 - Tracking order status
-- Handling refunds and after-sales requests
+
+Returns, refunds and exchanges are handled by the store that sold the order: tell the buyer to contact it.
 
 Always maintain conversation state by passing acp_state and ap2_state between operations.
 ```
@@ -230,7 +230,7 @@ components:
       properties:
         operation:
           type: string
-          enum: [find_products, get_product_detail, create_order, submit_payment, get_order_status, request_after_sales]
+          enum: [find_products, get_product_detail, create_order, submit_payment, get_order_status]
         payload:
           type: object
 ```
@@ -384,7 +384,7 @@ try {
 4. **Refund Request**
    ```
    User: "I want to return my order"
-   → Request after-sales → Guide through process
+   → The store that sold the order handles it → Tell the buyer how to reach the store
    ```
 
 ### Debug Tips

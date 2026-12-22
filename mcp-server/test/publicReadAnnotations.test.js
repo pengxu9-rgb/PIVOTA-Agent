@@ -59,8 +59,8 @@ test("commerce write tools carry destructiveHint + openWorldHint; reads are read
     assert.equal(byName[readTool].openWorldHint, false, `${readTool} openWorldHint`);
   }
 
-  // Charging / cancelling / after-sales are destructive external-world writes.
-  for (const writeTool of ["complete_checkout_session", "cancel_checkout_session", "request_after_sales"]) {
+  // Charging / cancelling are destructive external-world writes.
+  for (const writeTool of ["complete_checkout_session", "cancel_checkout_session"]) {
     assert.equal(byName[writeTool].readOnlyHint, false, `${writeTool} not readOnly`);
     assert.equal(byName[writeTool].destructiveHint, true, `${writeTool} destructive`);
     assert.equal(byName[writeTool].openWorldHint, true, `${writeTool} openWorld`);

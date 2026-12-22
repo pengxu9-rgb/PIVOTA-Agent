@@ -155,7 +155,12 @@ authorization approved or captured, no order at the merchant; the backend's `clo
 wording, "Your payment was declined" / "The payment was declined, so the order wasn't placed and you weren't charged.
 You can start again from the chat.", under the same rule as `operator_confirmed_not_charged`: only when no other code
 on the purchase is held or hold-shaped (otherwise the checking wording). These two operator codes are the only ones
-whose wording says the buyer was not charged. A completed purchase always carries its
+whose wording says the buyer was not charged. `operator_confirmed_refunded` (an operator ended an order that was paid,
+then held on its item price, after the store confirmed IN WRITING that it was cancelled or refunded in full; the
+backend's `finish-refunded`) is FAILED with its own wording, "The store cancelled or refunded this order" / "The store
+confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go
+back to the chat for other options.", and offers no retry. The buyer paid, so it beats every other FAILED code, and
+never says "not charged" or that nothing was ordered; HELD and hold-shaped codes still beat it. A completed purchase always carries its
 verified final total; only two disagreeing (or a non-ISO, e.g. lower-case,)
 currencies hide it ("see your email receipt").
 

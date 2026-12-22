@@ -263,7 +263,8 @@ test('commerce tier: API key auth, follow-through incl. offers + recommend, chec
     const called = new Set(stub.seen.toolCalls.map((c) => c.name));
     for (const t of ['create_checkout_session', 'update_checkout_session', 'complete_checkout_session', 'create_payment_link', 'cancel_checkout_session', 'request_after_sales']) {
       assert.equal(called.has(t), false, `${t} must never be called`);
-      assert.ok(m.run.skipped_tools.some((s) => s.tool === t), `${t} reported as skipped`);
+      // A listed tool is reported as skipped; request_after_sales is not listed, so there is nothing to skip.
+      assert.equal(m.run.skipped_tools.some((s) => s.tool === t), t !== 'request_after_sales', `${t} reported as skipped`);
     }
     assert.ok(stub.seen.toolCalls.every((c) => c.key === API_KEY));
     assert.ok(stub.seen.requests.every((r) => r.url === '/mcp'));

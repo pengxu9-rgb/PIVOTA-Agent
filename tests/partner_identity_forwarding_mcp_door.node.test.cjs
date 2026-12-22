@@ -254,7 +254,6 @@ function interceptMoney() {
     }
     if (path === 'order_tracking') return [200, { status: 'success', tracking: { order_id: uri.split('/')[4], payment_status: 'awaiting_payment' } }];
     if (path === 'order_read') return [200, { status: 'success', order: { order_id: uri.split('/')[4], state: 'awaiting_checkout' } }];
-    if (path === 'after_sales') return [200, { status: 'success', refund: { refund_id: `rf_${n}`, state: 'requested' } }];
     return [200, { status: 'success', checkout_session: {
       checkout_session_id: `cs_${n}`, hosted_url: `https://checkout.example.com/s/${n}`, state: 'created',
     } }];
@@ -265,8 +264,7 @@ function interceptMoney() {
     .post('/agent/v2/payments/checkout-sessions').reply(record('session'))
     // The kernel's order read: GET .../tracking, then GET the order (FIX_PLAN C-11, gateway half).
     .get(/\/agent\/v2\/orders\/[^/]+\/tracking$/).reply(record('order_tracking'))
-    .get(/\/agent\/v2\/orders\/[^/]+$/).reply(record('order_read'))
-    .post(/\/agent\/v2\/orders\/[^/]+\/refunds$/).reply(record('after_sales'));
+    .get(/\/agent\/v2\/orders\/[^/]+$/).reply(record('order_read'));
   return calls;
 }
 
@@ -285,12 +283,8 @@ async function buyWithHostedLink(key, tag) {
   const link = await mcp(key, rpc('create_payment_link', {
     idempotency_key: `idem_link_${tag}`, session_id: session.session_id, customer_email: 'buyer@example.com',
   }, 2));
-  // The order's follow-ups: the read and the after-sales request (the backend refuses to execute a refund
-  // itself, D-03; what matters here is who the request is made as).
+  // The order's follow-up: the read. (An after-sales request is refused here and never reaches the backend, D-03.)
   await mcp(key, rpc('get_order', { order_id: link.order_id }, 3));
-  await mcp(key, rpc('request_after_sales', {
-    idempotency_key: `idem_after_${tag}`, status: { order_id: link.order_id, requested_action: 'refund', reason: 'damaged' },
-  }, 4));
   return link;
 }
 
@@ -318,7 +312,6 @@ test('flag on: each partner\'s quote, order and hosted link reach the backend si
       // The kernel's order read: BOTH GETs signed for the partner (get_order_status), each naming the order (P2-A).
       ['order_tracking', partner, 'get_order_status', calls.filter((c) => c.path === 'order_tracking')[i].uri.split('/')[4], 'gateway-service-key'],
       ['order_read', partner, 'get_order_status', calls.filter((c) => c.path === 'order_read')[i].uri.split('/')[4], 'gateway-service-key'],
-      ['after_sales', partner, 'request_after_sales', calls.filter((c) => c.path === 'after_sales')[i].uri.split('/')[4], 'gateway-service-key'],
     ];
     assert.deepEqual(seen, [...steps(PARTNER_A, 0), ...steps(PARTNER_B, 1)]);
     assert.ok(ridOf(0) && ridOf(1), 'the order names the quote it is created from');
@@ -338,7 +331,7 @@ test('flag off: the same money calls carry no partner assertion (the upstream se
   const calls = interceptMoney();
   try {
     await buyWithHostedLink(KEY_A, 'off_a');
-    assert.deepEqual(calls.map((c) => c.path), ['quote', 'order', 'session', 'order_tracking', 'order_read', 'after_sales']);
+    assert.deepEqual(calls.map((c) => c.path), ['quote', 'order', 'session', 'order_tracking', 'order_read']);
     for (const c of calls) {
       assert.equal(c.headers['x-pivota-issuing-agent'], undefined, c.path);
       assert.equal(c.headers['x-api-key'], 'gateway-service-key');

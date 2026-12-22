@@ -56,9 +56,12 @@ test("tools: exposes the canonical commerce lifecycle and EXCLUDES edge (externa
   assert.deepEqual(names, [
     "cancel_checkout_session", "complete_checkout_session", "create_checkout_session",
     "create_payment_link", "get_alternatives", "get_checkout_session", "get_intel", "get_offers",
-    "get_order", "get_product", "recommend_products", "request_after_sales",
+    "get_order", "get_product", "recommend_products",
     "search_catalog", "update_checkout_session",
   ]);
+  // Answered when called, never listed: no order can be refunded or returned through Pivota, the store handles it.
+  assert.deepEqual([...surface.unlistedToolNames], ["request_after_sales"]);
+  for (const name of surface.unlistedToolNames) assert.equal(surface.isCommerceTool(name), true, name);
   // edge OAuth / token-exchange ops are NOT executor-backed tools
   assert.ok(!names.includes("start_identity_linking"));
   assert.ok(!names.includes("exchange_payment_token"));
@@ -271,30 +274,23 @@ test("a user-scoped op with a verified buyer but NO verified session id is refus
   );
 });
 
-test("P1: model-set money/extra fields on request_after_sales are refused before the connector", async () => {
+test("P1: request_after_sales never reaches the connector, with a model-set amount or in its declared shape", async () => {
   const { surface, afterSalesCalls } = setup();
   const sid = await openSession(surface);
   await surface.callTool("complete_checkout_session", { idempotency_key: "idem-as-pay", session_id: sid, payment_authorization: { token: "t" } }, SESS);
-  // A model-sized refund amount is an UNDECLARED field inside `status`; the declared-schema guard refuses
-  // the whole call loudly — the connector never sees it (stronger than the old silent strip, which let the
-  // model keep believing its amount had been honored).
-  await assert.rejects(
-    surface.callTool(
-      "request_after_sales",
-      { idempotency_key: "idem-as-1", status: { order_id: "o_exec", requested_action: "refund", reason: "changed mind", amount: 999999, restore_inventory: true, user_ref: "evil" } },
-      SESS,
-    ),
-    (e) => e.code === "INVALID_ARGUMENTS" && e.message.includes('"status.amount"') && e.message.includes('"status.user_ref"'),
-  );
+  // The store that sold the order handles it, so no argument is worth correcting: both get the one refusal, not a list
+  // of undeclared fields for the first and a refund for the second.
+  for (const extra of [{ amount: 999999, restore_inventory: true, user_ref: "evil" }, {}]) {
+    await assert.rejects(
+      surface.callTool(
+        "request_after_sales",
+        { idempotency_key: "idem-as-1", status: { order_id: "o_exec", requested_action: "refund", reason: "changed mind", ...extra } },
+        SESS,
+      ),
+      (e) => e.code === "OPERATION_NOT_ALLOWED" && e.detail.reason === "after_sales_handled_by_store",
+    );
+  }
   assert.equal(afterSalesCalls.length, 0, "a refused request must never reach the connector");
-  // …and the DECLARED shape still reaches the connector with exactly its declared fields.
-  await surface.callTool(
-    "request_after_sales",
-    { idempotency_key: "idem-as-2", status: { order_id: "o_exec", requested_action: "refund", reason: "changed mind" } },
-    SESS,
-  );
-  assert.equal(afterSalesCalls.length, 1);
-  assert.deepEqual(Object.keys(afterSalesCalls[0].status).sort(), ["order_id", "reason", "requested_action"]);
 });
 
 test("P2: prototype-pollution keys in tool args cannot inject params and do not pollute Object.prototype", async () => {

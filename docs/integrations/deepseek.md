@@ -60,8 +60,7 @@ const shoppingTool = {
           "get_product_detail",
           "create_order",
           "submit_payment",
-          "get_order_status",
-          "request_after_sales"
+          "get_order_status"
         ]
       },
       payload: {

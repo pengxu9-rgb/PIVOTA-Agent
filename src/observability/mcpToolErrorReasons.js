@@ -17,6 +17,7 @@
 // the reason off the thrown error (mcp-server/src/toolCallOutcome.js): one list, so the two cannot disagree.
 
 const intakeBounds = require('../../safety-kernel/src/protocol/intakeBounds.cjs');
+const afterSalesAnswer = require('../../safety-kernel/src/protocol/afterSalesAnswer.cjs');
 
 const MCP_TOOL_ERROR_REASONS = Object.freeze([
   // The shared intake bounds (safety-kernel/src/protocol/intakeBounds.cjs).
@@ -48,6 +49,8 @@ const MCP_TOOL_ERROR_REASONS = Object.freeze([
   'payment_link_outcome_unknown_after_order',
   'order_create_outcome_unknown',
   'after_sales_outcome_unknown',
+  // A leftover call to the after-sales tool no door lists: the store that sold the order handles it.
+  afterSalesAnswer.AFTER_SALES_BY_STORE_REASON,
   // A completion or payment link with no address to ship to; a buyer context the order service refused by name.
   'acp_fulfillment_address_required',
   'buyer_context_refused',
