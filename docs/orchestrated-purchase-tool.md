@@ -122,6 +122,10 @@ Required: `idempotency_key`, `merchant_id`, `product_id`, `quantity` (1–10), `
 `postal_code`). Optional: `variant_id` (required when the product has more than one variant),
 `customer_email` (ignored when the verified credential attests one), `payment_preference.rail`.
 
+`shipping_address.phone` is in international format for every country: `+`, the country code, then the number
+(`+14155550100`, `+6561234567`). Ask the buyer for a missing country code; do not guess it. A route that needs it
+refuses the call with `refusal_code: invalid_address` and `field: shipping_address.phone`, and opens nothing.
+
 It needs the verified buyer and session (as every user-scoped op), and the caller's agent API key plus the
 buyer's `X-Agent-User-JWT` for the backend (the internal key is never substituted).
 

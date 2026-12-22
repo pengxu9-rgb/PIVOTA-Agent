@@ -104,7 +104,10 @@ const PURCHASE_ADDRESS = {
   additionalProperties: false,
   properties: {
     name: { type: "string", description: "Recipient's full name, given name first (e.g. 'Ada Lovelace')." },
-    phone: { type: "string" },
+    phone: {
+      type: "string",
+      description: "Recipient's phone in international format, for every country: '+', the country code, then the number (e.g. '+14155550100', '+6561234567'). Ask the buyer for the country code if it is missing; do not guess it.",
+    },
     address_line1: { type: "string" }, address_line2: { type: "string" },
     city: { type: "string" }, state: { type: "string" }, postal_code: { type: "string" },
     country: { type: "string", description: "ISO 3166-1 alpha-2. It is the buyer's market." },
@@ -412,6 +415,7 @@ async function purchaseResult(created, readClient, log, body) {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
         ...(body.product_url && created.verification_reason ? { verification_reason: created.verification_reason } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
+        ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
       });
     case "unauthenticated":
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: START_PURCHASE_TOOL, reason: "agent_api_key_required" });

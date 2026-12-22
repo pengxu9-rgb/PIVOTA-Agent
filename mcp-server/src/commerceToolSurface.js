@@ -1529,6 +1529,16 @@ function reconciliationHold(out) {
 // The rail's buyer page in `next_action.action_url` / `detail.hosted_url` is kept: it is where the buyer acts.
 export const PARTNER_HIDDEN_PURCHASE_FIELDS = Object.freeze(["rail", "executor", "rail_purchase_id", "rail_state"]);
 const PROVIDER_NAMED_KEY = /(?:^|_)(?:reap|prava)(?:_|$)/i;
+// The two code fields can name the provider in their VALUE (`reap_status_422`). The buyer page and the reconciliation
+// hold read the backend's own spelling, so the code is renamed only here: `partner_status_422`.
+const PROVIDER_CODE_FIELDS = Object.freeze(["last_error_code", "refusal_reason"]);
+const PROVIDER_IN_CODE = /(?<![a-z0-9])(?:reap|prava)(?![a-z0-9])/gi;
+
+function hideProviderInCodes(target) {
+  for (const field of PROVIDER_CODE_FIELDS) {
+    if (typeof target[field] === "string") target[field] = target[field].replace(PROVIDER_IN_CODE, "partner");
+  }
+}
 
 /** The purchase answer as a partner receives it, changed in place (the sanitizer's own fresh copy). */
 export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
@@ -1539,10 +1549,12 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   const railState = out.rail_state;
   for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete out[field];
   for (const key of Object.keys(out)) if (PROVIDER_NAMED_KEY.test(key)) delete out[key];
+  hideProviderInCodes(out);
   const detail = out.detail;
   if (isPlainObject(detail)) {
     for (const field of PARTNER_HIDDEN_PURCHASE_FIELDS) delete detail[field];
     for (const key of Object.keys(detail)) if (PROVIDER_NAMED_KEY.test(key)) delete detail[key];
+    hideProviderInCodes(detail);
     // The rail's own id and state under the rail body's names: the same two facts as the fields above.
     if (detail.id !== undefined && (detail.id === railId || /^(?:rp|ap|sp)_[0-9a-f]{24}$/.test(String(detail.id)))) delete detail.id;
     if (detail.state !== undefined && railState !== undefined && detail.state === railState) delete detail.state;
@@ -2743,6 +2755,13 @@ export function toToolError(error) {
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "agent_daily_limit_reached") {
       body.message = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry today (the limit counts from 00:00 UTC): give the buyer this error's message as it stands";
+    }
+    // Raised before any write, but after the key lookup: the same "check first" hedge as the refusals above.
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "invalid_address"
+        && error.detail.field === "shipping_address.phone") {
+      body.detail.field = error.detail.field;
+      body.message = "shipping_address.phone must be in international format: '+', the country code, then the number (for example +14155550100). This call opened nothing.";
+      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise ask the buyer for the country code, then use a new idempotency_key";
     }
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "attempt_retired") {
       body.message = "This idempotency_key's original attempt was permanently closed without a purchase, so this call opened nothing.";
