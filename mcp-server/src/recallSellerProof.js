@@ -64,13 +64,20 @@ function entry(host, market, amount, currency) {
 }
 
 export async function checkSearch(rows, market, options) {
-  const buyable = rows.filter(({ result }) => result.buy_status === "buyable");
-  const reasons = await read(buyable.map(({ result: r }) =>
-    entry(hostOf(r.merchant_domain), market, r.price.amount, r.price.currency)), options);
+  // A row priced by option is asked at its lowest price: a store refused there is refused for all of them.
+  const priced = rows.flatMap(({ result: r }) => {
+    const prices = r.buy_status === "buyable" ? [r.price] : (r.catalog_variants ?? []).flatMap((v) => v.price ?? []);
+    return prices.length ? [{ result: r, lowest: prices.reduce((a, b) => (b.amount < a.amount ? b : a)) }] : [];
+  });
+  const reasons = await read(priced.map(({ result: r, lowest }) =>
+    entry(hostOf(r.merchant_domain), market, lowest.amount, lowest.currency)), options);
   let moved = 0;
   reasons?.forEach((reason, i) => {
     if (!reason) return;
-    Object.assign(buyable[i].result, { buy_status: "link_only", price: null, price_as_of: null, reasons: [reason] });
+    const { result } = priced[i];
+    delete result.price_range;
+    for (const option of result.catalog_variants ?? []) for (const field of ["price", "price_as_of", "availability"]) delete option[field];
+    Object.assign(result, { buy_status: "link_only", price: null, price_as_of: null, reasons: [reason] });
     moved++;
   });
   return moved;

@@ -20,7 +20,7 @@ export const SERVED_TOOL = "search_catalog";
 export const BUDGET_MS = 5000;
 export const MAX_RESULTS = 40;
 export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links do not confirm availability or purchase eligibility. "
-  + "Use only the buyer’s chosen option, never list order. Confirm price and stock at checkout.";
+  + "Use only the buyer’s chosen option, never list order. A price_range appears only when every shown option was checked, and covers those in stock. Confirm price and stock at checkout.";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const idText = (v) => (typeof v === "string" || (typeof v === "number" && Number.isFinite(v)) ? String(v).slice(0, 200) : null);

@@ -49,7 +49,7 @@
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
 
-import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
+import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -282,7 +282,7 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
       const choice = confirmsOption(coverage, product) ? candidate : null;
       // Partner compatibility for an intact single-option product. Its
-      // informational fields never establish buyer intent or a live read.
+      // informational fields never establish buyer intent.
       const lead = candidate || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
         soleListing(query, product, variants) ? variants[0] : null);
       const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
@@ -314,6 +314,11 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         } : {}),
         ...(lead ? { ...attributionOf(lead.url),
           ...attributionOf(lead.source_id ?? lead.id) } : {}),
+        ...(coherent && observedListing(product) ? { [optionReads]: Object.freeze({
+          sole: product.variants.length === 1 && confirmsOption(coverage, product),
+          options: Object.freeze(shown.map(v => Object.freeze({
+            number: optionNumber({ id: v.shopify_variant_id?.split("?")[0] }), url: v.product_url, tracked: v.shopify_variant_id }))),
+        }) } : {}),
         catalog_list_price: listPriceOf(lead),
         catalog_available: availableOf(lead),
         catalog_variants: shown,
