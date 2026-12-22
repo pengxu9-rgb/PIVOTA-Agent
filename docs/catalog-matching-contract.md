@@ -35,7 +35,19 @@ Shopify documents product `options` as inferred and says they "might not always 
 - A row is confirmed only with complete siblings, declared option names and every listed value present on some returned row. Otherwise the same row is `observed_shopify_variant_id`. Losing Fit no longer turns "Tee L" into proof. A generated test removes evidence and checks that no confirmed match appears.
 - The Global Catalog adapter keeps the listed values. When the whole request reads as listed values, one per option, and one of them is not the returned row's, that row's price is withheld. Both sides are spelled the same way first (`#23`, "extra large", "2x large", "pack of 3", "12 ounce", a size or number label). Two readings, or a value that only starts or ends the request ("extra large" ends with "large"), withhold nothing. This needs no vocabulary. Prefer it over adding words to `colors`, `clothing` or `finish` in `listingConflict`. Those lists remain only for products that do not list their values.
 - `requested_option_confirmed: false` marks a kept sole listing whose own options, spelled as above, do not account for the buyer's extra words. Word-order changes and other names ("grey heather", "cal king") stay unconfirmed.
-- Not covered. Native rows never carry option names, so `catalogDecision` still trusts a complete native observation without them. The backend Shopify and WooCommerce writers compare the option count before they record coverage. Stored seeds do not. Require names, or the same comparison, before a seed writer records coverage.
+- Not covered. A native row whose source reports a complete count still needs no option names, so `catalogDecision` trusts it without them. The backend Shopify and WooCommerce writers compare the option count before they record coverage. Stored seeds do not. Require names, or the same comparison, before a seed writer records coverage.
+
+## Stored listings that carry the shop's option list
+
+The storefront feed states no variant count, so a stored listing can never show complete siblings. It does name every option and every value. Native search can pass these on as `listed_options` (backend switch `SEARCH_LISTED_OPTIONS_ENABLED`, off by default). This route needs that switch and general search. Neither is on.
+
+- `listedChoice` names one served row when the buyer's words match every one of its options, and still match only that row if the shop sold **every combination** of the values it lists. A sibling we never saw is then a different option by definition. Example: `red rose m` stays open when the shop lists Red, Red Rose, M and Rose M, even if only one such row exists.
+- It requires `all_values_seen: true`, the same rows as the list, unique option names and at most 1,000 combinations. Every option must be named by the buyer. A single `Size: One Size` is not filled in for them.
+- It can only add a match. When it names nothing, the row is judged as if the list were absent. So an old list cannot reject, hide or demote a product, and a missing combination is never read as "not sold".
+- Stock, format and measurement checks still apply to the named row. It grants no price, purchase or live-read authority.
+- Kept rows gain `selected_options` for display. The raw list, a count or a snapshot is never added, so the result does not pass as complete coverage. The transport keeps 8 rows and 3 offers per product. When it cuts a row that this rule or a complete set of rows names, that row takes the last place, with its own offer if it has exactly one. The first row and price stay. This part needs only general search.
+- Native rows only. Shopify documents Global Catalog product options as inferred, so partner rows keep the rule above.
+- [The tests](../tests/listed_options.node.test.cjs) read real backend search output from `tests/fixtures/search_listed_options_v2.json`. The backend test of the same name checks that its search still produces that file. Update both copies together.
 
 ## What Phase 2 changes
 
