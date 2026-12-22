@@ -93,7 +93,7 @@ is worse than none.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `CATALOG_MATCH_COMPARISON_SAMPLE` | Absent (off) | Integer 1 to 1000000. For about one in N first-page product searches, compares the current catalog decision with an evidence-only one. It takes whole rows and the policy's own decisions before the page is narrowed. It starts 2 seconds later and handles one row per turn, which is normally after the answer. One `catalog_match_comparison` line with counts by decision pair and source, what the policy did (`action`), and rows skipped. No query, title, URL or identifier. No source call, stored data or result change. One comparison at a time per instance, 20 rows, about 100 ms in total. Unset to stop. See [the contract](../catalog-matching-contract.md). |
+| `CATALOG_MATCH_COMPARISON_SAMPLE` | Absent (off) | Integer 1 to 1000000. For about one in N first-page product searches, compares the current catalog decision with an evidence-only one. It takes whole rows and the policy's own decisions before the page is narrowed. It starts 2 seconds later and handles one row per turn, which is normally after the answer. One `catalog_match_comparison` line with counts by decision pair and source, what the policy did (`action`; `not_applied` also appears with general search on), and rows skipped. No query, title, URL or identifier. No source call, stored data or result change. One comparison at a time per instance, 20 rows, about 100 ms in total. Unset to stop. See [the contract](../catalog-matching-contract.md). |
 
 ## Discovery index publication
 

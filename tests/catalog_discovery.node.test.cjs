@@ -119,8 +119,10 @@ test('defaults preserve budget caps and clarifications, opt-in is restricted to 
     const { adjustedPayload, intent } = await context(query);
     const out = applyFindProductsMultiPolicy({ intent, rawUserQuery: query, requestPayload: adjustedPayload,
       generalCatalogHop: true, metadata: {}, response: { products: [{ title: query, price: 12, currency: 'USD' }] } });
-    assert.equal(out.metadata.search_decision.final_decision, enabled ? 'products_returned' : 'clarify');
-    assert.equal(out.products.length, enabled ? 1 : 0);
+    assert.equal(out.metadata.search_decision.final_decision,
+      enabled ? 'products_returned' : 'products_returned_with_clarification');
+    assert.equal(Boolean(out.clarification?.question), !enabled);
+    assert.equal(out.products.length, 1);
     for (const dialect of ['mcp', 'ucp']) {
       const allowed = q => queryOnlySourcesAllowed(dialect === 'ucp' ? { catalog: { query: q } } : { query: q }, dialect);
       assert.equal(allowed('water bottle 20'), enabled);
