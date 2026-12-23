@@ -108,6 +108,11 @@
     pendingPopup: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
+    // The card's and the address's rows on the page, and the line that repeats the card in the bar at the bottom.
+    payRow: null,
+    shipRow: null,
+    dockLine: null,
+    dockWidth: null,
     addressNote: null,
     firstWaits: 0,
     image: { state: 'idle', src: null, slot: null },
@@ -311,7 +316,8 @@
     var text = el('div', 'hero-item-text');
     append(text, el('p', 'hero-item-name product', view.product_name || 'Your item'));
     var meta = [];
-    if (view.variant_title) meta.push(view.variant_title);
+    // "Default Title" is what Shopify calls the only variant of a product with no options: not a choice the buyer made.
+    if (view.variant_title && view.variant_title !== 'Default Title') meta.push(view.variant_title);
     if (view.quantity) meta.push('Qty ' + view.quantity);
     if (qty > 1 && unit) meta.push(unit + ' each');
     if (meta.length) append(text, el('p', 'hero-item-meta', meta.join(' · ')));
@@ -417,6 +423,70 @@
     }
     return card;
   }
+
+  // ---- the step's one button, always in view -------------------------------------------------------------------
+  //
+  // On a phone the button (with the terms agreed to by pressing it) is held at the bottom of the screen, so it is on
+  // the first screen whatever is above it (app.css `.dock`). The page keeps that much room at its end (`--dock`): all
+  // the rest can be scrolled clear of it.
+  //
+  // In the bar too: why the last press failed (`says`), and the card while its row is not on the first screen (a low
+  // screen). The address is not repeated there (owner, 2026-12-23): it has its own section in the page.
+  function dock(node, card, says) {
+    return node ? append(dockHead(el('div', 'dock'), card, says), node) : null;
+  }
+
+  function dockHead(bar, card, says) {
+    ui.dockLine = null;
+    if (card && ui.payRow) {
+      var line = el('p', 'dock-line');
+      // The row itself is what is read aloud: this repeats it for the eye.
+      line.setAttribute('aria-hidden', 'true');
+      append(line, el('span', 'dock-line-name', 'Pay with'), document.createTextNode(' '), el('bdi', null, card));
+      ui.dockLine = { line: line, row: ui.payRow, shown: false };
+      bar.appendChild(line);
+    }
+    (says || []).forEach(function (node) { append(bar, node); });
+    return bar;
+  }
+
+  // The card's line is needed only while its row does not fit on the first screen above the bar. Not measurable: shown.
+  // Once shown it stays until the page is drawn again or gets another width: a phone's own bars change the height mid-scroll.
+  function fitDockLine(drawn) {
+    var it = ui.dockLine;
+    if (!it) return;
+    var width = window.innerWidth;
+    var held = !window.getComputedStyle || window.getComputedStyle(drawn).position !== 'static';
+    var stays = it.shown && ui.dockWidth === width;
+    ui.dockWidth = width;
+    it.line.hidden = !stays; // measured without it
+    it.shown = held && (stays || !it.row.getBoundingClientRect
+      || it.row.getBoundingClientRect().bottom + (window.scrollY || 0) > window.innerHeight - drawn.offsetHeight);
+    it.line.hidden = !it.shown;
+  }
+
+  /** The buyer is asked to check another address: its row is brought clear of the bar, once, when that address is drawn. */
+  function showChangedAddress() {
+    var n = ui.addressNote;
+    if (!n || !n.seal || n.brought || !ui.shipRow) return;
+    n.brought = true;
+    if (ui.shipRow.scrollIntoView) ui.shipRow.scrollIntoView({ block: 'nearest' });
+  }
+
+  function fitDock() {
+    var root = document.documentElement;
+    if (!root || !root.style || !root.style.setProperty) return;
+    var drawn = document.querySelector ? document.querySelector('.dock') : null;
+    if (drawn) fitDockLine(drawn);
+    root.style.setProperty('--dock', (drawn && drawn.offsetHeight ? drawn.offsetHeight : 0) + 'px');
+    if (typeof window.ResizeObserver !== 'function' || drawn === ui.dockWatched) return;
+    // Its height changes with the width of the page and with an error under the button.
+    if (!ui.dockWatch) ui.dockWatch = new window.ResizeObserver(fitDock);
+    ui.dockWatch.disconnect();
+    ui.dockWatched = drawn;
+    if (drawn) ui.dockWatch.observe(drawn);
+  }
+  if (window.addEventListener) window.addEventListener('resize', fitDock);
 
   function hostedButton(view, label) {
     var action = view.action;
@@ -573,8 +643,13 @@
   function consentBlock(view, opts) {
     var offered = view.consent;
     var c = ui.consent;
-    var box = el('div', 'consent');
-    if (c && c.accepted) {
+    var says = opts && opts.says ? opts.says : [addressSays()];
+    var accepted = Boolean(c && c.accepted);
+    // Accepted: nothing to press until the next read, so no bar, unless there is something to say (the card was refused).
+    var box = el('div', accepted && !says.some(Boolean) ? 'consent' : 'consent dock');
+    // The card is repeated only beside a button to press.
+    dockHead(box, accepted ? null : opts && opts.card, says);
+    if (accepted) {
       append(box, spinner(), el('p', 'waiting-text', offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
         : offered.step === 'wallet_sign_in'
@@ -784,12 +859,19 @@
     var row = el('div', 'row');
     append(row, el('dt', null, 'Ship to'), value);
     ui.shipToDrawn = sealOf(view);
-    append(rows, row);
-    if (!ui.addressNote) return rows;
-    // Beside the address it speaks of, so never on a page that shows none.
-    var note = el('p', 'form-error', 'Something changed. Check the shipping address, then approve again.');
+    ui.shipRow = row;
+    return append(rows, row);
+  }
+
+  /** Right after the address it speaks of (in the bar with the button, when there is one): never on a page that shows none. */
+  function addressSays() {
+    return ui.addressNote && ui.shipRow ? alertLine('Something changed. Check the shipping address, then approve again.') : null;
+  }
+
+  function alertLine(text) {
+    var note = el('p', 'form-error', text);
     note.setAttribute('role', 'alert');
-    return append(el('div', null), rows, note);
+    return note;
   }
 
   function sealOf(view) {
@@ -831,6 +913,7 @@
       var payRow = el('div', 'row');
       append(payRow, el('dt', null, 'Pay with'), el('dd', null, cardText(view)));
       append(card, append(pay, payRow));
+      ui.payRow = payRow;
     }
     if (opts.showCard) append(card, shipToBlock(view));
     // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
@@ -839,9 +922,12 @@
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
         && (view.browser_memory !== 'known' || ui.forgetBrowser)
-        ? { onTap: function () { preOpenHosted('card_binding', null); } } : undefined));
+        ? { onTap: function () { preOpenHosted('card_binding', null); } } : { card: opts.showCard && cardText(view) }));
       return card;
     }
+    var hosted = view.action && view.action.open_mode !== 'embed' && ui.waitingKind !== view.action.kind
+      ? hostedButton(view, opts.button) : null;
+    if (!hosted) append(card, addressSays());
     if (!view.action) {
       var prep = el('div', 'waiting');
       append(prep, spinner(), el('p', 'waiting-text', 'Getting the secure page ready…'));
@@ -855,7 +941,7 @@
     if (ui.waitingKind === view.action.kind) {
       append(card, waitingBlock(view, opts.waiting));
     } else {
-      append(card, hostedButton(view, opts.button));
+      append(card, dock(hosted, opts.showCard && cardText(view), [addressSays()]));
     }
     if (opts.otherBrowser && !linkExpired()) {
       var other = el('button', 'btn btn-ghost', 'Open in another browser');
@@ -974,18 +1060,22 @@
     append(card, el('h1', null, withheld ? 'Add a card' : 'Approve your purchase'));
     if (withheld) {
       append(card, el('p', 'muted', "You'll enter it on our payment partner's secure page."));
-    } else if (choice.choose_another) {
-      append(card, el('p', 'form-error', addOnly
-        ? 'That card is unavailable. Add another card to continue.'
-        : 'That card is unavailable. Choose another card to continue.'));
     }
-    if (!withheld) append(card, el('p', 'muted', choice.confirmed
-      ? "Next, confirm with Face ID or fingerprint on our payment partner's secure page."
-      : "Check the card, then approve. You'll confirm with Face ID or fingerprint on our payment partner's secure page."));
+    var gone = !withheld && choice.choose_another ? el('p', 'form-error', addOnly
+      ? 'That card is unavailable. Add another card to continue.'
+      : 'That card is unavailable. Choose another card to continue.') : null;
+    // With a button to press these are said in the bar beside it; without one, here in the page.
+    var pressable = !choice.confirmed && choice.new_card !== true && !ui.cardPickerOpen;
+    if (!pressable) append(card, gone);
+    // Before the tap nothing is explained: the card row and the button say it (owner, 2026-12-23).
+    if (choice.confirmed) {
+      append(card, el('p', 'muted', "Next, confirm with Face ID or fingerprint on our payment partner's secure page."));
+    }
     var rows = el('dl', 'rows');
     var row = el('div', 'row card-row');
     var value = el('dd');
-    append(value, el('span', 'card-row-label', wantsNew ? 'A new card' : current ? cardLabel(current) : 'Your saved card'));
+    var named = wantsNew ? 'A new card' : current ? cardLabel(current) : 'Your saved card';
+    append(value, el('span', 'card-row-label', named));
     var added = wantsNew ? "You'll add it on the secure page" : !choice.confirmed && current && cardAdded(current);
     if (added) append(value, el('span', 'fine card-row-added', added));
     append(row, el('dt', null, 'Pay with'), value);
@@ -1003,8 +1093,12 @@
       row.appendChild(change);
     }
     // While the picker is open it IS the card line: the row comes back when a card is picked.
-    if (!withheld && (!ui.cardPickerOpen || choice.confirmed)) append(card, append(rows, row));
+    if (!withheld && (!ui.cardPickerOpen || choice.confirmed)) {
+      append(card, append(rows, row));
+      ui.payRow = row;
+    }
     append(card, shipToBlock(view));
+    if (!pressable) append(card, addressSays());
     if (choice.confirmed || choice.new_card === true) {
       var prep = el('div', 'waiting');
       append(prep, spinner(), el('p', 'waiting-text', choice.new_card === true
@@ -1016,22 +1110,22 @@
       card.appendChild(cardPicker(choice, current));
       return card;
     }
-    if (ui.cardMessage) {
-      var note = el('p', 'form-error', ui.cardMessage);
-      note.setAttribute('role', 'alert');
-      card.appendChild(note);
-    }
+    var says = [gone, addressSays(), ui.cardMessage ? alertLine(ui.cardMessage) : null];
     // The approval terms first: the card is part of what the buyer approves. Approve appears once they are accepted.
     if (choice.consent_pending) {
       // ONE tap: the terms, the card and (for a saved card) the approval popup, together.
       var picked = wantsNew ? { new_card: true } : { handle: current.handle };
       if (view.consent) {
         card.appendChild(consentBlock(view, {
+          card: named,
+          says: says,
           // A new card is only added here; its approval, with the amount, is a later step.
           label: wantsNew ? 'Agree and add card' : 'Agree and approve' + (quoted ? ' ' + quoted : ''),
           onTap: function (shown) { if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
+      } else {
+        says.forEach(function (node) { append(card, node); });
       }
       return card;
     }
@@ -1046,7 +1140,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(approve);
+    card.appendChild(dock(approve, named, says));
     return card;
   }
 
@@ -1991,8 +2085,12 @@
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.shipToDrawn = null;
+    ui.payRow = null;
+    ui.shipRow = null;
     append(app, summaryCard(view), stepCard(view), noticeEl(), inAppRow(view));
     footFor(view);
+    fitDock();
+    showChangedAddress();
   }
 
   // ---- in an agent's app: "Open in your browser" (a fallback) ---------------------------------------------------
