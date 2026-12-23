@@ -40,6 +40,10 @@
  *                                 with the address, and while the backend says they may be corrected (its `can_change_ship_to`,
  *                                 behind its flag of the same name) the page has "Change" there (POST /agenpas/api/p/:id/
  *                                 ship-to). Off: that route does not exist and the page is as before.
+ *   AGENPAS_CHAT_DELIVERY_ENABLED   default OFF, and only while AGENPAS_DELIVERY_CHANGE_ENABLED is in effect (a chat can hear an
+ *                                 address wrong; the buyer sees it and can change it). On, with links minted for the A2A rail:
+ *                                 the tool add_delivery_details is listed (mcp-server/src/deliveryDetailsTool.js), and the
+ *                                 purchase tools say the buyer may give their email and address in the chat or on the page.
  *   AGENPAS_BUYER_CANCEL_ENABLED  default OFF (inside AGENPAS_ENABLED). On: while the backend says the buyer may still end the
  *                                 purchase (its `can_cancel`, behind its flag of the same name), the page has "Cancel this
  *                                 purchase" (POST /agenpas/api/p/:id/cancel). Off: that route does not exist and the page and
@@ -134,6 +138,11 @@ function cardPicker(env = process.env) {
 /** The buyer's cancel: a purchase nothing was paid on can be ended from its page. */
 function buyerCancel(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_BUYER_CANCEL_ENABLED');
+}
+
+/** The chat may add the email and address to an open purchase: only while the buyer sees both and can change them there. */
+function chatDelivery(env = process.env) {
+  return deliveryChange(env) && on(env, 'AGENPAS_CHAT_DELIVERY_ENABLED');
 }
 
 /** The remembered browser (browserMemory.js): only where a saved card can be chosen. */
@@ -286,6 +295,7 @@ module.exports = {
   MIN_SECRET_CHARS,
   consentEnabled,
   deliveryChange,
+  chatDelivery,
   devFixturesAllowed,
   devFixturesEnabled,
   embedHostedPages,

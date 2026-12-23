@@ -27,6 +27,8 @@ const config = {
 };
 // The buyer page's address form: the page's own switch and the tool's.
 const formOn = { AGENPAS_COLLECT_SHIPPING: '1', AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED: '1' };
+// And the chat's way in, for a purchase that is already open: with all the buyer's page needs to show and change it.
+const chatOn = { ...formOn, AGENPAS_CARD_PICKER_ENABLED: '1', AGENPAS_SHIP_TO_ENABLED: '1', AGENPAS_DELIVERY_CHANGE_ENABLED: '1', AGENPAS_CHAT_DELIVERY_ENABLED: '1' };
 const item = { merchant_domain: 'shop.example', product_url: 'https://shop.example/products/item', variant_id: '111', quantity: 1 };
 const prepare = { ...item, market_country: 'US' };
 const start = {
@@ -108,6 +110,11 @@ test.before(async () => {
       } : {}),
     });
     if (url === purchases) return Response.json({ purchase_id: ap, rail: 'a2a', rail_state: 'opened' }, { status: 202 });
+    if (url === purchases + '/' + pp + '/delivery-details') {
+      if (refusal) return Response.json(refusal.body, { status: refusal.status });
+      return Response.json({ purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'routing', rail_state: 'opened', poll_after_seconds: 5,
+        detail: { id: ap }, delivery_details: 'added' });
+    }
     if (purchaseView && (url === purchases + '/' + ap || url === purchases + '/' + pp)) return Response.json(purchaseView);
     if (url === purchases + '/' + ap || url === purchases + '/' + pp) return Response.json({
       purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'needs_payment_method', poll_after_seconds: 5,
@@ -120,7 +127,7 @@ test.before(async () => {
 });
 
 test.beforeEach(() => { calls.length = 0; refusal = null; promotion = undefined; purchaseView = null;
-  for (const name of Object.keys(formOn)) delete process.env[name];
+  for (const name of Object.keys(chatOn)) delete process.env[name];
   Object.assign(process.env, config); });
 test.after(() => { app?.close(); test.mock.restoreAll(); process.env = originalEnv; });
 
@@ -517,8 +524,8 @@ test('every signed-in client can let the buyer enter their address on AgenPaz, o
   }));
 });
 
-test('with every optional sentence on, a signed-in start description still fits the 1,024 characters some model APIs allow', async () => {
-  Object.assign(process.env, formOn);
+for (const [way, dials] of [['the form', formOn], ['the form and the chat', chatOn]]) test(`with every optional sentence on (${way}), a signed-in start description still fits the 1,024 characters some model APIs allow`, async () => {
+  Object.assign(process.env, dials);
   process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '1';
   try {
     for (const id of clients) {
@@ -532,6 +539,68 @@ test('with every optional sentence on, a signed-in start description still fits 
   } finally {
     delete process.env.AGENPAZ_ORDER_TRACKING_ENABLED;
   }
+});
+
+test('with the chat switch on, every signed-in client is told of both ways, and can add what the buyer says to the open purchase', async () => {
+  const said = { order_id: pp, customer_email: start.customer_email, shipping_address: start.shipping_address };
+  const before = Object.fromEntries(await Promise.all(clients.map(async id => { return [id, JSON.stringify(await rpc(await sign(id)))]; })));
+  Object.assign(process.env, chatOn);
+  await Promise.all(clients.map(async id => {
+    const token = await sign(id);
+    const tools = await rpc(token);
+    assert.equal(before[id].includes('add_delivery_details'), false);
+    const tool = tools.find(t => t.name === 'add_delivery_details');
+    // Flat, as for start_purchase: some hosts drop a combined schema.
+    for (const word of ['oneOf', 'anyOf', 'allOf', 'not', 'if', 'dependentRequired']) assert.equal(tool.inputSchema[word], undefined, word);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ['customer_email', 'order_id', 'shipping_address']);
+    assert.deepEqual([tool.inputSchema.required, tool.inputSchema.additionalProperties, tool.annotations.destructiveHint, tool.annotations.idempotentHint],
+      [['order_id'], false, false, true]);
+    const { description, inputSchema: { properties } } = tools.find(t => t.name === 'start_purchase');
+    assert.match(description, /in chat or on AgenPaz: offer both/);
+    assert.match(description, /If they then give them in chat, use add_delivery_details/);
+    assert.equal(/do not ask for them in chat/.test(JSON.stringify(tools)), false);
+    assert.match(properties.collect_shipping.description, /if the buyer would rather enter/);
+
+    const out = await rpc(token, 'add_delivery_details', said);
+    assert.deepEqual([out.order_id, out.status, out.delivery_details], [pp, 'routing', 'added']);
+    const link = new URL(out.agenpas_url);
+    assert.equal(verifyLinkToken(link.hash.slice(3), {
+      aud: link.origin, secret: process.env.AGENPAS_LINK_SECRET, purchaseId: pp }).claims.agentId, 'agent_' + id);
+    const posts = calls.filter(c => c.method === 'POST' && c.headers['X-Pivota-Purchase-OAuth'] === token);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].headers['X-API-Key'], 'fixture-' + id);
+    assert.equal(posts[0].headers['X-Agent-User-JWT'], undefined);
+    assert.deepEqual(JSON.parse(posts[0].body), { buyer: { email: start.customer_email, shipping_address: {
+      firstName: 'Example', lastName: 'Buyer', phone: '+15550100', addressLine1: '1 Example St', city: 'Example', country: 'US' } } });
+    assert.equal(/buyer@example|1 Example St|15550100/.test(JSON.stringify(out)), false);
+  }));
+});
+
+test('the chat switch gives nobody more than their purchase grant: no grant, a paused rollout or another door is as before', async () => {
+  Object.assign(process.env, chatOn);
+  const said = { order_id: pp, customer_email: start.customer_email };
+  for (const changes of [{ client_id: 'mcpc_unknown' }, { scope: 'pivota.account' }]) {
+    const token = await sign('grok', changes);
+    assert.equal(JSON.stringify(await rpc(token)).includes('add_delivery_details'), false, JSON.stringify(changes));
+    assert.ok((await rpc(token, 'add_delivery_details', said)).error, JSON.stringify(changes));
+  }
+  process.env.MCP_AGENT_ROLLOUT_JSON = JSON.stringify(clients.map(id => ['agent_' + id, id === 'future' ? 'custom' : id, 'off', 600]));
+  const paused = await sign('claude');
+  assert.equal(JSON.stringify(await rpc(paused)).includes('add_delivery_details'), false);
+  const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + paused)
+    .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'add_delivery_details', arguments: said } });
+  assert.ok(res.status !== 200 || res.body.error || res.body.result?.isError, res.text);
+  assert.equal(calls.length, 0);
+});
+
+test('a refused delivery detail reaches the signed-in host in words: what is there stays, and where the buyer changes it', async () => {
+  Object.assign(process.env, chatOn);
+  refusal = { status: 409, body: { status: 'error', error: 'delivery_details_already_set', message: 'x' } };
+  const token = await sign('claude');
+  const { error } = await rpc(token, 'add_delivery_details', { order_id: pp, customer_email: start.customer_email });
+  assert.deepEqual([error.code, error.detail], ['OPERATION_NOT_ALLOWED', { reason: 'delivery_details_already_set' }]);
+  assert.match(error.message, /nothing was changed/);
+  assert.match(error.recovery, /correct them with Change/);
 });
 
 test('a host that sends every field, the unused ones as null or false, sends the same request', async () => {

@@ -99,7 +99,7 @@ async function doorReadFor({ doorReader, host, variantId, country, env }) {
   }
 }
 
-const PURCHASE_ADDRESS = {
+export const PURCHASE_ADDRESS = {
   type: "object",
   required: ["name", "phone", "address_line1", "city", "country"],
   additionalProperties: false,
@@ -211,6 +211,23 @@ export function withoutUnusedContact(args) {
   return out;
 }
 
+/** What is wrong with a given address (field + message); [] when fine. */
+export function addressArgumentProblems(address) {
+  const problems = [];
+  const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
+  if (!isPlainObject(address)) return [{ field: "shipping_address", message: "must be an object" }];
+  for (const field of PURCHASE_ADDRESS.required) {
+    need(`shipping_address.${field}`, nonEmpty(address[field]), "is required");
+  }
+  for (const field of ["address_line2", "state", "postal_code"]) {
+    need(`shipping_address.${field}`, address[field] === undefined || typeof address[field] === "string", "must be a string");
+  }
+  // The rail needs a given name AND a family name (it refuses an address without one): ask now, by name.
+  need("shipping_address.name", !nonEmpty(address.name) || /\S\s+\S/.test(address.name.trim()), "must be the recipient's full name (given and family name)");
+  need("shipping_address.country", !nonEmpty(address.country) || /^[A-Za-z]{2}$/.test(address.country.trim()), "must be two letters");
+  return problems;
+}
+
 const FORM_INSTEAD = "is required, or set collect_shipping to true and omit customer_email and shipping_address: the buyer then enters them on the AgenPaz page";
 
 /** The semantic checks the JSON schema cannot express. Returns problems (field + message); [] when fine.
@@ -236,17 +253,7 @@ export function startPurchaseArgumentProblems(args, hosted = false, formOffered 
   const address = args.shipping_address;
   need("shipping_address", usesHostedShipping(args) || isPlainObject(address),
     formOffered && usesProductLink(args) && address === undefined ? FORM_INSTEAD : "is required");
-  if (isPlainObject(address)) {
-    for (const field of PURCHASE_ADDRESS.required) {
-      need(`shipping_address.${field}`, nonEmpty(address[field]), "is required");
-    }
-    for (const field of ["address_line2", "state", "postal_code"]) {
-      need(`shipping_address.${field}`, address[field] === undefined || typeof address[field] === "string", "must be a string");
-    }
-    // The rail needs a given name AND a family name (it refuses an address without one): ask now, by name.
-    need("shipping_address.name", !nonEmpty(address.name) || /\S\s+\S/.test(address.name.trim()), "must be the recipient's full name (given and family name)");
-    need("shipping_address.country", !nonEmpty(address.country) || /^[A-Za-z]{2}$/.test(address.country.trim()), "must be two letters");
-  }
+  if (isPlainObject(address)) problems.push(...addressArgumentProblems(address));
   const rail = isPlainObject(args.payment_preference) ? args.payment_preference.rail : undefined;
   need("payment_preference.rail", rail === undefined || rail === "reap" || rail === "a2a" || rail === "shop_pay",
     startPurchasePaymentMethodEnabled() ? "is not supported; omit payment_preference" : "must be reap, a2a or shop_pay");
