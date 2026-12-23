@@ -38,6 +38,50 @@ test('a store domain is a bare host name or it is left out', () => {
   }
 });
 
+const SUPPORT = Object.freeze({ email: 'help@shop.example', page_url: 'https://shop.example/policies/contact-information', source: 'store_page', checked_at: '2026-12-23T01:02:03Z' });
+const contactOf = (over, domain = 'shop.example') => storeAfterSales(domain, { ...SUPPORT, ...over }).contact;
+
+test('a store contact is passed on field by field, and changes only the words that say how to reach the store', () => {
+  const plain = storeAfterSales('shop.example');
+  const said = storeAfterSales('shop.example', { ...SUPPORT, phone: '+1 555 0100', note: 'call me', reviewed_by: 'someone' });
+  assert.deepEqual(said, { handled_by: 'store', store_domain: 'shop.example', contact: { ...SUPPORT }, message: said.message });
+  assert.match(said.message, /handled by the store that sold it, not by Pivota.*contact details given here.*order number/);
+  assert.doesNotMatch(said.message, NO_EFFECT);
+  assert.deepEqual(restartInstructions(said.message), []);
+  assert.doesNotMatch(said.message, /https?:|www\.|@/);
+  for (const nothing of [undefined, null, {}, [], 'help@shop.example', [SUPPORT]]) assert.deepEqual(storeAfterSales('shop.example', nothing), plain);
+  assert.deepEqual(contactOf({ email: undefined }), { page_url: SUPPORT.page_url, source: 'store_page', checked_at: SUPPORT.checked_at });
+  assert.deepEqual(contactOf({ page_url: undefined }), { email: SUPPORT.email, source: 'store_page', checked_at: SUPPORT.checked_at });
+  assert.equal(contactOf({ source: 'merchant' }).source, 'merchant');
+  // Any address the store publishes may be given: at a mail provider, at another company, under any mailbox name.
+  for (const email of ['the.shop+orders@mailprovider.example', 'care@parent-company.example', 'hello2_you@mail.shop.example']) assert.equal(contactOf({ email }).email, email);
+});
+
+test('a store contact that is not what it should be is left out, never repaired', () => {
+  for (const email of ['', 7, 'help', 'help@shop', '@shop.example', 'a b@shop.example', 'help@shop.example ', 'help@shop.example\n', 'Help <help@shop.example>', 'help@shop.example?subject=x',
+    'mailto:help@shop.example', 'a..b@shop.example', 'help@shop..example', 'help@10.0.0.1', `${'a'.repeat(65)}@shop.example`, `help@${'a.'.repeat(130)}example`]) {
+    const got = contactOf({ email });
+    assert.equal(Object.hasOwn(got, 'email'), false, String(email));
+    assert.equal(got.page_url, SUPPORT.page_url);
+    assert.equal(contactOf({ email, page_url: undefined }), undefined);
+  }
+  for (const page_url of ['', 7, 'shop.example/pages/contact', 'http://shop.example/pages/contact', 'https://other.example/pages/contact', 'https://shop.example.other.example/pages/contact',
+    'https://notshop.example/pages/contact', 'https://pay.shop.example/pages/contact', 'https://u:p@shop.example/pages/contact', 'https://shop.example:8443/pages/contact', 'https://shop.example/pages/contact?x=1',
+    'https://shop.example/pages/contact#x', 'https://shop.example/pages/../contact', 'https://shop.example/', 'https://shop.example', 'https://shop.example/%2e%2e/contact', 'HTTPS://shop.example/pages/contact',
+    'https://shop.example/pages/contact ', 'javascript:alert(1)', `https://shop.example/${'a'.repeat(201)}`]) {
+    const got = contactOf({ page_url });
+    assert.equal(Object.hasOwn(got, 'page_url'), false, String(page_url));
+    assert.equal(got.email, SUPPORT.email);
+  }
+  for (const over of [{ source: undefined }, { source: 'guess' }, { checked_at: undefined }, { checked_at: 'yesterday' }, { checked_at: '2026-13-41T01:02:03Z' }, { checked_at: '2026-12-23' }, { checked_at: '2026-02-31T01:02:03Z' }, { checked_at: 1 }]) {
+    assert.equal(contactOf(over), undefined, JSON.stringify(over));
+  }
+  // www and the bare domain are one store; and with no store to name there is no contact either.
+  assert.equal(contactOf({ page_url: 'https://www.shop.example/pages/contact' }).page_url, 'https://www.shop.example/pages/contact');
+  assert.equal(contactOf({}, 'www.shop.example').page_url, SUPPORT.page_url);
+  for (const domain of [null, 'https://shop.example', 'localhost']) assert.equal(contactOf({}, domain), undefined);
+});
+
 async function refused(promise) {
   try { await promise; } catch (err) { assert.ok(err instanceof PivotaCommerceError, String(err)); return err; }
   return assert.fail('expected a refusal');

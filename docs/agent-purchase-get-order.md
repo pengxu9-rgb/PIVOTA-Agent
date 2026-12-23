@@ -39,6 +39,18 @@ Fields:
   observed there. `start_purchase` answers never carry it. A leftover `request_after_sales` call is refused in the same
   words whatever id it names and whoever asks, not as retriable, with nothing read or sent (`OPERATION_NOT_ALLOWED` /
   `after_sales_handled_by_store`).
+- `after_sales.contact`: only while `AGENT_STORE_SUPPORT_CONTACT_ENABLED=1` (gateway, off by default, read per call) and
+  only on a completed rail purchase. How to reach that store, copied from the backend's `store_support`: `email` and/or
+  `page_url`, with `source` (`store_page`, or `merchant`) and `checked_at` (UTC). The backend decides which address may be
+  given and stops sending one it has not seen for 30 days. The gateway holds the shape: a plain email address (on any
+  domain: a store may publish one at a mail provider), an https page on the store's own host, nothing else. Anything in doubt is left out; with nothing to give the key is absent and
+  the block reads as above. It is for the agent's answer to the buyer, never for an AgenPaz page.
+
+  **Release order.** A gateway without this code hands the raw `store_support` object to the agent, so this code is live
+  first, wherever the backend may send it (the sandbox too): backend migration 343, backend code, this gateway code with
+  its switch off, saved contacts and the by-hand look at them, the backend's `STORE_SUPPORT_CONTACT_READ_ENABLED`, then
+  `AGENT_STORE_SUPPORT_CONTACT_ENABLED` here, then the partner docs. **Undo:** turn the backend switch off before the
+  gateway goes back to a version without this code.
 
 ## Errors
 

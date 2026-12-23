@@ -58,13 +58,50 @@ function recoveryOf(error) {
 // A bare host name: no scheme, port, path or query, so an answer never carries a link the store did not give us.
 const STORE_DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/i;
 
-/** get_order's `after_sales`: who handles a return or refund, and the store's domain when we hold one. */
-function storeAfterSales(storeDomain) {
+const HOW_TO_REACH_WITH_CONTACT = "using the contact details given here or those in the store's order confirmation email";
+
+// How the store can be reached, as the backend read it from the store's own public pages (`store_support` on the
+// purchase read). The backend decides WHICH address may be given and for how long; here only the shape is held, field by
+// field, so nothing else in that object can reach an agent. A page is given only on the host of the store that sold the
+// order. Any doubt leaves the field out, and no usable field leaves the contact out: the words then stand on their own.
+const CONTACT_SOURCES = new Set(['store_page', 'merchant']);
+const CONTACT_EMAIL = /^(?=.{6,254}$)[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9_])?@((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])$/i;
+const CONTACT_PATH = /^\/[A-Za-z0-9_/-]{1,200}$/;
+const UTC_INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+// A real moment, spelled the one way the backend spells it: 31 February parses, but does not come back the same.
+const isInstant = (value) => typeof value === 'string' && UTC_INSTANT.test(value) && !Number.isNaN(Date.parse(value))
+  && new Date(value).toISOString() === value.replace('Z', '.000Z');
+const bareHost = (host) => host.toLowerCase().replace(/^www\./, '');
+
+function contactPage(value, storeDomain) {
+  if (typeof value !== 'string') return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  // Rebuilt from host and path alone: no other scheme, port, sign-in, query, fragment or re-spelled path equals it.
+  return value === `https://${url.hostname}${url.pathname}` && CONTACT_PATH.test(url.pathname) && bareHost(url.hostname) === bareHost(storeDomain) ? value : null;
+}
+
+function storeContact(raw, storeDomain) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!CONTACT_SOURCES.has(raw.source) || !isInstant(raw.checked_at)) return null;
+  const email = typeof raw.email === 'string' && CONTACT_EMAIL.test(raw.email) && !raw.email.includes('..') ? raw.email : null;
+  const page = contactPage(raw.page_url, storeDomain);
+  if (!email && !page) return null;
+  return { ...(email ? { email } : {}), ...(page ? { page_url: page } : {}), source: raw.source, checked_at: raw.checked_at };
+}
+
+/**
+ * get_order's `after_sales`: who handles a return or refund, the store's domain when we hold one, and how to reach that
+ * store when `support` (the backend's `store_support`) says so. No contact without a store to name.
+ */
+function storeAfterSales(storeDomain, support) {
   const known = typeof storeDomain === 'string' && STORE_DOMAIN.test(storeDomain);
+  const contact = known ? storeContact(support, storeDomain) : null;
   return {
     handled_by: 'store',
     ...(known ? { store_domain: storeDomain.toLowerCase() } : {}),
-    message: `Returns, refunds, exchanges and other problems with this order are handled by the store that sold it, not by Pivota. The buyer contacts the store directly, ${HOW_TO_REACH}, and gives the order number from that email.`,
+    ...(contact ? { contact } : {}),
+    message: `Returns, refunds, exchanges and other problems with this order are handled by the store that sold it, not by Pivota. The buyer contacts the store directly, ${contact ? HOW_TO_REACH_WITH_CONTACT : HOW_TO_REACH}, and gives the order number from that email.`,
   };
 }
 

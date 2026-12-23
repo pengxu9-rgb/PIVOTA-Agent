@@ -1,0 +1,520 @@
+{
+  "generated_from": "pivota-backend 3649667fe (migration 343, before its merge), driven through main.app on a throwaway sqlite database by a one-off recorder: GET /agent/v2/commerce/purchases/{id} for one completed ledger row on each payment route, with STORE_SUPPORT_CONTACT_READ_ENABLED=on, a contact saved by db.store_support_contacts.save_read, and AGENPAZ_ORDER_TRACKING_ENABLED off and (_tracking) on. `both`, `email_only`, `page_only`, `mail_provider` (an address on another domain) and `none` say what was saved. Per-response 'metadata' (timestamp, request id) removed. All values are placeholders.",
+  "completed": {
+    "a2a.both": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_bb967557728241589903702a",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_7e581d27b362464ebd8c3175",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:47+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_7e581d27b362464ebd8c3175",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:47+00:00",
+          "updated_at": "2026-12-23T01:59:47+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "store_support": {
+          "email": "help@merchant.example",
+          "page_url": "https://merchant.example/policies/contact-information",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:47Z"
+        }
+      }
+    },
+    "a2a_tracking.both": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_75f2bb5256834dea9c78e32e",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_a990822bdafe446385bf42f2",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:48+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_a990822bdafe446385bf42f2",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:48+00:00",
+          "updated_at": "2026-12-23T01:59:48+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "tracking": {
+          "coverage": "receipt_only",
+          "order_state": "placed",
+          "delivery_summary": "unknown",
+          "packages": []
+        },
+        "store_support": {
+          "email": "help@merchant.example",
+          "page_url": "https://merchant.example/policies/contact-information",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:48Z"
+        }
+      }
+    },
+    "reap.both": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_85e66a04a37d49ba97b1ace9",
+        "rail": "reap",
+        "executor": "rail_managed",
+        "rail_purchase_id": "rp_24fbee3192c643bf9b0ed196",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:48+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4250,
+          "quoted_total_minor": null,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "tax_included": null,
+          "discount_minor": null
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "rp_24fbee3192c643bf9b0ed196",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": "pk_1",
+          "variant_key": null,
+          "product_name": "Placeholder Serum",
+          "variant_title": null,
+          "brand": null,
+          "category": null,
+          "quantity": 1,
+          "reap_quote_expires_at": null,
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "offer_code": null,
+          "offer_code_outcome": null,
+          "created_at": "2026-12-23T01:59:48+00:00",
+          "updated_at": "2026-12-23T01:59:48+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4250,
+            "quoted_total_minor": null,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "tax_included": null,
+            "discount_minor": null
+          },
+          "poll_after_seconds": null,
+          "checkout_dispatch_state": "not_dispatched",
+          "contact_reentry_required": false
+        },
+        "store_support": {
+          "email": "help@merchant.example",
+          "page_url": "https://merchant.example/policies/contact-information",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:48Z"
+        }
+      }
+    },
+    "reap_tracking.both": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_b971e63bdd0d4b0dbdd38115",
+        "rail": "reap",
+        "executor": "rail_managed",
+        "rail_purchase_id": "rp_19f7f92719a3432b9abb470a",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:49+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4250,
+          "quoted_total_minor": null,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "tax_included": null,
+          "discount_minor": null
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "rp_19f7f92719a3432b9abb470a",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": "pk_1",
+          "variant_key": null,
+          "product_name": "Placeholder Serum",
+          "variant_title": null,
+          "brand": null,
+          "category": null,
+          "quantity": 1,
+          "reap_quote_expires_at": null,
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "offer_code": null,
+          "offer_code_outcome": null,
+          "created_at": "2026-12-23T01:59:49+00:00",
+          "updated_at": "2026-12-23T01:59:49+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4250,
+            "quoted_total_minor": null,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "tax_included": null,
+            "discount_minor": null
+          },
+          "poll_after_seconds": null,
+          "checkout_dispatch_state": "not_dispatched",
+          "contact_reentry_required": false
+        },
+        "store_support": {
+          "email": "help@merchant.example",
+          "page_url": "https://merchant.example/policies/contact-information",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:49Z"
+        }
+      }
+    },
+    "a2a.email_only": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_bab19568e4de468da83806fc",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_975788b1d73f430c867aeaa0",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:49+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_975788b1d73f430c867aeaa0",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:49+00:00",
+          "updated_at": "2026-12-23T01:59:49+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "store_support": {
+          "email": "help@merchant.example",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:49Z"
+        }
+      }
+    },
+    "a2a.page_only": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_bf230f46382d452583518137",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_bdaf129d67234905bc304458",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:52+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_bdaf129d67234905bc304458",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:52+00:00",
+          "updated_at": "2026-12-23T01:59:52+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "store_support": {
+          "page_url": "https://merchant.example/policies/contact-information",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:52Z"
+        }
+      }
+    },
+    "a2a.mail_provider": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_7cf149e80fe94bca985a62bd",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_3b9a4f24276e495c85b0d5eb",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:54+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_3b9a4f24276e495c85b0d5eb",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:54+00:00",
+          "updated_at": "2026-12-23T01:59:54+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "store_support": {
+          "email": "merchant.shop@mailprovider.example",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:54Z"
+        }
+      }
+    },
+    "a2a.none": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_ec97a590df414618b5292119",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_c59ff0a0fc1943f68e4a76fb",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:56+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_c59ff0a0fc1943f68e4a76fb",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:56+00:00",
+          "updated_at": "2026-12-23T01:59:56+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        }
+      }
+    }
+  }
+}

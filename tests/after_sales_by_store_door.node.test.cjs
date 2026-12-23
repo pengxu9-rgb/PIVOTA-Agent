@@ -11,9 +11,9 @@
 // Real: both doors, api-key introspection (two partners), the strict kernel (in-memory stores), the tool surface, the
 // executor and the purchase read client. Stubbed: the network edges (nock).
 //
-// THE BACKEND'S ANSWERS ARE RECORDED (tests/fixtures/backend_after_sales.backend.json and
-// backend_get_order_unified.backend.json, see their `generated_from`). Where a test needs a state neither recorded, it
-// changes the named fields of a recorded body and says so.
+// THE BACKEND'S ANSWERS ARE RECORDED (tests/fixtures/backend_after_sales.backend.json, backend_get_order_unified.backend.json
+// and, with the store's contact, backend_store_support.backend.json; see their `generated_from`). Where a test needs a
+// state none of them recorded, it changes the named fields of a recorded body and says so.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -39,6 +39,7 @@ let BUYER_JWT = null;
 
 const read = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8'));
 const { completed: COMPLETED } = read('backend_after_sales.backend.json');
+const { completed: WITH_SUPPORT } = read('backend_store_support.backend.json');
 const { order_read: ORDER_READ, purchase_read: PURCHASE_READ, handoff_read: HANDOFF } = read('backend_get_order_unified.backend.json');
 const ORDER_ID = ORDER_READ.order.body.order.order_id;
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -273,6 +274,54 @@ test('start_purchase: a replay of a completed purchase never carries after_sales
     const answer = () => ({ ...clone(body), order_id: body.purchase_id, status: body.state });
     assert.equal(Object.hasOwn(partnerPurchaseAnswer(answer()), 'after_sales'), false);
     assert.equal(partnerPurchaseAnswer(answer(), { orderRead: true }).after_sales.handled_by, 'store');
+  }
+});
+
+// Each recorded answer, asked with the gateway's switch off, then on. What was saved in the backend is in its name.
+for (const [name, recorded] of Object.entries(WITH_SUPPORT)) {
+  test(`get_order: the store's support contact on a completed purchase (${name}), only while its switch is on`, async () => {
+    if (name.includes('_tracking')) process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '1';
+    try {
+      const { store_support: support, ...unsupported } = recorded.body;
+      assert.equal(support === undefined, name.endsWith('.none'));
+      let now = { ...recorded, body: unsupported };
+      backend(() => now);
+      const ask = () => tool('get_order', { order_id: recorded.body.purchase_id });
+      const before = await ask();
+      assert.equal(before.body.after_sales.store_domain, 'merchant.example', before.raw);
+      now = recorded;
+      for (const off of [undefined, '0', 'true']) {
+        if (off === undefined) delete process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED; else process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED = off;
+        assert.equal((await ask()).raw, before.raw, `off (${off}): not one byte differs`);
+      }
+      process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED = '1';
+      const on = await ask();
+      // Everything the backend sent is given, as it was sent.
+      assert.deepEqual(on.body.after_sales.contact, support);
+      assert.deepEqual(on.body.after_sales, answers().storeAfterSales('merchant.example', support));
+      assert.doesNotMatch(on.raw, /store_support/);
+      assert.doesNotMatch(on.raw, PROVIDER);
+      const { after_sales: _on, ...rest } = on.body;
+      const { after_sales: _before, ...restBefore } = before.body;
+      assert.deepEqual(rest, restBefore, 'nothing else in the answer moves');
+      if (!support) assert.equal(on.raw, before.raw);
+    } finally {
+      delete process.env.AGENPAZ_ORDER_TRACKING_ENABLED;
+      delete process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED;
+    }
+  });
+}
+
+test('a store contact never leaves on any other purchase answer, whatever the backend sends', async () => {
+  const { partnerPurchaseAnswer } = await import('../mcp-server/src/commerceToolSurface.js');
+  process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED = '1';
+  try {
+    const answer = (over = {}) => ({ ...clone(WITH_SUPPORT['a2a.both'].body), order_id: WITH_SUPPORT['a2a.both'].body.purchase_id, status: 'completed', ...over });
+    const cases = { 'start_purchase replay': [answer()], 'a held read': [answer({ reconciliation_required: true })], 'held, read by get_order': [answer({ reconciliation_required: true }), { orderRead: true }],
+      'under way': [answer({ state: 'placing', status: 'placing' }), { orderRead: true }], failed: [answer({ state: 'failed', status: 'failed' }), { orderRead: true }] };
+    for (const [label, args] of Object.entries(cases)) assert.doesNotMatch(JSON.stringify(partnerPurchaseAnswer(...args)), /store_support|help@merchant|contact-information/, label);
+  } finally {
+    delete process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED;
   }
 });
 
