@@ -51,8 +51,21 @@
  *   409 card_choice_closed / card_choice_unavailable / any other 409 -> closed (nothing to choose here any more)
  *   404 -> not that agent's
  *
- * Outcomes: accepted {purchase} | stale | consent_required | busy | new_card_added | closed {code} | not_found |
- * unavailable {code}.
+ *   409 ship_to_changed -> the read's `ship_to_ref`, sent with {handle} and {new_card} whenever the read has one, is not
+ *                          of the email and address the purchase holds now
+ *
+ * Outcomes: accepted {purchase} | stale | consent_required | busy | new_card_added | ship_to_changed | closed {code} |
+ * not_found | unavailable {code}.
+ *
+ * THE CHANGE OF THE EMAIL AND ADDRESS (docs/agenpas.md, "Ship to"), same authentication:
+ *
+ *   POST {PIVOTA_API_BASE}/agent/internal/commerce/purchases/{purchase_id}/ship-to
+ *     body: the address write's, and the read's `ship_to_ref`; the phone may be left out (the stored one stays)
+ *   200 -> the unified view (these exact details again too)       422 -> {field_errors: {field: code}}
+ *   409 ship_to_changed -> as above   409 purchase_busy -> the same again in a moment   any other 409 -> closed
+ *
+ * Outcomes: accepted {purchase} | invalid {field_errors} | ship_to_changed | busy | closed {code} | not_found |
+ * unavailable {code}. Never logged, as for the address write.
  *
  * THE BUYER'S CANCEL (docs/agenpas.md, "Cancel"), same authentication:
  *
@@ -252,8 +265,8 @@ function createBackendPurchaseReader(deps = {}) {
   }
 
   /** The card the buyer approves with (a handle), `{ newCard: true }` for "Add a new card", or `{ savedCard: true }` for the way
-   * back from it. */
-  async function submitCardChoice(claims, handle) {
+   * back from it. `shipToRef`: the read's own name for the email and address the buyer approves beside. */
+  async function submitCardChoice(claims, handle, shipToRef = null) {
     const purchaseId = claims && claims.purchaseId;
     if (typeof purchaseId !== 'string' || !PURCHASE_ID_RE.test(purchaseId)) return { kind: 'not_found' };
     let key = '';
@@ -280,9 +293,12 @@ function createBackendPurchaseReader(deps = {}) {
           Accept: 'application/json',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(handle && typeof handle === 'object'
-          ? { ...(handle.newCard === true ? { new_card: true } : {}), ...(handle.savedCard === true ? { saved_card: true } : {}) }
-          : { handle }),
+        body: JSON.stringify({
+          ...(handle && typeof handle === 'object'
+            ? { ...(handle.newCard === true ? { new_card: true } : {}), ...(handle.savedCard === true ? { saved_card: true } : {}) }
+            : { handle }),
+          ...(shipToRef ? { ship_to_ref: shipToRef } : {}),
+        }),
         signal: controller.signal,
         redirect: 'error',
       });
@@ -316,7 +332,7 @@ function createBackendPurchaseReader(deps = {}) {
         log('info', { op: 'card_choice', outcome: 'consent_required', http_status: status });
         return { kind: 'consent_required' };
       }
-      if (reason === 'purchase_busy' || reason === 'new_card_added') {
+      if (reason === 'purchase_busy' || reason === 'new_card_added' || reason === 'ship_to_changed') {
         const kind = reason === 'purchase_busy' ? 'busy' : reason;
         log('info', { op: 'card_choice', outcome: kind, http_status: status });
         return { kind };
@@ -331,6 +347,74 @@ function createBackendPurchaseReader(deps = {}) {
     }
     const code = status === 200 ? 'malformed' : `http_${Number.isFinite(status) ? status : 'unknown'}`;
     log('warn', { op: 'card_choice', outcome: 'unavailable', code, http_status: status });
+    return { kind: 'unavailable', code };
+  }
+
+  /** The buyer's corrected email and address, in place of the ones `shipToRef` names. Safe to send again. */
+  async function changeShipTo(claims, address, shipToRef) {
+    const purchaseId = claims && claims.purchaseId;
+    if (typeof purchaseId !== 'string' || !PURCHASE_ID_RE.test(purchaseId)) return { kind: 'not_found' };
+    let key = '';
+    try {
+      key = String(internalKey() || '').trim();
+    } catch {
+      key = '';
+    }
+    if (!baseUrl || !key || typeof fetchImpl !== 'function') {
+      log('warn', { op: 'ship_to', outcome: 'unavailable', code: 'unconfigured' });
+      return { kind: 'unavailable', code: 'unconfigured' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let status;
+    let body;
+    try {
+      const res = await fetchImpl(`${baseUrl}${INTERNAL_PURCHASES_PATH}/${purchaseId}/ship-to`, {
+        method: 'POST',
+        headers: {
+          'X-Internal-Key': key,
+          'X-Agenpas-Agent-Id': claims.agentId,
+          'X-Agenpas-Agent-User-Ref': claims.userRef,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...address, ship_to_ref: shipToRef }),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      status = Number(res && res.status);
+      const text = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      body = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
+    } catch (err) {
+      const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
+      log('warn', { op: 'ship_to', outcome: 'unavailable', code });
+      return { kind: 'unavailable', code };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (status === 200 && isPlainObject(body) && typeof body.state === 'string'
+      && (body.purchase_id === purchaseId || body.rail_purchase_id === purchaseId)) {
+      log('info', { op: 'ship_to', outcome: 'accepted', http_status: status });
+      return { kind: 'accepted', purchase: body };
+    }
+    if (status === 422) {
+      const raw = isPlainObject(body) ? (body.field_errors || (isPlainObject(body.detail) ? body.detail.field_errors : null)) : null;
+      log('info', { op: 'ship_to', outcome: 'invalid', http_status: status });
+      return { kind: 'invalid', field_errors: sanitizeFieldErrors(raw) };
+    }
+    if (status === 409) {
+      const reason = reasonOf(body);
+      const code = typeof reason === 'string' && /^[a-z_]{1,48}$/.test(reason) ? reason : 'unnamed';
+      const kind = code === 'purchase_busy' ? 'busy' : code === 'ship_to_changed' ? code : 'closed';
+      log('info', { op: 'ship_to', outcome: kind, code, http_status: status });
+      return kind === 'closed' ? { kind, code } : { kind };
+    }
+    if (status === 404) {
+      log('info', { op: 'ship_to', outcome: 'not_found', http_status: status });
+      return { kind: 'not_found' };
+    }
+    const code = status === 200 ? 'malformed' : `http_${Number.isFinite(status) ? status : 'unknown'}`;
+    log('warn', { op: 'ship_to', outcome: 'unavailable', code, http_status: status });
     return { kind: 'unavailable', code };
   }
 
@@ -396,7 +480,7 @@ function createBackendPurchaseReader(deps = {}) {
     return { kind: 'unavailable', code };
   }
 
-  return Object.freeze({ read, submitShippingAddress, submitCardChoice, cancelPurchase });
+  return Object.freeze({ read, submitShippingAddress, submitCardChoice, changeShipTo, cancelPurchase });
 }
 
 /*
