@@ -20789,6 +20789,26 @@ function scoreCreatorHumanApparelExternalSeedProduct({
   };
 }
 
+// Which rows of the ranked list a page is cut from. The agent doors ask with `page_size`, most other callers with `limit`. Read from
+// `limit` alone, page 2 of 10 began at row 21: rows 11 to 20 were on no page, and a list of 11 to 19 had an empty page 2.
+// The size is read in the order in which the answer is cut to it (enforceFindProductsMultiRequestedPageSize).
+// `safeLimit` is what the rules that order the first products look at: from `limit` alone, so that `page_size` never changes the order.
+// The first page hands on as many rows as before, 20 without `limit`, and is cut to its size when it is sent.
+function readSearchPage(search = {}) {
+  const sizeOf = (value) => Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(value || 20) || 20)));
+  const safeLimit = sizeOf(search.limit);
+  const pageSize = sizeOf(search.page_size || search.pageSize || search.limit);
+  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
+  const safeOffset = Math.max(
+    0,
+    Number.isFinite(Number(search.offset))
+      ? Math.floor(Number(search.offset))
+      : (safePage - 1) * pageSize,
+  );
+  const rowsEnd = safeOffset + (safeOffset === 0 ? Math.max(pageSize, safeLimit) : pageSize);
+  return { pageSize, safeLimit, safePage, safeOffset, rowsEnd };
+}
+
 async function searchCreatorHumanApparelExternalSeedProductsDirect({
   search = {},
   metadata = {},
@@ -20799,14 +20819,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
   const queryText = extractSearchQueryText(search);
   if (!String(queryText || '').trim()) return null;
 
-  const safeLimit = Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(search.limit || 20) || 20)));
-  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
-  const safeOffset = Math.max(
-    0,
-    Number.isFinite(Number(search.offset))
-      ? Math.floor(Number(search.offset))
-      : (safePage - 1) * safeLimit,
-  );
+  const { safeLimit, safePage, safeOffset, rowsEnd } = readSearchPage(search);
   const inStockOnly = parseQueryBoolean(search.in_stock_only ?? search.inStockOnly) === true;
   // servedMarkets(), not primaryMarket(). These lanes take no request override, so the
   // deployment's list is the entire answer here and taking its head discards the rest.
@@ -20873,7 +20886,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
       return String(right.product?.title || '').localeCompare(String(left.product?.title || ''));
     });
   const rankedProducts = scored.map((item) => item.product);
-  const pagedProducts = rankedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const pagedProducts = rankedProducts.slice(safeOffset, rowsEnd);
 
   return {
     status: 'success',
@@ -24172,15 +24185,8 @@ async function searchBeautyExternalSeedProductsMainline({
   const searchQualityContractApplied = isBeautySearchQualityContractApplied(searchQualityContract);
   const searchQualityEnforced =
     searchQualityContractApplied && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce';
-  const safeLimit = Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(search.limit || 20) || 20)));
-  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
-  const safeOffset = Math.max(
-    0,
-    Number.isFinite(Number(search.offset))
-      ? Math.floor(Number(search.offset))
-      : (safePage - 1) * safeLimit,
-  );
-  if (safeOffset + safeLimit > 200) {
+  const { pageSize, safeLimit, safePage, safeOffset, rowsEnd } = readSearchPage(search);
+  if (safeOffset + pageSize > 200) {
     throw Object.assign(new Error('The primary search result window is limited to 200 items.'), {
       code: 'PRIMARY_SEARCH_WINDOW_EXCEEDED', status: 400,
     });
@@ -24627,7 +24633,7 @@ async function searchBeautyExternalSeedProductsMainline({
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
   const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
-  const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const pagedProducts = balancedProducts.slice(safeOffset, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
@@ -24677,8 +24683,8 @@ async function searchBeautyExternalSeedProductsMainline({
         : null,
       display_rank: balancedIdx >= 0 ? balancedIdx + 1 : null,
       total_ranked: balancedProducts.length,
-      in_visible_page: balancedIdx >= 0 && balancedIdx >= safeOffset && balancedIdx < safeOffset + safeLimit,
-      page_size: safeLimit,
+      in_visible_page: balancedIdx >= 0 && balancedIdx >= safeOffset && balancedIdx < safeOffset + pageSize,
+      page_size: pageSize,
     };
   }
 

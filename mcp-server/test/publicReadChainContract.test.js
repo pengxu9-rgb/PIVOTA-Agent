@@ -80,17 +80,74 @@ test("upstream is asked for the over-fetch ceiling, not the caller's page_size",
   );
 });
 
-test("over-fetch is NOT applied past page 1 — it would relocate the caller's window", async () => {
-  // page 2 of size 10 means rows 11-20. Over-fetching to size 20 while leaving page=2 would ask upstream for
-  // rows 21-40 and silently skip ten products.
+// An upstream that pages as the search does: `page` in units of `page_size`, at most 200 rows deep.
+function pagingExecutor(products, seen = []) {
+  return {
+    async execute(_op, params) {
+      const { page = 1, page_size: size = 20 } = params.payload.search;
+      seen.push([page, size]);
+      if (page * size > 200) throw new Error("window exceeded");
+      return { products: products.slice((page - 1) * size, page * size), total: products.length, page };
+    },
+  };
+}
+const idsOf = (out) => out.products.map((p) => p.product_id);
+
+test("a later page begins after the last product shown on the one before it", async () => {
+  // Rows 2, 3 and 12 are dead: page 1 of 10 is filled up to row 12, and row 13 is the last one it shows. Asked by its number, page 2
+  // would begin at row 11 and show rows 11 and 13 again.
+  const dead = new Set([2, 3, 12]);
+  const rows = Array.from({ length: 37 }, (_, i) => row(`sig_${dead.has(i + 1) ? "dead" : "live"}_${i + 1}`));
+  const shown = rows.map((r) => r.product_id).filter((id) => id.startsWith("sig_live"));
   const seen = [];
-  const surface = createPublicReadToolSurface(
-    executorReturning([row("sig_live_a")], { onCall: (_op, params) => seen.push(params) }),
-    { filterChainResolvableRows: filterLiveOnly },
-  );
-  await surface.callTool("search_catalog", { query: "serum", page: 2, page_size: 10 });
-  assert.equal(seen[0]?.payload?.search?.page_size, 10, "deep pages must keep the caller's page_size");
-  assert.equal(seen[0]?.payload?.search?.page, 2, "and their page");
+  const surface = createPublicReadToolSurface(pagingExecutor(rows, seen), { filterChainResolvableRows: filterLiveOnly });
+  const pages = [];
+  for (const page of [1, 2, 3, 4, 5]) pages.push(await surface.callTool("search_catalog", { query: "serum", page, page_size: 10 }));
+  assert.deepEqual(pages.map(idsOf), [shown.slice(0, 10), shown.slice(10, 20), shown.slice(20, 30), shown.slice(30), []]);
+  assert.deepEqual(pages.map((p) => [p.page, p.page_size, p.total]), [1, 2, 3, 4, 5].map((page) => [page, 10, 37]));
+  // One upstream search per page, each from the top.
+  assert.deepEqual(seen, [[1, 20], [1, 30], [1, 40], [1, 50], [1, 60]]);
+  assert.equal(pages[4].empty_reason, "no_match", "past the end of the list nothing was withheld");
+});
+
+test("a later page without a page_size, or with one above the tier's own, goes by the size that is shown", async () => {
+  const rows = Array.from({ length: 60 }, (_, i) => row(`sig_live_${i}`));
+  const all = rows.map((r) => r.product_id);
+  const surface = createPublicReadToolSurface(pagingExecutor(rows), { filterChainResolvableRows: filterLiveOnly });
+  assert.deepEqual(idsOf(await surface.callTool("search_catalog", { query: "serum", page: 2 })), all.slice(10, 20));
+  assert.deepEqual(idsOf(await surface.callTool("search_catalog", { query: "serum", page: 2, page_size: 50 })), all.slice(20, 40));
+});
+
+test("a row the projection cannot show takes no place on a page", async () => {
+  // No id, title or brand: there is nothing to show, and the first page is filled past it.
+  const rows = Array.from({ length: 24 }, (_, i) => row(`sig_live_${i}`, i === 4 ? { title: "", brand: "", product_id: null, pivota_signature_id: null } : {}));
+  const all = rows.map((r) => r.product_id).filter(Boolean);
+  const surface = createPublicReadToolSurface(pagingExecutor(rows));
+  const [one, two] = [await surface.callTool("search_catalog", { query: "serum", page_size: 10 }), await surface.callTool("search_catalog", { query: "serum", page: 2, page_size: 10 })];
+  assert.deepEqual([...idsOf(one), ...idsOf(two)], all.slice(0, 20));
+});
+
+test("a later page whose own rows were all withheld says so", async () => {
+  const rows = Array.from({ length: 14 }, (_, i) => row(`sig_${i < 10 ? "live" : "dead"}_${i}`));
+  const surface = createPublicReadToolSurface(pagingExecutor(rows), { filterChainResolvableRows: filterLiveOnly });
+  const out = await surface.callTool("search_catalog", { query: "serum", page: 2, page_size: 10 });
+  assert.deepEqual([idsOf(out), out.empty_reason], [[], "filtered_out"]);
+});
+
+test("deep pages examine their own rows too, and stop at the search's window", async () => {
+  const probed = [];
+  const rows = Array.from({ length: 300 }, (_, i) => row(`sig_live_${i}`));
+  const seen = [];
+  const surface = createPublicReadToolSurface(pagingExecutor(rows, seen), {
+    filterChainResolvableRows: async (list) => { probed.push(list.length); return { kept: list, droppedCount: 0 }; },
+  });
+  const at = async (page) => idsOf(await surface.callTool("search_catalog", { query: "serum", page, page_size: 10 }));
+  assert.deepEqual(await at(8), rows.slice(70, 80).map((r) => r.product_id));
+  assert.deepEqual(await at(20), rows.slice(190, 200).map((r) => r.product_id));
+  assert.deepEqual([seen, probed], [[[1, 90], [1, 200]], [90, 200]]);
+  // Past the window the caller's own page goes up, and the search refuses it as before.
+  await assert.rejects(() => at(21), /window exceeded/);
+  assert.deepEqual(seen.at(-1), [21, 10]);
 });
 
 test("page 1 stated explicitly still over-fetches", async () => {
