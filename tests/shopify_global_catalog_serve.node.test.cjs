@@ -313,6 +313,57 @@ test('a native answer that aliases `results` to `products` keeps the alias; a fa
   }
 });
 
+test('beside catalog items, an empty page of ours says where they are, and a beauty miss is no failure', async () => {
+  const { OWN_PAGE_EMPTY } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const { applyPivotBeautyContractToInvokeSearchResponse: wrap } = require('../src/server')._debug;
+  const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+  const { seedStatus } = require('../src/services/catalogDiscovery');
+  const { partnerSearchAnswer } = await import('../mcp-server/src/partnerSearchAnswer.js');
+  const search = { query: 'red lipstick', market: 'US' };
+  const contract = buildSearchQualityContract({ rawQuery: search.query });
+  // The real producer's empty beauty page: marked failed although nothing went wrong.
+  const page = more => deepFreeze(JSON.parse(JSON.stringify(wrap({ operation: 'find_products_multi',
+    req: { headers: {}, body: { operation: 'find_products_multi', payload: { search } } },
+    body: { status: 'success', success: true, products: [], reply: 'No matching beauty products found.', metadata: { ...more,
+      query_source: 'agent_products_beauty_external_seed_mainline', query_understanding: contract.query_understanding,
+      search_quality_contract_applied: true, search_quality_contract: contract, search_decision: { final_decision: 'empty' } } } }))));
+  const beauty = page();
+  // The same page when our own read ran out of time or came back short.
+  const late = page({ external_seed_query_timeout: true });
+  const short = page({ external_seed_incomplete: true });
+  assert.deepEqual([beauty, late, short].map(p => seedStatus(p.metadata)), [null, 'timeout', 'unavailable']);
+  for (const p of [beauty, late, short]) {
+    assert.deepEqual([p.status, p.success, p.metadata.failure_class], ['failed', false, 'beauty_mainline_empty']);
+  }
+  const question = { question: 'Which type?', options: ['A', 'B'] };
+  const other = deepFreeze({ status: 'success', success: true, products: [], total: 0, clarification: question,
+    reply: "I couldn't find enough matches.", assistant_text: "I couldn't find enough matches." });
+  const lateOther = deepFreeze({ ...other, metadata: { external_seed_query_timeout: true } });
+  for (const inner of [beauty, late, short, other, lateOther]) {
+    const a = buildView({ inner: innerSurface({ search_catalog: inner }) });
+    const out = await a.view.callTool('search_catalog', nativeSearch);
+    assert.equal(catalogItems(out).length, 10);
+    assert.deepEqual([out.status, out.success, out.reply], ['success', true, OWN_PAGE_EMPTY]);
+    assert.equal(out.assistant_text, inner.assistant_text && OWN_PAGE_EMPTY);
+    assert.deepEqual([out.products, out.metadata, out.clarification], [inner.products, inner.metadata, inner.clarification]);
+    assert.equal('assistant_message' in out, false, 'no member is invented');
+    // An unfinished read proves nothing about our catalog: the partner is told it was unfinished, never "no match".
+    const partner = partnerSearchAnswer(out);
+    assert.equal(partner.metadata?.external_seed_incomplete === true, seedStatus(inner.metadata) !== null);
+    assert.doesNotMatch(partner.reply, /no match|not found|couldn't find|does not have/i);
+    // Nothing to show beside it: the page is what it was.
+    const none = buildView({ inner: innerSurface({ search_catalog: inner }), search: async () => [] });
+    assert.equal(await none.view.callTool('search_catalog', nativeSearch), inner);
+  }
+  // A page with products keeps its words. A search that broke is still not dressed.
+  const full = deepFreeze({ status: 'success', products: [OWN_ROW], reply: 'Here is one.' });
+  const b = buildView({ inner: innerSurface({ search_catalog: full }) });
+  assert.equal((await b.view.callTool('search_catalog', nativeSearch)).reply, full.reply);
+  const broken = deepFreeze({ ...beauty, metadata: { ...beauty.metadata, failure_class: 'beauty_primary_recall_failed' } });
+  const c = buildView({ inner: innerSurface({ search_catalog: broken }) });
+  assert.equal(await c.view.callTool('search_catalog', nativeSearch), broken);
+});
+
 test('a later page, a synthetic call, a withheld or empty query and an unpriced market are not served', async () => {
   const cases = [
     ['mcp', { ...nativeSearch, page: 2 }, 'not_first_page'],
@@ -427,6 +478,101 @@ test('the default deadline is 1.5 s from the call\'s start, own search time incl
   assert.equal(await view.callTool('search_catalog', nativeSearch), answer);
   const elapsed = Date.now() - t0;
   assert.ok(elapsed >= 1400 && elapsed < 1850, `${elapsed} ms`);
+});
+
+// --- the empty-page wait (SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS) ------------------------------------------------
+
+const WAIT_FLAG = 'SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS';
+const waiting = (ms = '4000') => ({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED, [WAIT_FLAG]: ms });
+const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r)); };
+const emptyAnswer = (extra = {}) => deepFreeze({ status: 'success', products: [], total: 0, reply: 'I found nothing.', metadata: { market: 'US' }, ...extra });
+
+// One call on a mocked clock: our own search ends after `own` ms, the catalog after `catalog` ms (null: never).
+async function timed(t, { env = waiting(), own, catalog, answer = nativeAnswer(), calls = 1, dialect }) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let aborted = 0;
+  // Small steps, so what one timer settles is seen before the next one fires; then the timers of 0 ms it set.
+  const step = async () => { t.mock.timers.tick(100); await settle(); t.mock.timers.tick(0); await settle(); };
+  const built = buildView({ env, dialect,
+    search: ({ signal }) => new Promise((ok, no) => {
+      signal.addEventListener('abort', () => { aborted += 1; no(new Error('aborted')); });
+      if (catalog !== null) setTimeout(() => ok([catalogProduct(1, [catalogVariant(1001, 'shop-a.example.com')])]), catalog);
+    }),
+    inner: innerSurface({ search_catalog: () => new Promise((r) => setTimeout(() => r(answer), own)) }) });
+  const run = async () => {
+    const started = Date.now();
+    let done = null;
+    const pending = built.view.callTool('search_catalog', dialect === 'ucp' ? ucpSearch : nativeSearch).then((value) => { done = { value, ms: Date.now() - started }; });
+    await settle();
+    while (!done) { await step(); assert.ok(Date.now() - started < 20000, 'never answered'); }
+    await pending;
+    return { ...done, items: catalogItems(done.value).length };
+  };
+  const results = [];
+  for (let i = 0; i < calls; i += 1) results.push(await run());
+  return { ...built, results, ...results[0], aborted: () => aborted,
+    async pass(ms) { for (let at = 0; at < ms; at += 100) await step(); } };
+}
+
+test('empty-page wait: what a page waits for, and for how long', async (t) => {
+  const cases = [
+    // [name, options, answered after ms, catalog items]
+    ['an empty page waits past 1.5 s', { answer: emptyAnswer(), own: 300, catalog: 3000 }, 3000, 1],
+    ['and no longer than it takes', { answer: emptyAnswer(), own: 300, catalog: 1000 }, 1000, 1],
+    ['the setting is the limit, own search time included', { answer: emptyAnswer(), own: 1000, catalog: null }, 4000, 0],
+    ['an empty page on the UCP door waits too', { answer: deepFreeze({ ...ucpAnswer(), products: [] }), own: 300, catalog: 3000, dialect: 'ucp' }, 3000, 1],
+    ['a page with products keeps 1.5 s', { own: 300, catalog: 3000 }, 1500, 0],
+    ['a page with products uses an answer that came while our own search ran', { own: 2600, catalog: 2000 }, 2600, 1],
+    ['but waits no longer for one that did not', { own: 2600, catalog: 2800 }, 2600, 0],
+    ['a failed answer of ours, which takes no items, does not wait longer', { answer: deepFreeze({ status: 'error', products: [] }), own: 300, catalog: 3000 }, 1500, 0],
+  ];
+  for (const [name, options, ms, items] of cases) {
+    await t.test(name, async (tt) => {
+      const got = await timed(tt, options);
+      assert.deepEqual([got.ms, got.items], [ms, items]);
+      if (!items) assert.equal(got.value, options.answer || got.value);
+    });
+  }
+});
+
+test('empty-page wait: unset, unreadable or out of range, every page keeps 1.5 s, late answers included', async (t) => {
+  const { emptyPageWaitMs, EMPTY_PAGE_WAIT_MAX_MS, EMPTY_PAGE_WAIT_FLAG } = serveMod;
+  assert.equal(EMPTY_PAGE_WAIT_FLAG, WAIT_FLAG);
+  assert.ok(EMPTY_PAGE_WAIT_MAX_MS < (await import('../mcp-server/src/recallServeDoor.js')).BUDGET_MS, 'merged search waits for this answer inside its own budget');
+  for (const raw of [undefined, '', '0', '1500', '4001', '99999', '400000', '-4000', '3000.5', '4e3', '4s', 'on', 'true']) {
+    assert.equal(emptyPageWaitMs({ [WAIT_FLAG]: raw }), 0, String(raw));
+  }
+  assert.deepEqual(['1501', ' 2500 ', '4000'].map((raw) => emptyPageWaitMs({ [WAIT_FLAG]: raw })), [1501, 2500, 4000]);
+  for (const env of [{ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED }, waiting('9000')]) {
+    await t.test(`empty page, ${env[WAIT_FLAG] || 'unset'}`, async (tt) => {
+      const got = await timed(tt, { env, answer: emptyAnswer(), own: 300, catalog: 3000 });
+      assert.deepEqual([got.ms, got.items, got.aborted()], [1500, 0, 1]);
+    });
+    await t.test(`late answer, ${env[WAIT_FLAG] || 'unset'}`, async (tt) => {
+      const got = await timed(tt, { env, own: 2600, catalog: 2000 });
+      assert.deepEqual([got.ms, got.items], [2600, 0]);
+    });
+  }
+});
+
+test('empty-page wait: the pause counts a catalog that did not answer by the limit, not a page that could not wait', async (t) => {
+  await t.test('answers after 2 s: pages with products leave without it, and nothing is paused', async (tt) => {
+    const got = await timed(tt, { own: 300, catalog: 2000, calls: 6 });
+    assert.deepEqual(got.results.map((r) => [r.ms, r.items]), Array(6).fill([1500, 0]));
+    await got.pass(4000);
+    assert.deepEqual(got.cap.info.map((l) => l.reason), Array(6).fill('timeout'));
+    assert.deepEqual(got.serve.stateForTest(), { inFlight: 0, failures: 0, openUntilMs: 0 });
+    assert.equal(got.aborted(), 0);
+  });
+  await t.test('never answers: stopped at the limit, slots freed, paused after three', async (tt) => {
+    const got = await timed(tt, { own: 300, catalog: null, calls: 3 });
+    // The first search reached 4 s while the third page waited: that is one failure, and the pages that left are none.
+    assert.deepEqual(got.serve.stateForTest(), { inFlight: 2, failures: 1, openUntilMs: 0 });
+    await got.pass(4000);
+    assert.equal(got.aborted(), 3);
+    assert.equal(got.serve.stateForTest().inFlight, 0);
+    assert.ok(got.serve.stateForTest().openUntilMs > Date.now());
+  });
 });
 
 test('a catalog error (rate limit, unauthorized, unavailable, a throw) gives the unchanged answer', async () => {
