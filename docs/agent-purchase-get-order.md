@@ -46,6 +46,12 @@ Fields:
   page on the store's own host, nothing else. Anything in doubt is left out; with nothing to give the key is absent and
   the block reads as above. It is for the agent's answer to the buyer, never for an AgenPaz page.
 
+  **Release order.** A gateway without this code hands the raw `store_support` object to the agent, so this code is live
+  first, wherever the backend may send it (the sandbox too): backend migration 343, backend code, this gateway code with
+  its switch off, saved contacts and the by-hand look at them, the backend's `STORE_SUPPORT_CONTACT_READ_ENABLED`, then
+  `AGENT_STORE_SUPPORT_CONTACT_ENABLED` here, then the partner docs. **Undo:** turn the backend switch off before the
+  gateway goes back to a version without this code.
+
 ## Errors
 
 | Situation | Error |
