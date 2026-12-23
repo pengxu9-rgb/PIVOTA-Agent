@@ -59,6 +59,10 @@ function recoveryOf(error) {
 const STORE_DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/i;
 
 const HOW_TO_REACH_WITH_CONTACT = "using the contact details given here or those in the store's order confirmation email";
+const BUYER_CONTACTS = (how) => `The buyer contacts the store directly, ${how}, and gives the order number from that email.`;
+// A store that publishes a contact page and no email. The page may hold a form, a phone number or a chat, so the form is
+// an "if". An agent may fill it in; the buyer reads it and sends it, because it is the buyer's message to the store.
+const BUYER_USES_THE_PAGE = "The store takes these on its contact page: give the buyer the link in contact.page_url to open. If the page has a form and you can fill in web pages, you may prefill it with the order number from the store's order confirmation email and what the buyer needs; the buyer checks it and sends it.";
 
 // How the store can be reached, as the backend read it from the store's own public pages (`store_support` on the
 // purchase read). The backend decides WHICH address may be given and for how long; here only the shape is held, field by
@@ -101,7 +105,8 @@ function storeAfterSales(storeDomain, support) {
     handled_by: 'store',
     ...(known ? { store_domain: storeDomain.toLowerCase() } : {}),
     ...(contact ? { contact } : {}),
-    message: `Returns, refunds, exchanges and other problems with this order are handled by the store that sold it, not by Pivota. The buyer contacts the store directly, ${contact ? HOW_TO_REACH_WITH_CONTACT : HOW_TO_REACH}, and gives the order number from that email.`,
+    message: `Returns, refunds, exchanges and other problems with this order are handled by the store that sold it, not by Pivota. ${
+      contact && !contact.email ? BUYER_USES_THE_PAGE : BUYER_CONTACTS(contact ? HOW_TO_REACH_WITH_CONTACT : HOW_TO_REACH)}`,
   };
 }
 

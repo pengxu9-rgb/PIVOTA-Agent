@@ -44,7 +44,9 @@ Fields:
   `page_url`, with `source` (`store_page`, or `merchant`) and `checked_at` (UTC). The backend decides which address may be
   given and stops sending one it has not seen for 30 days. The gateway holds the shape: a plain email address (on any
   domain: a store may publish one at a mail provider), an https page on the store's own host, nothing else. Anything in doubt is left out; with nothing to give the key is absent and
-  the block reads as above. It is for the agent's answer to the buyer, never for an AgenPaz page.
+  the block reads as above. It is for the agent's answer to the buyer, never for an AgenPaz page. With a page and no
+  email, `message` tells the agent to give the buyer that link, or to prefill the page's form for the buyer to check and
+  send; an agent never sends it for the buyer.
 
   **Release order.** A gateway without this code hands the raw `store_support` object to the agent, so this code is live
   first, wherever the backend may send it (the sandbox too): backend migration 343, backend code, this gateway code with

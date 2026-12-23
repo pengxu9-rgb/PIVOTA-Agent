@@ -57,6 +57,22 @@ test('a store contact is passed on field by field, and changes only the words th
   for (const email of ['the.shop+orders@mailprovider.example', 'care@parent-company.example', 'hello2_you@mail.shop.example']) assert.equal(contactOf({ email }).email, email);
 });
 
+test('a store with a contact page and no email: the agent passes the link on, or prefills the form for the buyer to send', () => {
+  const page = storeAfterSales('shop.example', { ...SUPPORT, email: undefined });
+  assert.match(page.message, /handled by the store that sold it, not by Pivota.*give the buyer the link in contact\.page_url to open.*If the page has a form.*you may prefill it with the order number.*the buyer checks it and sends it\.$/);
+  assert.equal(page.contact.page_url, SUPPORT.page_url);
+  assert.doesNotMatch(page.message, NO_EFFECT);
+  assert.deepEqual(restartInstructions(page.message), []);
+  assert.doesNotMatch(page.message, /https?:|www\.|@|contact details given here/);
+  // An email that may not be given counts as none; with an email, or with nothing, the words are the ones without a page.
+  assert.equal(storeAfterSales('shop.example', { ...SUPPORT, email: 'help@shop' }).message, page.message);
+  const [both, email, none] = [SUPPORT, { ...SUPPORT, page_url: undefined }, undefined].map((s) => storeAfterSales('shop.example', s).message);
+  assert.equal(both, email);
+  for (const words of [both, none]) assert.doesNotMatch(words, /page_url|prefill/);
+  // A page that may not be given is never spoken of.
+  assert.equal(storeAfterSales('shop.example', { ...SUPPORT, email: undefined, page_url: 'https://other.example/pages/contact' }).message, none);
+});
+
 test('a store contact that is not what it should be is left out, never repaired', () => {
   for (const email of ['', 7, 'help', 'help@shop', '@shop.example', 'a b@shop.example', 'help@shop.example ', 'help@shop.example\n', 'Help <help@shop.example>', 'help@shop.example?subject=x',
     'mailto:help@shop.example', 'a..b@shop.example', 'help@shop..example', 'help@10.0.0.1', `${'a'.repeat(65)}@shop.example`, `help@${'a.'.repeat(130)}example`]) {
