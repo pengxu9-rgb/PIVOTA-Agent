@@ -358,8 +358,9 @@ rollout so both schemas advertise `^[A-Za-z0-9_-]{1,64}$` for `variant_id`.
 
 For a supported product page use the exact public item ID, SKU or UUID as a
 string. Preserve case, leading zeros and punctuation. The ID must contain a
-letter or nonzero digit. Shopify variant IDs, native WooCommerce product IDs,
-native BigCommerce form IDs and catalog variants keep their numeric rules.
+letter or nonzero digit. Shopify variant IDs, native WooCommerce product and
+variation IDs, native BigCommerce form IDs and catalog variants keep their
+numeric rules.
 The separate Shopify picker and basket tools retain their original selectors.
 New non-Shopify storefronts use one unit and US/USD. A valid URL and ID let the backend
 check an offer. The seller, item, price and checkout still need independent

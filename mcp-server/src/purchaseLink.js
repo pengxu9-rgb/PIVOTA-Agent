@@ -49,9 +49,9 @@ export function prepareTool(env = process.env, hosted = false) {
   if (hosted) return HOSTED_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a Shopify product URL to list choices, or an eligible US storefront URL for one verified item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. If the answer has a product_url, use it from then on. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
+    description: "Give a product URL to list its choices: Shopify, or an eligible US storefront. A page with one item lists that item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. If the answer has a product_url, use it from then on. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
     inputSchema: { ...schema, required: ["product_url"], properties: {
-      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or available Shopify options. " + schemas.PASTED_LINK },
+      ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or its available options. " + schemas.PASTED_LINK },
       market_country: { type: "string", enum: Object.keys(pairs) },
     } },
   };
@@ -350,7 +350,12 @@ function matchesPreparedHost(host, selector, guest) {
 // is proved by its own node and may be outside that page. Never choose from this list,
 // publish it as the selection, or let it contradict the exact variant's proof.
 function validVariantPage(page, selected, storefrontPath = null) {
-  if (storefrontPath && (!Array.isArray(page) || page.length !== 1 || page[0]?.available !== true)) return false;
+  // A store's own page has one item, or several options that the buyer can tell apart. A page on Shopify's own route
+  // still has one: only Shopify lists options there.
+  if (storefrontPath && (!Array.isArray(page) || (page.length === 1 ? page[0]?.available !== true
+    : storefront.isSharedProductPage(storefrontPath)
+      || !page.every(v => typeof v?.variant_title === "string" && v.options?.length > 0)
+      || new Set(page.map(v => v.variant_title)).size !== page.length))) return false;
   return validOptions(page, selected, id => (storefrontPath
     ? storefront.isStorefrontSelection(storefrontPath, id) : storefront.NATIVE_ID.test(id)));
 }
