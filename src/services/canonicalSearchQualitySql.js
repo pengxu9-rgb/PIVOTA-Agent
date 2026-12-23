@@ -102,7 +102,12 @@ function buildBrandIdentityPredicate(brand, expression, params) {
   return `(md5(${ownBrand}) = ANY($${params.length}::text[]) AND ${ownBrand} = ANY(${fullBind}::text[]))`;
 }
 
-function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, defaultWhere, defaultBrandWhere, storedNameNorm = false }) {
+function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, defaultWhere, defaultBrandWhere, storedNameNorm = false, namedKind = null }) {
+  // The second read of searchNamedKind.js: the products named for the kind the search asks for, whatever category was guessed.
+  if (namedKind) {
+    const where = storedNameNorm ? namedKind.where((value) => { params.push(value); return `$${params.length}`; }) : 'FALSE';
+    return { where: `(${where}) AND $2::text IS NOT NULL`, brandWhere: defaultBrandWhere };
+  }
   if (contract?.target_domain !== 'beauty') return { where: defaultWhere, brandWhere: defaultBrandWhere };
   const hard = contract.hard_constraints || {};
   const bind = (value) => { params.push(value); return `$${params.length}`; };

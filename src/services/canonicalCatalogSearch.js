@@ -962,6 +962,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
     includeSkuOffers = false,
     brandFilter = null,
     searchQualityContract = null,
+    namedKind = null,
     marketId = null,
     limit = DEFAULT_LIMIT,
     eligibility = 'serving_eligible',
@@ -1634,7 +1635,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   // process, re-checked every 10 min, fail-closed to today's expression). Flag off: no probe, no change.
   const storedNameNorm = storedNameNormEnabled() ? await storedFoldVerified(pgQuery) : false;
   const qualityScope = buildCanonicalSearchQualitySql({ contract: searchQualityContract, params,
-    categoryPredicate, defaultWhere: whereClause, defaultBrandWhere: brandWhere, storedNameNorm });
+    categoryPredicate, defaultWhere: whereClause, defaultBrandWhere: brandWhere, storedNameNorm, namedKind });
   // Same idiom as `$2::text IS NOT NULL`: keep a typed, always-true reference to
   // every text-arm bind the contract's WHERE no longer contains. Params cannot be
   // removed instead — later binds (brand identity, offer scope) are numbered after them.
