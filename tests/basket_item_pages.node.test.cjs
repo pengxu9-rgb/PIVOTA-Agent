@@ -147,6 +147,101 @@ test('item page: the range from the start, then the chosen option\'s price', asy
   assert.equal((await opened('item', item({ picks: ['M'] }))).get('meta').textContent, '$18.00Qty 1');
 });
 
+// ---- the item page's option prices ------------------------------------------------------------------------------------
+/** The item page's view for these groups and rows of [values, price in cents, in stock]. */
+const itemView = (axes, rows, over = {}) => ({
+  state: 'choose_variant', version: 1, session: 's1', name: 'Face Oil', merchant: 'goods.example', photos: false, suggested: null, picks: null,
+  model: { axes: axes.map(([name, values]) => ({ name, values })), rows: rows.map(([values], i) => ({ id: String(i + 1), values })) },
+  choices: rows.map(([values, listed_minor, available = true], i) => ({ id: String(i + 1), title: values.join(' / '), available, listed_minor })),
+  ...over,
+});
+/** What each group's buttons say under their name, in order, and how wide the group's buttons are. */
+const notes = (p) => p.get('groups').children[0].children.map((field) => field.all('grid')[0].children.map((b) => {
+  const small = b.children.find((c) => c.tag === 'small');
+  assert.equal(b.attributes['aria-describedby'], small && small.id, 'read out with its button');
+  return small ? small.textContent : '';
+}));
+const gridOf = (p, i = 0) => p.get('groups').children[0].children[i].all('grid')[0].className;
+const COLORS = ['Color', ['Red', 'Blue', 'Green']];
+
+test('item page: options that differ in price each say theirs; a sold-out one says so', async () => {
+  const kinds = [['Set', ['Oil only', 'Oil and cream', 'Oil, cream and mask']]];
+  const rows = [[['Oil only'], 1600], [['Oil and cream'], 2850], [['Oil, cream and mask'], 900, false]];
+  const p = await opened('item', itemView(kinds, rows));
+  assert.deepEqual(notes(p), [['$16.00', '$28.50', 'Sold out']]);
+  assert.equal(p.get('meta').textContent, '$16.00 – $28.50Qty 1', 'the range on top stays');
+});
+
+test('item page: one price for all, or one price unknown: no option says a price', async () => {
+  const rows = (blue) => [[['Red'], 1600], [['Blue'], blue], [['Green'], 1600]];
+  assert.deepEqual(notes(await opened('item', itemView([COLORS], rows(1600)))), [['', '', '']]);
+  for (const unknown of [undefined, null, 0, 16.5]) {
+    assert.deepEqual(notes(await opened('item', itemView([COLORS], rows(unknown)))), [['', '', '']], String(unknown));
+  }
+});
+
+test('item page: a sold-out size never gives one color alone a price', async () => {
+  const sizes = [['Small', 1600], ['Extra large', 2000]];
+  const rows = COLORS[1].flatMap((c) => sizes.map(([s, n]) => [[c, s], n, !(c === 'Blue' && s === 'Extra large')]));
+  const axes = [COLORS, ['Size', sizes.map(([s]) => s)]];
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows))), [['', '', ''], ['$16.00', '$20.00']]);
+  // Blue chosen: one size is left, so there is nothing to compare.
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows, { picks: ['Blue', null] })))[1], ['', 'Sold out']);
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows, { picks: ['Red', null] })))[1], ['$16.00', '$20.00']);
+});
+
+test('item page: an option with several prices in stock stops the group; a sold-out one under it does not', async () => {
+  const axes = [['Color', ['Red', 'Blue']], ['Size', ['Small', 'Extra large']]];
+  const rows = (dear) => [[['Red', 'Small'], 1600], [['Red', 'Extra large'], 2000, dear], [['Blue', 'Small'], 1800], [['Blue', 'Extra large'], 2400, dear]];
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows(true))))[0], ['', ''], 'each color has two prices');
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows(false))))[0], ['$16.00', '$18.00'], 'one is left of each');
+  // The size chosen first: the colors stay as they are, like their "Sold out" does. The first group can always be changed.
+  assert.deepEqual(notes(await opened('item', itemView(axes, rows(true), { picks: [null, 'Extra large'] })))[0], ['', '']);
+});
+
+test('item page: short sizes that differ in price say it on buttons with room for it, the others stay narrow', async () => {
+  const sizes = [['Size', ['30ml', '50ml']]];
+  const differ = await opened('item', itemView(sizes, [[['30ml'], 1600], [['50ml'], 2400]]));
+  assert.deepEqual([notes(differ), gridOf(differ)], [[['$16.00', '$24.00']], 'grid size priced']);
+  const same = await opened('item', itemView(sizes, [[['30ml'], 1600], [['50ml'], 1600]]));
+  assert.deepEqual([notes(same), gridOf(same)], [[['', '']], 'grid size']);
+});
+
+test('item page: a long list says the prices in its menu, by the same rule', async () => {
+  const names = Array.from({ length: 13 }, (_, i) => `Shade ${i + 1}`);
+  const menu = async (rows) => (await opened('item', itemView([['Shade', names]], rows))).get('groups').children[0].children[0].children[1].children.map((o) => o.tag);
+  const differ = await menu(names.map((n, i) => [[n], i ? 1600 : 1800, i !== 2]));
+  assert.deepEqual(differ.slice(0, 4), ['Choose Shade', 'Shade 1 · $18.00', 'Shade 2 · $16.00', 'Shade 3 · Sold out']);
+  const same = await menu(names.map((n, i) => [[n], 1600, i !== 2]));
+  assert.deepEqual(same.slice(0, 4), ['Choose Shade', 'Shade 1', 'Shade 2', 'Shade 3 · Sold out']);
+});
+
+test('item page: color photos carry no price; the top price follows the choice', async () => {
+  const rows = [[['Red'], 1600], [['Blue'], 1800], [['Green'], 2000]];
+  const view = itemView([COLORS], rows, { photos: true, product_photo: 'p0' });
+  view.choices.forEach((c, i) => { c.photo = 'p' + i; });
+  const p = await opened('item', view);
+  assert.match(gridOf(p), / visual/);
+  assert.deepEqual(notes(p), [['', '', '']]);
+});
+
+test('item page: the amount the buyer approves is the locked one, never an option\'s price', async () => {
+  const sizes = [['Size', ['30ml', '50ml']]];
+  const listed = [[['30ml'], 1600], [['50ml'], 2400]];
+  const locked = itemView(sizes, listed, { state: 'verified_offer', picks: ['30ml'], variant_id: '1', option: '30ml', unit_minor: 1550, currency: 'USD', offer_expires_at: 4102444800 });
+  const p = await opened('item', locked, { state: 'checkout', url: `${ORIGIN}/agenpaz/p/x` });
+  assert.deepEqual([p.get('meta').textContent, p.get('amount').textContent], ['$15.50Qty 1', '$15.50']);
+  p.get('approve').onclick();
+  await p.settle();
+  assert.deepEqual(p.sent[1], { action: 'approve', version: 1, confirmed: true }, 'the page sends no price');
+  assert.match(p.get('summaryText').textContent, /\$15\.50$/, 'the line after the approval too');
+  // Choosing an option sends its id and no price either: the server reads the store again and locks the amount.
+  const q = await opened('item', itemView(sizes, listed));
+  q.get('groups').children[0].children[0].all('grid')[0].children[1].onclick();
+  await q.settle();
+  assert.deepEqual(q.sent[1], { action: 'select', version: 1, variant_id: '2' });
+});
+
 test('both pages: the AgenPaz line on top, and nothing to cancel: closing the page is enough', async () => {
   const line = /<header>[\s\S]*?<\/header>/;
   const [basketPage, itemPage] = [await html('basket'), await html('item')];
