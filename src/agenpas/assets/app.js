@@ -654,8 +654,8 @@
   function browserNotice(view) {
     if (!view.browser_memory || (ui.consent && ui.consent.accepted)) return null;
     var known = view.browser_memory === 'known';
-    var note = el('p', 'fine browser-note', ui.forgetBrowser ? "This browser won't remember your card."
-      : known ? 'This browser remembers your card. ' : 'This browser will remember your card, so it also works with your other AI assistants. ');
+    var note = append(el('p', 'fine browser-note'), el('span', null, ui.forgetBrowser ? "This browser won't remember your card."
+      : known ? 'This browser remembers your card. ' : 'This browser will remember your card, so it also works with your other AI assistants. '));
     note.setAttribute('role', 'status');
     if (ui.forgetBrowser) return note;
     var no = el('button', 'browser-forget', known ? 'Not you?' : "Don't remember");
@@ -681,7 +681,7 @@
     // The card is repeated only beside a button to press.
     dockHead(box, accepted ? null : opts && opts.card, says, opts && opts.change);
     if (accepted) {
-      append(box, spinner(), el('p', 'waiting-text', opts && opts.thanks ? opts.thanks : offered.step === 'card_binding'
+      append(box, waitingBlock(opts && opts.thanks ? opts.thanks : offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
         : offered.step === 'wallet_sign_in'
           ? 'Thanks. Opening Shop…'
@@ -981,7 +981,7 @@
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays()]));
     }
     if (opts.otherBrowser && !linkExpired()) {
-      var other = el('button', 'btn btn-ghost', 'Open in another browser');
+      var other = el('button', 'btn btn-ghost btn-link', 'Open in another browser');
       other.type = 'button';
       other.addEventListener('click', function () { openInAppSheet(true); });
       card.appendChild(other);
@@ -1447,9 +1447,9 @@
   function doneCard(view) {
     var order = view.order || {};
     var list = el('dl', 'rows');
-    function row(label, value) {
+    function row(label, value, className) {
       if (!value) return;
-      var wrap = el('div', 'row');
+      var wrap = el('div', className || 'row');
       append(wrap, el('dt', null, label), el('dd', null, value));
       list.appendChild(wrap);
     }
@@ -1472,7 +1472,7 @@
     }
     row('Total charged', order.total_unparsed
       ? 'See your email receipt'
-      : money(view.amounts && view.amounts.final_total_minor, view.currency));
+      : money(view.amounts && view.amounts.final_total_minor, view.currency), 'row row-total');
     row('Paid with', cardText(view));
     row('Store', view.merchant_domain);
     var extra = el('div');
@@ -2447,13 +2447,15 @@
     fallback();
   }
 
-  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used.
+  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used. None on a result
+  // or a message: nothing is entered there any more.
   var FOOT_SHOP_PAY = 'You pay with the card saved in your Shop Pay wallet. We never see or keep your card number.';
   function footFor(view) {
     var foot = document.querySelector ? document.querySelector('.foot') : null;
     if (!foot) return;
     if (ui.footDefault === undefined) ui.footDefault = foot.textContent;
-    var text = view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
+    var text = !view || view.terminal || view.screen === 'outcome_unknown' ? ''
+      : view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
     if (foot.textContent !== text) foot.textContent = text;
   }
 
@@ -2477,8 +2479,9 @@
     setCheckoutAssistant(null);
     clear(app);
     var card = el('section', 'card');
-    append(card, el('h1', null, title), el('p', null, body));
+    append(card, el('h1', null, title), el('p', 'muted', body));
     app.appendChild(card);
+    footFor(null);
   }
 
   // ---- hosted pages --------------------------------------------------------------------------------------------

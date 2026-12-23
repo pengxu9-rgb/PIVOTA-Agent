@@ -3812,6 +3812,44 @@ test('address form: a corrected field loses its error at once, and the line in t
   assert.equal(h.fetches.length, 1);
 });
 
+test('done: the total is the row that stands out', async () => {
+  const h = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null, poll_after_seconds: null,
+    amounts: { ...BUILT, final_total_minor: 2198, shipping_minor: 999, tax_minor: 0 },
+    order: { reference: '129217', status_url: null, total_unparsed: false, reference_withheld: false } }) }] });
+  h.start();
+  await settle();
+  assert.deepEqual(byClass(h, 'row-total').map((n) => n.textContent), ['Total charged $21.98']);
+});
+
+test('footer: the sentence about entering a card is on the steps, never on a result or a message', async () => {
+  const LINE = 'You enter your card on our payment partner\'s page.';
+  const footOf = async (answer) => {
+    const h = harness({ answers: [answer] });
+    const foot = new El('footer');
+    foot.textContent = LINE;
+    h.document.querySelector = (sel) => (sel === '.foot' ? foot : null);
+    h.start();
+    await settle();
+    return foot.textContent;
+  };
+  const ended = (screen, over = {}) => ({ status: 200, body: view({ state: 'failed', screen, terminal: true, action: null, poll_after_seconds: null,
+    outcome: { kind: 'x', title: 'T', message: 'M' }, ...over }) });
+  assert.equal(await footOf({ status: 200, body: view() }), LINE);
+  assert.match(await footOf({ status: 200, body: view({ screen: 'shop_sign_in', wallet: 'shop_pay', action: null }) }), /Shop Pay wallet/);
+  assert.equal(await footOf(ended('failed')), '');
+  assert.equal(await footOf(ended('expired')), '');
+  assert.equal(await footOf(ended('outcome_unknown', { terminal: false })), '');
+  assert.equal(await footOf({ status: 410, body: { error: 'link_expired', link_ttl_minutes: 10 } }), '');
+});
+
+test('large text: the bar is never taller than the window under the header, and then scrolls inside itself', () => {
+  const held = CSS.slice(CSS.indexOf('  .dock, .rows + .dock {'));
+  const rule = held.slice(0, held.indexOf('}'));
+  assert.match(rule, /position: fixed/);
+  assert.match(rule, /max-height: calc\(100dvh - 56px\);/);
+  assert.match(rule, /overflow-y: auto;/);
+});
+
 test('one bar: each step has one main button, and it is in the bar', async () => {
   const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
   for (const [name, answers, label, press] of [
