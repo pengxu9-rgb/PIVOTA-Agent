@@ -381,6 +381,11 @@ For example, an approved partner can check a product-page URL like this one.
   as `store_timeout`, `variant_mismatch`, `price_unverified` or `checkout_disabled`.
   No purchase should start without an exact successful preview and buyer approval.
   A generic HTTP 429 cannot establish that a start failed before a write.
+- When the call named an option and the store does not confirm it (no
+  `verification_reason`, or `variant_mismatch`), `recovery` says how to go on:
+  call `prepare_purchase` without `variant_id` (and without `?variant=` in the
+  link) to list what the store sells now. An option number from a search can be
+  outdated. `read_storefront_product` says the same in `message`.
 
 HTML cart building and private browser checkout have separate settings.
 See [the browser checklist](guest-browser.md) for controlled testing.

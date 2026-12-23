@@ -4,7 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { HOSTED_PREPARE_TOOL } = require('./purchaseLinkSchemas');
-const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
+const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox } = require('../config/platform');
@@ -173,6 +173,8 @@ function hostedPreviewResult(out, context, env = process.env) {
   if (!guidance) return out;
   Object.assign(outcome, guidance);
   outcome.recovery += previewGuidance(guidance);
+  // The tool says this only when naming no option can help (purchaseLink.js listsOptionsWithout).
+  if (typeof error.recovery === 'string' && error.recovery.endsWith(LIST_OPTIONS_AGAIN)) outcome.recovery += ` ${LIST_OPTIONS_AGAIN}`;
   if (result._meta?.sandbox === true) outcome.sandbox = true;
   const projected = {
     content: [{ type: 'text', text: JSON.stringify(outcome) }], structuredContent: outcome,

@@ -175,6 +175,27 @@ test('hosted suggestions ask for an exact choice or limit the price recheck to o
   }
 });
 
+test('hosted: an option the store does not confirm says how to list what it sells now, where that can be asked', async t => {
+  const { GUEST_BROWSER_GATEWAY_FLAG } = require('../../src/config/agenpazGuestBrowserGateway');
+  t.after(() => { delete process.env[GUEST_BROWSER_GATEWAY_FLAG]; });
+  const token = await sign('chatgpt');
+  const again = /call prepare_purchase again with the same product_url and quantity 1, but without variant_id/;
+  refusal = { status: 409, body: { error: 'row_variant_unverified', verification_reason: 'variant_mismatch' } };
+  // The tool as listed without this switch needs a variant_id.
+  assert.doesNotMatch((await rpc(token, 'prepare_purchase', prepare)).recovery, again);
+  process.env[GUEST_BROWSER_GATEWAY_FLAG] = '1';
+  const value = await rpc(token, 'prepare_purchase', prepare);
+  assert.equal(value.reason, 'variant_mismatch');
+  assert.match(value.recovery, again);
+  refusal = { status: 409, body: { error: 'row_variant_unverified' } };
+  const error = JSON.parse((await rpcResult(token, 'prepare_purchase', prepare)).content[0].text).error;
+  assert.match(error.recovery, again);
+  for (const reason of ['product_ambiguous', 'out_of_stock']) {
+    refusal = { status: 409, body: { error: 'row_variant_unverified', verification_reason: reason } };
+    assert.doesNotMatch((await rpc(token, 'prepare_purchase', prepare)).recovery, again, reason);
+  }
+});
+
 test('hosted previews expose only definite unverified and throttled outcomes even for clients hiding MCP errors', async () => {
   const limit = { error: 'store_check_rate_limited', retry_after_seconds: 600 };
   const invalid = { error: 'row_variant_unverified', verification_reason: 'checkout_unverified' };

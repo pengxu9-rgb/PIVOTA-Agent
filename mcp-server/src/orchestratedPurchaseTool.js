@@ -35,7 +35,7 @@
 // rail) and never starts another. A create the backend accepted but whose read-back failed still answers with the
 // purchase id (`read_pending`), never an error.
 
-import { hasLinkPrefix, linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import { hasLinkPrefix, linkProblems, linkRail, listsOptionsWithout, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
 import paymentMethods from "../../src/services/paymentMethods.js";
 import { marketNotSupportedError, storeLimitError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
@@ -473,6 +473,7 @@ async function purchaseResult(created, readClient, log, body) {
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
         ...(verification ? { verification_reason: verification } : {}),
+        ...(body.product_url && listsOptionsWithout(created.code, verification) ? { ask_without_option: true } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
         ...(created.code === "payment_method_not_available" && Array.isArray(created.payment_methods) ? { payment_methods: created.payment_methods } : {}),
         ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
