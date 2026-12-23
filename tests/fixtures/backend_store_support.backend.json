@@ -1,16 +1,16 @@
 {
-  "generated_from": "pivota-backend 1e1e48b23 (migration 343, before its merge), driven through main.app on a throwaway sqlite database by a one-off recorder: GET /agent/v2/commerce/purchases/{id} for one completed ledger row on each payment route, with STORE_SUPPORT_CONTACT_READ_ENABLED=on, a contact saved by db.store_support_contacts.save_read, and AGENPAZ_ORDER_TRACKING_ENABLED off and (_tracking) on. `both`, `email_only`, `page_only` and `none` say what was saved. Per-response 'metadata' (timestamp, request id) removed. All values are placeholders.",
+  "generated_from": "pivota-backend 3649667fe (migration 343, before its merge), driven through main.app on a throwaway sqlite database by a one-off recorder: GET /agent/v2/commerce/purchases/{id} for one completed ledger row on each payment route, with STORE_SUPPORT_CONTACT_READ_ENABLED=on, a contact saved by db.store_support_contacts.save_read, and AGENPAZ_ORDER_TRACKING_ENABLED off and (_tracking) on. `both`, `email_only`, `page_only`, `mail_provider` (an address on another domain) and `none` say what was saved. Per-response 'metadata' (timestamp, request id) removed. All values are placeholders.",
   "completed": {
     "a2a.both": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_a52a319a9668490e9f93ed8d",
+        "purchase_id": "pp_bb967557728241589903702a",
         "rail": "a2a",
         "executor": "rail_managed",
-        "rail_purchase_id": "ap_6691b77bf0884e729a5dfc39",
+        "rail_purchase_id": "ap_7e581d27b362464ebd8c3175",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:41+00:00",
+        "created_at": "2026-12-23T01:59:47+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4650,
@@ -27,7 +27,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "ap_6691b77bf0884e729a5dfc39",
+          "id": "ap_7e581d27b362464ebd8c3175",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": null,
@@ -39,8 +39,8 @@
           "last_error_code": null,
           "consent_version": null,
           "consented_at": null,
-          "created_at": "2026-12-23T01:21:41+00:00",
-          "updated_at": "2026-12-23T01:21:41+00:00",
+          "created_at": "2026-12-23T01:59:47+00:00",
+          "updated_at": "2026-12-23T01:59:47+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -62,20 +62,20 @@
           "email": "help@merchant.example",
           "page_url": "https://merchant.example/policies/contact-information",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:41Z"
+          "checked_at": "2026-12-23T01:59:47Z"
         }
       }
     },
     "a2a_tracking.both": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_c33ffd86a2cd419b8b5b6610",
+        "purchase_id": "pp_75f2bb5256834dea9c78e32e",
         "rail": "a2a",
         "executor": "rail_managed",
-        "rail_purchase_id": "ap_3c75c663e7aa48228ef12a89",
+        "rail_purchase_id": "ap_a990822bdafe446385bf42f2",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:42+00:00",
+        "created_at": "2026-12-23T01:59:48+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4650,
@@ -92,7 +92,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "ap_3c75c663e7aa48228ef12a89",
+          "id": "ap_a990822bdafe446385bf42f2",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": null,
@@ -104,8 +104,8 @@
           "last_error_code": null,
           "consent_version": null,
           "consented_at": null,
-          "created_at": "2026-12-23T01:21:42+00:00",
-          "updated_at": "2026-12-23T01:21:42+00:00",
+          "created_at": "2026-12-23T01:59:48+00:00",
+          "updated_at": "2026-12-23T01:59:48+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -133,20 +133,20 @@
           "email": "help@merchant.example",
           "page_url": "https://merchant.example/policies/contact-information",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:42Z"
+          "checked_at": "2026-12-23T01:59:48Z"
         }
       }
     },
     "reap.both": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_f8d8cc3824dd46cabc0e40ec",
+        "purchase_id": "pp_85e66a04a37d49ba97b1ace9",
         "rail": "reap",
         "executor": "rail_managed",
-        "rail_purchase_id": "rp_4192e774e6444c9498911e8b",
+        "rail_purchase_id": "rp_24fbee3192c643bf9b0ed196",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:42+00:00",
+        "created_at": "2026-12-23T01:59:48+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4250,
@@ -159,7 +159,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "rp_4192e774e6444c9498911e8b",
+          "id": "rp_24fbee3192c643bf9b0ed196",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": "pk_1",
@@ -176,8 +176,8 @@
           "consented_at": null,
           "offer_code": null,
           "offer_code_outcome": null,
-          "created_at": "2026-12-23T01:21:42+00:00",
-          "updated_at": "2026-12-23T01:21:42+00:00",
+          "created_at": "2026-12-23T01:59:48+00:00",
+          "updated_at": "2026-12-23T01:59:48+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -197,20 +197,20 @@
           "email": "help@merchant.example",
           "page_url": "https://merchant.example/policies/contact-information",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:42Z"
+          "checked_at": "2026-12-23T01:59:48Z"
         }
       }
     },
     "reap_tracking.both": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_87aa8fadd2dc4fc59f6057c9",
+        "purchase_id": "pp_b971e63bdd0d4b0dbdd38115",
         "rail": "reap",
         "executor": "rail_managed",
-        "rail_purchase_id": "rp_5f2aa6a8005d4d37bbf6908b",
+        "rail_purchase_id": "rp_19f7f92719a3432b9abb470a",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:43+00:00",
+        "created_at": "2026-12-23T01:59:49+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4250,
@@ -223,7 +223,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "rp_5f2aa6a8005d4d37bbf6908b",
+          "id": "rp_19f7f92719a3432b9abb470a",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": "pk_1",
@@ -240,8 +240,8 @@
           "consented_at": null,
           "offer_code": null,
           "offer_code_outcome": null,
-          "created_at": "2026-12-23T01:21:43+00:00",
-          "updated_at": "2026-12-23T01:21:43+00:00",
+          "created_at": "2026-12-23T01:59:49+00:00",
+          "updated_at": "2026-12-23T01:59:49+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -261,20 +261,20 @@
           "email": "help@merchant.example",
           "page_url": "https://merchant.example/policies/contact-information",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:43Z"
+          "checked_at": "2026-12-23T01:59:49Z"
         }
       }
     },
     "a2a.email_only": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_292609bfc25c4d35bcc09b96",
+        "purchase_id": "pp_bab19568e4de468da83806fc",
         "rail": "a2a",
         "executor": "rail_managed",
-        "rail_purchase_id": "ap_d54596589d39466698f65b12",
+        "rail_purchase_id": "ap_975788b1d73f430c867aeaa0",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:43+00:00",
+        "created_at": "2026-12-23T01:59:49+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4650,
@@ -291,7 +291,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "ap_d54596589d39466698f65b12",
+          "id": "ap_975788b1d73f430c867aeaa0",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": null,
@@ -303,8 +303,8 @@
           "last_error_code": null,
           "consent_version": null,
           "consented_at": null,
-          "created_at": "2026-12-23T01:21:43+00:00",
-          "updated_at": "2026-12-23T01:21:43+00:00",
+          "created_at": "2026-12-23T01:59:49+00:00",
+          "updated_at": "2026-12-23T01:59:49+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -325,20 +325,20 @@
         "store_support": {
           "email": "help@merchant.example",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:43Z"
+          "checked_at": "2026-12-23T01:59:49Z"
         }
       }
     },
     "a2a.page_only": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_07b2b55caec84ddea4a39819",
+        "purchase_id": "pp_bf230f46382d452583518137",
         "rail": "a2a",
         "executor": "rail_managed",
-        "rail_purchase_id": "ap_a4720eb51dba47eda2602763",
+        "rail_purchase_id": "ap_bdaf129d67234905bc304458",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:46+00:00",
+        "created_at": "2026-12-23T01:59:52+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4650,
@@ -355,7 +355,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "ap_a4720eb51dba47eda2602763",
+          "id": "ap_bdaf129d67234905bc304458",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": null,
@@ -367,8 +367,8 @@
           "last_error_code": null,
           "consent_version": null,
           "consented_at": null,
-          "created_at": "2026-12-23T01:21:46+00:00",
-          "updated_at": "2026-12-23T01:21:46+00:00",
+          "created_at": "2026-12-23T01:59:52+00:00",
+          "updated_at": "2026-12-23T01:59:52+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
@@ -389,20 +389,20 @@
         "store_support": {
           "page_url": "https://merchant.example/policies/contact-information",
           "source": "store_page",
-          "checked_at": "2026-12-23T01:21:46Z"
+          "checked_at": "2026-12-23T01:59:52Z"
         }
       }
     },
-    "a2a.none": {
+    "a2a.mail_provider": {
       "status": 200,
       "body": {
-        "purchase_id": "pp_0310b058f4d24fcca7cdf3bb",
+        "purchase_id": "pp_7cf149e80fe94bca985a62bd",
         "rail": "a2a",
         "executor": "rail_managed",
-        "rail_purchase_id": "ap_361c91bccb714b2b93c3a1b5",
+        "rail_purchase_id": "ap_3b9a4f24276e495c85b0d5eb",
         "state": "completed",
         "rail_state": "completed",
-        "created_at": "2026-12-23T01:21:48+00:00",
+        "created_at": "2026-12-23T01:59:54+00:00",
         "totals": {
           "currency": "USD",
           "our_price_minor": 4650,
@@ -419,7 +419,7 @@
         },
         "poll_after_seconds": null,
         "detail": {
-          "id": "ap_361c91bccb714b2b93c3a1b5",
+          "id": "ap_3b9a4f24276e495c85b0d5eb",
           "state": "completed",
           "merchant_domain": "merchant.example",
           "product_key": null,
@@ -431,8 +431,72 @@
           "last_error_code": null,
           "consent_version": null,
           "consented_at": null,
-          "created_at": "2026-12-23T01:21:48+00:00",
-          "updated_at": "2026-12-23T01:21:48+00:00",
+          "created_at": "2026-12-23T01:59:54+00:00",
+          "updated_at": "2026-12-23T01:59:54+00:00",
+          "terminal_at": null,
+          "totals": {
+            "currency": "USD",
+            "our_price_minor": 4650,
+            "quoted_total_minor": 6348,
+            "final_total_minor": null,
+            "shipping_minor": null,
+            "tax_minor": null,
+            "ceiling_source": "allowance_v1",
+            "ceiling_parts": {
+              "items_minor": 4650,
+              "tax_allowance_minor": 698,
+              "shipping_allowance_minor": 1000
+            }
+          },
+          "poll_after_seconds": null
+        },
+        "store_support": {
+          "email": "merchant.shop@mailprovider.example",
+          "source": "store_page",
+          "checked_at": "2026-12-23T01:59:54Z"
+        }
+      }
+    },
+    "a2a.none": {
+      "status": 200,
+      "body": {
+        "purchase_id": "pp_ec97a590df414618b5292119",
+        "rail": "a2a",
+        "executor": "rail_managed",
+        "rail_purchase_id": "ap_c59ff0a0fc1943f68e4a76fb",
+        "state": "completed",
+        "rail_state": "completed",
+        "created_at": "2026-12-23T01:59:56+00:00",
+        "totals": {
+          "currency": "USD",
+          "our_price_minor": 4650,
+          "quoted_total_minor": 6348,
+          "final_total_minor": null,
+          "shipping_minor": null,
+          "tax_minor": null,
+          "ceiling_source": "allowance_v1",
+          "ceiling_parts": {
+            "items_minor": 4650,
+            "tax_allowance_minor": 698,
+            "shipping_allowance_minor": 1000
+          }
+        },
+        "poll_after_seconds": null,
+        "detail": {
+          "id": "ap_c59ff0a0fc1943f68e4a76fb",
+          "state": "completed",
+          "merchant_domain": "merchant.example",
+          "product_key": null,
+          "product_name": null,
+          "variant_title": null,
+          "quantity": 1,
+          "currency": "USD",
+          "refusal_reason": null,
+          "last_error_code": null,
+          "consent_version": null,
+          "consented_at": null,
+          "created_at": "2026-12-23T01:59:56+00:00",
+          "updated_at": "2026-12-23T01:59:56+00:00",
           "terminal_at": null,
           "totals": {
             "currency": "USD",
