@@ -36,7 +36,7 @@ const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken }
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
-const { promotionFields, productPromotionFields } = require('./agenpazPromotion');
+const { promotionFields, productPromotionFields, cartCheckFields, CART_CHECK_HEADER, CART_CHECK_VERSION } = require('./agenpazPromotion');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -289,6 +289,9 @@ function createAgentPurchaseCreateClient(deps = {}) {
         headers[AGENPAZ_POLICY_HEADER] = 'guest-browser-v5';
       }
     }
+    // Only the preview of one named item: the backend may then say what the store's own cart charges for it.
+    const exactPreview = prepare && Object.hasOwn(body, 'variant_id') && body.purpose !== 'product_read';
+    if (exactPreview) headers[CART_CHECK_HEADER] = CART_CHECK_VERSION;
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
@@ -336,6 +339,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     // Only reads and exact A2A previews can carry conditional offers. Never
     // extend the strict selection witness, options response or create request.
     const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;
+    const cartCheck = exactPreview && isPlainObject(parsed) && Object.hasOwn(parsed, 'cart_check') ? 1 : 0;
     if (prepare && status === 200 && body.purpose === 'product_read') {
       // A read that named no item can be answered with the product's options instead of one of them.
       if (!Object.hasOwn(body, 'variant_id') && isPlainObject(parsed) && Object.keys(parsed).length === 1
@@ -350,11 +354,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
       return { kind: KIND.accepted, options: parsed.options, execution_rail: parsed.execution_rail };
     }
     if (prepare && status === 200 && isPlainObject(parsed)
-      && (!extra || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
-      && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2) + extra
+      && (!(extra || cartCheck) || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
+      && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2) + extra + cartCheck
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
       return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,
         ...promotionFields(parsed.promotion, parsed.selection.currency),
+        ...cartCheckFields(parsed, parsed.selection),
         ...(headers['X-Pivota-Purchase-OAuth'] ? {
           consent_mode: parsed.consent_mode, consent_required: parsed.consent_required, consent_version: parsed.consent_version,
         } : {}) };

@@ -465,7 +465,10 @@ export async function preparePurchase(args, client, hosted = false) {
       typeof result.consent_version !== "string" || !/^[!-~]{1,32}$/.test(result.consent_version))) throw unavailable();
   return {
     ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}),
-    ...(result.execution_rail === LINK_PILOT_RAIL ? promotions.promotionFields(result.promotion, selection.currency) : {}),
+    ...(result.execution_rail === LINK_PILOT_RAIL ? {
+      ...promotions.promotionFields(result.promotion, selection.currency),
+      ...promotions.explainedCartCheckFields(result, selection),
+    } : {}),
     ...(link.read || moved ? { product_url: selector.product_url } : {}),
     selection: {
       merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
