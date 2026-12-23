@@ -2027,12 +2027,11 @@ test('card not added: the failed card page closes, the page says so, and each ne
     await settle();
     assert.equal(pop.opened[n - 2].w.closed, true, 'the failed page is over');
     assert.match(h.text(), /Your card wasn't added/);
-    assert.match(h.text(), /Used this card with another AI assistant before\? Add a different card, or open this page in another browser\./);
-    assert.match(h.text(), /asked for a passkey/);
+    assert.match(h.text(), /Try again and create a passkey when you're asked\. If you weren't asked, use a different card\./);
     assert.match(h.text(), /You haven't been charged/);
     assert.doesNotMatch(h.text(), /Waiting for your card/);
     assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
-    click(hostedLinks(h).filter((a) => a.textContent === 'Try adding a card again')[0]);
+    click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
     assert.deepEqual(pop.opened[n - 1].w.location.replaces, [`${AGAIN_URL}${n}`]);
   }
 });
