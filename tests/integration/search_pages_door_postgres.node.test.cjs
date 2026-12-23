@@ -232,6 +232,7 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
         'no source': (search) => post({ search, page_size: 10 }, null),
         'shopping agent': (search) => post({ search, page_size: 10 }, { source: 'shopping_agent' }),
         'creator pages': (search) => post({ search, page_size: 10 }, { source: 'creator_agent', creator_id: 'creator-1' }),
+        'said to be about beauty, answered by an earlier lane': (search) => post({ search: { ...search, domain: 'beauty', page_size: 10 } }),
         'REST, page_size': (search) => rest({ ...search, page_size: 10 }),
         'REST, limit': (search) => rest({ ...search, limit: 10 }),
       };
@@ -239,6 +240,8 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
         'no number': (search) => post({ search: { ...search, page_size: 'ten' } }),
         'below one': (search) => post({ search: { ...search, page_size: -5 } }),
         'a name that is read inside the search only': (search) => post({ search, pageSize: 10 }),
+        // The earlier lane reads no size there.
+        'beside a search that is said to be about beauty': (search) => post({ search: { ...search, domain: 'beauty' }, page_size: 10 }),
       };
       const pagesOf = async (ask, query, count) => {
         const pages = [];
@@ -252,7 +255,12 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       };
       for (const [shape, ask] of Object.entries(TENS)) assert.deepEqual(await pagesOf(ask, 'serum', 3), cut(whole.serum, 10).slice(0, 3), shape);
       for (const [shape, ask] of Object.entries(TWENTIES)) assert.deepEqual(await pagesOf(ask, 'serum', 3), cut(whole.serum, 20), shape);
-      assert.deepEqual(await pagesOf(TENS['beside the search'], 'Marlowe US', 4), await upTo(DOORS['/mcp'], 'Marlowe US', 4, 10));
+      const marlowe = await upTo(DOORS['/mcp'], 'Marlowe US', 3, 10);
+      const inOrder = ids((await invoke({ query: 'Marlowe US', limit: 50 })).products);
+      for (const [shape, ask] of Object.entries(TENS)) {
+        // REST hands its size on as `limit`: pages of the list as it is.
+        assert.deepEqual(await pagesOf(ask, 'Marlowe US', 3), shape.startsWith('REST') ? cut(inOrder, 10) : marlowe, shape);
+      }
     });
 
     await t.test('prices are read at the stores for a first page, and for no other', async () => {
