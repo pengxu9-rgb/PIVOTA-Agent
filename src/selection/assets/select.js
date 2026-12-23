@@ -433,6 +433,15 @@
   const REFUSAL_COPY = {
     price_mismatch: 'The price for this option just changed. Check it again.',
   }
+  // Said whichever step was refused, a pick's price check or the approval. "That option": after a refused pick the page
+  // may show the offer the buyer already held, for another option.
+  const REFUSED_BECAUSE = {
+    // The buyer's other purchase of this item was paid or may have been: choosing again would be a second order.
+    purchase_in_progress: 'You may already have an order for this item. Check it in your chat before ordering it again.',
+    // Our own limit on how often a store is checked, not an answer about the option: every option would get it.
+    store_check_rate_limited: "We can't check this store again just yet. Please try that option again in about 10 minutes.",
+    amount_over_limit: 'That option costs more than checkout can take right now. Choose another.',
+  }
   // In an agent's app, the checkout page gets the marker too: that is where the card and passkey screens are, so its
   // own "Open in your browser" fallback appears there (gw: the checkout page's in-app row).
   function forCheckout(url) {
@@ -479,9 +488,9 @@
     if (result.changed) feedback = 'The store changed this product. Please choose again.'
     if (result.refused) feedback = REFUSAL_COPY[result.refused.reason] || 'That option is not available through checkout right now. Choose another.'
     if (result.review_required) feedback = 'Checkout could not open that option. Please choose again.'
-    // The buyer's other purchase of this item was paid or may have been: choosing again would be a second order.
-    if (result.refused && result.refused.reason === 'purchase_in_progress') feedback = 'You may already have an order for this item. Check it in your chat before ordering it again.'
-    if (result.expired_offer) feedback = 'Your offer expired. Recheck it before continuing.'
+    if (result.refused && REFUSED_BECAUSE[result.refused.reason]) feedback = REFUSED_BECAUSE[result.refused.reason]
+    // Not over a refused pick (it names its option): the held offer ran out too, but the buyer asked about another one.
+    if (result.expired_offer && !(result.refused && (result.refused.variant_id || REFUSED_BECAUSE[result.refused.reason]))) feedback = 'Your offer expired. Recheck it before continuing.'
     byId('name').textContent = data.name
     byId('merchant').textContent = data.merchant
     const hint = rows.find((c) => c.id === data.suggested)
