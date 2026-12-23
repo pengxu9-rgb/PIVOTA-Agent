@@ -477,9 +477,20 @@ the gateway requires `AGENPAS_COLLECT_SHIPPING=1` and
 `AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED=1`. All other starts still require
 the usual shipping address.
 
-Turn on in this order: the backend capture setting on web and worker, then
-`AGENPAS_COLLECT_SHIPPING`, then `AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED`. A backend
-without the signed-in change answers a signed-in start without an address as not
+Turn on in this order, one at a time:
+
+1. `A2A_SHIPPING_CAPTURE_ENABLED` on the backend worker, then on web. With web first, the
+   worker ends each waiting purchase at its next poll. Both need the settings above, and
+   both start-up lines must say `shipping_capture=on`.
+2. `AGENPAS_COLLECT_SHIPPING`, the page's form.
+3. `AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED`, the tool's `collect_shipping`.
+
+Turn off in reverse: the tool switch first, wait 30 minutes so open purchases can finish,
+then the page's form, web and the worker. Never leave the tool switch on while the page's
+form is off. A host with a cached schema can still open a purchase then, its page has no
+form, and the address cannot be added to that purchase.
+
+A backend without the signed-in change answers a signed-in start without an address as not
 available, so release the backend first. These settings apply to every caller at once.
 Hosts cache tool schemas: refresh the connector afterwards. A host with the older schema
 keeps sending the full address, which works as before.
