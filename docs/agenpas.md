@@ -335,6 +335,9 @@ purchase for a moment); then "Your saved cards changed. Check the card, then app
 at the bottom of the screen (`.dock` in `app.css`); the page keeps its height free at the end (`--dock`, set by `fitDock`).
 The spacing above it is not reduced to make room: what does not fit scrolls. Not on a phone held sideways (under 480px
 high), where it would cover most of the screen. In a low desktop window it is held at the bottom of its own column.
+What the buyer approves is known when they press: while the card row or "Ship to" does not fit on the first screen above
+the bar, the bar repeats it in one line (the whole address when it has just changed), and why the last press failed is
+said in the bar, never in the page behind it.
 
 **The write** has the consent POST's cross-site checks (the exact public Origin; Sec-Fetch-Site same-origin when sent;
 else 403) and goes on only when the gateway's own fresh read shows the choice with that card and its terms accepted (a

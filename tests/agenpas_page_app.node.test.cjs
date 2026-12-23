@@ -3363,7 +3363,7 @@ test('first screen: the terms, their box and the one button sit together in the 
   assert.equal(bar.all((n) => n.tagName === 'INPUT').length, 1);
   assert.match(bar.textContent, /Before you approve, read the/);
   assert.equal(bar.all((n) => n.tagName === 'BUTTON' && /Agree and approve \$23\.49/.test(n.textContent)).length, 1);
-  assert.doesNotMatch(bar.textContent, /Visa ending 4242/, 'the card row scrolls with the page');
+  assert.equal(bar.all((n) => /\bcard-row\b/.test(n.className)).length, 0, 'the card row itself scrolls with the page');
   assert.deepEqual(set[set.length - 1], ['--dock', '204px'], 'the page keeps the room of the bar at its end');
 });
 
@@ -3436,4 +3436,132 @@ test('card choice: nothing explains the approval above the card; Shopify\'s "Def
   real.start();
   await settle();
   assert.deepEqual(byClass(real, 'hero-item-meta').map((n) => n.textContent), ['30ml · Qty 1']);
+});
+
+/** A 390x664 phone: the rows' places on the page, the bar's height by what it shows, and the page's scroll. */
+function smallPhone(h, { width = 390, height = 664, pay = [560, 627], ship = [640, 780], bar = 204, line = 26, position = 'fixed' } = {}) {
+  const at = { width, height, bar };
+  Object.defineProperty(h.window, 'innerWidth', { get: () => at.width, configurable: true });
+  Object.defineProperty(h.window, 'innerHeight', { get: () => at.height, configurable: true });
+  h.window.scrollY = 0;
+  h.window.getComputedStyle = () => ({ position });
+  h.document.documentElement = { style: { setProperty: (k, v) => { at.room = v; } } };
+  h.document.querySelector = (sel) => {
+    if (sel !== '.dock') return null;
+    for (const n of h.app.all((x) => /\brow\b/.test(x.className))) {
+      const [top, bottom] = /\bcard-row\b/.test(n.className) || /^Pay with/.test(n.textContent) ? pay : ship;
+      n.getBoundingClientRect = () => ({ top: top - h.window.scrollY, bottom: bottom - h.window.scrollY });
+    }
+    const node = docks(h)[0] || null;
+    if (node) Object.defineProperty(node, 'offsetHeight', { get: () => at.bar + line * barLines(h).length, configurable: true });
+    return node;
+  };
+  return at;
+}
+const barLines = (h) => (docks(h)[0] ? docks(h)[0].all((n) => n.className === 'dock-line' && !n.hidden) : [])
+  .map((n) => n.children.map((c) => c.textContent).join('').replace(/\s+/g, ' '));
+const barNotes = (h) => (docks(h)[0] ? docks(h)[0].all((n) => /\bform-error\b/.test(n.className)).map((n) => n.textContent) : []);
+async function onPhone(body, phone, more = []) {
+  const h = harness({ answers: [{ status: 200, body }, ...more] });
+  const at = smallPhone(h, phone);
+  h.start();
+  await settle();
+  return { h, at };
+}
+const PAY_LINE = 'Pay with Visa ending 4242';
+const SHIP_LINE = 'Ship to <b>7731</b> Zqline, Zqcity ZQ 77319';
+
+test('first screen, 390x664: the card and the address behind the bar are said in the bar, with every button that approves', async () => {
+  const placedCard = { payment_card: { label: 'Visa', last4: '4242' } };
+  for (const [name, body] of [
+    ['terms and card', { ...pendingChoiceView(), ship_to: SHIP_TO }],
+    ['card', choiceView({ ship_to: SHIP_TO })],
+    ['terms, then the secure page', view({ ...WORDING_SCREENS.approve, ...placedCard, action: null, consent: { ...consentView().consent, step: 'approval' }, ship_to: SHIP_TO })],
+    ['the secure page', view({ ...WORDING_SCREENS.approve, ...placedCard, ship_to: SHIP_TO })],
+  ]) {
+    const { h, at } = await onPhone(body);
+    const lines = barLines(h);
+    assert.equal(lines[lines.length - 1], SHIP_LINE, name);
+    if (/Pay with/.test(byClass(h, 'rows').map((n) => n.textContent).join(' '))) assert.deepEqual(lines, [PAY_LINE, SHIP_LINE], name);
+    assert.equal(at.room, `${204 + 26 * lines.length}px`, name);
+    assert.deepEqual(shipParts(h), SHIP_LINES, `${name}: the full rows stay in the page`);
+    const bar = docks(h)[0];
+    assert.ok(bar.all((n) => n.className === 'dock-line').every((n) => n.attrs['aria-hidden'] === 'true'));
+  }
+});
+
+test('first screen: a row that fits above the bar is not repeated; a line that makes the bar cover it brings its own', async () => {
+  const tall = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO }, { height: 1000 });
+  assert.deepEqual(barLines(tall.h), []);
+  const some = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO }, { height: 860 });
+  assert.deepEqual(barLines(some.h), [SHIP_LINE]);
+  // 627 fits above a bar of 204 at 835, and no longer once the address line makes it 230.
+  const both = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO }, { height: 835 });
+  assert.deepEqual(barLines(both.h), [PAY_LINE, SHIP_LINE]);
+  // Held sideways the button is after the rows, as it was: nothing is repeated.
+  const sideways = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO }, { width: 844, height: 390, position: 'static' });
+  assert.deepEqual(barLines(sideways.h), []);
+});
+
+test('first screen: scrolling, and the phone\'s own bars going away, never take the card or the address out of the bar', async () => {
+  const h = harness({ answers: [{ status: 200, body: { ...pendingChoiceView(), ship_to: SHIP_TO } }] });
+  const at = smallPhone(h);
+  let resized = null;
+  h.window.addEventListener = (name, fn) => { if (name === 'resize') resized = fn; };
+  h.start();
+  await settle();
+  h.window.scrollY = 300;
+  resized();
+  assert.deepEqual(barLines(h), [PAY_LINE, SHIP_LINE]);
+  at.height = 1000;
+  resized();
+  assert.deepEqual(barLines(h), [PAY_LINE, SHIP_LINE], 'the same width: no jump mid-scroll');
+  at.width = 700;
+  resized();
+  assert.deepEqual(barLines(h), [], 'the phone was turned: looked at anew');
+});
+
+test('first screen, 390x664: why the card was not taken is said in the bar, beside the button', async () => {
+  for (const [answer, says] of [
+    [{ status: 429, body: { error: 'rate_limited' } }, 'Too many tries. Wait a minute, then try again.'],
+    [{ status: 503, body: { error: 'unavailable' } }, "We couldn't approve that just now. Please try again in a moment."],
+    [{ lost: true }, "We couldn't approve that just now. Please try again in a moment."],
+    [{ status: 409, body: { error: 'card_choice_not_offered' } }, 'Your saved cards changed. Check the card, then approve again.'],
+  ]) {
+    const { h } = await onPhone(choiceView({ ship_to: SHIP_TO }));
+    assert.deepEqual(barNotes(h), []);
+    h.answer(answer, { status: 200, body: choiceView({ ship_to: SHIP_TO }) });
+    click(buttons(h, 'Approve')[0]);
+    await settle();
+    assert.deepEqual(barNotes(h), [says]);
+    assert.deepEqual(notes(h), [says], 'once, and announced');
+    assert.deepEqual(barLines(h), [PAY_LINE, SHIP_LINE]);
+  }
+  // With the terms on the same tap: recorded, then the card is refused.
+  const { h } = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO });
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 429, body: { error: 'rate_limited' } });
+  click(onetap(h));
+  await settle();
+  assert.deepEqual(barNotes(h), ['Too many tries. Wait a minute, then try again.'], 'at once');
+  h.answer({ status: 200, body: choiceView({ ship_to: SHIP_TO }) });
+  await readsAgain(h);
+  assert.equal(buttons(h, 'Approve').length, 1);
+  assert.deepEqual(barNotes(h), ['Too many tries. Wait a minute, then try again.'], 'and beside the button to press again');
+  // A card that is gone.
+  const gone = await onPhone(choiceView({ card_choice: { ...choiceView().card_choice, choose_another: true } }));
+  assert.deepEqual(barNotes(gone.h), ['That card is unavailable. Choose another card to continue.']);
+});
+
+test('first screen, 390x664: a changed address is said in the bar with the whole new address', async () => {
+  const { h } = await onPhone(sealed(choiceView()));
+  h.answer(CHANGED, ok(sealed(choiceView(), SEAL2, SHIP2)));
+  click(buttons(h, 'Approve')[0]);
+  await settle();
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.deepEqual(barNotes(h), [ADDRESS_NOTE]);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE], 'once');
+  const whole = barLines(h)[1];
+  for (const value of Object.values(SHIP2)) assert.ok(whole.includes(value), `${value} in ${whole}`);
 });
