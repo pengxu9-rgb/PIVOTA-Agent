@@ -304,7 +304,7 @@ function createBasketRouter(deps = {}) {
     const hit = cache.get(key);
     if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit.product;
     const reader = shopifyOptions({
-      hosts: [line.merchant_domain], fetchStore: deps.fetchStore, currencies,
+      hosts: [line.merchant_domain], fetchStore: deps.fetchStore, currencies, askCurrency: !fresh,
       beforeRead: async (host) => admitRead(basketId, host || line.merchant_domain),
     });
     let product;

@@ -98,6 +98,7 @@ function fixture({ quoteUnit, approveLost = false, images = true, limits } = {})
   };
   const fetchStore = async (url) => {
     store.reads++;
+    (store.asked = store.asked || []).push(url);
     assert.equal(url, PDP + '.js');
     const status = store.status || 200;
     const headers = { 'content-type': status === 200 ? 'application/json' : 'text/html', ...(store.cookie ? { 'set-cookie': store.cookie } : {}) };
@@ -185,6 +186,19 @@ test('the store says its prices are US dollars: they are shown from the start, a
   assert.deepEqual(opened.body.choices.map((c) => c.listed_minor), [2800, 4200]);
   const selected = await f.post(f.a, { action: 'select', version: opened.body.version, variant_id: '102' }, opened.body.session);
   assert.deepEqual([selected.body.state, selected.body.unit_minor, selected.body.choices[0].listed_minor], ['verified_offer', 4200, 2800]);
+});
+
+test('the currency is asked for when the page opens, never while the buyer waits for a pick or the approval', async () => {
+  const f = fixture();
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.deepEqual(f.store.asked, [PDP + '.js', PDP + '.json']);
+  f.clock.t += 6 * 60 * 1000;
+  f.store.asked.length = 0;
+  const selected = await f.post(f.a, { action: 'select', version: opened.body.version, variant_id: '102' }, opened.body.session);
+  assert.equal(selected.body.state, 'verified_offer');
+  const approved = await f.post(f.a, { action: 'approve', version: selected.body.version, confirmed: true }, selected.body.session);
+  assert.equal(approved.body.state, 'checkout');
+  assert.deepEqual(f.store.asked, [PDP + '.js', PDP + '.js']);
 });
 
 test('picker ignores agent-only promotions even on an exact verified quote', async () => {

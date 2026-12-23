@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('node:crypto');
+
 // Which currency the storefront's `.js` prices are in, for DISPLAY only (the backend quote decides what is charged).
 //
 // `/products/<handle>.js` never names its currency, and a store with several markets answers in the currency of the
@@ -55,17 +57,24 @@ function jsonCurrency(body, { product, choices }) {
   return priced.length && byId.size === other.variants.length && priced.every(same) ? 'USD' : null;
 }
 
-/** What product pages were found to be priced in, so a store without the cookie is asked once, not on every view. */
+/** The exact prices an answer names, variant by variant. */
+const pricesKey = (choices) => crypto.createHash('sha256').update(JSON.stringify(choices.map((c) => [c.id, c.amount]))).digest('hex');
+
+/**
+ * What product pages were found to be priced in, so a store without the cookie is asked once, not on every view. An
+ * entry speaks only for the exact prices it was found with: a store that answers with other numbers (another market's,
+ * or a changed price) is asked again.
+ */
 function createCurrencyMemo({ now = Date.now } = {}) {
-  const seen = new Map(); // product url -> {at, currency}
+  const seen = new Map(); // product url -> {at, prices, currency}
   return {
-    get(url) {
+    get(url, prices, { anyAge = false } = {}) {
       const hit = seen.get(url);
-      return hit && now() - hit.at < MEMO_MS ? hit : null;
+      return hit && hit.prices === prices && (anyAge || now() - hit.at < MEMO_MS) ? hit : null;
     },
-    set(url, currency) {
+    set(url, prices, currency) {
       seen.delete(url);
-      seen.set(url, { at: now(), currency });
+      seen.set(url, { at: now(), prices, currency });
       if (seen.size > MEMO_MAX) seen.delete(seen.keys().next().value);
     },
   };
@@ -73,16 +82,20 @@ function createCurrencyMemo({ now = Date.now } = {}) {
 
 /**
  * The currency of one `.js` answer's prices: 'USD' or null (not known, or another currency). Never throws.
- * @param {{ res: Response, url: string, product: object, choices: object[], memo?: object, read: Function }} input
- *   read(url, timeoutMs): one more admitted read of the same store, or null when the host's own limit says no.
+ * @param {{ res: Response, url: string, product: object, choices: object[], memo?: object, read?: Function }} input
+ *   read(url, timeoutMs): one more admitted read of the same store, or null when the host's own limit says no. Left out
+ *   where the buyer waits for the check or the approval: then only the cookie and what is remembered speak, and an
+ *   older entry still counts while the prices are the same (the price on the page does not vanish at the check).
  */
 async function shownCurrency({ res, url, product, choices, memo, read }) {
   try {
     const cookie = cookieCurrency(res.headers);
     if (!cookie.absent) return cookie.currency === 'USD' ? 'USD' : null;
     if (!memo) return null;
-    const known = memo.get(url);
+    const prices = pricesKey(choices);
+    const known = memo.get(url, prices, { anyAge: !read });
     if (known) return known.currency;
+    if (!read) return null;
     let currency = null;
     try {
       const answer = await read(`${url}.json`, JSON_TIMEOUT_MS);
@@ -91,7 +104,7 @@ async function shownCurrency({ res, url, product, choices, memo, read }) {
         if (Buffer.byteLength(raw) <= MAX_BODY_BYTES) currency = jsonCurrency(JSON.parse(raw), { product, choices });
       }
     } finally {
-      memo.set(url, currency);
+      memo.set(url, prices, currency);
     }
     return currency;
   } catch {

@@ -24,10 +24,10 @@ const classic = (over = {}, variants) => ({ product: { id: 7001, handle: 'glow-s
 const answer = (body, { cookies, status = 200 } = {}) => toFetchResponse(status,
   { 'content-type': 'application/json', ...(cookies ? { 'set-cookie': cookies } : {}) }, Buffer.from(JSON.stringify(body)));
 
-function reader({ cookies, json, admit = () => true, memo = createCurrencyMemo(), body = product() } = {}) {
+function reader({ cookies, json, admit = () => true, memo = createCurrencyMemo(), body = product(), askCurrency } = {}) {
   const asked = [];
   const read = shopifyOptions({
-    hosts: ['shop.example'], beforeRead: async () => admit(asked.length), currencies: memo || undefined,
+    hosts: ['shop.example'], beforeRead: async () => admit(asked.length), currencies: memo || undefined, askCurrency,
     fetchStore: async (url, init) => {
       asked.push([url, init]);
       if (url === PDP + '.js') return answer(body, { cookies });
@@ -36,7 +36,7 @@ function reader({ cookies, json, admit = () => true, memo = createCurrencyMemo()
       return out || answer({}, { status: 404 });
     },
   });
-  return { asked, read: () => read({ product_url: PDP }) };
+  return { asked, paths: () => asked.map(([url]) => url.slice(PDP.length)), read: () => read({ product_url: PDP }) };
 }
 
 test('the answer\'s own cookie names the currency, however the transport joins the cookies; no second read', async () => {
@@ -103,4 +103,36 @@ test('the second read is display only: a failure, a wall, the host\'s limit or n
   assert.deepEqual([(await limited.read()).currency, limited.asked.length], [null, 1], 'the store\'s own limit is kept');
   const plain = reader({ json: answer(classic()), memo: null });
   assert.deepEqual([(await plain.read()).currency, plain.asked.length], [null, 1], 'the create-time check asks once, as before');
+});
+
+test('what is remembered speaks only for the same prices: other numbers are asked about again', async () => {
+  const memo = createCurrencyMemo();
+  assert.equal((await reader({ memo, json: answer(classic()) }).read()).currency, 'USD');
+  // The next answer comes in another market's numbers, still without naming a currency.
+  const other = product();
+  other.variants[1].price = 5750;
+  const cad = [{ id: 101, price: '28.00', price_currency: 'CAD' }, { id: 102, price: '57.50', price_currency: 'CAD' }];
+  const next = reader({ memo, body: other, json: answer(classic({}, cad)) });
+  assert.deepEqual([(await next.read()).currency, next.paths()], [null, ['.js', '.json']], 'never called dollars from memory');
+  // A price that changed in the store, still in dollars: asked again, and shown.
+  const usd = [{ id: 101, price: '28.00', price_currency: 'USD' }, { id: 102, price: '57.50', price_currency: 'USD' }];
+  const changed = reader({ memo: createCurrencyMemo(), body: other, json: answer(classic({}, usd)) });
+  assert.equal((await changed.read()).currency, 'USD');
+});
+
+test('the read right before a check or an approval never asks twice: the answer itself, or what is remembered', async () => {
+  let t = 1000;
+  const memo = createCurrencyMemo({ now: () => t });
+  const unknown = reader({ memo, askCurrency: false, json: answer(classic()) });
+  assert.deepEqual([(await unknown.read()).currency, unknown.paths()], [null, ['.js']]);
+  const cookie = reader({ memo, askCurrency: false, cookies: ['cart_currency=USD; path=/'] });
+  assert.deepEqual([(await cookie.read()).currency, cookie.paths()], ['USD', ['.js']]);
+  await reader({ memo, json: answer(classic()) }).read();
+  t += 10 * MEMO_MS;
+  const later = reader({ memo, askCurrency: false, json: answer(classic()) });
+  assert.deepEqual([(await later.read()).currency, later.paths()], ['USD', ['.js']], 'the same prices: the price stays on the page');
+  const other = product();
+  other.variants[0].price = 3900;
+  const moved = reader({ memo, askCurrency: false, body: other, json: answer(classic()) });
+  assert.deepEqual([(await moved.read()).currency, moved.paths()], [null, ['.js']]);
 });

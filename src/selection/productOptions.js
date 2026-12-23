@@ -127,13 +127,15 @@ function defaultStoreFetch() {
 
 /**
  * Build a reader for one product's options.
- * @param {{ hosts: string[], beforeRead: (host: string) => Promise<boolean>, fetchStore?: Function, currencies?: object }} deps
+ * @param {{ hosts: string[], beforeRead: (host: string) => Promise<boolean>, fetchStore?: Function, currencies?: object,
+ *   askCurrency?: boolean }} deps
  *   beforeRead is the host's own admission check (rate limit, store allowlist). It is required: a reader with no
  *   gate would read any listed host for any caller.
  *   currencies (shownCurrency.js createCurrencyMemo) lets the reader ask the store once more which currency its prices
- *   are in, when the answer itself does not say. Without it, such a price stays unnamed.
+ *   are in, when the answer itself does not say. Without it, such a price stays unnamed. `askCurrency: false` never asks
+ *   (the read right before a check or an approval): only the answer itself and what is remembered.
  */
-function shopifyOptions({ hosts, fetchStore, beforeRead, currencies } = {}) {
+function shopifyOptions({ hosts, fetchStore, beforeRead, currencies, askCurrency = true } = {}) {
   if (typeof beforeRead !== 'function') throw new TypeError('shopifyOptions requires a beforeRead gate');
   const get = fetchStore ?? defaultStoreFetch();
   return async (link) => {
@@ -169,7 +171,9 @@ function shopifyOptions({ hosts, fetchStore, beforeRead, currencies } = {}) {
     if (options.currency !== null) return options;
     const currency = await shownCurrency({
       res, url: parsed.product_url, product, choices: options.choices, memo: currencies,
-      read: async (target, timeoutMs) => ((await beforeRead(url.hostname)) === true ? ask(target, timeoutMs) : null),
+      read: askCurrency
+        ? async (target, timeoutMs) => ((await beforeRead(url.hostname)) === true ? ask(target, timeoutMs) : null)
+        : undefined,
     });
     return { ...options, currency };
   };

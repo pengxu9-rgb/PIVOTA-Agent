@@ -174,6 +174,7 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const fetcher = { get: async (url) => { fetched.push(url); return images[url] || { ok: false }; } };
   const fetchStore = async (url) => {
     store.reads++;
+    (store.asked = store.asked || []).push(url);
     const thrown = store.throws && store.throws[url.replace(/\.js$/, '')];
     if (thrown) throw thrown;
     const forced = store.status && store.status[url.replace(/\.js$/, '')];
@@ -262,6 +263,22 @@ test('a store that prices in another currency: no price on the page, and the che
   const picked = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
   const ready = await f.post(f.a, { action: 'check', version: picked.body.version }, v.session);
   assert.deepEqual([ready.body.state, lineOf(ready.body, 1).unit_minor], ['approve', 1600]);
+});
+
+test('a store without a named currency is asked for it when the page opens, never while the buyer waits for the check', async () => {
+  const f = fixture();
+  f.store.cookie = null;
+  const v = await f.opened();
+  const extra = () => f.store.asked.filter((url) => url.endsWith('.json')).length;
+  assert.equal(extra(), 3, 'once for each item');
+  const picked = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
+  f.clock.t += 6 * 60 * 1000;
+  f.store.asked.length = 0;
+  const ready = await f.post(f.a, { action: 'check', version: picked.body.version }, v.session);
+  assert.equal(ready.body.state, 'approve');
+  const fresh = f.store.asked.slice(-3);
+  assert.deepEqual(fresh.map((url) => url.endsWith('.js')), [true, true, true]);
+  assert.equal(extra(), 0);
 });
 
 test('choose, check every store, approve once: the backend gets the limits it computed and the screen\'s hash', async () => {
