@@ -644,6 +644,19 @@ test('view: can_use_saved_card only for the backend\'s exact yes, only on the st
   }
 });
 
+test('view: another rail\'s card step, open with its own page, never has the link', () => {
+  const RP = PID.replace('ap_', 'rp_');
+  const open = (rail, id) => view(waitingForCard({
+    rail, rail_purchase_id: id, detail: { ...body().detail, id }, consent: { ...ACCEPTED, step: 'card_binding' },
+    next_action: { kind: 'card_binding', url: 'https://hosted.example/bind?s=1', expires_at: new Date(NOW + 60_000).toISOString() },
+  }), { purchaseId: id, hostedHosts: ['hosted.example'] });
+  const [ours, other] = [open('a2a', PID), open('reap', RP)];
+  // The same step on both, with the page to open: only the rail differs.
+  for (const v of [ours, other]) assert.deepEqual([v.screen, v.action && v.action.kind], ['add_card', 'card_binding']);
+  assert.equal(ours.can_use_saved_card, true);
+  assert.equal('can_use_saved_card' in other, false);
+});
+
 test('view: a card added after the buyer went back is never picked for them, and is not lost', () => {
   const cards = [{ ...choice().cards[0], handle: H3, last4: '7777', selected: false, late: true }, ...choice().cards.map((c) => ({ ...c, selected: false }))];
   const pick = (over) => view(body('locking', { card_choice: choice(over) })).card_choice;
