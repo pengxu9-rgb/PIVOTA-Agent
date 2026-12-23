@@ -24,8 +24,8 @@ const nameWordsFirstEnabled = (env = process.env) => String(env[FLAG] || '').tri
 const DEPARTMENTS = new Set(['makeup', 'skincare']);
 // Words about buying, not about the product.
 const BUYING = new Set(['where', 'price', 'cost', 'deal', 'discount', 'coupon', 'sale', 'arrival', 'shipping', 'delivery', 'dollar', 'usd', 'stock', 'review']);
-// Filler in any other search, but here they tell "dry skin" from a dry shampoo.
-const COUNTED = new Set(['no', 'skin', 'face']);
+// Filler in any other search, but here they tell "dry skin" from a dry shampoo, and "0% retinol" from a retinol serum.
+const COUNTED = new Set(['no', '0', 'skin', 'face']);
 // "Fragrance free", "no perfume": the kind is a part of what is said, not what the page is made of.
 const LEFT_OUT = /(?<![^ ])(?:no|non|not|without|free)(?= |$)/;
 const KINDS = FORM_RULES.map(([kind]) => new RegExp(kind.source, 'g'));
@@ -76,4 +76,4 @@ function nameWordsFirst(products, search) {
   return named.size ? [...named, ...products.filter((product) => !named.has(product))] : products;
 }
 
-module.exports = { FLAG, carriedWords, carriesEveryNameWord, nameWordsFirst, nameWordsFirstEnabled, typedNameWords };
+module.exports = { FLAG, carriedWords, carriesEveryNameWord, nameWordsFirst, nameWordsFirstEnabled, singular, typedNameWords };
