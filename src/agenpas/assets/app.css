@@ -415,6 +415,26 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .summary-compact + .card { flex: 1; }
 }
 
+/* The step's button, with its terms, held at the bottom of the screen on a phone: on the first screen whatever is above
+   it. `--dock` (app.js) is its height, kept free at the end of the page. Not on a phone held sideways: there it would
+   cover most of the screen. */
+@media (max-width: 899.98px) and (min-height: 480px) {
+  html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
+  .shell { padding-bottom: var(--dock, 0px); }
+  .dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    margin: 0;
+    padding: 14px max(24px, calc(50% - 240px)) max(16px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .dock > .btn:first-child { margin-top: 0; }
+}
+
 /* Side by side: the dark panel on the left half, the sheet on the right half. */
 @media (min-width: 900px) {
   body {
@@ -446,6 +466,8 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     max-width: 552px;
     padding: 120px 56px;
   }
+  /* In a low window the button is still held in view, at the bottom of its own column. */
+  .dock { position: sticky; bottom: 0; padding-bottom: 12px; background: var(--surface); }
   .hero-cap { display: inline-block; font-size: 13px; padding: 7px 14px; }
   .hero-store { font-size: 18px; }
   .hero-label { margin-bottom: 8px; font-size: 15px; }

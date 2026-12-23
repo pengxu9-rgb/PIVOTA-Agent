@@ -331,6 +331,11 @@ the popup is closed). On mobile and in webviews, or when the popup is blocked, t
 `card_choice_stale` answer is retried with the same card, twice, 1.5 s apart (most often the backend's worker held the
 purchase for a moment); then "Your saved cards changed. Check the card, then approve again."
 
+**The button is on the first screen.** On a phone the step's one button, with the terms agreed to by pressing it, is held
+at the bottom of the screen (`.dock` in `app.css`); the page keeps its height free at the end (`--dock`, set by `fitDock`).
+The spacing above it is not reduced to make room: what does not fit scrolls. Not on a phone held sideways (under 480px
+high), where it would cover most of the screen. In a low desktop window it is held at the bottom of its own column.
+
 **The write** has the consent POST's cross-site checks (the exact public Origin; Sec-Fetch-Site same-origin when sent;
 else 403) and goes on only when the gateway's own fresh read shows the choice with that card and its terms accepted (a
 confirmed choice: only its own card again); the backend's consent check and compare-and-swap then decide. As for the

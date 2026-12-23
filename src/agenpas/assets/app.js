@@ -311,7 +311,8 @@
     var text = el('div', 'hero-item-text');
     append(text, el('p', 'hero-item-name product', view.product_name || 'Your item'));
     var meta = [];
-    if (view.variant_title) meta.push(view.variant_title);
+    // "Default Title" is what Shopify calls the only variant of a product with no options: not a choice the buyer made.
+    if (view.variant_title && view.variant_title !== 'Default Title') meta.push(view.variant_title);
     if (view.quantity) meta.push('Qty ' + view.quantity);
     if (qty > 1 && unit) meta.push(unit + ' each');
     if (meta.length) append(text, el('p', 'hero-item-meta', meta.join(' · ')));
@@ -416,6 +417,28 @@
         ? "You'll see the full total before you approve." : "You'll see the most you're approving before you approve."));
     }
     return card;
+  }
+
+  // ---- the step's one button, always in view -------------------------------------------------------------------
+  //
+  // On a phone the button (with the terms agreed to by pressing it) is held at the bottom of the screen, so it is on
+  // the first screen whatever is above it (app.css `.dock`). The page keeps that much room at its end (`--dock`): all
+  // the rest can be scrolled clear of it.
+  function dock(node) {
+    return node ? append(el('div', 'dock'), node) : null;
+  }
+
+  function fitDock() {
+    var root = document.documentElement;
+    if (!root || !root.style || !root.style.setProperty) return;
+    var drawn = document.querySelector ? document.querySelector('.dock') : null;
+    root.style.setProperty('--dock', (drawn && drawn.offsetHeight ? drawn.offsetHeight : 0) + 'px');
+    if (typeof window.ResizeObserver !== 'function' || drawn === ui.dockWatched) return;
+    // Its height changes with the width of the page and with an error under the button.
+    if (!ui.dockWatch) ui.dockWatch = new window.ResizeObserver(fitDock);
+    ui.dockWatch.disconnect();
+    ui.dockWatched = drawn;
+    if (drawn) ui.dockWatch.observe(drawn);
   }
 
   function hostedButton(view, label) {
@@ -573,7 +596,7 @@
   function consentBlock(view, opts) {
     var offered = view.consent;
     var c = ui.consent;
-    var box = el('div', 'consent');
+    var box = el('div', c && c.accepted ? 'consent' : 'consent dock');
     if (c && c.accepted) {
       append(box, spinner(), el('p', 'waiting-text', offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
@@ -855,7 +878,7 @@
     if (ui.waitingKind === view.action.kind) {
       append(card, waitingBlock(view, opts.waiting));
     } else {
-      append(card, hostedButton(view, opts.button));
+      append(card, dock(hostedButton(view, opts.button)));
     }
     if (opts.otherBrowser && !linkExpired()) {
       var other = el('button', 'btn btn-ghost', 'Open in another browser');
@@ -979,9 +1002,10 @@
         ? 'That card is unavailable. Add another card to continue.'
         : 'That card is unavailable. Choose another card to continue.'));
     }
-    if (!withheld) append(card, el('p', 'muted', choice.confirmed
-      ? "Next, confirm with Face ID or fingerprint on our payment partner's secure page."
-      : "Check the card, then approve. You'll confirm with Face ID or fingerprint on our payment partner's secure page."));
+    // Before the tap nothing is explained: the card row and the button say it (owner, 2026-12-23).
+    if (choice.confirmed) {
+      append(card, el('p', 'muted', "Next, confirm with Face ID or fingerprint on our payment partner's secure page."));
+    }
     var rows = el('dl', 'rows');
     var row = el('div', 'row card-row');
     var value = el('dd');
@@ -1046,7 +1070,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(approve);
+    card.appendChild(dock(approve));
     return card;
   }
 
@@ -1993,6 +2017,7 @@
     ui.shipToDrawn = null;
     append(app, summaryCard(view), stepCard(view), noticeEl(), inAppRow(view));
     footFor(view);
+    fitDock();
   }
 
   // ---- in an agent's app: "Open in your browser" (a fallback) ---------------------------------------------------

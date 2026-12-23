@@ -149,7 +149,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     ...(intl ? { Intl: intl } : {}),
   });
   return {
-    app, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location, document,
+    app, window, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location, document,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
@@ -3335,4 +3335,105 @@ test('the hand-over: read from the link once, kept with the token, sent only as 
   junk.start();
   await settle();
   assert.equal('X-Agenpas-Browser' in junk.fetches[0].init.headers, false);
+});
+
+// ---- the step's button on the first screen -------------------------------------------------------------------------
+
+/** Gives the page a root element and a `.dock` lookup, as a browser has: what `--dock` was set to, newest last. */
+function withDockRoom(h, height) {
+  const set = [];
+  h.document.documentElement = { style: { setProperty: (k, v) => set.push([k, v]) } };
+  h.document.querySelector = (sel) => {
+    if (sel !== '.dock') return null;
+    const node = h.app.all((n) => n.className.split(' ').includes('dock'))[0] || null;
+    if (node) node.offsetHeight = height;
+    return node;
+  };
+  return set;
+}
+const docks = (h) => h.app.all((n) => n.className.split(' ').includes('dock'));
+
+test('first screen: the terms, their box and the one button sit together in the bar held at the bottom, once', async () => {
+  const h = harness({ answers: [{ status: 200, body: pendingChoiceView() }] });
+  const set = withDockRoom(h, 204);
+  h.start();
+  await settle();
+  assert.equal(docks(h).length, 1);
+  const bar = docks(h)[0];
+  assert.equal(bar.all((n) => n.tagName === 'INPUT').length, 1);
+  assert.match(bar.textContent, /Before you approve, read the/);
+  assert.equal(bar.all((n) => n.tagName === 'BUTTON' && /Agree and approve \$23\.49/.test(n.textContent)).length, 1);
+  assert.doesNotMatch(bar.textContent, /Visa ending 4242/, 'the card row scrolls with the page');
+  assert.deepEqual(set[set.length - 1], ['--dock', '204px'], 'the page keeps the room of the bar at its end');
+});
+
+test('first screen: Approve and the hosted button are held too; without a button to press no room is kept', async () => {
+  const h = harness({ answers: [{ status: 200, body: choiceView() }] });
+  const set = withDockRoom(h, 86);
+  h.start();
+  await settle();
+  assert.equal(docks(h).length, 1);
+  assert.match(docks(h)[0].textContent, /Approve \$23\.49/);
+  assert.deepEqual(set[set.length - 1], ['--dock', '86px']);
+  // Changing the card: the picker has its own buttons under the cards.
+  click(buttons(h, 'Change')[0]);
+  await settle();
+  assert.equal(docks(h).length, 0);
+  assert.deepEqual(set[set.length - 1], ['--dock', '0px']);
+
+  const hosted = harness({ answers: [{ status: 200, body: view({
+    state: 'awaiting_buyer_authorization', screen: 'approve',
+    amounts: { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150 },
+    action: { kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' },
+  }) }] });
+  hosted.start();
+  await settle();
+  assert.equal(docks(hosted).length, 1);
+  assert.equal(docks(hosted)[0].all((n) => /\bbtn-primary\b/.test(n.className)).length, 1);
+});
+
+test('first screen: the room follows the bar when its height changes, and only the bar on the page is watched', async () => {
+  const h = harness({ answers: [{ status: 200, body: pendingChoiceView() }] });
+  let height = 204;
+  const set = withDockRoom(h, 204);
+  h.document.querySelector = () => { const n = docks(h)[0] || null; if (n) n.offsetHeight = height; return n; };
+  const seen = [];
+  let fire = null;
+  h.window.ResizeObserver = class {
+    constructor(fn) { fire = fn; }
+    observe(node) { seen.push(node); }
+    disconnect() { seen.length = 0; }
+  };
+  h.start();
+  await settle();
+  assert.deepEqual(seen, [docks(h)[0]]);
+  height = 240; // e.g. an error under the button
+  fire();
+  assert.deepEqual(set[set.length - 1], ['--dock', '240px']);
+  click(buttons(h, 'Change')[0]);
+  await settle();
+  assert.deepEqual(seen, []);
+});
+
+test('first screen: held at the bottom on a phone, never on one held sideways', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'agenpas', 'assets', 'app.css'), 'utf8');
+  const at = css.indexOf('@media (max-width: 899.98px) and (min-height: 480px) {');
+  assert.ok(at > 0);
+  const block = css.slice(at, css.indexOf('\n}\n', at));
+  assert.match(block, /\.dock \{[^}]*position: fixed;[^}]*bottom: 0;[^}]*background: var\(--surface\);/);
+  assert.match(block, /\.shell \{ padding-bottom: var\(--dock, 0px\); \}/);
+  assert.equal((css.match(/position: fixed/g) || []).length, 1, 'fixed only inside that block');
+});
+
+test('card choice: nothing explains the approval above the card; Shopify\'s "Default Title" is not shown as a choice', async () => {
+  const h = harness({ answers: [{ status: 200, body: { ...pendingChoiceView(), variant_title: 'Default Title', quantity: 1 } }] });
+  h.start();
+  await settle();
+  assert.doesNotMatch(h.text(), /Check the card, then approve|Default Title/);
+  assert.deepEqual(byClass(h, 'hero-item-meta').map((n) => n.textContent), ['Qty 1']);
+
+  const real = harness({ answers: [{ status: 200, body: { ...pendingChoiceView(), variant_title: '30ml', quantity: 1 } }] });
+  real.start();
+  await settle();
+  assert.deepEqual(byClass(real, 'hero-item-meta').map((n) => n.textContent), ['30ml · Qty 1']);
 });
