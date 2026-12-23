@@ -654,17 +654,22 @@ const BROWSER_BUSY_TRIES = 5;
 const BROWSER_BUSY_WAIT_MS = 600;
 
 /** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. On the card step also
- * `remember` (true / false), what the buyer left the notice on. */
+ * `remember` (true / false), what the buyer left the notice on. On the approval also `also: 'card_binding'`: the page
+ * worded its one agreement for a new card too. */
 function consentBodyOf(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const keys = Object.keys(body).filter((k) => k !== 'remember');
+  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also');
+  if ('also' in body && (body.also !== 'card_binding' || body.step !== 'approval')) return null;
   if ('remember' in body && (typeof body.remember !== 'boolean' || body.step !== 'card_binding')) return null;
   if (keys.length !== CONSENT_BODY_KEYS.length || !CONSENT_BODY_KEYS.every((k) => keys.includes(k))) return null;
   const { step, offer_id: offerId, issued_at: issuedAt } = body;
   if (!CONSENT_STEPS.has(step)) return null;
   if (typeof offerId !== 'string' || !CONSENT_OFFER_ID_RE.test(offerId)) return null;
   if (typeof issuedAt !== 'string' || !CONSENT_ISSUED_AT_RE.test(issuedAt)) return null;
-  return { step, offer_id: offerId, issued_at: issuedAt, ...('remember' in body ? { remember: body.remember } : {}) };
+  return {
+    step, offer_id: offerId, issued_at: issuedAt,
+    ...('remember' in body ? { remember: body.remember } : {}), ...('also' in body ? { also: body.also } : {}),
+  };
 }
 
 /**
@@ -1598,6 +1603,7 @@ function createAgenpasRouter(deps = {}) {
     }
     const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     if (!toRecord || toRecord.step !== consent.step) return refuse(409, 'consent_stale', 'not_offered');
+    if (consent.also && toRecord.also !== consent.also) return refuse(409, 'consent_stale', 'also_not_offered');
     // The approval's terms are accepted beside an address: it must be the one this page had drawn when the buyer pressed.
     if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 

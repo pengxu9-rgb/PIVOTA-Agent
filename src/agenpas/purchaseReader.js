@@ -325,7 +325,7 @@ function createBackendPurchaseReader(deps = {}) {
  *   POST {PIVOTA_API_BASE}/agent/internal/commerce/purchases/{purchase_id}/consents
  *     X-Internal-Key:      AGENPAS_INTERNAL_CONSENT_KEY
  *     X-Agenpas-Agent-Id:  the agent id the link was minted for
- *     {step, offer_id, issued_at, terms_version, privacy_version[, browser_buyer]}
+ *     {step, offer_id, issued_at, terms_version, privacy_version[, browser_buyer][, also]}
  *   201 / 200 -> recorded (a repeat is idempotent)
  *   409 browser_busy -> only with browser_buyer: nothing recorded, the same again is safe (the router tries again)
  *   409 consent_stale -> the offer or a version moved on (the page reads again)
@@ -380,6 +380,7 @@ function createBackendConsentWriter(deps = {}) {
       terms_version: consent.terms_version,
       privacy_version: consent.privacy_version,
       ...(consent.browser_buyer ? { browser_buyer: consent.browser_buyer } : {}),
+      ...(consent.also ? { also: consent.also } : {}),
     });
     const controller = new AbortController();
     // NOT unref()'d (see read above).

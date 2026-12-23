@@ -280,7 +280,7 @@ function fixturePurchase(claims, { now, accepted } = {}) {
       if (!confirmed) {
         return base(id, 'locking', {
           ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}),
-          consent: fixtureConsentBlock('approval', steps.has('approval'), nowMs),
+          consent: { ...fixtureConsentBlock('approval', steps.has('approval'), nowMs), also: 'card_binding' },
           card_choice: {
             confirmed: false,
             expires_at: new Date((claims.iat + 30 * 60) * 1000).toISOString(),
@@ -434,6 +434,7 @@ function createFixtures({ now } = {}) {
         const steps = acceptedFor(claims);
         if (!steps.has(consent.step)) {
           steps.set(consent.step, clock());
+          if (consent.also) steps.set(consent.also, clock());
           if (consent.browser_buyer) steps.set('browser', consent.browser_buyer);
         }
         return { kind: 'recorded', ...(consent.browser_buyer && steps.get('browser') === consent.browser_buyer ? { linked: true } : {}) };

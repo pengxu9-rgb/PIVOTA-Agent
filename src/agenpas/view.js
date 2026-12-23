@@ -1211,6 +1211,7 @@ function consentBlockOf(raw, legalHosts) {
     available: raw.available === true,
     satisfied: raw.satisfied === true,
     step: GATED_KINDS.has(raw.step) ? raw.step : null,
+    also: raw.step === 'approval' && raw.also === 'card_binding' ? raw.also : null,
     terms_url: legalUrl(raw.terms_url),
     privacy_url: legalUrl(raw.privacy_url),
     terms_version: version(raw.terms_version),
@@ -1461,6 +1462,11 @@ function buildView(body, {
     // Only when the backend states it (the page then waits at least that long plus a second; else its own 4 s).
     if (block.min_dwell_seconds !== null) consent.min_dwell_seconds = block.min_dwell_seconds;
     record = { step: offeredStep, terms_version: block.terms_version, privacy_version: block.privacy_version };
+    // The buyer is choosing a card: a NEW one may take one agreement, worded for both steps (the backend records both).
+    if (block.also && offeredStep === 'approval' && cardChoice && cardChoice.consent_pending) {
+      consent.also = block.also;
+      record.also = block.also;
+    }
   }
 
   let poll = null;

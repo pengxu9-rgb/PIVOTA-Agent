@@ -2340,6 +2340,92 @@ test('a new card from the list: both writes name the address drawn before the li
   assert.deepEqual(shipParts(h), SHIP_LINES, 'and the address is on the page again');
 });
 
+const readAgain = async (h) => {
+  const before = h.fetches.length;
+  for (let i = 0; i < 20 && h.fetches.length === before; i += 1) h.runNext();
+  await settle();
+};
+const bothTerms = () => pendingChoiceView({ consent: { ...pendingChoiceView().consent, also: 'card_binding' } });
+const consentPosts = (h) => h.fetches.filter((f) => /\/consent$/.test(f.url)).map((f) => JSON.parse(f.init.body));
+const newCardAsked = () => choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } });
+const cardPage = () => view({ state: 'needs_payment_method', screen: 'add_card', amounts: {},
+  action: { kind: 'card_binding', url: 'https://pay.partner.example/bind?s=1', expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' } });
+
+test('one agreement for a new card: it says both, is sent as both, and the card page comes with no terms of its own', async () => {
+  const h = await page(bothTerms());
+  assert.match(h.text(), /Before you approve, read the +terms/);
+  countFocus(h);
+  asksNew(h);
+  assert.match(h.text(), /Before you add your card and approve, read the +terms +and the +privacy notice/);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: cardPage() });
+  click(onetap(h, 'Agree and add card'));
+  await settle();
+  assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at, also: 'card_binding' }]);
+  await readAgain(h);
+  assert.equal(byClass(h, 'consent-check').length, 0);
+  assert.deepEqual(inBar(h), ['Add card']);
+});
+
+test('one agreement for a new card: a tick counts only for the words it was given under, and a saved card says approval alone', async () => {
+  const h = await page(bothTerms());
+  tick(h, termsBox(h));
+  asksNew(h);
+  assert.equal(termsBox(h).checked, false, 'given under "Before you approve"');
+  tick(h, termsBox(h));
+  tick(h, radio(h, bothTerms().card_choice.cards[0].handle));
+  click(buttons(h, 'Use this card')[0]);
+  assert.match(h.text(), /Before you approve, read/);
+  assert.equal(termsBox(h).checked, false);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: confirmedChoice() });
+  click(onetap(h));
+  await settle();
+  assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at }]);
+});
+
+async function desktopNewCard(...answers) {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: bothTerms() }] });
+  h.start();
+  await settle();
+  countFocus(h);
+  asksNew(h);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer(...answers);
+  click(onetap(h, 'Agree and add card'));
+  assert.equal(pop.opened.length, 1, 'inside the tap');
+  await settle();
+  return { h, w: pop.opened[0].w };
+}
+
+test('one agreement for a new card (desktop): its window opens on the tap, waits, and takes the card page', async () => {
+  const { h, w } = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() },
+    { status: 200, body: view({ state: 'locking', screen: 'confirming_total', action: null }) }, { status: 200, body: cardPage() });
+  assert.deepEqual([w.closed, w.location.replaced], [false, null]);
+  await readAgain(h);
+  assert.deepEqual([w.closed, w.location.replaced], [false, null], 'still on the way');
+  await readAgain(h);
+  assert.equal(w.location.replaced, 'https://pay.partner.example/bind?s=1');
+});
+
+test('one agreement for a new card (desktop): the window goes when the terms or the card are not taken, or the step is passed', async () => {
+  const stale = await desktopNewCard({ status: 409, body: { error: 'consent_stale' } }, { status: 200, body: bothTerms() });
+  assert.equal(stale.w.closed, true);
+  const refused = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 503, body: { error: 'unavailable' } });
+  assert.equal(refused.w.closed, true);
+  const passed = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() },
+    { status: 200, body: view({ state: 'needs_payment_method', screen: 'add_card', action: null }) },
+    { status: 200, body: view({ state: 'locking', screen: 'confirming_total', action: null }) });
+  await readAgain(passed.h);
+  assert.equal(passed.w.closed, false);
+  await readAgain(passed.h);
+  assert.equal(passed.w.closed, true, 'past the card step without its page');
+});
+
 test('a new card from the list: a failed request is said beside the button, which stays', async () => {
   const h = await page(choiceView());
   asksNew(h);

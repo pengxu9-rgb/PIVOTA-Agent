@@ -266,6 +266,42 @@ test('recorded: the backend gets the offer the page echoed and the versions from
   assert.equal(reader.calls.length, 2);
 });
 
+// The card choice of an A2A purchase, whose approval terms may cover a new card's step too.
+const A2A_ID = 'ap_0123456789abcdef01234567';
+const ENV_PICKER = { ...ENV_ON, AGENPAS_RAILS: 'a2a,reap', AGENPAS_CARD_PICKER_ENABLED: '1' };
+function choosing(consent = {}) {
+  return purchase({
+    rail: 'a2a', rail_purchase_id: A2A_ID, state: 'locking', next_action: undefined,
+    consent: { ...purchase().consent, step: 'approval', also: 'card_binding', ...consent },
+    detail: { ...purchase().detail, id: A2A_ID },
+    card_choice: { confirmed: false, expires_at: '2026-11-18T12:30:00Z',
+      cards: [{ handle: 'a'.repeat(24), network: 'visa', last4: '4242', added_at: '2026-11-20T00:00:00Z', selected: true }] },
+  });
+}
+const postFor = (a, body) => request(a).post(`/agenpas/api/p/${A2A_ID}/consent`).set('Origin', AUD).set('Sec-Fetch-Site', 'same-origin')
+  .set('X-Agenpas-Link', token({ purchaseId: A2A_ID })).send(body);
+
+test('one agreement for a new card: passed on only when this gateway\'s own read offers it', async () => {
+  const good = { step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at, also: 'card_binding' };
+  const run = async (body, read) => {
+    const writer = recordingWriter();
+    const res = await postFor(app({ env: ENV_PICKER, writer, reader: recordingReader({ kind: 'accepted', purchase: read }) }), body);
+    return { status: res.status, body: res.body, sent: writer.calls.map((c) => c.consent) };
+  };
+  const both = await run(good, choosing());
+  assert.equal(both.status, 200, JSON.stringify(both));
+  assert.deepEqual(both.sent, [{ ...good, terms_version: 'terms-2026-11', privacy_version: 'privacy-2026-11' }]);
+  // The page's own word for a saved card: the approval alone, also while both are offered.
+  const { also, ...alone } = good;
+  assert.equal('also' in (await run(alone, choosing())).sent[0], false);
+  const old = await run(good, choosing({ also: undefined }));
+  assert.deepEqual([old.status, old.body.error, old.sent], [409, 'consent_stale', []]);
+  for (const bad of [{ ...good, also: 'approval' }, { ...good, also: true }, { ...good, step: 'card_binding' }]) {
+    const r = await run(bad, choosing());
+    assert.deepEqual([r.status, r.sent], [400, []], JSON.stringify(bad));
+  }
+});
+
 test('the versions the page shows (GET view) are exactly the versions the POST records at the backend', async () => {
   const writer = recordingWriter();
   const a = app({ writer });
@@ -357,6 +393,8 @@ test('consent writer: POSTs exactly the contract (path, own key, agent id, five 
   assert.deepEqual(init.headers, { 'X-Internal-Key': KEY, 'X-Agenpas-Agent-Id': CLAIMS.agentId, 'Content-Type': 'application/json', Accept: 'application/json' });
   assert.deepEqual(JSON.parse(init.body), RECORD);
   assert.deepEqual(Object.keys(JSON.parse(init.body)), ['step', 'offer_id', 'issued_at', 'terms_version', 'privacy_version']);
+  await writer.record(CLAIMS, { ...RECORD, also: 'card_binding' });
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), { ...RECORD, also: 'card_binding' });
   for (const [status, body, kind] of [
     [200, {}, 'recorded'], [409, { detail: { error: 'consent_stale' } }, 'stale'], [409, { detail: { error: 'consent_too_soon' } }, 'too_soon'],
     [409, {}, 'stale'], [400, { error: 'wrong_step' }, 'refused'],

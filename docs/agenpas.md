@@ -359,7 +359,11 @@ saved cards changed", never replaced silently by another card.
 **Add a new card** (the backend's migration 301): the picker's last option, which goes straight on from the list (owner,
 2026-12-23): its button there, "Add a new card", posts exactly `{"new_card": true}`. While the approval terms are still to
 accept they are in the list's bar with "Agree and add card" (the backend ends a purchase that has a new card and no approval
-terms). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
+terms). When the backend offers one agreement for both steps (`consent.also: "card_binding"`, only while a card is being
+chosen), the terms read "Before you add your card and approve", the consent carries `also: "card_binding"`, the backend
+records both, and "Add a card" has no terms of its own; on desktop that tap opens the card page's window. A tick given
+under other words does not count for these. Without the offer: the approval's terms here, the card step's there. The Reap
+rail always asks twice (its rule, below). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
 reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
@@ -564,7 +568,8 @@ new URL (an expired one) is loaded into the open window. If the terms are shown 
 partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
-`{step, offer_id, issued_at}` (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
+`{step, offer_id, issued_at}` (and, for a new card, `also`, refused 409 `consent_stale` unless the gateway's own read offers
+it) (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
 skips the AgenPaz host whenever AgenPaz is on, consent or not: so with AgenPaz on, a GET to an AgenPaz path that
 carries a malformed `application/json` body is served normally there, where before this change the global parser
 answered 400 `Invalid JSON`; nothing else on the host changes). Checked in this order: the per-IP bucket; the exact `Origin` (= `AGENPAS_PUBLIC_BASE_URL`) and

@@ -152,6 +152,19 @@ test('view: the approval terms first; when they cannot be offered here the step 
   assert.equal(ok.card_choice.consent_pending, undefined);
 });
 
+test('view: one agreement for a new card: only beside a choice whose approval terms are still to accept, and only the exact value', () => {
+  const both = { ...OFFERED, also: 'card_binding' };
+  assert.equal(view(body('locking', { consent: both })).consent.also, 'card_binding');
+  assert.equal('also' in view(body('locking', { consent: OFFERED })).consent, false);
+  for (const also of ['approval', true, 'Card_binding', { a: 1 }]) {
+    assert.equal('also' in view(body('locking', { consent: { ...OFFERED, also } })).consent, false, JSON.stringify(also));
+  }
+  // No card to choose (the picker off): the approval's terms alone.
+  const none = view(body('locking', { consent: both, card_choice: undefined }));
+  assert.equal(none.consent.step, 'approval');
+  assert.equal('also' in none.consent, false);
+});
+
 test('view: a card without four digits refuses the whole choice; a date that is no date drops to null', () => {
   assert.equal(view(body('locking', { card_choice: choice({ cards: [{ ...choice().cards[0], last4: null }, choice().cards[1]] }) })).screen, 'unavailable');
   for (const date of ['2026-13-05', '2026-02-31', '2026-04-31', '2026-00-10']) {
