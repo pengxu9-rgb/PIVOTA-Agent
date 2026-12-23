@@ -1880,10 +1880,10 @@
         if (view.card_retry) {
           return assurance(view, actionCard(view, {
             title: "Your card wasn't added",
-            // The partner answers the same for both causes, so the page names both. A card's passkey in this browser belongs to
-            // the buyer one assistant brought; through another assistant they are a new buyer, whom that card then refuses.
-            body: "Used this card with another AI assistant before? Add a different card, or open this page in another browser.",
-            more: "If not, try again. When you're asked for a passkey, create one or use the one on your device.",
+            // The partner answers the same for every cause, so the page goes by what the buyer saw. Asked for a passkey and not
+            // done with it: the same card works on the next try. Never asked: the card does not support passkeys, or its
+            // passkey in this browser belongs to the buyer another assistant brought. The same card would fail again here.
+            body: "Try again and create a passkey when you're asked. If you weren't asked, use a different card.",
             note: "You haven't been charged.",
             button: 'Try adding a card again',
             otherBrowser: true,
