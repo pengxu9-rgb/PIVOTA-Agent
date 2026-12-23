@@ -50,6 +50,7 @@ class El {
   get textContent() { return [this.ownText, ...this.children.map((c) => c.textContent)].filter(Boolean).join(' '); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k]; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   all(pred, out = []) {
     for (const c of this.children) {
@@ -3752,6 +3753,37 @@ function countFocus(h) {
   return focused;
 }
 const runDue = (h) => { for (const t of h.timers.filter((x) => !x.repeat && x.ms === 0)) { h.timers.splice(h.timers.indexOf(t), 1); t.fn(); } };
+
+// ---- the look: button states, contrast, errors that go, the receipt, the footer ---------------------------------
+
+test('a press on its way: the button is marked busy (it keeps its colour, app.css); one that is only not ready yet is not', async () => {
+  const busy = (h) => h.app.all((n) => n.attrs['aria-busy'] === 'true').map((n) => n.textContent);
+  const never = () => new Promise(() => {}); // the answer does not come
+  // The terms: not ready, then ready, then sent.
+  const h = harness({ answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  assert.equal(agree(h).disabled, true);
+  assert.deepEqual(busy(h), [], 'not ready is not busy');
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  assert.deepEqual(busy(h), []);
+  h.answer({ status: 200, body: {}, wait: never() });
+  click(agree(h));
+  await settle();
+  assert.deepEqual(busy(h), ['Saving…']);
+  // The address, and the card.
+  const { h: a } = await onPhone(addressView(['email', 'country'], { country: 'US', email: 'buyer@example.com' }));
+  a.answer({ status: 200, body: {}, wait: never() });
+  submit(a);
+  await settle();
+  assert.deepEqual(busy(a), ['Saving…']);
+  const { h: c } = await onPhone(choiceView());
+  c.answer({ status: 200, body: {}, wait: never() });
+  click(buttons(c, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(busy(c), ['Approving…']);
+});
 
 test('one bar: each step has one main button, and it is in the bar', async () => {
   const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });

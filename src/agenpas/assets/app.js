@@ -208,6 +208,12 @@
     return s;
   }
 
+  /** `on`: the press is on its way. The button keeps its colour and shows a spinner (app.css), never "not ready". */
+  function busy(button, on) {
+    if (on) button.setAttribute('aria-busy', 'true');
+    return button;
+  }
+
   var money = window.agenpazFormatMoney;
 
   function merchantName(view) {
@@ -722,7 +728,7 @@
       if (ui.consent) ui.consent.then = opts && typeof opts.then === 'function' ? opts.then : null;
       submitConsent(shown);
     });
-    box.appendChild(button);
+    box.appendChild(busy(button, c && c.posting));
     var errorEl = el('p', 'fine consent-error', c && c.error ? c.error : '');
     errorEl.setAttribute('role', 'status');
     box.appendChild(errorEl);
@@ -1078,7 +1084,7 @@
       add.type = 'button';
       add.disabled = ui.cardBusy;
       add.addEventListener('click', function () { submitCardChoice({ new_card: true }, ui.shipToDrawn); });
-      return append(box, dock(add, null, [said]), fine);
+      return append(box, dock(busy(add, ui.cardBusy), null, [said]), fine);
     }
     var use = el('button', 'btn btn-primary', draft === NEW_CARD ? 'Add a new card' : 'Use this card');
     use.type = 'button';
@@ -1221,7 +1227,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(dock(approve, named, says, barChange));
+    card.appendChild(dock(busy(approve, ui.cardBusy), named, says, barChange));
     return card;
   }
 
@@ -1702,7 +1708,7 @@
     if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
     var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
     if (msg) msg.className = 'field-error form-error';
-    form.appendChild(dock(submit, null, [msg]));
+    form.appendChild(dock(busy(submit, ui.addressBusy), null, [msg]));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       submitAddress(view, fields, added);
@@ -1967,7 +1973,7 @@
         openShopWindow();
         startShopLogin();
       });
-      card.appendChild(dock(button, null, [said]));
+      card.appendChild(dock(busy(button, ui.shopBusy), null, [said]));
     }
     return card;
   }
@@ -2139,7 +2145,7 @@
     button.type = 'button';
     button.disabled = ui.shopPaying;
     button.addEventListener('click', function () { submitShopPay(review); });
-    card.appendChild(append(dock(button, review.pay_with, says),
+    card.appendChild(append(dock(busy(button, ui.shopPaying), review.pay_with, says),
       el('p', 'fine', 'Tapping Pay places your order at ' + merchantName(view) + ' with Shop Pay for exactly this total. Your card details stay with Shop.')));
     return card;
   }
@@ -2846,6 +2852,8 @@
   window.addEventListener('pageshow', function (ev) {
     if (ev.persisted) pollNow();
   });
+  // An iPhone draws a button's pressed state (`:active`, app.css) only on a page that listens for touches.
+  document.addEventListener('touchstart', function () {}, { passive: true });
 
   if (!app) return;
   if (!match || !token) {

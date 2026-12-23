@@ -25,6 +25,12 @@
   --soft: #f3f4f6;
   --accent: #0d0f12;
   --accent-text: #ffffff;
+  /* The main button: under a mouse, under a finger, and before it can be pressed (still easy to read). */
+  --accent-hover: #2a2e35;
+  --accent-press: #3d424b;
+  --off: #e7e9ed;
+  --off-text: #5b616b;
+  --soft-press: #e2e4e9;
   --focus: #2f6fed;
   --ok: #087a4c;
   --ok-soft: #e3f4ec;
@@ -53,6 +59,11 @@
     --soft: #22252b;
     --accent: #ffffff;
     --accent-text: #0d0f12;
+    --accent-hover: #e3e5e9;
+    --accent-press: #c9cdd4;
+    --off: #30343b;
+    --off-text: #b9bdc6;
+    --soft-press: #343941;
     --focus: #8ab4ff;
     --ok: #6fe3a5;
     --ok-soft: #12382e;
@@ -237,8 +248,9 @@ p:last-child { margin-bottom: 0; }
 .card-row { align-items: center; }
 .card-row dd { flex: 1; display: flex; flex-direction: column; }
 .btn-change {
-  flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px;
+  flex: none; min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px;
   background: var(--soft); color: var(--text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .btn-change:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .card-picker { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
@@ -274,7 +286,34 @@ p:last-child { margin-bottom: 0; }
 .btn-secondary { background: transparent; color: var(--text); border-color: var(--text); }
 .btn-ghost { margin-top: 8px; min-height: 44px; border: 0; background: transparent; color: var(--muted); font-size: 15px; font-weight: 600; }
 .btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+/* Every button answers the mouse and the finger (the browser's own grey flash is off). A text button only fades. */
+.btn, .btn-change { transition: background-color 0.15s, color 0.15s, transform 0.1s; }
+@media (hover: hover) {
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-secondary:hover, .btn-ghost:hover { background: var(--soft); }
+  .btn-change:hover { background: var(--soft-press); }
+}
+.btn:active { transform: scale(0.98); }
+.btn-primary:active { background: var(--accent-press); }
+.btn-secondary:active, .btn-ghost:active { background: var(--soft); }
+.btn-change:active { background: var(--soft-press); }
+button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
+/* Not ready yet (the terms are not ticked): a quiet button whose words still read. */
+.btn:disabled, .btn[aria-disabled="true"] { background: var(--off); color: var(--off-text); cursor: not-allowed; transform: none; }
+/* Pressed, and its answer is on the way: it keeps its colour and shows a spinner, so it never looks switched off. */
+.btn[aria-busy="true"] { background: var(--accent); color: var(--accent-text); cursor: progress; }
+.btn[aria-busy="true"]::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-right: 10px;
+  border-radius: 50%;
+  border: 2.5px solid currentColor;
+  border-top-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
 
 .waiting { margin-top: 20px; text-align: center; }
 .waiting .spinner { margin: 6px auto 10px; }
@@ -293,7 +332,7 @@ p:last-child { margin-bottom: 0; }
   animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .spinner, .btn[aria-busy="true"]::before { animation-duration: 3s; } }
 
 /* Result marks, drawn with borders: a tick (done), three dots (checking), an exclamation mark (stopped). */
 .result { text-align: left; }
