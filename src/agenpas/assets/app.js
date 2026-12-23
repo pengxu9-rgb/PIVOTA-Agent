@@ -1885,7 +1885,7 @@
             // passkey in this browser belongs to the buyer another assistant brought. The same card would fail again here.
             body: "Try again and create a passkey when you're asked. If you weren't asked, use a different card.",
             note: "You haven't been charged.",
-            button: 'Try adding a card again',
+            button: 'Add card',
             otherBrowser: true,
             waiting: 'Waiting for your card…',
           }));

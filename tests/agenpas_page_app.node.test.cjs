@@ -2031,7 +2031,7 @@ test('card not added: the failed card page closes, the page says so, and each ne
     assert.match(h.text(), /You haven't been charged/);
     assert.doesNotMatch(h.text(), /Waiting for your card/);
     assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
-    click(hostedLinks(h).filter((a) => a.textContent === 'Try adding a card again')[0]);
+    click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
     assert.deepEqual(pop.opened[n - 1].w.location.replaces, [`${AGAIN_URL}${n}`]);
   }
 });
