@@ -234,7 +234,7 @@ test('preview projection requires the purchase grant, preserves sandbox marking 
   const out = { status: 200, body: { id: 1, jsonrpc: '2.0', result } };
   const projected = bridge.hostedPreviewResult(out, context);
   assert.equal(projected.body.result.structuredContent.reason, 'out_of_stock');
-  assert.equal(projected.body.result.structuredContent.suggestion, 'That size or colour is sold out at this store.');
+  assert.equal(projected.body.result.structuredContent.suggestion, 'That one is sold out at this store.');
   assert.deepEqual(projected.body.result.structuredContent.next_actions, ['choose_variant', 'find_other_sellers']);
   assert.equal(projected.body.result.structuredContent.sandbox, true);
   assert.equal(projected.body.result._meta.sandbox, true);
