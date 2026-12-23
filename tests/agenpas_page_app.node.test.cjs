@@ -3972,3 +3972,338 @@ test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar
   assert.match(byClass(h, 'waiting')[0].textContent, /Waiting for your Shop sign-in/);
   assert.deepEqual(byClass(h, 'dock').map((d) => d.textContent), ['Open Shop again']);
 });
+
+// ---- the buyer's cancel (AGENPAS_BUYER_CANCEL_ENABLED) ------------------------------------------------------------
+
+const cancellable = (over = {}) => view({
+  can_cancel: true, state: 'awaiting_buyer_authorization', screen: 'approve', action: APPROVE_ACTION, amounts: QUOTED_AMOUNTS, ...over,
+});
+const cancelledView = () => view({
+  state: 'expired', screen: 'expired', terminal: true, action: null, poll_after_seconds: null,
+  outcome: { kind: 'buyer_cancelled', title: 'You cancelled this purchase', message: "Nothing was ordered and you weren't charged. You can go back to the chat now.", retry_hint: false, outcome_unknown: false },
+});
+const buttonNamed = (h, name) => h.app.all((n) => n.tagName === 'BUTTON' && n.textContent === name)[0];
+const press = (h, name) => { const b = buttonNamed(h, name); assert.ok(b, name); assert.notEqual(b.disabled, true, name); b.listeners.click[0]({ preventDefault() {} }); };
+const cancels = (h) => h.fetches.filter((f) => /\/cancel$/.test(f.url));
+
+test('cancel: only when the view says so, in the page and never in the bar, and nothing is sent before the question', async () => {
+  const none = harness({ answers: [{ status: 200, body: cancellable({ can_cancel: undefined }) }] });
+  none.start();
+  await settle();
+  assert.equal(/cancel/i.test(none.text()), false);
+  const h = harness({ answers: [{ status: 200, body: cancellable() }] });
+  h.start();
+  await settle();
+  const link = buttonNamed(h, 'Cancel this purchase');
+  assert.ok(link);
+  for (let n = link; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false);
+  assert.ok(h.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0]); // the step is as it was
+  press(h, 'Cancel this purchase');
+  assert.match(h.text(), /Cancel this purchase\? .*Nothing will be ordered and you won't be charged\./);
+  assert.equal(cancels(h).length, 0);
+  // An option, never a highlight: neither the line nor its question has a button of the page's own size.
+  for (const name of ['Yes, cancel', 'Keep it']) assert.equal(/\bbtn\b/.test(buttonNamed(h, name).className), false, name);
+  press(h, 'Keep it');
+  assert.ok(buttonNamed(h, 'Cancel this purchase'));
+  assert.equal(cancels(h).length, 0);
+});
+
+test('cancel: confirmed, the purchase is over: one POST with the link in its header, no more reads, the token forgotten', async () => {
+  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancelledView() }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  assert.equal(buttonNamed(h, 'Cancelling…').disabled, true);
+  await settle();
+  const [sent] = cancels(h);
+  assert.equal(cancels(h).length, 1);
+  assert.equal(sent.url, `/agenpas/api/p/${PID}/cancel`);
+  assert.deepEqual([sent.init.method, sent.init.body, sent.init.headers['X-Agenpas-Link']], ['POST', '{}', TOKEN]);
+  assert.match(h.text(), /You cancelled this purchase/);
+  assert.match(h.text(), /you weren't charged/);
+  assert.equal(h.app.all((n) => n.tagName === 'BUTTON').length, 0);
+  assert.equal(h.pollTimers().length, 0);
+  assert.equal(h.storage.has(`agenpas:t:${PID}`), false);
+});
+
+test('cancel: busy, unavailable and lost answers send the same again, 2 s apart; then it says it could not', async () => {
+  const again = [{ status: 409, body: { error: 'purchase_busy' } }, { lost: true }, { status: 503, body: { error: 'unavailable' } }];
+  const h = harness({ answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) }, ...again, { status: 200, body: cancelledView() }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  await settle();
+  for (let i = 1; i <= 3; i += 1) {
+    assert.equal(cancels(h).length, i);
+    assert.ok(buttonNamed(h, 'Cancelling…'));
+    assert.equal(h.runNext(), 2000);
+    await settle();
+  }
+  assert.equal(cancels(h).length, 4);
+  assert.match(h.text(), /You cancelled this purchase/);
+
+  const g = harness({ answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) },
+    ...Array.from({ length: 6 }, () => ({ status: 409, body: { error: 'purchase_busy' } }))] });
+  g.start();
+  await settle();
+  press(g, 'Cancel this purchase');
+  press(g, 'Yes, cancel');
+  await settle();
+  for (let i = 0; i < 5; i += 1) { g.answer({ status: 200, body: cancellable() }); g.runNext(); await settle(); }
+  assert.equal(cancels(g).length, 6);
+  assert.match(g.text(), /We couldn't cancel it just now/);
+  assert.ok(buttonNamed(g, 'Cancel this purchase')); // may be tried again
+});
+
+test('cancel: too late says so, reads again, and the line goes once the order is being placed', async () => {
+  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 409, body: { error: 'cancel_too_late' } },
+    { status: 200, body: view({ state: 'placing', screen: 'placing', action: null }) }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  await settle();
+  assert.match(h.text(), /It's too late to cancel here/);
+  h.runNext();
+  await settle();
+  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
+  assert.match(h.text(), /It's too late to cancel here/);
+  assert.equal(cancels(h).length, 1);
+});
+
+test('cancel: a read that started before it never brings the open purchase back', async () => {
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancellable({ state: 'locking' }), wait: slow }, { status: 200, body: cancelledView() }] });
+  h.start();
+  await settle();
+  h.runNext(); // the next read is on its way
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  await settle();
+  assert.match(h.text(), /You cancelled this purchase/);
+  release();
+  await settle();
+  assert.match(h.text(), /You cancelled this purchase/);
+  assert.equal(h.pollTimers().length, 0);
+});
+
+test('cancel: only beside the approve button, never on another step', async () => {
+  const cancelAt = async (body) => {
+    const h = harness({ answers: [{ status: 200, body }] });
+    h.start();
+    await settle();
+    return h;
+  };
+  const shown = (h) => Boolean(buttonNamed(h, 'Cancel this purchase'));
+  // Every step the page has: only the two that carry an approve button.
+  for (const [screen, over] of Object.entries(WORDING_SCREENS)) {
+    const base = screen === 'choose_card' ? choiceView() : view(over);
+    const h = await cancelAt({ ...base, amounts: { ...QUOTED_AMOUNTS, ceiling: 'allowance' }, can_cancel: true });
+    assert.equal(shown(h), ['approve', 'choose_card'].includes(screen), screen);
+  }
+  for (const over of [
+    { state: 'routing', screen: 'preparing', action: null },
+    { screen: 'authenticate', action: { ...APPROVE_ACTION, kind: 'authentication' } },
+    { screen: 'unavailable', action: null },
+    { screen: 'details_needed', action: null },
+    { action: null }, // the approve step, its secure page not ready yet: nothing to press
+  ]) assert.equal(shown(await cancelAt(cancellable(over))), false, JSON.stringify(over).slice(0, 80));
+  const choice = choiceView().card_choice;
+  const cards = (over) => choiceView({ can_cancel: true, card_choice: { ...choice, ...over } });
+  assert.equal(shown(await cancelAt(cards({ confirmed: true }))), false); // approved here: the secure page is on its way
+  assert.equal(shown(await cancelAt(cards({ new_card: true }))), false);
+  // The terms and the approval in one tap: the same step. The terms for a card, or for a total still being confirmed: not.
+  const terms = { ...consentView().consent, step: 'approval' };
+  assert.equal(shown(await cancelAt({ ...cards({ consent_pending: true }), consent: terms })), true);
+  assert.equal(shown(await cancelAt(cards({ consent_pending: true }))), false); // no terms to agree to: no button
+  assert.equal(shown(await cancelAt(cancellable({ action: null, consent: terms }))), true);
+  assert.equal(shown(await cancelAt(consentView({ can_cancel: true }))), false);
+  assert.equal(shown(await cancelAt(consentView({ can_cancel: true, state: 'locking', screen: 'confirming_total', consent: terms }))), false);
+});
+
+test('cancel: it goes while the card list is open or a new card is picked, and its question closes', async () => {
+  const h = harness({ answers: [{ status: 200, body: choiceView({ can_cancel: true }) }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  click(buttons(h, 'Change')[0]);
+  assert.equal(/Cancel this purchase|Yes, cancel/.test(h.text()), false);
+  radio(h, H_OLDER).listeners.change[0]();
+  assert.equal(/Cancel this purchase|Yes, cancel/.test(h.text()), false);
+  click(buttons(h, 'Use this card')[0]);
+  assert.ok(buttonNamed(h, 'Cancel this purchase')); // the approve button is back; the question is not
+  assert.equal(buttonNamed(h, 'Yes, cancel'), undefined);
+  assert.equal(cancels(h).length, 0);
+
+  // "Add a new card" in the list goes to the card's page: no approve button, so no cancel, before or after the answer.
+  click(buttons(h, 'Change')[0]);
+  radio(h, 'new').listeners.change[0]();
+  h.answer({ status: 200, body: choiceView({ can_cancel: true, card_choice: { ...choiceView().card_choice, new_card: true } }) });
+  click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
+  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
+  await settle();
+  assert.match(h.text(), /Add a card/);
+  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
+  // No card left to approve with: the button only adds one, with the terms to accept or without.
+  for (const [body, label] of [[choiceView, 'Add card'], [pendingChoiceView, 'Agree and add card']]) {
+    const base = body({ can_cancel: true });
+    const g = harness({ answers: [{ status: 200, body: { ...base, card_choice: { ...base.card_choice, cards: [], choose_another: true } } }] });
+    g.start();
+    await settle();
+    assert.ok(buttonNamed(g, label), g.text());
+    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined, label);
+  }
+});
+
+test('cancel: it goes once the terms are accepted, while the secure page is prepared', async () => {
+  for (const body of [pendingChoiceView({ can_cancel: true }), cancellable({ action: null, consent: { ...consentView().consent, step: 'approval' } })]) {
+    const g = harness({ answers: [{ status: 200, body }] });
+    g.start();
+    await settle();
+    assert.ok(buttonNamed(g, 'Cancel this purchase'));
+    tick(g, checkbox(g));
+    advance(g, 4100);
+    g.answer({ status: 200, body: { recorded: true } }, { status: 503, body: { error: 'unavailable' } }, { status: 503, body: { error: 'unavailable' } });
+    click(buttons(g, 'Agree and')[0]);
+    await settle();
+    assert.match(g.text(), /Thanks\. You'll approve on our payment partner's secure page/);
+    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined);
+  }
+});
+
+test('cancel: the question stays open across a read that changes the page', async () => {
+  const h = harness({ answers: [{ status: 200, body: cancellable() }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  h.answer({ status: 200, body: cancellable({ product_name: 'Another Lip Gloss' }) });
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /Another Lip Gloss/);
+  assert.ok(buttonNamed(h, 'Yes, cancel'));
+});
+
+test('cancel: once confirmed it stays "Cancelling…" to the answer, whatever step a read shows meanwhile', async () => {
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancelledView(), wait: slow },
+    { status: 200, body: cancellable({ state: 'locking', screen: 'confirming_total', action: null }) }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /Getting your approval ready/);
+  assert.equal(buttonNamed(h, 'Cancelling…').disabled, true);
+  release();
+  await settle();
+  assert.match(h.text(), /You cancelled this purchase/);
+});
+
+// The buyer opened the approval page and came back without approving: this page waits, and may still end the purchase. They
+// may also be approving in that window right now, so nothing here says "cancelled" before the backend does.
+async function backFromApproval(...more) {
+  const popup = { closed: false, opener: {}, location: {}, close() { this.closed = true; }, focus() {}, document: { write() {}, close() {} } };
+  const h = harness({ desktop: true, open: () => popup, answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) }] });
+  h.start();
+  await settle();
+  h.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0].listeners.click[0]({ preventDefault() {} });
+  await settle();
+  assert.match(h.text(), /Waiting for your approval/);
+  h.answer(...more);
+  return { h, popup };
+}
+const PLACING = () => view({ state: 'placing', screen: 'placing', action: null, amounts: QUOTED_AMOUNTS });
+const PLACED = () => view({ ...WORDING_SCREENS.done, amounts: QUOTED_AMOUNTS });
+
+test('cancel: also while the page waits for the approval, small and never in the bar, but not while it waits for a card or a bank', async () => {
+  const { h, popup } = await backFromApproval({ status: 200, body: cancelledView() });
+  const link = buttonNamed(h, 'Cancel this purchase');
+  assert.ok(link);
+  assert.equal(/\bbtn\b/.test(link.className), false);
+  for (let n = link; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false);
+  press(h, 'Cancel this purchase');
+  assert.equal(cancels(h).length, 0);
+  press(h, 'Yes, cancel');
+  assert.doesNotMatch(h.text(), /You cancelled/); // not before the backend says so
+  await settle();
+  assert.match(h.text(), /You cancelled this purchase/);
+  assert.equal(popup.closed, true); // nothing left to approve there
+  assert.equal(h.pollTimers().length, 0);
+  for (const over of [{ screen: 'authenticate', action: { ...APPROVE_ACTION, kind: 'authentication' } },
+    { state: 'needs_payment_method', screen: 'add_card', action: { ...APPROVE_ACTION, kind: 'card_binding' } }]) {
+    const g = harness({ desktop: true, open: () => ({ closed: false, opener: {}, location: {}, close() {}, focus() {}, document: { write() {}, close() {} } }), answers: [{ status: 200, body: cancellable(over) }] });
+    g.start();
+    await settle();
+    g.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0].listeners.click[0]({ preventDefault() {} });
+    await settle();
+    assert.match(g.text(), /Waiting for your (bank|card)/);
+    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined, over.screen);
+  }
+});
+
+test('cancel: the approval got there first: the page says it is too late, then what happened, never "cancelled"', async () => {
+  const { h } = await backFromApproval({ status: 409, body: { error: 'cancel_too_late' } }, { status: 200, body: PLACING() });
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  await settle();
+  assert.match(h.text(), /It's too late to cancel here/);
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /It's too late to cancel here/);
+  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
+  h.answer({ status: 200, body: PLACED() });
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /R-1/); // the order it became
+  assert.doesNotMatch(h.text(), /cancel/i);
+  assert.equal(cancels(h).length, 1);
+});
+
+test('cancel: the answer is lost and the order goes through: the page shows the order and asks to cancel no more', async () => {
+  const { h } = await backFromApproval({ lost: true }, { status: 200, body: PLACED() }, { status: 200, body: PLACED() });
+  press(h, 'Cancel this purchase');
+  press(h, 'Yes, cancel');
+  await settle();
+  assert.ok(buttonNamed(h, 'Cancelling…'));
+  // The next read is due before the repeat, as when it was already on its way.
+  h.timers.filter((t) => !t.repeat).forEach((t) => { if (t.ms !== 2000) t.at = h.clock.t; });
+  h.runNext();
+  await settle();
+  assert.match(h.text(), /R-1/);
+  assert.doesNotMatch(h.text(), /cancel/i);
+  while (h.pollTimers().length) { h.runNext(); await settle(); }
+  assert.equal(cancels(h).length, 1);
+  assert.match(h.text(), /R-1/);
+});
+
+test('cancel: it closes the waiting window "Agree and add card" opened, before that card step exists', async () => {
+  const opened = [];
+  const open = () => { const w = { closed: false, opener: {}, location: {}, close() { this.closed = true; }, focus() {}, document: { write() {}, close() {} } }; opened.push(w); return w; };
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const base = pendingChoiceView({ can_cancel: true, poll_after_seconds: 15 });
+  const h = harness({ desktop: true, open, answers: [{ status: 200, body: { ...base, consent: { ...base.consent, also: 'card_binding' } } }] });
+  h.start();
+  await settle();
+  press(h, 'Cancel this purchase');
+  h.answer({ status: 200, body: cancelledView(), wait: slow });
+  press(h, 'Yes, cancel');
+  click(buttons(h, 'Change')[0]);
+  radio(h, 'new').listeners.change[0]();
+  tick(h, h.app.all((n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0]);
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true }, wait: new Promise(() => {}) }); // the agreement is still on its way
+  click(buttons(h, 'Agree and add card')[0]);
+  assert.equal(opened.length, 1);
+  await settle();
+  assert.equal(opened[0].closed, false);
+  release();
+  await settle();
+  assert.match(h.text(), /You cancelled this purchase/);
+  assert.equal(opened[0].closed, true);
+});

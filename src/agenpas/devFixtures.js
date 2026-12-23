@@ -53,6 +53,9 @@ const FIXTURE_SHOP_REVIEW = Object.freeze({
   pay_with: 'Shop Pay · Visa •••• 4242', checkout_fingerprint: '0'.repeat(64), terms_version: 'fixture-terms-1',
 });
 
+// The buyer's cancel: which links ended their purchase (dev memory only).
+const cancelledLinks = new Set();
+
 // card_choice: which card each link confirmed, and when (dev memory only).
 const cardConfirmed = new Map();
 const FIXTURE_CARDS = Object.freeze([
@@ -357,6 +360,18 @@ function fixturePurchase(claims, { now, accepted } = {}) {
   }
 }
 
+/** The backend's `can_cancel` on an A2A fixture, or the ended purchase once this link cancelled it. */
+function withCancel(claims, purchase) {
+  if (!purchase || !/^ap_/.test(claims.purchaseId)) return purchase;
+  if (cancelledLinks.has(addressKey(claims))) {
+    const ended = { ...purchase, state: 'expired', poll_after_seconds: null, detail: { ...purchase.detail, last_error_code: 'buyer_cancelled' } };
+    for (const key of ['can_cancel', 'next_action', 'card_choice', 'consent', 'ship_to']) delete ended[key];
+    return ended;
+  }
+  return ['routing', 'needs_payment_method', 'locking', 'awaiting_buyer_authorization'].includes(purchase.state)
+    ? { ...purchase, can_cancel: true } : purchase;
+}
+
 function createFixturePurchaseReader({ now } = {}) {
   return createFixtures({ now }).reader;
 }
@@ -376,8 +391,16 @@ function createFixtures({ now } = {}) {
   return Object.freeze({
     reader: Object.freeze({
       async read(claims) {
-        const purchase = fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) });
+        const purchase = withCancel(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }));
         return purchase ? { kind: 'accepted', purchase } : { kind: 'not_found' };
+      },
+      // Same answers as the backend's cancel: only before the order is being placed, and a repeat is the first answer.
+      async cancelPurchase(claims) {
+        const purchase = withCancel(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }));
+        if (!purchase) return { kind: 'not_found' };
+        if (!cancelledLinks.has(addressKey(claims)) && purchase.can_cancel !== true) return { kind: 'closed', code: 'cancel_too_late' };
+        cancelledLinks.add(addressKey(claims));
+        return { kind: 'accepted', purchase: withCancel(claims, purchase) };
       },
       // Same answers as the backend's address write: the same address again is fine, another one is a 409.
       async submitShippingAddress(claims, address) {

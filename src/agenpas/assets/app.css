@@ -526,6 +526,17 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   }
 }
 
+/* "Cancel this purchase": an option, not a highlight. The footer's small grey text, its question too; only the room to tap is full size. */
+.cancel-row { padding: 0 max(24px, calc(50% - 240px)); background: var(--surface); box-shadow: 0 1px var(--surface), 0 -1px var(--surface); text-align: center; color: var(--muted); font-size: 12px; }
+.cancel-ask { margin: 8px 0 0; }
+.cancel-open { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.cancel-open:hover, .cancel-yes, .cancel-no { text-decoration: underline; text-underline-offset: 3px; }
+.cancel-open:disabled { cursor: default; text-decoration: none; }
+.cancel-open:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+@media (min-width: 900px) {
+  .cancel-row { grid-column: 2; justify-self: center; width: 100%; max-width: 512px; padding: 0 56px 24px; background: transparent; box-shadow: none; }
+}
+
 /* In an agent's app (?in_app=1): "Open in your browser", a fallback on the card and passkey steps. */
 .in-app-row { margin: 0; padding: 4px max(24px, calc(50% - 240px)) 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 13px; }
 .in-app-open { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

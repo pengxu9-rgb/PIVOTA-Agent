@@ -642,6 +642,22 @@ test('descriptions: the consent sentence ONLY with AGENPAS_CONSENT_ENABLED on; A
   await withEnv({ ...REAP_ON, AGENPAS_ENABLED: undefined }, async () => assert.equal(describe(surface).includes('consent_required'), false));
 });
 
+test('descriptions: the buyer\'s cancel is one sentence on get_order, ONLY with AGENPAS_BUYER_CANCEL_ENABLED on and links for A2A', async () => {
+  const m = await mods();
+  const surface = await build();
+  const describe = () => JSON.stringify(surface.tools);
+  let baseline;
+  await withEnv(ON_ALL, async () => { baseline = describe(); });
+  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '0' }, async () => assert.equal(describe(), baseline));
+  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '1' }, async () => {
+    assert.ok(surface.tools.find((t) => t.name === 'get_order').description
+      .endsWith(`${m.surface.agenpasGetOrderSentence(30)} ${m.surface.AGENPAS_BUYER_CANCEL_SENTENCE}`));
+    assert.equal(describe().split(' ' + m.surface.AGENPAS_BUYER_CANCEL_SENTENCE).join(''), baseline); // nothing else changed
+  });
+  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '1', AGENPAS_ENABLED: undefined },
+    async () => assert.equal(describe().includes('buyer_cancelled'), false));
+});
+
 test('consent_required WITH a handoff URL of its own (consent already given) is not gated: the backend\'s page stays the handoff', async () => {
   const consented = (id) => { const b = unified(id); b.next_action = { ...b.next_action, consent_required: true }; return b; };
   const surface = await build({ orderRailId: RP, readBody: consented });

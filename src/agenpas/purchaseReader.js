@@ -49,6 +49,14 @@
  *   404 -> not that agent's
  *
  * Outcomes: accepted {purchase} | stale | consent_required | closed {code} | not_found | unavailable {code}.
+ *
+ * THE BUYER'S CANCEL (docs/agenpas.md, "Cancel"), same authentication:
+ *
+ *   POST {PIVOTA_API_BASE}/agent/internal/commerce/purchases/{purchase_id}/cancel   (no body is read)
+ *   200 -> the unified view, ended (a repeat too)   409 purchase_busy -> a write is out: the same again in a moment
+ *   409 cancel_too_late / cancel_unavailable / any other 409 -> closed (nothing was changed)   404 -> not that agent's
+ *
+ * Outcomes: accepted {purchase} | busy | closed {code} | not_found | unavailable {code}.
  */
 
 const { PURCHASE_ID_RE } = require('./linkToken');
@@ -314,7 +322,69 @@ function createBackendPurchaseReader(deps = {}) {
     return { kind: 'unavailable', code };
   }
 
-  return Object.freeze({ read, submitShippingAddress, submitCardChoice });
+  /** The buyer ends the purchase. Safe to send again: the backend answers a repeat as the first. */
+  async function cancelPurchase(claims) {
+    const purchaseId = claims && claims.purchaseId;
+    if (typeof purchaseId !== 'string' || !PURCHASE_ID_RE.test(purchaseId)) return { kind: 'not_found' };
+    let key = '';
+    try {
+      key = String(internalKey() || '').trim();
+    } catch {
+      key = '';
+    }
+    if (!baseUrl || !key || typeof fetchImpl !== 'function') {
+      log('warn', { op: 'cancel', outcome: 'unavailable', code: 'unconfigured' });
+      return { kind: 'unavailable', code: 'unconfigured' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let status;
+    let body;
+    try {
+      const res = await fetchImpl(`${baseUrl}${INTERNAL_PURCHASES_PATH}/${purchaseId}/cancel`, {
+        method: 'POST',
+        headers: {
+          'X-Internal-Key': key,
+          'X-Agenpas-Agent-Id': claims.agentId,
+          'X-Agenpas-Agent-User-Ref': claims.userRef,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      status = Number(res && res.status);
+      const text = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      body = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
+    } catch (err) {
+      const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
+      log('warn', { op: 'cancel', outcome: 'unavailable', code });
+      return { kind: 'unavailable', code };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (status === 200 && isPlainObject(body) && typeof body.state === 'string'
+      && (body.purchase_id === purchaseId || body.rail_purchase_id === purchaseId)) {
+      log('info', { op: 'cancel', outcome: 'accepted', http_status: status });
+      return { kind: 'accepted', purchase: body };
+    }
+    if (status === 409) {
+      const reason = reasonOf(body);
+      const code = typeof reason === 'string' && /^[a-z_]{1,48}$/.test(reason) ? reason : 'unnamed';
+      log('info', { op: 'cancel', outcome: code === 'purchase_busy' ? 'busy' : 'closed', code, http_status: status });
+      return code === 'purchase_busy' ? { kind: 'busy' } : { kind: 'closed', code };
+    }
+    if (status === 404) {
+      log('info', { op: 'cancel', outcome: 'not_found', http_status: status });
+      return { kind: 'not_found' };
+    }
+    const code = status === 200 ? 'malformed' : `http_${Number.isFinite(status) ? status : 'unknown'}`;
+    log('warn', { op: 'cancel', outcome: 'unavailable', code, http_status: status });
+    return { kind: 'unavailable', code };
+  }
+
+  return Object.freeze({ read, submitShippingAddress, submitCardChoice, cancelPurchase });
 }
 
 /*

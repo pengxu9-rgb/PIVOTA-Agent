@@ -459,6 +459,15 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // The buyer ended it on this page, before anything was paid (pivota-backend a2a_buyer_cancel.py): their own choice, so
+    // no "try again".
+    kind: 'buyer_cancelled',
+    codes: ['buyer_cancelled'],
+    title: 'You cancelled this purchase',
+    message: "Nothing was ordered and you weren't charged. You can go back to the chat now.",
+    retry_hint: false,
+  },
+  {
     kind: 'declined',
     codes: ['vic_authorization_declined'],
     title: 'The approval was declined',
@@ -1253,7 +1262,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
-  shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false,
+  shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false, buyerCancel = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1515,6 +1524,10 @@ function buildView(body, {
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).
   if (cardChoice) view.card_choice = cardChoice;
+  // Only while the backend says the buyer may still end it, and never on a screen that says payment has begun or is unsure:
+  // otherwise no member at all (and never with the flag off).
+  if (buyerCancel && src.can_cancel === true && rail === 'a2a' && !terminal && !held
+    && screen !== 'placing') view.can_cancel = true;
   // Only on the Shop Pay rail's two page steps: otherwise no member at all (and never with its flag off).
   if (shopStep) view.shop_step = shopStep;
   // The Shop Pay rail, with its flag on: the page words its totals as exact (the store's, not a maximum) and its card
@@ -1547,7 +1560,7 @@ function buildView(body, {
  * @param {object} body  the backend's unified purchase body
  * @param {{ purchaseId: string, hostedHosts: string[], embed?: boolean, now?: number, linkExpiresAt?: number,
  *           linkTtlMinutes?: number, collectShipping?: boolean, consentEnabled?: boolean, legalHosts?: string[],
- *           cardPicker?: boolean, shipTo?: boolean, pageShowsShipTo?: boolean, sealShipTo?: (raw) => string }} opts
+ *           cardPicker?: boolean, buyerCancel?: boolean, shipTo?: boolean, pageShowsShipTo?: boolean, sealShipTo?: (raw) => string }} opts
  *        linkExpiresAt is the link token's `exp` (unix seconds); linkTtlMinutes its lifetime, for the page's copy;
  *        consentEnabled is AGENPAS_CONSENT_ENABLED, legalHosts AGENPAS_LEGAL_HOSTS
  */
