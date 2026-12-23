@@ -489,6 +489,7 @@ const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
 const { leftOutLast } = require('./services/searchLeftOut');
+const searchNamedKind = require('./services/searchNamedKind');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -16871,6 +16872,21 @@ async function withStageBudget(promise, timeoutMs, timeoutLabel) {
   }
 }
 
+// The kind of product a search names (searchNamedKind.js). A slow database costs a search 300 ms, no more: up to 200 here, and what
+// is left after today's reads, for the second read. After that it is answered as without the switch.
+const NAMED_KIND_EXTRA_MS = 300;
+const NAMED_KIND_LOOKUP_MS = 200;
+async function findNamedKindInTime(args) {
+  // Outside the limit: this check is shared by every search, and one that is cut short turns stored names off for ten minutes.
+  if (!(await searchNamedKind.namedKindReady(query))) return null;
+  const startedAt = Date.now();
+  const kind = await withStageBudgetDb(() => searchNamedKind.findNamedKind({ ...args, query }), NAMED_KIND_LOOKUP_MS, 'named_kind_lookup').catch((err) => {
+    logger.warn({ err: err?.message || String(err) }, 'named kind lookup given up');
+    return null;
+  });
+  return kind && { ...kind, leftMs: NAMED_KIND_EXTRA_MS - (Date.now() - startedAt) };
+}
+
 async function resolvePdpSimilarWithBudget(
   promise,
   budgetMs = PDP_SIMILAR_SYNC_BUDGET_MS,
@@ -19397,6 +19413,7 @@ function getSearchProductServingEligibility(product = {}, options = {}) {
     categoryKind === 'beauty' ||
     profile === 'beauty_formula' ||
     hasBeautyCatalogProductSignal(buildFallbackCandidateText(product)) ||
+    product[searchNamedKind.NAMED_KIND] === true ||
     isNamedBrandItem(product, options);
   if (options.requireBeauty === true && !beautyCategory) reasons.push('non_beauty_product');
   if (options.requireBeauty === true && productLooksLikeNonBeautyMerchandise(product)) {
@@ -19771,7 +19788,7 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
   }
 
   const categoryPathPrefix = String(hard.category_path_prefix || '').trim();
-  let categoryWaivedByNameEvidence = false;
+  let categoryWaivedByNameEvidence = product[searchNamedKind.NAMED_KIND] === true;
   if (categoryPathPrefix && ['brand_category', 'category_browse', 'need_solution', 'constraint_search', 'exact_product'].includes(queryClass)) {
     let categoryRejected = false;
     const existingCategoryPath = firstSearchProductCategoryPath(product).toLowerCase().replace(/^\/+|\/+$/g, '');
@@ -19801,6 +19818,7 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
     // column), so this reads the mark and
     // never re-derives it. Only a category rejection is waived; brand, exact-anchor,
     // accessory, merchandise, strict-lipstick and fragrance-free reasons all stand.
+    if (categoryWaivedByNameEvidence) categoryRejected = false;
     if (categoryRejected && product[searchNameEvidence.NAME_EVIDENCE_ADMITTED] === true && searchNameEvidence.nameEvidenceAdmissionEnabled()) {
       categoryRejected = false;
       categoryWaivedByNameEvidence = true;
@@ -19835,6 +19853,8 @@ function getSearchQualityContractHardConstraintResult(product = {}, contract = n
 
 function applySearchQualityContractResponseHints(product = {}, contract = null, queryText = '') {
   if (!isPlainObject(product) || !isBeautySearchQualityContractApplied(contract)) return product;
+  // Found by its name (searchNamedKind.js), not by the category of the search.
+  if (product[searchNamedKind.NAMED_KIND] === true) return product;
   const hard = contract.hard_constraints || {};
   const categoryPathPrefix = String(hard.category_path_prefix || '').trim();
   if (!categoryPathPrefix || firstSearchProductCategoryPath(product)) return product;
@@ -22661,7 +22681,9 @@ function polishBeautyProductRankingForDisplay(products = [], queryText = '', saf
   // "<brand> matcha duo" asks for the set, unless a single item carries every word too.
   const named = list.filter((product) => isNamedBrandItem(product, { queryText, contract }));
   const namedSets = new Set(named.some(fits) ? [] : named);
-  const polished = list.filter((product) => fits(product) || namedSets.has(product));
+  // "Gift set" and "travel kit" ask for sets too (searchNamedKind.js).
+  const setAsked = searchNameEvidence.queryNamesMultiProduct(queryText);
+  const polished = list.filter((product) => fits(product) || namedSets.has(product) || (setAsked && product[searchNamedKind.NAMED_KIND] === true));
   const minUsefulCount = Math.min(4, limit);
   if (hasKBeautyLocalIntent(queryText)) {
     const localPolished = filterWeakBeautyQualityDisplayCandidates(
@@ -23720,6 +23742,7 @@ function scoreBeautyExternalSeedProduct({
     targetFamilies.length === 0 &&
     !hasBeautyCatalogProductSignal(candidateText) &&
     !beautyProductHasCatalogLeafSignal(product) &&
+    product[searchNamedKind.NAMED_KIND] !== true &&
     !isNamedBrandItem(product, { queryText, contract: searchQualityContract })
   ) {
     return { product, relevant: false, score: -30 };
@@ -24049,6 +24072,7 @@ async function searchBeautyExternalSeedProductsMainline({
   intent = null,
   creatorScoped = false,
   inspectProductId = null,
+  namedKind: namedKindOfCaller = null,
 } = {}) {
   if (!PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED) return null;
   if (!process.env.DATABASE_URL) return null;
@@ -24097,7 +24121,7 @@ async function searchBeautyExternalSeedProductsMainline({
     !Array.isArray(search.search_quality_contract)
       ? search.search_quality_contract
       : null;
-  const searchQualityContract = SEARCH_QUALITY_CONTRACT_V1_ENABLED
+  const askedSearchQualityContract = SEARCH_QUALITY_CONTRACT_V1_ENABLED
     ? requestSearchQualityContract ||
       buildSearchQualityContract({
           rawQuery: rawQueryText,
@@ -24106,6 +24130,17 @@ async function searchBeautyExternalSeedProductsMainline({
           allowContextBinding: false,
         })
     : null;
+  // The kind of product, by name, when the search looks elsewhere for it or not at all. searchNamedKind.js.
+  // `false` from the caller: do not look.
+  const namedKind = namedKindOfCaller !== null ? namedKindOfCaller : (servingCurrency && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce'
+    ? await findNamedKindInTime({
+        // The buyer's own words: a later lane sends the text with words added to it ("cushion lipstick foundation").
+        queryText: askedSearchQualityContract?.effective_query,
+        contract: askedSearchQualityContract,
+        beautyWords: inferBeautyMainlineIntent(askedSearchQualityContract?.effective_query).beautyLike,
+      })
+    : null);
+  const searchQualityContract = searchNamedKind.contractForKind(askedSearchQualityContract, namedKind);
   const searchQualityContractApplied = isBeautySearchQualityContractApplied(searchQualityContract);
   const searchQualityEnforced =
     searchQualityContractApplied && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce';
@@ -24399,6 +24434,16 @@ async function searchBeautyExternalSeedProductsMainline({
         duration_ms: Math.max(0, Date.now() - canonicalStartedAt),
       };
     });
+  // The second read: products named so, beside today's read. When it fails, today's read answers alone.
+  const namedKindArgs = namedKind && {
+    ...canonicalRowsArgs, query: queryText, categoryPathPrefix: null, categoryMode: null, brandFilter: null, namedKind, limit: searchNamedKind.READ_DEPTH,
+  };
+  const namedKindRowsPromise = !namedKind ? Promise.resolve([]) : (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
+    ? runWithDbDeadline({ budgetMs: FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS, label: 'beauty_named_kind_recall' }, () => fetchCanonicalChainRows(namedKindArgs))
+    : fetchCanonicalChainRows(namedKindArgs)).catch((err) => {
+    logger.warn({ err: err?.message || String(err) }, 'named kind read failed');
+    return [];
+  });
   const readSeeds = () => queryBeautyExternalSeedRowsFast({
       market,
       markets,
@@ -24416,14 +24461,23 @@ async function searchBeautyExternalSeedProductsMainline({
     seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
     canonicalRowsPromise,
   ]);
+  const namedKindRows = namedKind
+    ? await withStageBudget(namedKindRowsPromise, namedKind.leftMs, 'named_kind_read').catch(() => [])
+    : [];
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
     seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
   };
-  const canonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
+  const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
     .filter(Boolean);
+  const namedKindProducts = (Array.isArray(namedKindRows) ? namedKindRows : [])
+    .map((row) => buildCanonicalChainMainlineProduct(row))
+    .filter(Boolean)
+    .map((product) => ({ ...product, [searchNamedKind.NAMED_KIND]: true }));
+  // Of a product that both reads found, the first one stays, as within today's read: the one with the mark.
+  const canonicalProducts = [...namedKindProducts, ...todaysCanonicalProducts];
   const canonicalTelemetry = {
     canonical_path_executed: true,
     canonical_raw_count: Array.isArray(canonicalResult?.rows) ? canonicalResult.rows.length : 0,
@@ -24468,6 +24522,7 @@ async function searchBeautyExternalSeedProductsMainline({
     // behind it — this field is how that gets sliced after the flip.
     canonical_form_agreement: canonicalFormAgreementEffectiveFor(canonicalQueryText),
     ...(canonicalQueryText !== queryText ? { canonical_recall_query_text: canonicalQueryText } : {}),
+    ...(namedKind ? { canonical_named_kind_count: namedKindProducts.length } : {}),
     canonical_duration_ms: Math.max(0, Number(canonicalResult?.duration_ms || 0) || 0),
     query_text: queryText,
     requested_limit: safeLimit,
@@ -24533,7 +24588,16 @@ async function searchBeautyExternalSeedProductsMainline({
   });
   // On both sides of the balance, which lifts the first item of each family the search names: before it, so that it finds one
   // without the word left out if there is any; after it, for when there is none ("serum without spf").
-  const leftOut = (list) => leftOutLast(list, { queryText, contract: searchQualityContractApplied ? effectiveSearchQualityContract : null });
+  // Products named for the kind that cannot be shown (sold out, another market) are none: the page is today's, and so is a refusal.
+  const shownKind = namedKind && rankedProducts.some((product) => product[searchNamedKind.NAMED_KIND] === true) ? namedKind : null;
+  if (namedKind && !shownKind) {
+    if (namedKindOfCaller) return null;
+    if (searchQualityContract !== askedSearchQualityContract) {
+      return searchBeautyExternalSeedProductsMainline({ search, metadata, intent, creatorScoped, inspectProductId, namedKind: false });
+    }
+  }
+  const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
+  const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
   const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
   const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
@@ -46035,13 +46099,23 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       const earlyPreserveIngredientDirectForPivotBeautyContract =
         earlyPivotBeautyContractRequest &&
         shouldPreserveIngredientDirectForPivotBeautyContract(earlyQueryText, earlyIngredientIntentIds);
+      // A kind this door does not take for beauty ("hand wash", "eye patches"), but the catalog files under beauty. searchNamedKind.js.
+      const earlyNamedKind = searchNamedKind.namedKindEnabled() && PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED && process.env.DATABASE_URL
+        && SEARCH_QUALITY_CONTRACT_V1_ENABLED && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce' && !canonicalSigEntityMode && !generalCatalogHop
+        && !(earlyBeautyIntent.beautyLike && earlyPivotBeautyContractRequest) && !earlyHasMerchantScope && !earlyStrictDecision.enabled && !earlyIngredientIntentIds.length
+        ? await findNamedKindInTime({
+            queryText: earlyQueryText,
+            contract: buildSearchQualityContract({ rawQuery: earlyQueryText, allowContextBinding: false }),
+            beautyWords: earlyBeautyIntent.beautyLike,
+          })
+        : null;
       if (
         PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED &&
         !canonicalSigEntityMode &&
-        earlyPivotBeautyContractRequest &&
+        (earlyPivotBeautyContractRequest || earlyNamedKind) &&
         !generalCatalogHop &&
         earlyQueryText &&
-        earlyBeautyIntent.beautyLike &&
+        (earlyBeautyIntent.beautyLike || earlyNamedKind) &&
         (!earlyStrictDecision.enabled || !earlyPreserveIngredientDirectForPivotBeautyContract) &&
         !earlyHasMerchantScope
       ) {
@@ -46074,8 +46148,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               metadata,
               intent: null,
               creatorScoped: earlyCreatorScoped,
+              namedKind: earlyNamedKind,
             });
-            if (!directResponse) {
+            // None of the products named so can be shown: the rest of the door answers, as today.
+            if (!directResponse && !earlyNamedKind) {
               throw new Error('beauty_primary_recall_unavailable');
             }
           } finally {
@@ -46149,6 +46225,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           }
           if (
             directResponse &&
+            !earlyNamedKind &&
             isPivotBeautyContractInvokeRequest({
               operation,
               req,
@@ -46197,7 +46274,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             },
             'beauty primary recall failed',
           );
-          return res.status(earlyDirectErr?.status === 400 ? 400 : 503).json(buildBeautyPrimaryRecallFailure(earlyQueryText, gatewayRequestId, earlyDirectErr));
+          // Without the named kind this search would not have come here: the rest of the door answers it, as today.
+          if (!earlyNamedKind || earlyDirectErr?.status === 400) {
+            return res.status(earlyDirectErr?.status === 400 ? 400 : 503).json(buildBeautyPrimaryRecallFailure(earlyQueryText, gatewayRequestId, earlyDirectErr));
+          }
         }
       }
     }
