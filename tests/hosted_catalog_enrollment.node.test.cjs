@@ -38,6 +38,12 @@ test('ranked enrollment uses the real discovery binding and requires neither Sho
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('a testers-only client is reported as such, and its setup is still checked', async () => {
+  assert.equal((await check(fixture())).testers_only, false);
+  const report = await check(fixture({ MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', MCP_CATALOG_TESTERS_JSON: 'private-fixture' }));
+  assert.deepEqual([report.testers_only, report.hosted.configured], [true, true]);
+});
+
 test('wrong binding, ambiguous registry, wildcard, missing key or rollout, review and sandbox all fail closed', async () => {
   for (const override of [
     { MCP_CATALOG_OAUTH_CLIENT_IDS: '' }, { MCP_CATALOG_OAUTH_CLIENT_IDS: '*' },

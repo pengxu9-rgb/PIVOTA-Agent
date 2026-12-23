@@ -35,7 +35,7 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent,
   };
   for (const setting of ['PUBLIC_READ_MCP_ENABLED', 'RECALL_SERVE_AGENT_IDS', 'MCP_CATALOG_OAUTH_CLIENT_IDS',
-    'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE']) {
+    'MCP_CATALOG_OAUTH_TESTERS_ONLY', 'MCP_CATALOG_TESTERS_JSON', 'MCP_PILOT_BUYERS_JSON', 'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE']) {
     delete process.env[setting];
   }
   nock.disableNetConnect();
@@ -100,6 +100,33 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   await search(false);
   process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;
   await search(true);
+  // Named testers only: the same signed-in person, client and agent, now with and without a current grant.
+  const now = Math.floor(Date.now() / 1000);
+  const hash = (...parts) => require('node:crypto').createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const digest = (...who) => hash('search-v1', ...who);
+  const mine = digest(agent, issuer, client, 'fixture_buyer');
+  // A purchase pilot is no search tester, in either list.
+  const buyer = [hash('buyer-v1', agent, issuer, client, 'fixture_buyer'), now - 60, now + 60, true];
+  process.env.MCP_PILOT_BUYERS_JSON = JSON.stringify([buyer]);
+  const grants = rows => { process.env.MCP_CATALOG_TESTERS_JSON = typeof rows === 'string' ? rows : JSON.stringify(rows); };
+  for (const value of ['1', 'on']) {
+    process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = value;
+    await search(false);
+  }
+  for (const refused of [[[digest(agent, issuer, client, 'somebody_else'), now - 60, now + 60, true]],
+    [[digest('agent_1123456789abcdef', issuer, client, 'fixture_buyer'), now - 60, now + 60, true]],
+    [[mine, now - 120, now - 60, true]], [[mine, now - 60, now + 60, false]], [buyer], 'not json']) {
+    grants(refused);
+    await search(false);
+  }
+  grants([[mine, now - 60, now + 60, true]]);
+  await search(true);
+  delete process.env.MCP_CATALOG_TESTERS_JSON;
+  for (const value of ['0', '']) {
+    process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = value;
+    await search(true);
+  }
+  delete process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY;
   delete process.env.MCP_CATALOG_OAUTH_CLIENT_IDS;
   await search(false);
   process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;

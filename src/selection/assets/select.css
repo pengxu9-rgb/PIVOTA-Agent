@@ -243,6 +243,9 @@ legend span {
 .grid.size {
   grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
 }
+.grid.size.priced {
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+}
 .piece {
   font-size: 14px;
   border-radius: 10px;
@@ -271,6 +274,9 @@ legend span {
 .size .piece[aria-pressed='true'] {
   background: var(--ink);
   color: white;
+}
+.size .piece[aria-pressed='true'] small {
+  color: inherit;
 }
 .piece:disabled {
   color: #6b6862;

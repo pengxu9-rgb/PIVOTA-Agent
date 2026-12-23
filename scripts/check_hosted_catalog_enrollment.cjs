@@ -78,6 +78,10 @@ async function checkHostedCatalogEnrollment(input) {
   const env = Object.assign(Object.create(null), settings);
   // A discovery probe never needs a private buyer or reviewer registry.
   delete env.MCP_PILOT_BUYERS_JSON;
+  // Reported, not probed: who the testers are stays private.
+  const testers_only = identity.testersOnly(env);
+  delete env.MCP_CATALOG_OAUTH_TESTERS_ONLY;
+  delete env.MCP_CATALOG_TESTERS_JSON;
   delete env.MCP_REVIEWERS_JSON;
   const { recallAgentIds } = await import('../mcp-server/src/recallServeDoor.js');
   const { servedAgentIdOf, serveAgentIds, AGENT_ID_RE } = await import('../mcp-server/src/globalCatalogServeDoor.js');
@@ -151,7 +155,7 @@ async function checkHostedCatalogEnrollment(input) {
     proof_disabled: env.RECALL_SELLER_PROOF === 'on',
     ops_audience_invalid: !!cloudRunAudience(env.PIVOTA_OPS_OIDC_AUDIENCE),
   });
-  return { live_verified: false, hosted, commerce_index, shopline, affiliate, shopify, federated_shopify, seller_proof };
+  return { live_verified: false, testers_only, hosted, commerce_index, shopline, affiliate, shopify, federated_shopify, seller_proof };
 }
 
 module.exports = { checkHostedCatalogEnrollment };

@@ -139,6 +139,18 @@ async function rpc(token, name, args) {
   return name ? JSON.parse(result.content[0].text) : result.tools;
 }
 
+test('a named search tester gets no purchase tools and cannot prepare a purchase', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  process.env.MCP_CATALOG_TESTERS_JSON = JSON.stringify([[require('node:crypto').createHash('sha256').update(JSON.stringify(
+    ['search-v1', 'agent_chatgpt', issuer, 'mcpc_chatgpt', 'search-tester'])).digest('hex'), now - 30, now + 3600, true]]);
+  process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = '1';
+  t.after(() => { delete process.env.MCP_CATALOG_TESTERS_JSON; delete process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY; });
+  const token = await sign('chatgpt', { sub: 'search-tester' });
+  assert.ok(!(await rpc(token)).some(tool => ['prepare_purchase', 'start_purchase'].includes(tool.name)));
+  assert.ok((await rpc(token, 'prepare_purchase', prepare)).error);
+  assert.equal(calls.length, 0);
+});
+
 test('hosted suggestions ask for an exact choice or limit the price recheck to one', async () => {
   const token = await sign('chatgpt');
   for (const [reason, suggestion, actions] of [

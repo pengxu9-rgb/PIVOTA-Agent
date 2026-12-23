@@ -204,6 +204,12 @@
       hi = Math.max(...prices)
     return lo === hi ? money(lo) : money(lo) + ' – ' + money(hi)
   }
+  // The one price of everything in stock among these, or null: none known, or more than one.
+  function onePrice(list) {
+    const prices = new Set(list.filter((r) => r.available).map((r) => r.listed_minor))
+    const [price] = prices
+    return prices.size === 1 && Number.isSafeInteger(price) && price > 0 ? price : null
+  }
   const match = (r, sel) => sel.every((value, i) => value === null || value === r.values[i])
   const possible = (sel) => rows.some((r) => r.available && match(r, sel))
   const exact = () => !picks.includes(null) && rows.find((r) => r.available && match(r, picks))
@@ -245,8 +251,12 @@
       const prefix = picks.slice(0, i)
       const values = axis.values.map((value) => {
         const matches = rows.filter((r) => match(r, [...prefix, value]))
-        return { value, available: matches.some((r) => r.available), matches }
+        return { value, available: matches.some((r) => r.available), matches, price: onePrice(matches) }
       })
+      // Prices on the options of a group: on every one in stock or on none, and only when they differ. A price on one
+      // alone (its dearest size sold out, say) reads as a special price; the range on top says the rest. Display only.
+      const inStock = values.filter((x) => x.available).map((x) => x.price)
+      const priced = !inStock.includes(null) && new Set(inStock).size > 1
       if (values.length > 12) {
         const select = make('select')
         select.dataset.choice = 'menu' + i
@@ -254,8 +264,9 @@
         const empty = new Option('Choose ' + axis.name, '')
         empty.disabled = true
         select.add(empty)
-        for (const { value, available, matches } of values) {
-          const item = new Option(label(value) + (available ? '' : ' · ' + unavailableNote(matches)), value)
+        for (const { value, available, matches, price } of values) {
+          const note = !available ? unavailableNote(matches) : priced ? money(price) : ''
+          const item = new Option(label(value) + (note ? ' · ' + note : ''), value)
           item.disabled = !available
           select.add(item)
         }
@@ -279,12 +290,12 @@
             (visual
               ? ' visual' + (values.length === 3 ? ' trio' : values.length <= 4 ? ' named' : ' many')
               : size
-                ? ' size'
+                ? ' size' + (priced ? ' priced' : '')
                 : values.length === 2
                   ? ' pair'
                   : ''),
         )
-        values.forEach(({ value, available, matches }, n) => {
+        values.forEach(({ value, available, matches, price }, n) => {
           const b = make('button', 'piece')
           b.type = 'button'
           b.dataset.choice = i + '-' + n
@@ -308,8 +319,8 @@
           b.append(make('span', '', label(value)))
           const note = !available
             ? unavailableNote(matches)
-            : !visual && !size && range(matches) && range(matches) !== range(rows)
-              ? range(matches)
+            : priced && !visual
+              ? money(price)
               : ''
           if (note) {
             const small = make('small', '', note)
