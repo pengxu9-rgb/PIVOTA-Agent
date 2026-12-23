@@ -3375,11 +3375,13 @@ test('first screen: Approve and the hosted button are held too; without a button
   assert.equal(docks(h).length, 1);
   assert.match(docks(h)[0].textContent, /Approve \$23\.49/);
   assert.deepEqual(set[set.length - 1], ['--dock', '86px']);
-  // Changing the card: the picker has its own buttons under the cards.
-  click(buttons(h, 'Change')[0]);
+  // The card confirmed: nothing to press until the page exists.
+  const confirmed = harness({ answers: [{ status: 200, body: choiceView({ card_choice: { ...choiceView().card_choice, confirmed: true } }) }] });
+  const none = withDockRoom(confirmed, 86);
+  confirmed.start();
   await settle();
-  assert.equal(docks(h).length, 0);
-  assert.deepEqual(set[set.length - 1], ['--dock', '0px']);
+  assert.equal(docks(confirmed).length, 0);
+  assert.deepEqual(none[none.length - 1], ['--dock', '0px']);
 
   const hosted = harness({ answers: [{ status: 200, body: view({
     state: 'awaiting_buyer_authorization', screen: 'approve',
@@ -3412,7 +3414,7 @@ test('first screen: the room follows the bar when its height changes, and only t
   assert.deepEqual(set[set.length - 1], ['--dock', '240px']);
   click(buttons(h, 'Change')[0]);
   await settle();
-  assert.deepEqual(seen, []);
+  assert.deepEqual(seen, [docks(h)[0]], 'the bar of the page as it is now');
 });
 
 test('first screen: held at the bottom on a phone, never on one held sideways', () => {
@@ -3589,4 +3591,125 @@ test('first screen, 390x664: a changed address is said in the bar, and its secti
   await settle();
   assert.deepEqual(barNotes(h), [ADDRESS_NOTE]);
   assert.equal(brought.length, 1);
+});
+
+// ---- every step's main button is in the bar ------------------------------------------------------------------------
+
+const mains = (h) => h.app.all((n) => /\bbtn-primary\b/.test(n.className));
+const inBar = (h) => mains(h).filter((n) => docks(h)[0] && docks(h)[0].all((x) => x === n).length === 1).map((n) => n.textContent);
+const SHOP_REVIEW = { currency: 'USD', total_minor: 2349, subtotal_minor: 1800, shipping_minor: 399, tax_minor: 150, pay_with: 'Shop Pay',
+  ship_to: {}, terms_version: 'v1', checkout_fingerprint: 'a'.repeat(64) };
+const shopReviewView = (over = {}) => view({ state: 'awaiting_buyer_authorization', screen: 'shop_pay_review', wallet: 'shop_pay', action: null,
+  amounts: { unit_price_minor: 1800, quoted_total_minor: 2349, shipping_minor: 399, tax_minor: 150 }, ...over });
+/** Every node the page makes from here on counts its own focus() calls, by name or value. */
+function countFocus(h) {
+  const focused = [];
+  const create = h.document.createElement;
+  h.document.createElement = (tag) => {
+    const node = create(tag);
+    node.focus = () => focused.push(node.type === 'radio' ? node.value : node.name);
+    return node;
+  };
+  return focused;
+}
+const runDue = (h) => { for (const t of h.timers.filter((x) => !x.repeat && x.ms === 0)) { h.timers.splice(h.timers.indexOf(t), 1); t.fn(); } };
+
+test('one bar: each step has one main button, and it is in the bar', async () => {
+  const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
+  for (const [name, answers, label, press] of [
+    ['address form', [ok(addressView(['email', 'country'], { country: 'US' }))], 'Continue'],
+    ['card', [ok(choiceView())], 'Approve $23.49'],
+    ['card list', [ok(choiceView())], 'Use this card', 'Change'],
+    ['terms and card', [ok(pendingChoiceView())], 'Agree and approve $23.49'],
+    ['Shop sign-in', [ok(signIn)], 'Sign in to Shop'],
+    ['Shop Pay review', [ok(shopReviewView()), ok(SHOP_REVIEW)], 'Pay $23.49'],
+  ]) {
+    const h = harness({ answers });
+    h.start();
+    await settle();
+    if (press) click(buttons(h, press)[0]);
+    assert.equal(docks(h).length, 1, name);
+    assert.deepEqual(mains(h).map((n) => n.textContent), [label], name);
+    assert.deepEqual(inBar(h), [label], name);
+  }
+});
+
+test('one bar, address form: Continue still sends the form; a missing field is said in the bar and gone to, once', async () => {
+  const { h } = await onPhone(addressView(['email', 'phone', 'country'], { country: 'US', email: 'buyer@example.com' }));
+  const focused = countFocus(h);
+  const bar = docks(h)[0];
+  assert.equal(formOf(h).all((n) => n === bar).length, 1, 'the bar is inside the form: Enter and Continue send it');
+  assert.equal(bar.all((n) => n.type === 'submit').length, 1);
+  submit(h);
+  runDue(h);
+  assert.equal(h.fetches.length, 1);
+  assert.deepEqual(barNotes(h), ['Please check the highlighted fields.']);
+  assert.deepEqual(notes(h), ['Please check the highlighted fields.'], 'once, and announced');
+  assert.deepEqual(focused, ['phone'], 'the first wrong one, not the first');
+  // The backend's own answer about a field does the same.
+  type(byName(h, 'phone'), '+1 212 555 0100');
+  h.answer({ status: 422, body: { error: 'invalid', field_errors: { email: 'invalid_email' } } });
+  submit(h);
+  await settle();
+  runDue(h);
+  assert.deepEqual(focused, ['phone', 'email']);
+  // Not a field's fault: nothing is gone to.
+  h.answer({ status: 429, body: { error: 'rate_limited' } });
+  submit(h);
+  await settle();
+  runDue(h);
+  assert.deepEqual(barNotes(h), ['Too many tries. Wait a minute, then try again.']);
+  assert.deepEqual(focused, ['phone', 'email']);
+});
+
+test('one bar, card list: Change goes to the picked card, which the bar does not repeat; Cancel stays in the page', async () => {
+  const { h } = await onPhone(choiceView());
+  const focused = countFocus(h);
+  const cards = choiceView().card_choice.cards;
+  click(buttons(h, 'Change')[0]);
+  runDue(h);
+  assert.deepEqual(focused, [cards.find((c) => c.selected).handle]);
+  assert.equal(docks(h)[0].textContent, 'Use this card');
+  assert.equal(docks(h)[0].all((n) => n.textContent === 'Cancel').length, 0);
+  assert.equal(buttons(h, 'Cancel').length, 1);
+  tick(h, h.app.all((n) => n.type === 'radio' && n.value === 'new')[0]);
+  assert.deepEqual(inBar(h), ['Add a new card']);
+});
+
+test('one bar, Shop Pay: a changed total, what Pay does, how it is paid and why it failed are in the bar with Pay', async () => {
+  const { h } = await onPhone(shopReviewView({ amounts: { unit_price_minor: 1800, quoted_total_minor: 2200, shipping_minor: 250, tax_minor: 150 } }), {}, [ok(SHOP_REVIEW)]);
+  const said = docks(h)[0].textContent;
+  assert.match(said, /The store's total is now \$23\.49\. That's what you pay\./);
+  assert.match(said, /Tapping Pay places your order at merchant\.example with Shop Pay for exactly this total\./);
+  assert.deepEqual(barLines(h), ['Pay with Shop Pay']);
+  assert.equal((h.text().match(/Tapping Pay places/g) || []).length, 1);
+  h.answer({ status: 503, body: { error: 'unavailable' } });
+  click(buttons(h, 'Pay $23.49')[0]);
+  await settle();
+  const failed = "We couldn't send your payment just now. Nothing was charged. Please try again.";
+  assert.deepEqual(barNotes(h), [failed]);
+  assert.deepEqual(notes(h), [failed]);
+});
+
+test('text sizes: no address field is under 16px (an iPhone zooms the page into a smaller one), and the total is not oversized', () => {
+  assert.match(CSS, /\.field-input \{[^}]*font: inherit;\s*font-size: 16px;/);
+  const totals = [...CSS.matchAll(/\.hero-amount \{[^}]*?font-size: ([^;]+);/g)].map((m) => m[1]);
+  assert.deepEqual(totals, ['34px', '28px', '40px']);
+});
+
+test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar; a refusal is said there with the button', async () => {
+  const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
+  const h = harness({ answers: [ok(signIn)] });
+  h.window.open = () => null;
+  h.start();
+  await settle();
+  h.answer({ status: 503, body: { error: 'unavailable' } });
+  click(buttons(h, 'Sign in to Shop')[0]);
+  await settle();
+  assert.deepEqual(barNotes(h), ["We couldn't open Shop just now. Please try again in a moment."]);
+  assert.deepEqual(inBar(h), ['Sign in to Shop']);
+  h.answer({ status: 200, body: { authorize_url: 'https://accounts.shop.app/oauth/authorize?x=1' } });
+  click(buttons(h, 'Sign in to Shop')[0]);
+  await settle();
+  assert.deepEqual(inBar(h), ['Continue to Shop']);
 });
