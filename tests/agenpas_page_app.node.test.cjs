@@ -210,7 +210,7 @@ test('the token comes from the fragment, the fragment is cleared, and it travels
   assert.equal(h.fetches[0].init.headers['X-Agenpas-Link'], TOKEN);
   assert.equal(h.fetches[0].url.includes(TOKEN), false);
   assert.equal(h.storage.get(`agenpas:t:${PID}`), TOKEN);
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 test('reloaded without the fragment (back from a hosted page), the tab\'s copy of the token is used', async () => {
@@ -611,7 +611,7 @@ test('address form: submits JSON to its own route with the link header, then sho
   assert.equal(sent.init.headers['X-Agenpas-Link'], TOKEN);
   assert.equal(sent.init.credentials, 'omit');
   assert.deepEqual(JSON.parse(sent.init.body), { email: 'buyer@example.test', postalCode: '94107' });
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
   assert.equal(h.storage.get(`agenpas:t:${PID}`), TOKEN, 'the address is never stored, the token still is');
   assert.equal([...h.storage.values()].some((v) => v.includes('buyer@example.test')), false);
 });
@@ -1143,7 +1143,7 @@ test('address: 409 address_not_requested re-reads; a second one closes the step'
   submit(h);
   await settle();
   await nextRead(h);
-  assert.match(h.text(), /Add a card securely/, 'the read shows where the purchase is');
+  assert.match(h.text(), /Add card/, 'the read shows where the purchase is');
   const h2 = harness({ answers: [{ status: 200, body: addressView(['email']) }] });
   h2.start();
   await settle();
@@ -1921,7 +1921,7 @@ test('hosted popups: the card page closes once the card is in; never on "not ava
 // ---- the card page after its terms (Peng 12-07) ---------------------------------------------------------------------
 //
 // Desktop: "Agree and continue" on "Add a card" opens the popup inside that tap, and the card page is loaded into it as
-// soon as a read carries it: no "Add a card securely" tap. Mobile, a blocked popup and embed mode keep the button.
+// soon as a read carries it: no "Add card" tap. Mobile, a blocked popup and embed mode keep the button.
 
 const BIND_URL = 'https://pay.partner.example/bind?s=1';
 
@@ -1951,7 +1951,7 @@ test('card terms: Agree and continue opens the popup in the tap, the card page f
   assert.equal(pop.opened[0].w.location.replaced, BIND_URL, 'loaded into the same popup, no second tap');
   assert.equal(pop.opened.length, 1, 'never a second window');
   assert.match(h.text(), /Waiting for your card/);
-  assert.equal(buttons(h, 'Add a card securely').length + hostedLinks(h).filter((a) => a.textContent === 'Add a card securely').length, 0);
+  assert.equal(buttons(h, 'Add card').length + hostedLinks(h).filter((a) => a.textContent === 'Add card').length, 0);
   h.runNext();  // the card is in: the choice is on screen
   await settle();
   assert.equal(pop.opened[0].w.closed, true, 'the card page is closed for the buyer');
@@ -1993,7 +1993,7 @@ test('card asked again: the finished card page closes, the page says why, and on
     { status: 200, body: { ...againView(), poll_after_seconds: 6 } }, { status: 200, body: choiceView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   assert.match(h.text(), /Waiting for your card/);
   h.runNext();
   await settle();
@@ -2021,7 +2021,7 @@ test('card not added: the failed card page closes, the page says so, and each ne
     { status: 200, body: retryView(3) }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   for (const n of [2, 3]) {
     h.runNext();
     await settle();
@@ -2071,7 +2071,7 @@ test('card asked again on a phone: the wait on the first page gives way to the n
   const h = harness({ answers: [{ status: 200, body: view() }, { status: 200, body: againView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   assert.match(h.text(), /Waiting for your card/);
   h.runNext();
   await settle();
@@ -2086,7 +2086,7 @@ test('a re-issued session (same kind, new URL) is loaded into the open window by
     { status: 200, body: view({ action: { ...view().action, url: BIND_B } }) }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   const w = pop.opened[0].w;
   assert.deepEqual(w.location.replaces, [BIND_URL]);
   h.runNext();  // the first session expired: the next read carries a new one of the same kind
@@ -2105,7 +2105,7 @@ test('card terms shown again over a live card page: the tap opens nothing, and a
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: consentView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   const w = pop.opened[0].w;
   assert.deepEqual(w.location.replaces, [BIND_URL]);
   h.runNext();  // the terms again, no action
@@ -2183,7 +2183,7 @@ test('card terms: not recorded, an ended purchase, embed mode or the wait runnin
   assert.equal(hostedLinks(h)[0].href, BIND_URL);
 });
 
-test('card terms: mobile and a blocked popup keep "Add a card securely"', async () => {
+test('card terms: mobile and a blocked popup keep "Add card"', async () => {
   const mobile = popupRecorder();
   const m = harness({ open: mobile.open, answers: [{ status: 200, body: consentView() }] });
   m.start();
@@ -2192,14 +2192,14 @@ test('card terms: mobile and a blocked popup keep "Add a card securely"', async 
   agreeToCardTerms(m);
   await settle();
   assert.equal(mobile.opened.length, 0);
-  assert.match(m.text(), /Add a card securely/);
+  assert.match(m.text(), /Add card/);
   const b = harness({ desktop: true, open: () => null, answers: [{ status: 200, body: consentView() }] });
   b.start();
   await settle();
   b.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
   agreeToCardTerms(b);
   await settle();
-  assert.match(b.text(), /Add a card securely/);
+  assert.match(b.text(), /Add card/);
 });
 
 test('card terms: the approval terms on the approve screen open nothing in the tap (unchanged)', async () => {
@@ -2572,7 +2572,7 @@ test('polling: the first load that is asked to wait goes on loading, and asks ag
   h.runNext();
   await settle();
   assert.match(h.text(), /Reconnecting/);
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 // ---- what was drawn when the buyer pressed: the two writes, and the popup ------------------------------------------
@@ -2885,7 +2885,7 @@ test('polling: a first load that is asked to wait says so after three quiet answ
   assert.match(h.text(), /We can't load your purchase right now/);
   h.runNext();
   await settle();
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 test('a stale card is sent again with what was drawn at the press, not with what is drawn by then', async () => {

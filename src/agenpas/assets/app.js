@@ -917,7 +917,7 @@
     }
     if (opts.showCard) append(card, shipToBlock(view));
     // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
-    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add a card securely" tap.
+    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add card" tap.
     if (view.consent && !view.action) {
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
@@ -1988,14 +1988,14 @@
           return assurance(view, actionCard(view, {
             title: 'Pay with your saved card',
             body: "We'll look for the card you added in this browser. If it isn't there, you can add one.",
-            button: 'Add a card securely',
+            button: 'Add card',
             waiting: 'Waiting for your card…',
           }));
         }
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
-          button: 'Add a card securely',
+          button: 'Add card',
           waiting: 'Waiting for your card…',
         }));
       case 'choose_card':
@@ -2297,7 +2297,7 @@
   //
   // THE CARD PAGE AFTER ITS TERMS (Peng 12-07: after "Agree and continue" on "Add a card", open the partner's card page
   // directly). The same, for the card step: the tap that agrees opens the popup, and the card page is loaded into it as
-  // soon as a read carries it, with no "Add a card securely" tap. Given up the same way.
+  // soon as a read carries it, with no "Add card" tap. Given up the same way.
   var PENDING_POPUP_MS = 180000;
   // Per kind: the screens the popup may wait through, and the one whose page fills it.
   var PENDING_POPUP_SCREENS = {
