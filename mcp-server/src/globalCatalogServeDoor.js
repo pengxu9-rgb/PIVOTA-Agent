@@ -24,6 +24,10 @@
 //     the doors' own assumed market), in the market's currency, started BESIDE the door's own search;
 //   - a hard deadline of SERVE_DEADLINE_MS from the call's start: a timeout, an error, an open breaker or a full
 //     in-flight cap means no catalog rows and the answer exactly as the inner surface gave it;
+//   - with SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS set (default unset: the line above is the whole rule), the search
+//     may run up to that long, and how long the buyer waits depends on our own page. Empty: up to the setting, from the
+//     call's start. With products: SERVE_DEADLINE_MS as before, except that a catalog answer already in when our own
+//     search ends is used, however late it came;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
 //     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
@@ -45,6 +49,8 @@
 //
 // BOUNDS (per process): SERVE_MAX_IN_FLIGHT catalog calls at a time; a breaker that skips the catalog for
 // SERVE_BREAKER_OPEN_MS after SERVE_BREAKER_FAILURES failures in a row (at once on a 429); the client's own Retry-After.
+// With the empty-page wait set, a search a page with products did not wait for runs on to the setting: the breaker counts
+// whether the catalog answered by then, not whether one buyer's page could wait. Its slot stays taken until it ends.
 //
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
 // reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
@@ -61,6 +67,9 @@ export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 export const SERVE_SOURCE = "shopify_global_catalog";
 export const SERVED_TOOL = "search_catalog";
 export const SERVE_DEADLINE_MS = 1500;
+export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
+// Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
+export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SERVE_MAX_ITEMS = 10;
 export const SERVE_SEARCH_LIMIT = 10;
 export const SERVE_MAX_VARIANTS = 20;
@@ -380,6 +389,13 @@ export function ownPageKeys(rows) {
   return out;
 }
 
+/** An answer catalog items may stand beside: a product list (an empty one included), not a failure. */
+function takesCatalogItems(value) {
+  return isObj(value) && Array.isArray(value.products)
+    && ((value.success !== false && value.status !== "error") || isOrdinaryMiss(value))
+    && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
+}
+
 /** What an empty page of ours says once catalog items stand beside it. A page with products keeps its own words. */
 function besideItems(value) {
   if (value.products.length) return {};
@@ -398,9 +414,7 @@ function besideItems(value) {
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
 export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
-  const listed = isObj(value) && Array.isArray(value.products)
-    && ((value.success !== false && value.status !== "error") || isOrdinaryMiss(value))
-    && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
+  const listed = takesCatalogItems(value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
   if (deferDedupe) {
@@ -433,6 +447,16 @@ const ERROR_REASONS = Object.freeze({
   INVALID_ARGUMENTS: "invalid_arguments",
 });
 const BREAKER_REASONS = Object.freeze(new Set(["timeout", "rate_limited", "unauthorized", "unavailable", "error"]));
+
+/**
+ * How long a page of ours without products may wait for the catalog, in ms from the call's start. 0 (unset, not a whole
+ * number, not longer than the usual deadline, or past EMPTY_PAGE_WAIT_MAX_MS): every page keeps the usual deadline.
+ */
+export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS) {
+  const raw = String(env?.[EMPTY_PAGE_WAIT_FLAG] ?? "").trim();
+  const ms = /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
+  return ms > deadlineMs && ms <= EMPTY_PAGE_WAIT_MAX_MS ? ms : 0;
+}
 
 /**
  * One process's serve step. `search` is the catalog client's search ({ query, market, currency, limit, signal } ->
@@ -489,10 +513,10 @@ export function createGlobalCatalogServe({
     if (!currency) return skip("market_unpriced");
     return { agentId: id, dialect: door, query: prepared.text, market, currency,
       allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
-      startedAtMs: now() };
+      waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
   }
 
-  /** ONE catalog search for the plan, bounded by the deadline. Never rejects. */
+  /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
   function start(p) {
     if (now() < openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
@@ -515,7 +539,7 @@ export function createGlobalCatalogServe({
     let timer;
     const late = new Promise((resolve) => {
       // Not unref'd: a caller is waiting on it (it is cleared as soon as the search answers).
-      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, deadlineMs - (now() - p.startedAtMs)));
+      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, (p.waitMs || deadlineMs) - (now() - p.startedAtMs)));
     });
     return Promise.race([answered, late]).then((r) => {
       clearTimeout(timer);
@@ -525,10 +549,22 @@ export function createGlobalCatalogServe({
     });
   }
 
+  /** The catalog's outcome, as long as THIS page may wait for it. Our own search has ended when this is asked. */
+  function outcomeFor(value, p, pending) {
+    if (!p.waitMs || (takesCatalogItems(value) && value.products.length === 0)) return pending;
+    let timer;
+    // An outcome already in wins over a timer of 0 ms. The search itself runs on (see BOUNDS).
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ reason: "timeout", latencyMs: Math.max(0, now() - p.startedAtMs) }),
+        Math.max(0, deadlineMs - (now() - p.startedAtMs)));
+    });
+    return Promise.race([pending, late]).finally(() => clearTimeout(timer));
+  }
+
   /** The inner answer with the catalog items beside its products (a new object), or the inner answer itself. Never throws. */
   async function finish(value, p, pending, options) {
     let r;
-    try { r = await pending; } catch { r = { reason: "error", latencyMs: null }; }
+    try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!serveAgentIds(envOf()).has(p.agentId) || queryWithheld?.()) return value;
