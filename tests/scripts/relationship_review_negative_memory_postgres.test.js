@@ -3,7 +3,7 @@
 // The nightly build re-upserts every generated candidate it emits. If that upsert replaced
 // provenance wholesale, the reviewer's negative memory (provenance.ai_review_last) would be wiped
 // every night and the reviewer would re-pay for the same rejected pairs. This runs the real build
-// upsert and the real reviewer SQL against a private, throwaway local Postgres.
+// upsert and the real reviewer SQL against a throwaway local Postgres.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -50,26 +50,33 @@ function builtEdge(id, { generatedAt, candidateTitle = 'Impress Lash Glue Remove
   };
 }
 
-// Ambient database URLs are never read: always initialize a private local server.
-const pgDescribe = process.env.RELGRAPH_TEST_POSTGRES === '1' ? describe : describe.skip;
-pgDescribe('negative review memory survives the nightly rebuild (isolated local Postgres)', () => {
+// Use only an explicitly selected loopback CI database or a private local server; ambient DATABASE_URL is never read.
+const DATABASE_URL = process.env.CANONICAL_MAINLINE_TEST_DATABASE_URL;
+const pgDescribe = DATABASE_URL || process.env.RELGRAPH_TEST_POSTGRES === '1' ? describe : describe.skip;
+pgDescribe('negative review memory survives the nightly rebuild (throwaway local Postgres)', () => {
   let dir;
   let client;
   let started = false;
   const bin = process.env.RELGRAPH_TEST_POSTGRES_BIN || '/opt/homebrew/opt/postgresql@15/bin';
   const run = (cmd, args) => execFileSync(path.join(bin, cmd), args, { env: { ...process.env, LANG: 'C', LC_ALL: 'C' }, stdio: 'pipe' });
   beforeAll(async () => {
-    const port = await new Promise((resolve, reject) => {
-      const server = net.createServer();
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', () => { const { port: p } = server.address(); server.close(() => resolve(p)); });
-    });
-    dir = fs.mkdtempSync('/tmp/relgraph-negative-memory-private-');
-    run('initdb', ['-D', dir, '-A', 'trust', '--no-locale', '--encoding=UTF8']);
-    run('pg_ctl', ['-D', dir, '-l', path.join(dir, 'server.log'), '-o', `-p ${port} -h 127.0.0.1 -F`, '-w', 'start']);
-    started = true;
-    client = new Client({ host: '127.0.0.1', port, database: 'postgres' });
+    if (DATABASE_URL) {
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(DATABASE_URL).hostname)) throw new Error('Negative memory tests require a local disposable database');
+      client = new Client({ connectionString: DATABASE_URL });
+    } else {
+      const port = await new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => { const { port: p } = server.address(); server.close(() => resolve(p)); });
+      });
+      dir = fs.mkdtempSync('/tmp/relgraph-negative-memory-private-');
+      run('initdb', ['-D', dir, '-A', 'trust', '--no-locale', '--encoding=UTF8']);
+      run('pg_ctl', ['-D', dir, '-l', path.join(dir, 'server.log'), '-o', `-p ${port} -h 127.0.0.1 -F`, '-w', 'start']);
+      started = true;
+      client = new Client({ host: '127.0.0.1', port, database: 'postgres' });
+    }
     await client.connect();
+    await client.query('CREATE SCHEMA relgraph_negative_memory_test; SET search_path TO relgraph_negative_memory_test');
     for (const number of ['046', '048', '050', '051']) {
       const file = fs.readdirSync(path.join(__dirname, '../../src/db/migrations')).find((n) => n.startsWith(`${number}_`));
       await client.query(fs.readFileSync(path.join(__dirname, '../../src/db/migrations', file), 'utf8'));
@@ -78,7 +85,7 @@ pgDescribe('negative review memory survives the nightly rebuild (isolated local 
   }, 30000);
   afterAll(async () => {
     try {
-      if (client) await client.end();
+      if (client) { await client.query('DROP SCHEMA IF EXISTS relgraph_negative_memory_test CASCADE'); await client.end(); }
     } finally {
       if (started) run('pg_ctl', ['-D', dir, '-m', 'immediate', '-w', 'stop']);
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
