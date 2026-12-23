@@ -53,6 +53,8 @@ test('a store contact is passed on field by field, and changes only the words th
   assert.deepEqual(contactOf({ email: undefined }), { page_url: SUPPORT.page_url, source: 'store_page', checked_at: SUPPORT.checked_at });
   assert.deepEqual(contactOf({ page_url: undefined }), { email: SUPPORT.email, source: 'store_page', checked_at: SUPPORT.checked_at });
   assert.equal(contactOf({ source: 'merchant' }).source, 'merchant');
+  // Any address the store publishes may be given: at a mail provider, at another company, under any mailbox name.
+  for (const email of ['the.shop+orders@mailprovider.example', 'care@parent-company.example', 'hello2_you@mail.shop.example']) assert.equal(contactOf({ email }).email, email);
 });
 
 test('a store contact that is not what it should be is left out, never repaired', () => {
