@@ -2,7 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readPromotion, promotionFields, GUIDANCE } = require('../src/services/agenpazPromotion');
+const { readPromotion, promotionFields, GUIDANCE, readCartCheck, cartCheckFields, explainedCartCheckFields,
+  CART_CHECK_NOTES } = require('../src/services/agenpazPromotion');
 
 const shipping = { kind: 'free_shipping', threshold_minor: 5900, boundary: 'inclusive', restrictions: ['region'] };
 const sample = { status: 'conditional', checkout_verified: false, currency: 'USD', offers: [shipping] };
@@ -99,4 +100,40 @@ test('shared output contracts reject mixed evidence, duplicate qualifiers and ra
     withOffer({ kind: 'free_shipping', threshold_minor: 5900 }), withOffer({ kind: 'gift', title: 'free' })]) {
     assert.equal(validate(invalid), false);
   }
+});
+
+const picked = { variant_id: '123', quantity: 1, currency: 'USD', unit_price_minor: 2000 };
+const checked = { status: 'checked', source: 'shopify_cart', variant_id: '123', quantity: 1, currency: 'USD',
+  items_minor: 2000, discount_minor: 0, subtotal_minor: 2000, checked_at: '2026-01-02T03:04:05Z' };
+
+test('a checked cart is told apart from an advertised offer and from an unchecked cart', () => {
+  for (const [selection, value, note] of [
+    [picked, checked, 'none'],
+    [picked, require('../contracts/agenpaz-cart-check-v1.json'), 'applied'], // the backend's own output, field for field
+    [{ ...picked, quantity: 4 }, { ...checked, quantity: 4, items_minor: 8000, discount_minor: 800, subtotal_minor: 7200 }, 'applied'],
+  ]) {
+    assert.deepEqual(readCartCheck(value, selection), value);
+    assert.deepEqual(explainedCartCheckFields({ cart_check: value }, selection),
+      { cart_check: { ...value, note: CART_CHECK_NOTES[note] } });
+  }
+  assert.deepEqual(explainedCartCheckFields({ cart_check: { status: 'not_checked' } }, picked),
+    { cart_check: { status: 'not_checked', note: CART_CHECK_NOTES.not_checked } });
+  assert.deepEqual(explainedCartCheckFields({}, picked), {});
+  assert.match(CART_CHECK_NOTES.not_checked, /unknown/);
+  assert.match(CART_CHECK_NOTES.applied, /not reserved/);
+});
+
+test('a check that is not of this item, or does not add up, is unknown', () => {
+  for (const bad of [null, [], 'checked', true, {}, { ...checked, status: 'verified' }, { ...checked, source: 'page' },
+    { ...checked, variant_id: '124' }, { ...checked, quantity: 2 }, { ...checked, currency: 'CAD' },
+    { ...checked, items_minor: 1999, subtotal_minor: 1999 }, { ...checked, discount_minor: 300 },
+    { ...checked, discount_minor: -1, subtotal_minor: 2001 }, { ...checked, discount_minor: 2000, subtotal_minor: 0 },
+    { ...checked, discount_minor: '0' }, { ...checked, discount_minor: 0.5, subtotal_minor: 1999.5 },
+    { ...checked, checked_at: 'today' }, { ...checked, checked_at: '2026-99-02T03:04:05Z' },
+    { ...checked, code: 'SECRET' }, { ...checked, title: '<img>' }]) {
+    assert.equal(readCartCheck(bad, picked), null);
+    assert.deepEqual(cartCheckFields({ cart_check: bad }, picked), { cart_check: { status: 'not_checked' } });
+  }
+  const { checked_at: _, ...undated } = checked;
+  assert.equal(readCartCheck(undated, picked), null);
 });

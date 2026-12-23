@@ -80,4 +80,46 @@ function productPromotionFields(value, product) {
   return Object.hasOwn(product, 'observation_age_seconds') ? {} : promotionFields(value, product.currency);
 }
 
-module.exports = { GUIDANCE, readPromotion, promotionFields, productPromotionFields };
+// What the store's own cart took off this exact item and quantity by itself, read by the backend during the preview.
+// The backend answers it only when asked with this header, so either side can be released or rolled back alone.
+const CART_CHECK_HEADER = 'X-Pivota-Cart-Check';
+const CART_CHECK_VERSION = 'v1';
+// Example: contracts/agenpaz-cart-check-v1.json, the same file in the backend. Rules: docs/agenpaz-promotions.md.
+const CART_CHECK_KEYS = ['status', 'source', 'variant_id', 'quantity', 'currency', 'items_minor', 'discount_minor',
+  'subtotal_minor', 'checked_at'];
+// Fixed text of ours, never the store's. Unknown must not be read as "no discount", or a discount as a lower price.
+const CART_CHECK_NOTES = Object.freeze({
+  not_checked: "The store's cart was not checked, so whether a discount applies is unknown. Do not say that none applies.",
+  none: "The store's cart was checked for this exact item and quantity, and it applied no automatic discount. Shipping and tax are not included.",
+  applied: "The store's cart applied this discount by itself to this exact item and quantity when it was checked. It is not reserved. The price the buyer approves stays the same, and the final charge may be lower. Shipping and tax are not included.",
+});
+
+/** The checked cart of exactly this selection, or null. A field that does not fit makes the whole check unusable. */
+function readCartCheck(value, selection) {
+  if (!plain(value) || !plain(selection) || value.status !== 'checked' || value.source !== 'shopify_cart'
+      || Object.keys(value).length !== CART_CHECK_KEYS.length || !CART_CHECK_KEYS.every(k => Object.hasOwn(value, k))) return null;
+  const minor = ['items_minor', 'discount_minor', 'subtotal_minor'].map(k => value[k]);
+  const [items, discount, subtotal] = minor;
+  if (!minor.every(n => Number.isSafeInteger(n) && n >= 0) || subtotal <= 0 || items - discount !== subtotal
+      || value.variant_id !== selection.variant_id || value.quantity !== selection.quantity
+      || value.currency !== selection.currency || items !== selection.unit_price_minor * selection.quantity
+      || typeof value.checked_at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value.checked_at)
+      || Number.isNaN(Date.parse(value.checked_at))) return null;
+  return Object.fromEntries(CART_CHECK_KEYS.map(k => [k, value[k]]));
+}
+
+/** Nothing when the backend said nothing; otherwise the check, or that there is none. It never fails a preview. */
+function cartCheckFields(answer, selection) {
+  if (!Object.hasOwn(answer, 'cart_check')) return {};
+  return { cart_check: readCartCheck(answer.cart_check, selection) || { status: 'not_checked' } };
+}
+
+function explainedCartCheckFields(answer, selection) {
+  const { cart_check: check } = cartCheckFields(answer, selection);
+  if (!check) return {};
+  const note = check.status !== 'checked' ? 'not_checked' : check.discount_minor ? 'applied' : 'none';
+  return { cart_check: { ...check, note: CART_CHECK_NOTES[note] } };
+}
+
+module.exports = { GUIDANCE, readPromotion, promotionFields, productPromotionFields, CART_CHECK_HEADER,
+  CART_CHECK_VERSION, CART_CHECK_NOTES, readCartCheck, cartCheckFields, explainedCartCheckFields };
