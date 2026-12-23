@@ -253,6 +253,33 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
     expect(calls).not.toContain('lookup');
   });
 
+  test('the log line of a search says what the kind cost it, and not what was searched for', async () => {
+    const logged = jest.spyOn(require('../../src/logger'), 'info');
+    const cost = () => logged.mock.calls.map((call) => call[0]).filter((line) => line?.operation === 'find_products_multi' && 'latency_ms' in line).at(-1);
+    await search(false, 'hand cream');
+    expect(cost()).not.toHaveProperty('fpm_named_kind');
+    slow = (kind, all) => (kind === 'lookup' ? 40 : kind === 'read' && all.filter((call) => call === 'read').length === 2 && 60);
+    await search(true, 'hand cream');
+    const { lookup_ms, read_ms, read_wait_ms, ...counts } = cost().fpm_named_kind;
+    expect(counts).toEqual({ lookups: 1, reads: 1, rows: 16, given_up: 0 });
+    expect(lookup_ms).toBeGreaterThanOrEqual(35);
+    expect(read_ms).toBeGreaterThanOrEqual(55);
+    expect(read_wait_ms).toBeLessThanOrEqual(read_ms);
+    expect(JSON.stringify(cost().fpm_named_kind)).not.toMatch(/hand|cream/i);
+    slow = null;
+    // Given up: the lookup in both places of the door, or the second read of the one that made it.
+    fail = (kind) => kind === 'lookup';
+    await search(true, 'hand cream');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 0, rows: 0, given_up: 1 });
+    fail = (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length === 2;
+    await search(true, 'hand cream');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 1, rows: 0, given_up: 1 });
+    // No kind: looked for, and nothing more was read.
+    fail = null;
+    await search(true, 'serum');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 0, given_up: 0 });
+  });
+
   test('a lookup or a second read that is slow is not waited for', async () => {
     const off = await search(false, 'hand cream');
     // A slow statement takes 15 seconds.
