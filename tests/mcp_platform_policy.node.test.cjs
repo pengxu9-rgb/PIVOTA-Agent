@@ -182,18 +182,40 @@ test('default policy leaves ordinary OAuth, API keys and other dialect handshake
   }
 });
 
+const LISTS = [['reviewer', 'MCP_REVIEWERS_JSON', 'review-v1', 7], ['buyer', 'MCP_PILOT_BUYERS_JSON', 'buyer-v1', 30],
+  ['search', 'MCP_CATALOG_TESTERS_JSON', 'search-v1', 30]];
+
+test('a grant counts only in its own list, and a search tester may not buy', () => {
+  const { approved } = require('../src/services/mcpPlatformPolicy');
+  const c = { iss: 'https://issuer.example', client_id: 'client', sub: 'abc', scope: 'pivota.checkout' };
+  const row = prefix => [createHash('sha256').update(JSON.stringify([prefix, 'a', c.iss, c.client_id, c.sub])).digest('hex'), 1, 100, true];
+  for (const [kind] of LISTS) {
+    for (const [, setting] of LISTS) {
+      for (const [owner, home, prefix] of LISTS) {
+        const right = owner === kind && setting === home;
+        assert.equal(approved('a', c, { [setting]: JSON.stringify([row(prefix)]) }, 2000, kind), right, [kind, setting, prefix].join(' '));
+      }
+    }
+  }
+  const env = { MCP_PURCHASE_CLIENT_ID: 'client', MCP_PURCHASE_AGENT_ID: 'a', MCP_AGENT_ROLLOUT_JSON: '[["a","chatgpt","pilot",30]]',
+    MCP_CATALOG_TESTERS_JSON: JSON.stringify([row('search-v1')]) };
+  assert.equal(access({ mode: 'oauth', claims: c }, env, 2000).pilot, false);
+  env.MCP_PILOT_BUYERS_JSON = JSON.stringify([row('buyer-v1')]);
+  assert.equal(access({ mode: 'oauth', claims: c }, env, 2000).pilot, true);
+});
+
 test('runtime rejects excessive grant lifetimes even shortly before expiry', () => {
   const { approved } = require('../src/services/mcpPlatformPolicy');
   const c = { iss: 'https://issuer.example', client_id: 'client', sub: 'abc' };
-  for (const review of [true, false]) {
-    const key = createHash('sha256').update(JSON.stringify([review ? 'review-v1' : 'buyer-v1','a',c.iss,c.client_id,c.sub])).digest('hex');
-    const ttl = (review ? 7 : 30) * 86400;
-    const testGrant = (row, now) => approved('a', c, { [review ? 'MCP_REVIEWERS_JSON' : 'MCP_PILOT_BUYERS_JSON']: JSON.stringify([row]) }, now*1000, review);
+  for (const [kind, setting, prefix, days] of LISTS) {
+    const key = createHash('sha256').update(JSON.stringify([prefix,'a',c.iss,c.client_id,c.sub])).digest('hex');
+    const ttl = days * 86400;
+    const testGrant = (row, now) => approved('a', c, { [setting]: JSON.stringify([row]) }, now*1000, kind);
     assert.equal(testGrant([key, 1, ttl + 1, true], ttl), true);
     assert.equal(testGrant([key, 1, ttl + 2, true], ttl), false);
     assert.equal(testGrant([key, 5, 9, true], 3), false);
     const row = [key, 1, 10, true, 'a'.repeat(64)];
-    assert.equal(testGrant(row, 2), !review);
+    assert.equal(testGrant(row, 2), kind === 'buyer');
     assert.equal(testGrant([...row.slice(0,4), 'bad'], 2), false);
     const duplicate = ['b'.repeat(64), ...row.slice(1)];
     assert.equal(approved('a', c, { MCP_PILOT_BUYERS_JSON: JSON.stringify([row, duplicate]) }, 2000), false);

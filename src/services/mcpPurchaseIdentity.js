@@ -72,6 +72,10 @@ function historyAllowed({ req, outcome, session, door }, grant, env) {
 // change to attribution, service credentials, partner identity or checkout.
 // Resolved only after channel verification and policy admission. Source
 // allowlists remain independent and recheck the agent at each search.
+// MCP_CATALOG_OAUTH_CLIENT_IDS admits everybody signed in to a client. While MCP_CATALOG_OAUTH_TESTERS_ONLY is set (any
+// value but empty or 0), only people with a current grant in MCP_CATALOG_TESTERS_JSON for that agent are admitted.
+const testersOnly = env => !['', '0'].includes(String(env.MCP_CATALOG_OAUTH_TESTERS_ONLY ?? '').trim());
+
 function hostedSearchAgent(context, env) {
   const { req, outcome, session } = context;
   const client = nativePurchaseClient(context, env);
@@ -82,7 +86,8 @@ function hostedSearchAgent(context, env) {
       session?.identity_source !== 'mcp_oauth' || session?.identity_diagnostics?.verified !== true ||
       !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
       !headers || headers.size !== 1 || !headers.has('authorization')) return null;
-  return purchaseGrant(context, env)?.agentId || null;
+  const agent = purchaseGrant(context, env)?.agentId || null;
+  return agent && testersOnly(env) && !policy.approved(agent, outcome.claims, env, Date.now(), 'search') ? null : agent;
 }
 
 function catalogAgentId() {
@@ -239,4 +244,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { catalogAgentId, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
