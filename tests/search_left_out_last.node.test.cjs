@@ -44,12 +44,14 @@ test('what a search leaves out, however it is said', () => {
     ['quillora sulfate & paraben-free', ['paraben']],
     ['not matte, not sticky, not greasy quillora', ['matte', 'sticky', 'greasy']],
     ['lipstick without glitter', ['glitter']],
+    // What stood on both sides of it is not read as one text.
+    ['quillora rose without charcoal free shipping', ['charcoal']],
   ]) assert.deepEqual(read(query), expected, query);
 });
 
 test('not everything after a "no" is left out', () => {
   for (const query of ['quillora no more than 20 dollars', 'quillora not over 30', 'quillora under 20 not 30', 'quillora no 5', 'quillora free shipping',
-    'quillora glitter free shipping', 'quillora free gift', 'quillora glitter with free gift', 'quillora no makeup look', 'quillora no more frizz', 'quillora no more tears', 'quillora no more dark circles', 'quillora why not red', 'quillora hair with no volume',
+    'quillora glitter free shipping', 'quillora free gift', 'quillora glitter with free gift', 'quillora no shipping cost', 'quillora not expensive', 'quillora glitter less than 20', 'quillora no makeup look', 'quillora no more frizz', 'quillora no more tears', 'quillora no more dark circles', 'quillora why not red', 'quillora hair with no volume',
     'quillora avoid breakouts', 'quillora stop colour fading', 'quillora never too late', 'quillora razor burn', 'quillora nut allergy',
     'quillora sensitive to cold', 'quillora pump replacement', 'quillora skip-care', 'quillora when i get no sleep', 'quillora glitter', 'quillora', '', null,
     // The brand is not left out, and nothing is read across it.
@@ -86,6 +88,10 @@ test('an item whose name says it has none, or carries every word typed, is not m
     ['quillora fragrance free', ['Fragrance-Free Milk', 'Zero Fragrance Milk']],
     ['quillora no transfer lipstick', ['Transfer-Proof Lipstick', 'Transfer Resistant Tint']],
     ['quillora zero pore pad', ['Zero Pore Pads']],
+    ['quillora zero pores', ['Zero Pore Pads']],
+    ['the cant stand powder by quillora', ["Can't Stand Powder"]],
+    ['quillora cant stand powders', ["Can't Stand Powder"]],
+    ['quillora without sebum', ['No-Sebum Veil, Sebum Free']],
     ['quillora cant stand powder', ["Can't Stand Powder"]],
     ['quillora soon jung free', ['Soonjung 10 Free Balm']],
   ]) assert.deepEqual(order(query, list(...names, 'Mist')), [...names, 'Mist'], query);
@@ -133,6 +139,9 @@ test('what a buyer leaves out is not written anywhere', () => {
 });
 
 test('a long text or a full list costs little', () => {
+  // Only the start of a text is read.
+  assert.deepEqual(read(`quillora ${'mist '.repeat(20)} without charcoal`), ['charcoal']);
+  assert.deepEqual(read(`quillora ${'mist '.repeat(80)} without charcoal`), []);
   const page = Array.from({ length: 200 }, (_, i) => ({ title: `Velvet ${i % 3 ? 'Meadow' : 'Charcoal'} Veil Number ${i} for Every Day`, product_type: 'Cream' }));
   const time = (queryText) => { const start = process.cpuUsage(); for (let i = 0; i < 20; i += 1) leftOutLast(page, { queryText, contract }); return process.cpuUsage(start).user / 20000; };
   time('quillora without charcoal');
