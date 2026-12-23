@@ -28,7 +28,7 @@ const NEGATION_AFTER_NAME_LATIN = [
 
 // More ways, read by searchLeftOut.js only: there a word misread moves an item down, here it would take a retinoid off the page.
 const NEGATION_BEFORE_ANY_WORD_LATIN = [
-  '0', 'exclud(?:e|es|ed)', 'omit', 'leave\\s+out', 'besides', 'dont\\s+like', 'cant\\s+stand', '(?:is|are|does)nt(?:\\s+(?:contain|have))?',
+  '0', 'exclud(?:e|es|ed)', 'omit', 'leave\\s+out', 'besides', 'neither', 'dont\\s+like', 'cant\\s+stand', '(?:is|are|does)nt(?:\\s+(?:contain|have))?',
 ];
 const NEGATION_AFTER_ANY_WORD_LATIN = ['less(?!\\s+than)', '(?:is\\s+)?excluded'];
 

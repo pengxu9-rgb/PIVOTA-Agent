@@ -39,7 +39,7 @@ const NEVER = ['and', 'or', 'but', 'for', 'with', 'without', 'not', 'non', 'free
   'dollars?', 'usd', 'bucks', 'price', 'cost', 'expensive', 'shipping', 'delivery', 'gifts?', 'samples?', 'returns?', 'stock', 'rush', 'makeup', 'skincare', 'beauty',
   'cosmetics?', 'skin', 'hair', 'sun', 'sunlight', 'heat', 'acne', 'breakouts?', 'pimples?', 'zits?', 'blemish(?:es)?', 'blackheads?', 'whiteheads?', 'dandruff', 'frizz',
   'redness', 'wrinkles?', 'lines?', 'irritation', 'itch(?:ing)?', 'flak(?:es|ing)', 'breakage', 'odou?r', 'puffiness', 'dullness', 'dryness', 'fading',
-  'tangles?', 'knots?', 'sleep', 'care', 'pay', 'spend',
+  'tangles?', 'knots?', 'sleep', 'care', 'pay', 'spend', 'your', 'our', 'their', 'her', 'his',
   'volume', 'definition', 'grow(?:ing|th)?', 'peeling', 'signature'];
 // "No more tears" is a wish and "why not red" a yes.
 const NOT_A_NO = / (?:no more|why not)(?= )/g;
@@ -66,9 +66,15 @@ function readLeftOut(queryText, hard) {
   text = text.replace(NOT_A_NO, ' |').trim();
   const typed = text.split(' ').filter((word) => word !== '|' && !SMALL.has(word)).map(singular);
   const words = [];
-  for (let found = SAID_BEFORE.exec(text) || SAID_AFTER.exec(text); found && words.length < 3; found = SAID_BEFORE.exec(text) || SAID_AFTER.exec(text)) {
+  while (words.length < 3) {
+    const before = SAID_BEFORE.exec(text);
+    const found = before || SAID_AFTER.exec(text);
+    if (!found) break;
     words.push(found[1]);
-    text = `${text.slice(0, found.index)} | ${text.slice(found.index + found[0].length)}`.trim();
+    const rest = text.slice(found.index + found[0].length);
+    // "No red or pink" leaves out both. "No perfume and spf 50" asks for the second, and after a comma nobody can tell:
+    // "no red, pink or orange", but also "no glitter, red or burgundy".
+    text = `${text.slice(0, found.index)} | ${before ? rest.replace(/^ n?or(?= )/, ' without') : rest}`.trim();
   }
   // "Not lipstick" and "no perfume" were read as a search for that kind: it is what the page is made of.
   const madeThePage = (word) => KINDS.some((kind) => kind.test(word)) && resolveBeautyCategoryPathPrefixFromText(word) === hard?.category_path_prefix;

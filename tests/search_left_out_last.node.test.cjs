@@ -49,11 +49,30 @@ test('what a search leaves out, however it is said', () => {
   ]) assert.deepEqual(read(query), expected, query);
 });
 
+test('a list with "or" or "nor" leaves out each of its words, up to three', () => {
+  for (const [query, expected] of [
+    ['quillora toner with no alcohol or fragrance', ['alcohol', 'fragrance']],
+    ['quillora without charcoal or the red', ['charcoal', 'red']],
+    ['quillora no red nor pink', ['red', 'pink']],
+    ['quillora neither matte nor sticky', ['matte', 'sticky']],
+    ['quillora no red or pink or orange or mauve', ['red', 'pink', 'orange']],
+    ['quillora no charcoal or no glitter', ['charcoal', 'glitter']],
+    // What follows is wanted, or may be.
+    ['quillora no charcoal and glitter', ['charcoal']],
+    ['quillora no charcoal, red or pink', ['charcoal']],
+    ['quillora no charcoal orange', ['charcoal']],
+    ['quillora no charcoal or for dry skin', ['charcoal']],
+    ['quillora charcoal free or vegan', ['charcoal']],
+    ['quillora red or pink', []],
+  ]) assert.deepEqual(read(query), expected, query);
+  assert.deepEqual(order('quillora no charcoal or glitter', list('Charcoal Mask', 'Rose Mist', 'Glitter Veil', 'Day Cream')), ['Rose Mist', 'Day Cream', 'Charcoal Mask', 'Glitter Veil']);
+});
+
 test('not everything after a "no" is left out', () => {
   for (const query of ['quillora no more than 20 dollars', 'quillora not over 30', 'quillora under 20 not 30', 'quillora no 5', 'quillora free shipping',
     'quillora glitter free shipping', 'quillora free gift', 'quillora glitter with free gift', 'quillora no shipping cost', 'quillora not expensive', 'quillora glitter less than 20', 'quillora no makeup look', 'quillora no more frizz', 'quillora no more tears', 'quillora no more dark circles', 'quillora why not red', 'quillora hair with no volume',
     'quillora avoid breakouts', 'quillora stop colour fading', 'quillora never too late', 'quillora razor burn', 'quillora nut allergy',
-    'quillora sensitive to cold', 'quillora pump replacement', 'quillora skip-care', 'quillora when i get no sleep', 'quillora glitter', 'quillora', '', null,
+    'not your quills', 'without our quills', 'not their quills', 'not her quills', 'not his quills', 'quillora sensitive to cold', 'quillora pump replacement', 'quillora skip-care', 'quillora when i get no sleep', 'quillora glitter', 'quillora', '', null,
     // The brand is not left out, and nothing is read across it.
     'quillora not quillora', 'not quillora glitter', 'glitter quillora free']) assert.deepEqual(read(query), [], String(query));
   const people = { brand: { brand_key: 'free fern', canonical: 'free fern', alias: 'free fern' } };
