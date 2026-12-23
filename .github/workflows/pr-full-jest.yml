@@ -352,6 +352,7 @@ jobs:
           npx jest --watchman=false --runInBand tests/integration/find_products_multi_brand_sibling_spellings_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_closest_name_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_name_words_first_postgres.test.js
+          npx jest --watchman=false --runInBand tests/integration/search_left_out_last_postgres.test.js
           # The same network guard the node suite runner preloads (scripts/run_node_test_suites.cjs,
           # withGuardPreload): loopback only.
           NODE_OPTIONS=--require=./tests/_support/netGuard.cjs node --test tests/integration/find_products_multi_brand_sibling_spellings_door_postgres.node.test.cjs

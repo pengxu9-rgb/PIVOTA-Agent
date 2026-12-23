@@ -26,6 +26,8 @@ test('the name words are what is left without the brand, the kind, filler words 
     ['quillora', []],
     ['best quillora products under 30', []],
     ['quillora lacquer 250', ['lacquer']],
+    ['quillora 0% retinol', ['0', 'retinol']],
+    ['quillora 0 retinol', ['0', 'retinol']],
     ['quillora everyday makeup', ['everyday']],
     ['cheap quillora skincare', []],
     ['quillora lash brushes', ['lash', 'brush']],

@@ -488,6 +488,7 @@ const {
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
+const { leftOutLast } = require('./services/searchLeftOut');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -24530,7 +24531,10 @@ async function searchBeautyExternalSeedProductsMainline({
     scoredRejected: scoreRejected,
     servingRejected: servingEligibilityGate.rejected,
   });
-  const balancedProducts = balanceBeautyMainlineFamilyCoverage(rankedProducts, beautyIntent, safeLimit);
+  // On both sides of the balance, which lifts the first item of each family the search names: before it, so that it finds one
+  // without the word left out if there is any; after it, for when there is none ("serum without spf").
+  const leftOut = (list) => leftOutLast(list, { queryText, contract: searchQualityContractApplied ? effectiveSearchQualityContract : null });
+  const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
   const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
