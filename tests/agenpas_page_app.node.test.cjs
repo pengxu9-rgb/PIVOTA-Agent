@@ -1704,17 +1704,19 @@ test('card choice: "Add a new card" posts exactly {new_card: true}, once; then t
   (add.listeners.change || []).forEach((fn) => fn());
   const [use] = buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'));
   click(use);
-  assert.match(h.text(), /A new card/);
-  assert.match(h.text(), /You'll add it on the secure page/);
-  const [approve] = buttons(h, 'Add card');
-  assert.ok(approve, h.text());
-  click(approve);
-  click(approve);
+  click(use);
+  assert.deepEqual(h.app.all((n) => n.type === 'radio').map((n) => n.disabled), [true, true, true], 'nothing is picked meanwhile');
+  assert.deepEqual(inBar(h), ['Adding…']);
+  assert.equal(buttons(h, 'Adding…')[0].disabled, true);
+  const moved = [];
+  h.window.scrollTo = (x, y) => moved.push([x, y]);
   await settle();
+  assert.deepEqual(moved, [[0, 0]], 'the card step is read from its top');
   const posts = cardPosts(h);
   assert.equal(posts.length, 1);
   assert.deepEqual(JSON.parse(posts[0].init.body), { new_card: true });
-  assert.match(h.text(), /Getting the secure card page ready/);
+  assert.match(h.text(), /Add a card You'll enter it on our payment partner's secure page\. Getting the secure card page ready/);
+  assert.doesNotMatch(h.text(), /Approve your purchase|A new card/, 'never back to the payment step');
   assert.equal(buttons(h, 'Change').length, 0);
 });
 
@@ -1737,7 +1739,6 @@ test('card choice: a refused new-card POST says so in its own words, never "Your
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
-  click(buttons(h, 'Add card')[0]);
   await settle();
   assert.match(h.text(), /We couldn't start adding a new card/);
   assert.doesNotMatch(h.text(), /Your saved cards changed/);
@@ -1880,7 +1881,6 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
   click(buttons(n, 'Add a new card').filter((x) => x.className.includes('btn-primary'))[0]);
-  click(buttons(n, 'Add card')[0]);
   await settle();
   assert.equal(nc.opened.length, 0);
   // Embed mode: the approval is framed on this page, so the popup opened in the tap is closed, never filled.
@@ -2226,6 +2226,7 @@ function pendingChoiceView(over = {}) {
     ...over,
   });
 }
+const termsBox = (h) => findAll(h, (n) => n.type === 'checkbox')[0];
 const onetap = (h, text = 'Agree and approve $23.49') => buttons(h, text)[0];
 
 test('one tap: "Agree and approve $X" records the terms, then posts the card, in that order, from one tap', async () => {
@@ -2297,14 +2298,61 @@ test('one tap with "Add a new card": "Agree and add card", {new_card: true} afte
   const add = radio(h, 'new');
   add.checked = true;
   (add.listeners.change || []).forEach((fn) => fn());
-  click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
-  tick(h, checkbox(h));
+  assert.deepEqual(inBar(h), ['Agree and add card'], 'the terms are here, on the card list');
+  assert.ok(onetap(h, 'Agree and add card').disabled, 'not before the terms are ticked');
+  tick(h, termsBox(h));
   advance(h, 4100);
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: asked });
   click(onetap(h, 'Agree and add card'));
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true });
   assert.equal(pop.opened.length, 0, 'the next step is the card page, not the approval');
+  assert.match(h.text(), /Add a card .*Getting the secure card page ready/);
+  assert.doesNotMatch(h.text(), /Approve your purchase/);
+});
+
+const asksNew = (h) => {
+  click(buttons(h, 'Change')[0]);
+  tick(h, radio(h, 'new'));
+};
+
+test('a new card from the list: a saved card picked again has its own button, without the terms', async () => {
+  const h = await page(pendingChoiceView());
+  asksNew(h);
+  assert.equal(byClass(h, 'consent-check').length, 1);
+  tick(h, radio(h, pendingChoiceView().card_choice.cards[0].handle));
+  assert.equal(byClass(h, 'consent-check').length, 0);
+  assert.deepEqual(h.app.all((n) => n.tagName === 'BUTTON').map((n) => n.textContent), ['Use this card']);
+  assert.equal(h.fetches.length, 1, 'nothing is sent by looking');
+});
+
+test('a new card from the list: both writes name the address drawn before the list; a changed one brings it back', async () => {
+  const first = { ...pendingChoiceView(), ship_to: SHIP_TO, ship_to_seal: 'seal-one' };
+  const h = await page(first);
+  asksNew(h);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 409, body: { error: 'address_changed' } });
+  click(onetap(h, 'Agree and add card'));
+  await settle();
+  const posts = h.fetches.filter((f) => f.init.method === 'POST');
+  assert.deepEqual(posts.map((p) => p.init.headers['X-Agenpas-Shown']), ['seal-one', 'seal-one']);
+  assert.equal(byClass(h, 'card-picker').length, 0, 'the list is closed');
+  assert.deepEqual(shipParts(h), SHIP_LINES, 'and the address is on the page again');
+});
+
+test('a new card from the list: a failed request is said beside the button, which stays', async () => {
+  const h = await page(choiceView());
+  asksNew(h);
+  h.answer({ status: 503, body: { error: 'unavailable' } });
+  click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
+  await settle();
+  assert.deepEqual(barNotes(h), ["We couldn't start adding a new card. Please try again in a moment."]);
+  assert.deepEqual(inBar(h), ['Add a new card']);
+  assert.ok(h.app.all((n) => n.type === 'radio').every((n) => !n.disabled));
+  tick(h, radio(h, choiceView().card_choice.cards[0].handle));
+  tick(h, radio(h, 'new'));
+  assert.deepEqual(barNotes(h), [], 'gone with another pick, for good');
 });
 
 test('one tap elsewhere is unchanged: the card and address steps keep "Agree and continue"', async () => {
@@ -3758,8 +3806,9 @@ test('action first: the order leads only where the amount is decided or was char
     ['refused', view({ ...WORDING_SCREENS.failed, state: 'refused', screen: 'refused', amounts: quoted }), true],
     ['expired', view({ ...WORDING_SCREENS.failed, state: 'expired', screen: 'expired', amounts: quoted }), true],
     ['checking', on('outcome_unknown', quoted), true],
+    ['card, with a total', on('add_card', quoted), true],
+    ['a new card asked for', choiceView({ amounts: quoted, card_choice: { ...choiceView().card_choice, new_card: true } }), true],
     // An amount to approve is never put in the short summary: it keeps its parts.
-    ['card, with a total', on('add_card', quoted), false],
     ['address, with a total', on('shipping_address', quoted), false],
     ['approve', on('approve', quoted), false],
     ['choose a card', choiceView({ amounts: quoted }), false],

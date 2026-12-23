@@ -356,8 +356,11 @@ consent, a holder of the link with a script of its own (the agent holds the link
 checks and the passkey on the partner's page are the rest. A pick that is no longer on the list is dropped with "Your
 saved cards changed", never replaced silently by another card.
 
-**Add a new card** (the backend's migration 301): the picker's last option. The card row then reads "A new card ·
-You'll add it on the secure page" and the button "Add card", which posts exactly `{"new_card": true}`
+**Add a new card** (the backend's migration 301): the picker's last option, which goes straight on from the list (owner,
+2026-12-23): its button there, "Add a new card", posts exactly `{"new_card": true}`. While the approval terms are still to
+accept they are in the list's bar with "Agree and add card" (the backend ends a purchase that has a new card and no approval
+terms). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
+reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The
