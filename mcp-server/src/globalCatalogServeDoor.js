@@ -76,6 +76,7 @@ export const OPTION_FIELDS = "For prepare_purchase, send the chosen option's pro
 export const HOW_TO_BUY = "Shopify Global Catalog results are informational. This is not a quote. Use the buyer's chosen option in catalog_variants "
   + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase. "
   + OPTION_FIELDS;
+export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
@@ -379,16 +380,26 @@ export function ownPageKeys(rows) {
   return out;
 }
 
+/** What an empty page of ours says once catalog items stand beside it. A page with products keeps its own words. */
+function besideItems(value) {
+  if (value.products.length) return {};
+  const said = ["reply", "assistant_text", "assistant_message"].filter((k) => text(value[k]));
+  return { ...(isOrdinaryMiss(value) ? { status: "success", success: true } : {}),
+    ...Object.fromEntries(said.map((k) => [k, OWN_PAGE_EMPTY])) };
+}
+
 /**
  * The answer with the catalog items in their OWN top-level array (CATALOG_RESULTS_FIELD) and one note
  * (CATALOG_NOTE_FIELD), as a NEW object whose `products` (and every other member) is the inner answer's own: never
  * written, never copied. A page our rows already name, or one an earlier item named, is dropped; at most
- * SERVE_MAX_ITEMS are kept. An answer that is not a successful product list is returned as it is.
+ * SERVE_MAX_ITEMS are kept. An answer that is not a product list is returned as it is.
+ * When our own page is empty its message ("I couldn't find enough ...") would deny the items beside it, so it says where
+ * they are instead, and our beauty search's plain miss is no longer marked failed. Its question to the buyer stays.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
 export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
   const listed = isObj(value) && Array.isArray(value.products)
-    && ((value.success !== false && value.status !== "error") || (deferDedupe && isOrdinaryMiss(value)))
+    && ((value.success !== false && value.status !== "error") || isOrdinaryMiss(value))
     && !(isObj(value.ucp) && value.ucp.status === "error") && !(CATALOG_RESULTS_FIELD in value) && !(CATALOG_NOTE_FIELD in value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
@@ -409,7 +420,8 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  return { value: { ...value, [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: HOW_TO_BUY }, appended: kept.length, duplicates, listed };
+  return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: HOW_TO_BUY },
+    appended: kept.length, duplicates, listed };
 }
 
 // --- the serve step ------------------------------------------------------------------------------------------------
