@@ -589,7 +589,7 @@ function resolveCatalogBeautyBrandQuery(normalizedQuery, queryText, options = {}
 // serving gate and the ranker read this ONE function, keyed on the contract's brand_key, so
 // they cannot bind different families.
 //   * Only a catalog-derived brand (`catalog:<key>`) has siblings. A static-lexicon brand keeps
-//     its reviewed aliases and nothing else.
+//     its reviewed aliases, and with GATEWAY_REVIEWED_BRAND_STORED_NAMES the catalog's names for it.
 //   * A family whose shared name is on either ambiguous list has none: "lime" beside
 //     "lime uk" is a word first.
 //   * A sibling the static lexicon names belongs to that reviewed brand, not to this family.
@@ -603,9 +603,19 @@ function staticLexiconNames(key) {
   return STATIC_LEXICON_NAMES.get(key);
 }
 
+// The reviewed brand a name is, when it is nothing else.
+function reviewedBrandOf(name) {
+  const read = resolveBeautyBrandBrowseQuery(name);
+  return read.brand_only && read.detection_mode === 'static_beauty' ? read.brand_key : null;
+}
+
 function resolveBoundBrandSiblingSpellings(brand) {
-  const catalogKey = /^catalog:(.+)$/.exec(String((brand && brand.brand_key) || ''));
-  if (!catalogKey) return [];
+  const brandKey = String((brand && brand.brand_key) || '');
+  const catalogKey = /^catalog:(.+)$/.exec(brandKey);
+  if (!catalogKey) {
+    return brandDictionaryCache.reviewedBrandStoredNames(brandKey, reviewedBrandOf)
+      .filter((name) => !isReviewedNotSibling(name) && ![brand.canonical, brand.alias].includes(name));
+  }
   const key = catalogKey[1];
   if (isReviewedNotSibling(key)) return [];
   const { siblings } = brandDictionaryCache.resolveBrandSiblingSpellings(key, brand.alias || key);

@@ -7,6 +7,8 @@ const { MAX_CARRIERS, MULTI_PRODUCT_NAME_PATTERN, nameEvidenceAdmissionEnabled, 
   queryNamesMultiProduct } = require('./searchNameEvidence');
 const { queryWantsMultiProductSet } = require('./beautyRelevanceGate');
 const { RANK_REF, buildClosestNameSql, closestNameEnabled } = require('./searchClosestName');
+const { nameWordsFirstEnabled, typedNameWords } = require('./searchNameWordsFirst');
+const { FORM_RULES } = require('./beautyFormRules');
 
 // Normalize common Latin accents and middle-dot styling on both query and row identity.
 // This is not a general Unicode transliterator; reviewed aliases cover alternate spellings.
@@ -15,29 +17,6 @@ function identitySql(expression) {
   return `trim(regexp_replace(lower(translate(regexp_replace(coalesce(${expression}, ''), '[·•]', '', 'g'), 'ÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÝàáâãäåèéêëìíîïòóôõöùúûüýÿ', 'AAAAAAEEEEIIIIOOOOOUUUUYaaaaaaeeeeiiiiooooouuuuyy')), '[^[:alnum:]]+', ' ', 'g'))`;
 }
 const identityValue = (value) => normalizeBrandText(String(value || '').replace(/[·•]/g, '')).replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
-const FORM_RULES = [
-  [/\blip\s+inks?\b/, 'lip[ ]+inks?'],
-  [/\blip\s*tints?\b/, '(lip[ ]*)?tints?'],
-  [/\blip\s*oils?\b/, 'lip[ ]*oils?'],
-  [/\blip\s*gloss(?:es)?\b/, 'lip[ ]*gloss(?:es)?|gloss'],
-  [/\blipsticks?\b/, 'lipsticks?|lip[ ]*sticks?|liquid[ ]*lip|lip[ ]*colou?rs?|rouge'],
-  [/\beyeliners?\b/, 'eye[ ]*liners?'],
-  [/\bmascaras?\b/, 'mascaras?'],
-  [/\bfoundations?\b/, 'foundations?'],
-  [/\bbronzers?\b/, 'bronzers?'],
-  [/\bblush(?:er)?\b/, 'blush(?:er)?|cheek[ ]*(tint|colou?r)'],
-  [/\bcleansers?\b/, 'cleansers?|cleansing|face[ ]*wash|facial[ ]*wash'],
-  [/\btoners?\b/, 'toners?'],
-  [/\bshampoos?\b/, 'shampoos?'],
-  [/\bconditioners?\b/, 'conditioners?'],
-  [/\b(?:serums?|ampoules?|essences?)\b/, 'serums?|ampoules?|essences?|concentrate|booster'],
-  [/\bmoisturi[sz]ers?\b/, 'moisturi[sz]ers?|creams?|lotions?|emulsions?|balms?|water[ ]*gel'],
-  [/\bsunscreens?\b|\bsun[ ]*(?:cream|stick|milk|fluid)\b/, 'sunscreens?|sun[ ]*(screen|block|cream|stick|milk|fluid|lotion)|uv[ ]*(protector|shield)|spf'],
-  [/\b(?:perfumes?|fragrances?|parfum|cologne|body[ ]*mist)\b/, 'perfumes?|fragrances?|parfum|cologne|eau[ ]*de[ ]*toilette|body[ ]*mist'],
-  [/\bconcealers?\b/, 'concealers?|correctors?'],
-  [/\beye[ ]*shadows?\b/, 'eye[ ]*shadows?'],
-  [/\bhighlighters?\b/, 'highlighters?|luminizers?'],
-];
 
 const CANONICAL_OWN_BRAND_SQL = "coalesce(nullif(trim(p.brand), ''), p.product_payload->>'brand', p.product_payload->>'vendor', p.product_payload#>>'{seed_data,brand}')";
 
@@ -165,7 +144,12 @@ function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, d
     // the candidate cut; the later serving gate cannot recover displaced rows.
     // Thin/root-only categories require the item's own class, never cross-sell
     // copy. An explicit non-beauty category cannot be overridden by copy.
-    where = `(${normalizedPath} LIKE 'beauty/%' OR (${normalizedPath} IN ('', 'beauty') AND ${ownName} ~ ${bind(`(^| )(${ownBeautyForm})($| )`)}))`;
+    const ownForm = `${ownName} ~ ${bind(`(^| )(${ownBeautyForm})($| )`)}`;
+    // Many items have no category and a name that says no kind ("Lid Lacquer"). One that carries every name word typed is
+    // the item asked for. searchNameWordsFirst.js.
+    const words = nameWordsFirstEnabled() ? typedNameWords(contract.effective_query, hard) : [];
+    const named = words.map((word) => `${ownName} ~ ${bind(`(^| )${word}(e?s)?($| )`)}`).join(' AND ');
+    where = `(${normalizedPath} LIKE 'beauty/%' OR (${normalizedPath} IN ('', 'beauty') AND ${named ? `(${ownForm} OR (${named}))` : ownForm}))`;
   } else if (categoryPredicate && hard.category_path_prefix) {
     const query = identityValue(contract.effective_query);
     const prefixForms = [

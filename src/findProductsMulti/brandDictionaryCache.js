@@ -524,6 +524,24 @@ function resolveBrandSiblingSpellings(brandKey, typedSpelling = brandKey) {
   return { siblings, capped: false };
 }
 
+// The catalog's spellings of the brands the reviewed list names (GATEWAY_REVIEWED_BRAND_STORED_NAMES, default OFF; on = 1).
+// A reviewed brand binds its reviewed names only, and the catalog may hold it under a longer one: a search for "Zentora"
+// or "Zentora Beauty" found nothing while every item sat under "Zentora Beauty". `readAs` is the reviewed list's own
+// reading of a name, so a spelling belongs to a brand only when the list says so.
+let _reviewed = { from: null, names: new Map() };
+function reviewedBrandStoredNames(brandKey, readAs) {
+  if (String(process.env.GATEWAY_REVIEWED_BRAND_STORED_NAMES || '').trim() !== '1' || !enabled() || !beautyContractEnabled()) return [];
+  if (_reviewed.from !== _beauty) {
+    const names = new Map();
+    for (const brand of new Set([..._beauty.values()].map((entry) => entry.brand))) {
+      const key = _beautyWholeKeys.has(brand) ? readAs(stripBrandSuffixes(brand)) : null;
+      if (key) names.set(key, [...(names.get(key) || []), brand]);
+    }
+    _reviewed = { from: _beauty, names };
+  }
+  return _reviewed.names.get(brandKey) || [];
+}
+
 function buildStrippedBrandIndex(stats) {
   const out = new Map();
   const seen = new Set();
@@ -714,6 +732,7 @@ module.exports = {
   brandSpellingIdentity,
   brandDictionaryKey,
   resolveBrandSiblingSpellings,
+  reviewedBrandStoredNames,
   SIBLING_SPELLING_SUFFIXES,
   MAX_BRAND_FAMILY_SPELLINGS,
   MIN_BEAUTY_ROWS,
