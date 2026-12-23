@@ -46,7 +46,7 @@ const IMAGES = {
 
 function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const clock = { t: T0 };
-  const store = { products: JSON.parse(JSON.stringify(PRODUCTS)), reads: 0 };
+  const store = { products: JSON.parse(JSON.stringify(PRODUCTS)), reads: 0, cookie: 'cart_currency=USD; path=/' };
   const lines = [
     { line_no: 1, store_no: 1, merchant_domain: 'goods.example', product_url: TEE, suggested_variant_id: '101', quantity: 1 },
     { line_no: 2, store_no: 2, merchant_domain: 'shop.example', product_url: TINT, suggested_variant_id: null, quantity: 1 },
@@ -174,13 +174,15 @@ function fixture({ checkPrice = {}, images = IMAGES, limits } = {}) {
   const fetcher = { get: async (url) => { fetched.push(url); return images[url] || { ok: false }; } };
   const fetchStore = async (url) => {
     store.reads++;
+    (store.asked = store.asked || []).push(url);
     const thrown = store.throws && store.throws[url.replace(/\.js$/, '')];
     if (thrown) throw thrown;
     const forced = store.status && store.status[url.replace(/\.js$/, '')];
     if (forced) return { status: forced, redirected: false, headers: { get: () => 'text/html' }, text: async () => '' };
     const product = store.products[url.replace(/\.js$/, '')];
     if (!product) return { status: 404, redirected: false, headers: { get: () => 'text/html' }, text: async () => '' };
-    return { status: 200, redirected: false, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(product) };
+    const headers = { 'content-type': 'application/json', ...(store.cookie ? { 'set-cookie': store.cookie } : {}) };
+    return { status: 200, redirected: false, headers: new Headers(headers), text: async () => JSON.stringify(product) };
   };
   const app = (env = ENV) => {
     const a = express();
@@ -250,6 +252,33 @@ test('the first view groups lines by store and starts each pick from the agent\'
   assert.deepEqual([lineOf(v, 3).picks, lineOf(v, 3).variant_id, lineOf(v, 3).quantity], [['Default Title'], '301', 2]);
   assert.equal(typeof v.session, 'string');
   assert.equal(f.store.reads, 3);
+  assert.deepEqual(lineOf(v, 2).choices.map((c) => c.listed_minor), [1400, 1400], 'the store says US dollars: its prices from the start');
+});
+
+test('a store that prices in another currency: no price on the page, and the checked one still comes', async () => {
+  const f = fixture();
+  f.store.cookie = 'cart_currency=CAD; path=/';
+  const v = await f.opened();
+  assert.equal(v.stores.flatMap((s) => s.lines).flatMap((l) => l.choices).some((c) => 'listed_minor' in c), false);
+  const picked = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
+  const ready = await f.post(f.a, { action: 'check', version: picked.body.version }, v.session);
+  assert.deepEqual([ready.body.state, lineOf(ready.body, 1).unit_minor], ['approve', 1600]);
+});
+
+test('a store without a named currency is asked for it when the page opens, never while the buyer waits for the check', async () => {
+  const f = fixture();
+  f.store.cookie = null;
+  const v = await f.opened();
+  const extra = () => f.store.asked.filter((url) => url.endsWith('.json')).length;
+  assert.equal(extra(), 3, 'once for each item');
+  const picked = await f.post(f.a, { action: 'draft', version: v.version, picks: { 2: ['Coral'] } }, v.session);
+  f.clock.t += 6 * 60 * 1000;
+  f.store.asked.length = 0;
+  const ready = await f.post(f.a, { action: 'check', version: picked.body.version }, v.session);
+  assert.equal(ready.body.state, 'approve');
+  const fresh = f.store.asked.slice(-3);
+  assert.deepEqual(fresh.map((url) => url.endsWith('.js')), [true, true, true]);
+  assert.equal(extra(), 0);
 });
 
 test('choose, check every store, approve once: the backend gets the limits it computed and the screen\'s hash', async () => {

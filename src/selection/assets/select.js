@@ -511,7 +511,6 @@
     clearTimeout(expiry)
     const body = action === 'read' || !data ? { action: 'read' } : { action, version: data.version, ...fields }
     byId('groups').inert = true
-    byId('cancel').disabled = true
     approve.disabled = true
     byId('retry').disabled = true
     if (action === 'approve') approve.textContent = 'Rechecking your item…'
@@ -545,7 +544,6 @@
       busy = false
       approving = false
       byId('groups').inert = false
-      byId('cancel').disabled = false
       byId('retry').disabled = false
       if (focused && document.activeElement === document.body)
         byId('groups').querySelector('[data-choice="' + focused + '"]')?.focus({ preventScroll: true })
@@ -688,12 +686,8 @@
     byId('lightbox').showModal()
   }
   byId('dismiss').onclick = () => byId('lightbox').close()
-  byId('cancel').onclick = () => byId('confirmCancel').showModal()
-  byId('keep').onclick = () => byId('confirmCancel').close()
-  byId('close').onclick = () => {
-    byId('confirmCancel').close()
-    send('cancel')
-  }
+  // An iPhone draws a button's pressed state (`:active`, select.css) only on a page that listens for touches.
+  document.addEventListener('touchstart', () => {}, { passive: true })
   window.addEventListener('pageshow', (e) => {
     if (e.persisted && data) send('read')
   })

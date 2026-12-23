@@ -71,6 +71,7 @@ const express = require('express');
 const config = require('./config');
 const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken } = require('./token');
 const { SelectionUnavailable, StoreUnavailable, shopifyOptions } = require('../selection/productOptions');
+const { createCurrencyMemo } = require('../selection/shownCurrency');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 // A store read that never got an answer: our timeout, or the network (DNS, a refused or reset connection, TLS).
@@ -151,6 +152,12 @@ const PAGE_HTML = `<!doctype html>
 <script src="/agenpas/assets/basket.js" defer></script>
 </head>
 <body>
+<header>
+  <nav>
+    <span class="brand"><img src="/agenpas/assets/agenpaz-lockup-light.svg" alt="AgenPaz"></span>
+    <span class="market">US delivery · USD</span>
+  </nav>
+</header>
 <main>
   <p id="loading" role="status">Opening your basket…</p>
   <div id="screen" hidden>
@@ -163,11 +170,10 @@ const PAGE_HTML = `<!doctype html>
       <p id="detail"></p>
       <button class="action" id="primary" disabled>Choose every option</button>
       <button class="aux change" id="change" hidden>Change an option</button>
-      <p class="trust">No charge now.</p>
+      <p class="trust" id="trust">No charge now.</p>
     </section>
     <div class="aux-row">
       <button id="toBrowser" class="aux" hidden>Open in your browser</button>
-      <button id="cancel" class="aux">Cancel basket</button>
     </div>
   </div>
   <section id="placing" hidden aria-live="polite">
@@ -194,12 +200,6 @@ const PAGE_HTML = `<!doctype html>
   <a id="openBrowser" class="action" target="_blank" rel="noreferrer" hidden>Open in browser</a>
   <p class="fine">This link works for 5 minutes, for this basket only. Don’t share it.</p>
   <button id="notNow" class="aux">Not now</button>
-</dialog>
-<dialog id="confirmCancel" aria-labelledby="cancelTitle">
-  <h2 id="cancelTitle">Cancel this basket?</h2>
-  <p>This will close the link. No order will be placed.</p>
-  <button id="keep" class="action">Keep my basket</button>
-  <button id="close" class="aux">Cancel basket</button>
 </dialog>
 </body>
 </html>
@@ -252,6 +252,7 @@ function createBasketRouter(deps = {}) {
   const backend = deps.backend;
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
   const cache = new Map(); // `${basket id} ${product url}` -> {at, product}
+  const currencies = createCurrencyMemo({ now }); // which product pages are priced in USD (display only)
   const reads = new Map(); // basket id -> {start, count}
   const limits = isPlainObject(deps.limits) ? deps.limits : {};
   const hostReads = createTokenBucketLimiter({ ...HOST_READ_LIMIT, ...(limits.hostRead || {}), now });
@@ -303,7 +304,7 @@ function createBasketRouter(deps = {}) {
     const hit = cache.get(key);
     if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit.product;
     const reader = shopifyOptions({
-      hosts: [line.merchant_domain], fetchStore: deps.fetchStore,
+      hosts: [line.merchant_domain], fetchStore: deps.fetchStore, currencies, askCurrency: !fresh,
       beforeRead: async (host) => admitRead(basketId, host || line.merchant_domain),
     });
     let product;

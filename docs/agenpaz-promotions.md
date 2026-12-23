@@ -9,9 +9,17 @@ The [shared JSON schema](../contracts/agenpaz-promotion-v1.schema.json) describe
 * [Itemized review](../contracts/agenpaz-promotion-checkout-v1.json) is `promotion_breakdown` on the authenticated Shop Pay review only. Gross items minus item savings plus net shipping, fees and tax must exactly match the review total. Shipping savings have already been deducted from net shipping. A missing or malformed component or an unusable `pay_by` invalidates this review. The existing Pay action echoes the total, currency, instrument, terms and fingerprint. Only merchant-confirmed savings appear during this review. No promotion step, button, waiting period or automatic payment retry is added.
 * A provider returning only a total or a maximum cannot guarantee a discount. Never promise specific benefits on such a path. A real merchant read is evidence at that instant and does not lock a price across a later submission.
 
+## Store cart check
+
+`promotion` says what a store advertises. An optional top-level `cart_check` on an exact preparation says what the store's own cart charged for that variant and quantity. `checkout_verified` stays `false`: a cart is not a checkout.
+
+* The gateway asks for it with `X-Pivota-Cart-Check: v1`, only on the preparation of one named item. The backend answers only a gateway that asks, and only while its own switch is on. Either side can be released or rolled back alone.
+* `status: checked` carries `source`, `variant_id`, `quantity`, `currency`, `items_minor`, `discount_minor`, `subtotal_minor` and `checked_at` ([example](../contracts/agenpaz-cart-check-v1.json)). A `discount_minor` of 0 means the store applied no automatic discount. `status: not_checked` means unknown, never no discount.
+* The gateway checks every field against the selection. A check that does not fit becomes `not_checked`; it never fails the preview and never changes the price, the spend limit or a buyer page. The gateway adds one fixed `note` of its own that says how to read the result. No text from the store is passed on.
+
 ## Compatibility and rollout
 
-The two files under `contracts` with example payloads and the schema must be identical in the backend and gateway. The gateway accepts legacy responses unchanged, drops malformed optional hints, and rejects inconsistent merchant breakdowns. There are no new purchase tools, checkout inputs or gateway settings. Do not broaden agent or buyer access.
+The example payloads and the schema under `contracts` must be identical in the backend and gateway. The gateway accepts legacy responses unchanged, drops malformed optional hints, and rejects inconsistent merchant breakdowns. There are no new purchase tools, checkout inputs or gateway settings. Do not broaden agent or buyer access.
 
 The backend defaults discovery and checkout enforcement off. Tool descriptions change even when these features are off. Recheck signed-in discovery after deployment. Roll out compatible readers before enabling any new response. Keep the private browser extension off until the updated guest browser image is serving. It can extract a limited set of visible US banner patterns during an already approved inspection. The optional read has at most 100 ms and leaves 150 ms for inspection to finish. Late hints are discarded. The checkout opening path does no hint work. It sends no code, merchant prose, cookie, cart key or extra merchant request. An unsupported offer remains unknown.
 

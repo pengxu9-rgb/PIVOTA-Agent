@@ -577,6 +577,50 @@ test('direct and hosted previews preserve conditional offers separately from pri
   assert.doesNotMatch(JSON.stringify(state.logs), /PRIVATE|threshold_minor/);
 });
 
+test('a preview carries what the store cart charged, and no answer about it can fail the preview', async t => {
+  const { state, surface } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const rpc = await nativeAdapter(surface);
+  const { CART_CHECK_NOTES } = require('../src/services/agenpazPromotion');
+  const promotion = require('../contracts/agenpaz-promotion-v1.json');
+  const header = 'X-Pivota-Cart-Check';
+  const cart_check = { status: 'checked', source: 'shopify_cart', variant_id: selection.variant_id, quantity: selection.quantity,
+    currency: 'USD', items_minor: 1234 * selection.quantity, discount_minor: 234, subtotal_minor: 1234 * selection.quantity - 234,
+    checked_at: '2026-01-02T03:04:05Z' };
+  const unknown = { status: 'not_checked', note: CART_CHECK_NOTES.not_checked };
+  for (const hosted of [false, true]) {
+    const context = { ...session, hosted_purchase: hosted };
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    const terms = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: 'offer-v1' } : {};
+    const fields = { selection, execution_rail: 'a2a', ...terms };
+    const ask = async body => { state.prepare = [200, body]; return rpc('prepare_purchase', prepare, context); };
+    const legacy = await ask(fields);
+    assert.equal(legacy.error, undefined);
+    assert.equal(legacy.cart_check, undefined);
+    assert.equal(state.calls.at(-1).headers[header], 'v1');
+    const both = await ask({ ...fields, promotion, cart_check });
+    assert.deepEqual(both, { ...legacy, promotion, cart_check: { ...cart_check, note: CART_CHECK_NOTES.applied } });
+    assert.equal(both.selection.unit_price_minor, 1234, 'a discount never changes the previewed price');
+    for (const bad of [{ status: 'not_checked' }, null, { ...cart_check, variant_id: '999' }, { ...cart_check, html: '<b>' }]) {
+      assert.deepEqual(await ask({ ...fields, cart_check: bad }), { ...legacy, cart_check: unknown });
+    }
+    assert.ok((await ask({ ...fields, cart_check, extra: true })).error);
+    assert.ok((await ask({ ...fields, execution_rail: 'reap', cart_check })).error);
+    const before = state.calls.length;
+    for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.ok((await rpc(name, { ...args, cart_check }, context)).error);
+    }
+    assert.equal(state.calls.length, before, 'a caller cannot state a cart check');
+  }
+  // Neither a product read nor a list of options asks for one.
+  await rpc('read_storefront_product', { product_url: pdp, variant_id: '111' }, session);
+  assert.equal(state.calls.at(-1).headers[header], undefined);
+  const { length } = state.calls;
+  await rpc('prepare_purchase', { product_url: pdp, quantity: 1, market_country: 'US' }, session);
+  assert.equal(state.calls.length, length + 1);
+  assert.ok(!Object.hasOwn(state.calls.at(-1).body, 'variant_id'));
+  assert.equal(state.calls.at(-1).headers[header], undefined);
+});
+
 test('hosted contact is a separate live gate for URL purchases and preserves both existing address contracts', async t => {
   const { state, surface, error } = await fixture(t, collectFlags);
   const rpc = await nativeAdapter(surface);

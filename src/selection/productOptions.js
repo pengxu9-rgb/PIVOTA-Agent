@@ -14,6 +14,7 @@
 const { DECLARED_USER_AGENT } = require('../services/declaredUserAgent');
 const { describeOptions } = require('./optionModel');
 const { canonicalProductUrl, hostKey } = require('./productUrl');
+const { shownCurrency } = require('./shownCurrency');
 
 const MAX_VARIANTS = 250;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -126,11 +127,15 @@ function defaultStoreFetch() {
 
 /**
  * Build a reader for one product's options.
- * @param {{ hosts: string[], beforeRead: (host: string) => Promise<boolean>, fetchStore?: Function }} deps
+ * @param {{ hosts: string[], beforeRead: (host: string) => Promise<boolean>, fetchStore?: Function, currencies?: object,
+ *   askCurrency?: boolean }} deps
  *   beforeRead is the host's own admission check (rate limit, store allowlist). It is required: a reader with no
  *   gate would read any listed host for any caller.
+ *   currencies (shownCurrency.js createCurrencyMemo) lets the reader ask the store once more which currency its prices
+ *   are in, when the answer itself does not say. Without it, such a price stays unnamed. `askCurrency: false` never asks
+ *   (the read right before a check or an approval): only the answer itself and what is remembered.
  */
-function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
+function shopifyOptions({ hosts, fetchStore, beforeRead, currencies, askCurrency = true } = {}) {
   if (typeof beforeRead !== 'function') throw new TypeError('shopifyOptions requires a beforeRead gate');
   const get = fetchStore ?? defaultStoreFetch();
   return async (link) => {
@@ -138,14 +143,15 @@ function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
     if (parsed.product_url !== link.product_url || parsed.variant_id) invalid();
     const url = new URL(parsed.product_url);
     if ((await beforeRead(url.hostname)) !== true) invalid('read_refused');
-    const res = await get(parsed.product_url + '.js', {
+    const ask = (target, timeoutMs) => get(target, {
       method: 'GET',
       // A declared User-Agent: Cloudflare-fronted stores answer a read with none 403 (staging 12-16, judydoll.com).
       headers: { accept: 'application/json', 'cache-control': 'no-cache', 'user-agent': DECLARED_USER_AGENT },
       redirect: 'error',
       cache: 'no-store',
-      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    const res = await ask(parsed.product_url + '.js', READ_TIMEOUT_MS);
     if (!res.redirected && isOutage(res.status)) throw new StoreUnavailable(res.status);
     if (
       res.redirected ||
@@ -161,7 +167,15 @@ function shopifyOptions({ hosts, fetchStore, beforeRead } = {}) {
     } catch {
       invalid();
     }
-    return optionsFromProduct(link, product);
+    const options = optionsFromProduct(link, product);
+    if (options.currency !== null) return options;
+    const currency = await shownCurrency({
+      res, url: parsed.product_url, product, choices: options.choices, memo: currencies,
+      read: askCurrency
+        ? async (target, timeoutMs) => ((await beforeRead(url.hostname)) === true ? ask(target, timeoutMs) : null)
+        : undefined,
+    });
+    return { ...options, currency };
   };
 }
 

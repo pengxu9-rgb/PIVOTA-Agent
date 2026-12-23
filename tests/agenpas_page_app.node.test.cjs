@@ -50,6 +50,7 @@ class El {
   get textContent() { return [this.ownText, ...this.children.map((c) => c.textContent)].filter(Boolean).join(' '); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k]; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   all(pred, out = []) {
     for (const c of this.children) {
@@ -724,7 +725,7 @@ function consentView(over = {}) {
 }
 const findAll = (h, pred) => h.app.all(pred);
 const checkbox = (h) => findAll(h, (n) => n.tagName === 'INPUT')[0];
-const agree = (h) => findAll(h, (n) => n.tagName === 'BUTTON' && /Agree and continue|Saving/.test(n.textContent))[0];
+const agree = (h) => findAll(h, (n) => n.tagName === 'BUTTON' && /Agree and continue|One moment/.test(n.textContent))[0];
 const hostedLinks = (h) => findAll(h, (n) => n.tagName === 'A' && /btn/.test(n.className));
 function tick(h, input) {
   input.checked = true;
@@ -3753,6 +3754,161 @@ function countFocus(h) {
 }
 const runDue = (h) => { for (const t of h.timers.filter((x) => !x.repeat && x.ms === 0)) { h.timers.splice(h.timers.indexOf(t), 1); t.fn(); } };
 
+// ---- the look: button states, contrast, errors that go, the receipt, the footer ---------------------------------
+
+test('a press on its way: the button is marked busy (it keeps its colour, app.css); one that is only not ready yet is not', async () => {
+  const busy = (h) => h.app.all((n) => n.attrs['aria-busy'] === 'true').map((n) => n.textContent);
+  const never = () => new Promise(() => {}); // the answer does not come
+  // The terms: not ready, then ready, then sent.
+  const h = harness({ answers: [{ status: 200, body: consentView() }] });
+  h.start();
+  await settle();
+  assert.equal(agree(h).disabled, true);
+  assert.deepEqual(busy(h), [], 'not ready is not busy');
+  tick(h, checkbox(h));
+  advance(h, 4100);
+  assert.deepEqual(busy(h), []);
+  h.answer({ status: 200, body: {}, wait: never() });
+  click(agree(h));
+  await settle();
+  assert.deepEqual(busy(h), ['One moment…']);
+  // Terms with the approval or the new card in one tap: the word is the tap's own, and the same one for the step after it.
+  for (const [pick, label, word] of [[null, 'Agree and approve $23.49', 'Approving…'], ['new', 'Agree and add card', 'Adding…']]) {
+    const { h: one } = await onPhone(pendingChoiceView());
+    if (pick) {
+      click(buttons(one, 'Change')[0]);
+      const radios = one.app.all((n) => n.tagName === 'INPUT' && n.attrs.type === 'radio' || n.type === 'radio');
+      const last = radios[radios.length - 1];
+      last.checked = true;
+      for (const fn of last.listeners.change || []) fn();
+    }
+    const box = one.app.all((n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0];
+    tick(one, box);
+    advance(one, 4100);
+    one.answer({ status: 200, body: {}, wait: never() });
+    click(buttons(one, label)[0]);
+    await settle();
+    assert.deepEqual(busy(one), [word]);
+  }
+  // The address, and the card.
+  const { h: a } = await onPhone(addressView(['email', 'country'], { country: 'US', email: 'buyer@example.com' }));
+  a.answer({ status: 200, body: {}, wait: never() });
+  submit(a);
+  await settle();
+  assert.deepEqual(busy(a), ['Saving…']);
+  const { h: c } = await onPhone(choiceView());
+  c.answer({ status: 200, body: {}, wait: never() });
+  click(buttons(c, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(busy(c), ['Approving…']);
+});
+
+test('address form: a corrected field loses its error at once, and the line in the bar goes with the last one', async () => {
+  const { h } = await onPhone(addressView(['email', 'phone', 'country'], { country: 'US' }));
+  submit(h);
+  const bad = () => byClass(h, 'field-bad').length;
+  const box = (name) => byName(h, name).parentNode;
+  assert.equal(bad(), 2);
+  type(byName(h, 'email'), 'buyer@');
+  assert.equal(bad(), 2, 'still wrong: still said');
+  type(byName(h, 'email'), 'buyer@example.com');
+  assert.equal(bad(), 1);
+  assert.equal(box('email').className, 'field field-email');
+  assert.equal(box('email').all((n) => n.className === 'field-error').length, 0);
+  assert.equal(byName(h, 'email').attrs['aria-invalid'], undefined);
+  assert.equal(byName(h, 'email').attrs['aria-describedby'], undefined);
+  assert.deepEqual(barNotes(h), ['Please check the highlighted fields.'], 'one is left');
+  type(byName(h, 'phone'), '+1 212 555 0100');
+  assert.equal(bad(), 0);
+  assert.deepEqual(barNotes(h), []);
+  type(byName(h, 'phone'), '+1 212 555 0101');
+  assert.equal(h.fetches.length, 1, 'nothing is sent by typing');
+  // The check before sending is what it was.
+  type(byName(h, 'email'), '');
+  submit(h);
+  assert.equal(bad(), 1);
+  assert.equal(h.fetches.length, 1);
+});
+
+test('done: the total is the row that stands out', async () => {
+  const h = harness({ answers: [{ status: 200, body: view({ state: 'completed', screen: 'done', terminal: true, action: null, poll_after_seconds: null,
+    amounts: { ...BUILT, final_total_minor: 2198, shipping_minor: 999, tax_minor: 0 },
+    order: { reference: '129217', status_url: null, total_unparsed: false, reference_withheld: false } }) }] });
+  h.start();
+  await settle();
+  assert.deepEqual(byClass(h, 'row-total').map((n) => n.textContent), ['Total charged $21.98']);
+});
+
+test('expired: a neutral mark, not the red one of a failure', async () => {
+  const mark = async (screen) => {
+    const h = harness({ answers: [{ status: 200, body: view({ state: 'failed', screen, terminal: true, action: null, poll_after_seconds: null,
+      outcome: { kind: 'x', title: 'T', message: 'M' } }) }] });
+    h.start();
+    await settle();
+    return byClass(h, 'result-icon').map((n) => n.className);
+  };
+  assert.deepEqual(await mark('expired'), ['result-icon icon-ended']);
+  assert.deepEqual(await mark('failed'), ['result-icon icon-stopped']);
+  assert.deepEqual(await mark('refused'), ['result-icon icon-stopped']);
+  assert.deepEqual(await mark('outcome_unknown'), ['result-icon icon-checking']);
+});
+
+test('footer: the sentence about entering a card is on the steps, never on a result or a message', async () => {
+  const LINE = 'You enter your card on our payment partner\'s page.';
+  const footOf = async (answer) => {
+    const h = harness({ answers: [answer] });
+    const foot = new El('footer');
+    foot.textContent = LINE;
+    h.document.querySelector = (sel) => (sel === '.foot' ? foot : null);
+    h.start();
+    await settle();
+    return foot.textContent;
+  };
+  const ended = (screen, over = {}) => ({ status: 200, body: view({ state: 'failed', screen, terminal: true, action: null, poll_after_seconds: null,
+    outcome: { kind: 'x', title: 'T', message: 'M' }, ...over }) });
+  assert.equal(await footOf({ status: 200, body: view() }), LINE);
+  assert.match(await footOf({ status: 200, body: view({ screen: 'shop_sign_in', wallet: 'shop_pay', action: null }) }), /Shop Pay wallet/);
+  assert.equal(await footOf(ended('failed')), '');
+  assert.equal(await footOf(ended('expired')), '');
+  assert.equal(await footOf(ended('outcome_unknown', { terminal: false })), '');
+  assert.equal(await footOf({ status: 410, body: { error: 'link_expired', link_ttl_minutes: 10 } }), '');
+});
+
+test('large text: the bar is never taller than the window under the header, and then scrolls inside itself', () => {
+  const held = CSS.slice(CSS.indexOf('  .dock, .rows + .dock {'));
+  const rule = held.slice(0, held.indexOf('}'));
+  assert.match(rule, /position: fixed/);
+  assert.match(rule, /max-height: calc\(100dvh - 56px\);/);
+  assert.match(rule, /overflow-y: auto;/);
+});
+
+test('contrast: control edges 3:1 and every button label 4.5:1, light and dark', () => {
+  const at = CSS.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(at > 0);
+  const read = (css) => Object.fromEntries([...css.matchAll(/^\s+(--[\w-]+): ([^;]+);/gm)].map((m) => [m[1], m[2].trim()]));
+  const light = read(CSS.slice(0, at));
+  const dark = { ...light, ...read(CSS.slice(at, CSS.indexOf('\n}\n', at))) };
+  const rgba = (c) => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(c);
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).concat(1);
+    return /^rgba\(([^)]+)\)$/.exec(c)[1].split(',').map(Number);
+  };
+  const over = (top, under) => { const t = rgba(top); const u = rgba(under); return [0, 1, 2].map((i) => t[i] * t[3] + u[i] * (1 - t[3])); };
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (top, under) => { const [x, y] = [lum(over(top, under)), lum(over(under, under))].sort((a, b) => b - a); return (x + 0.05) / (y + 0.05); };
+  for (const [name, t] of [['light', light], ['dark', dark]]) {
+    for (const [top, under, least] of [
+      ['--field-line', '--surface', 3], ['--off-text', '--off', 4.5], ['--accent-text', '--accent', 4.5],
+      ['--accent-text', '--accent-hover', 4.5], ['--accent-text', '--accent-press', 4.5], ['--text', '--soft-press', 4.5],
+      ['--muted', '--surface', 4.5], ['--stop', '--surface', 4.5], ['--focus', '--surface', 3],
+    ]) {
+      const got = ratio(t[top], t[under]);
+      assert.ok(got >= least, `${name}: ${top} on ${under} is ${got.toFixed(2)}, needs ${least}`);
+    }
+  }
+});
+
 test('one bar: each step has one main button, and it is in the bar', async () => {
   const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
   for (const [name, answers, label, press] of [
@@ -4306,4 +4462,300 @@ test('cancel: it closes the waiting window "Agree and add card" opened, before t
   await settle();
   assert.match(h.text(), /You cancelled this purchase/);
   assert.equal(opened[0].closed, true);
+});
+
+// ---- back from "Add a new card" to the saved cards ---------------------------------------------------------------
+
+const USE_SAVED = 'Use a saved card';
+const GETTING_SAVED = 'Getting your saved cards…';
+const backable = (over = {}) => cardPageView({ can_use_saved_card: true, ...over });
+function cardPageView(over = {}) {
+  return view({ consent: null, action: { kind: 'card_binding', url: BIND_URL, expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' }, ...over });
+}
+const relocking = (over = {}) => view({ state: 'locking', screen: 'confirming_total', action: null, consent: null, ...over });
+const reopened = (over = {}) => choiceView({ card_choice: { ...choiceView().card_choice, ...over } });
+const no = (error, status = 409) => ({ status, body: { error } });
+const savedPosts = (h) => cardPosts(h).filter((f) => JSON.parse(f.init.body).saved_card === true);
+/** Every repeat the page has waiting, one after another (never a read). */
+async function repeats(h) {
+  for (let i = 0; i < 10; i += 1) {
+    const t = h.timers.find((x) => !x.repeat && x.ms === 2000);
+    if (!t) return;
+    h.timers.splice(h.timers.indexOf(t), 1);
+    h.clock.t += 2000;
+    t.fn();
+    await settle();
+  }
+}
+
+test('saved cards: one small link on every form of the step that waits for the new card, last on it, only when the API says so', async () => {
+  const waiting = choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } });
+  const forms = [cardPageView(), cardPageView({ card_retry: true }), cardPageView({ card_again: true }), cardPageView({ browser_memory: 'known' }),
+    cardPageView({ action: null }), cardPageView({ action: { ...cardPageView().action, open_mode: 'embed' } }),
+    cardPageView({ action: null, consent: consentView().consent }), waiting];
+  for (const form of forms) {
+    const h = await page({ ...form, can_use_saved_card: true });
+    const links = buttons(h, USE_SAVED);
+    assert.equal(links.length, 1);
+    assert.equal(/\bbtn\b/.test(links[0].className), false, 'a text link, never a second button');
+    for (let n = links[0]; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false, 'never in the bar');
+    const step = byClass(h, 'step')[0];
+    assert.equal(step.children[step.children.length - 1], links[0].parentNode, 'below the step\'s own button');
+    for (const off of [undefined, false, 'true']) assert.equal(buttons(await page({ ...form, can_use_saved_card: off }), USE_SAVED).length, 0);
+  }
+  // Any other step, whatever the answer says.
+  for (const other of [choiceView(), confirmedChoice(), approvalView(), relocking(), PLACING(), PLACED()]) {
+    assert.equal(buttons(await page({ ...other, can_use_saved_card: true }), USE_SAVED).length, 0, other.screen);
+  }
+});
+
+test('saved cards: the link starts on the left edge, like everything above it', () => {
+  const rules = CSS.match(/[^{}]*\.saved-card-(?:row|open)\b[^{}]*\{[^}]*\}/g);
+  assert.ok(rules.length >= 4);
+  for (const rule of rules) assert.doesNotMatch(rule, /text-align|justify|margin(?:-left)?:[^;]*auto/, rule);
+});
+
+test('saved cards: also under the wait for the card page that was opened', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable())] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  assert.match(h.text(), /Waiting for your card/);
+  assert.equal(buttons(h, USE_SAVED).length, 1);
+});
+
+test('saved cards: one press sends {saved_card: true} once; the list opens again on the same purchase and the new total is what is approved', async () => {
+  const h = await page(sealed(backable()));
+  h.answer(ok(sealed(relocking())), ok(sealed(reopened())));
+  click(buttons(h, USE_SAVED)[0]);
+  const link = buttons(h, GETTING_SAVED)[0];
+  assert.equal(link.disabled, true);
+  await settle();
+  assert.equal(savedPosts(h).length, 1);
+  assert.deepEqual(JSON.parse(savedPosts(h)[0].init.body), { saved_card: true });
+  assert.equal(savedPosts(h)[0].init.headers['X-Agenpas-Link'], TOKEN);
+  assert.equal(savedPosts(h)[0].init.headers['X-Agenpas-Shown'], undefined, 'no address is approved by it');
+  assert.match(h.text(), /Getting your saved cards/);
+  await readsAgain(h);
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(radio(h, H_NEWEST).checked, true);
+  assert.deepEqual(inBar(h), ['Use this card']);
+  assert.equal(notes(h).length, 0);
+  // The price was locked again: the page shows today's total, and the approval names it.
+  const amounts = { ...choiceView().amounts, quoted_total_minor: 2499 };
+  h.answer(ok(sealed(choiceView({ amounts }))));
+  await readsAgain(h);
+  click(buttons(h, 'Use this card')[0]);
+  h.answer(ok(sealed(confirmedChoice())));
+  click(buttons(h, 'Approve $24.99')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ saved_card: true }, { handle: H_NEWEST }]);
+});
+
+test('saved cards: while the purchase is held for a moment the page asks again by itself, then says so and offers the link again', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('purchase_busy'), { lost: true }, no('unavailable', 503), ok(relocking()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(savedPosts(h).length, 1);
+  assert.equal(buttons(h, GETTING_SAVED).length, 1);
+  assert.equal(notes(h).length, 0);
+  await repeats(h);
+  assert.equal(savedPosts(h).length, 4);
+  assert.match(h.text(), /Getting your saved cards/);
+
+  const g = await page(backable({ poll_after_seconds: 15 }));
+  g.answer(...Array(6).fill(no('purchase_busy')), ok(backable({ poll_after_seconds: 15 })));
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  await repeats(g);
+  assert.equal(savedPosts(g).length, 6, 'not for ever');
+  assert.deepEqual(notes(g), ["We couldn't do that just now. Try again."]);
+  assert.equal(buttons(g, USE_SAVED)[0].disabled, false);
+});
+
+test('saved cards: the new card was added first: the page says so and goes on to its approval, never an error', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('new_card_added'), ok(relocking()), ok(approvalView()), ok(PLACING()), ok(approvalView()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.match(h.text(), /Your new card was added/);
+  assert.equal(notes(h).length, 0);
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.equal(hostedLinks(h).length, 0, 'the step that waited for the card is over');
+  for (const next of [/Getting your approval ready/, /Approve your purchase/]) {
+    await readsAgain(h);
+    assert.match(h.text(), next);
+    assert.equal(byClass(h, 'card-added').length, 1);
+  }
+  assert.deepEqual(hostedLinks(h).map((n) => n.textContent), ['Approve $23.49']);
+  assert.equal(docks(h)[0].all((n) => n.className === 'fine card-added').length, 1, 'beside the button, on the first screen');
+  await readsAgain(h);
+  assert.equal(byClass(h, 'card-added').length, 0);
+  await readsAgain(h);
+  assert.equal(byClass(h, 'card-added').length, 0, 'said once');
+});
+
+test('saved cards: a card page that comes after "added" is a step of its own again; a read older than that answer is not shown', async () => {
+  const h = await page(backable());
+  let release;
+  h.answer({ ...ok(cardPageView({ action: null })), wait: new Promise((resolve) => { release = resolve; }) }, no('new_card_added'),
+    ok(cardPageView({ action: { ...cardPageView().action, url: 'https://pay.partner.example/bind?s=third' } })));
+  h.runNext(); // a read on its way
+  h.clock.t += 500;
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  release();
+  await settle();
+  assert.match(h.text(), /Your new card was added/);
+  await readsAgain(h);
+  assert.doesNotMatch(h.text(), /Your new card was added/);
+  assert.equal(hostedLinks(h).length, 1);
+});
+
+test('saved cards: the purchase moved on meanwhile: the page reads again and shows where it is, with no error', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('card_choice_closed'), ok(PLACING()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(notes(h).length, 0);
+  await readsAgain(h);
+  assert.match(h.text(), /Placing your order/);
+  const g = await page(backable({ poll_after_seconds: 15 }));
+  g.answer(no('rate_limited', 429));
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  assert.deepEqual(notes(g), ['Too many tries. Wait a minute, then try again.']);
+  g.answer({ status: 410, body: { error: 'link_expired', link_ttl_minutes: 30 } });
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  assert.match(g.text(), /This link has expired/);
+});
+
+test('saved cards: the card page\'s window closes once the buyer is back, not before; the next card has a window of its own', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable({ poll_after_seconds: 15 }))] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  const [{ w }] = pop.opened;
+  h.answer(no('purchase_busy'), ok(relocking()), ok(reopened()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(w.closed, false, 'the buyer may still finish there');
+  await repeats(h);
+  assert.equal(w.closed, true);
+  await readsAgain(h);
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(pop.opened.length, 1);
+  // "Add a new card" works again, and its page is offered by its button: nothing of the last wait is left.
+  radio(h, 'new').listeners.change[0]();
+  const again = 'https://pay.partner.example/bind?s=second';
+  h.answer(ok(backable({ action: { ...backable().action, url: again } })));
+  click(buttons(h, 'Add a new card')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)).pop(), { new_card: true });
+  assert.doesNotMatch(h.text(), /Waiting for your card/);
+  click(hostedLinks(h)[0]);
+  assert.equal(pop.opened[1].w.location.replaced, again);
+});
+
+test('saved cards: the window opened ahead for a card page is closed too', async () => {
+  const { h, w } = await desktopNewCard({ status: 200, body: { recorded: true } }, ok({ ...newCardAsked(), can_use_saved_card: true, poll_after_seconds: 15 }));
+  assert.equal(w.closed, false);
+  h.answer(ok(relocking()), ok(reopened()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(w.closed, true);
+  assert.equal(w.location.replaced, null);
+  await readsAgain(h);
+  assert.equal(radio(h, 'new').checked, false, 'the pick before is over');
+  assert.equal(radio(h, H_NEWEST).checked, true);
+});
+
+test('saved cards: a read made before the buyer was back is older than the page, and is not shown', async () => {
+  const h = await page(backable());
+  let release;
+  h.answer({ ...ok(backable({ poll_after_seconds: 7 })), wait: new Promise((resolve) => { release = resolve; }) }, ok(relocking()), ok(reopened()));
+  h.runNext(); // a read on its way
+  h.clock.t += 500;
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.match(h.text(), /Getting your saved cards/);
+  release();
+  await settle();
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.match(h.text(), /Getting your saved cards/);
+});
+
+test('saved cards: another tab went back: this one leaves the card step and closes its window', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable()), ok(reopened())] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  await readsAgain(h);
+  assert.equal(pop.opened[0].w.closed, true);
+  assert.deepEqual(inBar(h), ['Approve $23.49']);
+  assert.equal(cardPosts(h).length, 0);
+});
+
+test('saved cards: when only a card added since is left, the list ticks none: the buyer picks it or nothing happens', async () => {
+  const late = { handle: H_OLDER, label: 'Visa', last4: '7777', added_on: '2026-11-17', selected: false };
+  const h = await page(reopened({ choose_another: true, cards: [late] }));
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(radio(h, H_OLDER).checked, false);
+  const use = buttons(h, 'Use this card')[0];
+  assert.equal(use.disabled, true);
+  assert.equal(buttons(h, 'Approve').length, 0);
+  radio(h, H_OLDER).listeners.change[0]();
+  click(buttons(h, 'Use this card')[0]);
+  h.answer(ok(confirmedChoice()));
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ handle: H_OLDER }]);
+});
+
+test('saved cards: after the last new card this purchase may ask for, the list has the saved cards alone', async () => {
+  const h = await page(reopened({ new_card_spent: true }));
+  click(buttons(h, 'Change')[0]);
+  assert.ok(radio(h, H_NEWEST));
+  assert.equal(radio(h, 'new'), undefined);
+  assert.doesNotMatch(h.text(), /Add a new card/);
+  const none = await page(reopened({ new_card_spent: true, choose_another: true, cards: [] }));
+  assert.equal(mains(none).length, 0);
+  assert.match(none.text(), /Go back to the chat/);
+});
+
+test('saved cards: none can pay any more: the card step comes back and says why, with no link', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(ok(relocking()), ok(cardPageView()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  await readsAgain(h);
+  assert.deepEqual(notes(h), ["Your saved cards can't be used here. Add a card to continue."]);
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.equal(hostedLinks(h).length, 1);
+});
+
+test('saved cards: a page opened on the card step names the address when "Add a new card" is pressed from the list again', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(ok(sealed(relocking())), ok(sealed(reopened())), ok(newCardAsked()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  // The list opens before any other step drew the address on this page.
+  h.app.children.length = 0;
+  await readsAgain(h);
+  radio(h, 'new').listeners.change[0]();
+  click(buttons(h, 'Add a new card')[0]);
+  await settle();
+  assert.equal(cardPosts(h).pop().init.headers['X-Agenpas-Shown'], SEAL);
+});
+
+test('saved cards: the link is a text link of its own, 44px to press, and takes no space from the step', () => {
+  const rule = /\.saved-card-open \{([^}]*)\}/.exec(CSS)[1];
+  assert.match(rule, /min-height: 44px/);
+  assert.match(rule, /text-decoration: underline/);
+  assert.match(rule, /background: transparent/);
 });
