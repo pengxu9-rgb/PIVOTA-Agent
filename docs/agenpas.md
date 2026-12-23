@@ -331,13 +331,18 @@ the popup is closed). On mobile and in webviews, or when the popup is blocked, t
 `card_choice_stale` answer is retried with the same card, twice, 1.5 s apart (most often the backend's worker held the
 purchase for a moment); then "Your saved cards changed. Check the card, then approve again."
 
-**The button is on the first screen.** On a phone the step's one button, with the terms agreed to by pressing it, is held
+**The button is on the first screen.** On a phone every step's one main button (the address form's Continue, the card list's
+Use this card, Shop Pay's sign-in and Pay too), with the terms agreed to by pressing it, is held
 at the bottom of the screen (`.dock` in `app.css`); the page keeps its height free at the end (`--dock`, set by `fitDock`).
 The spacing above it is not reduced to make room: what does not fit scrolls. Not on a phone held sideways (under 480px
 high), where it would cover most of the screen. In a low desktop window it is held at the bottom of its own column.
 While the card row does not fit on the first screen above the bar, the bar repeats the card in one line. The address is not
 repeated: it has its own section, "Ship to", in the page (owner, 2026-12-23). Why the last press failed is said in the bar,
 never in the page behind it; when that is a changed address, the page also scrolls the new address clear of the bar.
+An address sent with a missing or wrong field goes to the first of them.
+
+**Text sizes.** The total is 34px on a phone and 40px from 900px wide (28px above the address form), titles 20px and 24px,
+the page's text 13 to 16px. An address field is never under 16px: an iPhone zooms the page into a smaller one.
 
 **The write** has the consent POST's cross-site checks (the exact public Origin; Sec-Fetch-Site same-origin when sent;
 else 403) and goes on only when the gateway's own fresh read shows the choice with that card and its terms accepted (a
@@ -541,9 +546,9 @@ something other than the offer changes, so a tick or focus is never dropped by a
 
 **The card page after its terms (2026-12-07).** On "Add a card", the desktop "Agree and continue" tap also opens the
 payment partner's popup ("Getting the secure page ready…"), and the card page is loaded into it as soon as a read
-carries it: no "Add a card securely" tap. It is given up exactly as the approval popup is: closed if the terms are not
+carries it: no "Add card" tap. It is given up exactly as the approval popup is: closed if the terms are not
 recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
-it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add a card securely".
+it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add card".
 The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
 popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
 "session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a

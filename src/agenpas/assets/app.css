@@ -151,6 +151,7 @@ main { flex: 1; display: flex; flex-direction: column; }
   border-radius: 28px 28px 0 0;
   background: var(--surface);
   color: var(--text);
+  font-size: 15px;
 }
 .card:not(.summary):first-child { flex: 1; margin-top: 24px; }
 
@@ -177,14 +178,14 @@ main { flex: 1; display: flex; flex-direction: column; }
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.hero-store { margin: 0 0 6px; font-size: 15px; color: var(--hero-muted); overflow-wrap: anywhere; }
+.hero-store { margin: 0 0 6px; font-size: 14px; color: var(--hero-muted); overflow-wrap: anywhere; }
 .hero-label { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--hero-muted); }
 .hero-amount {
   margin: 0;
-  font-size: clamp(44px, 15vw, 60px);
-  line-height: 1;
+  font-size: 34px;
+  line-height: 1.1;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -195,7 +196,7 @@ main { flex: 1; display: flex; flex-direction: column; }
 .hero-part { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .hero-part dt, .hero-part dd { margin: 0; }
 .hero-item { margin-top: 20px; padding: 14px 16px; border-radius: 16px; background: var(--hero-card); }
-.hero-item-name { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.hero-item-name { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .hero-item-meta { margin: 2px 0 0; font-size: 13px; color: var(--hero-muted); overflow-wrap: anywhere; }
 /* The product image (only when the backend named one of the exact variant bought): a square beside the name. */
 .hero-item-with-image { display: flex; align-items: center; gap: 12px; }
@@ -210,7 +211,7 @@ main { flex: 1; display: flex; flex-direction: column; }
 .hero-item-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .hero-item-text { min-width: 0; }
 
-h1, h2 { margin: 0 0 6px; font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; }
+h1, h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; }
 p { margin: 0 0 10px; }
 p:last-child { margin-bottom: 0; }
 
@@ -262,7 +263,7 @@ p:last-child { margin-bottom: 0; }
   border-radius: 999px;
   border: 1.5px solid transparent;
   font: inherit;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   text-align: center;
   text-decoration: none;
@@ -364,18 +365,19 @@ p:last-child { margin-bottom: 0; }
   background: transparent;
   color: var(--text);
   font: inherit;
+  font-size: 16px; /* never less: an iPhone zooms the page into a smaller field */
 }
 select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .field-error { margin: 4px 0 0; color: var(--stop); font-size: 13px; }
-.address-form > p, .address-form > .btn { flex: 1 1 100%; }
-.address-form > .btn { margin-top: 10px; }
+.address-form > p, .address-form > .dock { flex: 1 1 100%; }
+.address-form > .dock > .btn { margin-top: 10px; }
 .form-error { margin: 0; }
 
 /* Terms and privacy consent (only when the API offers it). */
 .consent { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
 .consent .spinner { margin: 6px auto 10px; }
 .consent .waiting-text { text-align: center; }
-.consent-intro { margin: 0; font-size: 14px; color: var(--muted); }
+.consent-intro { margin: 0; font-size: 13px; color: var(--muted); }
 .legal-link { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .legal-link:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .consent-check {
@@ -384,7 +386,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   gap: 12px;
   margin: 12px 0 0;
   min-height: 44px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -408,7 +410,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
    "shipping and tax are added" line. */
 @media (max-width: 899.98px) {
   .summary-compact { flex: none; padding-top: 20px; padding-bottom: 20px; }
-  .summary-compact .hero-amount { font-size: 32px; letter-spacing: -0.03em; }
+  .summary-compact .hero-amount { font-size: 28px; }
   .summary-compact .hero-sub { margin-top: 6px; font-size: 13px; }
   .summary-compact .hero-item { margin-top: 8px; padding: 0; border-radius: 0; background: transparent; }
   .summary-compact .hero-item-name { font-weight: 500; color: var(--hero-muted); }
@@ -432,7 +434,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     border-top: 1px solid var(--line);
     background: var(--surface);
   }
-  .dock > .btn:first-child { margin-top: 0; }
+  .dock > .btn:first-child, .dock > .dock-line[hidden]:first-child + .btn, .address-form > .dock > .btn { margin-top: 0; }
 }
 
 /* In the bar: the card, only while its row is not on the first screen (app.js), and why the last press failed. */
@@ -441,6 +443,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
 .dock > .form-error { margin: 0 0 10px; }
+.dock > .btn + .fine { margin-top: 10px; }
 
 /* Side by side: the dark panel on the left half, the sheet on the right half. */
 @media (min-width: 900px) {
@@ -477,14 +480,12 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
   .dock { position: sticky; bottom: 0; padding-bottom: 12px; background: var(--surface); }
   .hero-cap { display: inline-block; font-size: 13px; padding: 7px 14px; }
-  .hero-store { font-size: 18px; }
-  .hero-label { margin-bottom: 8px; font-size: 15px; }
-  .hero-amount { font-size: 88px; letter-spacing: -0.045em; }
-  .hero-sub { font-size: 16px; }
+  .hero-store { font-size: 15px; }
+  .hero-label { margin-bottom: 8px; font-size: 14px; }
+  .hero-amount { font-size: 40px; }
   .hero-item { margin-top: 28px; padding: 16px 18px; border-radius: 18px; }
-  .hero-item-name { font-size: 16px; }
-  .hero-item-meta { font-size: 14px; }
-  h1, h2 { margin-bottom: 8px; font-size: 36px; line-height: 1.15; letter-spacing: -0.03em; }
+  .hero-item-name { font-size: 15px; }
+  h1, h2 { margin-bottom: 8px; font-size: 24px; }
   .assure, .fine { font-size: 14px; }
   .field-city { flex: 2 1 140px; }
   .progress-head .spinner { width: 56px; height: 56px; margin-bottom: 28px; border-width: 5px; }
@@ -510,7 +511,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .in-app-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .in-app-sheet { width: min(420px, 92vw); padding: 24px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); text-align: center; }
 .in-app-sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
-.in-app-sheet h2 { margin: 0 0 10px; font-size: 22px; }
+.in-app-sheet h2 { margin: 0 0 10px; font-size: 20px; }
 .in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 12px; }
 .in-app-sheet .copy-row input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .in-app-sheet .copy-row input:focus { outline: none; }
