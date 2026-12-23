@@ -25,7 +25,7 @@ const PASTED_LINK = "HTTPS product page as the buyer shared it. Tracking fields,
 const linkFields = guest => (guest ? GUEST_LINK_FIELDS : LINK_FIELDS);
 const storefrontId = {
   type: "string", pattern: storefront.STOREFRONT_ID.source,
-  description: "Exact public item ID, SKU or UUID. Preserve case and leading zeros. Use a numeric variant ID for Shopify and a numeric product ID for native WooCommerce.",
+  description: "Exact public item ID, SKU or UUID. Preserve case and leading zeros. Use a numeric variant ID for Shopify and a numeric product or variation ID for native WooCommerce.",
 };
 const prepareInput = guest => ({
   type: "object", additionalProperties: false,

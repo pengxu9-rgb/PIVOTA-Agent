@@ -27,7 +27,7 @@ function buyerGuidance(reason) {
     case LIMIT:
       return { ...base, suggestion: 'Give me a moment.', next_actions: ['retry_after'] };
     case 'out_of_stock':
-      return { ...base, suggestion: 'That size or colour is sold out at this store.',
+      return { ...base, suggestion: 'That one is sold out at this store.',
         next_actions: ['choose_variant', 'find_other_sellers'] };
     case 'variant_mismatch':
     case 'product_ambiguous':

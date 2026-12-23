@@ -1666,6 +1666,68 @@ test('URL-only US storefront discovery binds one verified item and preserves the
   assert.ok(state.calls.every(x => x.route === 'prepare'));
 });
 
+test("a store page's own options are listed for the buyer, and the pick is checked again", async t => {
+  const { call, state, error } = await fixture(t, { [GUEST_FLAG]: '1' }, policyIdentity);
+  const merchant_domain = 'www.shop.example';
+  const url = 'https://' + merchant_domain + '/product/canvas-tote/';
+  const variant = (variant_id, color, size, unit_price_minor, available = true) => ({ variant_id,
+    variant_title: color + ' / ' + size, currency: 'USD', unit_price_minor, available,
+    options: [{ name: 'Color', value: color }, { name: 'Size', value: size }] });
+  const variants = [variant('11', 'Blue', 'Small', 2400), variant('12', 'Blue', 'Large', 2950),
+    variant('13', 'Red', 'Small', 2400, false)];
+  const answer = (list, more = {}) => { state.prepare = [200, { execution_rail: 'a2a', options: {
+    merchant_domain, market: 'US', currency: 'USD', quantity: 1, product_name: 'Canvas Tote', variants: list, ...more } }]; };
+  answer(variants);
+  const listed = await call('prepare_purchase', { product_url: url + '?utm_source=partner' });
+  assert.equal(listed.status, 'selection_required');
+  assert.equal(listed.product_url, url);
+  assert.equal(listed.selection, undefined);
+  assert.deepEqual(listed.variants, variants);
+  assert.equal(state.calls.at(-1).body.variant_id, undefined);
+
+  state.prepare = [200, { execution_rail: 'a2a', selection: { ...selection, merchant_domain, variant_id: '12',
+    unit_price_minor: 2950, product_name: 'Canvas Tote', variant_title: 'Blue / Large' } }];
+  const picked = await call('prepare_purchase', { product_url: listed.product_url, variant_id: '12' });
+  assert.equal(picked.selection.variant_id, '12');
+  assert.equal(picked.selection.unit_price_minor, 2950);
+  assert.equal(state.calls.at(-1).body.variant_id, '12');
+
+  const [one, two, three] = variants;
+  const many = n => Array.from({ length: n }, (_, i) => variant(String(100 + i), 'Blue', String(i), 2400));
+  answer(many(50));
+  assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 50);
+  for (const [why, list] of Object.entries({
+    'more than fifty': many(51),
+    'nothing to buy': [{ ...one, available: false }, three],
+    'an option without a title': [one, { ...two, variant_title: null }],
+    'an option without its choices': [one, { ...two, options: [] }],
+    'two options that read the same': [one, { ...one, variant_id: two.variant_id, unit_price_minor: 2950 }],
+    'one ID twice': [one, { ...two, variant_id: one.variant_id }],
+    'another currency': [one, { ...two, currency: 'CAD' }],
+    'no price': [one, { ...two, unit_price_minor: 0 }],
+    'an address in a title': [one, { ...two, variant_title: 'https://other.example' }],
+    'an unknown field': [one, { ...two, sku: 'A' }],
+    'a missing option': [one, null],
+  })) {
+    answer(list);
+    assert.equal((await error('prepare_purchase', { product_url: url })).code, 'MERCHANT_UNAVAILABLE', why);
+  }
+  // "A / B" with "C" reads like "A" with "B / C" in a title. The choices tell them apart.
+  answer([variant('21', 'A / B', 'C', 2400), variant('22', 'A', 'B / C', 2400)]);
+  assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 2);
+  // The backend leaves out titles that are all the same.
+  const untitled = v => ({ ...v, variant_title: null });
+  answer([untitled(variant('21', 'A / B', 'C', 2400)), untitled(variant('22', 'A', 'B / C', 2400))]);
+  assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 2);
+  answer([untitled(one), { ...untitled(one), variant_id: two.variant_id }]);
+  assert.equal((await error('prepare_purchase', { product_url: url })).code, 'MERCHANT_UNAVAILABLE');
+  // Only Shopify lists options on Shopify's own route.
+  answer([{ ...one, variant_title: null, options: [] }, two], { storefront_page: true });
+  assert.equal((await error('prepare_purchase', { product_url: 'https://' + merchant_domain + '/products/canvas-tote' })).code,
+    'MERCHANT_UNAVAILABLE');
+  assert.ok(state.calls.every(x => x.route === 'prepare'));
+});
+
 test('API key market and shipping schemas follow flag changes without reimporting', async t => {
   const { surface } = await fixture(t, { ...collectFlags, [GUEST_FLAG]: '0', PIVOTA_ENV: 'production' });
   const Ajv = require('ajv');
