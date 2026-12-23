@@ -130,6 +130,7 @@
     address: {},
     addressErrors: {},
     addressMessage: null,
+    addressMessageEl: null,
     addressBusy: false,
     // Shown above the terms when an address submit was sent back to them (409 consent_required).
     addressConsentNote: null,
@@ -1642,7 +1643,22 @@
     if (!optional) input.setAttribute('aria-required', 'true');
     input.value = ui.address[field] || (meta.options && meta.options.length === 1 ? meta.options[0][0] : '');
     if (meta.options && meta.options.length === 1) ui.address[field] = input.value;
-    function keep() { ui.address[field] = input.value; }
+    var err = null;
+    function keep() {
+      ui.address[field] = input.value;
+      // Corrected: its error goes at once, and with the last one the line in the bar.
+      if (!err || checkAddress([field], ui.address, added, country)[field]) return;
+      delete ui.addressErrors[field];
+      wrap.className = 'field field-' + field;
+      wrap.removeChild(err);
+      err = null;
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      if (Object.keys(ui.addressErrors).length || !ui.addressMessage) return;
+      ui.addressMessage = null;
+      if (ui.addressMessageEl) ui.addressMessageEl.parentNode.removeChild(ui.addressMessageEl);
+      ui.addressMessageEl = null;
+    }
     input.addEventListener('input', keep);
     input.addEventListener('change', keep);
     append(wrap, label, input);
@@ -1655,7 +1671,7 @@
       var errId = id + '-error';
       input.setAttribute('aria-invalid', 'true');
       input.setAttribute('aria-describedby', errId);
-      var err = el('p', 'field-error', ERROR_TEXT[code] || 'Check this field.');
+      err = el('p', 'field-error', ERROR_TEXT[code] || 'Check this field.');
       err.id = errId;
       wrap.appendChild(err);
     }
@@ -1708,6 +1724,7 @@
     if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
     var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
     if (msg) msg.className = 'field-error form-error';
+    ui.addressMessageEl = msg;
     form.appendChild(dock(busy(submit, ui.addressBusy), null, [msg]));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();

@@ -3785,6 +3785,33 @@ test('a press on its way: the button is marked busy (it keeps its colour, app.cs
   assert.deepEqual(busy(c), ['Approving…']);
 });
 
+test('address form: a corrected field loses its error at once, and the line in the bar goes with the last one', async () => {
+  const { h } = await onPhone(addressView(['email', 'phone', 'country'], { country: 'US' }));
+  submit(h);
+  const bad = () => byClass(h, 'field-bad').length;
+  const box = (name) => byName(h, name).parentNode;
+  assert.equal(bad(), 2);
+  type(byName(h, 'email'), 'buyer@');
+  assert.equal(bad(), 2, 'still wrong: still said');
+  type(byName(h, 'email'), 'buyer@example.com');
+  assert.equal(bad(), 1);
+  assert.equal(box('email').className, 'field field-email');
+  assert.equal(box('email').all((n) => n.className === 'field-error').length, 0);
+  assert.equal(byName(h, 'email').attrs['aria-invalid'], undefined);
+  assert.equal(byName(h, 'email').attrs['aria-describedby'], undefined);
+  assert.deepEqual(barNotes(h), ['Please check the highlighted fields.'], 'one is left');
+  type(byName(h, 'phone'), '+1 212 555 0100');
+  assert.equal(bad(), 0);
+  assert.deepEqual(barNotes(h), []);
+  type(byName(h, 'phone'), '+1 212 555 0101');
+  assert.equal(h.fetches.length, 1, 'nothing is sent by typing');
+  // The check before sending is what it was.
+  type(byName(h, 'email'), '');
+  submit(h);
+  assert.equal(bad(), 1);
+  assert.equal(h.fetches.length, 1);
+});
+
 test('one bar: each step has one main button, and it is in the bar', async () => {
   const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
   for (const [name, answers, label, press] of [

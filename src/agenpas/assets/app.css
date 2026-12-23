@@ -21,7 +21,7 @@
   --text: #0d0f12;
   --muted: #5b616b;
   --line: #e7e9ed;
-  --field-line: #c9cdd4;
+  --field-line: #8a909a; /* the edge of anything to fill in or pick: at least 3:1 on the sheet */
   --soft: #f3f4f6;
   --accent: #0d0f12;
   --accent-text: #ffffff;
@@ -55,7 +55,7 @@
     --text: #ffffff;
     --muted: #b9bdc6;
     --line: rgba(255, 255, 255, 0.12);
-    --field-line: rgba(255, 255, 255, 0.28);
+    --field-line: rgba(255, 255, 255, 0.38);
     --soft: #22252b;
     --accent: #ffffff;
     --accent-text: #0d0f12;
@@ -256,10 +256,14 @@ p:last-child { margin-bottom: 0; }
 .card-picker { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
 .card-option {
   display: flex; align-items: center; gap: 12px; min-height: 60px; margin-top: 10px; padding: 0 16px;
-  border: 1px solid var(--line); border-radius: 16px; cursor: pointer;
+  border: 1px solid var(--field-line); border-radius: 14px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
+@media (hover: hover) { .card-option:hover { background: var(--soft); } }
+.card-option:active { background: var(--soft); }
 .card-option.selected { border: 2px solid var(--accent); padding: 0 15px; }
 .card-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.card-option input:focus-visible, .consent-check input:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .card-option-text { display: flex; flex-direction: column; }
 .card-option-label { font-weight: 600; }
 .card-picker > .fine { margin-top: 14px; }
@@ -389,6 +393,7 @@ button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
 }
 .field:focus-within { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 .field-bad { border-color: var(--stop); }
+.field-bad:focus-within { border-color: var(--stop); box-shadow: 0 0 0 1px var(--stop); }
 .field-firstName, .field-lastName { flex: 1 1 calc(50% - 5px); }
 /* State and ZIP share a row (the state box is wide enough for "Choose…"); from 900 px the city joins them. */
 .field-region, .field-postalCode { flex: 1 1 108px; }
@@ -406,8 +411,10 @@ button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
   font: inherit;
   font-size: 16px; /* never less: an iPhone zooms the page into a smaller field */
 }
+/* Filled in by the browser: the box keeps its own look, not a coloured strip in the lower half of it. */
+.field-input:autofill { -webkit-text-fill-color: var(--text); caret-color: var(--text); box-shadow: inset 0 0 0 40px var(--surface); }
 select.field-input { margin-left: -4px; width: calc(100% + 4px); }
-.field-error { margin: 4px 0 0; color: var(--stop); font-size: 13px; }
+.field-error { margin: 4px 0 0; color: var(--stop); font-size: 13px; line-height: 1.35; }
 .address-form > p, .address-form > .dock { flex: 1 1 100%; }
 .address-form > .dock > .btn { margin-top: 10px; }
 .form-error { margin: 0; }
@@ -583,8 +590,8 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .in-app-sheet { width: min(420px, 92vw); padding: 24px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); text-align: center; }
 .in-app-sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
 .in-app-sheet h2 { margin: 0 0 10px; font-size: 20px; }
-.in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--field-line); border-radius: 14px; }
 .in-app-sheet .copy-row input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .in-app-sheet .copy-row input:focus { outline: none; }
-.in-app-sheet .copy { min-height: 40px; min-width: 76px; }
+.in-app-sheet .copy { min-width: 76px; }
 .in-app-status:empty, .in-app-sheet .btn[hidden] { display: none; }
