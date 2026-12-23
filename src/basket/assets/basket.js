@@ -213,6 +213,22 @@
     return box;
   }
 
+  /** One unit's price as far as the page knows it: the checked one, else the store's own for what is chosen, else the
+      lowest of what can still be chosen (`from`, when they differ). Null when the store's price is not known in USD. */
+  function priceOf(line) {
+    if (typeof line.unit_minor === 'number') return { minor: line.unit_minor, from: false };
+    var p = picks[line.line_no] || [];
+    var open = line.choices.filter(function (c) {
+      if (line.variant_id) return c.id === line.variant_id;
+      return c.available && line.model.rows.some(function (r) {
+        return r.id === c.id && r.values.every(function (v, i) { return p[i] === null || p[i] === undefined || p[i] === v; });
+      });
+    }).map(function (c) { return c.listed_minor; });
+    if (!open.length || !open.every(function (n) { return Number.isSafeInteger(n) && n > 0; })) return null;
+    var low = Math.min.apply(null, open);
+    return { minor: low, from: Math.max.apply(null, open) !== low };
+  }
+
   function lineNode(store, line) {
     var outer = el('div', 'line');
     if (!line.model) {
@@ -230,11 +246,10 @@
     }
     var head = el('div', 'line-head');
     head.appendChild(el('p', 'name', line.name));
-    var price = typeof line.unit_minor === 'number' ? line.unit_minor
-      : ((line.choices.filter(function (c) { return c.id === line.variant_id; })[0] || {}).listed_minor);
-    head.appendChild(el('span', 'price', price ? money(price * line.quantity) : ''));
+    var price = priceOf(line);
+    head.appendChild(el('span', 'price', price ? (price.from ? 'From ' : '') + money(price.minor * line.quantity) : ''));
     item.appendChild(head);
-    if (line.quantity > 1) item.appendChild(el('p', 'qty', 'Quantity ' + line.quantity + (price ? ' · ' + money(price) + ' each' : '')));
+    if (line.quantity > 1) item.appendChild(el('p', 'qty', 'Quantity ' + line.quantity + (price ? ' · ' + (price.from ? 'from ' : '') + money(price.minor) + ' each' : '')));
     if (store.state === 'skipped' || view.state !== 'choose') {
       if (line.option && line.option !== 'Default Title') item.appendChild(el('p', 'option', line.option));
       return outer;
@@ -372,8 +387,9 @@
       primary.disabled = busy || !complete;
     }
     $('change').hidden = view.state !== 'approve';
+    // On the approval screen the next tap lets the stores charge: "No charge now." would not be true there.
+    $('trust').hidden = view.state === 'approve';
     $('change').disabled = busy;
-    $('cancel').disabled = busy;
     $('toBrowser').hidden = !inApp;
   }
 
@@ -408,9 +424,6 @@
     if (history.replaceState) history.replaceState(null, '', location.pathname + location.search);
     if (!token) return finish('This link isn’t valid', 'Ask in your chat for a new link.');
     $('primary').addEventListener('click', primaryClick);
-    $('cancel').addEventListener('click', function () { $('confirmCancel').showModal(); });
-    $('keep').addEventListener('click', function () { $('confirmCancel').close(); });
-    $('close').addEventListener('click', function () { $('confirmCancel').close(); act({ action: 'cancel', version: view.version }); });
     $('toBrowser').addEventListener('click', transfer);
     $('change').addEventListener('click', function () { notice(''); act({ action: 'edit', version: view.version }); });
     $('notNow').addEventListener('click', function () { $('transfer').close(); });

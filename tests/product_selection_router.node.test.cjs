@@ -100,7 +100,8 @@ function fixture({ quoteUnit, approveLost = false, images = true, limits } = {})
     store.reads++;
     assert.equal(url, PDP + '.js');
     const status = store.status || 200;
-    return { status, redirected: false, headers: { get: () => (status === 200 ? 'application/json' : 'text/html') }, text: async () => JSON.stringify(store.product) };
+    const headers = { 'content-type': status === 200 ? 'application/json' : 'text/html', ...(store.cookie ? { 'set-cookie': store.cookie } : {}) };
+    return { status, redirected: false, headers: new Headers(headers), text: async () => JSON.stringify(store.product) };
   };
   const minted = [];
   const imageGets = [];
@@ -175,6 +176,15 @@ test('open -> choose -> verified offer -> approve -> AgenPas checkout, across tw
   // Re-entry: the same link later answers the checkout again.
   const again = await f.post(f.b, { action: 'open', token: f.launch() });
   assert.equal(again.body.state, 'checkout');
+});
+
+test('the store says its prices are US dollars: they are shown from the start, and still after a pick', async () => {
+  const f = fixture();
+  f.store.cookie = 'cart_currency=USD; path=/';
+  const opened = await f.post(f.a, { action: 'open', token: f.launch() });
+  assert.deepEqual(opened.body.choices.map((c) => c.listed_minor), [2800, 4200]);
+  const selected = await f.post(f.a, { action: 'select', version: opened.body.version, variant_id: '102' }, opened.body.session);
+  assert.deepEqual([selected.body.state, selected.body.unit_minor, selected.body.choices[0].listed_minor], ['verified_offer', 4200, 2800]);
 });
 
 test('picker ignores agent-only promotions even on an exact verified quote', async () => {
