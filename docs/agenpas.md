@@ -546,9 +546,9 @@ something other than the offer changes, so a tick or focus is never dropped by a
 
 **The card page after its terms (2026-12-07).** On "Add a card", the desktop "Agree and continue" tap also opens the
 payment partner's popup ("Getting the secure page ready…"), and the card page is loaded into it as soon as a read
-carries it: no "Add a card securely" tap. It is given up exactly as the approval popup is: closed if the terms are not
+carries it: no "Add card" tap. It is given up exactly as the approval popup is: closed if the terms are not
 recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
-it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add a card securely".
+it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add card".
 The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
 popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
 "session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
