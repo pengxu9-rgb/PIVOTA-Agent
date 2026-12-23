@@ -4,7 +4,7 @@ Generated: 2026-05-25T14:21:25.265Z
 
 Scope: active external seeds, market=US, domain=abyssianhaircare.com, include_attached=true, limit=50
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave18_direct_source_probe_20260525/readiness_after_product_intel
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave18_direct_source_probe_20260525/readiness_after_product_intel
 
 ## Executive Numbers
 

@@ -77,7 +77,7 @@ function gidMatchesList(candidate, values) {
 
 // Given a Shopify-style GID like `gid://shopify/Product/123`, returns the trailing
 // numeric ID `123`. Returns null for anything that doesn't fit the pattern (custom
-// IDs with numeric suffixes like `internal_chydan_1` are NOT canonicalized — only
+// IDs with numeric suffixes like `internal_northwind_1` are NOT canonicalized — only
 // values that look like a Shopify GID are transformed).
 function canonicalShopifyNumericId(value) {
   const text = toShopifyIdText(value);

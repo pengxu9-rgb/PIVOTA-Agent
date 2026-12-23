@@ -1,12 +1,12 @@
 {
   "generated_at": "2026-05-25T09:06:49.684Z",
-  "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/db_ready_candidate_manifest.json",
+  "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/db_ready_candidate_manifest.json",
   "mode": "dry_run",
   "database_available": true,
   "correction_script_available": true,
   "apply_result": {
     "generated_at": "2026-05-25T09:06:19.447Z",
-    "input_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/db_ready_candidate_manifest.json",
+    "input_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/db_ready_candidate_manifest.json",
     "summary": {
       "mode": "dry_run",
       "database_available": true,

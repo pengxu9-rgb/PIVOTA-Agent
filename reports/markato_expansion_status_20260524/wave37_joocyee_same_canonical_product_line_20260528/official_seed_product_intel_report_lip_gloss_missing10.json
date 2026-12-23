@@ -3,7 +3,7 @@
     "generated_at": "2026-05-28T01:27:46.886Z",
     "source": "reviewed_official_seed_product_intel_report",
     "batch_name": "wave37_joocyee_glazed_lip_gloss_missing_product_intel",
-    "inventory": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14/commerce_index_kb_readiness_inventory.json",
+    "inventory": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14/commerce_index_kb_readiness_inventory.json",
     "selected_cases": 10,
     "reviewer": "codex_wave37",
     "reviewer_kind": "assistant",

@@ -30,6 +30,8 @@ const SCENARIOS = Object.freeze({
   // locked and waits; the approval terms first, then the buyer approves with the newest card or picks the other; then
   // the approval page, then the order.
   card_choice: { id: 'ap_000000000000000000000009' },
+  // The card step's terms with the remembered browser on offer (AGENPAS_BROWSER_MEMORY_ENABLED too); accepted, two saved cards.
+  browser_memory: { id: 'ap_000000000000000000000019' },
   // The Shop Pay rail (AGENPAS_SHOP_PAY_ENABLED, with AGENPAS_CONSENT_ENABLED). shop_pay_sign_in: the sign-in step, its
   // terms first (the fixture never opens Shop: its start answers "not available"). shop_pay: signed in, the review;
   // the Pay tap is recorded, then the order is placed.
@@ -264,11 +266,20 @@ function fixturePurchase(claims, { now, accepted } = {}) {
       body.detail.last_error_code = 'vic_authorization_declined';
       return body;
     }
+    case 'browser_memory':
+      if (!(accepted instanceof Map) || !accepted.has('card_binding')) {
+        return base(id, 'needs_payment_method', {
+          browser_memory: true, consent: fixtureConsentBlock('card_binding', false, nowMs),
+          next_action: { kind: 'card_binding', expires_at: action('card_binding', claims.iat).expires_at, consent_required: true },
+        });
+      }
+      // falls through
     case 'card_choice': {
       const confirmed = cardConfirmed.get(addressKey(claims));
       const steps = accepted instanceof Map ? accepted : new Map();
       if (!confirmed) {
         return base(id, 'locking', {
+          ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}),
           consent: fixtureConsentBlock('approval', steps.has('approval'), nowMs),
           card_choice: {
             confirmed: false,
@@ -383,7 +394,7 @@ function createFixtures({ now } = {}) {
       },
       // Same answers as the backend's card-choice write: the same card again is fine, another one is closed.
       async submitCardChoice(claims, handle) {
-        if (scenarioForId(claims && claims.purchaseId) !== 'card_choice') return { kind: 'closed', code: 'card_choice_closed' };
+        if (!['card_choice', 'browser_memory'].includes(scenarioForId(claims && claims.purchaseId))) return { kind: 'closed', code: 'card_choice_closed' };
         // As the backend's gate: no card before the approval step's consent (nothing kept).
         if (!acceptedFor(claims).has('approval')) return { kind: 'consent_required' };
         const wantsNew = handle && typeof handle === 'object' && handle.newCard === true;
@@ -421,8 +432,11 @@ function createFixtures({ now } = {}) {
       async record(claims, consent) {
         if (!scenarioForId(claims && claims.purchaseId)) return { kind: 'refused', code: 'purchase_not_found' };
         const steps = acceptedFor(claims);
-        if (!steps.has(consent.step)) steps.set(consent.step, clock());
-        return { kind: 'recorded' };
+        if (!steps.has(consent.step)) {
+          steps.set(consent.step, clock());
+          if (consent.browser_buyer) steps.set('browser', consent.browser_buyer);
+        }
+        return { kind: 'recorded', ...(consent.browser_buyer && steps.get('browser') === consent.browser_buyer ? { linked: true } : {}) };
       },
     }),
   });

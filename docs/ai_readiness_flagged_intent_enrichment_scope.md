@@ -13,7 +13,7 @@ Status: **SCOPED** (build not started). Grounded against deployed `origin/main @
 
 ## 1. Why this is the natural next build
 
-The verify pass is now (post #956/#959) a **content-gap detector**. The 9:47 PM Chydan
+The verify pass is now (post #956/#959) a **content-gap detector**. The 9:47 PM Northwind
 audit flagged 11 of 20 cited answers — **every one** `supports_recommendation = false`
 (zero `misstates_facts`), with the recurring note *"lists competitors but does not
 recommend the specific SKU"* for: halal collagen, marine collagen, collagen reviews, best
@@ -94,10 +94,10 @@ the brand `_rollup_verify_summaries` (it aggregates across SKUs and would cross-
 `_verify_output_flagged` fires on `supports_recommendation is False` **OR** `misstates_facts is
 True` (`agent_center_bd_report_service.py:3199`). These need different treatment:
 - **`supports_recommendation = false`** ("mention, no rec") → **in scope.** Enrichment can give AI
-  a reason to recommend. This is the entire Chydan flagged set today.
+  a reason to recommend. This is the entire Northwind flagged set today.
 - **`misstates_facts = true`** ("AI said something wrong") → **out of scope for v1.** The fix is
   to assert the *correct* fact on the PDP (fact-correction), which risks the generator amplifying a
-  contested claim. Park it; revisit once we see real misstates_facts cases (Chydan had none).
+  contested claim. Park it; revisit once we see real misstates_facts cases (Northwind had none).
 
 ## 6. Truthfulness guard (non-negotiable)
 
@@ -119,7 +119,7 @@ closing a **truthful** gap (the product fits but the copy didn't say why), not g
 
 ## 8. Proof / verification (live)
 
-After deploy: re-audit Chydan → for a SKU enriched against e.g. "best collagen for travel", check
+After deploy: re-audit Northwind → for a SKU enriched against e.g. "best collagen for travel", check
 the next audit's `verify_summary.flagged_probes` no longer lists that intent as
 `supports_recommendation=false` (or it moves to "held up"). The "What DeepSeek flagged" list (#960/
 #99) is the read-out. NOTE: the narrative is snapshot-stored, so the proof shows on the **post-deploy

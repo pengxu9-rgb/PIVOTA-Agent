@@ -47,7 +47,7 @@ Three instrument defects were found and fixed before any number here could be tr
 Two independent defects, compounding.
 
 **Provenance.** `scripts/audit-recall-lane-parity.cjs` defaulted to
-`/Users/pengchydan/dev/pivota-agent-ui/scripts/eval_corpus_recall_v1.jsonl` — an
+`~/dev/pivota-agent-ui/scripts/eval_corpus_recall_v1.jsonl` — an
 out-of-repo, generic recall eval set spanning apparel, footwear, electronics and
 housewares. ADR-020 phase 0 explicitly instructed reusing it. Against a beauty catalog,
 16 of its 53 queries are unanswerable by construction.

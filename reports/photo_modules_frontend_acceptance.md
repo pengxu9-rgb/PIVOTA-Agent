@@ -1,7 +1,7 @@
 # Photo Modules Frontend Acceptance
 - started_at_utc: 2026-02-10T03:11:25.316Z
-- frontend_dir: `/Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox`
-- command: `npm --prefix /Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox run test -- src/test/photoModules.acceptance.test.tsx`
+- frontend_dir: `~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox`
+- command: `npm --prefix ~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox run test -- src/test/photoModules.acceptance.test.tsx`
 - result: **PASS**
 ## Assertions
 - PhotoModulesCard renders base/highlight canvas layers
@@ -13,7 +13,7 @@
 > vitest run src/test/photoModules.acceptance.test.tsx
 
 
- RUN  v3.2.4 /Users/pengchydan/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox
+ RUN  v3.2.4 ~/Desktop/Pivota Infra/Pivota-cursor-create-project-directory-structure-8344/pivota-aurora-chatbox
 
  ✓ src/test/photoModules.acceptance.test.tsx (2 tests) 35ms
 

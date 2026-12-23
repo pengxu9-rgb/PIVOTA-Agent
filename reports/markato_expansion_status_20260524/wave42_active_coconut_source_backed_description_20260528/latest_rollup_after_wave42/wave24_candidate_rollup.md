@@ -52,11 +52,11 @@ Generated: 2026-05-28T03:20:32.409Z
 
 ## Artifacts
 
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_candidate_rollup.json
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_domain_rollup.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_product_gaps.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_recommended_next_batch.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_source_gap_backlog.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_candidate_rollup.json
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_domain_rollup.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_product_gaps.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_recommended_next_batch.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave42_active_coconut_source_backed_description_20260528/latest_rollup_after_wave42/wave24_source_gap_backlog.csv
 
 ## Guardrails
 

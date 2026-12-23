@@ -22,10 +22,10 @@
   "sync_candidate_rows": 0,
   "next_cursor": "2026-05-25T09:09:06.481Z|eps_4345b0af311a4e604dc9eb17",
   "report_files": {
-    "summary": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/summary.json",
-    "row_audit": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/row_audit.csv",
-    "sig_audit": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/sig_audit.csv",
-    "sync_dry_run_candidates": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/sync_dry_run_candidates.csv",
-    "no_cache_pdp_probe_samples": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/no_cache_pdp_probe_samples.json"
+    "summary": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/summary.json",
+    "row_audit": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/row_audit.csv",
+    "sig_audit": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/sig_audit.csv",
+    "sync_dry_run_candidates": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/sync_dry_run_candidates.csv",
+    "no_cache_pdp_probe_samples": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/identity_payload_audit_targeted_after_sync/no_cache_pdp_probe_samples.json"
   }
 }

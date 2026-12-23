@@ -63,7 +63,7 @@ export function withProductLinks(tool, guest = false) {
   const schema = tool.inputSchema;
   return {
     ...tool,
-    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link and omit payment_preference. If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
+    description: tool.description + " Supply merchant_id and product_id, or the merchant_domain, product_url and exact variant_id checked by prepare_purchase. Use the checked market and currency for the link" + (schema.properties.payment_preference ? " and omit payment_preference" : "") + ". If reconciliation_required is true or retry_allowed is false, only poll get_order for the same order.",
     inputSchema: {
       ...schema,
       properties: { ...schema.properties, ...linkFields(guest), ...(guest ? { variant_id: storefrontId } : {}) },
@@ -73,7 +73,7 @@ export function withProductLinks(tool, guest = false) {
           ...(guest ? { variant_id: { pattern: storefront.NATIVE_ID.source } } : {}) } },
         { required: ["merchant_domain", "product_url", "variant_id"], properties: {
           merchant_id: false, product_id: false, expected_currency: multi ? { enum: Object.values(pairs) } : { const: "USD" },
-          payment_preference: false,
+          ...(schema.properties.payment_preference ? { payment_preference: false } : {}),
           shipping_address: { properties: { country: multi ? { enum: Object.keys(pairs) } : { const: "US" } } },
         } },
       ],
@@ -255,9 +255,11 @@ function readPastedLink(args, prepare, market, hosted = false) {
   const adopt = prepare && link.variant_id && !Object.hasOwn(args, "variant_id");
   // A Shopify store names the product without a slash at the end, and that is the address a preview returns.
   const native = !Object.hasOwn(args, "variant_id") || storefront.NATIVE_ID.test(args.variant_id);
+  // The few other stores whose product address does end in a slash are asked for it as pasted (`slashed`).
   const url = prepare && native ? link.product_url.replace(/(\/products\/[^/]+)\/$/i, "$1") : link.product_url;
   return { args: { ...args, product_url: url, ...(adopt ? { variant_id: link.variant_id } : {}) }, reason: null,
-    read: true, moved: link.moved, shopifyOnly: link.shopify_only, adopted: Boolean(adopt) };
+    read: true, moved: link.moved, shopifyOnly: link.shopify_only, adopted: Boolean(adopt),
+    slashed: url !== link.product_url && !link.shopify_only ? link.product_url : null };
 }
 
 /** Whether this product link has a market or collection prefix that the product's own address does not have. */
@@ -382,6 +384,11 @@ export async function preparePurchase(args, client, hosted = false) {
     selector = { ...selector, product_url: link.plain };
     result = await client.preparePurchase({ ...body, product_url: link.plain });
   }
+  if (link.slashed && Object.hasOwn(selector, "variant_id") && result?.kind === "refused" && result.verification_reason === "product_url_mismatch") {
+    // The page itself says that this is not its address. Ask once more for the literal one.
+    selector = { ...selector, product_url: link.slashed };
+    result = await client.preparePurchase({ ...body, product_url: link.slashed });
+  }
   const moved = link.moved || selector.product_url === link.plain;
   const limited = storeLimitError(result, PREPARE_PURCHASE);
   if (limited) throw limited;
@@ -414,7 +421,8 @@ export async function preparePurchase(args, client, hosted = false) {
     const page = new URL(selector.product_url);
     const path = page.pathname;
     // A Shopify picker cannot become a generic page just by returning a SKU.
-    // Require the backend's page proof and the literal page path. Only an advertising field may have been dropped.
+    // Require the backend's page proof and the literal page path. Only an advertising field, or the slash at the end
+    // of a link that has one, may have been dropped. The backend proves the page at the address that is returned.
     const shared = o?.storefront_page === true;
     if (shared && link.shopifyOnly) throw anotherPage();
     if (shared && (!storefront.isSharedProductPage(path) || args.product_url !== selector.product_url

@@ -31,9 +31,10 @@
  */
 
 const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./reapAgenticPurchaseClient');
+const { readPaymentMethods } = require('./paymentMethods');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-const { NATIVE_ID, isStorefrontSelection, isStorefrontPath, isStorefrontId } = require('./storefrontProduct');
+const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { promotionFields, productPromotionFields } = require('./agenpazPromotion');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
@@ -80,6 +81,9 @@ const CREATE_REFUSALS = Object.freeze({
   seller_identity_unverified: 409, row_currency_mismatch: 409, row_price_stale: 409,
   row_variant_ambiguous: 409, idempotency_conflict: 409, price_changed: 409,
   amount_over_limit: 409,
+  // No payment program that is on takes the method the buyer stated (services/payment_orchestration/payment_programs.py):
+  // decided after the key lookup and before any read of the store or write.
+  payment_method_not_available: 400,
   // The buyer already has a purchase of this item that was paid or may have been (pivota-backend
   // routes/agent_commerce_purchases.py `_refuse_if_in_progress`), raised inside the create's transaction before its insert.
   purchase_in_progress: 409,
@@ -163,7 +167,7 @@ function isStorefrontPurchaseLink(body, prepare) {
   if (prepare && body.purpose === 'product_read') {
     const prefix = 'https://' + body.merchant_domain;
     return body.quantity === 1 && Object.hasOwn(linkCurrencies, body.market_country)
-      && body.product_url.startsWith(prefix) && isStorefrontPath(body.product_url.slice(prefix.length))
+      && body.product_url.startsWith(prefix) && isReadablePath(body.product_url.slice(prefix.length))
       && (!Object.hasOwn(body, 'variant_id') || isStorefrontId(body.variant_id));
   }
   if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
@@ -414,6 +418,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
       if (reason === 'shipping_country_unsupported') {
         const markets = refusalMarkets(parsed);
         if (markets) refused.markets = markets;
+      }
+      if (reason === 'payment_method_not_available') {
+        const methods = readPaymentMethods(parsed);
+        if (methods) refused.payment_methods = methods;
       }
       // A market refusal's data (src/services/marketNotSupported.js), only when every member reads as our codes.
       if (reason === 'market_not_supported') {

@@ -27,7 +27,7 @@ founder's Google account** — it cannot be scripted from here.
 - Google verification file live: `https://agent.pivota.cc/google5231568749b010a9.html`
   (200) — so a **URL-prefix property** for `https://agent.pivota.cc/` is (or can
   be) verified by the HTML-file method with no new setup. `gsc_oauth_tokens` also
-  holds a Chydan token authorized for `agent.pivota.cc`.
+  holds a Northwind token authorized for `agent.pivota.cc`.
 
 ## Steps (founder, ~10 min in the browser)
 

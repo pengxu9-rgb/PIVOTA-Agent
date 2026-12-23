@@ -5,12 +5,20 @@
 const STOREFRONT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NATIVE_ID = /^[1-9][0-9]{0,19}$/;
 const SHOPIFY_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections\/[a-z0-9_-]+\/)?products\/[a-z0-9_-]+\/?$/i;
-// Keep blocking action prefixes everywhere. On a verified Shopify path the extra
-// route names must occupy a whole segment: "profile-sneaker" is a product handle.
+// Keep blocking action prefixes. On a verified Shopify path the extra route names must
+// occupy a whole segment ("profile-sneaker" is a product handle), and a product or collection
+// name that has a word of its own is no action: "basket-tote" is a product, "cart-add" and "order-1234" are not.
 const ACTION = /\/(?:cart|basket|checkouts?|orders?|admin|api|account|login|logout|wp|payment|pay|internal|add[-_]?to[-_]?cart|remove-from-cart)(?:[-_./]|$)/;
 const ROUTE = /\/(?:carts|payments|wishlist|password|auth|oauth|signin|signup|signout|register|session|users?|profile|graphql)/;
 const RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:[-_./]|$)', 'i');
 const SHOPIFY_RESERVED = new RegExp(ACTION.source + '|' + ROUTE.source + '(?:/|$)', 'i');
+// Words that make a shop's own actions and pages. Mirror storefront_links._ACTION_WORDS.
+const ACTION_WORDS = new Set(('account add addto addtocart admin api auth basket cancel cart carts change checkout checkouts clear complete confirm '
+  + 'create delete edit from graphql history in internal json login logout my new now oauth order orders out password pay payment '
+  + 'payments profile register remove reset session show sign signin signout signup start status submit success to tocart up update user '
+  + 'users view wishlist wp your').split(' '));
+const plainNames = path => path.replace(/\/(collections|products)\/([a-z0-9_-]+)/gi, (all, kind, name) => (
+  name.toLowerCase().split(/[-_]+/).some(word => /[a-z]/.test(word) && !ACTION_WORDS.has(word)) ? '/' + kind + '/x' : all));
 
 function isStorefrontId(value) {
   return typeof value === 'string' && STOREFRONT_ID.test(value) && /[A-Za-z1-9]/.test(value);
@@ -37,8 +45,14 @@ function isSharedProductPage(path) {
 
 function isStorefrontSelection(path, id) {
   if (!isStorefrontId(id)) return false;
-  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) ? !SHOPIFY_RESERVED.test(path) : isSharedProductPage(path);
+  if (SHOPIFY_PATH.test(path)) return NATIVE_ID.test(id) ? !SHOPIFY_RESERVED.test(plainNames(path)) : isSharedProductPage(path);
   return isStorefrontPath(path);
 }
 
-module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage };
+// What a read may be asked for: a store page, or a product's own address that only a Shopify store can answer for.
+function isReadablePath(path) {
+  return isStorefrontPath(path)
+    || (typeof path === 'string' && path.length <= 200 && /^\/products\/[a-z0-9_-]+\/?$/.test(path) && isStorefrontPath(plainNames(path)));
+}
+
+module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage, isReadablePath };

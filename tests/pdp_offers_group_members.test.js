@@ -210,7 +210,7 @@ describe('PDP grouped offers', () => {
         };
       }
       if (text.includes('FROM catalog_merchants')) {
-        return { rows: [{ merchant_id: merchantId, merchant_name: 'Chydan' }] };
+        return { rows: [{ merchant_id: merchantId, merchant_name: 'Northwind' }] };
       }
       return { rows: [] };
     });
@@ -237,7 +237,7 @@ describe('PDP grouped offers', () => {
     expect(offersData.offers[0]).toEqual(expect.objectContaining({
       merchant_id: merchantId,
       product_id: productId,
-      merchant_name: 'Chydan',
+      merchant_name: 'Northwind',
     }));
   });
 
@@ -1267,7 +1267,7 @@ describe('PDP grouped offers', () => {
         merchant_id: merchantId,
         product_id: row.productId,
         title: 'Same Merchant Serum',
-        merchant_name: 'Chydan',
+        merchant_name: 'Northwind',
         price: { amount: row.price, currency: 'USD' },
         currency: 'USD',
         shipping: { cost: { amount: row.shipping, currency: 'USD' } },
@@ -1547,7 +1547,7 @@ describe('PDP grouped offers', () => {
         {
           merchant_id: 'merch_efbc46b4619cfbdf',
           product_id: 'shopify_connected_listing',
-          merchant_name: 'Chydan',
+          merchant_name: 'Northwind',
           platform: 'shopify',
         },
         {
@@ -1573,7 +1573,7 @@ describe('PDP grouped offers', () => {
           product_id: 'shopify_connected_listing',
           title: 'Mojawa Air Bone-Conduction Headphones',
           brand: 'Mojawa',
-          merchant_name: 'Chydan',
+          merchant_name: 'Northwind',
           price: { amount: 149, currency: 'USD' },
           currency: 'USD',
           in_stock: true,

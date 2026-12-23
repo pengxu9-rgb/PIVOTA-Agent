@@ -55,7 +55,7 @@ buckets on whether the host actually cited the merchant:
    here's how") — verify `merchant_narrative_builder` fallback when the gated sets are empty.
 **Acceptance:** a test store whose SKU is never named shows ZERO "recommended/earns
 recommendation/listed across" claims; the hosts that grounded category answers without naming
-it appear under "who AI cites instead". Verify on a fresh Chydan audit — the false claims gone.
+it appear under "who AI cites instead". Verify on a fresh Northwind audit — the false claims gone.
 
 ## P1a — Numbers-with-meaning + define terms (portal)
 **Change:**

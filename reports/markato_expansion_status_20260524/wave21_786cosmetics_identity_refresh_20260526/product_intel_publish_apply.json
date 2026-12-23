@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "mode": "write",
-  "report": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_786cosmetics_identity_refresh_20260526/official_seed_product_intel_report_10.json",
+  "report": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave21_786cosmetics_identity_refresh_20260526/official_seed_product_intel_report_10.json",
   "rows": [
     "live_ext_2fc7cc1ac3370464b4b923d3",
     "live_ext_69dcb156e335cb9756e016b2",

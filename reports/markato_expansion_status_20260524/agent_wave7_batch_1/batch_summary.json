@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-24T06:17:32.441Z",
   "scope": "Wave7 Markato batch 1",
-  "output_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1",
+  "output_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1",
   "guardrails_observed": {
     "railway_up": false,
     "git_push": false,
@@ -47,11 +47,11 @@
         "commerce_facts_missing_multi_offer_merge_candidate",
         "source_requires_multi_offer_merge_validation"
       ],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/oiluj.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/oiluj.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/oiluj.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/oiluj.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/oiluj.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/oiluj.json",
       "outcome": "held: commerce_facts_gate_not_pass; commerce_facts_missing_multi_offer_merge_candidate; source_requires_multi_offer_merge_validation",
-      "dry_run_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/oiluj.json"
+      "dry_run_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/oiluj.json"
     },
     {
       "brand": "Scented Life",
@@ -68,11 +68,11 @@
         "extractor_failure_dead_sitemap"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/scented-life.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/scented-life.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/scented-life.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/scented-life.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/scented-life.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/scented-life.json",
       "outcome": "blocked: zero_accepted_items_from_extractor; extractor_failure_dead_sitemap",
-      "dry_run_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/scented-life.json"
+      "dry_run_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/scented-life.json"
     },
     {
       "brand": "Serich",
@@ -89,11 +89,11 @@
         "extractor_failure_dead_sitemap"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/serich.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/serich.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/serich.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/serich.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/serich.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/serich.json",
       "outcome": "blocked: zero_accepted_items_from_extractor; extractor_failure_dead_sitemap",
-      "dry_run_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/serich.json"
+      "dry_run_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/serich.json"
     },
     {
       "brand": "Cosmydor",
@@ -110,11 +110,11 @@
         "extractor_failure_bot_challenge"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/cosmydor.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/cosmydor.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/cosmydor.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/cosmydor.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/cosmydor.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/cosmydor.json",
       "outcome": "blocked: zero_accepted_items_from_extractor; extractor_failure_bot_challenge",
-      "dry_run_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/cosmydor.json"
+      "dry_run_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/cosmydor.json"
     },
     {
       "brand": "YOUTH LAB.",
@@ -131,11 +131,11 @@
         "zero_rows_after_incomplete_transaction_filter"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/youth-lab.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/youth-lab.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/youth-lab.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/youth-lab.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/youth-lab.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/youth-lab.json",
       "outcome": "blocked: zero_accepted_items_from_extractor; zero_rows_after_incomplete_transaction_filter",
-      "dry_run_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/youth-lab.json"
+      "dry_run_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/youth-lab.json"
     }
   ],
   "blockers": {
@@ -165,14 +165,14 @@
     "After any rerun, repeat review, conservative curation, and no-DB dry-run before proposing a DB apply lane."
   ],
   "key_artifacts": {
-    "raw_manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests",
-    "reviews_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews",
-    "accepted_manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/accepted_manifests",
-    "curated_manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests",
-    "dry_runs_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs",
-    "curation_summary": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curation_summary.json",
-    "curated_decisions_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curated_decisions.csv",
-    "db_ready_candidate_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/db_ready_candidate_manifest.json",
-    "consolidated_no_db_dry_run": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/db_ready_candidate_manifest.json"
+    "raw_manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests",
+    "reviews_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews",
+    "accepted_manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/accepted_manifests",
+    "curated_manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests",
+    "dry_runs_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs",
+    "curation_summary": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curation_summary.json",
+    "curated_decisions_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curated_decisions.csv",
+    "db_ready_candidate_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/db_ready_candidate_manifest.json",
+    "consolidated_no_db_dry_run": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/db_ready_candidate_manifest.json"
   }
 }

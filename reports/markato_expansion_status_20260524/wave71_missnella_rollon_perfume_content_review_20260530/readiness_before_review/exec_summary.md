@@ -4,7 +4,7 @@ Generated: 2026-05-30T02:06:00.718Z
 
 Scope: active external seeds, market=US, include_attached=true, limit=20000
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave71_missnella_rollon_perfume_content_review_20260530/readiness_before_review
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave71_missnella_rollon_perfume_content_review_20260530/readiness_before_review
 
 ## Executive Numbers
 

@@ -36,6 +36,7 @@
 // purchase id (`read_pending`), never an error.
 
 import { hasLinkPrefix, linkProblems, linkRail, purchaseLinkSelector, usesHostedShipping, usesProductLink } from "./purchaseLink.js";
+import paymentMethods from "../../src/services/paymentMethods.js";
 import { marketNotSupportedError, storeLimitError } from "./toolValidationError.js";
 import { createHash } from "node:crypto";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
@@ -155,6 +156,33 @@ export const START_PURCHASE_INPUT_SCHEMA = Object.freeze({
   },
 });
 
+/** Which way to say how to pay is LISTED, read per tools/list. Off: `payment_preference`, as before. On: `payment_method`, and
+ * `payment_preference` (it names partners) is listed no more. Never whether a call that sends either is accepted: an agent
+ * retrying an unknown outcome must reach the backend with the SAME arguments after this changes. The backend's
+ * PAYMENT_METHOD_CHOICE_ENABLED decides whether `payment_method` does anything. */
+export function startPurchasePaymentMethodEnabled(env = process.env) {
+  return purchaseFlagOn(paymentMethods.PAYMENT_METHOD_FLAG, env);
+}
+
+/** The tool as listed now. With the dial on it names no payment partner. */
+export function startPurchaseToolDefinition(env = process.env) {
+  if (!startPurchasePaymentMethodEnabled(env)) return START_PURCHASE_TOOL_DEFINITION;
+  const { payment_preference: _named, ...properties } = START_PURCHASE_INPUT_SCHEMA.properties;
+  return { ...START_PURCHASE_TOOL_DEFINITION, inputSchema: { ...START_PURCHASE_INPUT_SCHEMA,
+    properties: { ...properties, payment_method: paymentMethods.PAYMENT_METHOD_SCHEMA } } };
+}
+
+/** The schema a CALL is checked against: what is listed, plus the one of the two that is not listed now. */
+export function withUnlistedArguments(schema) {
+  return { ...schema, properties: { ...schema.properties, payment_method: paymentMethods.PAYMENT_METHOD_SCHEMA,
+    payment_preference: START_PURCHASE_INPUT_SCHEMA.properties.payment_preference } };
+}
+/** What a refusal lists as accepted: the listing's arguments, never the one only a retry or an older caller sends. */
+export function listedArguments(schema, env = process.env) {
+  const unlisted = startPurchasePaymentMethodEnabled(env) ? "payment_preference" : "payment_method";
+  return Object.keys(schema.properties).filter((name) => name !== unlisted);
+}
+
 export const START_PURCHASE_TOOL_DEFINITION = Object.freeze({
   name: START_PURCHASE_TOOL,
   description:
@@ -205,7 +233,9 @@ export function startPurchaseArgumentProblems(args, hosted = false) {
   }
   const rail = isPlainObject(args.payment_preference) ? args.payment_preference.rail : undefined;
   need("payment_preference.rail", rail === undefined || rail === "reap" || rail === "a2a" || rail === "shop_pay",
-    "must be reap, a2a or shop_pay");
+    startPurchasePaymentMethodEnabled() ? "is not supported; omit payment_preference" : "must be reap, a2a or shop_pay");
+  need("payment_method", args.payment_method === undefined || paymentMethods.readPaymentMethod(args.payment_method) !== null,
+    "must be a card with its network or a wallet with its name, as listed; omit it when the buyer has not said how they want to pay");
   return problems;
 }
 
@@ -286,6 +316,8 @@ export async function startOrchestratedPurchase({ args, ctx, attested, executor,
     idempotency_key: purchaseIdempotencyKey(args.idempotency_key),
     expected_unit_price_minor: args.expected_unit_price_minor,
     expected_currency: args.expected_currency,
+    // The buyer's own words, never a partner. Absent stays absent: the backend's fingerprint of the call is as before.
+    ...(args.payment_method !== undefined ? { payment_method: paymentMethods.readPaymentMethod(args.payment_method) } : {}),
   });
 
   if (usesProductLink(args)) {
@@ -419,6 +451,7 @@ async function purchaseResult(created, readClient, log, body) {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
         ...(verification ? { verification_reason: verification } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
+        ...(created.code === "payment_method_not_available" && Array.isArray(created.payment_methods) ? { payment_methods: created.payment_methods } : {}),
         ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
       });
     case "unauthenticated":

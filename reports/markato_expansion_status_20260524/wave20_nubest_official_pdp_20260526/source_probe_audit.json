@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-05-26T00:03:21.435Z",
-  "input_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_4/accepted_manifests/nubest.json",
+  "input_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_4/accepted_manifests/nubest.json",
   "max_items": 10,
   "selected_items": 10,
   "audited": [

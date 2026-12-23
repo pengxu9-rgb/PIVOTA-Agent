@@ -99,15 +99,16 @@ import {
 import { findUndeclaredArguments, declaredPropertyPathsByName } from "./inputSchemaGuard.js";
 import {
   AGENT_PURCHASE_ORDER_READ_FLAG,
-  START_PURCHASE_INPUT_SCHEMA,
   START_PURCHASE_TOOL,
-  START_PURCHASE_TOOL_DEFINITION,
   orchestratedPurchaseToolEnabled,
   AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG,
   productLinkPurchaseEnabled,
   purchaseFlagOn,
   startOrchestratedPurchase,
+  listedArguments,
   startPurchaseArgumentProblems,
+  startPurchaseToolDefinition,
+  withUnlistedArguments,
 } from "./orchestratedPurchaseTool.js";
 import queryLengthLimit from "../../src/findProductsMulti/queryLengthLimit.js";
 import { cacheHitField, describeUpstreamEnvelope, noteToolCall } from "./toolCallOutcome.js";
@@ -1102,7 +1103,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       throw new ToolValidationError(
         `${START_PURCHASE_TOOL}: unknown argument${undeclared.length > 1 ? "s" : ""} ` +
           `${undeclared.map(({ path }) => `"${path}"`).join(", ")} — undeclared arguments are refused rather than ` +
-          `silently ignored. Accepted top-level arguments: ${Object.keys(schema.properties).join(", ")}.`,
+          `silently ignored. Accepted top-level arguments: ${listedArguments(schema).join(", ")}.`,
       );
     }
     // The shared minimum for a key that is present (intakeBounds.cjs), with the named refusal every door gives. A
@@ -1321,9 +1322,9 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   // gates). A page check that flipped off since must not turn that retry into a local "unknown argument". The page
   // checks decide only what tools/list shows (productLinkStartTool); a NEW attempt is still the backend's to admit.
   function startPurchaseCallSchema() {
-    if (!productLinkPurchaseEnabled(process.env)) return START_PURCHASE_INPUT_SCHEMA;
-    return purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env)
-      ? hostedLinkStartTool().inputSchema : linkStartTool().inputSchema;
+    const tool = !productLinkPurchaseEnabled(process.env) ? startPurchaseToolDefinition()
+      : purchaseFlagOn(AGENT_PURCHASE_LINK_HOSTED_SHIPPING_FLAG, process.env) ? hostedLinkStartTool() : linkStartTool();
+    return withUnlistedArguments(tool.inputSchema);
   }
 
   function productLinkStartTool() {
@@ -1375,7 +1376,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const listed = getOffersPartnerInputOn() ? ingredient.map(withGetOffersPartnerInput) : ingredient;
       const linkStart = productLinkStartTool();
       const purchases = linkStart ? [prepareTool(), linkStart]
-        : orchestratedPurchaseToolEnabled(process.env) ? [{ ...START_PURCHASE_TOOL_DEFINITION }] : [];
+        : orchestratedPurchaseToolEnabled(process.env) ? [{ ...startPurchaseToolDefinition() }] : [];
       if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
       if (readEnabled(orchestratedPurchase?.createClient)) purchases.push(readTool);
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
@@ -1486,7 +1487,7 @@ const BASKET_REFUSAL_COPY = Object.freeze({
 });
 
 // Resolve flags on every listing and validation. Imports can precede configuration.
-const linkStartTool = () => withProductLinks(START_PURCHASE_TOOL_DEFINITION, guestBrowserGatewayOn());
+const linkStartTool = () => withProductLinks(startPurchaseToolDefinition(), guestBrowserGatewayOn());
 const hostedLinkStartTool = () => withHostedShipping(linkStartTool());
 
 // The hold below, ONLY while the product-link path is on (productLinkPurchaseEnabled: AGENT_PURCHASE_LINK_ENABLED and
@@ -2748,6 +2749,15 @@ export function toToolError(error) {
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "seller_excluded") {
       body.message = "This seller is not available through Pivota, so this call opened nothing.";
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; do not retry this seller, offer the buyer another seller";
+    }
+    // The backend decides this after its key lookup and before any write (routes/agent_commerce_reap.py
+    // `_payment_method_refusal`): the same "check first" hedge. The methods are its own list, never a partner's name.
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "payment_method_not_available") {
+      const methods = Array.isArray(error.detail.payment_methods) ? error.detail.payment_methods : [];
+      if (methods.length > 0) body.detail.payment_methods = methods.map((method) => ({ ...method }));
+      body.message = "This purchase can't be paid that way right now, so this call opened nothing.";
+      body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise tell the buyer"
+        + (methods.length > 0 ? " and offer the ways to pay in detail.payment_methods; only if they choose one, start again with it and a new idempotency_key" : ": no other way to pay is available here");
     }
     // The starter caps (pivota-backend starter_caps.py; agentPurchaseCreateClient.js DAILY_LIMIT_REFUSAL): a newly approved
     // agent's daily orders or spend, across all its buyers, are used up. Raised after the key lookup and its replay, so

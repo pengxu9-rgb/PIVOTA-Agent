@@ -12,7 +12,7 @@
     ],
     "limit": 20000,
     "sampleLimit": 10,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave74_oiluj_byra_source_gap_probe_20260530/readiness_before_source_probe/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave74_oiluj_byra_source_gap_probe_20260530/readiness_before_source_probe/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": false,

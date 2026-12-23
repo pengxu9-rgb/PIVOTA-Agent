@@ -4,7 +4,7 @@ Generated: 2026-05-25T05:32:00.469Z
 
 Scope: active external seeds, market=US, domain=lovemasami.com, include_attached=true, limit=100
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave13_direct_pdp_recovery_20260525/readiness_after_product_intel_apply
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave13_direct_pdp_recovery_20260525/readiness_after_product_intel_apply
 
 ## Executive Numbers
 

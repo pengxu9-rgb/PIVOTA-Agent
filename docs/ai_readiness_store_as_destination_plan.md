@@ -5,9 +5,9 @@ does it route the buyer to YOUR store? R0-R2 stopped the mis-attribution + refra
 words; R3 measures the thing that matters. For review before building. 2026-06-18._
 
 ## North-star
-A D2C brand wins by being **recommended**. A retailer (Chydan) wins by being the
-**AI-routed buying destination** — when a shopper asks an AI to buy a product Chydan
-carries, the AI sends them to Chydan (or Chydan's Pivota canonical PDP), not to Amazon,
+A D2C brand wins by being **recommended**. A retailer (Northwind) wins by being the
+**AI-routed buying destination** — when a shopper asks an AI to buy a product Northwind
+carries, the AI sends them to Northwind (or Northwind's Pivota canonical PDP), not to Amazon,
 the brand's own site, or another retailer. R3 measures **store-as-destination rate** and
 names **who AI routes buyers to instead** — honestly, from real probe data.
 
@@ -15,7 +15,7 @@ names **who AI routes buyers to instead** — honestly, from real probe data.
 For **buyer-destination queries** on the products the merchant carries — the navigational
 / purchase-intent axis ("where can I buy X", "shop X online", "buy X") — compute:
 - **store_as_destination_rate** = of those queries, the share where the AI's answer cites
-  the merchant's STORE as a place to buy: `merchant_host` (chydan.com) OR the product's
+  the merchant's STORE as a place to buy: `merchant_host` (northwind.example) OR the product's
   **Pivota canonical PDP** (`agent.pivota.cc/products/sig_*`).
 - **routed_to_instead** = the retailer/destination hosts AI cited where the store was NOT
   among them (amazon.com, the brand's own site, iherb.com, …) — ranked by frequency.
@@ -29,7 +29,7 @@ buy-path. (NOT the resold brand's site — that's the brand's destination, not t
   ("where to buy", "shop", "buy online") in the per-SKU query generator.
 - **Cited-host extraction already exists** (`extract_cited_hosts`, the authority_map /
   `host_attribution_summary` cited hosts per query, with the cited-vs-retrieved discipline).
-- **The store identity is known** — `merchant_host` (chydan.com); and the retailer-aware
+- **The store identity is known** — `merchant_host` (northwind.example); and the retailer-aware
   identity (R1) already excludes resold brands.
 - **The Pivota canonical PDP is known per SKU** — `agent.pivota.cc/products/sig_*` (the
   product's `canonical_url` / `pivota_signature_id`), plus its indexing-arc state.
@@ -64,7 +64,7 @@ retailer's win loop. Ties to [[pivota-frontier-citation-architecture]].
 - A reseller audit shows: *store_as_destination_rate* (e.g. "AI routes buyers to your store on
   1 of 8 buy-intent queries"), and *routed_to_instead* (amazon.com, ownist.com, iherb.com…),
   with the action = get your Pivota canonical PDP indexed/cited so AI routes the buy to you.
-- Verified live on a fresh Chydan audit: is chydan.com / its Pivota PDP cited for "where to buy
+- Verified live on a fresh Northwind audit: is northwind.example / its Pivota PDP cited for "where to buy
   {product}"? The number + the competing destinations are real.
 
 ## Build slices (after sign-off)

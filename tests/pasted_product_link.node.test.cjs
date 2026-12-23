@@ -376,12 +376,70 @@ test('a hosted agent gets the same links with proof of Shopify, and never an add
     assert.equal((await call('prepare_purchase', { ...base, product_url: at(link) })).selection.variant_id, '7', link);
   }
   state.calls.length = 0;
-  for (const link of ['/products/basket-tote', '/products/basket-tote?variant=7', '/collections/basket-bags/products/glow-serum?variant=7']) {
+  for (const link of ['/products/cart-add', '/products/order-1234', '/products/checkout-now?variant=7', '/products/basket', '/collections/orders/products/glow-serum?variant=7']) {
     const refusal = await error('prepare_purchase', { ...base, product_url: at(link) });
     assert.equal(refusal.code, 'INVALID_ARGUMENTS', link);
     assert.ok(refusal.message.includes(linkMessage('link_unsupported_path').slice(0, -1)), link);
   }
   assert.deepEqual(state.calls, []);
+});
+
+test('a product whose name holds a word like basket or order is listed, prepared, read and started', async t => {
+  const { state, call } = await fixture(t);
+  const options = { ...base, market: 'US', currency: 'USD', product_name: 'Tote', variants: listing().variants };
+  delete options.market_country;
+  const start = { ...base, idempotency_key: 'fixture-attempt-001', expected_unit_price_minor: 1234, expected_currency: 'USD', customer_email: 'buyer@example.test',
+    consent_version: 'terms-1', variant_id: '7', shipping_address: { name: 'Example Buyer', phone: '+15550100', address_line1: '1 Example St', city: 'Example', country: 'US' } };
+  delete start.market_country;
+  for (const handle of ['basket-tote', 'order-book', 'login-tee', 'order-of-the-phoenix', 'my-account-book']) {
+    const url = 'https://shop.example/products/' + handle;
+    for (const hosted of [false, true]) {
+      state.hosted = hosted;
+      state.reply = [200, { execution_rail: 'a2a', options }];
+      assert.equal((await call('prepare_purchase', { ...base, product_url: url })).status, 'selection_required', handle);
+      state.reply = [200, { ...chosen({ product_key: 'shopify_live:v1:abc' }), ...(hosted ? consent : {}) }];
+      const picked = await call('prepare_purchase', { ...base, product_url: 'https://shop.example/collections/basket-bags/products/' + handle, variant_id: '7' });
+      assert.equal(picked.selection.variant_id, '7', handle);
+    }
+    state.hosted = false;
+    state.calls.length = 0;
+    state.reply = [202, { purchase_id: 'pp_' + 'a'.repeat(32), status: 'created' }];
+    await call('start_purchase', { ...start, product_url: url }).catch(() => {});
+    assert.equal(state.calls[0]?.product_url, url, handle);
+    state.calls.length = 0;
+    state.reply = refusedByStore('out_of_stock');
+    await call('read_storefront_product', { product_url: url, market_country: 'US' });
+    assert.deepEqual([state.calls.length, state.calls[0]?.product_url], [1, url], handle);
+  }
+});
+
+test('a read refuses a name made only of action words with advice, and nothing is sent', async t => {
+  const { state, call } = await fixture(t);
+  for (const handle of ['auth-now', 'carts-add', 'graphql-123', 'cart-add', 'order-1234', 'addtocart', 'addto-cart', 'Basket-Tote', 'basket']) {
+    const out = await call('read_storefront_product', { product_url: 'https://shop.example/products/' + handle, market_country: 'US' });
+    assert.deepEqual([out.readable, out.reason], [false, 'link_unsupported_path'], handle);
+  }
+  assert.equal((await call('read_storefront_product', { product_url: 'https://shop.example/Products/lip-tote', market_country: 'US' })).reason, 'link_unsupported_path');
+  assert.deepEqual(state.calls, []);
+});
+
+test('a store whose product address ends in a slash is asked for it once more, and only with an exact variant', async t => {
+  const { state, call, error } = await fixture(t);
+  const slash = PDP + '/';
+  for (const [query, extra] of [['?gad_source=1', { variant_id: '7' }], ['?variant=7&gad_source=1', {}]]) {
+    state.calls.length = 0;
+    state.reply = c => (c.product_url === slash ? [200, chosen({ product_key: 'storefront_live:v1:abc' })] : refusedByStore('product_url_mismatch'));
+    assert.equal((await call('prepare_purchase', { ...base, ...extra, product_url: slash + query })).product_url, slash, query);
+    assert.deepEqual(state.calls.map(c => c.product_url), [PDP, slash], query);
+  }
+  // Any other answer stands, a field that only Shopify may drop needs its proof, and there is never a third request.
+  for (const [query, reply, calls] of [['?variant=7&gad_source=1', refusedByStore('out_of_stock'), 1], ['?variant=7&gad_source=1', refusedByStore('product_url_mismatch'), 2],
+    ['?variant=7&country=US', refusedByStore('product_url_mismatch'), 1], ['?gad_source=1', refusedByStore('product_url_mismatch'), 1]]) {
+    state.calls.length = 0;
+    state.reply = reply;
+    await error('prepare_purchase', { ...base, product_url: slash + query });
+    assert.equal(state.calls.length, calls, query);
+  }
 });
 
 test('a slash at the end of a Shopify product address does not reach the store with a field that is new here', async t => {

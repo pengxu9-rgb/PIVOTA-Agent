@@ -55,4 +55,4 @@ Generated: 2026-05-24T05:10:24.147Z
 
 ## Artifact Root
 
-/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5
+~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5
