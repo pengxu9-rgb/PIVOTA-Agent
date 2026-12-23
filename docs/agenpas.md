@@ -267,7 +267,11 @@ always says what it is:
 - Before the backend has a quoted total it is the item price only, labelled "Item price" ("Price for N items" above
   one), with "Shipping and tax are not in this price." under it ("Shipping and tax are not included." on an
   approval step that has no quoted total, where "before you approve" would be wrong). It is never called a total,
-  and on a phone the small panel above the address form keeps both the label and that line.
+  and on a phone the short summary above the step keeps both the label and that line.
+- **The buyer's action comes first** (owner, 2026-12-23). On a phone the order's panel is full only where the buyer decides on the
+  amount (approve, choose a card, Shop Pay's review), while it is confirmed or placed, and once it was charged. On the
+  address, card and Shop sign-in steps, while a secure page is open, and on a stopped or held purchase it is a short
+  summary (`summary-line`): the store, the item and the amount with its label. What the buyer can do while waiting is in the bar.
 - Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
   the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
 - A placed order shows "Total charged" when the total could be read.
@@ -352,8 +356,11 @@ consent, a holder of the link with a script of its own (the agent holds the link
 checks and the passkey on the partner's page are the rest. A pick that is no longer on the list is dropped with "Your
 saved cards changed", never replaced silently by another card.
 
-**Add a new card** (the backend's migration 301): the picker's last option. The card row then reads "A new card ·
-You'll add it on the secure page" and the button "Add card", which posts exactly `{"new_card": true}`
+**Add a new card** (the backend's migration 301): the picker's last option, which goes straight on from the list (owner,
+2026-12-23): its button there, "Add a new card", posts exactly `{"new_card": true}`. While the approval terms are still to
+accept they are in the list's bar with "Agree and add card" (the backend ends a purchase that has a new card and no approval
+terms). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
+reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The
