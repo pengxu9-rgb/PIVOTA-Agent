@@ -355,7 +355,7 @@ function validVariantPage(page, selected, storefrontPath = null) {
   if (storefrontPath && (!Array.isArray(page) || (page.length === 1 ? page[0]?.available !== true
     : storefront.isSharedProductPage(storefrontPath)
       || !page.every(v => typeof v?.variant_title === "string" && v.options?.length > 0)
-      || new Set(page.map(v => v.variant_title)).size !== page.length))) return false;
+      || new Set(page.map(v => JSON.stringify([v.variant_title, v.options]))).size !== page.length))) return false;
   return validOptions(page, selected, id => (storefrontPath
     ? storefront.isStorefrontSelection(storefrontPath, id) : storefront.NATIVE_ID.test(id)));
 }

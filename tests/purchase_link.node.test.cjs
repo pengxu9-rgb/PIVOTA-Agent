@@ -1701,7 +1701,7 @@ test("a store page's own options are listed for the buyer, and the pick is check
     'nothing to buy': [{ ...one, available: false }, three],
     'an option without a title': [one, { ...two, variant_title: null }],
     'an option without its choices': [one, { ...two, options: [] }],
-    'two options with one title': [one, { ...two, variant_title: one.variant_title }],
+    'two options that read the same': [one, { ...one, variant_id: two.variant_id, unit_price_minor: 2950 }],
     'one ID twice': [one, { ...two, variant_id: one.variant_id }],
     'another currency': [one, { ...two, currency: 'CAD' }],
     'no price': [one, { ...two, unit_price_minor: 0 }],
@@ -1712,6 +1712,9 @@ test("a store page's own options are listed for the buyer, and the pick is check
     answer(list);
     assert.equal((await error('prepare_purchase', { product_url: url })).code, 'MERCHANT_UNAVAILABLE', why);
   }
+  // "A / B" with "C" reads like "A" with "B / C" in a title. The choices tell them apart.
+  answer([variant('21', 'A / B', 'C', 2400), variant('22', 'A', 'B / C', 2400)]);
+  assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 2);
   // Only Shopify lists options on Shopify's own route.
   answer([{ ...one, variant_title: null, options: [] }, two], { storefront_page: true });
   assert.equal((await error('prepare_purchase', { product_url: 'https://' + merchant_domain + '/products/canvas-tote' })).code,
