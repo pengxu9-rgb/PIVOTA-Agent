@@ -16895,7 +16895,16 @@ const namedKindQuery = (time) => async (sql, params) => {
   const { queryWithBudget } = dbModuleForLaneDeadlines;
   return typeof queryWithBudget === 'function' ? queryWithBudget(sql, params, { timeoutMs, stopOnServer: true }) : query(sql, params);
 };
+// What the kind cost one request, for its log line: milliseconds and counts, never the search, added up over its lanes. `read_wait_ms` is
+// how long the second read kept the search waiting after today's reads were done. Nothing is noted while the switch is off.
+const noteNamedKindCost = (cost) => {
+  const stages = INVOKE_FPM_STAGE_CONTEXT.getStore();
+  if (!stages) return;
+  const total = (stages.named_kind ||= { lookups: 0, lookup_ms: 0, reads: 0, read_ms: 0, read_wait_ms: 0, rows: 0, given_up: 0 });
+  for (const [key, value] of Object.entries(cost)) total[key] += value;
+};
 async function findNamedKindInTime(args) {
+  const startedAt = Date.now();
   // Outside the limit: this check is shared by every search, and one that is cut short turns stored names off for ten minutes.
   if (!(await searchNamedKind.namedKindReady(query))) return null;
   const time = INVOKE_NAMED_KIND_CONTEXT.getStore() || {};
@@ -16904,14 +16913,17 @@ async function findNamedKindInTime(args) {
   if (leftMs <= 0) return null;
   // The lookup has its own second, whatever this search has left: others ask for the same words and wait for the same lookup.
   const lookupTime = { until: Date.now() + _namedKindMs };
+  let givenUp = 0;
   const kind = await withStageBudget(
     searchNamedKind.rememberedKind({ ...args, query: namedKindQuery(lookupTime) }, (lookup) => withStageBudget(lookup(), _namedKindMs, 'named_kind_lookup')), leftMs, 'named_kind_lookup',
   ).catch((err) => {
     logger.warn({ err: err?.message || String(err) }, 'named kind lookup given up');
+    givenUp = 1;
     // Not once more in a later lane of this request.
     time.until = 0;
     return null;
   });
+  noteNamedKindCost({ lookups: 1, lookup_ms: Date.now() - startedAt, given_up: givenUp });
   return kind && { ...kind, time };
 }
 
@@ -24467,11 +24479,15 @@ async function searchBeautyExternalSeedProductsMainline({
     ...canonicalRowsArgs, query: queryText, categoryPathPrefix: null, categoryMode: null, brandFilter: null, namedKind, limit: searchNamedKind.READ_DEPTH,
     deps: { query: namedKindQuery(namedKind.time) },
   };
+  const namedKindStartedAt = Date.now();
+  let namedKindGivenUp = 0;
+  let namedKindReadMs = 0;
   const namedKindRowsPromise = !namedKind ? Promise.resolve([])
     : withStageBudget(fetchCanonicalChainRows(namedKindArgs), namedKind.time.until - Date.now(), 'named_kind_read').catch((err) => {
       logger.warn({ err: err?.message || String(err) }, 'named kind read given up');
+      namedKindGivenUp = 1;
       return [];
-    });
+    }).finally(() => { namedKindReadMs = Date.now() - namedKindStartedAt; });
   const readSeeds = () => queryBeautyExternalSeedRowsFast({
       market,
       markets,
@@ -24489,7 +24505,9 @@ async function searchBeautyExternalSeedProductsMainline({
     seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
     canonicalRowsPromise,
   ]);
+  const namedKindWaitedFrom = Date.now();
   const namedKindRows = await namedKindRowsPromise;
+  if (namedKind) noteNamedKindCost({ reads: 1, read_ms: namedKindReadMs, read_wait_ms: Date.now() - namedKindWaitedFrom, rows: namedKindRows.length, given_up: namedKindGivenUp });
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
@@ -45172,6 +45190,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           ? {
               fpm_stage_breakdown: fpmStageBreakdown,
               ...(fpmStageBreakdown.recall ? { fpm_parallel_reads: fpmStageBreakdown.recall } : {}),
+              ...(fpmStageBreakdown.named_kind ? { fpm_named_kind: fpmStageBreakdown.named_kind } : {}),
               fpm_stage_total_ms: fpmStageBreakdown.reduce(
                 (sum, entry) => sum + Math.max(0, Number(entry?.latency_ms || 0) || 0),
                 0,

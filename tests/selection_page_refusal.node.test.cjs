@@ -87,6 +87,33 @@ test('a purchase of the item already in progress: the page never asks the buyer 
   assert.doesNotMatch(words, /choose|charged/i);
 });
 
+const WORDS = {
+  store_check_rate_limited: "We can't check this store again just yet. Please try that option again in about 10 minutes.",
+  amount_over_limit: 'That option costs more than checkout can take right now. Choose another.',
+};
+for (const [reason, words] of Object.entries(WORDS)) {
+  test(`${reason}: the buyer reads the reason, whichever step was refused and whatever the page still shows`, async () => {
+    // A refused approval, then a refused pick with nothing held.
+    assert.equal(await approveAnswering(refusedFor(reason)), words);
+    assert.equal(await approveAnswering({ ...refusedFor(reason), review_required: false }), words);
+    // A refused pick while another option's checked offer is held: the page shows that one, so the words say "that".
+    const held = selection({ refused: { variant_id: '102', reason } });
+    assert.equal(await approveAnswering(held), words);
+    // The held offer has run out meanwhile: the reason still shows.
+    assert.equal(await approveAnswering({ ...held, state: 'choose_variant', expired_offer: true }), words);
+  });
+}
+
+test('an offer that ran out is told as such, unless the buyer just asked about another option', async () => {
+  const expired = selection({ state: 'choose_variant', expired_offer: true });
+  const words = 'Your offer expired. Recheck it before continuing.';
+  assert.equal(await approveAnswering(expired), words);
+  // The approval itself was refused because the offer ran out.
+  assert.equal(await approveAnswering({ ...expired, refused: { reason: 'quote_expired' } }), words);
+  assert.equal(await approveAnswering({ ...expired, refused: { variant_id: '102', reason: 'row_variant_unverified' } }),
+    'That option is not available through checkout right now. Choose another.');
+});
+
 test('any other refused approval keeps its words', async () => {
   assert.equal(await approveAnswering(refusedFor('row_variant_unverified')), 'Checkout could not open that option. Please choose again.');
 });
