@@ -6,7 +6,8 @@
  * hand-written steps in .github/workflows set it. The jest shards collect the files too, without a database, so
  * a file nobody named reports "skipped" and the PR stays green. Twelve files had never run in CI this way.
  *
- * THE FIX: add the file to a step of the canonical-main-postgres job in .github/workflows/pr-full-jest.yml.
+ * THE FIX: add the file to a step of one of the two PostgreSQL jobs in .github/workflows/pr-full-jest.yml
+ * (canonical-main-postgres or search-offers-postgres), the shorter one if it does not belong to a step there.
  */
 
 const fs = require('fs');

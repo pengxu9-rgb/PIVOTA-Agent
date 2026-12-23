@@ -272,6 +272,9 @@ jobs:
             --workerIdleMemoryLimit=768MB \
             --shard=${{ matrix.shard }}/8
 
+  # The PostgreSQL files run in two jobs side by side, each with its own server: as one job they took 12 of its
+  # 15 minutes (2026-12-23). Each half is about 6 minutes of tests; add a file to the shorter one.
+  # CI Entrypoint waits for each job by its `name:`, so keep both names fixed and different.
   canonical-main-postgres:
     name: Canonical main SQL + HTTP (PostgreSQL)
     runs-on: ubuntu-latest
@@ -309,14 +312,52 @@ jobs:
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
         run: npx jest --watchman=false --runInBand tests/scripts/relationship_graph_evidence_postgres.test.js tests/integration/relationship_graph_target_recall_postgres.test.js tests/integration/relationship_graph_freshness_postgres.test.js tests/integration/relationship_graph_kb_document_identity_postgres.test.js tests/integration/relationship_graph_review_uncovered_first_postgres.test.js
-      - name: Check open discovery limits, leases and catalog
-        env:
-          CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
-        run: npx jest --watchman=false --runInBand tests/integration/open_discovery_limits_postgres.test.js tests/integration/open_discovery_catalog_postgres.test.js
       - name: Check relgraph catalog serving gate SQL (generation, review queue, serving read)
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
         run: npx jest --watchman=false --runInBand tests/integration/relationship_graph_catalog_serving_gate_postgres.test.js
+      - name: Execute canonical primary SQL through HTTP without rescue
+        # Each file that boots src/server.js keeps ~400-600 MB alive across files in one --runInBand process (jest's
+        # module registry holds the previous server graph), so the 35 files outgrow Node 20's ~2 GB default heap.
+        # At 4096 the peak retained heap was ~3.6 GB, so 6144 leaves room; what holds the graph is a separate follow-up.
+        env:
+          NODE_OPTIONS: "--max-old-space-size=6144"
+          CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
+        run: npx jest --watchman=false --runInBand tests/integration/find_products_multi_main_catalog_postgres.test.js tests/integration/canonical_brand_browse_domain_postgres.test.js tests/integration/find_products_multi_offer_scope_postgres.test.js tests/integration/canonical_offer_availability_postgres.test.js tests/integration/canonical_served_price_as_of_postgres.test.js tests/integration/find_products_multi_seed_offer_scope_postgres.test.js tests/integration/find_products_multi_prod_flags_bind_types_postgres.test.js tests/integration/catalog_entity_group_offer_count_postgres.test.js tests/integration/catalog_entity_group_membership_postgres.test.js tests/integration/catalog_entity_group_subject_batch_postgres.test.js tests/integration/discovery_brand_seed_scan_postgres.test.js tests/integration/discovery_canonical_history_primary_postgres.test.js tests/integration/discovery_canonical_brand_query_postgres.test.js tests/integration/canonical_pdp_current_own_money_postgres.test.js tests/integration/external_seed_brand_fastpath_postgres.test.js tests/integration/aurora_activity_keyset_postgres.test.js tests/integration/relationship_graph_ref_resolution_postgres.test.js tests/integration/pdp_route_id_existence_postgres.test.js tests/integration/referral_content_key_resolution_postgres.test.js tests/integration/relationship_graph_offer_prices_postgres.test.js tests/integration/canonical_brand_match_postgres.test.js tests/integration/search_name_evidence_admission_postgres.test.js tests/integration/search_name_evidence_acceptance_postgres.test.js tests/integration/search_name_evidence_index_path_postgres.test.js tests/integration/search_name_evidence_carrier_trgm_postgres.test.js tests/integration/find_products_multi_buyer_market_postgres.test.js tests/integration/canonical_candidate_key_prefilter_postgres.test.js tests/integration/canonical_single_payload_read_postgres.test.js tests/integration/repair_retailer_official_domain_postgres.test.js tests/integration/seed_reader_serving_currency_postgres.test.js tests/integration/search_lash_category_route_postgres.test.js tests/integration/aurora_otp_start_atomic_postgres.test.js tests/scripts/relationship_graph_truth_postgres.test.js tests/scripts/relationship_graph_uncovered_postgres.test.js tests/integration/crawl_fresh_row_price_read_postgres.test.js
+
+  search-offers-postgres:
+    name: Search, offers and limits SQL (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: gateway_review
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: gateway_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway_review -d gateway_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - name: Install
+        run: |
+          for attempt in 1 2 3; do
+            if npm ci; then exit 0; fi
+            sleep $((attempt * 15))
+          done
+          exit 1
+      - name: Check open discovery limits, leases and catalog
+        env:
+          CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
+        run: npx jest --watchman=false --runInBand tests/integration/open_discovery_limits_postgres.test.js tests/integration/open_discovery_catalog_postgres.test.js
       - name: Check federated search exclusions and affiliate grants
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
@@ -337,17 +378,14 @@ jobs:
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
         run: NODE_OPTIONS=--require=./tests/_support/netGuard.cjs node --test tests/integration/mcp_tool_call_rollup_postgres.node.test.cjs
-      - name: Execute canonical primary SQL through HTTP without rescue
-        # Each file that boots src/server.js keeps ~400-600 MB alive across files in one --runInBand process (jest's
-        # module registry holds the previous server graph), so the 36 files outgrow Node 20's ~2 GB default heap.
-        # At 4096 the peak retained heap was ~3.6 GB, so 6144 leaves room; what holds the graph is a separate follow-up.
+      - name: Check the narrow rank statement returns exactly the wide statement's rows
+        # The slowest file by far (about 2 minutes), so it runs in the job without the other long canonical files.
         env:
-          NODE_OPTIONS: "--max-old-space-size=6144"
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
-        run: npx jest --watchman=false --runInBand tests/integration/find_products_multi_main_catalog_postgres.test.js tests/integration/canonical_brand_browse_domain_postgres.test.js tests/integration/find_products_multi_offer_scope_postgres.test.js tests/integration/canonical_offer_availability_postgres.test.js tests/integration/canonical_served_price_as_of_postgres.test.js tests/integration/find_products_multi_seed_offer_scope_postgres.test.js tests/integration/find_products_multi_prod_flags_bind_types_postgres.test.js tests/integration/catalog_entity_group_offer_count_postgres.test.js tests/integration/catalog_entity_group_membership_postgres.test.js tests/integration/catalog_entity_group_subject_batch_postgres.test.js tests/integration/discovery_brand_seed_scan_postgres.test.js tests/integration/discovery_canonical_history_primary_postgres.test.js tests/integration/discovery_canonical_brand_query_postgres.test.js tests/integration/canonical_pdp_current_own_money_postgres.test.js tests/integration/external_seed_brand_fastpath_postgres.test.js tests/integration/aurora_activity_keyset_postgres.test.js tests/integration/relationship_graph_ref_resolution_postgres.test.js tests/integration/pdp_route_id_existence_postgres.test.js tests/integration/referral_content_key_resolution_postgres.test.js tests/integration/relationship_graph_offer_prices_postgres.test.js tests/integration/canonical_brand_match_postgres.test.js tests/integration/search_name_evidence_admission_postgres.test.js tests/integration/search_name_evidence_acceptance_postgres.test.js tests/integration/search_name_evidence_index_path_postgres.test.js tests/integration/search_name_evidence_carrier_trgm_postgres.test.js tests/integration/find_products_multi_buyer_market_postgres.test.js tests/integration/canonical_candidate_key_prefilter_postgres.test.js tests/integration/canonical_single_payload_read_postgres.test.js tests/integration/canonical_narrow_rank_postgres.test.js tests/integration/repair_retailer_official_domain_postgres.test.js tests/integration/seed_reader_serving_currency_postgres.test.js tests/integration/search_lash_category_route_postgres.test.js tests/integration/aurora_otp_start_atomic_postgres.test.js tests/scripts/relationship_graph_truth_postgres.test.js tests/scripts/relationship_graph_uncovered_postgres.test.js tests/integration/crawl_fresh_row_price_read_postgres.test.js
+        run: npx jest --watchman=false --runInBand tests/integration/canonical_narrow_rank_postgres.test.js
       - name: Check buyer-market offers, seed currency, seed ids and the setting-spray route
-        # Its own process, not the step above: several of these files boot src/server.js too, and that step
-        # already needs a 6 GB heap. These eight peak at about 1.1 GB.
+        # Its own process: several of these files boot src/server.js, which stays in memory across files (see the
+        # canonical step in the job above). These eight peak at about 1.1 GB, inside the default heap.
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
         run: npx jest --watchman=false --runInBand tests/integration/buyer_market_offer_scope_postgres.test.js tests/integration/canonical_seed_projected_offer_currency_postgres.test.js tests/integration/creator_apparel_seed_currency_postgres.test.js tests/integration/discovery_seed_currency_postgres.test.js tests/integration/ingredient_seed_currency_postgres.test.js tests/integration/legacy_seed_drop_matches_detail_gate_postgres.test.js tests/integration/partner_door_group_member_signature_postgres.test.js tests/integration/search_setting_spray_category_route_postgres.test.js
