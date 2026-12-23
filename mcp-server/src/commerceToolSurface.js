@@ -55,7 +55,7 @@ import {
 import orderTracking from "../../src/services/orderTracking.js";
 import { deriveUserRef } from "../auth/userRef.js";
 import {
-  CREATE_PRODUCT_SELECTION, OPEN_IN_BROWSER_SENTENCE, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
+  CREATE_PRODUCT_SELECTION, OPEN_IN_BROWSER_SENTENCE, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionTool, productSelectionToolEnabled, withBuyerUrl,
 } from "./productSelectionTool.js";
 import { ADD_DELIVERY_DETAILS, ADD_DELIVERY_DETAILS_TOOL, addDeliveryDetails, checkedDeliveryDetails, deliveryDetailsRefusalWire } from "./deliveryDetailsTool.js";
 import { BASKET_TOOL, CREATE_BASKET, basketToolEnabled, createBasket, withBasketUrl } from "./basketTool.js";
@@ -1427,7 +1427,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const purchases = linkStart ? [prepareTool(), linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...startPurchaseToolDefinition() }] : [];
       if (chatDeliveryEnabled()) purchases.push({ ...ADD_DELIVERY_DETAILS_TOOL });
-      if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
+      if (linkStart && productSelectionEnabled()) purchases.push({ ...productSelectionTool() });
       if (readEnabled(orchestratedPurchase?.createClient)) purchases.push(readTool);
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
       if (recentOrdersEnabled()) purchases.push(recentOrdersTool);

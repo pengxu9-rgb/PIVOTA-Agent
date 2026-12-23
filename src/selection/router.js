@@ -43,6 +43,12 @@
  *   pick: `door_read`), and what the store said goes to the backend, which decides what it proves. A door that says
  *   nothing sends nothing: the call is the call it was. Off, no door is asked.
  *
+ * THE CHAT (AGENT_SELECTION_CHAT_CHOICE_ENABLED, read per call; default off). An option the buyer named in the chat is on
+ *   the row as `data.chosen_in_chat` beside its suggested variant, until a pick or a quote here. On, the view says so
+ *   (`chosen_in_chat`): the page opens on that option and asks for its price at once, and reads again when the buyer comes
+ *   back to it from the chat. It never approves: that stays the buyer's one tap. A row the backend closed because the chat
+ *   opened the purchase (`data.closed_by`) says so whatever the switch says.
+ *
  * LOGS. Event, action, outcome, reason code. Never a token, a selection id, a URL or a body.
  */
 
@@ -398,7 +404,9 @@ function createSelectionRouter(deps = {}) {
     if (!pickable) photoUrls.delete(row.selection_id); // nothing left to choose: no photos either
     if (row.phase === 'started') return checkoutLink(live(row), claims);
     if (row.phase === 'starting') return { state: 'check_status', version: row.version };
-    if (row.phase === 'closed') return { state: 'closed' };
+    if (row.phase === 'closed') {
+      return { state: 'closed', ...(isPlainObject(row.data) && row.data.closed_by === 'chat' ? { closed_by: 'chat' } : {}) };
+    }
     if (Math.floor(now() / 1000) >= row.expires_at) return { state: 'expired' };
     const { product, eligible } = await storeRead(row, claims.agentId);
     const picks = isPlainObject(row.data) && Array.isArray(row.data.picks) ? row.data.picks : null;
@@ -412,6 +420,10 @@ function createSelectionRouter(deps = {}) {
     const common = {
       version: row.version, name: product.name, merchant: row.merchant_domain, model: product.model, picks,
       suggested: row.suggested_variant_id || null,
+      ...(config.chatChoiceEnabled(envOf())
+        // A quote keeps the row's other data: from then on the page's own word (the option it priced) counts.
+        ? { chosen_in_chat: Boolean(row.suggested_variant_id) && isPlainObject(row.data)
+          && row.data.chosen_in_chat === true && !row.data.quote } : {}),
       photos: canShow,
       product_photo: canShow ? photoKey(photos.product) : null,
       choices: product.choices.map(({ id, title, available, amount }) => ({
