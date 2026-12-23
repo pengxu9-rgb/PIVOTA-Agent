@@ -127,10 +127,61 @@ test('nothing for a brand, an exact product, or a search that is no shopping', a
 test('a lookup that fails is no kind', async () => {
   const { query } = catalog();
   const broken = async (sql, params) => { if (!sql.includes(probe.FUNCTION_NAME)) throw new Error('canceling statement'); return query(sql, params); };
-  assert.equal(await kinds.findNamedKind({ queryText: 'hand cream', contract: contractOf('hand cream'), query: broken }), null);
+  const search = { queryText: 'hand cream', contract: contractOf('hand cream'), beautyWords: true, query: broken };
+  await assert.rejects(kinds.findNamedKind(search), /canceling statement/);
+  await assert.rejects(kinds.rememberedKind(search, (lookup) => lookup()), /canceling statement/);
   probe._resetForTest();
   const mismatch = async () => ({ rows: [{ n: probe.SAMPLES.length, same: 0 }] });
   assert.equal(await kinds.findNamedKind({ queryText: 'hand cream', contract: contractOf('hand cream'), query: mismatch }), null);
+});
+
+test('what the lookup said is remembered for five minutes, and five seconds when it was given up', async () => {
+  const { query } = catalog();
+  let asked = 0;
+  let broken = false;
+  const limited = async (lookup) => { asked += 1; if (broken) throw new Error('over the time'); return lookup(); };
+  const ask = (queryText = 'hand cream', extra = {}) => kinds.rememberedKind({ queryText, contract: contractOf(queryText), beautyWords: true, query, ...extra }, limited);
+  const same = contractOf('hand cream');
+  const realNow = Date.now;
+  let later = 0;
+  Date.now = () => realNow() + later;
+  try {
+    kinds._forgetForTest();
+    assert.equal((await ask()).phrase, 'hand cream');
+    broken = true;
+    later += 299000;
+    assert.equal((await ask()).phrase, 'hand cream');
+    assert.equal((await ask('hand cream', { contract: { ...same, hard_constraints: { ...same.hard_constraints, market: 'CA' } } })).phrase, 'hand cream');
+    assert.equal(asked, 1);
+    broken = false;
+    later += 2000;
+    assert.equal((await ask()).phrase, 'hand cream');
+    assert.equal(asked, 2);
+
+    // No kind is an answer as well.
+    assert.deepEqual([await ask('cream'), await ask('cream'), asked], [null, null, 3]);
+
+    broken = true;
+    await assert.rejects(ask('body butter'), /over the time/);
+    broken = false;
+    later += 4000;
+    await assert.rejects(ask('body butter'), /over the time/);
+    assert.equal(asked, 4);
+    later += 2000;
+    assert.deepEqual([(await ask('body butter')).phrase, asked], ['body butter', 5]);
+
+    // At the same time.
+    const both = await Promise.all([ask('day cream without spf'), ask('day cream without spf')]);
+    assert.deepEqual([both[0]?.phrase, both[1]?.phrase, asked], ['day cream', 'day cream', 6]);
+
+    // Read another way, the same words are another question.
+    kinds._forgetForTest();
+    asked = 0;
+    for (const extra of [{}, { beautyWords: false }, { contract: { ...same, target_domain: 'other' } }, { contract: { ...same, query_class: 'other' } },
+      { contract: { ...same, hard_constraints: null } }, { contract: { ...same, query_understanding: { hard_negatives: { non_merchandise_query: true } } } }]) await ask('hand cream', extra);
+    await ask('makeup brush');
+    assert.equal(asked, 7);
+  } finally { Date.now = realNow; kinds._forgetForTest(); }
 });
 
 test('the parts of a search', () => {

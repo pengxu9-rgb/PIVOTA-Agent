@@ -491,6 +491,7 @@ function normalizeLocalTimeoutMs(value) {
 
 const DB_BUDGET_ACQUIRE_TIMEOUT = 'DB_BUDGET_ACQUIRE_TIMEOUT';
 const DB_BUDGET_QUERY_TIMEOUT = 'DB_BUDGET_QUERY_TIMEOUT';
+const STOP_ON_SERVER_GRACE_MS = 250;
 
 function buildBudgetTimeoutError(code, { budgetMs, waitedMs }) {
   const err = new Error(
@@ -699,13 +700,25 @@ async function queryWithBudget(text, params, options = {}) {
 
   let queryPromise = null;
   let destroyed = false;
+  // options.stopOnServer: the server ends the statement itself when the budget is over. Without it, giving up only drops the
+  // connection, and unless client_connection_check_interval is on the statement runs on there until `statement_timeout` (30s). The
+  // connection stays usable. Costs one more round trip, before the statement; the one after it is not waited for. When the first one
+  // is slow, the statement can run on past the budget by as long as that took: a caller with a deadline of its own keeps that too.
+  const stopOnServer = options.stopOnServer === true;
   try {
+    let statementMs = remainingMs;
+    if (stopOnServer) {
+      queryPromise = client.query(`BEGIN; SET LOCAL statement_timeout = '${remainingMs}ms'`);
+      await raceAgainstBudget(queryPromise, remainingMs, DB_BUDGET_QUERY_TIMEOUT, { budgetMs, startedAt, diagnostics });
+      // The server's answer comes first: "canceling statement", on a connection that can be used again.
+      statementMs = remainingMs + STOP_ON_SERVER_GRACE_MS;
+    }
     // Inside the try: `client.query` can throw synchronously (a malformed
     // query), and that path must still hand the connection back.
     queryPromise = client.query(text, params);
     const result = await raceAgainstBudget(
       queryPromise,
-      remainingMs,
+      statementMs,
       DB_BUDGET_QUERY_TIMEOUT,
       { budgetMs, startedAt, diagnostics },
     );
@@ -742,7 +755,11 @@ async function queryWithBudget(text, params, options = {}) {
     }
     throw err;
   } finally {
-    if (!destroyed) {
+    if (!destroyed && stopOnServer) {
+      // Also ends a transaction the server has cancelled. A connection that cannot do it, or not soon, is not one for the next caller.
+      raceAgainstBudget(Promise.resolve().then(() => client.query('COMMIT')), STOP_ON_SERVER_GRACE_MS, DB_BUDGET_QUERY_TIMEOUT, { budgetMs, startedAt })
+        .then(() => client.release(), () => client.release(true)).catch(() => {});
+    } else if (!destroyed) {
       try {
         client.release();
       } catch {

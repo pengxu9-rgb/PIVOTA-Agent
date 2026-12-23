@@ -16872,20 +16872,47 @@ async function withStageBudget(promise, timeoutMs, timeoutLabel) {
   }
 }
 
-// The kind of product a search names (searchNamedKind.js). A slow database costs a search 300 ms, no more: up to 200 here, and what
-// is left after today's reads, for the second read. After that it is answered as without the switch.
-const NAMED_KIND_LIMITS = Object.freeze({ lookupMs: 200, extraMs: 300 });
-// Tests only (app._debug.useNamedKindLimitsForTest, NODE_ENV=test): on a busy machine the lookup alone can take longer than that.
-let _namedKindLimits = NAMED_KIND_LIMITS;
+// The kind of product a search names (searchNamedKind.js). One request has one second for it, from its first look on: for the lookup, for
+// the second read beside today's, and for all its lanes together. After that it is answered as without the switch. Not less than
+// a second: a page that gives up shows the wrong products, or is cut from another order than the pages before and after it, with
+// some products twice and others never.
+const NAMED_KIND_MS = 1000;
+// Tests only (app._debug.useNamedKindLimitForTest, NODE_ENV=test): on a busy machine the lookup alone can take longer than that.
+let _namedKindMs = NAMED_KIND_MS;
+// One object per request, { until, latest }.
+const INVOKE_NAMED_KIND_CONTEXT = new AsyncLocalStorage();
+// A caller that waits for less than two seconds says so (X-Internal-Search-Timeout-Ms: this gateway's chat does). The kind gets half of
+// that at most, so that today's answer still arrives in time.
+const namedKindTime = (req) => {
+  const callerMs = Number(req?.headers?.['x-internal-search-timeout-ms']);
+  return callerMs > 0 ? { latest: Date.now() + callerMs / 2 } : {};
+};
+// The time also covers the wait for a free connection, and the database stops the statement when it is over: a slow moment must not
+// fill the pool with reads nobody waits for.
+const namedKindQuery = (time) => async (sql, params) => {
+  const timeoutMs = time.until - Date.now();
+  if (timeoutMs <= 0) throw new Error('no time left for the kind of product');
+  const { queryWithBudget } = dbModuleForLaneDeadlines;
+  return typeof queryWithBudget === 'function' ? queryWithBudget(sql, params, { timeoutMs, stopOnServer: true }) : query(sql, params);
+};
 async function findNamedKindInTime(args) {
   // Outside the limit: this check is shared by every search, and one that is cut short turns stored names off for ten minutes.
   if (!(await searchNamedKind.namedKindReady(query))) return null;
-  const startedAt = Date.now();
-  const kind = await withStageBudgetDb(() => searchNamedKind.findNamedKind({ ...args, query }), _namedKindLimits.lookupMs, 'named_kind_lookup').catch((err) => {
+  const time = INVOKE_NAMED_KIND_CONTEXT.getStore() || {};
+  time.until ??= Math.min(Date.now() + _namedKindMs, time.latest ?? Infinity);
+  const leftMs = time.until - Date.now();
+  if (leftMs <= 0) return null;
+  // The lookup has its own second, whatever this search has left: others ask for the same words and wait for the same lookup.
+  const lookupTime = { until: Date.now() + _namedKindMs };
+  const kind = await withStageBudget(
+    searchNamedKind.rememberedKind({ ...args, query: namedKindQuery(lookupTime) }, (lookup) => withStageBudget(lookup(), _namedKindMs, 'named_kind_lookup')), leftMs, 'named_kind_lookup',
+  ).catch((err) => {
     logger.warn({ err: err?.message || String(err) }, 'named kind lookup given up');
+    // Not once more in a later lane of this request.
+    time.until = 0;
     return null;
   });
-  return kind && { ...kind, leftMs: _namedKindLimits.extraMs - (Date.now() - startedAt) };
+  return kind && { ...kind, time };
 }
 
 async function resolvePdpSimilarWithBudget(
@@ -24438,13 +24465,13 @@ async function searchBeautyExternalSeedProductsMainline({
   // The second read: products named so, beside today's read. When it fails, today's read answers alone.
   const namedKindArgs = namedKind && {
     ...canonicalRowsArgs, query: queryText, categoryPathPrefix: null, categoryMode: null, brandFilter: null, namedKind, limit: searchNamedKind.READ_DEPTH,
+    deps: { query: namedKindQuery(namedKind.time) },
   };
-  const namedKindRowsPromise = !namedKind ? Promise.resolve([]) : (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
-    ? runWithDbDeadline({ budgetMs: FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS, label: 'beauty_named_kind_recall' }, () => fetchCanonicalChainRows(namedKindArgs))
-    : fetchCanonicalChainRows(namedKindArgs)).catch((err) => {
-    logger.warn({ err: err?.message || String(err) }, 'named kind read failed');
-    return [];
-  });
+  const namedKindRowsPromise = !namedKind ? Promise.resolve([])
+    : withStageBudget(fetchCanonicalChainRows(namedKindArgs), namedKind.time.until - Date.now(), 'named_kind_read').catch((err) => {
+      logger.warn({ err: err?.message || String(err) }, 'named kind read given up');
+      return [];
+    });
   const readSeeds = () => queryBeautyExternalSeedRowsFast({
       market,
       markets,
@@ -24462,9 +24489,7 @@ async function searchBeautyExternalSeedProductsMainline({
     seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
     canonicalRowsPromise,
   ]);
-  const namedKindRows = namedKind
-    ? await withStageBudget(namedKindRowsPromise, namedKind.leftMs, 'named_kind_read').catch(() => [])
-    : [];
+  const namedKindRows = await namedKindRowsPromise;
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
@@ -24592,6 +24617,8 @@ async function searchBeautyExternalSeedProductsMainline({
   // Products named for the kind that cannot be shown (sold out, another market) are none: the page is today's, and so is a refusal.
   const shownKind = namedKind && rankedProducts.some((product) => product[searchNamedKind.NAMED_KIND] === true) ? namedKind : null;
   if (namedKind && !shownKind) {
+    // Not once more in a later lane of this request.
+    namedKind.time.until = 0;
     if (namedKindOfCaller) return null;
     if (searchQualityContract !== askedSearchQualityContract) {
       return searchBeautyExternalSeedProductsMainline({ search, metadata, intent, creatorScoped, inspectProductId, namedKind: false });
@@ -44774,6 +44801,7 @@ function seedAttributionMintMarket(search, _payload, metadata) {
 }
 
 async function handleInvokeRequest(req, res, routeContext = {}) {
+  INVOKE_NAMED_KIND_CONTEXT.enterWith(namedKindTime(req));
   const clientChannel = String(routeContext.client_channel || 'shop').trim().toLowerCase() || 'shop';
   // Decision D-10: `market_assumed` DOWNGRADES a market's provenance (its links are never stamped observed), so a
   // client may not set it. Kept only on this gateway's own vouched loopback search (loopbackCallerAssertion.js),
@@ -57618,11 +57646,11 @@ module.exports._debug = {
     if (process.env.NODE_ENV !== 'test') throw new Error('useSearchOverlayFetchForTest is for tests only');
     _searchOverlayFetchForTest = typeof fetchImpl === 'function' ? fetchImpl : null;
   },
-  // `null`: production's own limits. Returns the limits now in force.
-  useNamedKindLimitsForTest(limits) {
-    if (process.env.NODE_ENV !== 'test') throw new Error('useNamedKindLimitsForTest is for tests only');
-    _namedKindLimits = Object.freeze({ ...NAMED_KIND_LIMITS, ...limits });
-    return _namedKindLimits;
+  // No argument: production's own limit. Returns the limit now in force.
+  useNamedKindLimitForTest(ms) {
+    if (process.env.NODE_ENV !== 'test') throw new Error('useNamedKindLimitForTest is for tests only');
+    _namedKindMs = ms ?? NAMED_KIND_MS;
+    return _namedKindMs;
   },
   useUcpLiveClientForTest(ucpClient) {
     if (_ucpLiveShared) throw new Error('the UCP live client is already built');

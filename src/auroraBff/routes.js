@@ -6515,6 +6515,7 @@ async function searchPivotaBackendProducts({
           ...buildPivotaBackendAgentHeaders(),
           ...forwardedAuthHeaders,
           ...(traceId ? { 'X-Trace-ID': String(traceId).trim() } : {}),
+          'X-Internal-Search-Timeout-Ms': String(effectiveRequestTimeoutMs),
         };
         const resp = await axios.get(endpoint, {
           params,

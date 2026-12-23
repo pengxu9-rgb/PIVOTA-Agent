@@ -1811,7 +1811,7 @@ function createCommerceResolutionRuntime(deps = {}) {
             ...searchPayload,
             source: requestSourceValue,
           },
-          headers: requestHeaders,
+          headers: { ...requestHeaders, 'X-Internal-Search-Timeout-Ms': String(requestTimeoutMs) },
           timeout: requestTimeoutMs,
           validateStatus: () => true,
         })
@@ -1834,6 +1834,7 @@ function createCommerceResolutionRuntime(deps = {}) {
           },
           headers: {
             'Content-Type': 'application/json',
+            'X-Internal-Search-Timeout-Ms': String(requestTimeoutMs),
             ...requestHeaders,
           },
           timeout: requestTimeoutMs,
