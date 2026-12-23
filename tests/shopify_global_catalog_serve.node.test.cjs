@@ -707,7 +707,7 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
   // The shared marked-price parser prevents budgeted requests from leaving
   // for a query-only source. Pin its imports and audit it for sinks too.
-  assert.deepEqual(specs, ['../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
+  assert.deepEqual(specs, ['../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
     './catalogOptionProof.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
@@ -774,5 +774,225 @@ test('both partner doors count observed and proven leads separately after dedupl
     assert.equal(cap.info[0].appended,2);
     assert.equal(cap.info[0].duplicates,1);
     assert.doesNotMatch(JSON.stringify(cap.info),/Lip Tint|Plum|gid:|clk-|example\.com/);
+  }
+});
+
+// --- price and stock limits (SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS) ------------------------------------------------
+
+const LIMITS_FLAG = 'SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS';
+const limitsEnv = (value) => ({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED, ...(value === undefined ? {} : { [LIMITS_FLAG]: value }) });
+const ucpWith = ({ filters, context }) => ({ catalog: { query: QUERY, context: { address_country: 'US', ...context }, ...(filters ? { filters } : {}) } });
+// Three sizes at 40, 60 and 80 dollars, the 60 sold out; a one-option product at 90; one whose price is unknown.
+const sized = (n, prices, title) => catalogProduct(n, prices.map(([price, available = true], i) => {
+  const v = catalogVariant(n * 100 + i, `shop-${n}.example.com`, { price, available, title: `Size ${i + 1}`,
+    url: `https://shop-${n}.example.com/products/item-${n}?variant=${n * 100 + i}` });
+  v.seller.id = `gid://shopify/Shop/${n}`;
+  if (price === null) delete v.price;
+  return v;
+}), title);
+const limitProducts = () => [sized(1, [[4000], [6000, false], [8000]], 'Shoe one'), sized(2, [[9000]], 'Shoe two'), sized(3, [[null]], 'Shoe three')];
+
+test('limits: unset, or any value but 1, no search with a limit is sent, and the line names the inputs, never a value', async () => {
+  for (const value of [undefined, '', '0', 'true', 'on', ' 1']) {
+    for (const [dialect, args, names] of [
+      ['mcp', { ...nativeSearch, price_max: 61.5 }, 'price_max'],
+      ['mcp', { ...nativeSearch, in_stock_only: true, currency: 'USD' }, 'currency+in_stock_only'],
+      ['ucp', ucpWith({ filters: { price: { max: 6150 } }, context: { language: 'en' } }), 'language+price'],
+    ]) {
+      const answer = dialect === 'ucp' ? ucpAnswer() : nativeAnswer();
+      const { view, searchCalls, cap } = buildView({ dialect, env: limitsEnv(value), inner: innerSurface({ search_catalog: answer }) });
+      assert.equal(await view.callTool('search_catalog', args), answer, 'the same object');
+      assert.equal(searchCalls.length, 0);
+      assert.equal(cap.info.length, 1);
+      assert.equal(cap.info[0].reason, 'scoped_search');
+      assert.equal(cap.info[0].narrowed_by, names);
+      assert.doesNotMatch(JSON.stringify(cap.info), /61|6150|USD/);
+    }
+  }
+});
+
+test('limits: a search without one is the same with the setting on or off', async () => {
+  for (const [dialect, args] of [['mcp', nativeSearch], ['ucp', ucpSearch]]) {
+    const run = async (value) => {
+      const calls = [];
+      const { view, cap } = buildView({ dialect, env: limitsEnv(value), search: realClient(limitProducts(), calls).search });
+      const out = await view.callTool('search_catalog', args);
+      return { items: catalogItems(out).map(({ observed_at: _, ...item }) => item), body: calls[0].body, logged: Object.keys(cap.info[0]) };
+    };
+    const off = await run(undefined);
+    assert.equal(off.items.length, 3);
+    assert.equal(/options_outside_limits|narrowed_by/.test(JSON.stringify(off)), false);
+    assert.deepEqual(await run('1'), off, dialect);
+  }
+});
+
+// [title, reason] of the options an item says it left out.
+const leftOut = (item) => (item.options_outside_limits || []).map((o) => { assert.deepEqual(Object.keys(o), ['title', 'reason']); return [o.title, o.reason]; });
+
+test('limits: the price goes to Shopify in cents, and every option of the answer is held to it', async () => {
+  const over = (n) => [`Size ${n}`, 'above_price_max'];
+  const under = (n) => [`Size ${n}`, 'below_price_min'];
+  for (const [dialect, args, sent, options, outside] of [
+    ['mcp', { ...nativeSearch, price_max: 60 }, { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+    ['mcp', { ...nativeSearch, price_max: 60, in_stock_only: true, currency: 'usd' }, { max: 6000 }, ['Size 1'], [['Size 2', 'sold_out'], over(3)]],
+    ['mcp', { ...nativeSearch, price_max: 60, in_stock_only: false }, { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+    ['mcp', { ...nativeSearch, price_min: 60, price_max: 80, page_size: 5 }, { min: 6000, max: 8000 }, ['Size 2', 'Size 3'], [under(1)]],
+    ['mcp', { ...nativeSearch, price_min: 40.001 }, { min: 4001 }, ['Size 2', 'Size 3'], [under(1)]],
+    ['mcp', { ...nativeSearch, price_max: 60, currency: null, category: '', merchant_id: '' }, { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+    ['ucp', ucpWith({ filters: { price: { max: 6000 } } }), { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+    ['ucp', ucpWith({ filters: { price: { max: 6000 }, available: true }, context: { currency: 'USD' } }), { max: 6000 }, ['Size 1'], [['Size 2', 'sold_out'], over(3)]],
+    ['ucp', ucpWith({ filters: { price: { max: 6000 } }, context: { currency: '' } }), { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+    ['ucp', ucpWith({ filters: { price: { max: 6000 } }, context: { currency: null } }), { max: 6000 }, ['Size 1', 'Size 2'], [over(3)]],
+  ]) {
+    const calls = [];
+    const { view, cap } = buildView({ dialect, env: limitsEnv('1'), search: realClient(limitProducts(), calls).search });
+    const out = await view.callTool('search_catalog', args);
+    const items = catalogItems(out).filter((i) => i.title !== 'Shoe two');
+    const said = JSON.stringify(args);
+    assert.deepEqual(calls[0].body.params.arguments.catalog.filters, { ships_to: { country: 'US' }, price: sent }, said);
+    assert.equal(calls[0].body.params.arguments.catalog.query, QUERY);
+    assert.deepEqual(items.map((i) => i.title), ['Shoe one'], `${said}: no price to compare`);
+    assert.equal(catalogItems(out).length, sent.max ? 1 : 2, `${said}: 90 dollars`);
+    assert.deepEqual(items[0].catalog_variants.map((v) => v.title), options, said);
+    assert.deepEqual(leftOut(items[0]), outside, said);
+    assert.equal(out.shopify_catalog_note, `${serveMod.HOW_TO_BUY} ${serveMod.LEFT_OUT}`);
+    assert.equal(cap.info[0].reason, 'ok');
+    assert.ok(cap.info[0].narrowed_by.includes('price'), 'the names of the limits');
+    assert.doesNotMatch(JSON.stringify(cap.info), /[4-8]000|79|USD|usd/);
+  }
+});
+
+test('limits: money is exact at the limit, in cents and in currencies without them', async () => {
+  const read = (o, currency) => serveMod.limitsIn({ minor: false, ...o }, currency);
+  for (const [given, currency, price] of [
+    [{ max: 19.99 }, 'USD', { max: 1999 }], [{ max: 1.15 }, 'USD', { max: 115 }], [{ max: 0.07 }, 'USD', { max: 7 }], [{ min: 1.1 }, 'USD', { min: 110 }],
+    [{ max: 19.999 }, 'USD', { max: 1999 }], [{ min: 0 }, 'USD', { min: 0 }], [{ min: 20, max: 20 }, 'USD', { min: 2000, max: 2000 }],
+    [{ max: 1500 }, 'JPY', { max: 1500 }], [{ min: 1500.5 }, 'JPY', { min: 1501 }], [{ max: 1.5 }, 'KWD', { max: 1500 }],
+    [{ max: 6000, minor: true }, 'SGD', { max: 6000 }], [{ max: 6000, minor: true, currency: 'JPY' }, 'JPY', { max: 6000 }],
+  ]) assert.deepEqual(read(given, currency), { price, inStock: undefined }, JSON.stringify([given, currency]));
+  // Nothing between them once rounded; no number; and hundredths of a currency that has none.
+  for (const [given, currency] of [[{ min: 10.001, max: 10.004 }, 'USD'], [{ max: 0.004 }, 'USD'], [{ max: 0 }, 'USD'], [{ min: 80, max: 60 }, 'USD'],
+    [{ max: 1e300 }, 'USD'], [{ max: 6000, minor: true }, 'JPY'], [{ max: 60, currency: 'EUR' }, 'USD'], [{ inStock: true, currency: 'EUR' }, 'USD']]) {
+    assert.equal(read(given, currency), null, JSON.stringify([given, currency]));
+  }
+});
+
+test('limits: a price past 32 bits is checked here and not sent, so Shopify has nothing to refuse', async () => {
+  for (const [args, sent, shown] of [
+    [{ price_max: 21474836.47 }, { max: 2147483647 }, 2], [{ price_max: 21474836.48 }, undefined, 2],
+    [{ price_min: 50, price_max: 1e9 }, { min: 5000 }, 2], [{ price_min: 1e9 }, undefined, 0],
+  ]) {
+    const calls = [];
+    const { view } = buildView({ env: limitsEnv('1'), search: realClient(limitProducts(), calls).search });
+    const items = catalogItems(await view.callTool('search_catalog', { ...nativeSearch, ...args }));
+    assert.deepEqual(calls[0].body.params.arguments.catalog.filters.price, sent, JSON.stringify(args));
+    assert.equal(items.length, shown, JSON.stringify(args));
+  }
+});
+
+test('limits: in stock only leaves out what is marked sold out, keeps what says nothing, and sends no price', async () => {
+  const products = [sized(1, [[4000], [6000, false]], 'Shoe one'), sized(2, [[9000, false]], 'Shoe two'), sized(3, [[null, null]], 'Shoe three')];
+  const calls = [];
+  const { view } = buildView({ env: limitsEnv('1'), search: realClient(products, calls).search });
+  const items = catalogItems(await view.callTool('search_catalog', { ...nativeSearch, in_stock_only: true }));
+  assert.deepEqual(calls[0].body.params.arguments.catalog.filters, { ships_to: { country: 'US' } }, 'Shopify sends sale-ready items unless told otherwise');
+  assert.deepEqual(items.map((i) => [i.title, i.catalog_variants.length, leftOut(i)]), [['Shoe one', 1, [['Size 2', 'sold_out']]], ['Shoe three', 1, []]]);
+});
+
+test('limits: an item whose only option inside the price is sold out is no answer, unless sold out was asked for', async () => {
+  const products = () => [sized(1, [[1500, false], [9000]], 'Shoe one'), sized(2, [[1500, null], [1600, false]], 'Shoe two')];
+  for (const [extra, titles] of [[{}, ['Shoe two']], [{ in_stock_only: true }, ['Shoe two']], [{ in_stock_only: false }, ['Shoe one', 'Shoe two']]]) {
+    const { view } = buildView({ env: limitsEnv('1'), search: realClient(products()).search });
+    const items = catalogItems(await view.callTool('search_catalog', { ...nativeSearch, price_max: 20, ...extra }));
+    assert.deepEqual(items.map((i) => i.title), titles, JSON.stringify(extra));
+  }
+  const { view } = buildView({ env: limitsEnv('1'), search: realClient([sized(1, [[1500, false]], 'Shoe one')]).search });
+  assert.equal(catalogItems(await view.callTool('search_catalog', nativeSearch)).length, 1, 'without a limit it is served, marked sold out');
+});
+
+// A lip tint in shades at the prices given. `listed` is what Shopify says the shades are, `count` how many options.
+const tint = (prices, { listed = Object.keys(prices), count } = {}) => {
+  const p = sized(1, Object.values(prices).map((n) => [n]), 'Lip Tint');
+  p.variants.forEach((v, i) => { v.title = Object.keys(prices)[i]; v.options = [{ name: 'Shade', label: v.title }]; });
+  return [{ ...p, ...(count ? { variant_count: count } : {}), options: [{ name: 'Shade', values: listed.map((label) => ({ label })) }] }];
+};
+const LEADS = ['matched_shopify_variant_id', 'observed_shopify_variant_id', 'shclid'];
+const tints = async (query, products, extra = { price_max: 20 }) => {
+  const { view } = buildView({ env: limitsEnv('1'), search: realClient(products).search });
+  return catalogItems(await view.callTool('search_catalog', { ...nativeSearch, query, ...extra }));
+};
+
+test('limits: a shade over the limit is named as such, however the buyer words it, and no other shade stands in for it', async () => {
+  for (const count of [undefined, 2, 5]) {
+    for (const query of ['Lip Tint Rose', 'rose lip tint', 'Lip Tint in Rose', 'long lasting rose lip tint', 'Lip Tint']) {
+      const [item] = await tints(query, tint({ Plum: 1500, Rose: 2500 }, { count }));
+      assert.deepEqual(item.catalog_variants.map((v) => v.title), ['Plum'], query);
+      assert.deepEqual(leftOut(item), [['Rose', 'above_price_max']], query);
+      assert.equal(item.catalog_list_price, null, query);
+      assert.equal(item.catalog_available, null, query);
+      for (const field of ['product_url', 'requested_option_confirmed', ...LEADS]) assert.equal(field in item, false, `${query}: ${field}`);
+    }
+  }
+  // Named and inside the limit: the same listing as without one, beside what was left out.
+  const [plum] = await tints('Lip Tint Plum', tint({ Plum: 1500, Rose: 2500 }, { count: 2 }));
+  const [free] = await tints('Lip Tint Plum', tint({ Plum: 1500, Rose: 2500 }, { count: 2 }), {});
+  assert.match(plum.matched_shopify_variant_id, /ProductVariant\/100\b/);
+  for (const field of ['product_url', 'catalog_list_price', 'catalog_available', ...LEADS]) assert.deepEqual(plum[field], free[field], field);
+  assert.deepEqual(leftOut(plum), [['Rose', 'above_price_max']]);
+  assert.deepEqual(await tints('Lip Tint Rose', tint({ Rose: 2500 })), [], 'nothing left to offer');
+});
+
+test('limits: when Shopify may have trimmed a product to what fits the price, the option left is no sole listing', async () => {
+  const trimmed = () => tint({ Plum: 1500 }, { listed: ['Plum', 'Rose'] });
+  for (const query of ['Lip Tint', 'rose lip tint', 'Lip Tint Rose']) {
+    const [item] = await tints(query, trimmed());
+    assert.deepEqual(item.catalog_variants.map((v) => v.title), ['Plum'], query);
+    assert.equal(item.variant_coverage, 'unknown', query);
+    assert.equal(item.catalog_list_price, null, query);
+    for (const field of ['product_url', 'options_outside_limits', ...LEADS]) assert.equal(field in item, false, `${query}: ${field}`);
+  }
+  // The buyer named the option that came back; a product with one option; and no price in the search: as before.
+  assert.match((await tints('Lip Tint Plum', trimmed()))[0].observed_shopify_variant_id, /ProductVariant\/100\b/);
+  assert.equal((await tints('Lip Tint', tint({ Plum: 1500 })))[0].catalog_list_price.amount_minor, 1500);
+  for (const extra of [{}, { in_stock_only: true }]) assert.equal((await tints('Lip Tint', trimmed(), extra))[0].catalog_list_price.amount_minor, 1500);
+});
+
+test('limits: what Shopify cannot be held to still keeps the search here, and the line says what it was', async () => {
+  const mcp = (extra) => ['mcp', { ...nativeSearch, ...extra }];
+  const ucp = (o) => ['ucp', ucpWith(o)];
+  for (const [[dialect, args], names] of [
+    [mcp({ merchant_id: 'm_1', price_max: 60 }), 'merchant_id+price_max'],
+    [mcp({ category: 'shoes', in_stock_only: true }), 'category+in_stock_only'],
+    [mcp({ price_max: 60, currency: 'EUR' }), 'currency+price_max'], [mcp({ in_stock_only: true, currency: 'EUR' }), 'currency+in_stock_only'],
+    [mcp({ price_max: 60, currency: 'dollars' }), 'currency+price_max'], [mcp({ price_max: 60, currency: 7 }), 'currency+price_max'],
+    [mcp({ price_max: 0 }), 'price_max'], [mcp({ price_max: -5 }), 'price_max'], [mcp({ price_max: '60' }), 'price_max'],
+    [mcp({ price_max: NaN }), 'price_max'], [mcp({ price_min: 80, price_max: 60 }), 'price_max+price_min'],
+    [mcp({ in_stock_only: 'yes' }), 'in_stock_only'],
+    [mcp({ colour_of_the_buyers_door: 'red', price_max: 60 }), 'other+price_max'],
+    [mcp({ query: `${QUERY} under $50` }), 'query'], [mcp({ query: `${QUERY} under $50`, price_max: 60 }), 'price_max+query'],
+    [ucp({ filters: { categories: ['shoes'], price: { max: 6000 } } }), 'categories+price'],
+    [ucp({ filters: { price: { max: 60.5 } } }), 'price'], [ucp({ filters: { price: { max: 6000, step: 1 } } }), 'price'],
+    [ucp({ filters: { price: null } }), 'price'], [ucp({ filters: { price: { max: 6000 } }, context: { currency: 'EUR' } }), 'currency+price'],
+    [ucp({ filters: { price: { max: 6000 } }, context: { intent: 'gift' } }), 'intent+price'],
+    [['ucp', { catalog: { ...ucpWith({ filters: { available: true } }).catalog, signals: {} } }], 'available+signals'],
+    [['ucp', { catalog: { ...ucpSearch.catalog, pagination: { limit: 5, offset: 5 } } }], 'pagination'],
+  ]) {
+    const { view, searchCalls, cap } = buildView({ dialect, env: limitsEnv('1') });
+    assert.equal(catalogItems(await view.callTool('search_catalog', args)).length, 0);
+    assert.equal(searchCalls.length, 0, JSON.stringify(args));
+    assert.equal(cap.info[0].reason, 'scoped_search');
+    assert.equal(cap.info[0].narrowed_by, names, JSON.stringify(args));
+  }
+  // A price without a currency is in the market's own, on both doors.
+  for (const [dialect, args, sent] of [
+    ['ucp', { catalog: { query: QUERY, context: { address_country: 'SG' }, filters: { price: { max: 6000 } } } }, { max: 6000 }],
+    ['ucp', { catalog: { query: QUERY, context: { address_country: 'SG', currency: 'SGD' }, filters: { price: { max: 6000 } } } }, { max: 6000 }],
+    ['mcp', { query: QUERY, market: 'SG', price_max: 60 }, { max: 6000 }],
+    ['mcp', { query: QUERY, market: 'SG', price_max: 60, currency: 'USD' }, null],
+    ['mcp', { ...nativeSearch, price_max: 60, page: 2 }, null],
+  ]) {
+    const { view, searchCalls } = buildView({ dialect, env: limitsEnv('1') });
+    await view.callTool('search_catalog', args);
+    assert.deepEqual(searchCalls.map((c) => [c.price, c.currency]), sent ? [[sent, 'SGD']] : [], JSON.stringify(args));
   }
 });
