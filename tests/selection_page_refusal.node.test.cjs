@@ -215,6 +215,36 @@ test('a page whose item was bought from the chat says where to go on; a cancelle
   assert.equal((await openPage([{ state: 'closed' }])).get('#finish h2').textContent, 'Selection canceled');
 });
 
+test('a price check the page asks for by itself is asked once per version: a refused call never starts a loop', async () => {
+  const stale = { status: 409, error: 'stale' };
+  const { get, sent, queue, settle, comeBack } = await openPage([fromChat(), stale, fromChat(), stale, fromChat()]);
+  assert.deepEqual(actions(sent), ['open', 'select', 'read'], 'no second check by itself');
+  assert.equal(get('option').textContent, 'Red × 1');
+  assert.equal(get('approve').textContent, 'Recheck offer');
+  assert.equal(get('approve').disabled, false);
+  assert.equal(get('notice').textContent, 'This selection changed. Please check it again.');
+
+  // Each tap is one check, also when it is refused the same way.
+  get('approve').onclick();
+  await settle();
+  assert.deepEqual(actions(sent), ['open', 'select', 'read', 'select', 'read']);
+  assert.equal(get('approve').textContent, 'Recheck offer');
+
+  // Back from the chat: nothing moved, nothing is asked. A new version is checked, once again.
+  queue.push(fromChat());
+  await comeBack();
+  assert.deepEqual(actions(sent).slice(5), ['read']);
+  queue.push(fromChat({ version: 4 }), stale, fromChat({ version: 4 }));
+  await comeBack();
+  assert.deepEqual(actions(sent).slice(6), ['read', 'select', 'read']);
+  assert.equal(sent[7].version, 4);
+  queue.push(redChecked({ version: 5 }));
+  get('approve').onclick();
+  await settle();
+  assert.equal(sent.at(-1).action, 'select');
+  assert.equal(get('approve').textContent, 'Continue to checkout');
+});
+
 test('while the option from the chat is being checked, a second tap does nothing', async () => {
   const { get, sent, queue, settle } = await openPage([redChecked({ variant_id: '101', suggested: '101' })]);
   let answer;

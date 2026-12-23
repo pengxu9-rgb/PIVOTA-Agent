@@ -12,8 +12,9 @@
 // carries it, so the offer does not follow the buyer into the real browser.
 //
 // FROM THE CHAT (`chosen_in_chat` in the answer, only while the server's switch is on). The option the buyer named in the
-// chat is picked for them and its price asked for, once; the buyer sees it and can change it, and only their own tap goes to
-// checkout. Coming back to a page that stayed open, it reads again: the chat may have moved the selection meanwhile.
+// chat is picked for them and its price asked for, once per version and option (`asked`), however often the page reads
+// again; after that it takes a tap. The buyer sees it and can change it, and only their own tap goes to checkout. Coming
+// back to a page that stayed open, it reads again: the chat may have moved the selection meanwhile.
 //
 // NAVIGATION. The page posts only to its own selection's API and navigates only to the checkout URL the API answers
 // (the AgenPas purchase page on this same origin). It never follows a product or photo URL.
@@ -79,7 +80,8 @@
     expiry,
     photoKey,
     photoGeneration = 0,
-    staleRetry = false
+    staleRetry = false,
+    asked
 
   class Failure extends Error {
     constructor(status, body) {
@@ -500,8 +502,12 @@
     const hint = rows.find((c) => c.id === data.suggested)
     // Once: an answer that refused a pick is not asked again.
     const fromChat = data.chosen_in_chat === true && !result.refused
-    const ask = fromChat && hint?.available
-    if (ask) picks = hint.values.slice()
+    const offered = fromChat && hint?.available
+    // The chat moving the selection raises its version. A refused call (409) that left it as it was must not start a round
+    // of store reads and price checks without a tap.
+    const key = data.version + ' ' + data.suggested
+    const ask = offered && asked !== key
+    if (offered) picks = hint.values.slice()
     else if (fromChat && !feedback) feedback = 'The option from your chat isn’t available here. Please choose another.'
     byId('name').textContent = data.name
     byId('merchant').textContent = data.merchant
@@ -524,7 +530,9 @@
     // Queued: the call that brought this answer ends first.
     if (ask)
       Promise.resolve().then(() => {
-        if (!busy && data === result) send('select', { variant_id: hint.id }, feedback)
+        if (busy || data !== result) return
+        asked = key
+        send('select', { variant_id: hint.id }, feedback)
       })
     if (result.state === 'verified_offer') {
       expiry = setTimeout(
