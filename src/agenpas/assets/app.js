@@ -154,6 +154,7 @@
     cardConfirmed: false,
     // The radio that had the keyboard before a re-render (a handle): it gets the focus back.
     cardFocus: null,
+    addressFocus: null,
     // When the last card-choice POST was sent (ms): a poll that started before it answers with an older view, which is
     // dropped (it would show the unconfirmed choice again after the confirmation).
     cardPostAt: 0,
@@ -917,7 +918,7 @@
     }
     if (opts.showCard) append(card, shipToBlock(view));
     // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
-    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add a card securely" tap.
+    // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add card" tap.
     if (view.consent && !view.action) {
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
@@ -1035,7 +1036,7 @@
       ui.cardPickerDraft = null;
       render();
     });
-    append(box, use, cancel);
+    append(box, dock(use), cancel);
     append(box, el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.'));
     return box;
   }
@@ -1088,6 +1089,7 @@
       change.addEventListener('click', function () {
         ui.cardPickerOpen = true;
         ui.cardPickerDraft = ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle;
+        ui.cardFocus = ui.cardPickerDraft; // brings the list clear of the bar
         render();
       });
       row.appendChild(change);
@@ -1449,6 +1451,10 @@
     input.addEventListener('input', keep);
     input.addEventListener('change', keep);
     append(wrap, label, input);
+    if (ui.addressFocus === field) {
+      ui.addressFocus = null;
+      setTimeout(function () { input.focus(); }, 0);
+    }
     var code = ui.addressErrors[field];
     if (code) {
       var errId = id + '-error';
@@ -1502,15 +1508,12 @@
       sentBack.setAttribute('role', 'status');
       form.appendChild(sentBack);
     }
-    if (ui.addressMessage) {
-      var msg = el('p', 'field-error form-error', ui.addressMessage);
-      msg.setAttribute('role', 'alert');
-      form.appendChild(msg);
-    }
     var submit = el('button', 'btn btn-primary', ui.addressBusy ? 'Saving…' : 'Continue');
     submit.type = 'submit';
     if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
-    form.appendChild(submit);
+    var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
+    if (msg) msg.className = 'field-error form-error';
+    form.appendChild(dock(submit, null, [msg]));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       submitAddress(view, fields, added);
@@ -1519,12 +1522,18 @@
     return assurance(view, card);
   }
 
+  /** The button is always in view, the field to correct may not be: the next draw goes to the first one. */
+  function focusFirstError(fields) {
+    ui.addressFocus = fields.filter(function (f) { return ui.addressErrors[f]; })[0] || null;
+  }
+
   function submitAddress(view, fields, added) {
     if (ui.addressBusy) return;
     var errors = checkAddress(fields, ui.address, added, marketOf(view));
     ui.addressErrors = errors;
     ui.addressMessage = Object.keys(errors).length ? 'Please check the highlighted fields.' : null;
     if (Object.keys(errors).length) {
+      focusFirstError(fields);
       render();
       return;
     }
@@ -1602,6 +1611,7 @@
       if (r.status === 422) {
         ui.addressErrors = (r.body && r.body.field_errors) || {};
         ui.addressMessage = 'Please check the highlighted fields.';
+        focusFirstError(fields);
       } else if (r.status === 409) {
         ui.addressMessage = null;
         ui.addressErrors = {};
@@ -1735,6 +1745,7 @@
       }));
       return card;
     }
+    var said = ui.shopMessage ? alertLine(ui.shopMessage) : null;
     if (ui.shopLink) {
       var a = el('a', 'btn btn-primary', 'Continue to Shop');
       a.href = ui.shopLink;
@@ -1747,7 +1758,7 @@
         schedule(POLL_MIN);
         setTimeout(render, 0);
       });
-      card.appendChild(a);
+      card.appendChild(dock(a, null, [said]));
     } else if (ui.shopWaiting) {
       var box = el('div', 'waiting');
       append(box, spinner(), el('p', 'waiting-text', 'Waiting for your Shop sign-in…'));
@@ -1759,7 +1770,7 @@
         startShopLogin();
       });
       box.appendChild(again);
-      card.appendChild(box);
+      append(card, box, said);
     } else {
       var button = el('button', 'btn btn-primary', ui.shopBusy ? 'Opening Shop…' : 'Sign in to Shop');
       button.type = 'button';
@@ -1768,12 +1779,7 @@
         openShopWindow();
         startShopLogin();
       });
-      card.appendChild(button);
-    }
-    if (ui.shopMessage) {
-      var note = el('p', 'fine', ui.shopMessage);
-      note.setAttribute('role', 'status');
-      card.appendChild(note);
+      card.appendChild(dock(button, null, [said]));
     }
     return card;
   }
@@ -1934,21 +1940,19 @@
     append(payRow, el('dt', null, 'Pay with'), el('dd', null, review.pay_with));
     rows.appendChild(payRow);
     card.appendChild(rows);
+    ui.payRow = payRow;
+    // What the buyer must know before the tap is in the bar with the button, never behind it.
+    var says = [ui.shopMessage ? alertLine(ui.shopMessage) : null];
     var shownBefore = view.amounts && view.amounts.quoted_total_minor;
     if (typeof shownBefore === 'number' && view.currency === review.currency && shownBefore !== review.total_minor) {
-      append(card, el('p', 'fine', "The store's total is now " + total + ". That's what you pay."));
+      says.push(el('p', 'fine', "The store's total is now " + total + ". That's what you pay."));
     }
     var button = el('button', 'btn btn-primary', ui.shopPaying ? 'Paying…' : 'Pay ' + total);
     button.type = 'button';
     button.disabled = ui.shopPaying;
     button.addEventListener('click', function () { submitShopPay(review); });
-    card.appendChild(button);
-    append(card, el('p', 'fine', 'Tapping Pay places your order at ' + merchantName(view) + ' with Shop Pay for exactly this total. Your card details stay with Shop.'));
-    if (ui.shopMessage) {
-      var note = el('p', 'fine', ui.shopMessage);
-      note.setAttribute('role', 'status');
-      card.appendChild(note);
-    }
+    card.appendChild(append(dock(button, review.pay_with, says),
+      el('p', 'fine', 'Tapping Pay places your order at ' + merchantName(view) + ' with Shop Pay for exactly this total. Your card details stay with Shop.')));
     return card;
   }
 
@@ -1988,14 +1992,14 @@
           return assurance(view, actionCard(view, {
             title: 'Pay with your saved card',
             body: "We'll look for the card you added in this browser. If it isn't there, you can add one.",
-            button: 'Add a card securely',
+            button: 'Add card',
             waiting: 'Waiting for your card…',
           }));
         }
         return assurance(view, actionCard(view, {
           title: 'Add a card',
           body: "You'll enter it on our payment partner's secure page.",
-          button: 'Add a card securely',
+          button: 'Add card',
           waiting: 'Waiting for your card…',
         }));
       case 'choose_card':
@@ -2297,7 +2301,7 @@
   //
   // THE CARD PAGE AFTER ITS TERMS (Peng 12-07: after "Agree and continue" on "Add a card", open the partner's card page
   // directly). The same, for the card step: the tap that agrees opens the popup, and the card page is loaded into it as
-  // soon as a read carries it, with no "Add a card securely" tap. Given up the same way.
+  // soon as a read carries it, with no "Add card" tap. Given up the same way.
   var PENDING_POPUP_MS = 180000;
   // Per kind: the screens the popup may wait through, and the one whose page fills it.
   var PENDING_POPUP_SCREENS = {

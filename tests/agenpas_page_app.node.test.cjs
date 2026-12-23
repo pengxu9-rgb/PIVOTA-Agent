@@ -210,7 +210,7 @@ test('the token comes from the fragment, the fragment is cleared, and it travels
   assert.equal(h.fetches[0].init.headers['X-Agenpas-Link'], TOKEN);
   assert.equal(h.fetches[0].url.includes(TOKEN), false);
   assert.equal(h.storage.get(`agenpas:t:${PID}`), TOKEN);
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 test('reloaded without the fragment (back from a hosted page), the tab\'s copy of the token is used', async () => {
@@ -611,7 +611,7 @@ test('address form: submits JSON to its own route with the link header, then sho
   assert.equal(sent.init.headers['X-Agenpas-Link'], TOKEN);
   assert.equal(sent.init.credentials, 'omit');
   assert.deepEqual(JSON.parse(sent.init.body), { email: 'buyer@example.test', postalCode: '94107' });
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
   assert.equal(h.storage.get(`agenpas:t:${PID}`), TOKEN, 'the address is never stored, the token still is');
   assert.equal([...h.storage.values()].some((v) => v.includes('buyer@example.test')), false);
 });
@@ -1143,7 +1143,7 @@ test('address: 409 address_not_requested re-reads; a second one closes the step'
   submit(h);
   await settle();
   await nextRead(h);
-  assert.match(h.text(), /Add a card securely/, 'the read shows where the purchase is');
+  assert.match(h.text(), /Add card/, 'the read shows where the purchase is');
   const h2 = harness({ answers: [{ status: 200, body: addressView(['email']) }] });
   h2.start();
   await settle();
@@ -1921,7 +1921,7 @@ test('hosted popups: the card page closes once the card is in; never on "not ava
 // ---- the card page after its terms (Peng 12-07) ---------------------------------------------------------------------
 //
 // Desktop: "Agree and continue" on "Add a card" opens the popup inside that tap, and the card page is loaded into it as
-// soon as a read carries it: no "Add a card securely" tap. Mobile, a blocked popup and embed mode keep the button.
+// soon as a read carries it: no "Add card" tap. Mobile, a blocked popup and embed mode keep the button.
 
 const BIND_URL = 'https://pay.partner.example/bind?s=1';
 
@@ -1951,7 +1951,7 @@ test('card terms: Agree and continue opens the popup in the tap, the card page f
   assert.equal(pop.opened[0].w.location.replaced, BIND_URL, 'loaded into the same popup, no second tap');
   assert.equal(pop.opened.length, 1, 'never a second window');
   assert.match(h.text(), /Waiting for your card/);
-  assert.equal(buttons(h, 'Add a card securely').length + hostedLinks(h).filter((a) => a.textContent === 'Add a card securely').length, 0);
+  assert.equal(buttons(h, 'Add card').length + hostedLinks(h).filter((a) => a.textContent === 'Add card').length, 0);
   h.runNext();  // the card is in: the choice is on screen
   await settle();
   assert.equal(pop.opened[0].w.closed, true, 'the card page is closed for the buyer');
@@ -1993,7 +1993,7 @@ test('card asked again: the finished card page closes, the page says why, and on
     { status: 200, body: { ...againView(), poll_after_seconds: 6 } }, { status: 200, body: choiceView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   assert.match(h.text(), /Waiting for your card/);
   h.runNext();
   await settle();
@@ -2021,7 +2021,7 @@ test('card not added: the failed card page closes, the page says so, and each ne
     { status: 200, body: retryView(3) }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   for (const n of [2, 3]) {
     h.runNext();
     await settle();
@@ -2071,7 +2071,7 @@ test('card asked again on a phone: the wait on the first page gives way to the n
   const h = harness({ answers: [{ status: 200, body: view() }, { status: 200, body: againView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   assert.match(h.text(), /Waiting for your card/);
   h.runNext();
   await settle();
@@ -2086,7 +2086,7 @@ test('a re-issued session (same kind, new URL) is loaded into the open window by
     { status: 200, body: view({ action: { ...view().action, url: BIND_B } }) }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   const w = pop.opened[0].w;
   assert.deepEqual(w.location.replaces, [BIND_URL]);
   h.runNext();  // the first session expired: the next read carries a new one of the same kind
@@ -2105,7 +2105,7 @@ test('card terms shown again over a live card page: the tap opens nothing, and a
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }, { status: 200, body: consentView() }] });
   h.start();
   await settle();
-  click(hostedLinks(h).filter((a) => a.textContent === 'Add a card securely')[0]);
+  click(hostedLinks(h).filter((a) => a.textContent === 'Add card')[0]);
   const w = pop.opened[0].w;
   assert.deepEqual(w.location.replaces, [BIND_URL]);
   h.runNext();  // the terms again, no action
@@ -2183,7 +2183,7 @@ test('card terms: not recorded, an ended purchase, embed mode or the wait runnin
   assert.equal(hostedLinks(h)[0].href, BIND_URL);
 });
 
-test('card terms: mobile and a blocked popup keep "Add a card securely"', async () => {
+test('card terms: mobile and a blocked popup keep "Add card"', async () => {
   const mobile = popupRecorder();
   const m = harness({ open: mobile.open, answers: [{ status: 200, body: consentView() }] });
   m.start();
@@ -2192,14 +2192,14 @@ test('card terms: mobile and a blocked popup keep "Add a card securely"', async 
   agreeToCardTerms(m);
   await settle();
   assert.equal(mobile.opened.length, 0);
-  assert.match(m.text(), /Add a card securely/);
+  assert.match(m.text(), /Add card/);
   const b = harness({ desktop: true, open: () => null, answers: [{ status: 200, body: consentView() }] });
   b.start();
   await settle();
   b.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view() });
   agreeToCardTerms(b);
   await settle();
-  assert.match(b.text(), /Add a card securely/);
+  assert.match(b.text(), /Add card/);
 });
 
 test('card terms: the approval terms on the approve screen open nothing in the tap (unchanged)', async () => {
@@ -2572,7 +2572,7 @@ test('polling: the first load that is asked to wait goes on loading, and asks ag
   h.runNext();
   await settle();
   assert.match(h.text(), /Reconnecting/);
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 // ---- what was drawn when the buyer pressed: the two writes, and the popup ------------------------------------------
@@ -2885,7 +2885,7 @@ test('polling: a first load that is asked to wait says so after three quiet answ
   assert.match(h.text(), /We can't load your purchase right now/);
   h.runNext();
   await settle();
-  assert.match(h.text(), /Add a card securely/);
+  assert.match(h.text(), /Add card/);
 });
 
 test('a stale card is sent again with what was drawn at the press, not with what is drawn by then', async () => {
@@ -3375,11 +3375,13 @@ test('first screen: Approve and the hosted button are held too; without a button
   assert.equal(docks(h).length, 1);
   assert.match(docks(h)[0].textContent, /Approve \$23\.49/);
   assert.deepEqual(set[set.length - 1], ['--dock', '86px']);
-  // Changing the card: the picker has its own buttons under the cards.
-  click(buttons(h, 'Change')[0]);
+  // The card confirmed: nothing to press until the page exists.
+  const confirmed = harness({ answers: [{ status: 200, body: choiceView({ card_choice: { ...choiceView().card_choice, confirmed: true } }) }] });
+  const none = withDockRoom(confirmed, 86);
+  confirmed.start();
   await settle();
-  assert.equal(docks(h).length, 0);
-  assert.deepEqual(set[set.length - 1], ['--dock', '0px']);
+  assert.equal(docks(confirmed).length, 0);
+  assert.deepEqual(none[none.length - 1], ['--dock', '0px']);
 
   const hosted = harness({ answers: [{ status: 200, body: view({
     state: 'awaiting_buyer_authorization', screen: 'approve',
@@ -3412,7 +3414,7 @@ test('first screen: the room follows the bar when its height changes, and only t
   assert.deepEqual(set[set.length - 1], ['--dock', '240px']);
   click(buttons(h, 'Change')[0]);
   await settle();
-  assert.deepEqual(seen, []);
+  assert.deepEqual(seen, [docks(h)[0]], 'the bar of the page as it is now');
 });
 
 test('first screen: held at the bottom on a phone, never on one held sideways', () => {
@@ -3589,4 +3591,125 @@ test('first screen, 390x664: a changed address is said in the bar, and its secti
   await settle();
   assert.deepEqual(barNotes(h), [ADDRESS_NOTE]);
   assert.equal(brought.length, 1);
+});
+
+// ---- every step's main button is in the bar ------------------------------------------------------------------------
+
+const mains = (h) => h.app.all((n) => /\bbtn-primary\b/.test(n.className));
+const inBar = (h) => mains(h).filter((n) => docks(h)[0] && docks(h)[0].all((x) => x === n).length === 1).map((n) => n.textContent);
+const SHOP_REVIEW = { currency: 'USD', total_minor: 2349, subtotal_minor: 1800, shipping_minor: 399, tax_minor: 150, pay_with: 'Shop Pay',
+  ship_to: {}, terms_version: 'v1', checkout_fingerprint: 'a'.repeat(64) };
+const shopReviewView = (over = {}) => view({ state: 'awaiting_buyer_authorization', screen: 'shop_pay_review', wallet: 'shop_pay', action: null,
+  amounts: { unit_price_minor: 1800, quoted_total_minor: 2349, shipping_minor: 399, tax_minor: 150 }, ...over });
+/** Every node the page makes from here on counts its own focus() calls, by name or value. */
+function countFocus(h) {
+  const focused = [];
+  const create = h.document.createElement;
+  h.document.createElement = (tag) => {
+    const node = create(tag);
+    node.focus = () => focused.push(node.type === 'radio' ? node.value : node.name);
+    return node;
+  };
+  return focused;
+}
+const runDue = (h) => { for (const t of h.timers.filter((x) => !x.repeat && x.ms === 0)) { h.timers.splice(h.timers.indexOf(t), 1); t.fn(); } };
+
+test('one bar: each step has one main button, and it is in the bar', async () => {
+  const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
+  for (const [name, answers, label, press] of [
+    ['address form', [ok(addressView(['email', 'country'], { country: 'US' }))], 'Continue'],
+    ['card', [ok(choiceView())], 'Approve $23.49'],
+    ['card list', [ok(choiceView())], 'Use this card', 'Change'],
+    ['terms and card', [ok(pendingChoiceView())], 'Agree and approve $23.49'],
+    ['Shop sign-in', [ok(signIn)], 'Sign in to Shop'],
+    ['Shop Pay review', [ok(shopReviewView()), ok(SHOP_REVIEW)], 'Pay $23.49'],
+  ]) {
+    const h = harness({ answers });
+    h.start();
+    await settle();
+    if (press) click(buttons(h, press)[0]);
+    assert.equal(docks(h).length, 1, name);
+    assert.deepEqual(mains(h).map((n) => n.textContent), [label], name);
+    assert.deepEqual(inBar(h), [label], name);
+  }
+});
+
+test('one bar, address form: Continue still sends the form; a missing field is said in the bar and gone to, once', async () => {
+  const { h } = await onPhone(addressView(['email', 'phone', 'country'], { country: 'US', email: 'buyer@example.com' }));
+  const focused = countFocus(h);
+  const bar = docks(h)[0];
+  assert.equal(formOf(h).all((n) => n === bar).length, 1, 'the bar is inside the form: Enter and Continue send it');
+  assert.equal(bar.all((n) => n.type === 'submit').length, 1);
+  submit(h);
+  runDue(h);
+  assert.equal(h.fetches.length, 1);
+  assert.deepEqual(barNotes(h), ['Please check the highlighted fields.']);
+  assert.deepEqual(notes(h), ['Please check the highlighted fields.'], 'once, and announced');
+  assert.deepEqual(focused, ['phone'], 'the first wrong one, not the first');
+  // The backend's own answer about a field does the same.
+  type(byName(h, 'phone'), '+1 212 555 0100');
+  h.answer({ status: 422, body: { error: 'invalid', field_errors: { email: 'invalid_email' } } });
+  submit(h);
+  await settle();
+  runDue(h);
+  assert.deepEqual(focused, ['phone', 'email']);
+  // Not a field's fault: nothing is gone to.
+  h.answer({ status: 429, body: { error: 'rate_limited' } });
+  submit(h);
+  await settle();
+  runDue(h);
+  assert.deepEqual(barNotes(h), ['Too many tries. Wait a minute, then try again.']);
+  assert.deepEqual(focused, ['phone', 'email']);
+});
+
+test('one bar, card list: Change goes to the picked card, which the bar does not repeat; Cancel stays in the page', async () => {
+  const { h } = await onPhone(choiceView());
+  const focused = countFocus(h);
+  const cards = choiceView().card_choice.cards;
+  click(buttons(h, 'Change')[0]);
+  runDue(h);
+  assert.deepEqual(focused, [cards.find((c) => c.selected).handle]);
+  assert.equal(docks(h)[0].textContent, 'Use this card');
+  assert.equal(docks(h)[0].all((n) => n.textContent === 'Cancel').length, 0);
+  assert.equal(buttons(h, 'Cancel').length, 1);
+  tick(h, h.app.all((n) => n.type === 'radio' && n.value === 'new')[0]);
+  assert.deepEqual(inBar(h), ['Add a new card']);
+});
+
+test('one bar, Shop Pay: a changed total, what Pay does, how it is paid and why it failed are in the bar with Pay', async () => {
+  const { h } = await onPhone(shopReviewView({ amounts: { unit_price_minor: 1800, quoted_total_minor: 2200, shipping_minor: 250, tax_minor: 150 } }), {}, [ok(SHOP_REVIEW)]);
+  const said = docks(h)[0].textContent;
+  assert.match(said, /The store's total is now \$23\.49\. That's what you pay\./);
+  assert.match(said, /Tapping Pay places your order at merchant\.example with Shop Pay for exactly this total\./);
+  assert.deepEqual(barLines(h), ['Pay with Shop Pay']);
+  assert.equal((h.text().match(/Tapping Pay places/g) || []).length, 1);
+  h.answer({ status: 503, body: { error: 'unavailable' } });
+  click(buttons(h, 'Pay $23.49')[0]);
+  await settle();
+  const failed = "We couldn't send your payment just now. Nothing was charged. Please try again.";
+  assert.deepEqual(barNotes(h), [failed]);
+  assert.deepEqual(notes(h), [failed]);
+});
+
+test('text sizes: no address field is under 16px (an iPhone zooms the page into a smaller one), and the total is not oversized', () => {
+  assert.match(CSS, /\.field-input \{[^}]*font: inherit;\s*font-size: 16px;/);
+  const totals = [...CSS.matchAll(/\.hero-amount \{[^}]*?font-size: ([^;]+);/g)].map((m) => m[1]);
+  assert.deepEqual(totals, ['34px', '28px', '40px']);
+});
+
+test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar; a refusal is said there with the button', async () => {
+  const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
+  const h = harness({ answers: [ok(signIn)] });
+  h.window.open = () => null;
+  h.start();
+  await settle();
+  h.answer({ status: 503, body: { error: 'unavailable' } });
+  click(buttons(h, 'Sign in to Shop')[0]);
+  await settle();
+  assert.deepEqual(barNotes(h), ["We couldn't open Shop just now. Please try again in a moment."]);
+  assert.deepEqual(inBar(h), ['Sign in to Shop']);
+  h.answer({ status: 200, body: { authorize_url: 'https://accounts.shop.app/oauth/authorize?x=1' } });
+  click(buttons(h, 'Sign in to Shop')[0]);
+  await settle();
+  assert.deepEqual(inBar(h), ['Continue to Shop']);
 });
