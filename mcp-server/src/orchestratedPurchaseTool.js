@@ -199,8 +199,23 @@ function nonEmpty(value) {
   return typeof value === "string" && value.trim() !== "";
 }
 
-/** The semantic checks the JSON schema cannot express. Returns problems (field + message); [] when fine. */
-export function startPurchaseArgumentProblems(args, hosted = false) {
+/**
+ * A signed-in host's arguments without the contact fields it did not use. Some hosts send every listed field, an unused
+ * one as null (or `collect_shipping` as false): that says "not given", never a value. Nothing else is touched, and the
+ * request sent to the backend is the same either way, so a retry in the other spelling is still the same request.
+ */
+export function withoutUnusedContact(args) {
+  const out = { ...args };
+  if (out.collect_shipping === false || out.collect_shipping === null) delete out.collect_shipping;
+  for (const field of ["customer_email", "shipping_address"]) if (out[field] === null) delete out[field];
+  return out;
+}
+
+const FORM_INSTEAD = "is required, or set collect_shipping to true and omit customer_email and shipping_address: the buyer then enters them on the AgenPaz page";
+
+/** The semantic checks the JSON schema cannot express. Returns problems (field + message); [] when fine.
+ * `formOffered`: the listing offers `collect_shipping` now, so a missing address names that way too. */
+export function startPurchaseArgumentProblems(args, hosted = false, formOffered = false) {
   const problems = [];
   const need = (field, ok, message) => { if (!ok) problems.push({ field, message }); };
   // Presence only. How long a present key must be is the shared rule's (the door asks it before these checks).
@@ -219,7 +234,8 @@ export function startPurchaseArgumentProblems(args, hosted = false) {
   need("expected_currency", typeof args.expected_currency === "string" && /^[A-Z]{3}$/.test(args.expected_currency), "must be a three-letter currency code");
   need("consent_version", nonEmpty(args.consent_version) && args.consent_version.trim().length <= CONSENT_MAX_CHARS, `is required (at most ${CONSENT_MAX_CHARS} characters)`);
   const address = args.shipping_address;
-  need("shipping_address", usesHostedShipping(args) || isPlainObject(address), "is required");
+  need("shipping_address", usesHostedShipping(args) || isPlainObject(address),
+    formOffered && usesProductLink(args) && address === undefined ? FORM_INSTEAD : "is required");
   if (isPlainObject(address)) {
     for (const field of PURCHASE_ADDRESS.required) {
       need(`shipping_address.${field}`, nonEmpty(address[field]), "is required");

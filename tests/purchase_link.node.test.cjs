@@ -1013,12 +1013,14 @@ test('registered purchase client sees the complete flat URL contract without cha
   const listed = purchaseClientTools(out, context, env);
   const schema = listed.body.result.tools.find(tool => tool.name === 'start_purchase').inputSchema;
   assert.equal(schema.oneOf, undefined);
-  assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(start).sort());
-  assert.deepEqual(schema.required.slice().sort(), Object.keys(start).filter(k => k !== 'customer_email').sort());
+  // The buyer page collects the address (collectFlags), so the address is one of two ways and the form is the other.
+  assert.deepEqual(Object.keys(schema.properties).sort(), [...Object.keys(start), 'collect_shipping'].sort());
+  assert.deepEqual(schema.required.slice().sort(), Object.keys(withoutContact).sort());
   assert.ok(schema.properties.shipping_address.properties.address_line2);
   const Ajv = require('ajv');
   const valid = new Ajv({ strict: false }).compile(schema);
   assert.ok(valid(start), JSON.stringify(valid.errors));
+  assert.ok(valid(hostedStart), JSON.stringify(valid.errors));
   assert.match(schema.properties.customer_email.description, /verified credential/);
   for (const field of schema.required) {
     const incomplete = { ...start };
@@ -1026,9 +1028,19 @@ test('registered purchase client sees the complete flat URL contract without cha
     assert.equal(valid(incomplete), false, field);
   }
   for (const change of [{ merchant_id: 'm' }, { product_id: 'p' }, { payment_preference: {} },
-    { collect_shipping: true }, { expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
+    { collect_shipping: 'true' }, { expected_currency: 'CAD' }, { shipping_address: { ...start.shipping_address, country: 'CA' } }]) {
     assert.equal(valid({ ...start, ...change }), false);
   }
+  // Without the page's form the listing is the full address alone, as before.
+  const noForm = structuredClone(out);
+  const { withProductLinks } = await import('../mcp-server/src/purchaseLink.js');
+  const { START_PURCHASE_TOOL_DEFINITION } = await import('../mcp-server/src/orchestratedPurchaseTool.js');
+  noForm.body.result.tools = noForm.body.result.tools.map(tool => tool.name === 'start_purchase'
+    ? withProductLinks(START_PURCHASE_TOOL_DEFINITION) : tool);
+  const full = purchaseClientTools(noForm, context, env).body.result.tools.find(tool => tool.name === 'start_purchase');
+  assert.deepEqual(Object.keys(full.inputSchema.properties).sort(), Object.keys(start).sort());
+  assert.ok(full.inputSchema.required.includes('shipping_address'));
+  assert.doesNotMatch(full.description, /collect_shipping/);
   for (const change of [{ client_id: 'other' }, { iss: 'other' }, { aud: 'other' }]) {
     assert.equal(purchaseClientTools(out, { ...context, outcome: { mode: 'oauth', claims: { ...claims, ...change } } }, env), out);
   }

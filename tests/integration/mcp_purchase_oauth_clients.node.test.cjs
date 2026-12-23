@@ -25,6 +25,8 @@ const config = {
   MCP_PURCHASE_AGENT_KEY: 'fixture-chatgpt', MCP_PURCHASE_CLIENTS_JSON: registry,
   ...Object.fromEntries(clients.slice(1).map(id => ['MCP_PURCHASE_AGENT_KEY_' + id.toUpperCase(), 'fixture-' + id])),
 };
+// The buyer page's address form: the page's own switch and the tool's.
+const formOn = { AGENPAS_COLLECT_SHIPPING: '1', AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED: '1' };
 const item = { merchant_domain: 'shop.example', product_url: 'https://shop.example/products/item', variant_id: '111', quantity: 1 };
 const prepare = { ...item, market_country: 'US' };
 const start = {
@@ -32,6 +34,8 @@ const start = {
   customer_email: 'buyer@example.test', consent_version: 'fixture-offer',
   shipping_address: { name: 'Example Buyer', phone: '+15550100', address_line1: '1 Example St', city: 'Example', country: 'US' },
 };
+const { customer_email: _email, shipping_address: _address, ...withoutContact } = start;
+const formStart = { ...withoutContact, collect_shipping: true };
 const ap = 'ap_' + '1'.repeat(24);
 const pp = 'pp_' + '2'.repeat(24);
 const receipt = {
@@ -44,6 +48,7 @@ let app;
 let sign;
 let refusal;
 let promotion;
+let purchaseView;
 
 test.before(async () => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
@@ -103,6 +108,7 @@ test.before(async () => {
       } : {}),
     });
     if (url === purchases) return Response.json({ purchase_id: ap, rail: 'a2a', rail_state: 'opened' }, { status: 202 });
+    if (purchaseView && (url === purchases + '/' + ap || url === purchases + '/' + pp)) return Response.json(purchaseView);
     if (url === purchases + '/' + ap || url === purchases + '/' + pp) return Response.json({
       purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'needs_payment_method', poll_after_seconds: 5,
       next_action: { kind: 'card_binding', consent_required: true }, detail: { id: ap },
@@ -113,7 +119,9 @@ test.before(async () => {
   await require('node:events').once(app, 'listening');
 });
 
-test.beforeEach(() => { calls.length = 0; refusal = null; promotion = undefined; Object.assign(process.env, config); });
+test.beforeEach(() => { calls.length = 0; refusal = null; promotion = undefined; purchaseView = null;
+  for (const name of Object.keys(formOn)) delete process.env[name];
+  Object.assign(process.env, config); });
 test.after(() => { app?.close(); test.mock.restoreAll(); process.env = originalEnv; });
 
 async function rpcResult(token, name, args) {
@@ -429,13 +437,175 @@ test('unapproved, guest and insufficient grants have no purchase tools or fallba
   assert.equal(calls.length, 0);
 });
 
-test('OAuth cannot use catalog, payment preference, or hosted shipping starts', async () => {
+test('OAuth cannot use catalog or payment preference starts, nor the address form while its switches are off', async () => {
   const token = await sign('gemini');
-  for (const extra of [{ payment_preference: {} }, { collect_shipping: true },
+  for (const extra of [{ payment_preference: {} }, { collect_shipping: true }, { collect_shipping: false },
     { merchant_id: 'm', product_id: 'p' }]) {
     assert.ok((await rpc(token, 'start_purchase', { ...start, ...extra })).error);
   }
+  assert.ok((await rpc(token, 'start_purchase', formStart)).error);
+  Object.assign(process.env, formOn);
+  for (const extra of [{ payment_preference: {} }, { payment_preference: { rail: 'a2a' } }, { merchant_id: 'm', product_id: 'p' }]) {
+    assert.ok((await rpc(token, 'start_purchase', { ...formStart, ...extra })).error);
+  }
   assert.equal(calls.length, 0);
+});
+
+// Every signed-in host goes through this one door, so each registered client is held to the same listing and answers.
+test('every signed-in client can let the buyer enter their address on AgenPaz, or send the full address as before', async () => {
+  Object.assign(process.env, formOn);
+  // The backend's own answer for a purchase waiting for its address, before the buyer accepted the terms there
+  // (pivota-backend tests/test_agent_commerce_purchase_create.py, the signed-in start without a contact).
+  purchaseView = { purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'needs_payment_method', rail_state: 'opened',
+    poll_after_seconds: 5, next_action: { kind: 'shipping_address', consent_required: true }, detail: { id: ap,
+      buyer_step: { kind: 'shipping_address', consent_required: true } } };
+  await Promise.all(clients.map(async id => {
+    const token = await sign(id);
+    const tool = (await rpc(token)).find(t => t.name === 'start_purchase');
+    const schema = tool.inputSchema;
+    // Flat, for the hosts and model APIs that refuse or drop a combined schema: no branch, no `not`, no forced value.
+    for (const word of ['oneOf', 'anyOf', 'allOf', 'not', 'if', 'dependentRequired']) assert.equal(schema[word], undefined, word);
+    assert.equal(schema.type, 'object');
+    assert.equal(schema.additionalProperties, false);
+    assert.ok(Object.values(schema.properties).every(value => value && typeof value === 'object' && value.type));
+    assert.deepEqual(Object.keys(schema.properties).sort(), [...Object.keys(start), 'collect_shipping'].sort());
+    assert.deepEqual([...schema.required].sort(), Object.keys(withoutContact).sort());
+    assert.equal(schema.properties.collect_shipping.type, 'boolean');
+    assert.equal(schema.properties.collect_shipping.const, undefined);
+    assert.deepEqual(schema.properties.shipping_address.properties.country, { type: 'string', const: 'US' });
+    assert.match(tool.description, /Set collect_shipping to true so the buyer enters their email and US address there/);
+    assert.match(tool.description, /do not ask for them in chat/);
+    assert.match(tool.description, /Keep the same choice on retries/);
+    assert.match(tool.description, /explicit buyer approval/);
+    assert.equal(tool.annotations.destructiveHint, id !== 'chatgpt');
+
+    // On AgenPaz: nothing about the contact leaves the gateway, and the answer hands the buyer their page.
+    const opened = await rpc(token, 'start_purchase', formStart);
+    assert.equal(opened.order_id, pp);
+    assert.equal(opened.next_action.kind, 'shipping_address');
+    assert.equal(opened.next_action.action_url, opened.agenpas_url);
+    const link = new URL(opened.agenpas_url);
+    assert.equal(verifyLinkToken(link.hash.slice(3), {
+      aud: link.origin, secret: process.env.AGENPAS_LINK_SECRET, purchaseId: pp }).claims.agentId, 'agent_' + id);
+    // The full address, as a client with the older tool list still sends it.
+    assert.equal((await rpc(token, 'start_purchase', { ...start, idempotency_key: 'fixture-attempt-002' })).order_id, pp);
+
+    const posts = calls.filter(c => c.method === 'POST' && c.headers['X-Pivota-Purchase-OAuth'] === token);
+    assert.equal(posts.length, 2);
+    for (const post of posts) {
+      assert.equal(post.headers['X-API-Key'], 'fixture-' + id);
+      assert.equal(post.headers['X-Agent-User-JWT'], undefined);
+    }
+    const [form, full] = posts.map(post => JSON.parse(post.body));
+    assert.deepEqual(form.buyer, { consent_version: start.consent_version });
+    assert.equal(form.collect_shipping, undefined);
+    assert.deepEqual(form.payment_preference, { rail: 'a2a', source: 'link_policy' });
+    assert.equal(full.buyer.email, start.customer_email);
+    assert.equal(full.buyer.shipping_address.addressLine1, start.shipping_address.address_line1);
+  }));
+});
+
+test('with every optional sentence on, a signed-in start description still fits the 1,024 characters some model APIs allow', async () => {
+  Object.assign(process.env, formOn);
+  process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '1';
+  try {
+    for (const id of clients) {
+      const { description } = (await rpc(await sign(id))).find(t => t.name === 'start_purchase');
+      assert.match(description, /give the receipt only/);
+      assert.ok(description.length <= 1024, `${id}: ${description.length}`);
+      // A host that cuts a long description instead keeps the part the purchase depends on: it comes first.
+      for (const needed of ['explicit buyer approval', 'Copy consent_version unchanged', 'Only the buyer accepts terms and pays on AgenPaz',
+        'Set collect_shipping to true', 'Keep the same choice on retries']) assert.ok(description.slice(0, 512).includes(needed), needed);
+    }
+  } finally {
+    delete process.env.AGENPAZ_ORDER_TRACKING_ENABLED;
+  }
+});
+
+test('a host that sends every field, the unused ones as null or false, sends the same request', async () => {
+  Object.assign(process.env, formOn);
+  const token = await sign('muse');
+  for (const args of [formStart, { ...formStart, customer_email: null, shipping_address: null }]) {
+    assert.equal((await rpc(token, 'start_purchase', args)).order_id, pp);
+  }
+  for (const args of [start, { ...start, collect_shipping: false }, { ...start, collect_shipping: null }]) {
+    assert.equal((await rpc(token, 'start_purchase', args)).order_id, pp);
+  }
+  const bodies = calls.filter(c => c.method === 'POST').map(c => c.body);
+  assert.equal(bodies.length, 5);
+  assert.equal(new Set(bodies.slice(0, 2)).size, 1);
+  assert.equal(new Set(bodies.slice(2)).size, 1);
+  assert.notEqual(bodies[0], bodies[2]);
+});
+
+test('a mixed or empty contact is refused by name before anything is sent, and the refusal says what to send', async () => {
+  Object.assign(process.env, formOn);
+  const token = await sign('claude');
+  const { shipping_address: _drop, ...emailOnly } = start;
+  for (const [args, expected] of [
+    [{ ...start, collect_shipping: true }, /shipping_address omit it with collect_shipping; customer_email omit it/],
+    [{ ...formStart, customer_email: start.customer_email }, /customer_email omit it with collect_shipping/],
+    [{ ...formStart, collect_shipping: 'true' }, /collect_shipping must be true/],
+    [withoutContact, /shipping_address is required, or set collect_shipping to true and omit customer_email and shipping_address/],
+    [emailOnly, /shipping_address is required, or set collect_shipping to true/],
+    [{ ...withoutContact, collect_shipping: false }, /shipping_address is required, or set collect_shipping to true/],
+    [{ ...formStart, expected_currency: 'CAD' }, /CAD/],
+  ]) {
+    const result = await rpcResult(token, 'start_purchase', args);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, expected);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('the address form is listed only while the page and the tool both offer it; a retry is still accepted without the page', async () => {
+  const token = await sign('grok');
+  const listed = async () => (await rpc(token)).find(t => t.name === 'start_purchase').inputSchema;
+  const before = await listed();
+  assert.equal(before.properties.collect_shipping, undefined);
+  assert.ok(before.required.includes('shipping_address'));
+  for (const name of Object.keys(formOn)) {
+    Object.assign(process.env, formOn);
+    assert.ok((await listed()).properties.collect_shipping);
+    delete process.env[name];
+    assert.deepEqual(await listed(), before);
+    const result = await rpcResult(token, 'start_purchase', withoutContact);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(result.content[0].text, /collect_shipping/);
+  }
+  assert.equal(calls.length, 0);
+  process.env.AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED = '1';
+  delete process.env.AGENPAS_COLLECT_SHIPPING;
+  assert.equal((await rpc(token, 'start_purchase', formStart)).order_id, pp);
+  assert.equal(calls[0].headers['X-API-Key'], 'fixture-grok');
+});
+
+test('the address form opens nothing for a grant that cannot buy, and never through another credential', async () => {
+  Object.assign(process.env, formOn);
+  for (const changes of [{ client_id: 'self_registered' }, { sub: 'mcpguest_user' }, { jti: '' }, { scope: 'pivota.discovery' },
+    { scope: 'pivota.account' }, { token_type: 'refresh' }]) {
+    const token = await sign('gemini', changes);
+    assert.ok(!(await rpc(token)).some(t => t.name === 'start_purchase'));
+    assert.ok((await rpc(token, 'start_purchase', formStart)).error);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('a direct partner with a verified buyer JWT keeps its own listing and can use the form', async () => {
+  Object.assign(process.env, formOn);
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  delete process.env.MCP_PILOT_BUYERS_JSON;
+  const token = await sign('direct', { iss: directIssuer, sub: 'fresh-buyer', aud: 'partner', acp_session_id: 'session' });
+  const schema = (await direct(token)).tools.find(t => t.name === 'start_purchase').inputSchema;
+  assert.equal(schema.oneOf.length, 3);
+  const opened = await direct(token, 'start_purchase', formStart);
+  assert.ok(!opened.isError, opened.content[0].text);
+  assert.deepEqual(JSON.parse(calls[0].body).buyer, { consent_version: start.consent_version });
+  assert.equal(calls[0].headers['X-Pivota-Purchase-OAuth'], undefined);
+  const count = calls.length;
+  assert.equal((await direct(token, 'start_purchase', { ...start, collect_shipping: false })).isError, true);
+  assert.equal((await direct(null, 'start_purchase', formStart)).isError, true);
+  assert.equal(calls.length, count);
 });
 
 test('missing, shared or disabled key slots never fall back and leave ChatGPT independent', async () => {

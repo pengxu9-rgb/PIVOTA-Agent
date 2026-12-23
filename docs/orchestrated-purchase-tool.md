@@ -34,9 +34,11 @@ The normal purchase, consent, worker and pilot gates below still apply.
 After refreshing ChatGPT tools, run prepare with a known US variant. Require
 `consent_mode=hosted`, `consent_required=true` and the backend's
 `consent_version`. Show the selection and price. Only after confirmation,
-echo that version unchanged with the address and email, omitting
-`payment_preference`. This is the offered version. Only the buyer can accept on
-AgenPas. Hosted shipping and catalog-ID starts are outside this OAuth flow.
+echo that version unchanged, omitting `payment_preference`. This is the offered
+version. Only the buyer can accept on AgenPas. While `tools/list` offers
+`collect_shipping`, send it as `true` without an address or email and the buyer
+enters both on AgenPas ([Optional hosted shipping](#optional-hosted-shipping)).
+Otherwise send the address and email. Catalog-ID starts are outside this OAuth flow.
 A new start with stale terms must be prepared again. For uncertain starts,
 retry the exact request and key before changing anything. Keep the client and
 credential binding active while purchases are open so the same owner can poll.
@@ -448,6 +450,18 @@ after the buyer confirms a selection priced at USD 12.34 and accepts the purchas
 }
 ```
 
+Every caller of the product-link lane can use it: a direct partner with an API key and a
+verified buyer JWT, and every signed-in host on the OAuth door (ChatGPT, Claude, Gemini,
+Grok, Meta AI, Chance or any later registration). Nothing is set per host.
+
+Signed-in hosts get one flat schema, since some hosts and model APIs refuse or drop a
+top-level `oneOf`: `collect_shipping` is a plain optional boolean and `shipping_address` is
+no longer required. The rule between the two is in the description and checked by the
+tool. A start with both, or with neither, is refused by field name with what to send
+instead, and nothing reaches the backend. For these hosts only, `null` (or `false` for
+`collect_shipping`) counts as not sent, because some send every listed field. Direct
+partners keep their existing schema and checks.
+
 The same agent and verified buyer are required. The tool sends the consent version
 alone in `buyer`, even when the verified credential contains an email. The backend
 infers the market from USD and checks the address against that market. Send the buyer
@@ -462,6 +476,24 @@ and submit a US shipping address. In addition to the product-link requirements,
 the gateway requires `AGENPAS_COLLECT_SHIPPING=1` and
 `AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED=1`. All other starts still require
 the usual shipping address.
+
+Turn on in this order, one at a time:
+
+1. `A2A_SHIPPING_CAPTURE_ENABLED` on the backend worker, then on web. With web first, the
+   worker ends each waiting purchase at its next poll. Both need the settings above, and
+   both start-up lines must say `shipping_capture=on`.
+2. `AGENPAS_COLLECT_SHIPPING`, the page's form.
+3. `AGENT_PURCHASE_LINK_HOSTED_SHIPPING_ENABLED`, the tool's `collect_shipping`.
+
+Turn off in reverse: the tool switch first, wait 30 minutes so open purchases can finish,
+then the page's form, web and the worker. Never leave the tool switch on while the page's
+form is off. A host with a cached schema can still open a purchase then, its page has no
+form, and the address cannot be added to that purchase.
+
+A backend without the signed-in change answers a signed-in start without an address as not
+available, so release the backend first. These settings apply to every caller at once.
+Hosts cache tool schemas: refresh the connector afterwards. A host with the older schema
+keeps sending the full address, which works as before.
 
 To stop new attempts, pause app submissions and keep capture, page, consent and
 polling available while previously opened purchases finish. Resolve unknown results
