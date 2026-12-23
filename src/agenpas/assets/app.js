@@ -720,7 +720,8 @@
     append(box, browserNotice(view));
 
     var buttonLabel = opts && opts.label ? opts.label : 'Agree and continue';
-    var button = el('button', 'btn btn-primary', c && c.posting ? 'Saving…' : buttonLabel);
+    // While the terms are recorded the button says what the buyer tapped for (`sending`), the same word as the step after it.
+    var button = el('button', 'btn btn-primary', c && c.posting ? (opts && opts.sending) || 'One moment…' : buttonLabel);
     button.type = 'button';
     button.addEventListener('click', function () {
       if (!consentReady()) return;
@@ -1027,6 +1028,7 @@
    * (desktop) the card page's window opens on this tap: there is no later one of its own to open it. */
   function newCardTerms(view, opts) {
     opts.label = 'Agree and add card';
+    opts.sending = 'Adding…';
     opts.thanks = CARD_PAGE_SOON;
     opts.then = function (shown) { submitCardChoice({ new_card: true }, shown); };
     if (view.consent.also === 'card_binding') {
@@ -1208,6 +1210,7 @@
           change: barChange,
           says: says,
           label: 'Agree and approve' + (quoted ? ' ' + quoted : ''),
+          sending: 'Approving…',
           onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice({ handle: current.handle }, shown); },
         }));
@@ -1952,6 +1955,7 @@
     if (view.consent && view.shop_step && view.shop_step.consent_pending) {
       card.appendChild(consentBlock(view, {
         label: 'Agree and sign in to Shop',
+        sending: 'Opening Shop…',
         onTap: function () { openShopWindow(); },
         then: function () { startShopLogin(); },
       }));

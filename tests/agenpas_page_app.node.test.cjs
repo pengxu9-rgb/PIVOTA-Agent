@@ -725,7 +725,7 @@ function consentView(over = {}) {
 }
 const findAll = (h, pred) => h.app.all(pred);
 const checkbox = (h) => findAll(h, (n) => n.tagName === 'INPUT')[0];
-const agree = (h) => findAll(h, (n) => n.tagName === 'BUTTON' && /Agree and continue|Saving/.test(n.textContent))[0];
+const agree = (h) => findAll(h, (n) => n.tagName === 'BUTTON' && /Agree and continue|One moment/.test(n.textContent))[0];
 const hostedLinks = (h) => findAll(h, (n) => n.tagName === 'A' && /btn/.test(n.className));
 function tick(h, input) {
   input.checked = true;
@@ -3771,7 +3771,25 @@ test('a press on its way: the button is marked busy (it keeps its colour, app.cs
   h.answer({ status: 200, body: {}, wait: never() });
   click(agree(h));
   await settle();
-  assert.deepEqual(busy(h), ['Saving…']);
+  assert.deepEqual(busy(h), ['One moment…']);
+  // Terms with the approval or the new card in one tap: the word is the tap's own, and the same one for the step after it.
+  for (const [pick, label, word] of [[null, 'Agree and approve $23.49', 'Approving…'], ['new', 'Agree and add card', 'Adding…']]) {
+    const { h: one } = await onPhone(pendingChoiceView());
+    if (pick) {
+      click(buttons(one, 'Change')[0]);
+      const radios = one.app.all((n) => n.tagName === 'INPUT' && n.attrs.type === 'radio' || n.type === 'radio');
+      const last = radios[radios.length - 1];
+      last.checked = true;
+      for (const fn of last.listeners.change || []) fn();
+    }
+    const box = one.app.all((n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0];
+    tick(one, box);
+    advance(one, 4100);
+    one.answer({ status: 200, body: {}, wait: never() });
+    click(buttons(one, label)[0]);
+    await settle();
+    assert.deepEqual(busy(one), [word]);
+  }
   // The address, and the card.
   const { h: a } = await onPhone(addressView(['email', 'country'], { country: 'US', email: 'buyer@example.com' }));
   a.answer({ status: 200, body: {}, wait: never() });
