@@ -110,8 +110,9 @@ function withPurchaseIdentity(context, run, env = process.env) {
   const history = name === 'list_recent_orders';
   if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name)) ||
       (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
-      (name === 'start_purchase' && (!args?.product_url || ['collect_shipping', 'merchant_id', 'product_id',
-        'payment_preference'].some(field => Object.hasOwn(args, field))))) return ordinary();
+      // `collect_shipping` is the tool's to accept or refuse (its own dial): no credential is chosen by it.
+      (name === 'start_purchase' && (!args?.product_url || ['merchant_id', 'product_id', 'payment_preference']
+        .some(field => Object.hasOwn(args, field))))) return ordinary();
   const grant = purchaseGrant(context, env);
   const historyGranted = history && historyAllowed(context, grant, env);
   if (!grant || (history && !historyGranted)) return ordinary(historyGranted);
@@ -195,8 +196,23 @@ function projectSession(out, context, env) {
   return { ...out, body: { ...out.body, result: { ...out.body.result, tools: filtered } } };
 }
 
+// The contact fields as every signed-in host sees them while the listing offers the buyer page's address form (the
+// `collect_shipping` it lists, commerceToolSurface.js productLinkStartTool). Flat on purpose: a top-level oneOf, or a
+// field that is only ever `true`, is refused, dropped or misread by some hosts and model APIs, so the two ways are
+// told in words and checked by the tool, whose refusal names the field to change.
+const FORM_NOTE = 'The buyer enters their own email and US delivery address on AgenPaz: set collect_shipping to true, ' +
+  'omit customer_email and shipping_address, and do not ask for them in chat. Only if the buyer already gave their full ' +
+  'address in this chat, send it with their email instead and omit collect_shipping. Keep the same choice on retries. ';
+const formFields = ({ customer_email: email, shipping_address: address }) => ({
+  collect_shipping: { type: 'boolean',
+    description: 'Set to true so the buyer enters their email and US delivery address on AgenPaz. Then omit customer_email and shipping_address.' },
+  customer_email: { ...email, description: 'Omit with collect_shipping. Otherwise required unless the verified credential provides it.' },
+  shipping_address: { ...address, description: 'Omit with collect_shipping. Otherwise the full US address the buyer already gave in this chat.' },
+});
+
 // Schema projection only, never an access check. Some clients render just
-// the oneOf branches, so project the hosted URL + full-address schema.
+// the oneOf branches, so project the hosted URL schema: the full address, and
+// the buyer page's form as the other way while the listing offers it.
 function purchaseClientTools(out, context, env = process.env) {
   const client = nativePurchaseClient(context, env);
   const legacy = client === legacyClientId(env);
@@ -211,13 +227,15 @@ function purchaseClientTools(out, context, env = process.env) {
     if (tool.name !== 'start_purchase') return tool;
     const schema = tool.inputSchema;
     if (!schema?.oneOf || !schema.properties?.product_url) return tool;
-    const { merchant_id, product_id, payment_preference, collect_shipping, ...fields } = schema.properties;
+    const { merchant_id, product_id, payment_preference, collect_shipping: form, ...listed } = schema.properties;
+    const fields = form ? { ...listed, ...formFields(listed) } : listed;
     const address = fields.shipping_address;
     return {
       ...tool,
       annotations: legacy ? tool.annotations : { ...tool.annotations, readOnlyHint: false, destructiveHint: true },
       description: 'Start one US purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
+        (form ? FORM_NOTE : '') +
         'Use a new idempotency_key only for a different purchase the buyer asked for, never while an earlier purchase of the item is open or its outcome is unknown. Retry a purchase with its own key and identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
         'If reconciliation_required is true or retry_allowed is false, only poll get_order.' +
@@ -225,7 +243,8 @@ function purchaseClientTools(out, context, env = process.env) {
           ? ' On confirmation, give the receipt only. A checkout_reference can differ from the store order number in email. Use order_id for lookups.' : ''),
       inputSchema: {
         type: 'object', additionalProperties: false,
-        required: [...new Set([...schema.required, 'merchant_domain', 'product_url', 'variant_id', 'shipping_address'])],
+        required: [...new Set([...schema.required, 'merchant_domain', 'product_url', 'variant_id',
+          ...(form ? [] : ['shipping_address'])])],
         properties: {
           ...fields,
           expected_currency: { type: 'string', const: 'USD' },

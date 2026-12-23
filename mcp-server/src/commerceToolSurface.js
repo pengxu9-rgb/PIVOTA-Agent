@@ -107,6 +107,7 @@ import {
   startOrchestratedPurchase,
   listedArguments,
   startPurchaseArgumentProblems,
+  withoutUnusedContact,
   startPurchaseToolDefinition,
   withUnlistedArguments,
 } from "./orchestratedPurchaseTool.js";
@@ -1110,7 +1111,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // missing key is the tool's own argument problem below, as before.
     assertIdempotencyKeyAcceptable(toolArgs.idempotency_key);
     const hosted = sessionContext?.hosted_purchase === true;
-    const problems = startPurchaseArgumentProblems(toolArgs, hosted);
+    if (hosted) toolArgs = withoutUnusedContact(toolArgs);
+    const problems = startPurchaseArgumentProblems(toolArgs, hosted, hostedShippingListed());
     if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems, hosted);
     const ctx = buildContext(sessionContext);
     if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
@@ -1338,6 +1340,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     return linkStartTool();
   }
+
+  const hostedShippingListed = () => Boolean(productLinkStartTool()?.inputSchema.properties.collect_shipping);
 
   // The picker (src/selection): its own settings, and the product-link lane's buyer page, which the hand-off needs.
   function productSelectionEnabled() {
