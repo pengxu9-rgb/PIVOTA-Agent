@@ -21,10 +21,17 @@
   --text: #0d0f12;
   --muted: #5b616b;
   --line: #e7e9ed;
-  --field-line: #c9cdd4;
+  --field-line: #8a909a; /* the edge of anything to fill in or pick: at least 3:1 on the sheet */
   --soft: #f3f4f6;
+  --lift: rgba(13, 15, 18, 0.06); /* the soft shadow of the bar held over the page */
   --accent: #0d0f12;
   --accent-text: #ffffff;
+  /* The main button: under a mouse, under a finger, and before it can be pressed (still easy to read). */
+  --accent-hover: #2a2e35;
+  --accent-press: #3d424b;
+  --off: #e7e9ed;
+  --off-text: #5b616b;
+  --soft-press: #e2e4e9;
   --focus: #2f6fed;
   --ok: #087a4c;
   --ok-soft: #e3f4ec;
@@ -49,10 +56,16 @@
     --text: #ffffff;
     --muted: #b9bdc6;
     --line: rgba(255, 255, 255, 0.12);
-    --field-line: rgba(255, 255, 255, 0.28);
+    --field-line: rgba(255, 255, 255, 0.38);
     --soft: #22252b;
+    --lift: rgba(0, 0, 0, 0.35);
     --accent: #ffffff;
     --accent-text: #0d0f12;
+    --accent-hover: #e3e5e9;
+    --accent-press: #c9cdd4;
+    --off: #30343b;
+    --off-text: #b9bdc6;
+    --soft-press: #343941;
     --focus: #8ab4ff;
     --ok: #6fe3a5;
     --ok-soft: #12382e;
@@ -68,7 +81,7 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: var(--hero);
+  background: var(--surface);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 16px;
@@ -100,8 +113,8 @@ html, body {
 
 html { scroll-padding-top: calc(64px + env(safe-area-inset-top, 0px)); }
 .checkout-bar, .checkout-context {
-  padding-left: max(16px, env(safe-area-inset-left));
-  padding-right: max(16px, env(safe-area-inset-right));
+  padding-left: max(24px, env(safe-area-inset-left));
+  padding-right: max(24px, env(safe-area-inset-right));
   border-bottom: 1px solid var(--header-line);
   font: 500 13px/18px "Hanken Grotesk", system-ui, sans-serif;
 }
@@ -141,7 +154,9 @@ html { scroll-padding-top: calc(64px + env(safe-area-inset-top, 0px)); }
 }
 .checkout-context bdi { font-weight: 600; color: var(--header-ink); }
 
-main { flex: 1; display: flex; flex-direction: column; }
+/* The dark panel is behind the step only: under it the page is the sheet's own colour, so no dark line shows between the
+   sheet and the footer, nor below the footer when an iPhone page is pulled past its end. */
+main { flex: 1; display: flex; flex-direction: column; background: var(--hero); }
 
 /* The sheet: every card except the summary. */
 .card {
@@ -153,14 +168,14 @@ main { flex: 1; display: flex; flex-direction: column; }
   color: var(--text);
   font-size: 15px;
 }
-.card:not(.summary):first-child { flex: 1; margin-top: 24px; }
+/* The order is at the top on every step, so the amount does not move from one to the next; the sheet takes the rest. */
+.card:not(.summary) { flex: 1; }
+.card:not(.summary):first-child { margin-top: 24px; }
 
 /* The dark panel: store, amount, item. */
 .summary {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
   margin-top: 0;
   padding-top: 28px;
   padding-bottom: 24px;
@@ -211,14 +226,14 @@ main { flex: 1; display: flex; flex-direction: column; }
 .hero-item-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .hero-item-text { min-width: 0; }
 
-h1, h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; }
-p { margin: 0 0 10px; }
+h1, h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; text-wrap: balance; }
+p { margin: 0 0 10px; text-wrap: pretty; } /* no single word left alone on the last line */
 p:last-child { margin-bottom: 0; }
 
 .product { overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .fine { font-size: 13px; color: var(--muted); }
-.assure { margin: 16px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
+.assure { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
 .back-hint { margin: 20px 0 0; padding: 16px; border-radius: 16px; background: var(--soft); font-weight: 600; }
 
 .rows { margin: 18px 0 0; padding: 0; border-top: 1px solid var(--line); }
@@ -229,7 +244,11 @@ p:last-child { margin-bottom: 0; }
   padding: 12px 0;
   border-bottom: 1px solid var(--line);
 }
-.row dt { color: var(--muted); }
+.row dt { flex: none; max-width: 45%; color: var(--muted); }
+/* Card, address, then the terms: one list with one line between each, not a pair of lines around every part. */
+.rows + .rows { margin-top: 0; border-top: 0; }
+.rows + .consent { margin-top: 0; border-top: 0; }
+.row-total dt, .row-total dd { color: var(--text); font-weight: 700; }
 .ship-to-line { display: block; }
 .row dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
@@ -237,17 +256,22 @@ p:last-child { margin-bottom: 0; }
 .card-row { align-items: center; }
 .card-row dd { flex: 1; display: flex; flex-direction: column; }
 .btn-change {
-  flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px;
+  flex: none; min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px;
   background: var(--soft); color: var(--text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .btn-change:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .card-picker { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
 .card-option {
   display: flex; align-items: center; gap: 12px; min-height: 60px; margin-top: 10px; padding: 0 16px;
-  border: 1px solid var(--line); border-radius: 16px; cursor: pointer;
+  border: 1px solid var(--field-line); border-radius: 14px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
+@media (hover: hover) { .card-option:hover { background: var(--soft); } }
+.card-option:active { background: var(--soft); }
 .card-option.selected { border: 2px solid var(--accent); padding: 0 15px; }
 .card-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.card-option input:focus-visible, .consent-check input:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .card-option-text { display: flex; flex-direction: column; }
 .card-option-label { font-weight: 600; }
 .card-picker > .fine { margin-top: 14px; }
@@ -274,10 +298,38 @@ p:last-child { margin-bottom: 0; }
 .btn-secondary { background: transparent; color: var(--text); border-color: var(--text); }
 .btn-ghost { margin-top: 8px; min-height: 44px; border: 0; background: transparent; color: var(--muted); font-size: 15px; font-weight: 600; }
 .btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+.btn-link { justify-content: flex-start; width: auto; padding: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+/* Every button answers the mouse and the finger (the browser's own grey flash is off). A text button only fades. */
+.btn, .btn-change { transition: background-color 0.15s, color 0.15s, transform 0.1s; }
+@media (hover: hover) {
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-secondary:hover, .btn-ghost:hover { background: var(--soft); }
+  .btn-change:hover { background: var(--soft-press); }
+}
+.btn:active { transform: scale(0.98); }
+.btn-primary:active { background: var(--accent-press); }
+.btn-secondary:active, .btn-ghost:active { background: var(--soft); }
+.btn-change:active { background: var(--soft-press); }
+button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
+/* Not ready yet (the terms are not ticked): a quiet button whose words still read. */
+.btn:disabled, .btn[aria-disabled="true"] { background: var(--off); color: var(--off-text); cursor: not-allowed; transform: none; }
+/* Pressed, and its answer is on the way: it keeps its colour and shows a spinner, so it never looks switched off. */
+.btn[aria-busy="true"] { background: var(--accent); color: var(--accent-text); cursor: progress; }
+.btn[aria-busy="true"]::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-right: 10px;
+  border-radius: 50%;
+  border: 2.5px solid currentColor;
+  border-top-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
 
-.waiting { margin-top: 20px; text-align: center; }
-.waiting .spinner { margin: 6px auto 10px; }
+.waiting { display: flex; align-items: center; gap: 12px; margin-top: 20px; }
+.waiting .spinner { margin: 0; }
 .waiting-text { font-weight: 600; }
 
 .progress-head .spinner { width: 48px; height: 48px; margin-bottom: 20px; border-width: 4px; }
@@ -293,11 +345,11 @@ p:last-child { margin-bottom: 0; }
   animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .spinner, .btn[aria-busy="true"]::before { animation-duration: 3s; } }
 
-/* Result marks, drawn with borders: a tick (done), three dots (checking), an exclamation mark (stopped). */
+/* Result marks, drawn with borders: a tick (done), three dots (checking), a dash (ended), an exclamation mark (stopped). */
 .result { text-align: left; }
-.result .fine { margin-top: 16px; text-align: center; }
+.result .fine { margin-top: 16px; }
 .result-icon { position: relative; display: block; width: 52px; height: 52px; margin-bottom: 20px; border-radius: 50%; }
 .result-icon::before, .result-icon::after { content: ""; position: absolute; }
 .icon-done { background: var(--ok-soft); color: var(--ok); }
@@ -320,6 +372,9 @@ p:last-child { margin-bottom: 0; }
   background: currentColor;
   box-shadow: 10px 0 0 currentColor, 20px 0 0 currentColor;
 }
+/* Ended with nothing gone wrong: a plain dash, not the red of a failure. */
+.icon-ended { background: var(--soft); color: var(--muted); }
+.icon-ended::before { left: 15px; top: 24px; width: 22px; height: 4px; border-radius: 2px; background: currentColor; }
 .icon-stopped { background: var(--stop-soft); color: var(--stop); }
 .icon-stopped::before { left: 24px; top: 13px; width: 4px; height: 17px; border-radius: 2px; background: currentColor; }
 .icon-stopped::after { left: 24px; top: 35px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
@@ -350,6 +405,7 @@ p:last-child { margin-bottom: 0; }
 }
 .field:focus-within { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 .field-bad { border-color: var(--stop); }
+.field-bad:focus-within { border-color: var(--stop); box-shadow: 0 0 0 1px var(--stop); }
 .field-firstName, .field-lastName { flex: 1 1 calc(50% - 5px); }
 /* State and ZIP share a row (the state box is wide enough for "Choose…"); from 900 px the city joins them. */
 .field-region, .field-postalCode { flex: 1 1 108px; }
@@ -367,16 +423,17 @@ p:last-child { margin-bottom: 0; }
   font: inherit;
   font-size: 16px; /* never less: an iPhone zooms the page into a smaller field */
 }
+/* Filled in by the browser: the box keeps its own look, not a coloured strip in the lower half of it. */
+.field-input:autofill { -webkit-text-fill-color: var(--text); caret-color: var(--text); box-shadow: inset 0 0 0 40px var(--surface); }
 select.field-input { margin-left: -4px; width: calc(100% + 4px); }
-.field-error { margin: 4px 0 0; color: var(--stop); font-size: 13px; }
+.field-error { margin: 4px 0 0; color: var(--stop); font-size: 13px; line-height: 1.35; }
 .address-form > p, .address-form > .dock { flex: 1 1 100%; }
 .address-form > .dock > .btn { margin-top: 10px; }
 .form-error { margin: 0; }
 
 /* Terms and privacy consent (only when the API offers it). */
 .consent { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
-.consent .spinner { margin: 6px auto 10px; }
-.consent .waiting-text { text-align: center; }
+.consent > .waiting { margin-top: 0; }
 .consent-intro { margin: 0; font-size: 13px; color: var(--muted); }
 .legal-link { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .legal-link:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
@@ -390,8 +447,10 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   font-weight: 600;
   cursor: pointer;
 }
-.browser-note { margin: 4px 0 0; }
-.browser-forget { display: block; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+/* The note and what the buyer can do about it, side by side: the bar stays low. With large text, one under the other. */
+.browser-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 16px; margin: 4px 0 0; }
+.browser-note > span { flex: 1 1 12em; }
+.browser-forget { flex: none; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .browser-forget:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .consent-check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .consent-error:empty { display: none; }
@@ -409,15 +468,14 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 /* On a phone, the panel above the long address form is small. The amount keeps its label and its "shipping and tax are
    added" line. */
 @media (max-width: 899.98px) {
-  .summary-compact { flex: none; padding-top: 20px; padding-bottom: 20px; }
+  .summary-compact { padding-top: 20px; padding-bottom: 20px; }
   .summary-compact .hero-amount { font-size: 28px; }
   .summary-compact .hero-sub { margin-top: 6px; font-size: 13px; }
   .summary-compact .hero-item { margin-top: 8px; padding: 0; border-radius: 0; background: transparent; }
   .summary-compact .hero-item-name { font-weight: 500; color: var(--hero-muted); }
-  .summary-compact + .card { flex: 1; }
   /* Where the buyer's own step comes first (app.js, ACTION_FIRST): the item with its price beside it, then what the
      price leaves out. A stopped purchase keeps its amount and that amount's name, not its parts. */
-  .summary-line { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; padding-top: 20px; padding-bottom: 20px; }
+  .summary-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; padding-top: 20px; padding-bottom: 20px; }
   .summary-line > .hero-cap { justify-self: start; }
   .summary-line > .hero-cap, .summary-line > .hero-store, .summary-line > .hero-sub { grid-column: 1 / -1; }
   .summary-line > .hero-item { grid-column: 1; grid-row: 3 / span 2; margin: 0; padding: 0; border-radius: 0; background: transparent; }
@@ -428,10 +486,9 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .summary-line > .hero-label { grid-column: 2; grid-row: 4; margin: 2px 0 0; font-weight: 400; text-align: right; }
   .summary-line > .hero-sub { grid-row: 5; margin-top: 10px; font-size: 13px; }
   .summary-line > .hero-parts { display: none; }
-  .summary-line + .card { flex: 1; }
   /* Changing the card: the list has the first screen to itself; the order is back with the card. */
   .summary-picking { display: none; }
-  .summary-picking + .card { flex: 1; margin-top: 24px; }
+  .summary-picking + .card { margin-top: 24px; }
 }
 
 /* The step's button, with its terms, held at the bottom of the screen on a phone: on the first screen whatever is above
@@ -440,7 +497,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 @media (max-width: 899.98px) and (min-height: 480px) {
   html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
   .shell { padding-bottom: var(--dock, 0px); }
-  .dock {
+  .dock, .rows + .dock {
     position: fixed;
     left: 0;
     right: 0;
@@ -450,6 +507,11 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     padding: 14px max(24px, calc(50% - 240px)) max(16px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
     background: var(--surface);
+    box-shadow: 0 -8px 24px var(--lift);
+    /* With the phone's text at its largest the terms can be taller than the screen: then the bar scrolls inside itself. */
+    max-height: calc(100vh - 56px);
+    max-height: calc(100dvh - 56px);
+    overflow-y: auto;
   }
   .dock > .btn:first-child, .dock > .dock-line[hidden]:first-child + .btn, .address-form > .dock > .btn { margin-top: 0; }
 }
@@ -463,17 +525,20 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .dock-line[hidden] { display: none; }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
-.dock > .form-error { margin: 0 0 10px; }
+.dock > .form-error, .dock > .card-added { margin: 0 0 10px; }
 .dock > .btn + .fine { margin-top: 10px; }
 
 /* Side by side: the dark panel on the left half, the sheet on the right half. */
 @media (min-width: 900px) {
+  html { background: var(--hero); }
+  .checkout-bar, .checkout-context { padding-left: max(56px, env(safe-area-inset-left)); padding-right: max(56px, env(safe-area-inset-right)); }
   body {
     min-height: 100vh;
     background: linear-gradient(90deg, var(--hero) 0, var(--hero) 50%, var(--surface) 50%, var(--surface) 100%);
   }
   .shell { position: relative; display: block; }
   main {
+    background: transparent;
     display: grid;
     grid-template-columns: 1fr 1fr;
     grid-template-rows: 1fr auto;
@@ -499,7 +564,9 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   }
   /* In a low window the button is still held in view, at the bottom of its own column. */
   html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
-  .dock { position: sticky; bottom: 0; padding-bottom: 12px; background: var(--surface); }
+  /* What scrolls under it fades out in the space above the button, instead of a field cut in half. */
+  .dock { position: sticky; bottom: 0; padding-bottom: max(12px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--surface) 18px); }
+  .address-form > .dock { padding-top: 18px; }
   .hero-cap { display: inline-block; font-size: 13px; padding: 7px 14px; }
   .hero-store { font-size: 15px; }
   .hero-label { margin-bottom: 8px; font-size: 14px; }
@@ -525,6 +592,11 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     color: var(--hero-muted);
   }
 }
+/* Beside a long form the order stays in view, in the middle of the window and not of the page. */
+@media (min-width: 900px) and (min-height: 640px) {
+  /* `span 5`: beside every line under the sheet too, so none of them is pushed off the first screen. */
+  .summary, .summary:first-child { position: sticky; top: 56px; grid-row: 1 / span 5; align-self: start; align-content: center; min-height: calc(100vh - 95px); }
+}
 
 /* "Cancel this purchase": an option, not a highlight. The footer's small grey text, its question too; only the room to tap is full size. */
 .cancel-row { padding: 0 max(24px, calc(50% - 240px)); background: var(--surface); box-shadow: 0 1px var(--surface), 0 -1px var(--surface); text-align: center; color: var(--muted); font-size: 12px; }
@@ -537,15 +609,22 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .cancel-row { grid-column: 2; justify-self: center; width: 100%; max-width: 512px; padding: 0 56px 24px; background: transparent; box-shadow: none; }
 }
 
+/* "Use a saved card", on the step that waits for a new one: a text link, never a second button, on the left edge like the text above it. 44px to press. */
+.saved-card-row { margin-top: 8px; font-size: 14px; }
+.saved-card-open { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.saved-card-open:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.saved-card-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+
 /* In an agent's app (?in_app=1): "Open in your browser", a fallback on the card and passkey steps. */
 .in-app-row { margin: 0; padding: 4px max(24px, calc(50% - 240px)) 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 13px; }
+@media (min-width: 900px) { .in-app-row { grid-column: 2; background: transparent; } }
 .in-app-open { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .in-app-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .in-app-sheet { width: min(420px, 92vw); padding: 24px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); text-align: center; }
 .in-app-sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
 .in-app-sheet h2 { margin: 0 0 10px; font-size: 20px; }
-.in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.in-app-sheet .copy-row { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--field-line); border-radius: 14px; }
 .in-app-sheet .copy-row input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .in-app-sheet .copy-row input:focus { outline: none; }
-.in-app-sheet .copy { min-height: 40px; min-width: 76px; }
+.in-app-sheet .copy { min-width: 76px; }
 .in-app-status:empty, .in-app-sheet .btn[hidden] { display: none; }

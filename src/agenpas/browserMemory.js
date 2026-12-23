@@ -56,6 +56,7 @@ function holds({ purchase, buyer, handed, mac, macEqual, secret, claims }) {
 function withoutCards(view) {
   const out = { ...view };
   delete out.payment_card;
+  delete out.can_use_saved_card;
   if (out.card_choice) out.card_choice = { ...out.card_choice, withheld: true, cards: [] };
   return out;
 }

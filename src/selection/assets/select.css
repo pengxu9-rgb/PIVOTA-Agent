@@ -12,6 +12,7 @@
   --paper: #fffefa;
   --ink: #201f1d;
   --line: #deddd7;
+  --edge: #8b8982; /* around anything to pick or fill in: at least 3:1 on the paper */
   --muted: #686762;
   --serif: 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
 }
@@ -44,6 +45,7 @@ select {
   color: inherit;
   cursor: pointer;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 button {
   border: 0;
@@ -196,10 +198,12 @@ h2 {
   font-size: 17px;
   letter-spacing: -0.025em;
   margin-top: 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
 }
 #meta span {
   font-size: 13px;
-  margin-left: 12px;
   color: var(--muted);
   letter-spacing: 0;
 }
@@ -245,7 +249,7 @@ legend span {
   min-width: 0;
   min-height: 46px;
   line-height: 1.28;
-  border: 1px solid #d7d6d0;
+  border: 1px solid var(--edge);
   padding: 10px 5px;
   position: relative;
   display: flex;
@@ -269,7 +273,7 @@ legend span {
   color: white;
 }
 .piece:disabled {
-  color: #7d7a73;
+  color: #6b6862;
   background: #f7f6f3;
   border-color: transparent;
 }
@@ -291,7 +295,7 @@ legend span {
   top: 15px;
   width: 15px;
   height: 15px;
-  border: 1px solid #bfbcb5;
+  border: 1px solid var(--edge);
   border-radius: 50%;
 }
 .pair .piece[aria-pressed='true']:before {
@@ -407,7 +411,7 @@ legend span {
   border-color: var(--ink);
 }
 select {
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   background: white;
   border-radius: 10px;
   min-height: 46px;
@@ -512,6 +516,26 @@ a.context:hover {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+/* Every button answers the finger. */
+.action:not(:disabled):active {
+  background: #45443f;
+  transform: scale(0.98);
+}
+.piece:not(.visual .piece):not(:disabled):active {
+  background: #efece4;
+  color: var(--ink);
+}
+.visual .piece:not(:disabled):active,
+.aux:active,
+.copy:active,
+#zoom:active {
+  opacity: 0.6;
+}
+@media (prefers-reduced-motion: reduce) {
+  .action:not(:disabled):active {
+    transform: none;
+  }
+}
 @media (hover: hover) {
   .piece:not(.visual .piece):not(:disabled):hover {
     border-color: var(--ink);
@@ -520,7 +544,7 @@ a.context:hover {
     outline: 1px solid #9b9995;
     outline-offset: 3px;
   }
-  .action:not(:disabled):hover {
+  .action:not(:disabled):not(:active):hover {
     background: #383733;
   }
 }
@@ -603,9 +627,6 @@ dialog::backdrop {
   max-height: 72dvh;
   object-fit: contain;
 }
-#confirmCancel {
-  max-width: min(380px, 92vw);
-}
 /* "Open in your browser" (step 6): only on a page an agent says it opened in its own app (?in_app=1). */
 .aux-row {
   display: flex;
@@ -650,7 +671,7 @@ dialog::backdrop {
   gap: 8px;
   margin: 16px 0 4px;
   padding: 6px 6px 6px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 12px;
   background: white;
 }
@@ -668,7 +689,7 @@ dialog::backdrop {
   outline: none;
 }
 .copy {
-  min-height: 40px;
+  min-height: 44px;
   min-width: 82px;
   padding: 0 14px;
   border: 1px solid var(--ink);
@@ -694,10 +715,6 @@ dialog::backdrop {
 #confirmCancel h2 {
   font-size: 26px;
   margin-bottom: 10px;
-}
-#confirmCancel p {
-  font-size: 14px;
-  color: var(--muted);
 }
 @media (max-width: 810px) {
   nav,
@@ -753,7 +770,6 @@ dialog::backdrop {
   }
   #meta span {
     font-size: 12px;
-    margin-left: 9px;
   }
   #picker {
     grid-column: 1/-1;

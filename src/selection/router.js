@@ -55,6 +55,7 @@ const { isDeepStrictEqual } = require('node:util');
 const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
+const { createCurrencyMemo } = require('./shownCurrency');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
@@ -166,7 +167,6 @@ const PAGE_HTML = `<!doctype html>
     </div>
     <div class="aux-row">
       <button id="toBrowser" class="aux to-browser" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>Open in your browser</button>
-      <button id="cancel" class="aux">Cancel selection</button>
     </div>
   </div>
   <section id="finish" tabindex="-1" role="status" hidden>
@@ -195,12 +195,6 @@ const PAGE_HTML = `<!doctype html>
   <button id="transferRetry" class="aux" hidden>Get a new link</button>
   <p class="fine">This link works for 5 minutes, for this selection only. Don’t share it.</p>
   <button id="notNow" class="aux">Not now</button>
-</dialog>
-<dialog id="confirmCancel" aria-labelledby="cancelTitle">
-  <h2 id="cancelTitle">Cancel this selection?</h2>
-  <p>This will close the link. No order will be placed.</p>
-  <button id="keep" class="action">Keep choosing</button>
-  <button id="close" class="aux">Cancel selection</button>
 </dialog>
 </body>
 </html>
@@ -244,6 +238,7 @@ function createSelectionRouter(deps = {}) {
   const backend = deps.backend;
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
   const cache = new Map(); // selection id -> {at, product, eligible}
+  const currencies = createCurrencyMemo({ now }); // which product pages are priced in USD (display only)
   const reads = new Map(); // selection id -> {start, count}
   const photoUrls = new Map(); // selection id -> {at, agentId, userRef, expiresAt, urls}: what `photo` may fetch, for whom, until when
   const limits = isPlainObject(deps.limits) ? deps.limits : {};
@@ -311,10 +306,12 @@ function createSelectionRouter(deps = {}) {
     return hostReads.allow(`h:${String(host || '').toLowerCase()}`);
   }
 
-  function readerFor(row, id) {
+  function readerFor(row, id, { fresh }) {
     return shopifyOptions({
       hosts: [row.merchant_domain],
       fetchStore: deps.fetchStore,
+      currencies,
+      askCurrency: !fresh,
       beforeRead: async (host) => admitRead(id, host || row.merchant_domain),
     });
   }
@@ -330,7 +327,7 @@ function createSelectionRouter(deps = {}) {
     if (!fresh && hit && now() - hit.at < STORE_CACHE_MS) return hit;
     let product;
     try {
-      product = await readerFor(row, id)({ product_url: row.product_url });
+      product = await readerFor(row, id, { fresh })({ product_url: row.product_url });
     } catch (err) {
       if (err instanceof SelectionUnavailable) throw new Refusal(409, 'store_read_failed', { reason: err.reason || null });
       // StoreUnavailable (a bot wall, a rate limit, the store down), a transport error: retryable, the row untouched.

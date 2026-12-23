@@ -130,6 +130,7 @@
     address: {},
     addressErrors: {},
     addressMessage: null,
+    addressMessageEl: null,
     addressBusy: false,
     // Shown above the terms when an address submit was sent back to them (409 consent_required).
     addressConsentNote: null,
@@ -167,6 +168,14 @@
     cancelBusy: false,
     cancelRetries: 0,
     cancelMessage: null,
+    // "Use a saved card", on the step that waits for a new one: a POST in flight or waiting to be sent again, how often it was,
+    // its message; that the page is on its way back to the list; and that the new card turned out to be added already.
+    savedBusy: false,
+    savedRetries: 0,
+    savedMessage: null,
+    backToCards: false,
+    cardAdded: false,
+    cardAddedOn: null,
     // The Shop Pay rail: the Shop window this page opened, a sign-in start in flight, its link when no window could be
     // opened, waiting for the sign-in; the review (memory only, never stored), its load, the Pay tap in flight / sent.
     shopWin: null,
@@ -206,6 +215,12 @@
     var s = el('span', 'spinner');
     s.setAttribute('aria-hidden', 'true');
     return s;
+  }
+
+  /** `on`: the press is on its way. The button keeps its colour and shows a spinner (app.css), never "not ready". */
+  function busy(button, on) {
+    if (on) button.setAttribute('aria-busy', 'true');
+    return button;
   }
 
   var money = window.agenpazFormatMoney;
@@ -647,8 +662,8 @@
   function browserNotice(view) {
     if (!view.browser_memory || (ui.consent && ui.consent.accepted)) return null;
     var known = view.browser_memory === 'known';
-    var note = el('p', 'fine browser-note', ui.forgetBrowser ? "This browser won't remember your card."
-      : known ? 'This browser remembers your card. ' : 'This browser will remember your card, so it also works with your other AI assistants. ');
+    var note = append(el('p', 'fine browser-note'), el('span', null, ui.forgetBrowser ? "This browser won't remember your card."
+      : known ? 'This browser remembers your card. ' : 'This browser will remember your card, so it also works with your other AI assistants. '));
     note.setAttribute('role', 'status');
     if (ui.forgetBrowser) return note;
     var no = el('button', 'browser-forget', known ? 'Not you?' : "Don't remember");
@@ -674,7 +689,7 @@
     // The card is repeated only beside a button to press.
     dockHead(box, accepted ? null : opts && opts.card, says, opts && opts.change);
     if (accepted) {
-      append(box, spinner(), el('p', 'waiting-text', opts && opts.thanks ? opts.thanks : offered.step === 'card_binding'
+      append(box, waitingBlock(opts && opts.thanks ? opts.thanks : offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
         : offered.step === 'wallet_sign_in'
           ? 'Thanks. Opening Shop…'
@@ -713,7 +728,8 @@
     append(box, browserNotice(view));
 
     var buttonLabel = opts && opts.label ? opts.label : 'Agree and continue';
-    var button = el('button', 'btn btn-primary', c && c.posting ? 'Saving…' : buttonLabel);
+    // While the terms are recorded the button says what the buyer tapped for (`sending`), the same word as the step after it.
+    var button = el('button', 'btn btn-primary', c && c.posting ? (opts && opts.sending) || 'One moment…' : buttonLabel);
     button.type = 'button';
     button.addEventListener('click', function () {
       if (!consentReady()) return;
@@ -722,7 +738,7 @@
       if (ui.consent) ui.consent.then = opts && typeof opts.then === 'function' ? opts.then : null;
       submitConsent(shown);
     });
-    box.appendChild(button);
+    box.appendChild(busy(button, c && c.posting));
     var errorEl = el('p', 'fine consent-error', c && c.error ? c.error : '');
     errorEl.setAttribute('role', 'status');
     box.appendChild(errorEl);
@@ -955,7 +971,8 @@
     }
     var hosted = view.action && view.action.open_mode !== 'embed' && ui.waitingKind !== view.action.kind
       ? hostedButton(view, opts.button) : null;
-    if (!hosted) append(card, addressSays());
+    // With a button to press, said in the bar beside it.
+    if (!hosted) append(card, addressSays(), opts.showCard ? cardAddedLine() : null);
     if (!view.action) {
       var prep = el('div', 'waiting');
       append(prep, spinner(), el('p', 'waiting-text', 'Getting the secure page ready…'));
@@ -971,10 +988,10 @@
       append(card, waitingBlock(opts.waiting), waitingBar(view));
     } else {
       ui.deciding = opts.decides === true && hosted !== null;
-      append(card, dock(hosted, opts.showCard && cardText(view), [addressSays()]));
+      append(card, dock(hosted, opts.showCard && cardText(view), [addressSays(), opts.showCard ? cardAddedLine() : null]));
     }
     if (opts.otherBrowser && !linkExpired()) {
-      var other = el('button', 'btn btn-ghost', 'Open in another browser');
+      var other = el('button', 'btn btn-ghost btn-link', 'Open in another browser');
       other.type = 'button';
       other.addEventListener('click', function () { openInAppSheet(true); });
       card.appendChild(other);
@@ -1020,6 +1037,7 @@
    * (desktop) the card page's window opens on this tap: there is no later one of its own to open it. */
   function newCardTerms(view, opts) {
     opts.label = 'Agree and add card';
+    opts.sending = 'Adding…';
     opts.thanks = CARD_PAGE_SOON;
     opts.then = function (shown) { submitCardChoice({ new_card: true }, shown); };
     if (view.consent.also === 'card_binding') {
@@ -1031,6 +1049,10 @@
 
   function forgetVanishedPick(choice) {
     if (choice.confirmed) return;
+    if (choice.new_card_spent) {
+      if (ui.cardDraft === NEW_CARD) ui.cardDraft = null;
+      if (ui.cardPickerDraft === NEW_CARD) ui.cardPickerDraft = null;
+    }
     if (ui.cardDraft && ui.cardDraft !== NEW_CARD && !hasCard(choice, ui.cardDraft)) {
       ui.cardDraft = null;
       ui.cardMessage = 'Your saved cards changed. Check the card, then approve again.';
@@ -1041,9 +1063,11 @@
   function cardPicker(view, choice, current) {
     var box = el('fieldset', 'card-picker');
     box.setAttribute('aria-labelledby', 'agenpas-choose-card');
-    var draft = ui.cardPickerDraft || (ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle);
-    var options = choice.cards.concat([{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }]);
-    // Once a new card is asked for there is no way back to a saved one: nothing is picked while that is on its way.
+    // Null when only cards added after the buyer came back here are left: they pick one, none is ticked for them.
+    var draft = ui.cardPickerDraft || (ui.cardDraft === NEW_CARD ? NEW_CARD : current ? current.handle : null);
+    var options = choice.new_card_spent ? choice.cards
+      : choice.cards.concat([{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }]);
+    // Nothing is picked while a new card is being asked for. The way back is on the step that waits for it (savedCardRow).
     var asking = ui.cardBusy || Boolean(ui.consent && (ui.consent.posting || ui.consent.accepted) && choice.consent_pending);
     options.forEach(function (c) {
       var on = c.handle === draft;
@@ -1070,6 +1094,8 @@
     // A new card goes straight on to the card page, from here (owner, 2026-12-23): never back to the order first. The
     // approval's terms still come before it (the backend ends a purchase that has a new card and no terms accepted).
     if (draft === NEW_CARD && (view.consent || !choice.consent_pending)) {
+      // The list opened on a page that was loaded on the card step: no address was drawn on it before. It is, for this press.
+      if (ui.shipToSeen === null) append(box, shipToBlock(view));
       var said = ui.cardMessage ? alertLine(ui.cardMessage) : null;
       if (choice.consent_pending) {
         return append(box, fine, newCardTerms(view, { says: [said] }));
@@ -1078,12 +1104,13 @@
       add.type = 'button';
       add.disabled = ui.cardBusy;
       add.addEventListener('click', function () { submitCardChoice({ new_card: true }, ui.shipToDrawn); });
-      return append(box, dock(add, null, [said]), fine);
+      return append(box, dock(busy(add, ui.cardBusy), null, [said]), fine);
     }
     var use = el('button', 'btn btn-primary', draft === NEW_CARD ? 'Add a new card' : 'Use this card');
     use.type = 'button';
+    use.disabled = draft === null;
     use.addEventListener('click', function () {
-      ui.cardDraft = ui.cardPickerDraft || current.handle;
+      ui.cardDraft = draft;
       ui.cardPickerOpen = false;
       ui.cardPickerDraft = null;
       ui.cardMessage = null;
@@ -1124,7 +1151,12 @@
     var current = selectedCard(choice);
     // The saved cards belong to another browser (or somebody else's): none is shown, and the buyer is just asked to add one.
     var withheld = choice.withheld === true && !choice.confirmed;
-    var addOnly = !current && (choice.choose_another === true || withheld);
+    var addOnly = !current && !choice.cards.length && (choice.choose_another === true || withheld);
+    if (addOnly && choice.new_card_spent) {
+      return noticeCard('No card can be used here', "You haven't been charged. Go back to the chat to start again.");
+    }
+    // Only cards the buyer has not chosen yet: the list, with none of them ticked.
+    if (!current && !addOnly && !choice.confirmed && ui.cardDraft !== NEW_CARD) ui.cardPickerOpen = true;
     if (addOnly) {
       ui.cardPickerOpen = false;
       ui.cardDraft = NEW_CARD;
@@ -1143,6 +1175,7 @@
         cardPicker(view, choice, current));
       return card;
     }
+    if (choice.new_card === true && !choice.confirmed && ui.cardAdded) return progressCard('Your new card was added', 'This page updates on its own.');
     if (choice.new_card === true && !choice.confirmed) {
       // A new card is asked for: this is the card step already, a moment before its page is ready.
       append(card, el('h1', null, 'Add a card'), el('p', 'muted', "You'll enter it on our payment partner's secure page."),
@@ -1161,7 +1194,7 @@
     if (!pressable) append(card, gone);
     // Before the tap nothing is explained: the card row and the button say it (owner, 2026-12-23).
     if (choice.confirmed) {
-      append(card, el('p', 'muted', "Next, confirm with Face ID or fingerprint on our payment partner's secure page."));
+      append(card, el('p', 'muted', "Next, confirm with Face ID or fingerprint on our payment partner's secure page."), cardAddedLine());
     }
     var rows = el('dl', 'rows');
     var row = el('div', 'row card-row');
@@ -1201,6 +1234,7 @@
           change: barChange,
           says: says,
           label: 'Agree and approve' + (quoted ? ' ' + quoted : ''),
+          sending: 'Approving…',
           onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice({ handle: current.handle }, shown); },
         }));
@@ -1221,7 +1255,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(dock(approve, named, says, barChange));
+    card.appendChild(dock(busy(approve, ui.cardBusy), named, says, barChange));
     return card;
   }
 
@@ -1302,6 +1336,117 @@
       closePendingPopup();
       ui.cardMessage = cardNotTaken(choice);
       render();
+    });
+  }
+
+  // ---- back from "Add a new card" to the saved cards --------------------------------------------------------------
+  //
+  // One small text link, only on the step that waits for the new card and only while the API says the buyer may go back. The
+  // purchase stays the same one: its price is confirmed again, then the list opens. While the backend's worker holds the
+  // purchase (a few seconds) the same request goes again, as for the cancel. When the new card was added first, the page says
+  // so and goes on to its approval.
+  var SAVED_CARD_RETRIES = 5;
+  var SAVED_CARD_RETRY_MS = 2000;
+
+  /** The last line of the step that waits for the new card, below its button; null on every other step. */
+  function savedCardRow(view) {
+    if (view.screen !== 'add_card' && !(view.screen === 'choose_card' && view.card_choice && view.card_choice.new_card === true)) return null;
+    var gone = ui.backToCards && view.screen === 'add_card'; // back again: no saved card was left to offer
+    if (ui.cardAdded || !(view.can_use_saved_card === true || ui.savedBusy || ui.savedMessage || gone)) return null;
+    var row = el('div', 'saved-card-row');
+    if (ui.savedMessage) append(row, alertLine(ui.savedMessage));
+    if (gone && !view.can_use_saved_card) append(row, alertLine("Your saved cards can't be used here. Add a card to continue."));
+    if (view.can_use_saved_card !== true && !ui.savedBusy) return row;
+    var use = el('button', 'saved-card-open', ui.savedBusy ? 'Getting your saved cards…' : 'Use a saved card');
+    use.type = 'button';
+    use.disabled = ui.savedBusy;
+    use.addEventListener('click', submitSavedCard);
+    return append(row, use);
+  }
+
+  function cardAddedLine() {
+    if (!ui.cardAdded) return null;
+    var line = el('p', 'fine card-added', 'Your new card was added.');
+    line.setAttribute('role', 'status');
+    return line;
+  }
+
+  var cardPageOf = function (view) { return (view.action && view.action.url) || null; };
+
+  /** What this page remembers of the way back ends with the step it is about. */
+  function followSavedCard(view) {
+    var choosing = view.screen === 'choose_card' && view.card_choice && !view.card_choice.confirmed && !view.card_choice.new_card;
+    var onTheWay = view.screen === 'add_card' || view.screen === 'confirming_total';
+    if (choosing || !(onTheWay || view.screen === 'choose_card' || view.screen === 'approve')
+      || (view.screen === 'add_card' && cardPageOf(view) !== ui.cardAddedOn)) ui.cardAdded = false;
+    if (!onTheWay || view.can_use_saved_card === true) ui.backToCards = false;
+    if (choosing || view.screen === 'approve' || view.terminal) ui.savedMessage = null;
+  }
+
+  function submitSavedCard() {
+    if (ui.savedBusy) return;
+    ui.savedBusy = true;
+    ui.savedRetries = 0;
+    ui.savedMessage = null;
+    render();
+    sendSavedCard();
+  }
+
+  function savedCardFailed(text) {
+    ui.savedBusy = false;
+    ui.savedMessage = text;
+    pollNow();
+    render();
+  }
+
+  function sendSavedCard() {
+    if (ui.stopped) return;
+    fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
+      method: 'POST',
+      headers: writeHeaders(null),
+      body: JSON.stringify({ saved_card: true }),
+      cache: 'no-store',
+      credentials: cookieMode(),
+      referrerPolicy: 'no-referrer',
+    }).then(function (res) {
+      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
+    }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
+      if (ui.stopped) return; // a read showed the purchase had ended meanwhile
+      if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
+        ui.savedBusy = false;
+        // The list, with nothing left over from the pick before, and no window waiting for a card page that is not coming (one
+        // that shows it is closed as the step is over, as always).
+        ui.cardDraft = null;
+        ui.cardPickerDraft = null;
+        ui.cardPickerOpen = true;
+        ui.backToCards = true;
+        closePendingPopup();
+        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
+        ui.view = r.body;
+        ui.lastJson = viewKey(r.body);
+        render();
+        toFirstScreen();
+        if (r.body.terminal) { stop(); forgetToken(); return; }
+        schedule(r.body.poll_after_seconds);
+        return;
+      }
+      if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
+      var refusal = r.body && typeof r.body.error === 'string' ? r.body.error : null;
+      var again = r.status === 0 || r.status === 503 || (r.status === 409 && refusal === 'purchase_busy');
+      if (again && ui.savedRetries < SAVED_CARD_RETRIES) {
+        ui.savedRetries += 1;
+        setTimeout(sendSavedCard, SAVED_CARD_RETRY_MS);
+        return;
+      }
+      if (r.status === 409 && refusal === 'new_card_added') {
+        // Said until the order is being placed. The step that waited for it is over: it is not drawn again.
+        ui.cardAdded = true;
+        ui.cardAddedOn = cardPageOf(ui.view);
+        ui.cardPostAt = Date.now();
+        savedCardFailed(null);
+      } else if (r.status === 409 && refusal !== 'purchase_busy') savedCardFailed(null); // the purchase moved on: the next read says where to
+      else if (r.status === 429) savedCardFailed('Too many tries. Wait a minute, then try again.');
+      else savedCardFailed("We couldn't do that just now. Try again.");
     });
   }
 
@@ -1440,9 +1585,9 @@
   function doneCard(view) {
     var order = view.order || {};
     var list = el('dl', 'rows');
-    function row(label, value) {
+    function row(label, value, className) {
       if (!value) return;
-      var wrap = el('div', 'row');
+      var wrap = el('div', className || 'row');
       append(wrap, el('dt', null, label), el('dd', null, value));
       list.appendChild(wrap);
     }
@@ -1465,7 +1610,7 @@
     }
     row('Total charged', order.total_unparsed
       ? 'See your email receipt'
-      : money(view.amounts && view.amounts.final_total_minor, view.currency));
+      : money(view.amounts && view.amounts.final_total_minor, view.currency), 'row row-total');
     row('Paid with', cardText(view));
     row('Store', view.merchant_domain);
     var extra = el('div');
@@ -1486,7 +1631,7 @@
 
   function outcomeCard(view) {
     var outcome = view.outcome || {};
-    var kind = view.screen === 'outcome_unknown' ? 'checking' : 'stopped';
+    var kind = view.screen === 'outcome_unknown' ? 'checking' : view.screen === 'expired' ? 'ended' : 'stopped';
     var extra = null;
     // Never a retry for an outcome-unknown purchase: the order may already exist.
     // The hint line only when the message does not already say it.
@@ -1636,7 +1781,22 @@
     if (!optional) input.setAttribute('aria-required', 'true');
     input.value = ui.address[field] || (meta.options && meta.options.length === 1 ? meta.options[0][0] : '');
     if (meta.options && meta.options.length === 1) ui.address[field] = input.value;
-    function keep() { ui.address[field] = input.value; }
+    var err = null;
+    function keep() {
+      ui.address[field] = input.value;
+      // Corrected: its error goes at once, and with the last one the line in the bar.
+      if (!err || checkAddress([field], ui.address, added, country)[field]) return;
+      delete ui.addressErrors[field];
+      wrap.className = 'field field-' + field;
+      wrap.removeChild(err);
+      err = null;
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      if (Object.keys(ui.addressErrors).length || !ui.addressMessage) return;
+      ui.addressMessage = null;
+      if (ui.addressMessageEl) ui.addressMessageEl.parentNode.removeChild(ui.addressMessageEl);
+      ui.addressMessageEl = null;
+    }
     input.addEventListener('input', keep);
     input.addEventListener('change', keep);
     append(wrap, label, input);
@@ -1649,7 +1809,7 @@
       var errId = id + '-error';
       input.setAttribute('aria-invalid', 'true');
       input.setAttribute('aria-describedby', errId);
-      var err = el('p', 'field-error', ERROR_TEXT[code] || 'Check this field.');
+      err = el('p', 'field-error', ERROR_TEXT[code] || 'Check this field.');
       err.id = errId;
       wrap.appendChild(err);
     }
@@ -1702,7 +1862,8 @@
     if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
     var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
     if (msg) msg.className = 'field-error form-error';
-    form.appendChild(dock(submit, null, [msg]));
+    ui.addressMessageEl = msg;
+    form.appendChild(dock(busy(submit, ui.addressBusy), null, [msg]));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       submitAddress(view, fields, added);
@@ -1929,6 +2090,7 @@
     if (view.consent && view.shop_step && view.shop_step.consent_pending) {
       card.appendChild(consentBlock(view, {
         label: 'Agree and sign in to Shop',
+        sending: 'Opening Shop…',
         onTap: function () { openShopWindow(); },
         then: function () { startShopLogin(); },
       }));
@@ -1967,7 +2129,7 @@
         openShopWindow();
         startShopLogin();
       });
-      card.appendChild(dock(button, null, [said]));
+      card.appendChild(dock(busy(button, ui.shopBusy), null, [said]));
     }
     return card;
   }
@@ -2139,7 +2301,7 @@
     button.type = 'button';
     button.disabled = ui.shopPaying;
     button.addEventListener('click', function () { submitShopPay(review); });
-    card.appendChild(append(dock(button, review.pay_with, says),
+    card.appendChild(append(dock(busy(button, ui.shopPaying), review.pay_with, says),
       el('p', 'fine', 'Tapping Pay places your order at ' + merchantName(view) + ' with Shop Pay for exactly this total. Your card details stay with Shop.')));
     return card;
   }
@@ -2159,6 +2321,7 @@
         return progressCard('Getting your order ready', storeQuoted(view)
           ? 'Checking the price and availability at ' + m + '…' : 'This page updates on its own.');
       case 'add_card':
+        if (ui.cardAdded) return progressCard('Your new card was added', 'This page updates on its own.');
         // Where the card number is entered is said once, in the page's footer.
         if (view.card_again) {
           return assurance(view, actionCard(view, {
@@ -2197,16 +2360,17 @@
           waiting: 'Waiting for your card…',
         }));
       case 'choose_card':
-        return ui.cardPickerOpen ? pickingCard(view) : assurance(view, chooseCardCard(view));
+        return pickingCard(view);
       case 'shop_sign_in':
         return shopSignInCard(view);
       case 'shop_pay_review':
         return shopReviewCard(view);
       case 'confirming_total': {
         // The same: on the A2A rail no store total is asked for, the maximum is ours.
-        var confirming = storeQuoted(view)
+        var confirming = ui.backToCards ? progressCard('Getting your saved cards', 'This page updates on its own.') : storeQuoted(view)
           ? progressCard('Confirming your total', 'Getting the final total from ' + m + ', including shipping and tax…')
           : progressCard('Getting your approval ready', 'This page updates on its own.');
+        append(confirming, cardAddedLine());
         // The approval's terms may be accepted while the total is confirmed.
         append(confirming, shipToBlock(view));
         if (view.consent) confirming.appendChild(consentBlock(view));
@@ -2280,6 +2444,7 @@
       ui.shopPaid = false;
     }
     cardAskedAgain(view);
+    followSavedCard(view);
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
@@ -2291,6 +2456,7 @@
     var summary = summaryCard(view);
     var step = stepCard(view);
     if (ui.picking && summary) summary.className += ' summary-picking';
+    append(step, savedCardRow(view));
     append(app, summary, step, noticeEl(), inAppRow(view), cancelRow(view));
     footFor(view);
     fitDock();
@@ -2424,13 +2590,15 @@
     fallback();
   }
 
-  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used.
+  // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used. None on a result
+  // or a message: nothing is entered there any more.
   var FOOT_SHOP_PAY = 'You pay with the card saved in your Shop Pay wallet. We never see or keep your card number.';
   function footFor(view) {
     var foot = document.querySelector ? document.querySelector('.foot') : null;
     if (!foot) return;
     if (ui.footDefault === undefined) ui.footDefault = foot.textContent;
-    var text = view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
+    var text = !view || view.terminal || view.screen === 'outcome_unknown' ? ''
+      : view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
     if (foot.textContent !== text) foot.textContent = text;
   }
 
@@ -2454,8 +2622,9 @@
     setCheckoutAssistant(null);
     clear(app);
     var card = el('section', 'card');
-    append(card, el('h1', null, title), el('p', null, body));
+    append(card, el('h1', null, title), el('p', 'muted', body));
     app.appendChild(card);
+    footFor(null);
   }
 
   // ---- hosted pages --------------------------------------------------------------------------------------------
@@ -2846,6 +3015,8 @@
   window.addEventListener('pageshow', function (ev) {
     if (ev.persisted) pollNow();
   });
+  // An iPhone draws a button's pressed state (`:active`, app.css) only on a page that listens for touches.
+  document.addEventListener('touchstart', function () {}, { passive: true });
 
   if (!app) return;
   if (!match || !token) {
