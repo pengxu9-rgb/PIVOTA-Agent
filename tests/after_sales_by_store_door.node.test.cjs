@@ -298,13 +298,13 @@ for (const [name, recorded] of Object.entries(WITH_SUPPORT)) {
       const on = await ask();
       // Everything the backend sent is given, as it was sent.
       assert.deepEqual(on.body.after_sales.contact, support);
-      assert.deepEqual(on.body.after_sales, answers().storeAfterSales('merchant.example', support));
+      assert.deepEqual(on.body.after_sales, answers().storeAfterSales('merchant.example', support, true));
       assert.doesNotMatch(on.raw, /store_support/);
       assert.doesNotMatch(on.raw, PROVIDER);
       const { after_sales: _on, ...rest } = on.body;
       const { after_sales: _before, ...restBefore } = before.body;
       assert.deepEqual(rest, restBefore, 'nothing else in the answer moves');
-      if (!support) assert.equal(on.raw, before.raw);
+      if (!support) assert.match(on.body.after_sales.message, /call get_order for this order again/);
     } finally {
       delete process.env.AGENPAZ_ORDER_TRACKING_ENABLED;
       delete process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED;
