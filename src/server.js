@@ -16874,17 +16874,18 @@ async function withStageBudget(promise, timeoutMs, timeoutLabel) {
 
 // The kind of product a search names (searchNamedKind.js). A slow database costs a search 300 ms, no more: up to 200 here, and what
 // is left after today's reads, for the second read. After that it is answered as without the switch.
-const NAMED_KIND_EXTRA_MS = 300;
-const NAMED_KIND_LOOKUP_MS = 200;
+const NAMED_KIND_LIMITS = Object.freeze({ lookupMs: 200, extraMs: 300 });
+// Tests only (app._debug.useNamedKindLimitsForTest, NODE_ENV=test): on a busy machine the lookup alone can take longer than that.
+let _namedKindLimits = NAMED_KIND_LIMITS;
 async function findNamedKindInTime(args) {
   // Outside the limit: this check is shared by every search, and one that is cut short turns stored names off for ten minutes.
   if (!(await searchNamedKind.namedKindReady(query))) return null;
   const startedAt = Date.now();
-  const kind = await withStageBudgetDb(() => searchNamedKind.findNamedKind({ ...args, query }), NAMED_KIND_LOOKUP_MS, 'named_kind_lookup').catch((err) => {
+  const kind = await withStageBudgetDb(() => searchNamedKind.findNamedKind({ ...args, query }), _namedKindLimits.lookupMs, 'named_kind_lookup').catch((err) => {
     logger.warn({ err: err?.message || String(err) }, 'named kind lookup given up');
     return null;
   });
-  return kind && { ...kind, leftMs: NAMED_KIND_EXTRA_MS - (Date.now() - startedAt) };
+  return kind && { ...kind, leftMs: _namedKindLimits.extraMs - (Date.now() - startedAt) };
 }
 
 async function resolvePdpSimilarWithBudget(
@@ -57616,6 +57617,12 @@ module.exports._debug = {
   useSearchOverlayFetchForTest(fetchImpl) {
     if (process.env.NODE_ENV !== 'test') throw new Error('useSearchOverlayFetchForTest is for tests only');
     _searchOverlayFetchForTest = typeof fetchImpl === 'function' ? fetchImpl : null;
+  },
+  // `null`: production's own limits. Returns the limits now in force.
+  useNamedKindLimitsForTest(limits) {
+    if (process.env.NODE_ENV !== 'test') throw new Error('useNamedKindLimitsForTest is for tests only');
+    _namedKindLimits = Object.freeze({ ...NAMED_KIND_LIMITS, ...limits });
+    return _namedKindLimits;
   },
   useUcpLiveClientForTest(ucpClient) {
     if (_ucpLiveShared) throw new Error('the UCP live client is already built');

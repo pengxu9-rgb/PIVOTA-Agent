@@ -48,7 +48,8 @@ const FLAG = 'SEARCH_NAMED_KIND';
 const STORED = 'CANONICAL_CATALOG_STORED_NAME_NORM';
 
 suite('the kind of product, by name, on real PostgreSQL', () => {
-  let db, schema, priorEnv, origin, server, calls, depths, fail, slow;
+  let db, schema, priorEnv, origin, server, calls, depths, fail, slow, useLimits;
+  const held = [];
   beforeAll(async () => {
     db = new Client({ connectionString: url }); await db.connect();
     schema = await createFixture(db, { fetchCanonicalChainRows, buildSearchQualityContract });
@@ -79,16 +80,23 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
         if (kind) calls.push(kind);
         if (kind === 'read') depths.push(params[2]);
         if (kind && fail?.(kind, calls)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-        if (kind && slow?.(kind, calls)) await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (kind && slow?.(kind, calls)) await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 15000);
+          held.push(() => { clearTimeout(timer); resolve(); });
+        });
         return kind === 'probe' || kind === 'lookup' ? db.query(sql, params) : rest(sql, params);
       },
     }));
     const app = require('../../src/server');
+    // Without the real limits, 200 and 300 ms: a busy machine would answer as without the switch. The test of the limits sets them back.
+    useLimits = app._debug.useNamedKindLimitsForTest;
+    useLimits({ lookupMs: 30000, extraMs: 30000 });
     server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
     origin = `http://127.0.0.1:${server.address().port}`;
     await require('../../src/findProductsMulti/brandDictionaryCache').refresh();
   });
   afterEach(async () => {
+    for (const release of held.splice(0)) release();
     if (server) await new Promise((resolve) => server.close(resolve));
     server = null;
     process.env = priorEnv; jest.dontMock('../../src/db'); jest.resetModules(); nock.cleanAll(); nock.enableNetConnect();
@@ -204,15 +212,28 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
 
   test('a lookup or a second read that is slow is not waited for', async () => {
     const off = await search(false, 'hand cream');
-    for (const isSlow of [(kind) => kind === 'lookup', (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length === 2]) {
-      slow = isSlow;
+    // A slow statement takes 15 seconds.
+    const inTime = async (run) => {
       const startedAt = Date.now();
-      const on = await search(true, 'hand cream');
-      expect(Date.now() - startedAt).toBeLessThan(2500);
-      expect(on).toEqual(off);
-    }
+      const out = await run();
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+      return out;
+    };
+    expect(useLimits(null)).toEqual({ lookupMs: 200, extraMs: 300 });
     slow = (kind) => kind === 'lookup';
-    expect((await answer(true, 'makeup brush')).body.reply).toBe('Please search for a product, brand, category, or skin concern.');
+    expect(await inTime(() => search(true, 'hand cream'))).toEqual(off);
+    expect(calls).toContain('lookup');
+    expect((await inTime(() => answer(true, 'makeup brush'))).body.reply).toBe('Please search for a product, brand, category, or skin concern.');
+    // The second read starts only once the lookup is through, so here the lookup may take its time. The 300 ms for both stay.
+    useLimits({ lookupMs: 30000 });
+    slow = (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length === 2;
+    expect(await inTime(() => search(true, 'hand cream'))).toEqual(off);
+    expect(calls.filter((call) => call === 'read')).toHaveLength(2);
+  });
+
+  test('the limits cannot be changed outside a test', () => {
+    process.env.NODE_ENV = 'production';
+    expect(() => useLimits({ lookupMs: 30000 })).toThrow('for tests only');
   });
 
   test('an answer says nothing of the phrase, the category or the mark', async () => {
