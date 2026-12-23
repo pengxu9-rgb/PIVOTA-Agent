@@ -51,7 +51,7 @@ node scripts/apply-reviewed-external-seed-pdp-content-patch.cjs --manifest repor
 Result:
 
 - Sandbox run failed on DB/network access.
-- Escalated non-sandbox run did not write anything, but failed because this shell has no valid `DATABASE_URL`; it defaulted to local database `pengchydan`, which does not exist.
+- Escalated non-sandbox run did not write anything, but failed because this shell has no valid `DATABASE_URL`; it defaulted to local database `pengnorthwind`, which does not exist.
 - No dry-run JSON was generated.
 
 ## Next Required Step

@@ -71,11 +71,11 @@ Generated: 2026-05-27T08:53:33.821Z
 
 ## Artifacts
 
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_candidate_rollup.json
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_domain_rollup.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_product_gaps.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_recommended_next_batch.csv
-- /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_source_gap_backlog.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_candidate_rollup.json
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_domain_rollup.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_product_gaps.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_recommended_next_batch.csv
+- ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave25_786_serving_sync_20260527/latest_rollup_after_786/wave24_source_gap_backlog.csv
 
 ## Guardrails
 

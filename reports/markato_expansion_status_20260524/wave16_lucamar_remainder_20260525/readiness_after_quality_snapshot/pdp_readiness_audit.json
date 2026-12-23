@@ -6,7 +6,7 @@
     "domain": "lucamarskincare.com",
     "limit": 20,
     "sampleLimit": 20,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/readiness_after_quality_snapshot/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave16_lucamar_remainder_20260525/readiness_after_quality_snapshot/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": true,

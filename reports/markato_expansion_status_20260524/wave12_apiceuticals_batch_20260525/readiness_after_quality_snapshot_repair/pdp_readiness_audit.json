@@ -6,7 +6,7 @@
     "domain": "apiceuticals.com",
     "limit": 10,
     "sampleLimit": 10,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/readiness_after_quality_snapshot_repair/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/readiness_after_quality_snapshot_repair/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": false,

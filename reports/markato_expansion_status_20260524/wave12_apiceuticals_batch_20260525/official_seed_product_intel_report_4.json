@@ -3,7 +3,7 @@
     "generated_at": "2026-05-25T04:15:10.922Z",
     "source": "reviewed_official_seed_product_intel_report",
     "batch_name": "markato_wave12_apiceuticals_product_intel_20260525",
-    "inventory": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/readiness_after_quality_snapshot_repair/commerce_index_kb_readiness_inventory.json",
+    "inventory": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/wave12_apiceuticals_batch_20260525/readiness_after_quality_snapshot_repair/commerce_index_kb_readiness_inventory.json",
     "selected_cases": 4,
     "reviewer": "codex_quality_reviewer_owner_delegated",
     "reviewer_kind": "assistant",

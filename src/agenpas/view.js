@@ -450,6 +450,15 @@ const REAP_REFUSED_ONLY_PREFIXES = Object.freeze(['cart_link_']);
 
 const REASON_GROUPS = [
   {
+    // Either rail, before any token, quote or checkout: the card the buyer added is not the kind they said they would pay
+    // with, and nothing on that rail takes it (pivota-backend payment_programs.py `wrong_card`). Never another partner.
+    kind: 'card_not_usable_here',
+    codes: ['card_not_usable_here'],
+    title: "This card can't be used here",
+    message: 'Go back to the chat to choose another card.',
+    retry_hint: true,
+  },
+  {
     kind: 'declined',
     codes: ['vic_authorization_declined'],
     title: 'The approval was declined',

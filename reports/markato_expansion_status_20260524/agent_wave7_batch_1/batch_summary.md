@@ -1,6 +1,6 @@
 # Wave7 Markato Batch 1 Summary
 
-Output dir: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1
+Output dir: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1
 
 ## Counts
 
@@ -58,7 +58,7 @@ None. The consolidated DB-ready candidate manifest has zero rows.
 
 ## Key Artifacts
 
-- Curation summary: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curation_summary.json
-- Curation decisions CSV: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curated_decisions.csv
-- DB-ready candidate manifest: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/db_ready_candidate_manifest.json
-- Consolidated no-DB dry-run: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/db_ready_candidate_manifest.json
+- Curation summary: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curation_summary.json
+- Curation decisions CSV: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/curated_decisions.csv
+- DB-ready candidate manifest: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/db_ready_candidate_manifest.json
+- Consolidated no-DB dry-run: ~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/dry_runs/db_ready_candidate_manifest.json

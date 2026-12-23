@@ -21,6 +21,7 @@ function mods() {
     modsPromise = (async () => ({
       surface: await import('../mcp-server/src/commerceToolSurface.js'),
       tool: await import('../mcp-server/src/orchestratedPurchaseTool.js'),
+      link: await import('../mcp-server/src/purchaseLink.js'),
       errors: await import('../safety-kernel/src/errors.js'),
       executor: await import('../safety-kernel/src/protocol/canonicalExecutor.js'),
     }))();
@@ -267,6 +268,111 @@ test('no payment_preference: none is sent (the backend router decides)', async (
   const ctx = await build();
   await withEnv(ON, () => call(ctx, args()));
   assert.equal('payment_preference' in posts(ctx.backend)[0].body, false);
+});
+
+const METHOD_FLAG = 'START_PURCHASE_PAYMENT_METHOD_ENABLED';
+const VISA = { type: 'card', network: 'visa' };
+
+test('the switch lists payment_method in place of payment_preference, and then no listing names a partner', async () => {
+  const ctx = await build();
+  for (const env of [ON, { ...ON, [METHOD_FLAG]: '1' }]) {
+    await withEnv(env, () => {
+      const m = ctx.m.tool;
+      const listed = [ctx.surface.tools.find((t) => t.name === 'start_purchase')];
+      assert.deepEqual(listed[0], { ...m.startPurchaseToolDefinition() });
+      for (const guest of [false, true]) {
+        const link = ctx.m.link.withProductLinks(m.startPurchaseToolDefinition(), guest);
+        listed.push(link, ctx.m.link.withHostedShipping(link));
+      }
+      for (const tool of listed) {
+        const on = env[METHOD_FLAG] === '1';
+        assert.equal('payment_method' in tool.inputSchema.properties, on);
+        assert.equal('payment_preference' in tool.inputSchema.properties, !on);
+        assert.equal(/reap|a2a|\brail\b|payment_preference/i.test(JSON.stringify(tool)), !on);
+      }
+      if (env[METHOD_FLAG] !== '1') {
+        assert.deepEqual(listed[0], { ...m.START_PURCHASE_TOOL_DEFINITION });
+        assert.match(listed[1].description, /for the link and omit payment_preference\. If/);
+      }
+    });
+  }
+});
+
+test('payment_preference: a caller that sends it is served the same after the switch stops listing it', async () => {
+  const ctx = await build();
+  for (const flag of ['0', '1']) {
+    await withEnv({ ...ON, [METHOD_FLAG]: flag }, () => call(ctx, args({ payment_preference: { rail: 'a2a' } })));
+    const { err } = await withEnv({ ...ON, [METHOD_FLAG]: flag }, () => call(ctx, args({ payment_preference: { rail: 'cash' } })));
+    assert.equal(/must be reap, a2a or shop_pay/.test(err.message), flag === '0');
+  }
+  const [before, after] = posts(ctx.backend);
+  assert.deepEqual(after.body, before.body);
+  assert.deepEqual(after.body.payment_preference, { rail: 'a2a' });
+});
+
+test('payment_method: a retry after its switch goes off reaches the backend with the same body', async () => {
+  const ctx = await build();
+  for (const flag of ['1', '0']) await withEnv({ ...ON, [METHOD_FLAG]: flag }, () => call(ctx, args({ payment_method: VISA })));
+  const [first, retry] = posts(ctx.backend);
+  assert.deepEqual(retry.body, first.body);
+  assert.deepEqual(retry.body.payment_method, VISA);
+});
+
+test('an unknown argument is answered with the listed ones only', async () => {
+  const ctx = await build();
+  for (const flag of ['0', '1']) {
+    const { err } = await withEnv({ ...ON, [METHOD_FLAG]: flag }, () => call(ctx, args({ price: 1 })));
+    assert.equal(/payment_method/.test(err.message), flag === '1');
+    assert.equal(/payment_preference/.test(err.message), flag === '0');
+  }
+  assert.equal(ctx.backend.calls.length, 0);
+});
+
+test('payment_method: passed on exactly as stated while its switch is on, and absent when the buyer said nothing', async () => {
+  const ctx = await build();
+  for (const method of [VISA, { type: 'card', network: 'mastercard' }, { type: 'wallet', wallet: 'shop_pay' }]) {
+    const { ok } = await withEnv({ ...ON, [METHOD_FLAG]: '1' }, () => call(ctx, args({ payment_method: method })));
+    assert.equal(ok.order_id, PP);
+    const body = posts(ctx.backend).at(-1).body;
+    assert.deepEqual(body.payment_method, method);
+    assert.equal('payment_preference' in body, false, 'the backend chooses who takes it');
+  }
+  await withEnv({ ...ON, [METHOD_FLAG]: '1' }, () => call(ctx, args()));
+  assert.equal('payment_method' in posts(ctx.backend).at(-1).body, false);
+});
+
+test('payment_method: anything but one listed method is refused by name before anything is read', async () => {
+  const ctx = await build();
+  for (const bad of ['visa', null, [], {}, { type: 'card' }, { type: 'card', network: 'amex' }, { type: 'card', wallet: 'shop_pay' },
+    { type: 'wallet', network: 'visa' }, { ...VISA, wallet: 'shop_pay' }, { ...VISA, rail: 'reap' }]) {
+    const { err } = await withEnv({ ...ON, [METHOD_FLAG]: '1' }, () => call(ctx, args({ payment_method: bad })));
+    assert.equal(err.code, 'INVALID_ARGUMENTS', JSON.stringify(bad));
+    assert.match(err.message, /payment_method/);
+  }
+  assert.equal(ctx.backend.calls.length, 0);
+});
+
+test('a method nothing takes is a definite refusal that offers the ways to pay the backend names, and no partner', async () => {
+  const house = (methods) => {
+    const detail = { error: 'payment_method_not_available', ...(methods === undefined ? {} : { payment_methods: methods }) };
+    return { status: 'error', error: { code: 'INVALID_REQUEST', message: 'payment_method_not_available', details: detail }, detail };
+  };
+  for (const [sent, offered] of [
+    [[VISA], [VISA]], [[], undefined], [undefined, undefined], ['visa', undefined],
+    [[VISA, { type: 'card', network: 'newnet' }, { ...VISA, rail: 'reap' }], [VISA]], // only what the tool can send
+  ]) {
+    const backend = fakeBackend();
+    backend.state.post = { status: 400, body: house(sent) };
+    const ctx = await build({ backend });
+    const { err } = await withEnv({ ...ON, [METHOD_FLAG]: '1' }, () => call(ctx, args({ payment_method: { type: 'card', network: 'mastercard' } })));
+    assert.equal(err.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(err.detail.refusal_code, 'payment_method_not_available');
+    assert.deepEqual(err.detail.payment_methods, offered);
+    assert.match(err.message, /opened nothing/);
+    assert.match(err.recovery, /check it with get_order/);
+    assert.equal(/new idempotency_key/.test(err.recovery), offered !== undefined);
+    assert.doesNotMatch(JSON.stringify(err), /reap|a2a/i);
+  }
 });
 
 test('a request the backend handed to Reap is read back by its Reap id', async () => {

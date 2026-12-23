@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-24T04:52:55.522Z",
   "mode": "db_ready_candidate_manifest_from_no_db_dry_run",
-  "output_manifest": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_db_ready_candidate_manifest.json",
+  "output_manifest": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/wave6_db_ready_candidate_manifest.json",
   "totals": {
     "scanned": 20,
     "db_ready_candidates": 5,

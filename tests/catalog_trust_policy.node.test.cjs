@@ -21,7 +21,7 @@ function activeMerchantProduct(overrides = {}) {
   return {
     product_key: 'pk_internal_1',
     content_key: 'ck_internal_1',
-    source_domain: 'chydan.myshopify.com',
+    source_domain: 'northwind-test.myshopify.com',
     merchant_id: 'merch_first_party_seller_1',
     platform: 'shopify',
     source_system: 'shopify',
@@ -64,7 +64,7 @@ function activeMerchantStore(overrides = {}) {
   return {
     merchant_id: 'merch_first_party_seller_1',
     platform: 'shopify',
-    domain: 'chydan.myshopify.com',
+    domain: 'northwind-test.myshopify.com',
     status: 'active',
     last_sync: daysAgo(1),
     ...overrides,
@@ -196,7 +196,7 @@ test('quarantined domain blocks', () => {
   const trust = call({
     active_quarantines: [{
       match_type: 'domain',
-      match_value: 'CHYDAN.MyShopify.com',
+      match_value: 'NORTHWIND-TEST.MyShopify.com',
       state: 'active',
       expires_at: null,
     }],
@@ -212,7 +212,7 @@ test('expired quarantine does not match', () => {
     now: NOW,
     active_quarantines: [{
       match_type: 'domain',
-      match_value: 'chydan.myshopify.com',
+      match_value: 'northwind-test.myshopify.com',
       state: 'active',
       expires_at: expiredAt,
     }],

@@ -180,7 +180,7 @@ portal `app/dashboard/agent-center/ai-readiness/page.tsx:2267`,
   on audit completion.
 - **ROLLOUT GATE (safe-by-default):** ships DORMANT. Env `CANONICAL_PDP_ENRICHMENT_ALLOWLIST`:
   unset/empty → no merchant fires; `id1,id2` → those merchants; `*` → all (widen). To
-  verify on Chydan: set it to `merch_efbc46b4619cfbdf` in Railway, run a Chydan audit,
+  verify on Northwind: set it to `merch_efbc46b4619cfbdf` in Railway, run a Northwind audit,
   eyeball the generated `description_markdown` on the served PDP + the score move; then
   set `*` to widen (env-only, no redeploy).
 - **DEFERRED:** E2b (project structured fields — bullets/usage — into new agent_pdp_view

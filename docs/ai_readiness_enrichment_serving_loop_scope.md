@@ -12,7 +12,7 @@ non-audit re-score) remain open. Root cause from a holistic agent + live prod DB
 Code refs are against deployed `origin/main` (line numbers approximate).
 
 > **Decision baked in:** `merch_bbd34645bc1950cc` (shopify-review@pivota.cc) is the **App
-> Store review test account** that connected the *same* Shopify store as Chydan, duplicating
+> Store review test account** that connected the *same* Shopify store as Northwind, duplicating
 > the catalog. So R3's fix is **de-conflation** (exclude test/review merchants from canonical
 > ownership), not multi-merchant canonical semantics.
 
@@ -20,7 +20,7 @@ Code refs are against deployed `origin/main` (line numbers approximate).
 
 ## 1. The shape of the problem — two orthogonal axes, six root issues
 
-Serving is NOT off catalog-wide (353/361 Chydan content_keys are `serving_eligible`). The
+Serving is NOT off catalog-wide (353/361 Northwind content_keys are `serving_eligible`). The
 collagen is an **outlier blocked on BOTH axes simultaneously** — and the loop needs both
 working for any thin SKU.
 
@@ -33,7 +33,7 @@ working for any thin SKU.
   `external_seed_servability:~94` — **not** E1 (`canonical_pdp_enrichment.py`) or catalog_sync.
   Live: collagen has **0** snapshot rows; newest non-seed snapshot for any real merchant =
   **2026-06-05** → the quality-eval pipeline is **dormant for real merchants**. `nightly_index_health_job`
-  READS snapshots, never creates them. Scope: 19/763 Chydan SKUs have no snapshot.
+  READS snapshots, never creates them. Scope: 19/763 Northwind SKUs have no snapshot.
 - **R2 — enrich never re-scores existing snapshots (the worse half).** Even SKUs with a stale
   snapshot keep their old low score. Live: 6 blocked CKs at score 56–57 (<65); two enriched
   2026-06-20 still read 57 from a 2026-06-05 snapshot. This is the dominant catalog-wide failure
@@ -46,21 +46,21 @@ working for any thin SKU.
 - **R3 — the overlay is fetched for the wrong merchant on shared content_keys.**
   `agent_pdp_view_assembler._fetch_enrichment_for_canonical:~849-877` calls `pick_canonical(products)`
   (`:~249-262`, tiebreak primary → has-sig → **lowest `product_key` ASC**) then
-  `get_enrichment(canonical.merchant_id, …)`. The collagen's content_key is shared by Chydan
+  `get_enrichment(canonical.merchant_id, …)`. The collagen's content_key is shared by Northwind
   (has the enrichment) and the **review test account** `merch_bbd…` (no enrichment); `merch_bbd`
   sorts lower → overlay fetches it → 0 rows → `assemble_row:~659-664` falls back to catalog text.
-  Live: **Chydan wins canonical for 0/361 shared content_keys** — catalog-wide leak (even
+  Live: **Northwind wins canonical for 0/361 shared content_keys** — catalog-wide leak (even
   `serving_eligible=TRUE` CKs serve catalog copy). Root: the duplicate catalog from the review account.
 - **R5 — wix SKUs have `content_key = NULL` → publish skipped.** E1 publishes only `if content_key:`
   (`canonical_pdp_enrichment.py:~562-565`); the whole IPS/APV/serve layer is content_key-keyed.
-  Live: 20/20 Chydan wix SKUs have null content_key → never serve.
+  Live: 20/20 Northwind wix SKUs have null content_key → never serve.
 
 ### Upstream of everything
 - **R4 — E1 Gemini generation fails ~55%.** `_generate_enrichment:~424-459` /
   `_parse_enrichment_response:~373-421`: `gemini-2.5-flash` (`:~70`) + `google_search` tool (`:~437`,
   required for grounding) + `maxOutputTokens=2048` (`:~435`), single attempt. Grounded responses
   wrap JSON in prose/citations or get truncated by thinking tokens → None. Live: 11 failed / 9
-  enriched across Chydan runs (both platforms). No copy → nothing to publish or score.
+  enriched across Northwind runs (both platforms). No copy → nothing to publish or score.
 
 ### Dependency map
 ```
@@ -101,10 +101,10 @@ After `upsert_enrichment`, E1 must:
 
 **R3 — quarantine the review test account WITHOUT unbinding the store** (decision: keep the store
 bound so the App Store review can still proceed; just stop `merch_bbd34645bc1950cc` from shadowing
-Chydan's canonical). Live blast radius: the review account is a 1:1 shadow — **361/361 of Chydan's
+Northwind's canonical). Live blast radius: the review account is a 1:1 shadow — **361/361 of Northwind's
 canonical content_keys are duplicated under it, it wins `pick_canonical` for all of them** (lower
-`product_key`), it has **0 enrichment of its own**, and **8/8 of Chydan's enrichments are currently
-shadowed** (all future ones too). De-conflation hands all 361 back to Chydan.
+`product_key`), it has **0 enrichment of its own**, and **8/8 of Northwind's enrichments are currently
+shadowed** (all future ones too). De-conflation hands all 361 back to Northwind.
 
 Mechanism (all confirmed against `origin/main @ 0f1b4782`):
 - The existing quarantine/trust machinery is **computed but NOT enforced** at the serving-assembly
@@ -116,7 +116,7 @@ Mechanism (all confirmed against `origin/main @ 0f1b4782`):
 - **Step 1 (data, reversible):** add a `catalog_source_quarantine` row via
   `source_quarantine.create_quarantine(match_type='merchant_platform',
   match_value='merch_bbd34645bc1950cc:shopify', state='active', reason='App Store review test
-  account duplicating Chydan catalog', created_by=...)`. (`match_value` convention =
+  account duplicating Northwind catalog', created_by=...)`. (`match_value` convention =
   `<merchant_id>:<platform>`, `source_quarantine.py:64`.) It's an **opt-in reader anti-join overlay
   that does NOT touch ingestion** (migration 134) — the store stays bound + syncing. **Re-sync
   durable (confirmed):** `catalog_sync` writes `catalog_products`, never `catalog_source_quarantine`,
@@ -130,15 +130,15 @@ Mechanism (all confirmed against `origin/main @ 0f1b4782`):
   future quarantined source is auto-excluded.
 - **Step 3 (rollout):** `agent_pdp_view` is materialized, so refresh the 361 affected content_keys
   (or let the next catalog_sync/audit do it) for the new canonical pick to take effect.
-- Effect: Chydan wins `pick_canonical` for all 361 → overlay fetches Chydan's enrichment → served
-  PDP carries Chydan's copy. NOTE: this fixes the **content/ownership** axis only. The collagen also
+- Effect: Northwind wins `pick_canonical` for all 361 → overlay fetches Northwind's enrichment → served
+  PDP carries Northwind's copy. NOTE: this fixes the **content/ownership** axis only. The collagen also
   needs **Phase A** (it's not `serving_eligible` — no quality snapshot); the other 353 are already
   serving and improve immediately. Caveat: confirm the App Store reviewer isn't actively relying on
-  Chydan's store via the review account before quarantining (a real review should use its own store).
+  Northwind's store via the review account before quarantining (a real review should use its own store).
 - Defense-in-depth (optional): make `_fetch_enrichment_for_canonical` fall back to any merchant on
   the content_key that has enrichment when the canonical pick has none.
 
-**R5 (wix) — ROOT-CAUSED, needs a decision (deferred).** Live: all 20 Chydan wix SKUs have
+**R5 (wix) — ROOT-CAUSED, needs a decision (deferred).** Live: all 20 Northwind wix SKUs have
 `content_key = NULL` because **they have no brand** (`brand="(none)"`; titles are present), and
 `catalog_identity.make_content_key(brand, title, gtin)` returns null unless BOTH brand and title are
 set. So it's not a wix-sync minting bug per se — it's brand-less products hitting the brand-required
@@ -152,18 +152,18 @@ key rule. Fix options (each needs a call, none is a safe mechanical patch):
 Lower priority (20 SKUs, secondary platform). Recommend a focused follow-up after picking an option.
 
 ### Status (2026-06-21)
-- **R3** ✅ SHIPPED + verified (#963 code + quarantine row; merch_bbd 0/743 survive; 355/361 cache rows already Chydan). **Closure verified: 0 merch_bbd-owned APV rows remain.**
+- **R3** ✅ SHIPPED + verified (#963 code + quarantine row; merch_bbd 0/743 survive; 355/361 cache rows already Northwind). **Closure verified: 0 merch_bbd-owned APV rows remain.**
 - **Phase A** (R1/R2/R6) ✅ SHIPPED — PR #964 (main @ 58e8b9c1). V2 validated (collagen real-path score ~71.2 ≥ 65). E1 now scores + recomputes serving-eligibility after enriching.
 - **Phase C** (R4) ✅ SHIPPED — PR #966 (cherry-picked onto main @ 6c8a4f69; #965 auto-closed when #964's base branch was deleted). Retry + raised token cap + reason logging.
 - **R5** (wix) — root-caused (brand-less → null content_key); deferred, needs an option decision (above).
-- **V1 / dormant pipeline** — open: quality-eval newest snapshot 2026-06-05; Phase A fixes the audit-driven re-score, but SKUs changed OUTSIDE an audit still don't re-score. Systemic blanket re-score / un-dormant the nightly = follow-up. (For Chydan the missing-snapshot population turned out to be only 2 SKUs — most already had snapshots.)
+- **V1 / dormant pipeline** — open: quality-eval newest snapshot 2026-06-05; Phase A fixes the audit-driven re-score, but SKUs changed OUTSIDE an audit still don't re-score. Systemic blanket re-score / un-dormant the nightly = follow-up. (For Northwind the missing-snapshot population turned out to be only 2 SKUs — most already had snapshots.)
 
 ### ✅ LOOP CLOSED + VERIFIED LIVE (2026-06-21, collagen canary)
-The re-audit is a **no-op** for the collagen: E1 skips already-enriched SKUs (`description_markdown` non-empty), and an audit triggers neither a re-sync nor a backfill. So Phase A only ever fires on *newly*-enriched SKUs. To close the loop on an **already-enriched** SKU, two product-path actions were run on Chydan (user-authorized) via the product's own service functions:
-1. **Re-sync** = `refresh_agent_pdp_view_for_content_key(ck, refresh_source=…)` → quarantine anti-join drops merch_bbd → Chydan wins → 878-char enrichment overlays. (1 APV row was still merch_bbd-owned — the collagen.)
+The re-audit is a **no-op** for the collagen: E1 skips already-enriched SKUs (`description_markdown` non-empty), and an audit triggers neither a re-sync nor a backfill. So Phase A only ever fires on *newly*-enriched SKUs. To close the loop on an **already-enriched** SKU, two product-path actions were run on Northwind (user-authorized) via the product's own service functions:
+1. **Re-sync** = `refresh_agent_pdp_view_for_content_key(ck, refresh_source=…)` → quarantine anti-join drops merch_bbd → Northwind wins → 878-char enrichment overlays. (1 APV row was still merch_bbd-owned — the collagen.)
 2. **Backfill** = `create_quality_backfill_job(merchant_id=CHY, missing_only=True)` + `process_quality_backfill_job(jid)` (job `qbf_82ec455da323429ea675`; 2 scored, 741 skipped, 0 failed) → writes the missing `product_quality_snapshot` → `full_quality_eval` recomputes `serving_eligible`.
 
-**Verified end-to-end** — `GET https://api.pivota.cc/api/agent/pdp/ck_431a34c88abacb0c567575bfb97dcd69` → HTTP 200, returns Chydan's enrichment: brand `NUTRIONE CO., LTD`, the flagged facts ("low molecular weight fish collagen… 1,200 mg… 1,000 Daltons… Halal certified… Vitamin C, Glycine… Hyaluronic Acid, Elastin"), 2 offers **both merchant_name="Chydan"** (zero merch_bbd), price $49.38–$70.17. `index_pipeline_state`: serving_eligible=TRUE, blocker=none, score=71.2.
+**Verified end-to-end** — `GET https://api.pivota.cc/api/agent/pdp/ck_431a34c88abacb0c567575bfb97dcd69` → HTTP 200, returns Northwind's enrichment: brand `NUTRIONE CO., LTD`, the flagged facts ("low molecular weight fish collagen… 1,200 mg… 1,000 Daltons… Halal certified… Vitamin C, Glycine… Hyaluronic Acid, Elastin"), 2 offers **both merchant_name="Northwind"** (zero merch_bbd), price $49.38–$70.17. `index_pipeline_state`: serving_eligible=TRUE, blocker=none, score=71.2.
 
 **Gotcha for next time:** the serving gate reads `content_quality_score` ONLY from `product_quality_snapshot`; a missing snapshot = `low_quality` blocker even when the APV content is perfect. Already-enriched SKUs need the **quality-backfill job** (no UI button; `POST /merchant/products/quality/backfill`, bearer auth) to get a snapshot — Phase A/E1 won't touch them. catalog_sync recomputes serving but does NOT write a snapshot, so a plain re-sync alone won't flip an unscored SKU.
 
@@ -196,7 +196,7 @@ The re-audit is a **no-op** for the collagen: E1 skips already-enriched SKUs (`d
   `index_pipeline_state.serving_eligible = TRUE` → `agent_pdp_view.description` = the enrichment (not
   catalog) → `agent_pdp_v1` serves it. (Account/DB caveats: use `DATABASE_PUBLIC_URL`;
   `product_enrichment` has no `content_quality_score` col; `agent_pdp_view` has no `updated_at` col;
-  always confirm the portal sidebar shows peng@chydan.com before trusting Chydan data.)
+  always confirm the portal sidebar shows the Northwind login before trusting Northwind data.)
 
 ## 5. Risks
 - **V2 fails** (enrichment doesn't clear 65) → Phase A insufficient; scoring needs tuning. Validate first.

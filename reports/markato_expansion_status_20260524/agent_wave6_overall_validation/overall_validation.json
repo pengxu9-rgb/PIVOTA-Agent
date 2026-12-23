@@ -2,13 +2,13 @@
   "generated_at": "2026-05-24T05:16:10.010Z",
   "scope": "Wave6 Markato cross-batch validation, batches 1-5",
   "source_batch_dirs": [
-    "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1",
-    "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2",
-    "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3",
-    "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4",
-    "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5"
+    "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1",
+    "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2",
+    "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3",
+    "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4",
+    "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5"
   ],
-  "output_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation",
+  "output_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_overall_validation",
   "guardrails": {
     "performed_no_db_write": true,
     "performed_no_git_push": true,
@@ -19,34 +19,34 @@
     "batch_summaries": [
       {
         "batch": 1,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json",
         "valid_json": true
       },
       {
         "batch": 2,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json",
         "valid_json": true
       },
       {
         "batch": 3,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/batch_summary.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/batch_summary.json",
         "valid_json": true
       },
       {
         "batch": 4,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/batch_summary.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/batch_summary.json",
         "valid_json": true
       },
       {
         "batch": 5,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json",
         "valid_json": true
       }
     ],
     "dry_runs": [
       {
         "batch": 1,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -59,7 +59,7 @@
       },
       {
         "batch": 2,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -72,7 +72,7 @@
       },
       {
         "batch": 3,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -85,7 +85,7 @@
       },
       {
         "batch": 4,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -98,7 +98,7 @@
       },
       {
         "batch": 4,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -111,7 +111,7 @@
       },
       {
         "batch": 4,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -124,7 +124,7 @@
       },
       {
         "batch": 5,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/born-to-bio.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/born-to-bio.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -137,7 +137,7 @@
       },
       {
         "batch": 5,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/ouate.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/ouate.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -150,7 +150,7 @@
       },
       {
         "batch": 5,
-        "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/rutines.json",
+        "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/dry_runs/rutines.json",
         "valid_json": true,
         "mode": "dry_run",
         "database_available": false,
@@ -168,12 +168,12 @@
       "invalid": [
         {
           "batch": 1,
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/logs/depuravita.manifest.stdout.json",
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/logs/depuravita.manifest.stdout.json",
           "error": "Unexpected end of JSON input"
         },
         {
           "batch": 1,
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/logs/masami.manifest.stdout.json",
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/logs/masami.manifest.stdout.json",
           "error": "Unexpected end of JSON input"
         }
       ]
@@ -320,8 +320,8 @@
       "source_role": "primary",
       "source_domain": "https://aetasofficial.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -356,8 +356,8 @@
       "source_role": "primary",
       "source_domain": "https://seresilk.com.au",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -392,8 +392,8 @@
       "source_role": "primary",
       "source_domain": "https://seresilk.com.au",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -429,8 +429,8 @@
       "source_role": "primary",
       "source_domain": "https://seresilk.com.au",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -465,8 +465,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -502,8 +502,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -538,8 +538,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -576,8 +576,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -613,8 +613,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -651,8 +651,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -688,8 +688,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -726,8 +726,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -764,8 +764,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -801,8 +801,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -839,8 +839,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -876,8 +876,8 @@
       "source_role": "primary",
       "source_domain": "https://afrakari.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -913,8 +913,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -949,8 +949,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -987,8 +987,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1025,8 +1025,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1063,8 +1063,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1101,8 +1101,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1137,8 +1137,8 @@
       "source_role": "primary",
       "source_domain": "https://lucamarskincare.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1175,8 +1175,8 @@
       "source_role": "primary",
       "source_domain": "https://7journeys.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1212,8 +1212,8 @@
       "source_role": "primary",
       "source_domain": "https://7journeys.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1248,8 +1248,8 @@
       "source_role": "primary",
       "source_domain": "https://7journeys.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1285,8 +1285,8 @@
       "source_role": "primary",
       "source_domain": "https://7journeys.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1321,8 +1321,8 @@
       "source_role": "primary",
       "source_domain": "https://7journeys.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1357,8 +1357,8 @@
       "source_role": "primary",
       "source_domain": "https://rohrremedy.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1394,8 +1394,8 @@
       "source_role": "primary",
       "source_domain": "https://rohrremedy.com",
       "dry_run_status": "would_insert_unverified",
-      "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
+      "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
+      "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
       "commerce_gate": {
         "status": "pass",
         "market_id": "US",
@@ -1439,8 +1439,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1477,8 +1477,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1515,8 +1515,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1553,8 +1553,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1591,8 +1591,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1629,8 +1629,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1667,8 +1667,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1705,8 +1705,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1743,8 +1743,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1781,8 +1781,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1821,8 +1821,8 @@
         "source_role": "primary",
         "source_domain": "https://aetasofficial.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/dry_runs/aetas.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/curated_manifests/aetas.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1857,8 +1857,8 @@
         "source_role": "primary",
         "source_domain": "https://seresilk.com.au",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1893,8 +1893,8 @@
         "source_role": "primary",
         "source_domain": "https://seresilk.com.au",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1930,8 +1930,8 @@
         "source_role": "primary",
         "source_domain": "https://seresilk.com.au",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/dry_runs/seresilk.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/curated_manifests/seresilk.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -1966,8 +1966,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2003,8 +2003,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2039,8 +2039,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2076,8 +2076,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2113,8 +2113,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2150,8 +2150,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2187,8 +2187,8 @@
         "source_role": "primary",
         "source_domain": "https://afrakari.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/dry_runs/afrakari.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/curated_manifests/afrakari.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2224,8 +2224,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2260,8 +2260,8 @@
         "source_role": "primary",
         "source_domain": "https://lucamarskincare.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/lucamar-skin-care.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/lucamar-skin-care.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2296,8 +2296,8 @@
         "source_role": "primary",
         "source_domain": "https://7journeys.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2333,8 +2333,8 @@
         "source_role": "primary",
         "source_domain": "https://7journeys.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2369,8 +2369,8 @@
         "source_role": "primary",
         "source_domain": "https://7journeys.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2406,8 +2406,8 @@
         "source_role": "primary",
         "source_domain": "https://7journeys.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2442,8 +2442,8 @@
         "source_role": "primary",
         "source_domain": "https://7journeys.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/7journeys.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/7journeys.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2478,8 +2478,8 @@
         "source_role": "primary",
         "source_domain": "https://rohrremedy.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2515,8 +2515,8 @@
         "source_role": "primary",
         "source_domain": "https://rohrremedy.com",
         "dry_run_status": "would_insert_unverified",
-        "dry_run_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
-        "curated_manifest_path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
+        "dry_run_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/dry_runs/rohr-remedy.json",
+        "curated_manifest_path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/curated_manifests/rohr-remedy.json",
         "commerce_gate": {
           "status": "pass",
           "market_id": "US",
@@ -2550,7 +2550,7 @@
             "zero_accepted_items_from_extractor",
             "zero_curatable_rows_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/novos.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/novos.json"
         },
         {
           "batch": 1,
@@ -2559,7 +2559,7 @@
             "zero_accepted_items_from_extractor",
             "catalog_intelligence_dns_blocked_in_sandbox"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/depuravita.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/depuravita.json"
         },
         {
           "batch": 2,
@@ -2594,7 +2594,7 @@
             "anti_abuse_signal:cloudflare",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
         },
         {
           "batch": 3,
@@ -2603,7 +2603,7 @@
             "zero_accepted_items_from_extractor",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lime.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lime.json"
         },
         {
           "batch": 3,
@@ -2612,7 +2612,7 @@
             "zero_accepted_items_from_extractor",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lazy-society.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lazy-society.json"
         },
         {
           "batch": 4,
@@ -2621,7 +2621,7 @@
             "zero_accepted_items_from_extractor",
             "anti_abuse_signal:cloudflare"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
         },
         {
           "batch": 5,
@@ -2629,7 +2629,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/gingingers.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/gingingers.json"
         },
         {
           "batch": 5,
@@ -2637,7 +2637,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/advanced-cosmetica.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/advanced-cosmetica.json"
         },
         {
           "batch": 5,
@@ -2645,7 +2645,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/ilmma-beauty.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/ilmma-beauty.json"
         }
       ]
     },
@@ -2662,7 +2662,7 @@
             "non_us_currency_market_mismatch",
             "out_of_stock"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
         },
         {
           "batch": 1,
@@ -2671,7 +2671,7 @@
             "therapeutic_claims_hold",
             "non_us_currency_market_mismatch"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/therapy-notebooks.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/therapy-notebooks.json"
         },
         {
           "batch": 1,
@@ -2680,31 +2680,31 @@
             "non_us_currency_market_mismatch",
             "therapeutic_or_high_claim_skincare_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/lhamour.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/lhamour.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "marketplace_third_party_contamination: 100",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "non_us_currency_market_mismatch: 126",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "commerce_facts_problem:market_currency_mismatch: 17",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "non_us_currency:EUR: 17",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 3,
@@ -2719,7 +2719,7 @@
             "description_pollution_page_script",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
         },
         {
           "batch": 4,
@@ -2738,31 +2738,31 @@
             "accessory_or_non_beauty_product_hold",
             "out_of_stock_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "commerce_problem:market_currency_mismatch: 296",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "non_us_seed_currency:EUR: 296",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "commerce_problem:commerce_facts_currency_mismatch: 235",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "commerce_problem:commerce_facts_market_switch_not_ok: 235",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         }
       ]
     },
@@ -2775,7 +2775,7 @@
           "detail": [
             "regulated_wellness_supplement_claims_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/herbalore.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/herbalore.json"
         },
         {
           "batch": 1,
@@ -2784,7 +2784,7 @@
             "therapeutic_claims_hold",
             "non_us_currency_market_mismatch"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/therapy-notebooks.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/therapy-notebooks.json"
         },
         {
           "batch": 1,
@@ -2793,37 +2793,37 @@
             "non_us_currency_market_mismatch",
             "therapeutic_or_high_claim_skincare_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/lhamour.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/lhamour.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "regulated_wellness_supplement_claims_hold: 2",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "therapeutic_claims_hold: 6",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "therapeutic_or_high_claim_skincare_hold: 16",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "regulated_wellness_supplement_claims_lane: 14",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "therapeutic_or_regulated_claims_text: 14",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 3,
@@ -2834,7 +2834,7 @@
             "non_english_or_health_claim_copy_for_us_review",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/apih.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/apih.json"
         },
         {
           "batch": 3,
@@ -2844,7 +2844,7 @@
             "regulated_cbd_claim_lane",
             "possible_sunscreen_regulatory_claim"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/afrakari.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/afrakari.json"
         },
         {
           "batch": 3,
@@ -2855,7 +2855,7 @@
             "out_of_stock_or_unavailable",
             "accessory_or_container_row"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/fusspot-collagen-beauty-tea.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/fusspot-collagen-beauty-tea.json"
         },
         {
           "batch": 4,
@@ -2864,7 +2864,7 @@
             "duplicate_copy_url_hold",
             "therapeutic_or_antimicrobial_claims_lane_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/lucamar-skin-care.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/lucamar-skin-care.json"
         },
         {
           "batch": 4,
@@ -2877,7 +2877,7 @@
             "accessory_or_non_beauty_product_hold",
             "regulated_wellness_supplement_claims_lane_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
         },
         {
           "batch": 4,
@@ -2889,7 +2889,7 @@
             "out_of_stock_hold",
             "unboxed_or_duplicate_variant_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/rohr-remedy.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/rohr-remedy.json"
         },
         {
           "batch": 4,
@@ -2908,7 +2908,7 @@
             "accessory_or_non_beauty_product_hold",
             "out_of_stock_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
         },
         {
           "batch": 4,
@@ -2919,19 +2919,19 @@
             "accessory_or_non_beauty_product_hold",
             "out_of_stock_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/hiro.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/hiro.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "regulated_or_therapeutic_claim_lane: 49",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "wellness_supplement_claims_lane_review_required: 5",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         }
       ]
     },
@@ -2948,19 +2948,19 @@
             "non_us_currency_market_mismatch",
             "out_of_stock"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "anti_abuse_signal_perimeterx: 100",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "marketplace_third_party_contamination: 100",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 2,
@@ -2979,7 +2979,7 @@
             "anti_abuse_signal:cloudflare",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
         },
         {
           "batch": 3,
@@ -2994,7 +2994,7 @@
             "description_pollution_page_script",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
         },
         {
           "batch": 4,
@@ -3007,7 +3007,7 @@
             "accessory_or_non_beauty_product_hold",
             "regulated_wellness_supplement_claims_lane_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
         },
         {
           "batch": 4,
@@ -3016,7 +3016,7 @@
             "zero_accepted_items_from_extractor",
             "anti_abuse_signal:cloudflare"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
         },
         {
           "batch": 5,
@@ -3024,7 +3024,7 @@
           "detail": [
             "manifest_extraction_timeout"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/vegan-fox.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/vegan-fox.json"
         },
         {
           "batch": 5,
@@ -3064,19 +3064,19 @@
               "count": 28
             }
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/suntribe-ab.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/suntribe-ab.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "anti_abuse_signal:perimeterx: 37",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "review_blocker:anti_abuse_signal:perimeterx: 37",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         }
       ]
     },
@@ -3093,7 +3093,7 @@
             "non_us_currency_market_mismatch",
             "out_of_stock"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
         },
         {
           "batch": 1,
@@ -3102,7 +3102,7 @@
             "zero_accepted_items_from_extractor",
             "zero_curatable_rows_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/novos.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/novos.json"
         },
         {
           "batch": 1,
@@ -3111,7 +3111,7 @@
             "zero_accepted_items_from_extractor",
             "catalog_intelligence_dns_blocked_in_sandbox"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/depuravita.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/depuravita.json"
         },
         {
           "batch": 2,
@@ -3146,7 +3146,7 @@
             "anti_abuse_signal:cloudflare",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/australias-manuka.json"
         },
         {
           "batch": 3,
@@ -3161,7 +3161,7 @@
             "description_pollution_page_script",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
         },
         {
           "batch": 3,
@@ -3170,7 +3170,7 @@
             "zero_accepted_items_from_extractor",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lime.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lime.json"
         },
         {
           "batch": 3,
@@ -3179,7 +3179,7 @@
             "zero_accepted_items_from_extractor",
             "no_extracted_rows_available_for_curation"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lazy-society.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/lazy-society.json"
         },
         {
           "batch": 4,
@@ -3192,7 +3192,7 @@
             "accessory_or_non_beauty_product_hold",
             "regulated_wellness_supplement_claims_lane_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
         },
         {
           "batch": 4,
@@ -3201,7 +3201,7 @@
             "zero_accepted_items_from_extractor",
             "anti_abuse_signal:cloudflare"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/pairfum.json"
         },
         {
           "batch": 5,
@@ -3209,7 +3209,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/gingingers.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/gingingers.json"
         },
         {
           "batch": 5,
@@ -3217,7 +3217,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/advanced-cosmetica.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/advanced-cosmetica.json"
         },
         {
           "batch": 5,
@@ -3225,7 +3225,7 @@
           "detail": [
             "zero_accepted_items_from_extractor"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/ilmma-beauty.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/ilmma-beauty.json"
         },
         {
           "batch": 5,
@@ -3233,7 +3233,7 @@
           "detail": [
             "manifest_extraction_timeout"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/vegan-fox.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/vegan-fox.json"
         },
         {
           "batch": 5,
@@ -3273,7 +3273,7 @@
               "count": 28
             }
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/suntribe-ab.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/reviews/suntribe-ab.json"
         }
       ]
     },
@@ -3290,7 +3290,7 @@
             "non_us_currency_market_mismatch",
             "out_of_stock"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/masami.json"
         },
         {
           "batch": 1,
@@ -3298,31 +3298,31 @@
           "detail": [
             "out_of_stock"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/aetas.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/reviews/aetas.json"
         },
         {
           "batch": 1,
           "brand": "(batch aggregate)",
           "detail": "out_of_stock: 7",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "availability:out_of_stock: 2",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "wholesale_row: 4",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 2,
           "brand": "(batch aggregate)",
           "detail": "non_topical_accessory_or_tool: 2",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2/batch_summary.json"
         },
         {
           "batch": 3,
@@ -3337,7 +3337,7 @@
             "description_pollution_page_script",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/chatelier.json"
         },
         {
           "batch": 3,
@@ -3348,7 +3348,7 @@
             "non_english_or_health_claim_copy_for_us_review",
             "out_of_stock_or_unavailable"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/apih.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/apih.json"
         },
         {
           "batch": 3,
@@ -3359,7 +3359,7 @@
             "out_of_stock_or_unavailable",
             "accessory_or_container_row"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/fusspot-collagen-beauty-tea.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3/reviews/fusspot-collagen-beauty-tea.json"
         },
         {
           "batch": 4,
@@ -3372,7 +3372,7 @@
             "accessory_or_non_beauty_product_hold",
             "regulated_wellness_supplement_claims_lane_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/abyssian.json"
         },
         {
           "batch": 4,
@@ -3384,7 +3384,7 @@
             "out_of_stock_hold",
             "unboxed_or_duplicate_variant_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/rohr-remedy.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/rohr-remedy.json"
         },
         {
           "batch": 4,
@@ -3403,7 +3403,7 @@
             "accessory_or_non_beauty_product_hold",
             "out_of_stock_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/gun-ana.json"
         },
         {
           "batch": 4,
@@ -3414,32 +3414,32 @@
             "accessory_or_non_beauty_product_hold",
             "out_of_stock_hold"
           ],
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/hiro.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4/reviews/hiro.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "bundle_wholesale_duplicate_or_non_single_sku: 74",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "accessory_or_non_core_beauty_merch: 33",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         },
         {
           "batch": 5,
           "brand": "(batch aggregate)",
           "detail": "out_of_stock: 12",
-          "path": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
+          "path": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5/batch_summary.json"
         }
       ]
     }
   },
   "write_scope_validation": {
     "batch_1": {
-      "assigned_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1",
+      "assigned_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_1",
       "files_seen_under_assigned_dir": 53,
       "all_seen_files_under_assigned_dir": true,
       "reported_changed_files_count": 0,
@@ -3447,7 +3447,7 @@
       "note": "batch_summary.json did not report changed_files; filesystem inventory for requested batch dir contains only files under that assigned dir"
     },
     "batch_2": {
-      "assigned_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2",
+      "assigned_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_2",
       "files_seen_under_assigned_dir": 36,
       "all_seen_files_under_assigned_dir": true,
       "reported_changed_files_count": 0,
@@ -3455,7 +3455,7 @@
       "note": "batch_summary.json did not report changed_files; filesystem inventory for requested batch dir contains only files under that assigned dir"
     },
     "batch_3": {
-      "assigned_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3",
+      "assigned_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_3",
       "files_seen_under_assigned_dir": 35,
       "all_seen_files_under_assigned_dir": true,
       "reported_changed_files_count": 35,
@@ -3463,7 +3463,7 @@
       "note": "batch_summary.json reported changed_files and all are under assigned dir"
     },
     "batch_4": {
-      "assigned_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4",
+      "assigned_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_4",
       "files_seen_under_assigned_dir": 57,
       "all_seen_files_under_assigned_dir": true,
       "reported_changed_files_count": 0,
@@ -3471,7 +3471,7 @@
       "note": "batch_summary.json did not report changed_files; filesystem inventory for requested batch dir contains only files under that assigned dir"
     },
     "batch_5": {
-      "assigned_dir": "/Users/pengchydan/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5",
+      "assigned_dir": "~/dev/PIVOTA-Agent/reports/markato_expansion_status_20260524/agent_wave6_batch_5",
       "files_seen_under_assigned_dir": 48,
       "all_seen_files_under_assigned_dir": true,
       "reported_changed_files_count": 0,

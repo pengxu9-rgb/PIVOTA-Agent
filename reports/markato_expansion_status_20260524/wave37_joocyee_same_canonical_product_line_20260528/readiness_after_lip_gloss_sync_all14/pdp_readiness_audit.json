@@ -22,7 +22,7 @@
     ],
     "limit": 20000,
     "sampleLimit": 10,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": true,

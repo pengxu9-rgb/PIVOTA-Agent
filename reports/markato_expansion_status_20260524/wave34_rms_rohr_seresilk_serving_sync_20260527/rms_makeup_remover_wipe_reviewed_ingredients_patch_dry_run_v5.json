@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-27T16:46:10.393Z",
   "dry_run": true,
-  "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/rms_makeup_remover_wipe_reviewed_ingredients_patch_manifest.json",
+  "manifest": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave34_rms_rohr_seresilk_serving_sync_20260527/rms_makeup_remover_wipe_reviewed_ingredients_patch_manifest.json",
   "summary": {
     "scanned_rows": 1,
     "missing_rows": 0,

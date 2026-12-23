@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "mode": "dry_run_validate_replacements",
-  "report": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave115_sigmabeauty_continuation_20260601/sigmabeauty_continuation_product_intel_report.json",
+  "report": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave115_sigmabeauty_continuation_20260601/sigmabeauty_continuation_product_intel_report.json",
   "rows": [
     "live_ext_a5b987fc8aaf5f746b522ada",
     "live_ext_f4ca7bdecaa68310675ac54d",

@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-24T06:16:03.145Z",
   "scope": "Wave7 Markato batch 1 curation",
-  "output_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1",
+  "output_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1",
   "totals": {
     "brand_count": 5,
     "manifest_item_count": 5,
@@ -32,9 +32,9 @@
         "commerce_facts_missing_multi_offer_merge_candidate",
         "source_requires_multi_offer_merge_validation"
       ],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/oiluj.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/oiluj.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/oiluj.json"
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/oiluj.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/oiluj.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/oiluj.json"
     },
     {
       "brand": "Scented Life",
@@ -51,9 +51,9 @@
         "extractor_failure_dead_sitemap"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/scented-life.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/scented-life.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/scented-life.json"
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/scented-life.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/scented-life.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/scented-life.json"
     },
     {
       "brand": "Serich",
@@ -70,9 +70,9 @@
         "extractor_failure_dead_sitemap"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/serich.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/serich.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/serich.json"
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/serich.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/serich.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/serich.json"
     },
     {
       "brand": "Cosmydor",
@@ -89,9 +89,9 @@
         "extractor_failure_bot_challenge"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/cosmydor.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/cosmydor.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/cosmydor.json"
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/cosmydor.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/cosmydor.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/cosmydor.json"
     },
     {
       "brand": "YOUTH LAB.",
@@ -108,9 +108,9 @@
         "zero_rows_after_incomplete_transaction_filter"
       ],
       "hold_reasons": [],
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/youth-lab.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/youth-lab.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/youth-lab.json"
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/manifests/youth-lab.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/reviews/youth-lab.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_1/curated_manifests/youth-lab.json"
     }
   ],
   "db_ready_candidates": [],

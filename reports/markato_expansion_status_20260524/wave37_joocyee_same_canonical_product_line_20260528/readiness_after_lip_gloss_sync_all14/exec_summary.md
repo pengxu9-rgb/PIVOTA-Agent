@@ -4,7 +4,7 @@ Generated: 2026-05-28T01:25:22.485Z
 
 Scope: active external seeds, market=US, include_attached=true, limit=20000
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave37_joocyee_same_canonical_product_line_20260528/readiness_after_lip_gloss_sync_all14
 
 ## Executive Numbers
 

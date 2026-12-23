@@ -2,7 +2,7 @@
 
 - Run time (UTC): 2026-02-09T06:49:16.614902Z
 - Endpoint base: `https://aurora-beauty-decision-system.vercel.app`
-- Sample source: `/Users/pengchydan/Desktop/product_candidates_master_v0_i18n__人工检测完毕.csv` (first 20 candidate_id rows)
+- Sample source: `~/Desktop/product_candidates_master_v0_i18n__人工检测完毕.csv` (first 20 candidate_id rows)
 
 ## Summary
 - Total sampled: **20**

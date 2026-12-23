@@ -14,7 +14,7 @@
     ],
     "limit": 20,
     "sampleLimit": 20,
-    "checkpointDir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave98_rhode_product_intel_review_20260531/readiness_before_product_intel/pdp_readiness_checkpoint",
+    "checkpointDir": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave98_rhode_product_intel_review_20260531/readiness_before_product_intel/pdp_readiness_checkpoint",
     "checkpointMode": "domain",
     "resume": false,
     "force": false,

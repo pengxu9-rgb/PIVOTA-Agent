@@ -325,8 +325,9 @@ function createBackendPurchaseReader(deps = {}) {
  *   POST {PIVOTA_API_BASE}/agent/internal/commerce/purchases/{purchase_id}/consents
  *     X-Internal-Key:      AGENPAS_INTERNAL_CONSENT_KEY
  *     X-Agenpas-Agent-Id:  the agent id the link was minted for
- *     {step, offer_id, issued_at, terms_version, privacy_version}
+ *     {step, offer_id, issued_at, terms_version, privacy_version[, browser_buyer]}
  *   201 / 200 -> recorded (a repeat is idempotent)
+ *   409 browser_busy -> only with browser_buyer: nothing recorded, the same again is safe (the router tries again)
  *   409 consent_stale -> the offer or a version moved on (the page reads again)
  *   409 consent_too_soon -> the offer is younger than the backend's dwell (the page waits, then the buyer presses again)
  *   400 / 404 -> refused (nothing recorded)
@@ -370,13 +371,15 @@ function createBackendConsentWriter(deps = {}) {
       log('warn', { outcome: 'unavailable', code: 'unconfigured' });
       return { kind: 'unavailable', code: 'unconfigured' };
     }
-    // Exactly the contract's five members, in a fixed order: nothing else from the browser can ride along.
+    // Exactly the contract's members, in a fixed order (`browser_buyer`: the router's own hash, browserMemory.js): nothing
+    // else from the browser can ride along.
     const payload = JSON.stringify({
       step: consent.step,
       offer_id: consent.offer_id,
       issued_at: consent.issued_at,
       terms_version: consent.terms_version,
       privacy_version: consent.privacy_version,
+      ...(consent.browser_buyer ? { browser_buyer: consent.browser_buyer } : {}),
     });
     const controller = new AbortController();
     // NOT unref()'d (see read above).
@@ -415,7 +418,11 @@ function createBackendConsentWriter(deps = {}) {
     const code = reason && /^[a-z_]{1,48}$/.test(reason) ? reason : `http_${Number.isFinite(status) ? status : 'unknown'}`;
     if (status === 200 || status === 201) {
       log('info', { outcome: 'recorded', http_status: status });
-      return { kind: 'recorded' };
+      return { kind: 'recorded', ...(consent.browser_buyer && isPlainObject(body) && body.browser === 'linked' ? { linked: true } : {}) };
+    }
+    if (status === 409 && code === 'browser_busy') {
+      log('info', { outcome: 'browser_busy', code, http_status: status });
+      return { kind: 'browser_busy', code };
     }
     if (status === 409) {
       // `consent_too_soon`: the offer is younger than the backend's dwell (nothing moved on; try again shortly).

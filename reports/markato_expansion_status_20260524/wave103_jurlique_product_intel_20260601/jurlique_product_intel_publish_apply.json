@@ -1,7 +1,7 @@
 {
   "status": "ok",
   "mode": "write",
-  "report": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave103_jurlique_product_intel_20260601/jurlique_product_intel_report.json",
+  "report": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave103_jurlique_product_intel_20260601/jurlique_product_intel_report.json",
   "rows": [
     "live_ext_1e20d9aa6fe78b783fddf311",
     "live_ext_63ac501ca2ee5eb62b04dc41",

@@ -4,7 +4,7 @@ Generated: 2026-05-30T02:14:51.261Z
 
 Scope: active external seeds, market=US, include_attached=true, limit=20000
 
-Report directory: /Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave73_upcircle_jumbo_shampoo_source_recovery_20260530/readiness_target_and_sibling_before_serving
+Report directory: ~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave73_upcircle_jumbo_shampoo_source_recovery_20260530/readiness_target_and_sibling_before_serving
 
 ## Executive Numbers
 

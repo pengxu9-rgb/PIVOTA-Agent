@@ -8,7 +8,7 @@
     "no_force_filled_ingredients": true,
     "manifest_generation_required_escalated_network_after_sandbox_dns_block": true,
     "dry_run_database_available": false,
-    "wrote_only_under_assigned_output_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3"
+    "wrote_only_under_assigned_output_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3"
   },
   "totals": {
     "brands": 4,
@@ -24,7 +24,7 @@
     "dry_run_invalid": 0
   },
   "dry_run": {
-    "path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/dry_runs/db_ready_candidates_no_db.json",
+    "path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/dry_runs/db_ready_candidates_no_db.json",
     "database_available": false,
     "summary": {
       "mode": "dry_run",
@@ -43,11 +43,11 @@
       "slug": "bonjour-la-vie",
       "brand": "Bonjour La Vie",
       "domain": "bonjourlavie.it",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/bonjour-la-vie.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/bonjour-la-vie.json",
-      "review_csv_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/bonjour-la-vie.csv",
-      "accepted_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests/bonjour-la-vie.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/bonjour-la-vie.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/bonjour-la-vie.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/bonjour-la-vie.json",
+      "review_csv_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/bonjour-la-vie.csv",
+      "accepted_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests/bonjour-la-vie.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/bonjour-la-vie.json",
       "dry_run_path": null,
       "extractor": {
         "extracted_product_count": 23,
@@ -111,11 +111,11 @@
       "slug": "manisante",
       "brand": "MANISANTE",
       "domain": "manisante.it",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/manisante.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/manisante.json",
-      "review_csv_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/manisante.csv",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/manisante.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/manisante.json",
+      "review_csv_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/manisante.csv",
       "accepted_manifest_path": null,
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/manisante.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/manisante.json",
       "dry_run_path": null,
       "extractor": {
         "extracted_product_count": 25,
@@ -181,11 +181,11 @@
       "slug": "merindah-botanicals",
       "brand": "Merindah Botanicals",
       "domain": "merindahbotanicals.com.au",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/merindah-botanicals.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/merindah-botanicals.json",
-      "review_csv_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/merindah-botanicals.csv",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/merindah-botanicals.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/merindah-botanicals.json",
+      "review_csv_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/merindah-botanicals.csv",
       "accepted_manifest_path": null,
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/merindah-botanicals.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/merindah-botanicals.json",
       "dry_run_path": null,
       "extractor": {
         "extracted_product_count": 23,
@@ -250,11 +250,11 @@
       "slug": "nimbus-co",
       "brand": "NIMBUS CO",
       "domain": "nimbusco.com.au",
-      "manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/nimbus-co.json",
-      "review_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/nimbus-co.json",
-      "review_csv_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/nimbus-co.csv",
-      "accepted_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests/nimbus-co.json",
-      "curated_manifest_path": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/nimbus-co.json",
+      "manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests/nimbus-co.json",
+      "review_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/nimbus-co.json",
+      "review_csv_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews/nimbus-co.csv",
+      "accepted_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests/nimbus-co.json",
+      "curated_manifest_path": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/nimbus-co.json",
       "dry_run_path": null,
       "extractor": {
         "extracted_product_count": 24,
@@ -324,14 +324,14 @@
     "Before any future apply lane, run a DB-backed dry-run/postcheck and get operator approval."
   ],
   "artifacts": {
-    "manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests",
-    "reviews_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews",
-    "accepted_manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests",
-    "curated_manifests_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests",
-    "dry_runs_dir": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/dry_runs",
-    "curation_decisions_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_decisions.json",
-    "curation_decisions_csv": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_decisions.csv",
-    "curation_summary_json": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_summary.json",
-    "db_ready_candidate_manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/db_ready_candidate_manifest.json"
+    "manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/manifests",
+    "reviews_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/reviews",
+    "accepted_manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/accepted_manifests",
+    "curated_manifests_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests",
+    "dry_runs_dir": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/dry_runs",
+    "curation_decisions_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_decisions.json",
+    "curation_decisions_csv": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_decisions.csv",
+    "curation_summary_json": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curation_summary.json",
+    "db_ready_candidate_manifest": "~/dev/_worktrees/pivota-agent-markato-wave7-20260524/reports/markato_expansion_status_20260524/agent_wave7_batch_3/curated_manifests/db_ready_candidate_manifest.json"
   }
 }

@@ -21,7 +21,7 @@
     "pageSize": 250,
     "cursor": null,
     "format": "json",
-    "out": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave44_brand_coverage_expansion_20260528/delicate_rose_mist_readiness_after_apply.json"
+    "out": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave44_brand_coverage_expansion_20260528/delicate_rose_mist_readiness_after_apply.json"
   },
   "warnings": [],
   "summary": {

@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-05-28T02:02:08.537Z",
   "dry_run": true,
-  "manifest": "/Users/pengchydan/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave39_new_brand_source_recovery_20260528/oiluj_reviewed_pdp_content_patch_manifest.json",
+  "manifest": "~/dev/_worktrees/pivota-agent-markato-wave25-786-20260527/reports/markato_expansion_status_20260524/wave39_new_brand_source_recovery_20260528/oiluj_reviewed_pdp_content_patch_manifest.json",
   "summary": {
     "scanned_rows": 5,
     "missing_rows": 0,
