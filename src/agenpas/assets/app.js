@@ -239,9 +239,8 @@
     return list;
   }
 
+  var ACTION_FIRST = ['shipping_address', 'add_card', 'shop_sign_in', 'failed', 'refused', 'expired', 'outcome_unknown'];
   function summaryCard(view) {
-    // The address form is long: on a phone the panel above it is drawn small (`summary-compact`).
-    var card = el('section', view.screen === 'shipping_address' ? 'card summary summary-compact' : 'card summary');
     var a = view.amounts || {};
     var done = view.screen === 'done';
     // Open: a buyer step may still follow. A HELD purchase ("We're checking with the store") is not open, even while
@@ -257,6 +256,12 @@
     var quoted = partsNow ? money(partsNow.total_minor, review.currency) : money(a.quoted_total_minor, view.currency);
 
     // Shop Pay: the store's own total, exactly what the buyer pays (never a maximum they approve).
+    // The panel leads only where the buyer decides on the amount (or reads what was charged). Where they have something
+    // else to do, or the purchase stopped, that comes first: on a phone the panel is a short summary (`summary-line`).
+    // So it is once they went on to a secure page: this page then only waits for it.
+    var away = view.action && ui.waitingKind === view.action.kind;
+    var card = el('section', 'card summary' + (away || (ACTION_FIRST.indexOf(view.screen) >= 0 && !(open && quoted)) ? ' summary-line' : '')
+      + (view.screen === 'shipping_address' ? ' summary-compact' : ''));
     if (open && quoted && view.wallet !== 'shop_pay') {
       append(card, el('p', 'hero-cap', (view.state === 'placing' ? 'You approved up to ' : "You'll approve up to ") + quoted));
     }
@@ -518,19 +523,18 @@
     return frame;
   }
 
-  function waitingBlock(view, text) {
-    var box = el('div', 'waiting');
-    append(box, spinner(), el('p', 'waiting-text', text));
+  function waitingBlock(text) {
+    return append(el('div', 'waiting'), spinner(), el('p', 'waiting-text', text));
+  }
+
+  // While the secure page is open, what the buyer can do here is in the bar like every step's button.
+  function waitingBar(view) {
     var again = hostedButton(view, 'Open the secure page again');
-    if (again) {
-      again.className = 'btn btn-secondary';
-      box.appendChild(again);
-    }
+    if (again) again.className = 'btn btn-secondary';
     var check = el('button', 'btn btn-ghost', "I've finished — check now");
     check.type = 'button';
     check.addEventListener('click', function () { pollNow(); });
-    box.appendChild(check);
-    return box;
+    return again ? append(dock(again), check) : dock(check);
   }
 
   // ---- consent -------------------------------------------------------------------------------------------------
@@ -944,7 +948,7 @@
       return card;
     }
     if (ui.waitingKind === view.action.kind) {
-      append(card, waitingBlock(view, opts.waiting));
+      append(card, waitingBlock(opts.waiting), waitingBar(view));
     } else {
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays()]));
     }
@@ -1776,15 +1780,14 @@
     } else if (ui.shopWaiting) {
       var box = el('div', 'waiting');
       append(box, spinner(), el('p', 'waiting-text', 'Waiting for your Shop sign-in…'));
-      var again = el('button', 'btn btn-ghost', 'Open Shop again');
+      var again = el('button', 'btn btn-secondary', 'Open Shop again');
       again.type = 'button';
       again.addEventListener('click', function () {
         ui.shopWaiting = false;
         openShopWindow();
         startShopLogin();
       });
-      box.appendChild(again);
-      append(card, box, said);
+      append(card, box, dock(again, null, [said]));
     } else {
       var button = el('button', 'btn btn-primary', ui.shopBusy ? 'Opening Shop…' : 'Sign in to Shop');
       button.type = 'button';
@@ -1924,10 +1927,10 @@
       if (!ui.shopReviewBusy && !ui.shopReviewFailed) loadShopReview();
       if (ui.shopReviewFailed) {
         if (ui.shopMessage) append(card, el('p', 'muted', ui.shopMessage));
-        var retry = el('button', 'btn btn-ghost', 'Check again');
+        var retry = el('button', 'btn btn-primary', 'Check again');
         retry.type = 'button';
         retry.addEventListener('click', function () { ui.shopReviewFailed = false; loadShopReview(); render(); });
-        card.appendChild(retry);
+        card.appendChild(dock(retry));
       } else {
         var wait = el('div', 'waiting');
         append(wait, spinner(), el('p', 'waiting-text', 'Getting your total from ' + merchantName(view) + '…'));

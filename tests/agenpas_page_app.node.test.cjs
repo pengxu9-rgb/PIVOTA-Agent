@@ -1219,7 +1219,7 @@ test('panel: before the store prices the cart the number is LABELLED the item pr
   await settle();
   assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$18.00']);
   assert.equal(byClass(h, 'hero-cap').length, 0);
-  assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary']);
+  assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary summary-line']);
   assert.match(h.text(), /merchant\.example/);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Item price']);
   assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are not in this price.']);
@@ -1398,9 +1398,8 @@ test('address: each field is one box named for its field, and a refused field is
   h.start();
   await settle();
   assert.deepEqual(byClass(h, 'field').map((n) => n.className), ['field field-firstName', 'field field-lastName', 'field field-phone']);
-  // The panel above the long form is the small one; every other screen draws the full panel. Small hides nothing:
-  // the item price keeps its label and its "shipping and tax" line, in the page and in the stylesheet.
-  assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary summary-compact']);
+  // The panel above the long form is the small one. The item price keeps its label and its "shipping and tax" line, in the page and in the stylesheet.
+  assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary summary-line summary-compact']);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Item price']);
   assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are not in this price.']);
   assert.deepEqual(byClass(h, 'assure').map((n) => n.textContent), [TOTAL_FIRST]);
@@ -3745,10 +3744,78 @@ test('one bar, Shop Pay: a changed total, what Pay does, how it is paid and why 
   assert.deepEqual(notes(h), [failed]);
 });
 
+const PANEL = (h) => byClass(h, 'summary')[0].className.split(' ').includes('summary-line');
+
+test('action first: the order leads only where the amount is decided or was charged; elsewhere it is the short summary', async () => {
+  const quoted = { ...QUOTED_AMOUNTS, ceiling: 'allowance' };
+  const plain = { ...PLAIN_AMOUNTS, ceiling: 'allowance' };
+  const on = (screen, amounts) => view({ ...WORDING_SCREENS[screen], amounts });
+  for (const [name, body, short] of [
+    ['address', on('shipping_address', plain), true],
+    ['card', on('add_card', plain), true],
+    ['Shop sign-in', view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null, amounts: plain }), true],
+    ['failed', on('failed', quoted), true],
+    ['refused', view({ ...WORDING_SCREENS.failed, state: 'refused', screen: 'refused', amounts: quoted }), true],
+    ['expired', view({ ...WORDING_SCREENS.failed, state: 'expired', screen: 'expired', amounts: quoted }), true],
+    ['checking', on('outcome_unknown', quoted), true],
+    // An amount to approve is never put in the short summary: it keeps its parts.
+    ['card, with a total', on('add_card', quoted), false],
+    ['address, with a total', on('shipping_address', quoted), false],
+    ['approve', on('approve', quoted), false],
+    ['choose a card', choiceView({ amounts: quoted }), false],
+    ['confirming', on('confirming_total', quoted), false],
+    ['placing', on('placing', quoted), false],
+    ['done', on('done', quoted), false],
+  ]) {
+    const h = await page(body);
+    assert.equal(PANEL(h), short, name);
+    assert.equal(byClass(h, 'hero-item-name').length, 1, name);
+    assert.equal(byClass(h, 'hero-amount').length, 1, name);
+  }
+});
+
+test('action first: the short summary hides only the parts of a stopped purchase\'s amount', () => {
+  const rules = [...CSS.matchAll(/^\s*(\.summary-line[^{]*)\{([^}]*)\}/gm)].filter((m) => /display: none/.test(m[2])).map((m) => m[1].trim());
+  assert.deepEqual(rules, ['.summary-line > .hero-parts']);
+  const at = CSS.indexOf('.summary-line {');
+  assert.match(CSS.slice(CSS.slice(0, at).lastIndexOf('@media'), at), /^@media \(max-width: 899\.98px\) \{/, 'on a phone only');
+});
+
+test('action first: while the secure page is open the order gives way, and both ways on are in the bar', async () => {
+  const body = view({ ...WORDING_SCREENS.approve, amounts: { ...QUOTED_AMOUNTS, ceiling: 'allowance' } });
+  const h = await page(body);
+  assert.equal(PANEL(h), false);
+  h.window.open = () => ({ closed: false, close() {}, focus() {}, location: {} });
+  click(hostedLinks(h)[0]);
+  runDue(h);
+  assert.equal(PANEL(h), true);
+  assert.equal(byClass(h, 'hero-cap').length, 1, 'the most they approve is still said');
+  assert.match(byClass(h, 'waiting')[0].textContent, /Waiting for your approval/);
+  const bar = byClass(h, 'dock');
+  assert.equal(bar.length, 1);
+  assert.deepEqual(bar[0].all((n) => /\bbtn\b/.test(n.className)).map((n) => n.textContent), ['Open the secure page again', "I've finished — check now"]);
+  const before = h.fetches.length;
+  click(buttons(h, "I've finished — check now")[0]);
+  h.answer({ status: 200, body });
+  await readsAgain(h);
+  assert.equal(h.fetches.length, before + 1, 'it reads the purchase again');
+});
+
+test('action first: when the Shop Pay total could not be read, Check again is in the bar and reads it', async () => {
+  const { h } = await onPhone(shopReviewView(), {}, [{ status: 503, body: { error: 'unavailable' } }]);
+  await settle();
+  assert.deepEqual(inBar(h), ['Check again']);
+  h.answer(ok(SHOP_REVIEW));
+  click(buttons(h, 'Check again')[0]);
+  await settle();
+  runDue(h);
+  assert.deepEqual(inBar(h), ['Pay $23.49']);
+});
+
 test('text sizes: no address field is under 16px (an iPhone zooms the page into a smaller one), and the total is not oversized', () => {
   assert.match(CSS, /\.field-input \{[^}]*font: inherit;\s*font-size: 16px;/);
   const totals = [...CSS.matchAll(/\.hero-amount \{[^}]*?font-size: ([^;]+);/g)].map((m) => m[1]);
-  assert.deepEqual(totals, ['34px', '28px', '40px']);
+  assert.deepEqual(totals, ['34px', '28px', '16px', '40px']);
 });
 
 test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar; a refusal is said there with the button', async () => {
@@ -3766,4 +3833,8 @@ test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar
   click(buttons(h, 'Sign in to Shop')[0]);
   await settle();
   assert.deepEqual(inBar(h), ['Continue to Shop']);
+  click(h.app.all((n) => n.tagName === 'A' && n.textContent === 'Continue to Shop')[0]);
+  runDue(h);
+  assert.match(byClass(h, 'waiting')[0].textContent, /Waiting for your Shop sign-in/);
+  assert.deepEqual(byClass(h, 'dock').map((d) => d.textContent), ['Open Shop again']);
 });

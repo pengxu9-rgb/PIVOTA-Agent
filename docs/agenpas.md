@@ -267,7 +267,11 @@ always says what it is:
 - Before the backend has a quoted total it is the item price only, labelled "Item price" ("Price for N items" above
   one), with "Shipping and tax are not in this price." under it ("Shipping and tax are not included." on an
   approval step that has no quoted total, where "before you approve" would be wrong). It is never called a total,
-  and on a phone the small panel above the address form keeps both the label and that line.
+  and on a phone the short summary above the step keeps both the label and that line.
+- **The buyer's action comes first** (owner, 2026-12-23). On a phone the order's panel is full only where the buyer decides on the
+  amount (approve, choose a card, Shop Pay's review), while it is confirmed or placed, and once it was charged. On the
+  address, card and Shop sign-in steps, while a secure page is open, and on a stopped or held purchase it is a short
+  summary (`summary-line`): the store, the item and the amount with its label. What the buyer can do while waiting is in the bar.
 - Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
   the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
 - A placed order shows "Total charged" when the total could be read.
