@@ -28,6 +28,11 @@
 //     may run up to that long, and how long the buyer waits depends on our own page. Empty: up to the setting, from the
 //     call's start. With products: SERVE_DEADLINE_MS as before, except that a catalog answer already in when our own
 //     search ends is used, however late it came;
+//   - a search that names a price limit or "in stock only" is not sent (reason `scoped_search`), unless
+//     SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS=1 (default unset). Then the price limit goes to the catalog as its own price
+//     filter, and both limits are checked again on every option of its answer. An option outside them, or without a price to
+//     compare, is not offered: the item names it with the reason (`options_outside_limits`), and an item with none left
+//     is dropped. A store, a category, another currency or a price written in the query still keeps the search here;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
 //     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
@@ -53,13 +58,15 @@
 // whether the catalog answered by then, not whether one buyer's page could wait. Its slot stays taken until it ends.
 //
 // LOGGING. One `shopify_global_catalog_serve` info line per call of a LISTED agent: the agent id, the dialect, a
-// reason code, counts and a latency. Never the query, a title, a URL, a host, an id or a price.
+// reason code, counts and a latency, and for a search with limits the NAMES of the inputs that narrow it
+// (`narrowed_by`). Never the query, a title, a URL, a host, an id or a price.
 
 import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
+import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 
 const { scrubQuery, hasProductWords } = catalogSearchQuery;
 
@@ -70,6 +77,7 @@ export const SERVE_DEADLINE_MS = 1500;
 export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
 // Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
 export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
+export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
 export const SERVE_MAX_ITEMS = 10;
 export const SERVE_SEARCH_LIMIT = 10;
 export const SERVE_MAX_VARIANTS = 20;
@@ -85,6 +93,8 @@ export const OPTION_FIELDS = "For prepare_purchase, send the chosen option's pro
 export const HOW_TO_BUY = "Shopify Global Catalog results are informational. This is not a quote. Use the buyer's chosen option in catalog_variants "
   + "with its original link and attribution. Never default to the first option. Use prepare_purchase to confirm the exact variant, price and stock with the store before purchase. "
   + OPTION_FIELDS;
+export const LEFT_OUT = "options_outside_limits names options that do not fit the price or stock asked for, with the reason. "
+  + "Tell the buyer when one of them is what they asked for. Do not present another option as it.";
 export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
@@ -172,6 +182,103 @@ export function queryOnlySourcesAllowed(args, dialect) {
     && (!catalog.pagination || Object.keys(catalog.pagination).every(k => ["limit", "cursor"].includes(k)));
 }
 
+// The inputs a log line may name. Anything else a caller sends is counted as `other`.
+const NARROWING_INPUTS = new Set(["price_min", "price_max", "price", "currency", "in_stock_only", "available",
+  "merchant_id", "category", "categories", "language", "intent", "signals", "pagination", "query"]);
+
+const blank = (v) => v === undefined || v === null || v === "";
+
+/**
+ * The limits a search names that the catalog's own answer can be held to: { currency, min, max, inStock }. Prices are as
+ * the caller sent them (`minor`: already in minor units, as UCP sends them). `inStock` is undefined when not stated. A
+ * blank input counts as not sent. Null when anything else narrows the search, or when a limit cannot be read.
+ */
+export function searchLimitsOf(args, dialect) {
+  if (!isObj(args)) return null;
+  let rest, min, max, inStock, currency;
+  if (dialect === "ucp") {
+    if (!isObj(args.catalog)) return null;
+    const { filters = {}, context, ...catalog } = args.catalog;
+    if (!isObj(filters) || Object.keys(filters).some(k => !["price", "available"].includes(k))) return null;
+    const { price = {}, available } = filters;
+    if (!isObj(price) || Object.keys(price).some(k => !["min", "max"].includes(k))) return null;
+    if (![price.min, price.max].every(v => v === undefined || Number.isSafeInteger(v))) return null;
+    [min, max, inStock] = [price.min, price.max, available];
+    if (isObj(context)) {
+      let others;
+      ({ currency, ...others } = context);
+      catalog.context = others;
+    } else if (context !== undefined) return null;
+    rest = { ...args, catalog };
+  } else {
+    const sent = Object.fromEntries(Object.entries(args).filter(([, v]) => !blank(v)));
+    ({ price_min: min, price_max: max, in_stock_only: inStock, currency, ...rest } = sent);
+  }
+  if (!queryOnlySourcesAllowed(rest, dialect)) return null;
+  if (![min, max].every(v => v === undefined || (Number.isFinite(v) && v >= 0))) return null;
+  if (![undefined, true, false].includes(inStock)) return null;
+  if (blank(currency)) currency = undefined;
+  else if (typeof currency !== "string") return null;
+  return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
+}
+
+/**
+ * Those limits for one market's currency: { price, inStock }, the price in minor units. Null when they are stated in
+ * another currency, or leave nothing between them. A price without a currency is in the market's own, as our own search
+ * reads it. UCP's is then sent in hundredths, so a market whose currency has no hundredths is left alone.
+ */
+export function limitsIn({ min, max, minor, inStock, currency: stated }, currency) {
+  if (stated && stated !== currency) return null;
+  if (min === undefined && max === undefined) return { inStock };
+  const digits = isoMinorUnitExponent(currency);
+  if (minor && !stated && digits !== 2) return null;
+  const unit = minor ? 1 : 10 ** digits;
+  // 19.99 * 100 is 1998.9999999999998. Rounded to a millionth of a unit before taking the whole units inside the limit.
+  const units = v => Math.round(v * unit * 1e6) / 1e6;
+  const price = { ...(min !== undefined ? { min: Math.ceil(units(min)) } : {}), ...(max !== undefined ? { max: Math.floor(units(max)) } : {}) };
+  if (Object.values(price).some(v => !Number.isSafeInteger(v)) || price.max === 0 || price.min > price.max) return null;
+  return { price, inStock };
+}
+
+// The catalog's own filter takes integers. One past 32 bits may be refused, and three refusals pause the catalog for
+// everybody, so it is not sent. Every option is checked here all the same.
+const FILTER_MAX = 2 ** 31 - 1;
+function priceFilterOf(price) {
+  const sent = Object.fromEntries(Object.entries(price || {}).filter(([, v]) => v <= FILTER_MAX));
+  return Object.keys(sent).length ? { price: sent } : {};
+}
+
+/** Why a catalog option is outside the limits, or null. A price limit needs a price to compare. */
+function outsideLimits(v, limits, currency) {
+  if (limits?.inStock && availableOf(v) === false) return "sold_out";
+  if (!limits?.price) return null;
+  const { min = 0, max = Infinity } = limits.price;
+  const price = listPriceOf(v);
+  if (price?.currency !== currency) return "price_unknown";
+  return price.amount_minor > max ? "above_price_max" : price.amount_minor < min ? "below_price_min" : null;
+}
+
+/** Whether a product lists an option value that none of its returned options has. */
+function listsMore(product, variants) {
+  return (Array.isArray(product.options) ? product.options : []).some(o => (Array.isArray(o?.values) ? o.values : [])
+    .some(value => !variants.some(v => v.options?.some(x => x.name === o.name && x.label === value))));
+}
+
+/**
+ * The names of the inputs that narrow a search, for the log line. `query`: a price written in the words. Known names
+ * only: anything else is `other`.
+ */
+function narrowedBy(args, dialect) {
+  const { query, filters, context, pagination, ...others } = (dialect === "ucp" ? args?.catalog : args) || {};
+  const names = Object.keys(others).filter(k => dialect === "ucp" || !["market", "page", "page_size"].includes(k));
+  if (dialect === "ucp") {
+    names.push(...Object.keys(filters || {}), ...Object.keys(context || {}).filter(k => k !== "address_country"));
+    if (Object.keys(pagination || {}).some(k => !["limit", "cursor"].includes(k))) names.push("pagination");
+  }
+  if (!queryOnlySourcesAllowed({ query }, "mcp")) names.push("query");
+  return [...new Set(names.map(k => (NARROWING_INPUTS.has(k) ? k : "other")))].sort().join("+");
+}
+
 /** The search a `search_catalog` call names, per dialect: query, market, first page. Read only. */
 export function searchRequestOf(toolArgs, dialect) {
   const args = isObj(toolArgs) ? toolArgs : {};
@@ -252,7 +359,7 @@ function sellerKeyOf(v) {
  * The catalog client's products -> the served items, in the catalog's order: one per product and seller that names
  * a store page. PURE. See THE ITEM above for what an item carries and never carries.
  */
-export function catalogItemsOf(products, { observedAt = null, query, market, currency } = {}) {
+export function catalogItemsOf(products, { observedAt = null, query, market, currency, limits } = {}) {
   if (!Array.isArray(products)) return [];
   const items = [];
   // A split product or repeated variant across rows cannot prove uniqueness.
@@ -290,17 +397,23 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
       const coherent = coverage !== "partial" && !product[incompleteCatalog] &&
         complete && owners.size === 1 && pages.every(Boolean)
         && hosts.size === 1 && paths.size === 1 && variants.every(v => !v.price || !currency || v.price.currency === currency);
-      const candidate = coherent && observedListing(product) && currency
+      let candidate = coherent && observedListing(product) && currency
         ? requestedOption(query, product.title, product.brand, variants, product.options) : null;
+      // An option outside the limits is no listing to lead with. It is named among the ones left out.
+      if (candidate && outsideLimits(candidate, limits, currency)) candidate = null;
       const choice = confirmsOption(coverage, product) ? candidate : null;
       // Partner compatibility for an intact single-option product. Its
       // informational fields never establish buyer intent.
-      const lead = candidate || (coherent && variants.length === 1 && optionNumber(variants[0]) &&
+      // With a price filter, one option can also be all that the filter left of several.
+      const trimmed = Boolean(limits?.price) && listsMore(product, variants);
+      const lead = candidate || (coherent && !trimmed && variants.length === 1 && optionNumber(variants[0]) &&
         soleListing(query, product, variants) ? variants[0] : null);
       const productUrl = lead ? pageUrlOf(lead) : commonParent(pages);
       // Cap after resolution. Keep a proven match even when it was beyond the cap.
       const visible = lead ? [lead, ...variants.filter(v => v !== lead)] : variants;
-      const shown = visible.filter(pageUrlOf).slice(0, SERVE_MAX_VARIANTS).map(v => {
+      const leftOut = visible.map(v => ({ title: variantLabelOf(v), reason: outsideLimits(v, limits, currency) }))
+        .filter(o => o.reason).slice(0, SERVE_MAX_VARIANTS);
+      const shown = visible.filter(v => !outsideLimits(v, limits, currency)).filter(pageUrlOf).slice(0, SERVE_MAX_VARIANTS).map(v => {
         const id = typeof v.source_id === "string" ? v.source_id : v.id;
         return {
           shopify_variant_id: id, title: variantLabelOf(v), product_url: v.url,
@@ -310,13 +423,15 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
       });
       const title = text(product.title) || shown.find(v => v.title)?.title;
       if (!shown.length || !title) continue;
+      // Sold out beside options in stock is information. Alone, because the others cost too much, it is no answer.
+      if (limits?.price && limits.inStock !== false && shown.every(v => v.catalog_available === false)) continue;
       items.push({
         source: SERVE_SOURCE,
         title,
         merchant_domain,
         ...(productUrl ? { product_url: productUrl } : {}),
         ...(candidate && !choice ? { observed_shopify_variant_id: candidate.source_id ?? candidate.id,
-          variant_coverage: "unknown" } : {}),
+          variant_coverage: "unknown" } : trimmed ? { variant_coverage: "unknown" } : {}),
         // Shown for its own option. The buyer asked for something it does not confirm.
         ...(lead && !candidate && unconfirmedRequest(query, product, lead) ? { requested_option_confirmed: false } : {}),
         ...(choice ? {
@@ -334,6 +449,7 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         catalog_list_price: listPriceOf(lead),
         catalog_available: availableOf(lead),
         catalog_variants: shown,
+        ...(leftOut.length ? { options_outside_limits: leftOut } : {}),
         observed_at: observedAt,
         price_is_informational: true,
       });
@@ -434,7 +550,8 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: HOW_TO_BUY },
+  const note = kept.some(item => item?.options_outside_limits) ? `${HOW_TO_BUY} ${LEFT_OUT}` : HOW_TO_BUY;
+  return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: note },
     appended: kept.length, duplicates, listed };
 }
 
@@ -474,7 +591,7 @@ export function createGlobalCatalogServe({
   const info = (fields, msg) => { try { if (log && typeof log.info === "function") log.info(fields, msg); } catch { /* nothing */ } };
   const line = (plan, fields) => info({
     event: EVENT, agent_id: plan.agentId, dialect: plan.dialect, catalog_items: 0, appended: 0, duplicates: 0,
-    latency_ms: null, ...fields,
+    latency_ms: null, ...(plan.narrowedBy ? { narrowed_by: plan.narrowedBy } : {}), ...fields,
   }, "shopify global catalog serve");
 
   function noteOutcome(reason) {
@@ -500,18 +617,25 @@ export function createGlobalCatalogServe({
     if (!id || !ids.has(id)) return null;
     const door = dialect === "ucp" ? "ucp" : "mcp";
     if (typeof synthetic === "function" && synthetic() === true) return null;
-    const skip = (reason) => { line({ agentId: id, dialect: door }, { reason }); return null; };
+    const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
+    const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
     const request = searchRequestOf(toolArgs, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
     const prepared = scrubQuery(request.query);
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
-    if (!queryOnlySourcesAllowed(toolArgs, door)) return skip("scoped_search");
+    let limits; // undefined: nothing but the query and the market
+    if (!queryOnlySourcesAllowed(toolArgs, door)) {
+      limits = envOf()[SEARCH_LIMITS_FLAG] === "1" ? searchLimitsOf(toolArgs, door) : null;
+      if (!limits) return scoped();
+    }
     const asked = String(request.market || "").trim().toUpperCase();
     const market = asked || DEFAULT_MARKET;
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
     if (!currency) return skip("market_unpriced");
-    return { agentId: id, dialect: door, query: prepared.text, market, currency,
+    if (limits && !(limits = limitsIn(limits, currency))) return scoped();
+    return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
+      ...(limits ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
       waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
   }
@@ -527,6 +651,7 @@ export function createGlobalCatalogServe({
     try {
       call = Promise.resolve(search({
         query: p.query, market: p.market, currency: p.currency, includeBrand: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+        ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {
       call = Promise.reject(error);
@@ -568,7 +693,7 @@ export function createGlobalCatalogServe({
     try {
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!serveAgentIds(envOf()).has(p.agentId) || queryWithheld?.()) return value;
-      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market, currency: p.currency, observedAt: new Date(now()).toISOString() });
+      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market, currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];

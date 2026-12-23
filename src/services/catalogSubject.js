@@ -66,4 +66,4 @@ function sharedProductLength(a, b) {
   return 0;
 }
 
-module.exports = { same, accessoryOnly, subjectMatch, sharedProductLength };
+module.exports = { same, accessory, accessoryOnly, subjectMatch, sharedProductLength };

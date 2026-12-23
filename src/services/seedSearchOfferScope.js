@@ -99,14 +99,16 @@ function seedCurrencySql(alias) {
             END)`;
 }
 
-function seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr) {
+function seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency = null } = {}) {
   const systems = SEED_PROJECTED_OFFER_SOURCE_SYSTEMS.map((value) => `'${value}'`).join(', ');
   // ONE index probe per offer (PR controller, spccy6-1019: two correlated EXISTS cost +30-35% on scoped
   // queries). bool_and over the active attached seeds is NULL when there are none -- IS TRUE fails that
   // orphan closed -- and false as soon as one seed states another currency or none.
+  // `onlyCurrency` (SQL): the site already requires `upper(trim(offer.currency)) = onlyCurrency`. Comparing with that says
+  // the same and no longer names the offer, so Postgres asks once per product instead of once per offer.
   return `(coalesce(${offerAlias}.source_system, '') NOT IN (${systems})
           OR (
-            SELECT bool_and(${seedCurrencySql('eps_own')} IS NOT DISTINCT FROM upper(trim(coalesce(${offerAlias}.currency, ''))))
+            SELECT bool_and(${seedCurrencySql('eps_own')} IS NOT DISTINCT FROM ${onlyCurrency || `upper(trim(coalesce(${offerAlias}.currency, '')))`})
             FROM external_product_seeds eps_own
             WHERE eps_own.attached_product_key = ${productKeyExpr}
               AND lower(trim(coalesce(eps_own.status, ''))) = 'active'
@@ -125,9 +127,9 @@ function isSeedProjectedOfferCurrencyGuardEnabled(env = process.env) {
 // The guard as a WHERE conjunct for a site: `${prefix}AND (...)`, or '' with the kill switch off.
 // `prefix` is what precedes the AND (a newline and the site's indent), so a site interpolates it at
 // the END of its previous line and "off" adds not even a blank line.
-function seedProjectedOfferCurrencyGuardSql(offerAlias, productKeyExpr, { prefix = '\n        ', env = process.env } = {}) {
+function seedProjectedOfferCurrencyGuardSql(offerAlias, productKeyExpr, { prefix = '\n        ', env = process.env, onlyCurrency = null } = {}) {
   if (!isSeedProjectedOfferCurrencyGuardEnabled(env)) return '';
-  return `${prefix}AND ${seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr)}`;
+  return `${prefix}AND ${seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency })}`;
 }
 
 // A catalog product may be recommended to a buyer priced in `currencyParam` (a bound placeholder)

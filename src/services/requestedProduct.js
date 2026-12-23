@@ -6,7 +6,7 @@
 // Word overlap is not enough. In "yoga mat black" the last word is a color, and in "lamp for office" it is a
 // place. So find the product word of the request, and require the listing to be that kind of product with every
 // other describing word of the request beside it: "Door Mat for Yoga Studio" is a door mat.
-const { same, sharedProductLength } = require('./catalogSubject');
+const { same, sharedProductLength, accessory, accessoryOnly } = require('./catalogSubject');
 const { modelIn, modelAfterFor, isAnotherModel } = require('./requestedModel');
 const { isAnotherSize, withoutSizes } = require('./requestedSize');
 
@@ -256,4 +256,105 @@ function namesRequestedProduct(query, row) {
     request.details.every(w => has(titleWords, w) || has(asked, w));
 }
 
-module.exports = { namesRequestedProduct };
+// A wider question, for rows shown without asking the buyer anything: could this listing be the product at all? One word
+// in common is enough to reach a page, so "phone case" brings "Dish Soap (Case of 12)". Sellers name a thing in many ways
+// and leave words out, so only a listing whose own product is something else is out. Whatever cannot be judged stays.
+//
+// A class of things: "Garlic Press" answers "kitchen gadgets" without a word of it.
+const CLASS = set('clothes clothing apparel garment garments outfit outfits wear sportswear activewear menswear womenswear ' +
+  'streetwear loungewear fashion wardrobe accessory accessories gear equipment supply supplies essentials decor decoration ' +
+  'decorations furniture furnishings electronics gadget gadgets tech device devices appliance appliances tool tools cookware ' +
+  'bakeware tableware homeware homewares kitchenware drinkware jewelry jewellery toy toys game games craft crafts snack ' +
+  'snacks food foods drink drinks beverage beverages grocery groceries stationery merch merchandise goods collection ' +
+  'brand brands store stores shop shops style styles list lists checklist setup');
+// When or where it is used, after the product: "string lights outdoor". Alone it names no product.
+const OCCASION = set('trip travel vacation holiday holidays party wedding birthday christmas halloween anniversary graduation ' +
+  'hike hiking camping picnic workout exercise fitness gym school college office work home house kitchen bathroom bedroom ' +
+  'room garden outdoor indoor beach winter summer spring autumn fall');
+// Asks about the product, after it: "setting spray cost".
+const ABOUT = set('cost costs price prices pricing review reviews rating ratings online delivery shipping stock comparison');
+// A sentence, or two products at once: its last word need not be the product.
+const SENTENCE = /^(?:to|in|my|your|our|is|are|i|how|what|where|it|its|and|or|that|which|who|when|while)$/;
+// Two classes that are asked for with a describing word ("running shoes"), so their members are listed.
+const MEMBERS = [
+  [/^(?:shoes?|footwear)$/, /^(?:sneaker|trainer|boot|bootie|sandal|loafer|heel|flat|pump|clog|mule|slipper|moccasin|oxford|cleat|espadrille|slide|flop)s?$/],
+  [/^(?:bags?|handbags?)$/, /^(?:tote|purse|backpack|clutch|satchel|pouch|duffel|duffle|rucksack|crossbody|messenger|holdall|knapsack)s?$/],
+];
+// In these languages the product word does not come last, so the request cannot be split as above.
+const OTHER_LANGUAGE = set('para con sin del las los una pour avec sans les des une dans für fuer mit ohne und der die das de ' +
+  'la le el da di per com voor met och til');
+// Describes, wherever it stands: "blender portable rechargeable", "raincoat hooded".
+const ADJECTIVE = /^(?:\p{L}{4,}ed|(?!turntable|timetable|vegetable|collectible)\p{L}{4,}[ai]ble|\p{L}{3,}(?:proof|less))$/u;
+// Sellers can add hundreds of tags.
+const MAX_KINDS = 20;
+const MATERIALS = new Set(EITHER_OR.flatMap(group => [...group.all]));
+const plain = word => word.normalize('NFD').replace(/\p{M}/gu, '');
+const single = word => word.replace(/(?<=[^s])s$/, '');
+
+// The same word, or one slip in a longer one: a letter missing, added, changed or swapped with the next.
+const nearly = (one, other) => same(one, other) || slipped(one, other) || slipped(single(one), single(other));
+function slipped(a, b) {
+  if (a.length < 5 || b.length < 5 || a[0] !== b[0] || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i) ||
+    (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+
+const partsOf = text => withoutCount(withoutSizes(text.slice(0, MAX_TEXT))).replace(/\b(over|under)-(?=\p{L})/giu, '$1')
+  .split(/[,;:|()[\]/&>]|\s[-–—]\s/).slice(0, 8);
+// What each part of a text is about: "Fleece Blanket Oak Grey | Zentro" is about a blanket, or a "zentro". "Toilet Brush and
+// Holder" is about a brush, or a holder.
+function subjects(text) {
+  return partsOf(text).flatMap(part => {
+    const { main } = splitAtLink(words(part));
+    let end = main.length;
+    while (end > 1 && (describes(main[end - 1], end - 1, main) || MATERIALS.has(main[end - 1]) || OCCASION.has(main[end - 1]) ||
+      CONTAINER.test(main[end - 1]))) end--;
+    const list = main.slice(0, end).map(plain);
+    return list.includes('and') ? [list, list.slice(0, list.indexOf('and'))] : [list];
+  }).filter(list => list.length);
+}
+
+function couldBeRequestedProduct(query, row, brands = []) {
+  if (namesRequestedProduct(query, row)) return true;
+  const request = requestedProduct(query);
+  const title = row?.title || row?.name || row?.canonical_title;
+  if (!request || typeof title !== 'string' || !request.all.every(w => /^[\p{Script=Latin}\p{M}\p{N}]+$/u.test(w)) ||
+      request.all.some(w => OTHER_LANGUAGE.has(w)) || request.name.some(w => SENTENCE.test(w))) return true;
+  const brandWords = brands.flatMap(brand => words(String(brand)));
+  const named = request.name.filter((w, i, list) => !describes(w, i, list) && !brandWords.includes(w)).map(plain);
+  while (OCCASION.has(named.at(-1)) || ABOUT.has(named.at(-1)) || ADJECTIVE.test(named.at(-1) || '')) named.pop();
+  const product = named.at(-1);
+  const members = MEMBERS.find(([kind]) => kind.test(product || ''))?.[1];
+  if (!product || CLASS.has(product) || (members && named.length === 1)) return true;
+
+  const kinds = [row.product_type, row.category, row.canonical_category, row.category_path, row.tags].flat()
+    .filter(text => typeof text === 'string').slice(0, MAX_KINDS);
+  const titled = words(title).map(plain);
+  const said = [...titled, ...[row.brand || row.vendor, ...kinds].filter(text => typeof text === 'string').flatMap(words).map(plain)];
+  // Every word of it is there, in any order. "Ear buds" and "earbuds" are one name, and no half of it is an accessory.
+  const joined = (list, i) => list[i] + (list[i + 1] || ' ');
+  const isJoined = (word, list, i) => nearly(word, joined(list, i)) || (i > 0 && nearly(word, joined(list, i - 1)));
+  const isSaid = (word, i) => said.some((w, j) => nearly(word, w) || isJoined(word, said, j) || isJoined(w, named, i));
+  if (named.every(isSaid)) {
+    // "Tablet Keyboard Case with Pencil Holder" is a case: read what names it.
+    const naming = subjects(title).filter(list => list.some(w => nearly(product, w)));
+    return (naming.length ? naming : [titled]).some(list =>
+      !accessoryOnly([...list.filter((w, i) => named.some(n => isJoined(n, list, i))), ...named], list));
+  }
+
+  // Or it is the same kind of thing with other describing words: "garbage can" for "trash can". For a case or a stand those
+  // words say what it is. In "sneakers arch support" the product comes first, so earlier words count too. The one beside the
+  // last counts only as a plural ("sandals platform"): "water" is no answer to "water bottle".
+  const beside = named.at(-2) || '';
+  const asked = [...named.slice(0, -2), ...(single(beside) === beside ? [] : [beside]), ...(accessory.test(product) ? [] : [product])];
+  return [title, ...kinds].flatMap(subjects).some(list => {
+    const last = list.at(-1);
+    return asked.some(w => nearly(w, last) || isJoined(w, list, list.length - 1)) || (asked.includes(product) && (
+      (product.length > 3 && single(last).endsWith(single(product))) || Boolean(members?.test(last)) ||
+      isJoined(last, named, named.length - 1) || sharedProductLength(named, list) > 0));
+  });
+}
+
+module.exports = { namesRequestedProduct, couldBeRequestedProduct };

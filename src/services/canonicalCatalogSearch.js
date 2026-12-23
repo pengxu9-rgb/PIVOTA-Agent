@@ -1697,10 +1697,11 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   const nameEvidenceProjectionSql = (nameEvidence ? `\n        ${nameEvidence.admittedSql} AS name_evidence_admitted,` : '')
     + closestNameProjectionSql;
   const nameEvidenceOuterColumnSql = (nameEvidence ? '\n      c.name_evidence_admitted,' : '') + closestNameOuterColumnSql;
-  // THE NAME DECIDES BEFORE product_payload IS UNPACKED. The unavailable-source filter reads it four times a row and the
-  // gift-set mark three, and each read unpacks the whole value. Under this rule every row of the brand reaches them, not
-  // the few whose name carries every word: in prod (2026-12-23) one brand of 864 rows, 29 KB each, took 0.8-1.0 s more.
-  // So a row that does not answer is never unpacked, and one that does is unpacked once. Same rows, same order.
+  // THE NAME DECIDES BEFORE product_payload IS UNPACKED. The unavailable-source filter reads it four times a row, the
+  // gift-set mark and the kind-word points three each, and each read unpacks the whole value. Under this rule every row
+  // of the brand reaches the filter, not the few whose name carries every word: in prod (2026-12-23) one brand of 864
+  // rows, 29 KB each, took 0.8-1.0 s more. So a row that does not answer is never unpacked, and one that does is unpacked
+  // once. Same rows, same order.
   // (`singlePayloadRead` never runs under a brand; were it to, its own lateral already serves both.)
   const matchedPayload = Boolean(closestName) && !singlePayloadRead;
   const matchedPayloadSql = matchedPayload
@@ -1742,6 +1743,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   // valid sibling (or an entire lower-ranked affordable product).
   // Other surfaces retain their existing unscoped SQL contract.
   const offerScopeClauses = [];
+  let offerCurrencyBind = null;
   const bindOfferValue = value => { params.push(value); return `$${params.length}`; };
   if (offerScope) {
     offerScopeClauses.push("upper(trim(coalesce(o.currency, ''))) ~ '^[A-Z]{3}$'");
@@ -1764,7 +1766,8 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
       END) IS TRUE`);
     }
     if (offerScope.currency) {
-      offerScopeClauses.push(`upper(trim(o.currency)) = ${bindOfferValue(String(offerScope.currency).trim().toUpperCase())}`);
+      offerCurrencyBind = bindOfferValue(String(offerScope.currency).trim().toUpperCase());
+      offerScopeClauses.push(`upper(trim(o.currency)) = ${offerCurrencyBind}`);
     }
     if (Array.isArray(offerScope.priceRanges)) {
       const price = 'COALESCE(o.merchant_effective_price, o.list_price)';
@@ -1788,9 +1791,9 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   // seedProjectedOfferInSeedCurrencySql). Not an offer-scope clause, because it is not a buyer
   // constraint: it says which rows are prices at all. `p` is the listing the offer prices in all three.
   // Interpolated at the END of the line before it, so the kill switch (off) adds not even a blank line.
-  const seedCurrencyOfferWhere = seedProjectedOfferCurrencyGuardSql('o', 'p.product_key');
-  const candidateOfferWhere = offerScope ? `
-        AND EXISTS (
+  // Under a closest name the store listing (seed_data) is opened once per product for this, not once per offer.
+  const seedCurrencyOfferWhere = seedProjectedOfferCurrencyGuardSql('o', 'p.product_key', { onlyCurrency: closestName ? offerCurrencyBind : null });
+  const candidateOfferExists = offerScope ? `EXISTS (
           SELECT 1 FROM catalog_offers o
           ${joinSkuOffers ? 'JOIN catalog_skus scoped_sku ON scoped_sku.sku_key = o.sku_key AND scoped_sku.suppressed_at IS NULL' : ''}
           WHERE ${joinSkuOffers ? 'scoped_sku.product_key' : 'o.product_key'} = p.product_key
@@ -1798,6 +1801,12 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
             ${scopedOfferWhere}${seedCurrencyOfferWhere}
         )` : '';
+  const candidateOfferWhere = candidateOfferExists && `
+        AND ${candidateOfferExists}`;
+  // A bare EXISTS becomes a join, and Postgres then runs it for every item of the brand BEFORE the names: in prod
+  // (2026-12-23) that opened 692 store listings to answer with nothing, 240 ms. The CASE keeps it behind the name.
+  const matchedOfferWhere = closestName && candidateOfferExists ? `
+        AND CASE WHEN ${CLOSEST_NAME_RANK_REF} IS NOT NULL THEN ${candidateOfferExists} END` : pl(candidateOfferWhere);
   const skuOfferColumns = joinSkuOffers
     ? `
       served.sku_key,
@@ -2236,7 +2245,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
           CASE WHEN LOWER(COALESCE(p.title, '')) = $1                     THEN 100 ELSE 0 END +
           CASE WHEN LOWER(COALESCE(m.merchant_name, '')) = $1             THEN  90 ELSE 0 END +
           CASE WHEN LOWER(COALESCE(p.brand, '')) = $1                     THEN  80 ELSE 0 END +${pl(nameEvidenceRankArm)}
-          ${pl(canonicalScopeRankArms)}
+          ${plMatched(canonicalScopeRankArms)}
           ${pl(categoryScore)}${pl(categoryBrowseTextArm)}
           ${pl(verticalScore)}
           ${pl(tokenScore)}
@@ -2249,7 +2258,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
       WHERE ${whereClause}
         AND ${pl(activeCatalogProductSourceWhere('p', 'm'))}
         ${plMatched(externalSeedUnavailableWhere)}
-        ${pl(candidateOfferWhere)}
+        ${matchedOfferWhere}
       ${pl(merchantClause)}
       ${pl(marketWhere)}
       ${pl(brandWhere)}${innerOrderLimitSql}

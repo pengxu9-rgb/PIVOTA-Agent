@@ -236,7 +236,7 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
 
   // One brand's details are 29 KB an item. Opening them for each of its items, to see whether a store still sells it,
   // took most of a second before one name was looked at.
-  test.each([['wide', {}], ['narrow', { CANONICAL_CATALOG_NARROW_RANK: 'enabled' }]])('on: details and store listings are read only for items whose name answers (%s rank)', async (_name, extra) => {
+  test.each([['wide', {}], ['narrow', { CANONICAL_CATALOG_NARROW_RANK: 'enabled', CANONICAL_CATALOG_FORM_AGREEMENT: 'enabled' }]])('on: details and store listings are read only for items whose name answers (%s rank)', async (_name, extra) => {
     await boot('on', extra);
     await search(EXTRA[0]);
     const plan = (await db.query(`EXPLAIN (VERBOSE, FORMAT JSON) ${statement().sql}`, statement().params)).rows[0]['QUERY PLAN'][0].Plan;
@@ -252,6 +252,67 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     expect(named('pp').length).toBe(1);
     expect(JSON.stringify(named('pp')[0].Plans)).toMatch(/CASE WHEN \(cn\.closest_name_rank IS NOT NULL\) THEN jsonb_path_query_first\(p\w*\.product_payload/);
     expect(named('pp')[0].Filter).toMatch(/source_unavailable/);
+    // The gift-set mark, and the points for the kind of product named, read that copy too.
+    expect(statement().sql.match(/\w+\.product_payload->>'product_family'/g)).toEqual(Array(extra.CANONICAL_CATALOG_FORM_AGREEMENT ? 2 : 1).fill("pp.product_payload->>'product_family'"));
+  });
+
+  // Another brand's store listings are 25 KB each. Asking every item of the brand what currency its listing states, before
+  // looking at a name, opened 692 of them to answer with nothing.
+  test.each([['wide', {}], ['narrow', { CANONICAL_CATALOG_NARROW_RANK: 'enabled' }]])('on: a store listing is opened once for an item that answers, however many offers it has, and never for another (%s rank)', async (_name, extra) => {
+    const item = (id, title) => ({ id: `m_${id}`, brand: 'Quillora', title, category: `${FACE}/concealer`, type: 'Concealer' });
+    const items = [item('one', 'Stretch Feather Concealer'), ...Array.from({ length: 30 }, (_, i) => ({ ...item(`other_${i}`, `Plain Item ${i}`), type: 'Mist' }))];
+    await insertItems(db, items);
+    try {
+      await db.query(`INSERT INTO external_product_seeds(external_product_id, attached_product_key, market, status, price_currency, seed_data)
+        SELECT product_key, product_key, 'US', 'active', 'USD', '{"snapshot": {"price_currency": "USD"}}' FROM catalog_products WHERE product_key LIKE 'm\\_%'`);
+      await db.query("UPDATE catalog_offers SET source_system = 'external_product_seeds_mirror_v1' WHERE offer_id LIKE 'm\\_%'");
+      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system)
+        SELECT o.offer_id || '~' || n, o.sku_key, 20 + n, 'USD', 'in_stock', o.source_system FROM catalog_offers o, generate_series(1, 5) n WHERE o.offer_id LIKE 'm\\_%'`);
+      await db.query('ANALYZE');
+      await boot('on', extra);
+      await search(EXTRA[0]);
+      const answered = await statementKeys();
+      expect(answered).toContain('m_one');
+      expect(answered.length).toBeLessThan(6); // fewer than the offers of one item, and far fewer than the brand's items
+      const plan = (await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement().sql}`, statement().params)).rows[0]['QUERY PLAN'][0].Plan;
+      const under = (node) => [node, ...(node.Plans || []).flatMap(under)];
+      const asked = under(plan).filter((n) => /^eps_own/.test(n.Alias || '')).map((n) => n['Actual Loops']).filter(Boolean);
+      expect(asked.length).toBe(2); // to answer, and to pick the offer shown
+      for (const times of asked) expect(times).toBeLessThanOrEqual(answered.length);
+    } finally {
+      await db.query("DELETE FROM external_product_seeds WHERE external_product_id LIKE 'm\\_%'");
+      await db.query("DELETE FROM catalog_offers WHERE offer_id LIKE 'm\\_%'");
+      await removeItems(db, items);
+    }
+  });
+
+  test('on: an offer copied from a store listing still counts only in the currency that listing states', async () => {
+    const seed = (column, page, status = 'active') => ({ column, page, status });
+    const listings = { both: [seed('USD', 'USD')], lower: [seed(' usd ', 'usd')], page_only: [seed(null, 'USD')], column_only: [seed('USD', null)],
+      two: [seed('USD', 'USD'), seed('USD', 'USD')],
+      other: [seed('EUR', 'EUR')], disagree: [seed('USD', 'EUR')], none_stated: [seed(null, null)], retired: [seed('USD', 'USD', 'retired')], no_listing: [],
+      one_of_two: [seed('USD', 'USD'), seed('EUR', 'EUR')] };
+    const items = Object.keys(listings).map((id) => ({ id: `s_${id}`, brand: 'Quillora', title: 'Stretch Feather Concealer', category: `${FACE}/concealer`, type: 'Concealer' }));
+    await insertItems(db, items);
+    try {
+      await db.query("UPDATE catalog_offers SET source_system = 'variant_offer_projection_v1' WHERE offer_id LIKE 's\\_%'");
+      for (const [id, seeds] of Object.entries(listings)) for (const { column, page, status } of seeds) {
+        await db.query(`INSERT INTO external_product_seeds(external_product_id, attached_product_key, market, status, price_currency, seed_data)
+          VALUES ($1, $1, 'US', $2, $3, $4::jsonb)`, [`s_${id}`, status, column, JSON.stringify({ snapshot: page ? { price_currency: page } : {} })]);
+      }
+      await boot('on');
+      await search(EXTRA[0]);
+      const shown = ['s_both', 's_column_only', 's_lower', 's_page_only', 's_two'];
+      expect((await statementKeys()).filter((id) => id.startsWith('s_')).sort()).toEqual(shown);
+      // The offer shown obeys the same rule: a dearer one of our own is taken over a cheaper one whose listing says EUR.
+      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system) VALUES ('s_own', 's_other', 90, 'USD', 'in_stock', 'store')`);
+      const rows = (await db.query(statement().sql, statement().params)).rows.filter((row) => row.product_key === 's_other');
+      expect(rows.map((row) => row.offer_id)).toEqual(['s_own']);
+    } finally {
+      await db.query("DELETE FROM external_product_seeds WHERE external_product_id LIKE 's\\_%'");
+      await db.query("DELETE FROM catalog_offers WHERE offer_id LIKE 's\\_%'");
+      await removeItems(db, items);
+    }
   });
 
   test('on: a gift set known only from its details still leaves room for the item it ties with', async () => {
