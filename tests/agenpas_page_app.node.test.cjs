@@ -2236,7 +2236,7 @@ test('one tap: "Agree and approve $X" records the terms, then posts the card, in
   assert.match(h.text(), /Visa ending 4242/);
   assert.match(h.text(), /Before you approve, read the/);
   assert.equal(buttons(h, 'Agree and continue').length, 0, 'no separate agree button');
-  assert.equal(buttons(h, 'Change').length, 1, 'the card can still be changed first');
+  assert.deepEqual(buttons(h, 'Change').map((n) => n.className), ['btn-change', 'dock-change'], 'the card can still be changed first: at its row, and in the bar');
   const btn = onetap(h);
   assert.ok(btn, h.text());
   assert.equal(btn.disabled, true, 'not before the box is ticked and the dwell has passed');
@@ -2501,11 +2501,15 @@ for (const [name, body] of [
   });
 }
 
-test('ship-to: while the card picker is open the address stays on the page', async () => {
+test('ship-to: the card list has the page to itself; the address is back before anything can be approved', async () => {
   const h = await page(choiceView({ ship_to: SHIP_TO }));
   click(buttons(h, 'Change')[0]);
   assert.ok(radio(h, 'new'));
+  assert.deepEqual(shipParts(h), []);
+  assert.equal(buttons(h, 'pprove').length, 0);
+  click(buttons(h, 'Use this card')[0]);
   assert.deepEqual(shipParts(h), SHIP_LINES);
+  assert.equal(buttons(h, 'Approve').length, 1);
 });
 
 test('ship-to: missing parts leave no empty line; a value that is not text draws nothing', async () => {
@@ -3461,7 +3465,8 @@ function smallPhone(h, { width = 390, height = 664, pay = [560, 627], ship = [64
   return at;
 }
 const barLines = (h) => (docks(h)[0] ? docks(h)[0].all((n) => n.className === 'dock-line' && !n.hidden) : [])
-  .map((n) => n.children.map((c) => c.textContent).join('').replace(/\s+/g, ' '));
+  .map((n) => n.children[0].children.map((c) => c.textContent).join('').replace(/\s+/g, ' '));
+const barChange = (h) => (barLines(h).length ? docks(h)[0].all((n) => n.className === 'dock-change') : []);
 const barNotes = (h) => (docks(h)[0] ? docks(h)[0].all((n) => /\bform-error\b/.test(n.className)).map((n) => n.textContent) : []);
 async function onPhone(body, phone, more = []) {
   const h = harness({ answers: [{ status: 200, body }, ...more] });
@@ -3482,7 +3487,9 @@ test('first screen, 390x664: the card behind the bar is said in the bar; the add
     assert.equal(at.room, '230px', name);
     assert.deepEqual(shipParts(h), SHIP_LINES, `${name}: whole, in the page`);
     assert.doesNotMatch(docks(h)[0].textContent, /Ship to|Zqcity/, name);
-    assert.ok(docks(h)[0].all((n) => n.className === 'dock-line').every((n) => n.attrs['aria-hidden'] === 'true'));
+    assert.ok(docks(h)[0].all((n) => n.className === 'dock-line-text').every((n) => n.attrs['aria-hidden'] === 'true'));
+    assert.ok(docks(h)[0].all((n) => n.className === 'dock-line').every((n) => !n.attrs['aria-hidden']), 'its Change is not hidden from a screen reader');
+    assert.deepEqual(barChange(h).map((n) => [n.textContent, n.attrs['aria-label']]), [['Change', 'Change card']], name);
   }
 });
 
@@ -3677,6 +3684,50 @@ test('one bar, card list: Change goes to the picked card, which the bar does not
   click(buttons(h, 'Change')[0]);
   tick(h, h.app.all((n) => n.type === 'radio' && n.value === 'new')[0]);
   assert.deepEqual(inBar(h), ['Add a new card']);
+});
+
+test('changing the card: from the bar, the cards alone, from the top of the screen; picking one goes back to the order there', async () => {
+  const { h } = await onPhone({ ...pendingChoiceView(), ship_to: SHIP_TO });
+  const moved = [];
+  h.window.scrollTo = (x, y) => moved.push([x, y]);
+  const summary = () => byClass(h, 'summary')[0].className.split(' ').includes('summary-picking');
+  assert.equal(summary(), false);
+  click(barChange(h)[0]);
+  assert.equal(summary(), true, 'on a phone the order gives way (app.css)');
+  assert.deepEqual(h.app.all((n) => n.tagName === 'H1').map((n) => n.textContent), ['Choose a card']);
+  assert.equal(byClass(h, 'card-picker')[0].attrs['aria-labelledby'], h.app.all((n) => n.tagName === 'H1')[0].id);
+  assert.equal(byClass(h, 'assure').length + byClass(h, 'row').length, 0, 'nothing else in the step');
+  assert.deepEqual(moved, [[0, 0]]);
+  const other = pendingChoiceView().card_choice.cards.find((c) => !c.selected);
+  tick(h, radio(h, other.handle));
+  assert.deepEqual(moved, [[0, 0]], 'picking in the list does not move it');
+  click(buttons(h, 'Use this card')[0]);
+  assert.deepEqual(moved, [[0, 0], [0, 0]]);
+  assert.equal(summary(), false);
+  assert.deepEqual(barLines(h), ['Pay with ' + other.label + ' ending ' + other.last4]);
+  assert.match(h.text(), /Approve your purchase/);
+  assert.equal(h.fetches.length, 1, 'nothing is sent by changing the card');
+  // A card that is gone is said over the list too.
+  const gone = await onPhone(choiceView({ card_choice: { ...choiceView().card_choice, choose_another: true } }));
+  click(barChange(gone.h)[0]);
+  assert.match(gone.h.text(), /Choose a card That card is unavailable\. Choose another card to continue\./);
+  // The list closes by itself once the card is confirmed elsewhere: the whole step is back.
+  const { h: k } = await onPhone(choiceView({ poll_after_seconds: 3 }));
+  countFocus(k);
+  click(barChange(k)[0]);
+  k.answer(ok(choiceView({ card_choice: { ...choiceView().card_choice, confirmed: true } })));
+  await readsAgain(k);
+  assert.match(k.text(), /Approve your purchase .*Getting the secure page ready/);
+  assert.equal(byClass(k, 'summary-picking').length, 0);
+});
+
+test('changing the card: on a phone the order is hidden behind the list; from 900px it stays beside it', () => {
+  const at = CSS.indexOf('.summary-picking { display: none; }');
+  assert.ok(at > 0);
+  assert.equal(CSS.slice(0, at).lastIndexOf('@media (max-width: 899.98px) {'), CSS.slice(0, at).lastIndexOf('@media'));
+  assert.equal((CSS.match(/summary-picking \{/g) || []).length, 1);
+  assert.match(CSS, /\.dock-change \{[^}]*min-height: 44px;/);
+  assert.match(CSS, /\.dock-line\[hidden\] \{ display: none; \}/);
 });
 
 test('one bar, Shop Pay: a changed total, what Pay does, how it is paid and why it failed are in the bar with Pay', async () => {

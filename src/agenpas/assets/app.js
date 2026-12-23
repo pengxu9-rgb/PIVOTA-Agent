@@ -147,6 +147,7 @@
     // confirmed the card (the approval screen then says "Continue to the secure page").
     cardDraft: null,
     cardPickerOpen: false,
+    picking: false,
     cardPickerDraft: null,
     cardBusy: false,
     cardMessage: null,
@@ -433,17 +434,20 @@
   //
   // In the bar too: why the last press failed (`says`), and the card while its row is not on the first screen (a low
   // screen). The address is not repeated there (owner, 2026-12-23): it has its own section in the page.
-  function dock(node, card, says) {
-    return node ? append(dockHead(el('div', 'dock'), card, says), node) : null;
+  function dock(node, card, says, change) {
+    return node ? append(dockHead(el('div', 'dock'), card, says, change), node) : null;
   }
 
-  function dockHead(bar, card, says) {
+  // `change`: the card's own Change, beside its line, so another card is one press away on the first screen too.
+  function dockHead(bar, card, says, change) {
     ui.dockLine = null;
     if (card && ui.payRow) {
-      var line = el('p', 'dock-line');
+      var line = el('div', 'dock-line');
+      var text = el('p', 'dock-line-text');
       // The row itself is what is read aloud: this repeats it for the eye.
-      line.setAttribute('aria-hidden', 'true');
-      append(line, el('span', 'dock-line-name', 'Pay with'), document.createTextNode(' '), el('bdi', null, card));
+      text.setAttribute('aria-hidden', 'true');
+      append(text, el('span', 'dock-line-name', 'Pay with'), document.createTextNode(' '), el('bdi', null, card));
+      append(line, text, change);
       ui.dockLine = { line: line, row: ui.payRow, shown: false };
       bar.appendChild(line);
     }
@@ -649,7 +653,7 @@
     // Accepted: nothing to press until the next read, so no bar, unless there is something to say (the card was refused).
     var box = el('div', accepted && !says.some(Boolean) ? 'consent' : 'consent dock');
     // The card is repeated only beside a button to press.
-    dockHead(box, accepted ? null : opts && opts.card, says);
+    dockHead(box, accepted ? null : opts && opts.card, says, opts && opts.change);
     if (accepted) {
       append(box, spinner(), el('p', 'waiting-text', offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
@@ -997,7 +1001,7 @@
 
   function cardPicker(choice, current) {
     var box = el('fieldset', 'card-picker');
-    append(box, el('legend', null, 'Choose a card'));
+    box.setAttribute('aria-labelledby', 'agenpas-choose-card');
     var draft = ui.cardPickerDraft || (ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle);
     var options = choice.cards.concat([{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }]);
     options.forEach(function (c) {
@@ -1028,11 +1032,32 @@
       ui.cardPickerDraft = null;
       ui.cardMessage = null;
       render();
+      toFirstScreen();
     });
     // No Cancel: the card in use is already picked, so this button is the way back too (owner, 2026-12-23).
     append(box, dock(use));
     append(box, el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.'));
     return box;
+  }
+
+  /** The card list and the page it gives way to each start at their top, wherever the buyer had scrolled to. */
+  function toFirstScreen() {
+    if (window.scrollTo) window.scrollTo(0, 0);
+  }
+
+  function changeButton(choice, current, className) {
+    var change = el('button', className, 'Change');
+    change.type = 'button';
+    change.setAttribute('aria-label', 'Change card');
+    change.disabled = ui.cardBusy;
+    change.addEventListener('click', function () {
+      ui.cardPickerOpen = true;
+      ui.cardPickerDraft = ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle;
+      ui.cardFocus = ui.cardPickerDraft;
+      render();
+      toFirstScreen();
+    });
+    return change;
   }
 
   function chooseCardCard(view) {
@@ -1052,6 +1077,15 @@
     // The buyer picked "Add a new card" here (or already asked for it): the card row says so, and Approve adds it.
     var wantsNew = !choice.confirmed && (ui.cardDraft === NEW_CARD || choice.new_card === true);
     var card = el('section', 'card step');
+    if (ui.cardPickerOpen && !choice.confirmed && choice.new_card !== true) {
+      // Changing the card: the cards, and nothing else, on the first screen. The order is back when one is picked.
+      ui.picking = true;
+      var title = el('h1', null, 'Choose a card');
+      title.id = 'agenpas-choose-card';
+      append(card, title, choice.choose_another ? el('p', 'form-error', 'That card is unavailable. Choose another card to continue.') : null,
+        cardPicker(choice, current));
+      return card;
+    }
     append(card, el('h1', null, withheld ? 'Add a card' : 'Approve your purchase'));
     if (withheld) {
       append(card, el('p', 'muted', "You'll enter it on our payment partner's secure page."));
@@ -1060,7 +1094,7 @@
       ? 'That card is unavailable. Add another card to continue.'
       : 'That card is unavailable. Choose another card to continue.') : null;
     // With a button to press these are said in the bar beside it; without one, here in the page.
-    var pressable = !choice.confirmed && choice.new_card !== true && !ui.cardPickerOpen;
+    var pressable = !choice.confirmed && choice.new_card !== true;
     if (!pressable) append(card, gone);
     // Before the tap nothing is explained: the card row and the button say it (owner, 2026-12-23).
     if (choice.confirmed) {
@@ -1075,21 +1109,10 @@
     if (added) append(value, el('span', 'fine card-row-added', added));
     append(row, el('dt', null, 'Pay with'), value);
     // Change: with more than one card, or to add a new one (never once the new card is asked for).
-    if (!addOnly && !choice.confirmed && !choice.new_card && !ui.cardPickerOpen) {
-      var change = el('button', 'btn-change', 'Change');
-      change.type = 'button';
-      change.setAttribute('aria-label', 'Change card');
-      change.disabled = ui.cardBusy;
-      change.addEventListener('click', function () {
-        ui.cardPickerOpen = true;
-        ui.cardPickerDraft = ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle;
-        ui.cardFocus = ui.cardPickerDraft; // brings the list clear of the bar
-        render();
-      });
-      row.appendChild(change);
-    }
-    // While the picker is open it IS the card line: the row comes back when a card is picked.
-    if (!withheld && (!ui.cardPickerOpen || choice.confirmed)) {
+    var changeable = !addOnly && !choice.confirmed && !choice.new_card;
+    if (changeable) row.appendChild(changeButton(choice, current, 'btn-change'));
+    var barChange = changeable ? changeButton(choice, current, 'dock-change') : null;
+    if (!withheld) {
       append(card, append(rows, row));
       ui.payRow = row;
     }
@@ -1102,10 +1125,6 @@
       card.appendChild(prep);
       return card;
     }
-    if (ui.cardPickerOpen) {
-      card.appendChild(cardPicker(choice, current));
-      return card;
-    }
     var says = [gone, addressSays(), ui.cardMessage ? alertLine(ui.cardMessage) : null];
     // The approval terms first: the card is part of what the buyer approves. Approve appears once they are accepted.
     if (choice.consent_pending) {
@@ -1114,6 +1133,7 @@
       if (view.consent) {
         card.appendChild(consentBlock(view, {
           card: named,
+          change: barChange,
           says: says,
           // A new card is only added here; its approval, with the amount, is a later step.
           label: wantsNew ? 'Agree and add card' : 'Agree and approve' + (quoted ? ' ' + quoted : ''),
@@ -1136,7 +1156,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(dock(approve, named, says));
+    card.appendChild(dock(approve, named, says, barChange));
     return card;
   }
 
@@ -1950,6 +1970,12 @@
     return card;
   }
 
+  /** The card list alone; a read may close it (the card confirmed elsewhere, or gone), then the step is whole again. */
+  function pickingCard(view) {
+    var card = chooseCardCard(view);
+    return ui.picking ? card : assurance(view, card);
+  }
+
   function stepCard(view) {
     var m = merchantName(view);
     var quoted = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
@@ -1997,7 +2023,7 @@
           waiting: 'Waiting for your card…',
         }));
       case 'choose_card':
-        return assurance(view, chooseCardCard(view));
+        return ui.cardPickerOpen ? pickingCard(view) : assurance(view, chooseCardCard(view));
       case 'shop_sign_in':
         return shopSignInCard(view);
       case 'shop_pay_review':
@@ -2085,7 +2111,11 @@
     ui.shipToDrawn = null;
     ui.payRow = null;
     ui.shipRow = null;
-    append(app, summaryCard(view), stepCard(view), noticeEl(), inAppRow(view));
+    ui.picking = false;
+    var summary = summaryCard(view);
+    var step = stepCard(view);
+    if (ui.picking && summary) summary.className += ' summary-picking';
+    append(app, summary, step, noticeEl(), inAppRow(view));
     footFor(view);
     fitDock();
     showChangedAddress();
