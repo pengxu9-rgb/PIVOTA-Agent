@@ -313,6 +313,57 @@ test('a native answer that aliases `results` to `products` keeps the alias; a fa
   }
 });
 
+test('beside catalog items, an empty page of ours says where they are, and a beauty miss is no failure', async () => {
+  const { OWN_PAGE_EMPTY } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const { applyPivotBeautyContractToInvokeSearchResponse: wrap } = require('../src/server')._debug;
+  const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+  const { seedStatus } = require('../src/services/catalogDiscovery');
+  const { partnerSearchAnswer } = await import('../mcp-server/src/partnerSearchAnswer.js');
+  const search = { query: 'red lipstick', market: 'US' };
+  const contract = buildSearchQualityContract({ rawQuery: search.query });
+  // The real producer's empty beauty page: marked failed although nothing went wrong.
+  const page = more => deepFreeze(JSON.parse(JSON.stringify(wrap({ operation: 'find_products_multi',
+    req: { headers: {}, body: { operation: 'find_products_multi', payload: { search } } },
+    body: { status: 'success', success: true, products: [], reply: 'No matching beauty products found.', metadata: { ...more,
+      query_source: 'agent_products_beauty_external_seed_mainline', query_understanding: contract.query_understanding,
+      search_quality_contract_applied: true, search_quality_contract: contract, search_decision: { final_decision: 'empty' } } } }))));
+  const beauty = page();
+  // The same page when our own read ran out of time or came back short.
+  const late = page({ external_seed_query_timeout: true });
+  const short = page({ external_seed_incomplete: true });
+  assert.deepEqual([beauty, late, short].map(p => seedStatus(p.metadata)), [null, 'timeout', 'unavailable']);
+  for (const p of [beauty, late, short]) {
+    assert.deepEqual([p.status, p.success, p.metadata.failure_class], ['failed', false, 'beauty_mainline_empty']);
+  }
+  const question = { question: 'Which type?', options: ['A', 'B'] };
+  const other = deepFreeze({ status: 'success', success: true, products: [], total: 0, clarification: question,
+    reply: "I couldn't find enough matches.", assistant_text: "I couldn't find enough matches." });
+  const lateOther = deepFreeze({ ...other, metadata: { external_seed_query_timeout: true } });
+  for (const inner of [beauty, late, short, other, lateOther]) {
+    const a = buildView({ inner: innerSurface({ search_catalog: inner }) });
+    const out = await a.view.callTool('search_catalog', nativeSearch);
+    assert.equal(catalogItems(out).length, 10);
+    assert.deepEqual([out.status, out.success, out.reply], ['success', true, OWN_PAGE_EMPTY]);
+    assert.equal(out.assistant_text, inner.assistant_text && OWN_PAGE_EMPTY);
+    assert.deepEqual([out.products, out.metadata, out.clarification], [inner.products, inner.metadata, inner.clarification]);
+    assert.equal('assistant_message' in out, false, 'no member is invented');
+    // An unfinished read proves nothing about our catalog: the partner is told it was unfinished, never "no match".
+    const partner = partnerSearchAnswer(out);
+    assert.equal(partner.metadata?.external_seed_incomplete === true, seedStatus(inner.metadata) !== null);
+    assert.doesNotMatch(partner.reply, /no match|not found|couldn't find|does not have/i);
+    // Nothing to show beside it: the page is what it was.
+    const none = buildView({ inner: innerSurface({ search_catalog: inner }), search: async () => [] });
+    assert.equal(await none.view.callTool('search_catalog', nativeSearch), inner);
+  }
+  // A page with products keeps its words. A search that broke is still not dressed.
+  const full = deepFreeze({ status: 'success', products: [OWN_ROW], reply: 'Here is one.' });
+  const b = buildView({ inner: innerSurface({ search_catalog: full }) });
+  assert.equal((await b.view.callTool('search_catalog', nativeSearch)).reply, full.reply);
+  const broken = deepFreeze({ ...beauty, metadata: { ...beauty.metadata, failure_class: 'beauty_primary_recall_failed' } });
+  const c = buildView({ inner: innerSurface({ search_catalog: broken }) });
+  assert.equal(await c.view.callTool('search_catalog', nativeSearch), broken);
+});
+
 test('a later page, a synthetic call, a withheld or empty query and an unpriced market are not served', async () => {
   const cases = [
     ['mcp', { ...nativeSearch, page: 2 }, 'not_first_page'],

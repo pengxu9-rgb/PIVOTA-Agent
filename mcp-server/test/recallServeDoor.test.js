@@ -555,10 +555,9 @@ test("a beauty search that found nothing can be filled by another source; one th
     if (before === undefined) delete process.env.RECALL_SERVE_AGENT_IDS;
     else process.env.RECALL_SERVE_AGENT_IDS = before;
   }
-  // An agent that does not get the merged search keeps its page as it is.
+  // An agent that gets the items as their own list has such a page filled too.
   const items = [shopRow("Rose Hand Cream")];
-  assert.equal(withCatalogItems(bare, items).value, bare);
-  assert.equal(withCatalogItems(bare, items, { deferDedupe: true }).listed, true);
+  for (const options of [{}, { deferDedupe: true }]) assert.equal(withCatalogItems(bare, items, options).appended, 1);
   for (const failed of [{ ...miss, error: { code: "BEAUTY_PRIMARY_RECALL_FAILED" } }, { ...miss, metadata: { failure_class: "beauty_primary_recall_failed" } }]) {
     assert.equal(await servedWith(failed), failed);
   }
