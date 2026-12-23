@@ -417,7 +417,7 @@
     $('copy').addEventListener('click', function () {
       var input = $('transferUrl');
       input.select();
-      if (navigator.clipboard) navigator.clipboard.writeText(input.value).catch(function () {});
+      if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(function () { $('copy').textContent = 'Copied'; }).catch(function () {});
     });
     call({ action: 'open', token: token[1] }).then(function (answer) {
       if (answer.status === 401) return timedOut();
@@ -428,6 +428,8 @@
     });
   }
 
+  // An iPhone draws a button's pressed state (`:active`, basket.css) only on a page that listens for touches.
+  document.addEventListener('touchstart', function () {}, { passive: true });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

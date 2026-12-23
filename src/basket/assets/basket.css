@@ -6,6 +6,7 @@
   background: #fffefa;
   --ink: #201f1d;
   --line: #deddd7;
+  --edge: #8b8982; /* around anything to pick or fill in: at least 3:1 on the page */
   --muted: #686762;
   --soft: #f4f3ee;
 }
@@ -13,7 +14,7 @@
 body, h1, h2, p, button { margin: 0; padding: 0; }
 body { min-width: 0; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
-button, a { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+button, a { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 button { border: 0; background: none; }
 button:disabled { cursor: default; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -37,14 +38,14 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
 .price { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .qty, .option { color: var(--muted); font-size: 13px; margin-top: 2px; }
 
-.axis { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.axis { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .axis-name { width: 100%; font-size: 12px; color: var(--muted); }
-.chip { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; }
+.chip { min-height: 44px; min-width: 44px; padding: 6px 14px; border: 1px solid var(--edge); border-radius: 999px; background: #fff; }
 .chip[aria-pressed='true'] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
-.chip:disabled { color: #b3b2ad; text-decoration: line-through; }
+.chip:disabled { border-color: transparent; background: var(--soft); color: #6b6862; text-decoration: line-through; }
 .chip[aria-pressed='true']:disabled { text-decoration: none; color: var(--ink); }
 
-.aux { color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; padding: 8px 0; }
+.aux { color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; min-height: 44px; padding: 8px 0; }
 .remove { margin-top: 4px; font-size: 13px; }
 #notice { margin: 4px 0 12px; padding: 10px 12px; border-radius: 10px; background: #fdf1e7; color: #7a3b0d; font-size: 14px; }
 
@@ -55,7 +56,16 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
 #detail { color: var(--muted); font-size: 13px; margin: 4px 0 12px; }
 .action { display: block; width: 100%; min-height: 50px; border-radius: 999px; background: #111; color: #fff;
   font-weight: 600; text-align: center; text-decoration: none; padding: 14px 20px; }
-.action:disabled { background: #c9c8c3; }
+.action:disabled { background: #eeede8; color: #65645e; }
+/* Every button answers the mouse and the finger. */
+@media (hover: hover) {
+  .action:not(:disabled):hover { background: #383733; }
+  .chip:not(:disabled):hover { border-color: var(--ink); }
+}
+.action:not(:disabled):active { background: #45443f; transform: scale(0.98); }
+.chip:not(:disabled):active { background: var(--soft); }
+.aux:active, .copy:active { opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .action:not(:disabled):active { transform: none; } }
 .change { display: block; margin: 6px auto 0; }
 .trust { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
 .aux-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; }
@@ -71,14 +81,15 @@ dialog h2 { font-size: 18px; margin-bottom: 8px; }
 dialog p { margin-bottom: 12px; }
 dialog .action { margin-bottom: 8px; }
 .copy-row { display: flex; gap: 8px; margin-bottom: 12px; }
-.copy-row input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
-.copy { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.copy-row input { flex: 1; min-width: 0; border: 1px solid var(--edge); border-radius: 8px; padding: 8px; font: inherit; }
+.copy { min-height: 44px; border: 1px solid var(--edge); border-radius: 8px; padding: 8px 14px; }
 .fine { font-size: 12px; color: var(--muted); }
 
 @media (min-width: 760px) {
   main { padding-top: 48px; }
-  #bar { position: static; margin: 16px 0 0; border: 1px solid var(--line); border-radius: 14px; }
+  #bar { bottom: 16px; margin: 16px 0 0; padding-bottom: 14px; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 24px rgb(32 31 29 / 8%); }
 }
+@media (min-width: 760px) and (max-height: 479.98px) { #bar { position: static; } } /* a phone held sideways, as before */
 
 #placing h1 { margin-bottom: 4px; }
 #placing #placingLede { color: var(--muted); margin-bottom: 16px; }

@@ -694,6 +694,8 @@
     byId('confirmCancel').close()
     send('cancel')
   }
+  // An iPhone draws a button's pressed state (`:active`, select.css) only on a page that listens for touches.
+  document.addEventListener('touchstart', () => {}, { passive: true })
   window.addEventListener('pageshow', (e) => {
     if (e.persisted && data) send('read')
   })
