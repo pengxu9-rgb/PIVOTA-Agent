@@ -1697,6 +1697,17 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   const nameEvidenceProjectionSql = (nameEvidence ? `\n        ${nameEvidence.admittedSql} AS name_evidence_admitted,` : '')
     + closestNameProjectionSql;
   const nameEvidenceOuterColumnSql = (nameEvidence ? '\n      c.name_evidence_admitted,' : '') + closestNameOuterColumnSql;
+  // THE NAME DECIDES BEFORE product_payload IS UNPACKED. The unavailable-source filter reads it four times a row and the
+  // gift-set mark three, and each read unpacks the whole value. Under this rule every row of the brand reaches them, not
+  // the few whose name carries every word: in prod (2026-12-23) one brand of 864 rows, 29 KB each, took 0.8-1.0 s more.
+  // So a row that does not answer is never unpacked, and one that does is unpacked once. Same rows, same order.
+  // (`singlePayloadRead` never runs under a brand; were it to, its own lateral already serves both.)
+  const matchedPayload = Boolean(closestName) && !singlePayloadRead;
+  const matchedPayloadSql = matchedPayload
+    ? `\n      CROSS JOIN LATERAL (SELECT CASE WHEN ${CLOSEST_NAME_RANK_REF} IS NOT NULL
+        THEN jsonb_path_query_first(p.product_payload, '$') END AS product_payload OFFSET 0) pp`
+    : '';
+  const plMatched = (fragment) => (matchedPayload ? readPayloadOnce(fragment) : pl(fragment));
   if (nameEvidence) {
     params[2] = candidateLimit + nameEvidence.extraCandidates;
     params[3] = rowLimit + nameEvidence.extraCandidates;
@@ -2218,7 +2229,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   // the gateway intentionally diverges from the backend's legacy weights.
   const sql = `
     WITH ${nameEvidenceCteSql}${candidateCteName} AS (
-      SELECT${rankColumnsSql}${pl(setDiversityProjectionSql)}${pl(nameEvidenceProjectionSql)}
+      SELECT${rankColumnsSql}${plMatched(setDiversityProjectionSql)}${pl(nameEvidenceProjectionSql)}
         (
           ${pl(skuIdentityScore)}
           CASE WHEN LOWER(COALESCE(p.source_product_id, '')) = $1         THEN 105 ELSE 0 END +
@@ -2234,10 +2245,10 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
       INNER JOIN index_pipeline_state ips
         ON ips.content_key = p.content_key
        AND ips.${eligibilityColumn} = TRUE
-      LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id${payloadLateralSql}${closestName ? closestName.lateralSql : ''}
+      LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id${payloadLateralSql}${closestName ? closestName.lateralSql : ''}${matchedPayloadSql}
       WHERE ${whereClause}
         AND ${pl(activeCatalogProductSourceWhere('p', 'm'))}
-        ${pl(externalSeedUnavailableWhere)}
+        ${plMatched(externalSeedUnavailableWhere)}
         ${pl(candidateOfferWhere)}
       ${pl(merchantClause)}
       ${pl(marketWhere)}
