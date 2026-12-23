@@ -200,9 +200,11 @@ function projectSession(out, context, env) {
 // `collect_shipping` it lists, commerceToolSurface.js productLinkStartTool). Flat on purpose: a top-level oneOf, or a
 // field that is only ever `true`, is refused, dropped or misread by some hosts and model APIs, so the two ways are
 // told in words and checked by the tool, whose refusal names the field to change.
-const FORM_NOTE = 'The buyer enters their own email and US delivery address on AgenPaz: set collect_shipping to true, ' +
-  'omit customer_email and shipping_address, and do not ask for them in chat. Only if the buyer already gave their full ' +
-  'address in this chat, send it with their email instead and omit collect_shipping. Keep the same choice on retries. ';
+// Short on purpose: with every optional sentence on, the whole description must fit 1,024 characters (some model APIs
+// refuse or cut a longer one; tests/integration/mcp_purchase_oauth_clients.node.test.cjs).
+const FORM_NOTE = 'Set collect_shipping to true so the buyer enters their email and US address there. Then omit customer_email ' +
+  'and shipping_address and do not ask for them in chat. If they already gave both in chat, send both instead. ' +
+  'Keep the same choice on retries. ';
 const formFields = ({ customer_email: email, shipping_address: address }) => ({
   collect_shipping: { type: 'boolean',
     description: 'Set to true so the buyer enters their email and US delivery address on AgenPaz. Then omit customer_email and shipping_address.' },

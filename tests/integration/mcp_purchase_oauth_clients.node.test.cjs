@@ -473,7 +473,8 @@ test('every signed-in client can let the buyer enter their address on AgenPaz, o
     assert.equal(schema.properties.collect_shipping.type, 'boolean');
     assert.equal(schema.properties.collect_shipping.const, undefined);
     assert.deepEqual(schema.properties.shipping_address.properties.country, { type: 'string', const: 'US' });
-    assert.match(tool.description, /set collect_shipping to true, omit customer_email and shipping_address, and do not ask for them in chat/);
+    assert.match(tool.description, /Set collect_shipping to true so the buyer enters their email and US address there/);
+    assert.match(tool.description, /do not ask for them in chat/);
     assert.match(tool.description, /Keep the same choice on retries/);
     assert.match(tool.description, /explicit buyer approval/);
     assert.equal(tool.annotations.destructiveHint, id !== 'chatgpt');
@@ -502,6 +503,23 @@ test('every signed-in client can let the buyer enter their address on AgenPaz, o
     assert.equal(full.buyer.email, start.customer_email);
     assert.equal(full.buyer.shipping_address.addressLine1, start.shipping_address.address_line1);
   }));
+});
+
+test('with every optional sentence on, a signed-in start description still fits the 1,024 characters some model APIs allow', async () => {
+  Object.assign(process.env, formOn);
+  process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '1';
+  try {
+    for (const id of clients) {
+      const { description } = (await rpc(await sign(id))).find(t => t.name === 'start_purchase');
+      assert.match(description, /give the receipt only/);
+      assert.ok(description.length <= 1024, `${id}: ${description.length}`);
+      // A host that cuts a long description instead keeps the part the purchase depends on: it comes first.
+      for (const needed of ['explicit buyer approval', 'Copy consent_version unchanged', 'Only the buyer accepts terms and pays on AgenPaz',
+        'Set collect_shipping to true', 'Keep the same choice on retries']) assert.ok(description.slice(0, 512).includes(needed), needed);
+    }
+  } finally {
+    delete process.env.AGENPAZ_ORDER_TRACKING_ENABLED;
+  }
 });
 
 test('a host that sends every field, the unused ones as null or false, sends the same request', async () => {
