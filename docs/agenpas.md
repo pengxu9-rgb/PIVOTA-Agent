@@ -102,7 +102,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 | `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
 | `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
 | `needs_payment_method` with `detail.card_step_reason: "add_mastercard_again"` (+ `card_binding` page) | "Add your Mastercard once more": "Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.", "You haven't been charged.", the button "Set up my Mastercard". A first card page still open in our window is closed, and the new page opens only from the button |
-| `needs_payment_method` with `detail.card_step_reason: "card_not_added"` (+ `card_binding` page) | "Your card wasn't added": "Used this card with another AI assistant before? Add a different card, or open this page in another browser.", "If not, try again. When you're asked for a passkey, create one or use the one on your device.", "You haven't been charged.", the buttons "Try adding a card again" and "Open in another browser" (a sheet with this page's link to copy). The partner answers the same for a skipped passkey and for a card whose passkey this browser holds from another assistant's purchase, so the page names both. The failed page is closed the same way. The backend offers this at most twice, then the purchase ends |
+| `needs_payment_method` with `detail.card_step_reason: "card_not_added"` (+ `card_binding` page) | "Your card wasn't added": "Try again and create a passkey when you're asked. If you weren't asked, use a different card.", "You haven't been charged.", the buttons "Add card" and "Open in another browser" (a sheet with this page's link to copy). The partner answers the same for a skipped passkey, for a card that does not support passkeys and for a card whose passkey this browser holds from another assistant's purchase, so the page goes by whether the buyer was asked for a passkey. The failed page is closed the same way. The backend offers this at most twice, then the purchase ends |
 | `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
 | `awaiting_buyer_authorization` (+ `approval` page) | "Approve your purchase": "With Face ID or fingerprint, on our payment partner's secure page.", the button "Approve $X", then "Waiting for your approval…" |
 | `placing` | "Placing your order at merchant…" (or "Confirm with your bank" while a bank check page is offered) |
@@ -267,7 +267,11 @@ always says what it is:
 - Before the backend has a quoted total it is the item price only, labelled "Item price" ("Price for N items" above
   one), with "Shipping and tax are not in this price." under it ("Shipping and tax are not included." on an
   approval step that has no quoted total, where "before you approve" would be wrong). It is never called a total,
-  and on a phone the small panel above the address form keeps both the label and that line.
+  and on a phone the short summary above the step keeps both the label and that line.
+- **The buyer's action comes first** (owner, 2026-12-23). On a phone the order's panel is full only where the buyer decides on the
+  amount (approve, choose a card, Shop Pay's review), while it is confirmed or placed, and once it was charged. On the
+  address, card and Shop sign-in steps, while a secure page is open, and on a stopped or held purchase it is a short
+  summary (`summary-line`): the store, the item and the amount with its label. What the buyer can do while waiting is in the bar.
 - Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
   the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
 - A placed order shows "Total charged" when the total could be read.
@@ -316,8 +320,9 @@ appears once they are accepted); when they cannot be offered here (the consent f
 block, no block), the step is "not available right now", never an Approve the backend would refuse.
 
 **The page**: "Approve your purchase", the card it will pay with ("Visa ending 4242 · Added Nov 20") and, with more
-than one card, **Change**, which opens the list in place ("Choose a card", one radio per card, "Use this card"). The
-buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
+than one card, **Change**, which opens the list ("Choose a card", one radio per card, "Use this card"; no Cancel: the
+card in use is already picked). The list starts at the top of the screen and has the step to itself; on a phone the order's
+panel gives way to it too, and both are back with the card (owner, 2026-12-23). The buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
 Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card" for a new card): the
 tap records the terms and then posts the card (and, on desktop, opens the approval popup inside that same tap). If the
 terms are not recorded, no card is sent and that popup is closed (staging run-through 11-27: "Agree and continue" then
@@ -336,7 +341,7 @@ Use this card, Shop Pay's sign-in and Pay too), with the terms agreed to by pres
 at the bottom of the screen (`.dock` in `app.css`); the page keeps its height free at the end (`--dock`, set by `fitDock`).
 The spacing above it is not reduced to make room: what does not fit scrolls. Not on a phone held sideways (under 480px
 high), where it would cover most of the screen. In a low desktop window it is held at the bottom of its own column.
-While the card row does not fit on the first screen above the bar, the bar repeats the card in one line. The address is not
+While the card row does not fit on the first screen above the bar, the bar repeats the card in one line, with its Change. The address is not
 repeated: it has its own section, "Ship to", in the page (owner, 2026-12-23). Why the last press failed is said in the bar,
 never in the page behind it; when that is a changed address, the page also scrolls the new address clear of the bar.
 An address sent with a missing or wrong field goes to the first of them.
@@ -351,8 +356,11 @@ consent, a holder of the link with a script of its own (the agent holds the link
 checks and the passkey on the partner's page are the rest. A pick that is no longer on the list is dropped with "Your
 saved cards changed", never replaced silently by another card.
 
-**Add a new card** (the backend's migration 301): the picker's last option. The card row then reads "A new card ·
-You'll add it on the secure page" and the button "Add card", which posts exactly `{"new_card": true}`
+**Add a new card** (the backend's migration 301): the picker's last option, which goes straight on from the list (owner,
+2026-12-23): its button there, "Add a new card", posts exactly `{"new_card": true}`. While the approval terms are still to
+accept they are in the list's bar with "Agree and add card" (the backend ends a purchase that has a new card and no approval
+terms). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
+reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The

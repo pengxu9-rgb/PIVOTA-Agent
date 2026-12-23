@@ -302,3 +302,24 @@ test('recall on /ucp/mcp: only a listed agent gets lean results, with one own se
     else process.env.RECALL_SERVE_AGENT_IDS = original;
   }
 });
+
+test('listed, and our own page is empty: no door says nothing was found beside the items', async () => {
+  const { OWN_PAGE_EMPTY } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const search = (path, args) => () => requestTo(doors.server).post(path).set('X-Agent-API-Key', KEY).send(rpc('search_catalog', args));
+  // Last in this file: from here the searches run in the real handler, over a backend that holds nothing.
+  const nock = require('nock');
+  nock.cleanAll();
+  const nothing = { status: 'success', products: [], total: 0 };
+  nock('http://backend.price-log.test').persist().post(/.*/).reply(200, nothing).get(/.*/).reply(200, nothing);
+  const query = 'garden trowel';
+  const mcp = search('/mcp', { query, market: 'US' });
+  const before = toolValue((await send(mcp)).text);
+  assert.deepEqual([before.products, Boolean(before.reply)], [[], true], 'our own page is empty and says so');
+  const value = toolValue((await send(mcp, { listed: LISTED })).text);
+  assert.equal(catalogItems(value).length, 2);
+  assert.equal(value.reply, OWN_PAGE_EMPTY);
+  assert.deepEqual([value.products, value.clarification], [before.products, before.clarification]);
+  const ucp = toolValue((await send(search('/ucp/mcp', { meta: AGENT_META, catalog: { query } }), { listed: LISTED })).text);
+  assert.equal(catalogItems(ucp).length, 2);
+  assert.equal('reply' in ucp, false);
+});

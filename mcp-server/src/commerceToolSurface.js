@@ -1549,6 +1549,10 @@ function hideProviderInCodes(target) {
 /** The purchase answer as a partner receives it, changed in place (the sanitizer's own fresh copy). */
 export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   if (!isPlainObject(out)) return out;
+  // Taken off every answer, whatever it is and whether or not the switch is on: only the checked copy in `after_sales`
+  // may leave. Before the projection below, which rebuilds the answer without it.
+  const storeSupport = out.store_support;
+  delete out.store_support;
   out = orderTracking.projectOrderTracking(out, process.env.AGENPAZ_ORDER_TRACKING_ENABLED === "1",
     { orderRead });
   const railId = out.rail_purchase_id;
@@ -1566,7 +1570,10 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
     if (detail.state !== undefined && railState !== undefined && detail.state === railState) delete detail.state;
   }
   // Last: the order-tracking projection above rebuilds the answer from its own list of fields.
-  if (orderRead && placedPurchase(out)) out.after_sales = afterSalesAnswer.storeAfterSales(isPlainObject(detail) ? detail.merchant_domain : undefined);
+  if (orderRead && placedPurchase(out)) {
+    out.after_sales = afterSalesAnswer.storeAfterSales(isPlainObject(detail) ? detail.merchant_domain : undefined,
+      process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED === "1" ? storeSupport : undefined);
+  }
   return out;
 }
 
@@ -1575,6 +1582,9 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
 // The store that sold the order, always (safety-kernel/src/protocol/afterSalesAnswer.cjs). get_order says so, with the
 // store's domain when the answer carries one, once there is an order to return: never on a purchase still under way, one
 // that failed, or one whose outcome is still being checked. start_purchase's answers never carry it.
+//
+// `after_sales.contact` (the store's support email or contact page) rides on it for a rail purchase, only while
+// AGENT_STORE_SUPPORT_CONTACT_ENABLED=1, read per call. Off, every answer is exactly as before.
 //
 // A storefront hand-off carries it once an order was observed at the store: the buyer bought on the store's own checkout.
 
