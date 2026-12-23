@@ -105,16 +105,23 @@ function digestCounts(grants, slot) {
   return counts;
 }
 
-function approved(agent, c, env, now, reviewer = false) {
-  const raw = reviewer ? env.MCP_REVIEWERS_JSON : env.MCP_PILOT_BUYERS_JSON;
+// Each list has its own setting and hash prefix, so a row copied into another list grants nothing there.
+const GRANTS = {
+  buyer: { setting: 'MCP_PILOT_BUYERS_JSON', prefix: 'buyer-v1', name: 'pilot', days: 30 },
+  reviewer: { setting: 'MCP_REVIEWERS_JSON', prefix: 'review-v1', name: 'reviewer', days: 7 },
+  // Named testers of the hosted catalog search. Never a permission to buy or review.
+  search: { setting: 'MCP_CATALOG_TESTERS_JSON', prefix: 'search-v1', name: 'search tester', days: 30 },
+};
+
+function approved(agent, c, env, now, kind = 'buyer') {
+  const list = GRANTS[kind];
+  const raw = env[list.setting];
   const grants = rows(raw, 350);
-  if (raw !== undefined && !grants) {
-    warnOnce(reviewer ? 'Invalid or oversized reviewer registry' : 'Invalid or oversized pilot registry');
-  }
+  if (raw !== undefined && !grants) warnOnce(`Invalid or oversized ${list.name} registry`);
   if (!grants || ![c.iss, c.client_id, c.sub].every(v => typeof v === 'string' && v.trim())) return false;
-  const hash = createHash('sha256').update(JSON.stringify([reviewer ? 'review-v1' : 'buyer-v1', agent, c.iss, c.client_id, c.sub])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([list.prefix, agent, c.iss, c.client_id, c.sub])).digest('hex');
   const keys = digestCounts(grants, 0);
-  const owners = reviewer ? null : digestCounts(grants, 4);
+  const owners = kind === 'buyer' ? digestCounts(grants, 4) : null;
   let ok = false;
   for (const entry of grants) {
     const row = Array.isArray(entry) ? entry : [];
@@ -122,8 +129,8 @@ function approved(agent, c, env, now, reviewer = false) {
     const validShape = row.length === 4 || (row.length === 5 && owners?.get(owner) === 1);
     if (!validShape || keys.get(key) !== 1 ||
         !Number.isSafeInteger(issued) || issued < 0 || !Number.isSafeInteger(expiry) ||
-        expiry <= issued || expiry - issued > (reviewer ? 7 : 30) * 86400 || typeof allow !== 'boolean') {
-      warnOnce(reviewer ? 'Invalid or duplicate reviewer grant' : 'Invalid or duplicate pilot grant');
+        expiry <= issued || expiry - issued > list.days * 86400 || typeof allow !== 'boolean') {
+      warnOnce(`Invalid or duplicate ${list.name} grant`);
       continue;
     }
     if (hash === key && issued <= now / 1000 && now / 1000 < expiry && allow) ok = true;
@@ -156,7 +163,7 @@ function access(outcome, env = process.env, now = Date.now()) {
     // Hosts can take the advertised checkout scope. A review grant still
     // permits reads only. Existing owners can poll a known purchase ID.
     const authorized = (c.scope === 'pivota.discovery' || c.scope === 'pivota.checkout') &&
-      approved(agent, c, env, now, true);
+      approved(agent, c, env, now, 'reviewer');
     return { ...config, mode: authorized ? 'review' : 'off', agent, pilot: false,
       checkout, discovery: true, review: true };
   }
@@ -188,7 +195,7 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
   const claims = { iss: c?.iss, client_id: 'direct', sub: c?.sub };
   const pilot = pilotBuyer(config.mode, agent, claims, env, now);
   const review = config.mode === 'review';
-  if (config.mode === 'review' && !approved(agent, claims, env, now, true)) config.mode = 'off';
+  if (config.mode === 'review' && !approved(agent, claims, env, now, 'reviewer')) config.mode = 'off';
   return { ...config, agent, pilot, checkout: !!c, review, discovery: !pilot, bucket: bucketKey(agent, claims) };
 }
 
