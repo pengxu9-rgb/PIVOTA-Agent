@@ -4509,6 +4509,12 @@ test('saved cards: one small link on every form of the step that waits for the n
   }
 });
 
+test('saved cards: the link starts on the left edge, like everything above it', () => {
+  const rules = CSS.match(/[^{}]*\.saved-card-(?:row|open)\b[^{}]*\{[^}]*\}/g);
+  assert.ok(rules.length >= 4);
+  for (const rule of rules) assert.doesNotMatch(rule, /text-align|justify|margin(?:-left)?:[^;]*auto/, rule);
+});
+
 test('saved cards: also under the wait for the card page that was opened', async () => {
   const pop = popupRecorder();
   const h = harness({ desktop: true, open: pop.open, answers: [ok(backable())] });

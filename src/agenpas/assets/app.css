@@ -609,8 +609,8 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .cancel-row { grid-column: 2; justify-self: center; width: 100%; max-width: 512px; padding: 0 56px 24px; background: transparent; box-shadow: none; }
 }
 
-/* "Use a saved card", on the step that waits for a new one: a text link, never a second button. 44px to press. */
-.saved-card-row { margin-top: 8px; text-align: center; font-size: 14px; }
+/* "Use a saved card", on the step that waits for a new one: a text link, never a second button, on the left edge like the text above it. 44px to press. */
+.saved-card-row { margin-top: 8px; font-size: 14px; }
 .saved-card-open { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .saved-card-open:disabled { color: var(--muted); cursor: default; text-decoration: none; }
 .saved-card-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
