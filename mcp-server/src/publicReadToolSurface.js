@@ -9,7 +9,7 @@
 // listings, which the app-directory sourcing policy excludes (docs/openai_apps_v1_plan.md §1, §5).
 
 import { emptySearchReason, isDegradedSearch, isDegradedUpstream } from "./emptySearchReason.js";
-import { createCommerceToolSurface, UnknownToolError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
+import { createCommerceToolSurface, UnknownToolError, ToolValidationError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
 import { projectPublicReadResult, productSummary, searchPageSize, MAX_SEARCH_RESULTS } from "./publicReadProjection.js";
 import priceVerificationFacts from "../../src/observability/priceVerificationFacts.js";
 import {
@@ -37,8 +37,10 @@ const PUBLIC_READ_SEARCH_OVERFETCH = MAX_SEARCH_RESULTS;
 // over-fetch size, so it is a safety valve rather than a limit reached in normal operation.
 const PUBLIC_READ_CHAIN_FILTER_MAX_EXAMINED = MAX_SEARCH_RESULTS * 2;
 
-// The first rows of a search are all it can page through (src/server.js: the primary result window).
-const SEARCH_RESULT_WINDOW = 200;
+// A search on this tier shows its first 100 products, on as many pages as the caller likes. A later page is asked for from the top and
+// each of its rows is probed (computeTool), so it costs more the later it is: about four first pages at the 100th product. Anyone can
+// ask here without signing in, so it ends there.
+const PUBLIC_READ_SEARCH_DEPTH = 100;
 
 // How many of the rows this tier can show belong to the pages before this one, in the size the projector shows. 0 for the first page,
 // which absent, 1 and anything that is not a page number mean.
@@ -374,14 +376,18 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // EVERY PAGE FROM THE TOP. The first page is filled from the rows below it, by as many as the filters dropped, so where the next
     // one begins is known only by filtering from the top again. Asked by its number, page 2 of 10 would begin at row 11: a product
     // shown to fill page 1 would be shown twice. So a later page asks for the rows of the pages before it as well, and leaves out what
-    // those pages showed. One upstream search per page, as before. Past the window the caller's own page goes up, and is refused there.
+    // those pages showed. One upstream search per page, as before.
     const before = toolName === "search_catalog" ? shownBefore(toolArgs) : 0;
+    if (before >= PUBLIC_READ_SEARCH_DEPTH) {
+      throw new ToolValidationError(`search_catalog: \`page\` is past the first ${PUBLIC_READ_SEARCH_DEPTH} products, which is as far as a ` +
+        "search goes here. Narrow the search instead: name a brand, a kind of product or a price range.");
+    }
     const upstreamArgs =
-      toolName === "search_catalog" && before < SEARCH_RESULT_WINDOW
+      toolName === "search_catalog"
         ? {
             ...(toolArgs ?? {}),
             ...(before > 0 ? { page: 1 } : {}),
-            page_size: Math.min(SEARCH_RESULT_WINDOW, before + PUBLIC_READ_SEARCH_OVERFETCH),
+            page_size: before + PUBLIC_READ_SEARCH_OVERFETCH,
           }
         : toolArgs;
     // Said beside the arguments, so that the search treats it as the later page it is: only a first page has its prices read at the stores.
@@ -446,7 +452,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
       }
     }
 
-    if (before > 0 && before < SEARCH_RESULT_WINDOW && raw && Array.isArray(raw.products)) {
+    if (before > 0 && raw && Array.isArray(raw.products)) {
       raw = { ...raw, page: toolArgs.page, products: raw.products.filter((p) => productSummary(p, PUBLIC_PDP_BASE)).slice(before) };
     }
 

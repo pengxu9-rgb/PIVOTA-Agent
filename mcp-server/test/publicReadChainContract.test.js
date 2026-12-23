@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createPublicReadToolSurface } from "../src/publicReadToolSurface.js";
+import { ToolValidationError } from "../src/commerceToolSurface.js";
 
 // A search row shaped like the raw find_products_multi rows the filter sees (pre-projection).
 function row(id, extra = {}) {
@@ -134,7 +135,7 @@ test("a later page whose own rows were all withheld says so", async () => {
   assert.deepEqual([idsOf(out), out.empty_reason], [[], "filtered_out"]);
 });
 
-test("deep pages examine their own rows too, and stop at the search's window", async () => {
+test("later pages examine their own rows too, and end at the first hundred products", async () => {
   const probed = [];
   const rows = Array.from({ length: 300 }, (_, i) => row(`sig_live_${i}`));
   const seen = [];
@@ -143,11 +144,12 @@ test("deep pages examine their own rows too, and stop at the search's window", a
   });
   const at = async (page) => idsOf(await surface.callTool("search_catalog", { query: "serum", page, page_size: 10 }));
   assert.deepEqual(await at(8), rows.slice(70, 80).map((r) => r.product_id));
-  assert.deepEqual(await at(20), rows.slice(190, 200).map((r) => r.product_id));
-  assert.deepEqual([seen, probed], [[[1, 90], [1, 200]], [90, 200]]);
-  // Past the window the caller's own page goes up, and the search refuses it as before.
-  await assert.rejects(() => at(21), /window exceeded/);
-  assert.deepEqual(seen.at(-1), [21, 10]);
+  assert.deepEqual(await at(10), rows.slice(90, 100).map((r) => r.product_id));
+  assert.deepEqual([seen, probed], [[[1, 90], [1, 110]], [90, 110]]);
+  // Past them: refused with what to do instead, and nothing is searched or probed.
+  await assert.rejects(() => at(11), (err) => err instanceof ToolValidationError && /first 100 products.*Narrow the search/.test(err.message));
+  await assert.rejects(() => surface.callTool("search_catalog", { query: "serum", page: 6, page_size: 50 }), ToolValidationError);
+  assert.deepEqual([seen.length, probed.length], [2, 2]);
 });
 
 test("a later page is marked for the search, a first one is not, and no caller can send the mark", async () => {

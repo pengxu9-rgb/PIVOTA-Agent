@@ -13674,14 +13674,18 @@ function enforceFindProductsMultiRequestedPageSize({ responseBody, searchParams,
   // Invalid or non-positive values are treated as "not requested", never as 1.
   if (!Number.isFinite(parsedLimit) || parsedLimit < 1) return responseBody;
   const requestedLimit = Math.min(parsedLimit, SEARCH_LIMIT_MAX);
+  // Rows of the pages before this one, handed on with it (readSearchPage).
+  const { page_rows_before: rowsBefore = 0, ...existingMetadata } = responseBody.metadata && typeof responseBody.metadata === 'object'
+    && !Array.isArray(responseBody.metadata) ? responseBody.metadata : {};
   if (
+    !rowsBefore &&
     String(responseBody?.metadata?.contract_bridge?.resolved_contract || '') ===
     'shop_invoke_strict'
   ) {
     return responseBody;
   }
   const products = Array.isArray(responseBody.products) ? responseBody.products : null;
-  if (!products || products.length <= requestedLimit) return responseBody;
+  if (!products || (!rowsBefore && products.length <= requestedLimit)) return responseBody;
   // Brand page guard: a brand-name query must not have its brand-matching
   // items trimmed away in favor of items that don't match the brand at all.
   // The failure this fixes: the primary pool returns irrelevant products
@@ -13732,13 +13736,9 @@ function enforceFindProductsMultiRequestedPageSize({ responseBody, searchParams,
   } catch (_) {
     // best-effort: the guard must never break page-size enforcement
   }
-  const existingMetadata =
-    responseBody.metadata && typeof responseBody.metadata === 'object' && !Array.isArray(responseBody.metadata)
-      ? responseBody.metadata
-      : {};
   return {
     ...responseBody,
-    products: orderedProducts.slice(0, requestedLimit),
+    products: orderedProducts.slice(rowsBefore, rowsBefore + requestedLimit),
     page_size: requestedLimit,
     metadata: {
       ...existingMetadata,
@@ -20799,11 +20799,11 @@ function scoreCreatorHumanApparelExternalSeedProduct({
 // `limit` alone, page 2 of 10 began at row 21: rows 11 to 20 were on no page, and a list of 11 to 19 had an empty page 2.
 // The size is read in the order in which the answer is cut to it (enforceFindProductsMultiRequestedPageSize).
 // `safeLimit` is what the rules that order the first products look at: from `limit` alone, so that `page_size` never changes the order.
-// The first page hands on as many rows as before, 20 without `limit`, and is cut to its size when it is sent.
 function readSearchPage(search = {}) {
   const sizeOf = (value) => Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(value || 20) || 20)));
   const safeLimit = sizeOf(search.limit);
-  const pageSize = sizeOf(search.page_size || search.pageSize || search.limit);
+  // Without that cut, `page_size` cuts nothing and the pages are of `limit`.
+  const pageSize = sizeOf((FPM_ENFORCE_REQUESTED_PAGE_SIZE && (search.page_size || search.pageSize)) || search.limit);
   const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
   const safeOffset = Math.max(
     0,
@@ -20811,8 +20811,13 @@ function readSearchPage(search = {}) {
       ? Math.floor(Number(search.offset))
       : (safePage - 1) * pageSize,
   );
-  const rowsEnd = safeOffset + (safeOffset === 0 ? Math.max(pageSize, safeLimit) : pageSize);
-  return { pageSize, safeLimit, safePage, safeOffset, rowsEnd };
+  // Steps between here and the cut can still reorder or drop rows of page 1: products of the brand asked for go first, near-duplicates
+  // leave. So the pages cut from the same rows (1 and 2 of 10, from the first 20) are all handed those rows, go through the same steps and
+  // are cut after them: no product on two of them, none pushed off both. `rowsBefore` is where the page begins among them.
+  const rows = pageSize * Math.ceil(safeLimit / pageSize);
+  const rowsBefore = safeOffset % pageSize === 0 ? safeOffset % rows : 0;
+  const rowsStart = safeOffset - rowsBefore;
+  return { pageSize, safeLimit, safePage, safeOffset, rowsStart, rowsEnd: rowsStart + (safeOffset % pageSize === 0 ? rows : pageSize), rowsBefore };
 }
 
 async function searchCreatorHumanApparelExternalSeedProductsDirect({
@@ -20825,7 +20830,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
   const queryText = extractSearchQueryText(search);
   if (!String(queryText || '').trim()) return null;
 
-  const { safeLimit, safePage, safeOffset, rowsEnd } = readSearchPage(search);
+  const { safeLimit, safePage, rowsStart, rowsEnd, rowsBefore } = readSearchPage(search);
   const inStockOnly = parseQueryBoolean(search.in_stock_only ?? search.inStockOnly) === true;
   // servedMarkets(), not primaryMarket(). These lanes take no request override, so the
   // deployment's list is the entire answer here and taking its head discards the rest.
@@ -20892,7 +20897,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
       return String(right.product?.title || '').localeCompare(String(left.product?.title || ''));
     });
   const rankedProducts = scored.map((item) => item.product);
-  const pagedProducts = rankedProducts.slice(safeOffset, rowsEnd);
+  const pagedProducts = rankedProducts.slice(rowsStart, rowsEnd);
 
   return {
     status: 'success',
@@ -20907,6 +20912,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
         : 'I couldn’t find a matching product in the current catalog. Try a more specific brand, style, or category.',
     metadata: {
       query_source: 'agent_products_creator_external_seed_direct',
+      ...(rowsBefore > 0 ? { page_rows_before: rowsBefore } : {}),
       fetched_at: new Date().toISOString(),
       external_seed_only_requested: true,
       external_seed_rows_fetched: selectedScope.rawProducts.length,
@@ -24191,7 +24197,7 @@ async function searchBeautyExternalSeedProductsMainline({
   const searchQualityContractApplied = isBeautySearchQualityContractApplied(searchQualityContract);
   const searchQualityEnforced =
     searchQualityContractApplied && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce';
-  const { pageSize, safeLimit, safePage, safeOffset, rowsEnd } = readSearchPage(search);
+  const { pageSize, safeLimit, safePage, safeOffset, rowsStart, rowsEnd, rowsBefore } = readSearchPage(search);
   if (safeOffset + pageSize > 200) {
     throw Object.assign(new Error('The primary search result window is limited to 200 items.'), {
       code: 'PRIMARY_SEARCH_WINDOW_EXCEEDED', status: 400,
@@ -24639,7 +24645,7 @@ async function searchBeautyExternalSeedProductsMainline({
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
   const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
-  const pagedProducts = balancedProducts.slice(safeOffset, rowsEnd);
+  const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
@@ -24708,6 +24714,7 @@ async function searchBeautyExternalSeedProductsMainline({
       : {}),
     metadata: {
       query_source: querySource,
+      ...(rowsBefore > 0 ? { page_rows_before: rowsBefore } : {}),
       ...(promptInspect ? { prompt_inspect: promptInspect } : {}),
       primary_result_window: 200,
       total_is_lower_bound: true,
@@ -57630,6 +57637,7 @@ module.exports._debug = {
   buildBeautyExternalSeedRecallPatterns,
   maybeOverlayLiveSearchPrice,
   withOverdueRowsRead,
+  readSearchPage,
   finalizeSearchListPriceTiers,
   // The gateway-side synthetic gates (src/guardrails/syntheticContext.js).
   setCachedShopifyMerchantCurrency,

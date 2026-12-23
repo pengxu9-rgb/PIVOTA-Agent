@@ -18,6 +18,10 @@ const each = (key, kind, category, type, count) => NAMES.slice(0, count)
 const ITEMS = [
   ...each('serum', 'Serum', 'beauty/skincare/treat/serum', 'Serum', 47),
   ...each('toner', 'Toner', 'beauty/skincare/tone/toner', 'Toner', 14),
+  // One brand under two names. Asked for by the longer one, whose products have no category and so come last in the list, page 1 puts those
+  // among its first twenty first (enforceFindProductsMultiRequestedPageSize).
+  ...each('other', 'Lip Balm', 'beauty/makeup/lip/balm', 'Lip Balm', 15).map((item) => ({ ...item, brand: 'Marlowe' })),
+  ...each('asked', 'Velvet Lip Balm', 'beauty', 'Beauty', 7).map((item) => ({ ...item, brand: 'Marlowe US' })),
 ];
 
 test('pages of a search follow one another at every door', { skip: !url && 'needs CANONICAL_MAINLINE_TEST_DATABASE_URL', timeout: 180000 }, async (t) => {
@@ -27,7 +31,8 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
     INDEX_ELIGIBLE_RECALL: 'false', PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED: 'true', SEARCH_QUALITY_CONTRACT_V1_ENABLED: 'true',
     SEARCH_QUALITY_CONTRACT_V1_MODE: 'enforce', PIVOT_BEAUTY_MAINLINE_TOKEN_MATCH_ENABLED: 'false',
     CANONICAL_CATALOG_RECALL_DOC_MATCH: 'off', CANONICAL_CATALOG_CATEGORY_BROWSE_TEXT_UNION: 'off',
-    AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED: 'false',
+    AURORA_BFF_PDP_HOTSET_PREWARM_ENABLED: 'false', GATEWAY_CATALOG_BRAND_SIBLING_SPELLINGS: '1',
+    GATEWAY_DYNAMIC_BRAND_DETECT: '1', GATEWAY_CATALOG_BEAUTY_BRAND_CONTRACT: '1',
     // The commerce doors are mounted behind the strict-checkout switch (test-only values).
     AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1', AGENT_CHECKOUT_UCP_TOOL_DOOR_ENABLED: '1',
     CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789', PAYMENT_WEBHOOK_SECRET: 'strict-webhook-secret-0123456789',
@@ -100,6 +105,12 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       '/public/mcp': native('/public/mcp'),
       '/mcp under the public address': native('/mcp', 'public.example'),
     };
+    const ucp = async (text, page, size) => {
+      const body = await call('/ucp/mcp', { meta: { 'ucp-agent': { profile: 'https://agent.example/.well-known/ucp-agent' } },
+        catalog: { query: text, context: { address_country: 'US' }, pagination: { limit: size, ...(page > 1 ? { cursor: ucp.next } : {}) } } });
+      ucp.next = body.pagination.cursor;
+      return { shown: ids(body.products) };
+    };
     const PUBLIC = ['/public/mcp', '/mcp under the public address'];
     const upTo = async (search, text, pages, size) => {
       const out = [];
@@ -140,10 +151,40 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       });
     }
 
+    await t.test('products of the brand asked for that page 1 puts first are on no other page, and push none out', async () => {
+      const all = ids((await invoke({ query: 'Marlowe US', limit: 50 })).products);
+      const [other, asked] = [all.slice(0, 15), all.slice(15)];
+      assert.ok(other.every((id) => id.startsWith('other-')) && asked.every((id) => id.startsWith('asked-')) && asked.length === 7);
+      // Places 16 to 20 come first on page 1. Page 2 has the rest of the first twenty, page 3 what comes after them.
+      const pages = [[...asked.slice(0, 5), ...other.slice(0, 5)], other.slice(5), asked.slice(5), []];
+      assert.deepEqual(await upTo(DOORS['/mcp'], 'Marlowe US', 4, 10), pages);
+      assert.deepEqual(await upTo(ucp, 'Marlowe US', 3, 10), pages.slice(0, 3));
+      for (const door of PUBLIC) assert.deepEqual(await upTo(DOORS[door], 'Marlowe US', 4, 10), [...cut(all, 10), []]);
+      // Whatever the size, each once. 7 does not divide 20.
+      for (const size of [4, 5, 7, 9, 20, 25]) {
+        for (const door of ['/mcp', '/public/mcp']) {
+          const shown = (await upTo(DOORS[door], 'Marlowe US', Math.ceil(22 / Math.min(size, door === '/mcp' ? 50 : 20)), size)).flat();
+          assert.deepEqual([...shown].sort(), [...all].sort(), `${door}, pages of ${size}`);
+        }
+      }
+      // A page that begins between two pages is the rows it asks for, in the order of the list.
+      const from = await invoke({ query: 'Marlowe US', page_size: 10, offset: 5 });
+      assert.deepEqual([...ids(from.products)].sort(), [...all.slice(5, 15)].sort());
+      assert.equal('page_rows_before' in from.metadata, false);
+      assert.equal('page_rows_before' in (await invoke({ query: 'Marlowe US', page_size: 10, page: 2 })).metadata, false);
+    });
+
     await t.test('/public/mcp: without a size, pages of ten', async () => {
       const pages = [];
       for (const page of [undefined, 2, 3]) pages.push(ids((await call('/public/mcp', { query: 'serum', market: 'US', ...(page ? { page } : {}) })).products));
       assert.deepEqual(pages, cut(whole.serum, 10).slice(0, 3));
+    });
+
+    await t.test('/public/mcp: past the first hundred products a page is refused with what to do instead', async () => {
+      const res = await supertest(origin).post('/public/mcp')
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_catalog', arguments: { query: 'serum', page: 11, page_size: 10 } } });
+      assert.match(JSON.stringify(res.body), /first 100 products.*Narrow the search/);
+      assert.deepEqual((await DOORS['/public/mcp']('serum', 10, 10)).shown, []);
     });
 
     await t.test('/ucp/mcp: the cursor walks the whole list and ends with it', async () => {

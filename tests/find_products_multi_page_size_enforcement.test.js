@@ -99,4 +99,45 @@ describe('enforceFindProductsMultiRequestedPageSize', () => {
       enforceFindProductsMultiRequestedPageSize({ responseBody: clarify, searchParams: { page_size: 5 } }),
     ).toBe(clarify);
   });
+
+  test('a page handed on with the rows of the pages before it is cut from its own place, whatever the contract', () => {
+    const page = (count, metadata) => enforceFindProductsMultiRequestedPageSize({
+      responseBody: { products: buildProducts(count), metadata: { page_rows_before: 10, ...metadata } },
+      searchParams: { query: 'lipstick', page_size: 10, page: 2 },
+    });
+    for (const metadata of [{}, { contract_bridge: { resolved_contract: 'shop_invoke_strict' } }]) {
+      const out = page(20, metadata);
+      expect(out.products.map((p) => p.product_id)).toEqual(buildProducts(20).slice(10).map((p) => p.product_id));
+      expect(out.metadata).not.toHaveProperty('page_rows_before');
+      expect(page(8, metadata).products).toEqual([]);
+    }
+  });
+
+  describe('which rows a page is cut from', () => {
+    const rowsOf = (search, env) => {
+      const prior = process.env.FPM_ENFORCE_REQUESTED_PAGE_SIZE;
+      if (env) process.env.FPM_ENFORCE_REQUESTED_PAGE_SIZE = env;
+      try {
+        jest.resetModules();
+        const { pageSize, safeLimit, rowsStart, rowsEnd, rowsBefore } = require('../src/server')._debug.readSearchPage(search);
+        return { pageSize, orderedBy: safeLimit, rows: [rowsStart, rowsEnd], before: rowsBefore };
+      } finally {
+        if (prior === undefined) delete process.env.FPM_ENFORCE_REQUESTED_PAGE_SIZE; else process.env.FPM_ENFORCE_REQUESTED_PAGE_SIZE = prior;
+      }
+    };
+
+    test('pages of ten share twenty rows, and the size never reaches the rules that order them', () => {
+      expect(rowsOf({ page_size: 10 })).toEqual({ pageSize: 10, orderedBy: 20, rows: [0, 20], before: 0 });
+      expect(rowsOf({ page_size: 10, page: 2 })).toEqual({ pageSize: 10, orderedBy: 20, rows: [0, 20], before: 10 });
+      expect(rowsOf({ page_size: 10, page: 3 })).toEqual({ pageSize: 10, orderedBy: 20, rows: [20, 40], before: 0 });
+      expect(rowsOf({ page_size: 40, page: 2 })).toEqual({ pageSize: 40, orderedBy: 20, rows: [40, 80], before: 0 });
+      expect(rowsOf({ limit: 10, page: 2 })).toEqual({ pageSize: 10, orderedBy: 10, rows: [10, 20], before: 0 });
+      expect(rowsOf({ page_size: 10, offset: 5 })).toEqual({ pageSize: 10, orderedBy: 20, rows: [5, 15], before: 0 });
+    });
+
+    test('where answers are not cut to page_size, the pages are of limit', () => {
+      expect(rowsOf({ page_size: 10, page: 2 }, 'false')).toEqual({ pageSize: 20, orderedBy: 20, rows: [20, 40], before: 0 });
+      expect(rowsOf({ page_size: 10, limit: 30, page: 2 }, 'false')).toEqual({ pageSize: 30, orderedBy: 30, rows: [30, 60], before: 0 });
+    });
+  });
 });
