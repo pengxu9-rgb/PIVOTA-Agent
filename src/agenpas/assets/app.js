@@ -1029,14 +1029,8 @@
       ui.cardMessage = null;
       render();
     });
-    var cancel = el('button', 'btn btn-ghost', 'Cancel');
-    cancel.type = 'button';
-    cancel.addEventListener('click', function () {
-      ui.cardPickerOpen = false;
-      ui.cardPickerDraft = null;
-      render();
-    });
-    append(box, dock(use), cancel);
+    // No Cancel: the card in use is already picked, so this button is the way back too (owner, 2026-12-23).
+    append(box, dock(use));
     append(box, el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.'));
     return box;
   }

@@ -251,6 +251,7 @@ p:last-child { margin-bottom: 0; }
 .card-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .card-option-text { display: flex; flex-direction: column; }
 .card-option-label { font-weight: 600; }
+.card-picker > .fine { margin-top: 14px; }
 
 .btn {
   display: flex;

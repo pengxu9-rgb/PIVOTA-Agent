@@ -3587,7 +3587,7 @@ test('first screen, 390x664: a changed address is said in the bar, and its secti
   assert.equal(brought[0][1], 'nearest');
   // Drawn again (here: the picker opened and closed): the page is not moved under the buyer.
   click(buttons(h, 'Change')[0]);
-  click(buttons(h, 'Cancel')[0]);
+  click(buttons(h, 'Use this card')[0]);
   await settle();
   assert.deepEqual(barNotes(h), [ADDRESS_NOTE]);
   assert.equal(brought.length, 1);
@@ -3662,7 +3662,7 @@ test('one bar, address form: Continue still sends the form; a missing field is s
   assert.deepEqual(focused, ['phone', 'email']);
 });
 
-test('one bar, card list: Change goes to the picked card, which the bar does not repeat; Cancel stays in the page', async () => {
+test('one bar, card list: Change goes to the picked card, which the bar does not repeat; there is no Cancel, and its button alone keeps the card', async () => {
   const { h } = await onPhone(choiceView());
   const focused = countFocus(h);
   const cards = choiceView().card_choice.cards;
@@ -3670,8 +3670,11 @@ test('one bar, card list: Change goes to the picked card, which the bar does not
   runDue(h);
   assert.deepEqual(focused, [cards.find((c) => c.selected).handle]);
   assert.equal(docks(h)[0].textContent, 'Use this card');
-  assert.equal(docks(h)[0].all((n) => n.textContent === 'Cancel').length, 0);
-  assert.equal(buttons(h, 'Cancel').length, 1);
+  assert.deepEqual(h.app.all((n) => n.tagName === 'BUTTON').map((n) => n.textContent), ['Use this card'], 'one way on, no Cancel');
+  click(buttons(h, 'Use this card')[0]);
+  assert.deepEqual(byClass(h, 'card-row-label').map((n) => n.textContent), ['Visa ending 4242'], 'the same card, nothing sent');
+  assert.equal(h.fetches.length, 1);
+  click(buttons(h, 'Change')[0]);
   tick(h, h.app.all((n) => n.type === 'radio' && n.value === 'new')[0]);
   assert.deepEqual(inBar(h), ['Add a new card']);
 });
