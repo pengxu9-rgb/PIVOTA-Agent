@@ -347,7 +347,7 @@ button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner, .btn[aria-busy="true"]::before { animation-duration: 3s; } }
 
-/* Result marks, drawn with borders: a tick (done), three dots (checking), an exclamation mark (stopped). */
+/* Result marks, drawn with borders: a tick (done), three dots (checking), a dash (ended), an exclamation mark (stopped). */
 .result { text-align: left; }
 .result .fine { margin-top: 16px; }
 .result-icon { position: relative; display: block; width: 52px; height: 52px; margin-bottom: 20px; border-radius: 50%; }
@@ -372,6 +372,9 @@ button:not(.btn, .btn-change, :disabled):active { opacity: 0.6; }
   background: currentColor;
   box-shadow: 10px 0 0 currentColor, 20px 0 0 currentColor;
 }
+/* Ended with nothing gone wrong: a plain dash, not the red of a failure. */
+.icon-ended { background: var(--soft); color: var(--muted); }
+.icon-ended::before { left: 15px; top: 24px; width: 22px; height: 4px; border-radius: 2px; background: currentColor; }
 .icon-stopped { background: var(--stop-soft); color: var(--stop); }
 .icon-stopped::before { left: 24px; top: 13px; width: 4px; height: 17px; border-radius: 2px; background: currentColor; }
 .icon-stopped::after { left: 24px; top: 35px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }

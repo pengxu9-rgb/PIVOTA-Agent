@@ -1493,7 +1493,7 @@
 
   function outcomeCard(view) {
     var outcome = view.outcome || {};
-    var kind = view.screen === 'outcome_unknown' ? 'checking' : 'stopped';
+    var kind = view.screen === 'outcome_unknown' ? 'checking' : view.screen === 'expired' ? 'ended' : 'stopped';
     var extra = null;
     // Never a retry for an outcome-unknown purchase: the order may already exist.
     // The hint line only when the message does not already say it.

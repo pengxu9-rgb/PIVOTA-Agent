@@ -3821,6 +3821,20 @@ test('done: the total is the row that stands out', async () => {
   assert.deepEqual(byClass(h, 'row-total').map((n) => n.textContent), ['Total charged $21.98']);
 });
 
+test('expired: a neutral mark, not the red one of a failure', async () => {
+  const mark = async (screen) => {
+    const h = harness({ answers: [{ status: 200, body: view({ state: 'failed', screen, terminal: true, action: null, poll_after_seconds: null,
+      outcome: { kind: 'x', title: 'T', message: 'M' } }) }] });
+    h.start();
+    await settle();
+    return byClass(h, 'result-icon').map((n) => n.className);
+  };
+  assert.deepEqual(await mark('expired'), ['result-icon icon-ended']);
+  assert.deepEqual(await mark('failed'), ['result-icon icon-stopped']);
+  assert.deepEqual(await mark('refused'), ['result-icon icon-stopped']);
+  assert.deepEqual(await mark('outcome_unknown'), ['result-icon icon-checking']);
+});
+
 test('footer: the sentence about entering a card is on the steps, never on a result or a message', async () => {
   const LINE = 'You enter your card on our payment partner\'s page.';
   const footOf = async (answer) => {
