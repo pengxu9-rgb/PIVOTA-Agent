@@ -316,8 +316,9 @@ appears once they are accepted); when they cannot be offered here (the consent f
 block, no block), the step is "not available right now", never an Approve the backend would refuse.
 
 **The page**: "Approve your purchase", the card it will pay with ("Visa ending 4242 · Added Nov 20") and, with more
-than one card, **Change**, which opens the list in place ("Choose a card", one radio per card, "Use this card"). The
-buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
+than one card, **Change**, which opens the list ("Choose a card", one radio per card, "Use this card"; no Cancel: the
+card in use is already picked). The list starts at the top of the screen and has the step to itself; on a phone the order's
+panel gives way to it too, and both are back with the card (owner, 2026-12-23). The buyer's pick stays in memory only. While the approval terms are still to accept, the screen shows the card (with
 Change), the terms and ONE button, **"Agree and approve $X"** ("Agree and add card" for a new card): the
 tap records the terms and then posts the card (and, on desktop, opens the approval popup inside that same tap). If the
 terms are not recorded, no card is sent and that popup is closed (staging run-through 11-27: "Agree and continue" then
@@ -336,7 +337,7 @@ Use this card, Shop Pay's sign-in and Pay too), with the terms agreed to by pres
 at the bottom of the screen (`.dock` in `app.css`); the page keeps its height free at the end (`--dock`, set by `fitDock`).
 The spacing above it is not reduced to make room: what does not fit scrolls. Not on a phone held sideways (under 480px
 high), where it would cover most of the screen. In a low desktop window it is held at the bottom of its own column.
-While the card row does not fit on the first screen above the bar, the bar repeats the card in one line. The address is not
+While the card row does not fit on the first screen above the bar, the bar repeats the card in one line, with its Change. The address is not
 repeated: it has its own section, "Ship to", in the page (owner, 2026-12-23). Why the last press failed is said in the bar,
 never in the page behind it; when that is a changed address, the page also scrolls the new address clear of the bar.
 An address sent with a missing or wrong field goes to the first of them.

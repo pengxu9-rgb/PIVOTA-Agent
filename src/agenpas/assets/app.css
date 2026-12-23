@@ -241,8 +241,7 @@ p:last-child { margin-bottom: 0; }
   background: var(--soft); color: var(--text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
 }
 .btn-change:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.card-picker { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
-.card-picker legend { padding: 0; font-weight: 700; }
+.card-picker { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
 .card-option {
   display: flex; align-items: center; gap: 12px; min-height: 60px; margin-top: 10px; padding: 0 16px;
   border: 1px solid var(--line); border-radius: 16px; cursor: pointer;
@@ -251,6 +250,7 @@ p:last-child { margin-bottom: 0; }
 .card-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .card-option-text { display: flex; flex-direction: column; }
 .card-option-label { font-weight: 600; }
+.card-picker > .fine { margin-top: 14px; }
 
 .btn {
   display: flex;
@@ -415,6 +415,9 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .summary-compact .hero-item { margin-top: 8px; padding: 0; border-radius: 0; background: transparent; }
   .summary-compact .hero-item-name { font-weight: 500; color: var(--hero-muted); }
   .summary-compact + .card { flex: 1; }
+  /* Changing the card: the list has the first screen to itself; the order is back with the card. */
+  .summary-picking { display: none; }
+  .summary-picking + .card { flex: 1; margin-top: 24px; }
 }
 
 /* The step's button, with its terms, held at the bottom of the screen on a phone: on the first screen whatever is above
@@ -438,7 +441,11 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 }
 
 /* In the bar: the card, only while its row is not on the first screen (app.js), and why the last press failed. */
-.dock-line { margin: 0 0 6px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.dock-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.dock-line-text { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+/* 44px to press, in the height of its line. */
+.dock-change { flex: none; min-height: 44px; margin: -12px -8px -12px 0; padding: 0 8px; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.dock-change:focus-visible { outline: 3px solid var(--focus); outline-offset: -6px; }
 .dock-line[hidden] { display: none; }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
