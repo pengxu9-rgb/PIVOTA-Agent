@@ -107,6 +107,7 @@ import {
   startOrchestratedPurchase,
   listedArguments,
   startPurchaseArgumentProblems,
+  withoutUnusedContact,
   startPurchaseToolDefinition,
   withUnlistedArguments,
 } from "./orchestratedPurchaseTool.js";
@@ -379,6 +380,10 @@ export function agenpasGetOrderSentence(minutes) {
 // AgenPas consent (docs/agenpas.md, "Terms and privacy consent"): one more sentence on start_purchase and get_order, ONLY
 // while AGENPAS_CONSENT_ENABLED is on and links are minted. Off, both descriptions are exactly as above.
 export const AGENPAS_CONSENT_SENTENCE = "When `next_action.consent_required` is true, the buyer first reads and accepts Pivota's Terms of Service and Privacy Policy on their AgenPaz page, which then opens the payment partner's page: give them `agenpas_url` (it is also `next_action.action_url`); there is no other link to that page. If the answer carries neither, the step is not available yet: poll again.";
+
+// The buyer's cancel (docs/agenpas.md, "Cancel"): one more sentence on get_order, ONLY while AGENPAS_BUYER_CANCEL_ENABLED is
+// on and links are minted for the rail that has it. Off, the description is exactly as above.
+export const AGENPAS_BUYER_CANCEL_SENTENCE = "A purchase that reads `expired` with `detail.last_error_code` = `buyer_cancelled` was cancelled by the buyer on their AgenPaz page: nothing was ordered or charged. Do not start it again unless they ask.";
 
 // Native reads wrap the Reap detail and expose next_action. UCP consent reads carry the same detail alone.
 function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
@@ -1110,7 +1115,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // missing key is the tool's own argument problem below, as before.
     assertIdempotencyKeyAcceptable(toolArgs.idempotency_key);
     const hosted = sessionContext?.hosted_purchase === true;
-    const problems = startPurchaseArgumentProblems(toolArgs, hosted);
+    if (hosted) toolArgs = withoutUnusedContact(toolArgs);
+    const problems = startPurchaseArgumentProblems(toolArgs, hosted, hostedShippingListed());
     if (problems.length > 0) throw argumentProblemsError(START_PURCHASE_TOOL, problems, hosted);
     const ctx = buildContext(sessionContext);
     if (usesProductLink(toolArgs)) requireLinkPurchaseIdentity(ctx, sessionContext);
@@ -1262,9 +1268,11 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     // gated answer without it (a rail not served) means.
     const servesAny = typeof link.servesRail === "function" && (link.servesRail("reap") === true || link.servesRail("a2a") === true);
     const consent = consentOn(link) && servesAny ? ` ${AGENPAS_CONSENT_SENTENCE}` : "";
+    const cancel = typeof link.buyerCancelEnabled === "function" && link.buyerCancelEnabled() === true
+      && typeof link.servesRail === "function" && link.servesRail("a2a") === true ? ` ${AGENPAS_BUYER_CANCEL_SENTENCE}` : "";
     return list.map((tool) => {
       if (tool.name === START_PURCHASE_TOOL) return { ...tool, description: `${tool.description} ${agenpasStartPurchaseSentence(minutes)}${consent}` };
-      if (tool.name === "get_order" && orderReadOn) return { ...tool, description: `${tool.description} ${agenpasGetOrderSentence(minutes)}${consent}` };
+      if (tool.name === "get_order" && orderReadOn) return { ...tool, description: `${tool.description} ${agenpasGetOrderSentence(minutes)}${consent}${cancel}` };
       return tool;
     });
   }
@@ -1338,6 +1346,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     return linkStartTool();
   }
+
+  const hostedShippingListed = () => Boolean(productLinkStartTool()?.inputSchema.properties.collect_shipping);
 
   // The picker (src/selection): its own settings, and the product-link lane's buyer page, which the hand-off needs.
   function productSelectionEnabled() {

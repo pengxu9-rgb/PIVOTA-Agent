@@ -618,6 +618,86 @@ describe('the sibling resolver', () => {
   });
 });
 
+// GATEWAY_REVIEWED_BRAND_STORED_NAMES (default OFF): a reviewed brand also binds the names the catalog holds it under.
+describe('the catalog\'s names for a reviewed brand', () => {
+  const STORED = 'GATEWAY_REVIEWED_BRAND_STORED_NAMES';
+  const brandOf = (query) => buildSearchQualityContract({ rawQuery: query, market: 'US' }).hard_constraints.brand;
+  const names = (query = STATIC_NAME) => [...resolveBoundBrandSiblingSpellings(brandOf(query))].sort();
+  const load = (...extra) => cache.__setBeautyBrandRowsForTest([...ROWS, ...extra.map((b) => beauty(b, 12))]);
+  beforeEach(() => { process.env[STORED] = '1'; });
+  afterEach(() => { delete process.env[STORED]; });
+
+  test('off, and for any value but 1: the reviewed names only, as before', () => {
+    load(`${STATIC_NAME} beauty`);
+    for (const value of [undefined, '', '0', 'true', 'on']) {
+      if (value === undefined) delete process.env[STORED]; else process.env[STORED] = value;
+      expect([value, names()]).toEqual([value, []]);
+    }
+  });
+
+  test('on, with either dictionary switch off: the reviewed names only', () => {
+    load(`${STATIC_NAME} beauty`);
+    for (const flag of ['GATEWAY_DYNAMIC_BRAND_DETECT', 'GATEWAY_CATALOG_BEAUTY_BRAND_CONTRACT']) {
+      const prior = process.env[flag]; process.env[flag] = '0';
+      try { expect([flag, cache.reviewedBrandStoredNames(brandOf(STATIC_NAME).brand_key, () => brandOf(STATIC_NAME).brand_key)]).toEqual([flag, []]); }
+      finally { if (prior === undefined) delete process.env[flag]; else process.env[flag] = prior; }
+    }
+  });
+
+  test('on: every name is read as the reviewed list reads it in full, for all reviewed names', () => {
+    const typed = Object.values(reviewedAliases).flat().map((alias) => cache.brandDictionaryKey(alias)).filter(Boolean);
+    const stored = [...new Set(typed.flatMap((name) => [name, name.replace(/ /g, ''), name.replace(/^the /, ''), `${name} paris`, `new ${name}`]))];
+    const keys = Object.keys(reviewedAliases);
+    const inFull = (name) => { const read = resolveBeautyBrandBrowseQuery(name); return read.brand_only && read.detection_mode === 'static_beauty' ? read.brand_key : null; };
+    cache.__setBeautyBrandRowsForTest(stored.map((name) => beauty(name, 12)));
+    const slow = keys.map((key) => [key, [...cache.reviewedBrandStoredNames(key, inFull)]]);
+    cache.__setBeautyBrandRowsForTest(stored.map((name) => beauty(name, 12)));
+    expect(keys.map((key) => [key, [...resolveBoundBrandSiblingSpellings({ brand_key: key })]])).toEqual(slow);
+    expect(slow.filter(([, names]) => names.length > 0).length).toBeGreaterThan(30);
+  });
+
+  test('on: the names of other brands are not read in full: that takes about 1 ms each, on the first search after every load', () => {
+    const others = Array.from({ length: 1500 }, (_, i) => `quorv ${i} ${['labs', 'atelier', 'beauty'][i % 3]}`);
+    const cpu = (work) => { const start = process.cpuUsage(); work(); const { user, system } = process.cpuUsage(start); return user + system; };
+    load(...others);
+    const brand = brandOf(STATIC_NAME);
+    others.slice(0, 100).forEach((name) => resolveBeautyBrandBrowseQuery(name));
+    const hundredInFull = cpu(() => others.slice(0, 100).forEach((name) => resolveBeautyBrandBrowseQuery(name)));
+    load(...others, `${STATIC_NAME} beauty`);
+    let bound; const all = cpu(() => { bound = resolveBoundBrandSiblingSpellings(brand); });
+    expect(bound).toContain(`${STATIC_NAME} beauty`);
+    expect(all).toBeLessThan(hundredInFull * 4);
+  });
+
+  test('on: a name on the reviewed not-a-sibling list is another brand', () => {
+    load(`${STATIC_NAME} beauty`);
+    const restore = __setReviewedNotSiblingSpellingsForTest([`${STATIC_NAME} usa`]);
+    try { expect(names()).toEqual([`${STATIC_NAME} beauty`]); } finally { restore(); }
+  });
+
+  test('on: the brand with a market, channel or beauty word is found by its bare and its full name', () => {
+    load(STATIC_NAME, `${STATIC_NAME} beauty`);
+    expect(names()).toEqual([`${STATIC_NAME} beauty`, `${STATIC_NAME} usa`]);
+    expect(names(`${STATIC_NAME} beauty`)).toEqual([`${STATIC_NAME} beauty`, `${STATIC_NAME} usa`]);
+    const keys = brandIdentityBindKeys(brandOf(STATIC_NAME));
+    expect(keys).toEqual(expect.arrayContaining([STATIC_NAME, `${STATIC_NAME}usa`, `${STATIC_NAME}beauty`].map((name) => name.replace(/ /g, ''))));
+  });
+
+  test('on: another brand, a longer name or a name written in part is not this brand', () => {
+    load(`${STATIC_NAME} labs`, `${STATIC_NAME} rival beauty`, `${STATIC_NAME} beauty 오휘`);
+    expect(names()).toEqual([`${STATIC_NAME} usa`]);
+  });
+
+  test('on: a catalog brand keeps its own rule, a new dictionary is read again, and an empty one adds nothing', () => {
+    load();
+    expect(resolveBoundBrandSiblingSpellings({ brand_key: 'catalog:brisa', alias: 'brisa' })).toEqual([]);
+    load(`${STATIC_NAME} official`);
+    expect(names()).toEqual([`${STATIC_NAME} official`, `${STATIC_NAME} usa`]);
+    cache.__setBeautyBrandRowsForTest([]);
+    expect(names()).toEqual([]);
+  });
+});
+
 describe('the contract', () => {
   const contract = (rawQuery) => buildSearchQualityContract({ rawQuery, source: 'shopping-agent-ui' });
 

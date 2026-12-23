@@ -37,6 +37,9 @@
  *                                                  card_choice_not_offered when the gateway's own read shows no such
  *                                                  card; 409 consent_required before the approval terms; 409
  *                                                  card_choice_stale / card_choice_closed from the backend.
+ *   POST /agenpas/api/p/:purchaseId/cancel        ONLY while AGENPAS_BUYER_CANCEL_ENABLED is on: the buyer ends a purchase
+ *                                                  nothing was paid on (JSON, the card choice's checks). 409
+ *                                                  purchase_busy (send it again in a moment) or cancel_too_late.
  *
  * DARK BY DEFAULT. While AGENPAS_ENABLED is off every request is handed straight to `next()`, so an /agenpas path
  * answers exactly what it answered before this module existed (the app's normal not-found). The same happens while
@@ -140,6 +143,7 @@ const IMAGE_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 1 / 5 });
 const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
+const CANCEL_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/cancel$/;
 const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_ASSET_PATHS = new Set(['/agenpas/assets/select.js', '/agenpas/assets/select.css']);
@@ -190,6 +194,8 @@ const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_addr
 // The card choice, per link token: one Approve is up to 3 POSTs (the page retries a stale answer twice), and a buyer may
 // press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
+// One press is up to 6 POSTs (the page asks again while the backend is busy).
+const CANCEL_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
 /** The authorize URL the backend minted: https, default port, no credentials, Shop's accounts host only. */
@@ -654,17 +660,22 @@ const BROWSER_BUSY_TRIES = 5;
 const BROWSER_BUSY_WAIT_MS = 600;
 
 /** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. On the card step also
- * `remember` (true / false), what the buyer left the notice on. */
+ * `remember` (true / false), what the buyer left the notice on. On the approval also `also: 'card_binding'`: the page
+ * worded its one agreement for a new card too. */
 function consentBodyOf(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const keys = Object.keys(body).filter((k) => k !== 'remember');
+  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also');
+  if ('also' in body && (body.also !== 'card_binding' || body.step !== 'approval')) return null;
   if ('remember' in body && (typeof body.remember !== 'boolean' || body.step !== 'card_binding')) return null;
   if (keys.length !== CONSENT_BODY_KEYS.length || !CONSENT_BODY_KEYS.every((k) => keys.includes(k))) return null;
   const { step, offer_id: offerId, issued_at: issuedAt } = body;
   if (!CONSENT_STEPS.has(step)) return null;
   if (typeof offerId !== 'string' || !CONSENT_OFFER_ID_RE.test(offerId)) return null;
   if (typeof issuedAt !== 'string' || !CONSENT_ISSUED_AT_RE.test(issuedAt)) return null;
-  return { step, offer_id: offerId, issued_at: issuedAt, ...('remember' in body ? { remember: body.remember } : {}) };
+  return {
+    step, offer_id: offerId, issued_at: issuedAt,
+    ...('remember' in body ? { remember: body.remember } : {}), ...('also' in body ? { also: body.also } : {}),
+  };
 }
 
 /**
@@ -717,6 +728,7 @@ function createAgenpasRouter(deps = {}) {
   const tokenBuckets = createTokenBucketLimiter({ ...TOKEN_LIMIT, ...(limits.token || {}), now });
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
+  const cancelBuckets = createTokenBucketLimiter({ ...CANCEL_LIMIT, ...(limits.cancel || {}), now });
   const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
   const shopCallbackBuckets = createTokenBucketLimiter({ ...SHOP_CALLBACK_LIMIT, ...(limits.shopCallback || {}), now });
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
@@ -814,7 +826,8 @@ function createAgenpasRouter(deps = {}) {
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
     const cardChoicePost = req.method === 'POST' && CARD_CHOICE_PATH_RE.test(req.path) && config.cardPicker(env);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !isConsentPost(req, env)
+    const cancelPost = req.method === 'POST' && CANCEL_PATH_RE.test(req.path) && config.buyerCancel(env);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !cancelPost && !isConsentPost(req, env)
       && !isShopPayPost(req, req.path, env)) {
       return next('router');
     }
@@ -1213,6 +1226,73 @@ function createAgenpasRouter(deps = {}) {
     return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
   });
 
+  /*
+   * THE BUYER'S CANCEL (AGENPAS_BUYER_CANCEL_ENABLED; docs/agenpas.md, "Cancel"). The card choice's checks: JSON, the exact
+   * public Origin, the link token in its header only, a bucket per link. No read of our own first: the backend decides in
+   * one statement whether nothing was paid, and answers a repeat as the first, so the page may send it again.
+   */
+  router.post('/agenpas/api/p/:purchaseId/cancel', async (req, res) => {
+    const env = envOf();
+    setCommonHeaders(res);
+    const purchaseId = req.params.purchaseId;
+    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'cancel', 'rate_limited_ip');
+    if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (firstString(req.headers.origin) !== config.publicBaseUrl(env)
+      || (fetchSite !== undefined && firstString(fetchSite) !== 'same-origin')) {
+      logRefusal({ surface: 'cancel', reason: 'cross_site' });
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    if (!req._body && !isJsonContentType(req)) {
+      logRefusal({ surface: 'cancel', reason: 'unsupported_media_type' });
+      return res.status(415).json({ error: 'unsupported_media_type' });
+    }
+    const token = firstString(req.headers[LINK_HEADER]);
+    const verdict = verify(token, purchaseId);
+    if (!verdict.ok) {
+      logRefusal({ surface: 'cancel', reason: verdict.reason });
+      if (verdict.reason === REASON.noSecret) return res.status(503).json({ error: 'unavailable' });
+      if (verdict.reason === REASON.expired) return res.status(410).json({ error: 'link_expired', link_ttl_minutes: config.linkTtlMinutes(env) });
+      return res.status(404).json({ error: 'link_invalid' });
+    }
+    if (!cancelBuckets.allow(`x:${digest(token)}`)) return tooMany(res, 'cancel', 'rate_limited_token');
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) {
+      logRefusal({ surface: 'cancel', reason: parsed.error });
+      return res.status(parsed.status).json({ error: parsed.error });
+    }
+    const fixture = fixturesFor(req, env);
+    const reader = fixture ? fixtureReader : backendReader;
+    let answer;
+    try {
+      answer = reader && typeof reader.cancelPurchase === 'function'
+        ? await reader.cancelPurchase(verdict.claims)
+        : { kind: 'unavailable', code: 'no_writer' };
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    // Whatever happened, the next poll reads afresh.
+    forgetRead(verdict.claims, fixture);
+    if (answer && answer.kind === 'accepted') {
+      const view = forBrowser(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req)),
+        answer.purchase, env, verdict.claims, req);
+      log('info', { surface: 'cancel', outcome: 'accepted', state: view.state, screen: view.screen });
+      return res.status(200).json(view);
+    }
+    if (answer && answer.kind === 'busy') {
+      logRefusal({ surface: 'cancel', reason: 'busy' });
+      return res.status(409).json({ error: 'purchase_busy' });
+    }
+    if (answer && answer.kind === 'closed') {
+      logRefusal({ surface: 'cancel', reason: 'closed' });
+      return res.status(409).json({ error: 'cancel_too_late' });
+    }
+    if (answer && answer.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    log('warn', { surface: 'cancel', outcome: 'unavailable', reason: (answer && typeof answer.code === 'string' && answer.code) || 'unknown' });
+    res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+    return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
+  });
+
   // ---- THE SHOP PAY RAIL'S PAGE STEPS (pivota-backend ADR-036, S1 PR 5; only while AGENPAS_SHOP_PAY_ENABLED is on) ----
   //
   // THE BUYER'S CONSENT TO PAY RESTS HERE. The backend's review and Pay routes are scoped by the agent id only (they
@@ -1598,6 +1678,7 @@ function createAgenpasRouter(deps = {}) {
     }
     const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     if (!toRecord || toRecord.step !== consent.step) return refuse(409, 'consent_stale', 'not_offered');
+    if (consent.also && toRecord.also !== consent.also) return refuse(409, 'consent_stale', 'also_not_offered');
     // The approval's terms are accepted beside an address: it must be the one this page had drawn when the buyer pressed.
     if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 
@@ -1745,8 +1826,8 @@ const ADMITTED_PATHS = [
 const DEV_PATHS = [/^\/agenpas\/dev\/start$/];
 const UNSAFE_PATH_RE = /[%\\]|\.\.|\/\/|\/\.(?:\/|$)/;
 
-// The writes the AgenPas host admits besides the consent POST: the address (only while address collection is on) and
-// the card choice (only while the card picker is on).
+// The writes the AgenPas host admits besides the consent POST: the address (only while address collection is on), the
+// card choice (only while the card picker is on) and the buyer's cancel (only while its flag is on).
 
 function admitted(req, env) {
   // The non-GET shapes: the consent POST (only while AGENPAS_CONSENT_ENABLED is on), the address POST (only while
@@ -1757,6 +1838,7 @@ function admitted(req, env) {
   if (UNSAFE_PATH_RE.test(raw)) return false;
   if (req.method === 'POST') {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
+      || (config.buyerCancel(env) && CANCEL_PATH_RE.test(raw))
       || isShopPayPost(req, raw, env)
       // The product picker's API (src/selection/router.js), only while the picker is configured.
       || (selectionConfig.available(env) && SELECTION_API_PATH_RE.test(raw))

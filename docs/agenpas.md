@@ -31,6 +31,7 @@ All read per request; no restart needed.
 | `AGENPAS_CARD_PICKER_ENABLED` | off | Inside `AGENPAS_ENABLED`, and only while `AGENPAS_CONSENT_ENABLED` is on too (the approval terms come first; without them every waiting order would read "not available"). On: while the backend says an A2A purchase waits for the buyer's card (its `card_choice`, behind the backend's flag of the same name), the page shows the card it will pay with, lets the buyer pick another saved card and confirms it on Approve (see "Card choice"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. Turn it on together with the backend's flag on `web`, before the backend's worker. |
 | `AGENPAS_BROWSER_MEMORY_ENABLED` | off | Only while `AGENPAS_CARD_PICKER_ENABLED` is in effect, and only where the backend offers it (its flag of the same name; turn that one on first). On: the card step can remember the buyer's browser, so a card added through one assistant is there for the next (see "The remembered browser"). Off: no notice, no cookie, the consent body is as before; saved cards of a purchase already made for a browser still show only there. |
 | `AGENPAS_SHIP_TO_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: an A2A purchase's name and shipping address (the backend's `ship_to`, behind its flag of the same name) are shown wherever the buyer accepts the approval's terms or approves, and without them that step offers nothing (see "Ship to"). Off: the view has exactly its old members, whatever the backend sends. Turn the backend's flag on FIRST and this one off first: on alone, every A2A approval is blocked. |
+| `AGENPAS_BUYER_CANCEL_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: while the backend says the buyer may still end the purchase (its `can_cancel`, behind its flag of the same name; turn that one on first), the approve step has "Cancel this purchase", and `get_order` gains one sentence while links are minted for the A2A rail (see "Cancel"). Off: the write route does not exist (the host guard refuses it), the view has exactly its old members and every description is byte-identical. |
 | `AGENPAS_CONSENT_ENABLED` | off | On: the card and approval screens can take the buyer's acceptance of Pivota's Terms of Service and Privacy Policy (`POST /agenpas/api/p/<id>/consent`), the API view gains a `consent` member, and `start_purchase` / `get_order` (and, with the Reap rail served, UCP `create_checkout`) each gain one sentence. Off: that route does not exist (the host guard refuses it exactly as before), the view has exactly its old members, and every description is byte-identical. See "Terms and privacy consent". |
 | `AGENPAS_INTERNAL_CONSENT_KEY` | none | The dedicated key (`X-Internal-Key`, at least 32 characters) the gateway presents on the backend's internal consent write. Separate from `AGENPAS_INTERNAL_READ_KEY`, which stays read-only. Missing or short: every consent write is unavailable (503; nothing recorded). |
 | `AGENPAS_LEGAL_HOSTS` | `pivota.cc` | Comma-separated exact host names the terms and privacy links may point at (https, default port, no user-info, exact host, the same check as hosted pages). A link anywhere else drops the offer: "not available right now". |
@@ -74,6 +75,7 @@ Process-local, like the public read tier's limiter:
 | `GET /agenpas/dev/start?scenario=<name>` | Dev fixtures only: mints a fixture link and redirects to it. |
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
 | `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, 429, 404, 410, 503. |
+| `POST /agenpas/api/p/:purchaseId/cancel` | `AGENPAS_BUYER_CANCEL_ENABLED` only. The buyer ends a purchase nothing was paid on: `{}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 15 a minute per link (one press is up to 6 POSTs). 200 the ended view (a repeat too), 409 `purchase_busy` (send it again in a moment), 409 `cancel_too_late`, 415, 413, 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/consent` | Only while `AGENPAS_CONSENT_ENABLED` is on (off: the front guard's 404, as before). The buyer accepted the terms for the current step. See "Terms and privacy consent" for its checks and answers. |
 
 The page: `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, no inline script or style, no external
@@ -359,7 +361,11 @@ saved cards changed", never replaced silently by another card.
 **Add a new card** (the backend's migration 301): the picker's last option, which goes straight on from the list (owner,
 2026-12-23): its button there, "Add a new card", posts exactly `{"new_card": true}`. While the approval terms are still to
 accept they are in the list's bar with "Agree and add card" (the backend ends a purchase that has a new card and no approval
-terms). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
+terms). When the backend offers one agreement for both steps (`consent.also: "card_binding"`, only while a card is being
+chosen), the terms read "Before you add your card and approve", the consent carries `also: "card_binding"`, the backend
+records both, and "Add a card" has no terms of its own; on desktop that tap opens the card page's window. A tick given
+under other words does not count for these. Without the offer: the approval's terms here, the card step's there. The Reap
+rail always asks twice (its rule, below). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
 reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
 (forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
 card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
@@ -375,6 +381,33 @@ is on the AgenPas page itself, so with consent on the `start_purchase` / `get_or
 minted link as `next_action.action_url` too, exactly as for a consent-gated step (see "Agent surfaces"). A returning
 buyer with a saved card has no earlier step to open the page from: without this, nothing told the agent to hand the
 link over (staging run-through 11-27).
+
+## Cancel
+
+`AGENPAS_BUYER_CANCEL_ENABLED`, here and on the backend (its docs/agent_purchases_routes.md, `POST .../cancel`, has the rule
+and why a payment cannot slip through). A2A rail only.
+
+**The page.** Only where the buyer decides: while the view carries `can_cancel: true` and "Approve your purchase" shows its approve
+button, or waits for the approval (a buyer who came back without approving). Not on the address, card or other waiting steps, and
+not with the card list open. There, "Cancel this purchase" is the last line of the page, in the footer's small grey text:
+an option, never a highlight, and never in the bar at the bottom, which keeps the step's one button. It asks once, in the same
+small text ("Yes, cancel" / "Keep it"), before anything is sent. The buyer may be approving in the other window at that moment:
+the page says "cancelled" only from the backend's answer, and when the approval won it says it is too late and shows the order. A
+`purchase_busy` answer, a 503 or a lost answer sends the same request again, up to 5 times, 2 s apart (the backend answers a
+repeat as the first); then the page says it couldn't cancel and reads the purchase again. Done: "You cancelled this purchase",
+the partner's popup is closed, and the page stops reading.
+
+**The view.** `can_cancel` only for the backend's exact `true`, on the A2A rail, and never while the order is being placed, the
+outcome is unknown, the purchase is held or it is over. The gateway decides nothing itself: the backend's one statement does.
+
+**Who can.** A holder of the link, as for every write here; the agent holds it too. The most it can do is end a purchase nobody
+has paid for. There is no agent tool for it.
+
+**The agent** reads `expired` with `detail.last_error_code = buyer_cancelled`, and `get_order` says not to start it again unless
+the buyer asks.
+
+**Turn on** the backend first, then the gateway; **off** in the other order. A gateway older than this reads such a purchase as
+"This purchase expired".
 
 ## The remembered browser
 
@@ -564,7 +597,8 @@ new URL (an expired one) is loaded into the open window. If the terms are shown 
 partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
-`{step, offer_id, issued_at}` (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
+`{step, offer_id, issued_at}` (and, for a new card, `also`, refused 409 `consent_stale` unless the gateway's own read offers
+it) (strict JSON, at most 1 kB, parsed by the route itself: the app's global JSON parser
 skips the AgenPaz host whenever AgenPaz is on, consent or not: so with AgenPaz on, a GET to an AgenPaz path that
 carries a malformed `application/json` body is served normally there, where before this change the global parser
 answered 400 `Invalid JSON`; nothing else on the host changes). Checked in this order: the per-IP bucket; the exact `Origin` (= `AGENPAS_PUBLIC_BASE_URL`) and

@@ -487,6 +487,7 @@ const {
 } = require('./services/canonicalCatalogSearch');
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
+const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -19366,6 +19367,14 @@ function ensureSearchProductPdpOpen(product = {}) {
   return next;
 }
 
+// The item a brand search names ("<brand> lid lacquer"): its name carries every name word typed, and it is not filed outside
+// beauty. The canonical SQL admits it on its name (searchNameWordsFirst.js), so no later step may drop it for its category.
+function isNamedBrandItem(product, search) {
+  if (!carriesEveryNameWord(product, search)) return false;
+  const path = firstSearchProductCategoryPath(product).toLowerCase().replace(/^\/+|\/+$/g, '');
+  return !path || path === 'beauty' || path.startsWith('beauty/');
+}
+
 function getSearchProductServingEligibility(product = {}, options = {}) {
   const reasons = [];
   if (!isPlainObject(product)) {
@@ -19386,7 +19395,8 @@ function getSearchProductServingEligibility(product = {}, options = {}) {
     categoryPath.startsWith('beauty/') ||
     categoryKind === 'beauty' ||
     profile === 'beauty_formula' ||
-    hasBeautyCatalogProductSignal(buildFallbackCandidateText(product));
+    hasBeautyCatalogProductSignal(buildFallbackCandidateText(product)) ||
+    isNamedBrandItem(product, options);
   if (options.requireBeauty === true && !beautyCategory) reasons.push('non_beauty_product');
   if (options.requireBeauty === true && productLooksLikeNonBeautyMerchandise(product)) {
     reasons.push('non_beauty_merchandise');
@@ -20407,6 +20417,7 @@ function attachCanonicalChainRecallTelemetry(body, canonicalResult) {
   const canonicalServingGate = filterSearchServingEligibleProducts(brandMatchedCanonicalProducts, {
     queryText: canonicalQueryText,
     requireBeauty: isBeautyBrandBrowse || telemetrySearchQualityContractApplied,
+    contract: telemetrySearchQualityContract,
   });
   const currentServingGate = (isBeautyBrandBrowse || telemetrySearchQualityContractApplied)
     ? filterSearchServingEligibleProducts(currentBrandMatchedProducts, {
@@ -22633,19 +22644,23 @@ function diversifyBeautyProductDisplayList(products = [], queryText = '', safeLi
   return [...out, ...overflow];
 }
 
-function polishBeautyProductRankingForDisplay(products = [], queryText = '', safeLimit = 20) {
+function polishBeautyProductRankingForDisplay(products = [], queryText = '', safeLimit = 20, contract = null) {
   const list = Array.isArray(products) ? products : [];
   if (list.length <= 1) return list;
   const limit = Math.max(1, Math.floor(Number(safeLimit) || 20));
   const queryHasTravelSizeNeed =
     /\b(travel|portable|carry\s*on|carryon|flight|mini|travel\s*size)\b|旅行|便携|便攜|小样|小樣/.test(String(queryText || ''));
-  const polished = list.filter((product) => {
+  const fits = (product) => {
     const packVariant = detectBeautyProductPackVariant(product);
     if (queryHasTravelSizeNeed) {
       return !packVariant.jumbo_or_value && !packVariant.multi_pack;
     }
     return !packVariant.any;
-  });
+  };
+  // "<brand> matcha duo" asks for the set, unless a single item carries every word too.
+  const named = list.filter((product) => isNamedBrandItem(product, { queryText, contract }));
+  const namedSets = new Set(named.some(fits) ? [] : named);
+  const polished = list.filter((product) => fits(product) || namedSets.has(product));
   const minUsefulCount = Math.min(4, limit);
   if (hasKBeautyLocalIntent(queryText)) {
     const localPolished = filterWeakBeautyQualityDisplayCandidates(
@@ -23703,7 +23718,8 @@ function scoreBeautyExternalSeedProduct({
   if (
     targetFamilies.length === 0 &&
     !hasBeautyCatalogProductSignal(candidateText) &&
-    !beautyProductHasCatalogLeafSignal(product)
+    !beautyProductHasCatalogLeafSignal(product) &&
+    !isNamedBrandItem(product, { queryText, contract: searchQualityContract })
   ) {
     return { product, relevant: false, score: -30 };
   }
@@ -23994,6 +24010,7 @@ function rankAndServeBeautyRecallProducts({
     ),
     queryText,
     safeLimit,
+    searchQualityEnforced ? effectiveSearchQualityContract : null,
   );
   const brandBrowseGateRequired = Boolean(beautyIntent.brandBrowse?.contract === 'brand_browse');
   const searchQualityServingGateRequired = Boolean(
@@ -24005,6 +24022,7 @@ function rankAndServeBeautyRecallProducts({
     ? filterSearchServingEligibleProducts(displayRankedProducts, {
         queryText,
         requireBeauty: true,
+        contract: effectiveSearchQualityContract,
       })
     : {
         products: displayRankedProducts,
@@ -24504,9 +24522,9 @@ async function searchBeautyExternalSeedProductsMainline({
     ? filterFindProductsMultiDirectProductsByBudget(budgetConstraint, servingEligibilityGate.products)
     : null;
   const budgetEligibleProducts = budgetFilter ? budgetFilter.products : servingEligibilityGate.products;
-  const rankedProducts = budgetEligibleProducts.filter(
+  const rankedProducts = nameWordsFirst(budgetEligibleProducts.filter(
     product => String(product.currency || '').trim().toUpperCase() === servedOfferCurrency,
-  );
+  ), { queryText, contract: searchQualityContractApplied ? effectiveSearchQualityContract : null });
   const budgetFxMetadata = budgetFilter?.resolution?.metadata || null;
   const searchQualityFailureReasons = summarizeSearchQualityFailureReasons({
     scoredRejected: scoreRejected,

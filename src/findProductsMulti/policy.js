@@ -10,7 +10,7 @@ const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
-const { namesRequestedProduct } = require('../services/requestedProduct');
+const { namesRequestedProduct, couldBeRequestedProduct } = require('../services/requestedProduct');
 const logger = require('../logger');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
@@ -224,13 +224,14 @@ const FPM_CLARIFY_NEVER_EMPTY =
 // turning that off to undo this one rule would undo theirs. Read per call.
 const clarifyKeepsMatches = () => FPM_CLARIFY_NEVER_EMPTY &&
   String(process.env.FPM_CLARIFY_KEEPS_MATCHES || 'true').toLowerCase() !== 'false';
+// A page of six or more rows from one area passes the quality gate whatever those rows are. Read per call.
+const onlyRequestedProduct = () => String(process.env.SEARCH_ONLY_REQUESTED_PRODUCT || '').trim() === '1';
 // Neither the answer nor any other log names the rows removed, so an empty page could not be explained. Listing titles
 // only: never the search.
-function logRejectedRows(rows, kept) {
+function logRejectedRows(rows, kept, event = 'clarify_rows_rejected') {
   const rejected = rows.filter((row) => !kept.includes(row));
   const titles = rejected.slice(0, 5).map((row) => String(row?.title || row?.name || row?.canonical_title || '').slice(0, 120));
-  logger.info({ event: 'clarify_rows_rejected', rejected: rejected.length, kept: kept.length, titles },
-    'rows that are not the product requested were removed beside a clarifying question');
+  logger.info({ event, rejected: rejected.length, kept: kept.length, titles }, 'rows that are not the product requested were removed');
 }
 const FPM_DOMAIN_CONDENSER_REORDER_ONLY =
   String(process.env.FPM_DOMAIN_CONDENSER_REORDER_ONLY || 'true').toLowerCase() !== 'false';
@@ -6063,6 +6064,21 @@ function applyFindProductsMultiPolicy({
     action: !literalPage ? 'not_applied' : canNarrow && namedMatch ? 'named_only' : specificMiss ? 'miss' : 'kept',
   } : null);
   if (canNarrow && (namedMatch || specificMiss)) filtered = matches;
+  // Rows that cannot be the product asked for. Beauty and pets have their own rules, and a mission or a gift names no product.
+  const judgedRequest = onlyRequestedProduct() && !beautyDiscoveryMainline && !protectedDecision && !namedMatch && !specificMiss &&
+    intent?.language === 'en' && intent?.primary_domain !== 'beauty' && intent?.target_object?.type !== 'pet' &&
+    !['mission', 'gift', 'non_shopping'].includes(queryClass);
+  const judged = new Map();
+  const isOther = row => {
+    if (!judged.has(row)) judged.set(row, !couldBeRequestedProduct(rawQuery, row, brandEntities));
+    return judged.get(row);
+  };
+  // With nothing left the page is a miss, and takes the same path as an empty one. Otherwise the gate below still judges
+  // the whole page, and the others go at the end: removing them first would fail a page for being short.
+  if (judgedRequest && filtered.length && filtered.every(isOther)) {
+    logRejectedRows(filtered, [], 'other_products_removed');
+    filtered = [];
+  }
   const scenarioDerivedAnchorActive =
     SEARCH_SCENARIO_ANCHOR_MODE === 'derived' &&
     ['scenario', 'mission'].includes(String(queryClass || ''));
@@ -6219,7 +6235,8 @@ function applyFindProductsMultiPolicy({
       ['mission', 'scenario', 'category'].includes(String(queryClass || ''));
     if (canApplyContextFailOpen) {
       if (postCandidateCount === 0) {
-        filtered = preDomainFilterCandidates.length > 0 ? preDomainFilterCandidates.slice() : list.slice();
+        filtered = (preDomainFilterCandidates.length > 0 ? preDomainFilterCandidates : list)
+          .filter(row => !judgedRequest || !isOther(row));
         postCandidateCount = filtered.length;
         postQuality.candidates = postCandidateCount;
         postQuality.candidates_ok = postCandidateCount >= effectiveMinRecallCandidates;
@@ -6284,6 +6301,12 @@ function applyFindProductsMultiPolicy({
     }
   } else {
     postQuality.context_fail_open_applied = false;
+  }
+
+  if (judgedRequest && filtered.some(isOther)) {
+    const kept = filtered.filter(row => !isOther(row));
+    logRejectedRows(filtered, kept, 'other_products_removed');
+    filtered = kept;
   }
 
   // Genuinely the last word on ORDER, and it has to be here rather than up with the other ordering
