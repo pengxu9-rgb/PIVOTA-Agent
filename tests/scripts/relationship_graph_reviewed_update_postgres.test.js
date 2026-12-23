@@ -43,20 +43,25 @@ function report(pairs) {
     model_work: { sampled_packets: pairs.length }, arms: { baseline: arm('baseline'), expanded: arm('expanded') } };
 }
 
-// Ambient database URLs are never read: always initialize a private local server.
-const pgDescribe=process.env.RELGRAPH_TEST_POSTGRES==='1'?describe:describe.skip;
-pgDescribe('audited graph publication on an isolated fresh local server',()=>{
+// Use only an explicitly selected loopback CI database or a private local server; ambient DATABASE_URL is never read.
+const DATABASE_URL=process.env.CANONICAL_MAINLINE_TEST_DATABASE_URL;
+const pgDescribe=DATABASE_URL||process.env.RELGRAPH_TEST_POSTGRES==='1'?describe:describe.skip;
+pgDescribe('audited graph publication on throwaway PostgreSQL',()=>{
  let dir,client,started=false;
  const bin=process.env.RELGRAPH_TEST_POSTGRES_BIN||'/opt/homebrew/opt/postgresql@15/bin';
  const run=(cmd,args)=>execFileSync(path.join(bin,cmd),args,{env:{...process.env,LANG:'C',LC_ALL:'C'},stdio:'pipe'});
  beforeAll(async()=>{
+  if(DATABASE_URL){
+   if(!['127.0.0.1','localhost','[::1]'].includes(new URL(DATABASE_URL).hostname))throw new Error('Reviewed update tests require a local disposable database');
+   client=new Client({connectionString:DATABASE_URL});await client.connect();return;
+  }
   const port=await new Promise((resolve,reject)=>{const server=net.createServer();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
   dir=fs.mkdtempSync('/tmp/relgraph-reviewed-update-private-');
   run('initdb',['-D',dir,'-A','trust','--no-locale','--encoding=UTF8']);
   run('pg_ctl',['-D',dir,'-l',path.join(dir,'server.log'),'-o',`-p ${port} -h 127.0.0.1 -F`,'-w','start']);started=true;
   client=new Client({host:'127.0.0.1',port,database:'postgres'});await client.connect();
  },30000);
- afterAll(async()=>{try{if(client)await client.end();}finally{if(started)run('pg_ctl',['-D',dir,'-m','immediate','-w','stop']);if(dir)fs.rmSync(dir,{recursive:true,force:true});}});
+ afterAll(async()=>{try{if(client){for(let i=1;i<=schemaIndex;i++)await client.query(`DROP SCHEMA IF EXISTS reviewed_update_fixture_${i} CASCADE`);await client.end();}}finally{if(started)run('pg_ctl',['-D',dir,'-m','immediate','-w','stop']);if(dir)fs.rmSync(dir,{recursive:true,force:true});}});
  let schemaIndex=0;
  beforeEach(async()=>{
   const schema=`reviewed_update_fixture_${++schemaIndex}`;

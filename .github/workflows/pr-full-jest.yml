@@ -301,10 +301,10 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
-      - name: Check cross-agent relgraph review races and serving
+      - name: Check cross-agent relgraph review races, serving, reviewed updates and negative review memory
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test
-        run: npx jest --watchman=false --runInBand tests/scripts/relationship_cross_agent_review_postgres.test.js
+        run: npx jest --watchman=false --runInBand tests/scripts/relationship_cross_agent_review_postgres.test.js tests/scripts/relationship_graph_reviewed_update_postgres.test.js tests/scripts/relationship_review_negative_memory_postgres.test.js
       - name: Check targeted relgraph evidence, recall, and freshness SQL
         env:
           CANONICAL_MAINLINE_TEST_DATABASE_URL: postgres://gateway_review:local_test_only@127.0.0.1:5432/gateway_test

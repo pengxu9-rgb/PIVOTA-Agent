@@ -1,9 +1,10 @@
 /**
- * Every tests/integration/*postgres*.test.js file is run by a workflow step that gives it a database.
+ * Every *postgres*.test.js file in tests/integration and tests/scripts is run by a workflow step that gives it a
+ * database.
  *
  * WHY THIS EXISTS. These files skip themselves when CANONICAL_MAINLINE_TEST_DATABASE_URL is unset, and only
  * hand-written steps in .github/workflows set it. The jest shards collect the files too, without a database, so
- * a file nobody named reports "skipped" and the PR stays green. Ten files had never run in CI this way.
+ * a file nobody named reports "skipped" and the PR stays green. Twelve files had never run in CI this way.
  *
  * THE FIX: add the file to a step of the canonical-main-postgres job in .github/workflows/pr-full-jest.yml.
  */
@@ -15,12 +16,12 @@ const ROOT = path.join(__dirname, '..');
 const WORKFLOW_DIR = path.join(ROOT, '.github', 'workflows');
 const DATABASE_ENV = 'CANONICAL_MAINLINE_TEST_DATABASE_URL';
 
-// Files that no workflow runs on purpose: 'tests/integration/<name>.test.js': 'the reason'.
+// Files that no workflow runs on purpose: 'tests/<folder>/<name>.test.js': 'the reason'.
 const EXCEPTIONS = {};
 
-const postgresTestFiles = () => fs.readdirSync(path.join(ROOT, 'tests', 'integration'))
-  .filter((name) => /postgres.*\.test\.js$/.test(name))
-  .map((name) => `tests/integration/${name}`)
+const postgresTestFiles = () => ['tests/integration', 'tests/scripts']
+  .flatMap((folder) => fs.readdirSync(path.join(ROOT, folder)).map((name) => `${folder}/${name}`))
+  .filter((file) => /postgres[^/]*\.test\.js$/.test(file))
   .sort();
 
 const workflowTexts = () => fs.readdirSync(WORKFLOW_DIR)
@@ -39,7 +40,7 @@ function filesRunWithDatabase(workflowText) {
   return steps
     .filter((step) => new RegExp(`^\\s*${DATABASE_ENV}:[ \\t]*\\S`, 'm').test(step))
     .flatMap((step) => step.split(/[\s"']+/))
-    .filter((word) => /^tests\/integration\/\S+\.test\.js$/.test(word));
+    .filter((word) => /^tests\/(?:integration|scripts)\/\S+\.test\.js$/.test(word));
 }
 
 describe('PostgreSQL integration tests are named in a workflow', () => {
@@ -72,7 +73,7 @@ describe('PostgreSQL integration tests are named in a workflow', () => {
       '        env:',
       `          ${DATABASE_ENV}: postgres://127.0.0.1/test`,
       '        run: |',
-      '          npx jest tests/integration/one_postgres.test.js tests/integration/two_postgres.test.js # tests/integration/trailing_postgres.test.js',
+      '          npx jest tests/integration/one_postgres.test.js tests/scripts/two_postgres.test.js # tests/integration/trailing_postgres.test.js',
       '          # npx jest tests/integration/commented_postgres.test.js',
       '      - name: Without a database',
       '        run: npx jest tests/integration/no_database_postgres.test.js',
@@ -87,7 +88,7 @@ describe('PostgreSQL integration tests are named in a workflow', () => {
     ].join('\n');
     expect(filesRunWithDatabase(workflow)).toEqual([
       'tests/integration/one_postgres.test.js',
-      'tests/integration/two_postgres.test.js',
+      'tests/scripts/two_postgres.test.js',
     ]);
   });
 });
