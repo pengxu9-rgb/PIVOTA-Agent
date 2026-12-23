@@ -170,8 +170,6 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       // A page that begins between two pages is the rows it asks for, in the order of the list.
       const from = await invoke({ query: 'Marlowe US', page_size: 10, offset: 5 });
       assert.deepEqual([...ids(from.products)].sort(), [...all.slice(5, 15)].sort());
-      assert.equal('page_rows_before' in from.metadata, false);
-      assert.equal('page_rows_before' in (await invoke({ query: 'Marlowe US', page_size: 10, page: 2 })).metadata, false);
     });
 
     await t.test('/public/mcp: without a size, pages of ten', async () => {
@@ -220,6 +218,41 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       const past = await supertest(origin).post('/agent/shop/v1/invoke').send({ operation: 'find_products_multi',
         payload: { search: { query: 'serum', market: 'US', page_size: 10, page: 21 } }, metadata: { source: 'public_api', market: 'US' } });
       assert.deepEqual([past.status, past.body.error?.code], [400, 'PRIMARY_SEARCH_WINDOW_EXCEEDED']);
+    });
+
+    await t.test('the route: a page is cut to its size wherever the request says it, and no answer tells how', async () => {
+      const post = (payload, metadata = { source: 'public_api', market: 'US' }) => supertest(origin).post('/agent/shop/v1/invoke')
+        .send({ operation: 'find_products_multi', payload, ...(metadata ? { metadata } : {}) });
+      const rest = (search) => supertest(origin).get('/agent/v1/products/search').query({ ...search, market: undefined, currency: 'USD' });
+      const TENS = {
+        'beside the search': (search) => post({ search, page_size: 10 }),
+        'without a search member': (search) => post({ ...search, page_size: 10 }),
+        'as text': (search) => post({ search: { ...search, page: String(search.page), page_size: '10' } }),
+        'in both places': (search) => post({ search: { ...search, page_size: 10 }, page_size: 10 }),
+        'no source': (search) => post({ search, page_size: 10 }, null),
+        'shopping agent': (search) => post({ search, page_size: 10 }, { source: 'shopping_agent' }),
+        'creator pages': (search) => post({ search, page_size: 10 }, { source: 'creator_agent', creator_id: 'creator-1' }),
+        'REST, page_size': (search) => rest({ ...search, page_size: 10 }),
+        'REST, limit': (search) => rest({ ...search, limit: 10 }),
+      };
+      const TWENTIES = {
+        'no number': (search) => post({ search: { ...search, page_size: 'ten' } }),
+        'below one': (search) => post({ search: { ...search, page_size: -5 } }),
+        'a name that is read inside the search only': (search) => post({ search, pageSize: 10 }),
+      };
+      const pagesOf = async (ask, query, count) => {
+        const pages = [];
+        for (let page = 1; page <= count; page += 1) {
+          const res = await ask({ query, market: 'US', page });
+          assert.equal(res.status, 200, res.text.slice(0, 300));
+          assert.doesNotMatch(res.text, /page_cut/i);
+          pages.push(ids(res.body.products));
+        }
+        return pages;
+      };
+      for (const [shape, ask] of Object.entries(TENS)) assert.deepEqual(await pagesOf(ask, 'serum', 3), cut(whole.serum, 10).slice(0, 3), shape);
+      for (const [shape, ask] of Object.entries(TWENTIES)) assert.deepEqual(await pagesOf(ask, 'serum', 3), cut(whole.serum, 20), shape);
+      assert.deepEqual(await pagesOf(TENS['beside the search'], 'Marlowe US', 4), await upTo(DOORS['/mcp'], 'Marlowe US', 4, 10));
     });
 
     await t.test('prices are read at the stores for a first page, and for no other', async () => {
