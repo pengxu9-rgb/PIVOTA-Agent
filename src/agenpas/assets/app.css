@@ -563,6 +563,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
   /* What scrolls under it fades out in the space above the button, instead of a field cut in half. */
   .dock { position: sticky; bottom: 0; padding-bottom: max(12px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--surface) 18px); }
+  .address-form > .dock { padding-top: 18px; }
   .hero-cap { display: inline-block; font-size: 13px; padding: 7px 14px; }
   .hero-store { font-size: 15px; }
   .hero-label { margin-bottom: 8px; font-size: 14px; }
@@ -588,6 +589,11 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     color: var(--hero-muted);
   }
 }
+/* Beside a long form the order stays in view, in the middle of the window and not of the page. */
+@media (min-width: 900px) and (min-height: 640px) {
+  /* `span 5`: beside every line under the sheet too, so none of them is pushed off the first screen. */
+  .summary, .summary:first-child { position: sticky; top: 56px; grid-row: 1 / span 5; align-self: start; align-content: center; min-height: calc(100vh - 95px); }
+}
 
 /* "Cancel this purchase": an option, not a highlight. The footer's small grey text, its question too; only the room to tap is full size. */
 .cancel-row { padding: 0 max(24px, calc(50% - 240px)); background: var(--surface); box-shadow: 0 1px var(--surface), 0 -1px var(--surface); text-align: center; color: var(--muted); font-size: 12px; }
@@ -602,6 +608,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 
 /* In an agent's app (?in_app=1): "Open in your browser", a fallback on the card and passkey steps. */
 .in-app-row { margin: 0; padding: 4px max(24px, calc(50% - 240px)) 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 13px; }
+@media (min-width: 900px) { .in-app-row { grid-column: 2; background: transparent; } }
 .in-app-open { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .in-app-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .in-app-sheet { width: min(420px, 92vw); padding: 24px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); text-align: center; }
