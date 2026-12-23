@@ -76,6 +76,9 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
     expect(res.status).toBe(200);
     return { ids: (res.body.products || []).map((p) => p.product_key || p.product_ref?.product_id || p.id), body: res.body };
   };
+  // The statement the last search sent, and what it answers before any later rule.
+  const statement = () => sqlCalls.filter((call) => /closest_name_rank/.test(call.sql)).slice(-1)[0];
+  const statementKeys = async () => (await db.query(statement().sql, statement().params)).rows.map((row) => row.product_key);
   const EXTRA = [
     'Quillora stretch feather concealer for dry skin',
     'where can I buy the Quillora Stretch Feather Concealer, and do you have it available?',
@@ -205,6 +208,67 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
       await boot('on');
       expect((await search(EXTRA[0])).ids).toEqual(['q_concealer', 'q_concealer_2']);
     } finally { await removeItems(db, [hidden]); }
+  });
+
+  test('on: an outside item whose store no longer sells it stays hidden, however that was recorded', async () => {
+    const mark = (key, value) => JSON.stringify({ [key]: value });
+    const GONE = { status: 'source_unavailable' }, V1 = { contract_version: 'external_seed.source_unavailable.v1' };
+    const payloads = { gone_a: mark('source_unavailable_v1', GONE), gone_b: mark('source_unavailable_v1', V1),
+      gone_c: mark('transaction_readiness_blocker_v1', GONE), gone_d: mark('transaction_readiness_blocker_v1', V1),
+      gone_listing: '{}', here: mark('source_unavailable_v1', { status: 'available' }), no_details: null };
+    const items = Object.keys(payloads).map((id) => ({ id: `x_${id}`, brand: 'Quillora', title: 'Stretch Feather Concealer', category: `${FACE}/concealer`, type: 'Concealer' }));
+    await insertItems(db, items);
+    try {
+      for (const [id, payload] of Object.entries(payloads)) {
+        await db.query("UPDATE catalog_products SET platform = 'external_seed', product_payload = $2::jsonb WHERE product_key = $1", [`x_${id}`, payload]);
+        // An outside item is recalled in a market through its store listing there.
+        await db.query("INSERT INTO external_product_seeds(external_product_id, market, seed_data) VALUES ($1, 'US', $2::jsonb)",
+          [`x_${id}`, id === 'gone_listing' ? mark('source_unavailable_v1', GONE) : '{}']);
+      }
+      await boot('on');
+      await search(EXTRA[0]);
+      expect((await statementKeys()).filter((id) => id.startsWith('x_')).sort()).toEqual(['x_here', 'x_no_details']);
+    } finally {
+      await db.query("DELETE FROM external_product_seeds WHERE external_product_id LIKE 'x_%'");
+      await removeItems(db, items);
+    }
+  });
+
+  // One brand's details are 29 KB an item. Opening them for each of its items, to see whether a store still sells it,
+  // took most of a second before one name was looked at.
+  test.each([['wide', {}], ['narrow', { CANONICAL_CATALOG_NARROW_RANK: 'enabled' }]])('on: details and store listings are read only for items whose name answers (%s rank)', async (_name, extra) => {
+    await boot('on', extra);
+    await search(EXTRA[0]);
+    const plan = (await db.query(`EXPLAIN (VERBOSE, FORMAT JSON) ${statement().sql}`, statement().params)).rows[0]['QUERY PLAN'][0].Plan;
+    const under = (node) => [node, ...(node.Plans || []).flatMap(under)];
+    const scans = (node) => under(node).filter((n) => n['Relation Name'] === 'catalog_products');
+    const named = (alias) => under(plan).filter((n) => n.Alias === alias);
+    // The smallest step that has both the brand's items and their names: nothing in it asks whether a store still sells one.
+    const items = under(plan).filter((n) => under(n).some((x) => x.Alias === 'cn') && scans(n).length).pop();
+    expect(items).toBeTruthy();
+    expect(JSON.stringify(items)).not.toMatch(/source_unavailable/);
+    expect(named('cn')[0].Filter).toMatch(/closest_name_rank IS NOT NULL/);
+    // The details are unpacked once, for a name that answers, and the store question is asked of that copy.
+    expect(named('pp').length).toBe(1);
+    expect(JSON.stringify(named('pp')[0].Plans)).toMatch(/CASE WHEN \(cn\.closest_name_rank IS NOT NULL\) THEN jsonb_path_query_first\(p\w*\.product_payload/);
+    expect(named('pp')[0].Filter).toMatch(/source_unavailable/);
+  });
+
+  test('on: a gift set known only from its details still leaves room for the item it ties with', async () => {
+    const title = 'Aurelia Velvet Concealer';
+    const sets = Array.from({ length: 260 }, (_, i) => ({ id: `a_set_${String(i).padStart(3, '0')}`, brand: 'Quillora', title, category: `${FACE}/concealer`, type: 'Concealer' }));
+    const single = { id: 'z_single', brand: 'Quillora', title, category: `${FACE}/concealer`, type: 'Concealer' };
+    await insertItems(db, [...sets, single]);
+    try {
+      const found = async () => {
+        await boot('on');
+        await search('Quillora aurelia velvet concealer that will not crease', 10);
+        return (await statementKeys()).includes('z_single');
+      };
+      expect(await found()).toBe(false); // 260 equal items, and a limit that cuts the last
+      await db.query(`UPDATE catalog_products SET product_payload = '{"product_family": "set_or_collection"}' WHERE product_key LIKE 'a_set_%'`);
+      expect(await found()).toBe(true);
+    } finally { await removeItems(db, [...sets, single]); }
   });
 
   test('on: in a brand with more items of the kind than the candidate limit, the named one is still first', async () => {
