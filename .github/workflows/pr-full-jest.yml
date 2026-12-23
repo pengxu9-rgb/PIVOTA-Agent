@@ -141,9 +141,46 @@ jobs:
       - name: Run node:test suites
         run: node scripts/run_node_test_suites.cjs
 
+  # The second run of the same suites, side by side with the job above: in one job the two took 14 of the 15 minutes
+  # a release waits for CI (2026-12-23). CI Entrypoint waits for each job by its `name:`, so keep both names fixed
+  # and different. The install notes are in the job above.
+  node-tests-wide-reco:
+    name: node:test (wide reco template, as in prod)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install
+        run: |
+          for attempt in 1 2 3; do
+            echo "npm ci attempt $attempt/3"
+            if npm ci; then exit 0; fi
+            echo "npm ci failed (attempt $attempt); retrying after backoff…"
+            sleep $((attempt * 15))
+          done
+          echo "npm ci failed after 3 attempts" >&2
+          exit 1
+
+      - name: Install MCP package
+        run: |
+          for attempt in 1 2 3; do
+            echo "npm ci --prefix mcp-server attempt $attempt/3"
+            if npm ci --prefix mcp-server --omit=dev; then exit 0; fi
+            sleep $((attempt * 15))
+          done
+          echo "npm ci --prefix mcp-server failed after 3 attempts" >&2
+          exit 1
+
       # THE SAME SUITES, IN THE CONFIGURATION PROD ACTUALLY RUNS.
       #
-      # The gateway exports RECO_MAIN_WIDE_PROMPT_TEMPLATE_ID=reco_main_v1_3. The step above does
+      # The gateway exports RECO_MAIN_WIDE_PROMPT_TEMPLATE_ID=reco_main_v1_3. The job above does
       # not, because the code default has the wide id INHERIT the narrow one (routes.js) so that
       # "off" is true by construction. The consequence went unnoticed until 2026-09-10: six tests
       # asserting the default-off contract FAILED under prod's own env, on main, while this gate
@@ -161,7 +198,8 @@ jobs:
         env:
           RECO_MAIN_WIDE_PROMPT_TEMPLATE_ID: reco_main_v1_3
         run: node scripts/run_node_test_suites.cjs
-  # The guest-browser suites WITH a real Chromium. The node:test job above runs them too, but
+
+  # The guest-browser suites WITH a real Chromium. The node:test jobs above run them too, but
   # there every browser test is skipped (no GUEST_BROWSER_TESTS), so single use, replay,
   # expiry, capacity and the sandboxed readiness probe were never executed in CI.
   # Local fixtures only: every storefront response is served by the test's interception
