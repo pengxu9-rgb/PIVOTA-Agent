@@ -42,13 +42,17 @@
  * THE CARD CHOICE (docs/agenpas.md, "Card choice"), same authentication:
  *
  *   POST {PIVOTA_API_BASE}/agent/internal/commerce/purchases/{purchase_id}/card-choice
- *     body: {handle}   (a card's handle from the read's `card_choice.cards`), or {new_card: true} ("Add a new card")
+ *     body: {handle}   (a card's handle from the read's `card_choice.cards`), or {new_card: true} ("Add a new card"),
+ *           or {saved_card: true} (back from a new card to the saved ones, while the read says `can_use_saved_card`)
  *   200 -> the unified view            409 card_choice_stale -> the cards changed or the worker holds the purchase
  *   409 consent_required -> the approval step's terms are not accepted yet (nothing written)
+ *   409 purchase_busy -> {saved_card} only: the worker holds the purchase, nothing changed: the same again in a moment
+ *   409 new_card_added -> {saved_card} only: the new card is confirmed already, the purchase goes on with it
  *   409 card_choice_closed / card_choice_unavailable / any other 409 -> closed (nothing to choose here any more)
  *   404 -> not that agent's
  *
- * Outcomes: accepted {purchase} | stale | consent_required | closed {code} | not_found | unavailable {code}.
+ * Outcomes: accepted {purchase} | stale | consent_required | busy | new_card_added | closed {code} | not_found |
+ * unavailable {code}.
  *
  * THE BUYER'S CANCEL (docs/agenpas.md, "Cancel"), same authentication:
  *
@@ -247,7 +251,8 @@ function createBackendPurchaseReader(deps = {}) {
     return { kind: 'unavailable', code: status === 200 ? 'malformed' : `http_${status}` };
   }
 
-  /** The card the buyer approves with (a handle), or `{ newCard: true }` for "Add a new card". */
+  /** The card the buyer approves with (a handle), `{ newCard: true }` for "Add a new card", or `{ savedCard: true }` for the way
+   * back from it. */
   async function submitCardChoice(claims, handle) {
     const purchaseId = claims && claims.purchaseId;
     if (typeof purchaseId !== 'string' || !PURCHASE_ID_RE.test(purchaseId)) return { kind: 'not_found' };
@@ -275,7 +280,9 @@ function createBackendPurchaseReader(deps = {}) {
           Accept: 'application/json',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(handle && typeof handle === 'object' && handle.newCard === true ? { new_card: true } : { handle }),
+        body: JSON.stringify(handle && typeof handle === 'object'
+          ? { ...(handle.newCard === true ? { new_card: true } : {}), ...(handle.savedCard === true ? { saved_card: true } : {}) }
+          : { handle }),
         signal: controller.signal,
         redirect: 'error',
       });
@@ -308,6 +315,11 @@ function createBackendPurchaseReader(deps = {}) {
       if (reason === 'consent_required') {
         log('info', { op: 'card_choice', outcome: 'consent_required', http_status: status });
         return { kind: 'consent_required' };
+      }
+      if (reason === 'purchase_busy' || reason === 'new_card_added') {
+        const kind = reason === 'purchase_busy' ? 'busy' : reason;
+        log('info', { op: 'card_choice', outcome: kind, http_status: status });
+        return { kind };
       }
       const code = typeof reason === 'string' && /^[a-z_]{1,48}$/.test(reason) ? reason : 'unnamed';
       log('info', { op: 'card_choice', outcome: 'closed', code, http_status: status });

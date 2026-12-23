@@ -617,3 +617,169 @@ test('a completed purchase returned by a card choice write has no store link', a
   assert.equal(response.body.order.status_url, null);
   assert.doesNotMatch(response.text, /private-test|merchant_order_status_url/);
 });
+
+// ---- back from "Add a new card" to the saved cards ---------------------------------------------------------------
+
+const H3 = 'c'.repeat(24);
+const waitingForCard = (extra = {}) => body('needs_payment_method', { card_choice: undefined, consent: undefined, can_use_saved_card: true, ...extra });
+const askedNew = (extra = {}) => body('locking', { card_choice: choice({ new_card: true }), can_use_saved_card: true, ...extra });
+const submits = (reader) => reader.calls.filter((c) => c.op === 'submit').map((c) => c.handle);
+
+test('view: can_use_saved_card only for the backend\'s exact yes, only on the step that waits for the new card', () => {
+  assert.equal(view(waitingForCard()).screen, 'add_card');
+  assert.equal(view(waitingForCard()).can_use_saved_card, true);
+  assert.equal(view(askedNew()).can_use_saved_card, true);
+  const none = view(waitingForCard({ can_use_saved_card: undefined }));
+  assert.equal('can_use_saved_card' in none, false);
+  for (const value of [false, 'true', 1, null, {}]) assert.deepEqual(view(waitingForCard({ can_use_saved_card: value })), none);
+  // Any other step, another rail, a held purchase or the card choice off: the answer has exactly its old members.
+  for (const [b, over] of [
+    [body(), {}], [body('locking', { card_choice: undefined }), {}], [body('awaiting_buyer_authorization'), {}],
+    [body('locking', { card_choice: choice({ confirmed: true, expires_at: null }) }), {}], [body('placing'), {}], [body('completed'), {}],
+    [body('expired'), {}], [waitingForCard({ can_use_saved_card: undefined, rail: 'reap', rail_purchase_id: PID.replace('ap_', 'rp_') }), { purchaseId: PID.replace('ap_', 'rp_') }],
+    [waitingForCard({ can_use_saved_card: undefined, reconciliation_required: true }), { reconciliationHold: true }], [waitingForCard({ can_use_saved_card: undefined }), { cardPicker: false }],
+  ]) {
+    assert.deepEqual(view({ ...b, can_use_saved_card: true }, over), view(b, over), `${b.state} ${JSON.stringify(over)}`);
+    assert.equal('can_use_saved_card' in view({ ...b, can_use_saved_card: true }, over), false);
+  }
+});
+
+test('view: a card added after the buyer went back is never picked for them, and is not lost', () => {
+  const cards = [{ ...choice().cards[0], handle: H3, last4: '7777', selected: false, late: true }, ...choice().cards.map((c) => ({ ...c, selected: false }))];
+  const pick = (over) => view(body('locking', { card_choice: choice(over) })).card_choice;
+  const another = pick({ cards, choose_another: true });
+  assert.deepEqual(another.cards.map((c) => [c.handle, c.selected]), [[H3, false], [H1, true], [H2, false]]);
+  assert.deepEqual(pick({ cards: [cards[0]], choose_another: true }).cards.map((c) => c.selected), [false]);
+  const listed = pick({ cards: [cards[0], cards[1], { ...cards[2], selected: true }] });
+  assert.deepEqual(listed.cards.map((c) => [c.handle, c.selected]), [[H3, false], [H1, false], [H2, true]]);
+  assert.equal(JSON.stringify(listed).includes('late'), false, 'nothing of it reaches the page');
+});
+
+test('view: new_card_spent is carried on an open choice only', () => {
+  assert.equal(view(body('locking', { card_choice: choice({ new_card_spent: true }) })).card_choice.new_card_spent, true);
+  assert.equal(view(body('locking', { card_choice: choice({ new_card_spent: true, choose_another: true }) })).card_choice.new_card_spent, true);
+  for (const over of [{}, { new_card_spent: 'true' }, { new_card_spent: true, confirmed: true, expires_at: null }]) {
+    assert.equal('new_card_spent' in view(body('locking', { card_choice: choice(over) })).card_choice, false);
+  }
+});
+
+test('POST {saved_card: true}: goes on for the token\'s owner, needs no address and no terms again; the next view comes back', async () => {
+  for (const read of [waitingForCard(), askedNew(), askedNew({ consent: undefined }),
+    waitingForCard({ consent: { ...OFFERED, step: 'card_binding' }, next_action: undefined })]) {
+    const reader = fakeBackend({ read, submit: () => ({ kind: 'accepted', purchase: body('locking', { card_choice: undefined }) }) });
+    const res = await post(app({ reader }), { saved_card: true });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.screen, 'confirming_total');
+    assert.deepEqual(submits(reader), [{ savedCard: true }]);
+    assert.equal(reader.calls.find((c) => c.op === 'submit').claims.purchaseId, PID);
+  }
+});
+
+test('POST {saved_card: true}: a second tab, or a press after the read moved on, gets the backend\'s own answer', async () => {
+  for (const read of [body(), body('awaiting_buyer_authorization'), body('locking', { card_choice: choice({ confirmed: true, expires_at: null }) })]) {
+    for (const [answer, status, error] of [[{ kind: 'accepted', purchase: read }, 200, undefined], [{ kind: 'new_card_added' }, 409, 'new_card_added'],
+      [{ kind: 'busy' }, 409, 'purchase_busy'], [{ kind: 'closed', code: 'card_choice_closed' }, 409, 'card_choice_closed'],
+      [{ kind: 'unavailable', code: 'http_503' }, 503, 'unavailable']]) {
+      const reader = fakeBackend({ read, submit: () => answer });
+      const res = await post(app({ reader }), { saved_card: true });
+      assert.equal(res.status, status);
+      assert.equal(res.body.error, error);
+      assert.equal(submits(reader).length, 1);
+    }
+  }
+});
+
+test('POST {saved_card: true}: only exactly that (400), from the page\'s origin, and not at all with the card choice off', async () => {
+  for (const payload of [{ saved_card: false }, { saved_card: 'true' }, { saved_card: 1 }, { saved_card: true, handle: H1 }, { saved_card: true, new_card: true },
+    { savedCard: true }, [{ saved_card: true }]]) {
+    const reader = fakeBackend({ read: waitingForCard() });
+    assert.equal((await post(app({ reader }), payload)).status, 400, JSON.stringify(payload));
+    assert.equal(reader.calls.length, 0);
+  }
+  const reader = fakeBackend({ read: waitingForCard() });
+  assert.equal((await post(app({ reader }), { saved_card: true }, token(), 'https://other.example')).status, 403);
+  assert.equal((await post(app({ reader, env: ENV_OFF }), { saved_card: true })).status, 404);
+  assert.equal(submits(reader).length, 0);
+});
+
+test('POST {saved_card: true}: one press and its repeats have their own allowance, and take none of the card\'s', async () => {
+  const reader = fakeBackend({ read: waitingForCard(), submit: () => ({ kind: 'busy' }) });
+  const a = app({ reader });
+  const t = token();
+  for (let i = 0; i < 15; i += 1) assert.equal((await post(a, { saved_card: true }, t)).status, 409);
+  const over = await post(a, { saved_card: true }, t);
+  assert.equal(over.status, 429);
+  assert.ok(Number(over.headers['retry-after']) >= 1);
+  assert.equal(submits(reader).length, 15);
+  assert.notEqual((await post(a, { handle: H1 }, t)).status, 429);
+});
+
+test('POST: {new_card: true} once the purchase may ask for no more is refused in the gateway; a saved card still goes on', async () => {
+  const read = body('locking', { card_choice: choice({ new_card_spent: true }) });
+  const reader = fakeBackend({ read });
+  assert.equal((await post(app({ reader }), { new_card: true })).body.error, 'card_choice_not_offered');
+  assert.equal(submits(reader).length, 0);
+  assert.equal((await post(app({ reader }), { handle: H2 })).status, 200);
+});
+
+test('saved cards of another browser: no link on the page, and the POST is refused in the gateway', async () => {
+  const env = { ...ENV_ON, AGENPAS_BROWSER_MEMORY_ENABLED: '1' };
+  const read = waitingForCard({ browser_buyer: `bb_${'d'.repeat(32)}` });
+  const reader = fakeBackend({ read });
+  const a = app({ reader, env });
+  const seen = await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.equal(seen.status, 200);
+  assert.equal(seen.body.screen, 'add_card');
+  assert.equal('can_use_saved_card' in seen.body, false);
+  const res = await post(a, { saved_card: true });
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error, 'card_choice_not_offered');
+  assert.equal(submits(reader).length, 0);
+});
+
+test('writer: {savedCard: true} is sent as exactly {saved_card: true}, and its two answers have their own outcomes', async () => {
+  const stub = stubFetch({ status: 200, body: body() });
+  const mk = (s) => createBackendPurchaseReader({ baseUrl: 'https://b.example', internalKey: () => 'k', fetchImpl: s.fetchImpl });
+  assert.equal((await mk(stub).submitCardChoice(CLAIMS, { savedCard: true })).kind, 'accepted');
+  assert.deepEqual(JSON.parse(stub.calls[0].init.body), { saved_card: true });
+  const refused = (error) => mk(stubFetch({ status: 409, body: { detail: { error } } })).submitCardChoice(CLAIMS, { savedCard: true });
+  assert.deepEqual(await refused('purchase_busy'), { kind: 'busy' });
+  assert.deepEqual(await refused('new_card_added'), { kind: 'new_card_added' });
+  assert.deepEqual(await refused('card_choice_closed'), { kind: 'closed', code: 'card_choice_closed' });
+});
+
+test('fixture card_choice: back from the card page to the saved cards, three new cards at most, and too late once the card is in', async () => {
+  const local = { ...ENV_ON, AGENPAS_DEV_FIXTURES: '1', AGENPAS_PUBLIC_BASE_URL: 'http://localhost:4000', AGENPAS_HOSTED_HOSTS: 'hosted.example' };
+  let clock = NOW + 120_000;  // a link of its own
+  const a = express();
+  a.use(createAgenpasRouter({ reader: fakeBackend(), env: local, now: () => clock, limits: { ip: { capacity: 1000 } } }));
+  const start = await request(a, 'localhost:4000').get('/agenpas/dev/start?scenario=card_choice');
+  const id = SCENARIOS.card_choice.id;
+  const t = new URLSearchParams(new URL(start.headers.location, 'http://localhost').hash.slice(1)).get('t');
+  const get = () => request(a, 'localhost:4000').get(`/agenpas/api/p/${id}`).set('X-Agenpas-Link', t);
+  const send = (path, payload) => request(a, 'localhost:4000').post(`/agenpas/api/p/${id}/${path}`).set('X-Agenpas-Link', t)
+    .set('Origin', 'http://localhost:4000').set('Content-Type', 'application/json').send(JSON.stringify(payload));
+  const agree = async (consent) => assert.equal((await send('consent', { step: consent.step, offer_id: consent.offer.id, issued_at: consent.offer.issued_at })).status, 200);
+  await agree((await get()).body.consent);
+  for (let i = 1; i <= 3; i += 1) {
+    const asked = await send('card-choice', { new_card: true });
+    assert.deepEqual([asked.status, asked.body.screen, asked.body.can_use_saved_card], [200, 'add_card', true]);
+    const back = await send('card-choice', { saved_card: true });
+    assert.deepEqual([back.status, back.body.screen], [200, 'confirming_total']);
+    clock += 4000;
+    const list = (await get()).body;
+    assert.deepEqual([list.screen, list.card_choice.new_card_spent, list.card_choice.consent_pending], ['choose_card', i === 3 ? true : undefined, undefined]);
+    clock += 20_000;
+  }
+  assert.equal((await send('card-choice', { new_card: true })).body.error, 'card_choice_not_offered');
+
+  clock += 5000;  // past the read cache: a link of its own again
+  const second = new URLSearchParams(new URL((await request(a, 'localhost:4000').get('/agenpas/dev/start?scenario=card_choice')).headers.location, 'http://localhost').hash.slice(1)).get('t');
+  const sendB = (path, payload) => request(a, 'localhost:4000').post(`/agenpas/api/p/${id}/${path}`).set('X-Agenpas-Link', second)
+    .set('Origin', 'http://localhost:4000').set('Content-Type', 'application/json').send(JSON.stringify(payload));
+  const terms = (await sendB('card-choice', { new_card: true })).body.consent;
+  assert.equal((await sendB('consent', { step: terms.step, offer_id: terms.offer.id, issued_at: terms.offer.issued_at })).status, 200);
+  clock += 9000;
+  const late = await sendB('card-choice', { saved_card: true });
+  assert.deepEqual([late.status, late.body.error], [409, 'new_card_added']);
+});

@@ -31,12 +31,15 @@
  *                                                  409 address_not_requested when the gateway's read shows no form;
  *                                                  409 address_not_taken for the backend's other 409s.
  *   POST /agenpas/api/p/:purchaseId/card-choice   ONLY while AGENPAS_CARD_PICKER_ENABLED is on: the card the buyer
- *                                                  approves with, {handle}, or {new_card: true} for "Add a new card"
+ *                                                  approves with, {handle}, or {new_card: true} for "Add a new card",
+ *                                                  or {saved_card: true} for the way back from it
  *                                                  (JSON, token in `X-Agenpas-Link`, exact
  *                                                  Origin, Sec-Fetch-Site same-origin when sent, or 403). 409
  *                                                  card_choice_not_offered when the gateway's own read shows no such
  *                                                  card; 409 consent_required before the approval terms; 409
- *                                                  card_choice_stale / card_choice_closed from the backend.
+ *                                                  card_choice_stale / card_choice_closed from the backend, and for
+ *                                                  {saved_card} purchase_busy (send it again in a moment) or
+ *                                                  new_card_added (the purchase goes on with the new card).
  *   POST /agenpas/api/p/:purchaseId/cancel        ONLY while AGENPAS_BUYER_CANCEL_ENABLED is on: the buyer ends a purchase
  *                                                  nothing was paid on (JSON, the card choice's checks). 409
  *                                                  purchase_busy (send it again in a moment) or cancel_too_late.
@@ -196,6 +199,8 @@ const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_addr
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
 // One press is up to 6 POSTs (the page asks again while the backend is busy).
 const CANCEL_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
+/** "Use a saved card": as many, for the same reason, and none of the card choice's own. */
+const SAVED_CARD_LIMIT = CANCEL_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
 /** The authorize URL the backend minted: https, default port, no credentials, Shop's accounts host only. */
@@ -729,6 +734,7 @@ function createAgenpasRouter(deps = {}) {
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
   const cancelBuckets = createTokenBucketLimiter({ ...CANCEL_LIMIT, ...(limits.cancel || {}), now });
+  const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
   const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
   const shopCallbackBuckets = createTokenBucketLimiter({ ...SHOP_CALLBACK_LIMIT, ...(limits.shopCallback || {}), now });
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
@@ -1112,6 +1118,8 @@ function createAgenpasRouter(deps = {}) {
    * exactly {handle}, the link token in X-Agenpas-Link only (a header no cross-site form can send), 5 a minute per link
    * (429) on top of the IP bucket. The handle goes on ONLY when the gateway's own fresh read shows the choice screen
    * with that card: the backend then records it with a compare-and-swap of its own, and the token is asked for on it.
+   * {saved_card: true}, the way back from "Add a new card", chooses no card: the backend decides in one statement, and answers
+   * a repeat as the first, so the page may send it again. It is stopped here only when the cards are another browser's.
    */
   router.post('/agenpas/api/p/:purchaseId/card-choice', async (req, res) => {
     const env = envOf();
@@ -1143,18 +1151,19 @@ function createAgenpasRouter(deps = {}) {
       if (verdict.reason === REASON.expired) return res.status(410).json({ error: 'link_expired', link_ttl_minutes: config.linkTtlMinutes(env) });
       return res.status(404).json({ error: 'link_invalid' });
     }
-    if (!cardChoiceBuckets.allow(`c:${digest(token)}`)) return tooMany(res, 'card_choice', 'rate_limited_token');
     const parsed = await readSmallJsonBody(req);
+    const sent = parsed.ok ? parsed.body : null;
+    const single = sent && typeof sent === 'object' && !Array.isArray(sent) && Object.keys(sent).length === 1;
+    const savedCard = Boolean(single && sent.saved_card === true);
+    if (!(savedCard ? savedCardBuckets : cardChoiceBuckets).allow(`c:${digest(token)}`)) return tooMany(res, 'card_choice', 'rate_limited_token');
     if (!parsed.ok) {
       logRefusal({ surface: 'card_choice', reason: parsed.error });
       return res.status(parsed.status).json({ error: parsed.error });
     }
-    const sent = parsed.body;
-    const single = sent && typeof sent === 'object' && !Array.isArray(sent) && Object.keys(sent).length === 1;
     const handle = single && typeof sent.handle === 'string' && CARD_HANDLE_RE.test(sent.handle) ? sent.handle : null;
     // Or exactly {new_card: true}: the buyer chose "Add a new card" (the backend then opens the card page).
     const newCard = single && sent.new_card === true;
-    if (!handle && !newCard) {
+    if (!handle && !newCard && !savedCard) {
       logRefusal({ surface: 'card_choice', reason: 'invalid_card_choice' });
       return res.status(400).json({ error: 'invalid_card_choice' });
     }
@@ -1175,27 +1184,29 @@ function createAgenpasRouter(deps = {}) {
     const card = choice && handle ? choice.cards.find((c) => c.handle === handle) : null;
     // A new card: only while the choice is open (or already asked for); a saved card: only one the read offers (a
     // confirmed choice: only its own card again), never after a new card was asked for.
-    const offered = newCard
-      ? Boolean(choice && !choice.confirmed)
+    // Back to the saved cards: unless the read offers it and the page may not show it (the cards are another browser's).
+    const offered = savedCard ? projected.can_use_saved_card === true || current.purchase.can_use_saved_card !== true
+      : newCard
+      ? Boolean(choice && !choice.confirmed && !choice.new_card_spent)
       : Boolean(card && !choice.new_card && (!choice.confirmed || card.selected));
     if (!offered) {
       logRefusal({ surface: 'card_choice', reason: 'not_offered' });
       return res.status(409).json({ error: 'card_choice_not_offered' });
     }
     // The address beside the choice must be the one this page had drawn when the buyer pressed: nothing is sent on.
-    if (shownAnother(req, projected.ship_to_seal)) {
+    if (!savedCard && shownAnother(req, projected.ship_to_seal)) {
       logRefusal({ surface: 'card_choice', reason: 'address_changed' });
       return res.status(409).json({ error: 'address_changed' });
     }
     // The approval terms first (the backend refuses the card without them): nothing is sent on.
-    if (choice.consent_pending) {
+    if (!savedCard && choice.consent_pending) {
       logRefusal({ surface: 'card_choice', reason: 'consent_required' });
       return res.status(409).json({ error: 'consent_required' });
     }
     let answer;
     try {
       answer = reader && typeof reader.submitCardChoice === 'function'
-        ? await reader.submitCardChoice(verdict.claims, newCard ? { newCard: true } : handle)
+        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true } : handle)
         : { kind: 'unavailable', code: 'no_writer' };
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
@@ -1215,6 +1226,10 @@ function createAgenpasRouter(deps = {}) {
     if (answer && answer.kind === 'consent_required') {
       logRefusal({ surface: 'card_choice', reason: 'backend_consent_required' });
       return res.status(409).json({ error: 'consent_required' });
+    }
+    if (answer && (answer.kind === 'busy' || answer.kind === 'new_card_added')) {
+      logRefusal({ surface: 'card_choice', reason: answer.kind });
+      return res.status(409).json({ error: answer.kind === 'busy' ? 'purchase_busy' : answer.kind });
     }
     if (answer && answer.kind === 'closed') {
       logRefusal({ surface: 'card_choice', reason: 'closed' });

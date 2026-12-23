@@ -525,7 +525,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .dock-line[hidden] { display: none; }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
-.dock > .form-error { margin: 0 0 10px; }
+.dock > .form-error, .dock > .card-added { margin: 0 0 10px; }
 .dock > .btn + .fine { margin-top: 10px; }
 
 /* Side by side: the dark panel on the left half, the sheet on the right half. */
@@ -608,6 +608,12 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 @media (min-width: 900px) {
   .cancel-row { grid-column: 2; justify-self: center; width: 100%; max-width: 512px; padding: 0 56px 24px; background: transparent; box-shadow: none; }
 }
+
+/* "Use a saved card", on the step that waits for a new one: a text link, never a second button. 44px to press. */
+.saved-card-row { margin-top: 8px; text-align: center; font-size: 14px; }
+.saved-card-open { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.saved-card-open:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.saved-card-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 
 /* In an agent's app (?in_app=1): "Open in your browser", a fallback on the card and passkey steps. */
 .in-app-row { margin: 0; padding: 4px max(24px, calc(50% - 240px)) 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 13px; }

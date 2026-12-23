@@ -948,12 +948,14 @@ function cardChoiceFor(raw, nowMs) {
   if (!isPlainObject(raw) || !Array.isArray(raw.cards)) return null;
   if (raw.cards.length < 1 || raw.cards.length > CARD_CHOICE_MAX) return null;
   const cards = [];
+  const late = new Set();
   const seen = new Set();
   for (const c of raw.cards) {
     if (!isPlainObject(c) || typeof c.handle !== 'string' || !CARD_HANDLE_RE.test(c.handle) || seen.has(c.handle)) return null;
     seen.add(c.handle);
     if (typeof c.last4 !== 'string' || !LAST4_RE.test(c.last4)) return null;
     const last4 = c.last4;
+    if (c.late === true) late.add(c.handle);
     const match = typeof c.added_at === 'string' ? CARD_ADDED_RE.exec(c.added_at) : null;
     // A real calendar date only (2026-02-31 is none).
     const added = match && new Date(Date.UTC(+match[1], +match[2] - 1, +match[3])).getUTCDate() === +match[3] ? match : null;
@@ -973,14 +975,18 @@ function cardChoiceFor(raw, nowMs) {
     const expires = isoOrNull(raw.expires_at, nowMs);
     if (!expires.iso || expires.past) return null;
   }
+  // The purchase has asked for as many new cards as it may: the page offers none any more.
+  const spent = raw.new_card_spent === true && !confirmed ? { new_card_spent: true } : {};
   if (raw.choose_another === true) {
     if (confirmed || raw.new_card === true) return null;
     const alternatives = cards.filter(c => !c.selected);
-    if (alternatives.length) alternatives[0].selected = true;
-    return { confirmed, choose_another: true, cards: alternatives };
+    // Never a card that was added after the buyer went back to the saved ones (`late`): only the buyer picks that one.
+    const first = alternatives.find((c) => !late.has(c.handle));
+    if (first) first.selected = true;
+    return { confirmed, choose_another: true, ...spent, cards: alternatives };
   }
   // The buyer asked to add a new card (the backend's `new_card`): the page waits for the card page.
-  return raw.new_card === true && !confirmed ? { confirmed, new_card: true, cards } : { confirmed, cards };
+  return raw.new_card === true && !confirmed ? { confirmed, new_card: true, cards } : { confirmed, ...spent, cards };
 }
 
 // ---- the address, before the approval (AGENPAS_SHIP_TO_ENABLED) ----------------------------------------------------
@@ -1524,6 +1530,10 @@ function buildView(body, {
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).
   if (cardChoice) view.card_choice = cardChoice;
+  // "Use a saved card": only while the backend says the buyer may go back from the new card, on the step that waits for it (a
+  // held or ended purchase has another screen).
+  if (cardPicker && src.can_use_saved_card === true && rail === 'a2a'
+    && (screen === 'add_card' || (screen === 'choose_card' && cardChoice.new_card === true))) view.can_use_saved_card = true;
   // Only while the backend says the buyer may still end it, and never on a screen that says payment has begun or is unsure:
   // otherwise no member at all (and never with the flag off).
   if (buyerCancel && src.can_cancel === true && rail === 'a2a' && !terminal && !held

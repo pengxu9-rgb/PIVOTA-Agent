@@ -678,6 +678,14 @@ test('routes: the card-choice answer that lands at the approval page shows it, w
   assert.deepEqual([p.status, p.body.screen, p.body.ship_to], [200, 'approve', SHOWN]);
 });
 
+test('routes: back to the saved cards needs no address drawn: nothing is approved by it, and the next answer carries the address', async () => {
+  const asked = ASKS['choose card, terms accepted'];
+  const w = world({ read: { ...asked, card_choice: { ...asked.card_choice, new_card: true }, ship_to: RAW, can_use_saved_card: true },
+    answer: { ...asked, ship_to: RAW } });
+  const p = await call(w.router(), { method: 'POST', path: `/agenpas/api/p/${AP}/card-choice`, payload: { saved_card: true }, shown: null });
+  assert.deepEqual([p.status, p.body.screen, p.body.ship_to, w.sent.length], [200, 'choose_card', SHOWN, 1]);
+});
+
 // ---- what the page had drawn when the buyer pressed -----------------------------------------------------------------
 
 const TERMS = Object.freeze({ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at });

@@ -4463,3 +4463,293 @@ test('cancel: it closes the waiting window "Agree and add card" opened, before t
   assert.match(h.text(), /You cancelled this purchase/);
   assert.equal(opened[0].closed, true);
 });
+
+// ---- back from "Add a new card" to the saved cards ---------------------------------------------------------------
+
+const USE_SAVED = 'Use a saved card';
+const GETTING_SAVED = 'Getting your saved cards…';
+const backable = (over = {}) => cardPageView({ can_use_saved_card: true, ...over });
+function cardPageView(over = {}) {
+  return view({ consent: null, action: { kind: 'card_binding', url: BIND_URL, expires_at: '2026-11-17T12:30:00.000Z', open_mode: 'popup' }, ...over });
+}
+const relocking = (over = {}) => view({ state: 'locking', screen: 'confirming_total', action: null, consent: null, ...over });
+const reopened = (over = {}) => choiceView({ card_choice: { ...choiceView().card_choice, ...over } });
+const no = (error, status = 409) => ({ status, body: { error } });
+const savedPosts = (h) => cardPosts(h).filter((f) => JSON.parse(f.init.body).saved_card === true);
+/** Every repeat the page has waiting, one after another (never a read). */
+async function repeats(h) {
+  for (let i = 0; i < 10; i += 1) {
+    const t = h.timers.find((x) => !x.repeat && x.ms === 2000);
+    if (!t) return;
+    h.timers.splice(h.timers.indexOf(t), 1);
+    h.clock.t += 2000;
+    t.fn();
+    await settle();
+  }
+}
+
+test('saved cards: one small link on every form of the step that waits for the new card, last on it, only when the API says so', async () => {
+  const waiting = choiceView({ card_choice: { ...choiceView().card_choice, new_card: true } });
+  const forms = [cardPageView(), cardPageView({ card_retry: true }), cardPageView({ card_again: true }), cardPageView({ browser_memory: 'known' }),
+    cardPageView({ action: null }), cardPageView({ action: { ...cardPageView().action, open_mode: 'embed' } }),
+    cardPageView({ action: null, consent: consentView().consent }), waiting];
+  for (const form of forms) {
+    const h = await page({ ...form, can_use_saved_card: true });
+    const links = buttons(h, USE_SAVED);
+    assert.equal(links.length, 1);
+    assert.equal(/\bbtn\b/.test(links[0].className), false, 'a text link, never a second button');
+    for (let n = links[0]; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false, 'never in the bar');
+    const step = byClass(h, 'step')[0];
+    assert.equal(step.children[step.children.length - 1], links[0].parentNode, 'below the step\'s own button');
+    for (const off of [undefined, false, 'true']) assert.equal(buttons(await page({ ...form, can_use_saved_card: off }), USE_SAVED).length, 0);
+  }
+  // Any other step, whatever the answer says.
+  for (const other of [choiceView(), confirmedChoice(), approvalView(), relocking(), PLACING(), PLACED()]) {
+    assert.equal(buttons(await page({ ...other, can_use_saved_card: true }), USE_SAVED).length, 0, other.screen);
+  }
+});
+
+test('saved cards: also under the wait for the card page that was opened', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable())] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  assert.match(h.text(), /Waiting for your card/);
+  assert.equal(buttons(h, USE_SAVED).length, 1);
+});
+
+test('saved cards: one press sends {saved_card: true} once; the list opens again on the same purchase and the new total is what is approved', async () => {
+  const h = await page(sealed(backable()));
+  h.answer(ok(sealed(relocking())), ok(sealed(reopened())));
+  click(buttons(h, USE_SAVED)[0]);
+  const link = buttons(h, GETTING_SAVED)[0];
+  assert.equal(link.disabled, true);
+  await settle();
+  assert.equal(savedPosts(h).length, 1);
+  assert.deepEqual(JSON.parse(savedPosts(h)[0].init.body), { saved_card: true });
+  assert.equal(savedPosts(h)[0].init.headers['X-Agenpas-Link'], TOKEN);
+  assert.equal(savedPosts(h)[0].init.headers['X-Agenpas-Shown'], undefined, 'no address is approved by it');
+  assert.match(h.text(), /Getting your saved cards/);
+  await readsAgain(h);
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(radio(h, H_NEWEST).checked, true);
+  assert.deepEqual(inBar(h), ['Use this card']);
+  assert.equal(notes(h).length, 0);
+  // The price was locked again: the page shows today's total, and the approval names it.
+  const amounts = { ...choiceView().amounts, quoted_total_minor: 2499 };
+  h.answer(ok(sealed(choiceView({ amounts }))));
+  await readsAgain(h);
+  click(buttons(h, 'Use this card')[0]);
+  h.answer(ok(sealed(confirmedChoice())));
+  click(buttons(h, 'Approve $24.99')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ saved_card: true }, { handle: H_NEWEST }]);
+});
+
+test('saved cards: while the purchase is held for a moment the page asks again by itself, then says so and offers the link again', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('purchase_busy'), { lost: true }, no('unavailable', 503), ok(relocking()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(savedPosts(h).length, 1);
+  assert.equal(buttons(h, GETTING_SAVED).length, 1);
+  assert.equal(notes(h).length, 0);
+  await repeats(h);
+  assert.equal(savedPosts(h).length, 4);
+  assert.match(h.text(), /Getting your saved cards/);
+
+  const g = await page(backable({ poll_after_seconds: 15 }));
+  g.answer(...Array(6).fill(no('purchase_busy')), ok(backable({ poll_after_seconds: 15 })));
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  await repeats(g);
+  assert.equal(savedPosts(g).length, 6, 'not for ever');
+  assert.deepEqual(notes(g), ["We couldn't do that just now. Try again."]);
+  assert.equal(buttons(g, USE_SAVED)[0].disabled, false);
+});
+
+test('saved cards: the new card was added first: the page says so and goes on to its approval, never an error', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('new_card_added'), ok(relocking()), ok(approvalView()), ok(PLACING()), ok(approvalView()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.match(h.text(), /Your new card was added/);
+  assert.equal(notes(h).length, 0);
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.equal(hostedLinks(h).length, 0, 'the step that waited for the card is over');
+  for (const next of [/Getting your approval ready/, /Approve your purchase/]) {
+    await readsAgain(h);
+    assert.match(h.text(), next);
+    assert.equal(byClass(h, 'card-added').length, 1);
+  }
+  assert.deepEqual(hostedLinks(h).map((n) => n.textContent), ['Approve $23.49']);
+  assert.equal(docks(h)[0].all((n) => n.className === 'fine card-added').length, 1, 'beside the button, on the first screen');
+  await readsAgain(h);
+  assert.equal(byClass(h, 'card-added').length, 0);
+  await readsAgain(h);
+  assert.equal(byClass(h, 'card-added').length, 0, 'said once');
+});
+
+test('saved cards: a card page that comes after "added" is a step of its own again; a read older than that answer is not shown', async () => {
+  const h = await page(backable());
+  let release;
+  h.answer({ ...ok(cardPageView({ action: null })), wait: new Promise((resolve) => { release = resolve; }) }, no('new_card_added'),
+    ok(cardPageView({ action: { ...cardPageView().action, url: 'https://pay.partner.example/bind?s=third' } })));
+  h.runNext(); // a read on its way
+  h.clock.t += 500;
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  release();
+  await settle();
+  assert.match(h.text(), /Your new card was added/);
+  await readsAgain(h);
+  assert.doesNotMatch(h.text(), /Your new card was added/);
+  assert.equal(hostedLinks(h).length, 1);
+});
+
+test('saved cards: the purchase moved on meanwhile: the page reads again and shows where it is, with no error', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(no('card_choice_closed'), ok(PLACING()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(notes(h).length, 0);
+  await readsAgain(h);
+  assert.match(h.text(), /Placing your order/);
+  const g = await page(backable({ poll_after_seconds: 15 }));
+  g.answer(no('rate_limited', 429));
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  assert.deepEqual(notes(g), ['Too many tries. Wait a minute, then try again.']);
+  g.answer({ status: 410, body: { error: 'link_expired', link_ttl_minutes: 30 } });
+  click(buttons(g, USE_SAVED)[0]);
+  await settle();
+  assert.match(g.text(), /This link has expired/);
+});
+
+test('saved cards: the card page\'s window closes once the buyer is back, not before; the next card has a window of its own', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable({ poll_after_seconds: 15 }))] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  const [{ w }] = pop.opened;
+  h.answer(no('purchase_busy'), ok(relocking()), ok(reopened()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(w.closed, false, 'the buyer may still finish there');
+  await repeats(h);
+  assert.equal(w.closed, true);
+  await readsAgain(h);
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(pop.opened.length, 1);
+  // "Add a new card" works again, and its page is offered by its button: nothing of the last wait is left.
+  radio(h, 'new').listeners.change[0]();
+  const again = 'https://pay.partner.example/bind?s=second';
+  h.answer(ok(backable({ action: { ...backable().action, url: again } })));
+  click(buttons(h, 'Add a new card')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)).pop(), { new_card: true });
+  assert.doesNotMatch(h.text(), /Waiting for your card/);
+  click(hostedLinks(h)[0]);
+  assert.equal(pop.opened[1].w.location.replaced, again);
+});
+
+test('saved cards: the window opened ahead for a card page is closed too', async () => {
+  const { h, w } = await desktopNewCard({ status: 200, body: { recorded: true } }, ok({ ...newCardAsked(), can_use_saved_card: true, poll_after_seconds: 15 }));
+  assert.equal(w.closed, false);
+  h.answer(ok(relocking()), ok(reopened()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.equal(w.closed, true);
+  assert.equal(w.location.replaced, null);
+  await readsAgain(h);
+  assert.equal(radio(h, 'new').checked, false, 'the pick before is over');
+  assert.equal(radio(h, H_NEWEST).checked, true);
+});
+
+test('saved cards: a read made before the buyer was back is older than the page, and is not shown', async () => {
+  const h = await page(backable());
+  let release;
+  h.answer({ ...ok(backable({ poll_after_seconds: 7 })), wait: new Promise((resolve) => { release = resolve; }) }, ok(relocking()), ok(reopened()));
+  h.runNext(); // a read on its way
+  h.clock.t += 500;
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  assert.match(h.text(), /Getting your saved cards/);
+  release();
+  await settle();
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.match(h.text(), /Getting your saved cards/);
+});
+
+test('saved cards: another tab went back: this one leaves the card step and closes its window', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(backable()), ok(reopened())] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  await readsAgain(h);
+  assert.equal(pop.opened[0].w.closed, true);
+  assert.deepEqual(inBar(h), ['Approve $23.49']);
+  assert.equal(cardPosts(h).length, 0);
+});
+
+test('saved cards: when only a card added since is left, the list ticks none: the buyer picks it or nothing happens', async () => {
+  const late = { handle: H_OLDER, label: 'Visa', last4: '7777', added_on: '2026-11-17', selected: false };
+  const h = await page(reopened({ choose_another: true, cards: [late] }));
+  assert.match(h.text(), /Choose a card/);
+  assert.equal(radio(h, H_OLDER).checked, false);
+  const use = buttons(h, 'Use this card')[0];
+  assert.equal(use.disabled, true);
+  assert.equal(buttons(h, 'Approve').length, 0);
+  radio(h, H_OLDER).listeners.change[0]();
+  click(buttons(h, 'Use this card')[0]);
+  h.answer(ok(confirmedChoice()));
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ handle: H_OLDER }]);
+});
+
+test('saved cards: after the last new card this purchase may ask for, the list has the saved cards alone', async () => {
+  const h = await page(reopened({ new_card_spent: true }));
+  click(buttons(h, 'Change')[0]);
+  assert.ok(radio(h, H_NEWEST));
+  assert.equal(radio(h, 'new'), undefined);
+  assert.doesNotMatch(h.text(), /Add a new card/);
+  const none = await page(reopened({ new_card_spent: true, choose_another: true, cards: [] }));
+  assert.equal(mains(none).length, 0);
+  assert.match(none.text(), /Go back to the chat/);
+});
+
+test('saved cards: none can pay any more: the card step comes back and says why, with no link', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(ok(relocking()), ok(cardPageView()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  await readsAgain(h);
+  assert.deepEqual(notes(h), ["Your saved cards can't be used here. Add a card to continue."]);
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  assert.equal(hostedLinks(h).length, 1);
+});
+
+test('saved cards: a page opened on the card step names the address when "Add a new card" is pressed from the list again', async () => {
+  const h = await page(backable({ poll_after_seconds: 15 }));
+  h.answer(ok(sealed(relocking())), ok(sealed(reopened())), ok(newCardAsked()));
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  // The list opens before any other step drew the address on this page.
+  h.app.children.length = 0;
+  await readsAgain(h);
+  radio(h, 'new').listeners.change[0]();
+  click(buttons(h, 'Add a new card')[0]);
+  await settle();
+  assert.equal(cardPosts(h).pop().init.headers['X-Agenpas-Shown'], SEAL);
+});
+
+test('saved cards: the link is a text link of its own, 44px to press, and takes no space from the step', () => {
+  const rule = /\.saved-card-open \{([^}]*)\}/.exec(CSS)[1];
+  assert.match(rule, /min-height: 44px/);
+  assert.match(rule, /text-decoration: underline/);
+  assert.match(rule, /background: transparent/);
+});

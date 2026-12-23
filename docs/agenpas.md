@@ -74,7 +74,7 @@ Process-local, like the public read tier's limiter:
 | `GET /agenpas/assets/:name` | Exact filenames from the asset registry. The checkout script, style, logo variants and font are same-origin. The public preview PNG permits cross-origin display. |
 | `GET /agenpas/dev/start?scenario=<name>` | Dev fixtures only: mints a fixture link and redirects to it. |
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
-| `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, 429, 404, 410, 503. |
+| `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, `{"new_card": true}` or `{"saved_card": true}` (back from a new card, below), JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, for `saved_card` also 409 `purchase_busy` (send it again in a moment) and 409 `new_card_added` (it has 15 a minute of its own: one press is up to 6 POSTs), 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/cancel` | `AGENPAS_BUYER_CANCEL_ENABLED` only. The buyer ends a purchase nothing was paid on: `{}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 15 a minute per link (one press is up to 6 POSTs). 200 the ended view (a repeat too), 409 `purchase_busy` (send it again in a moment), 409 `cancel_too_late`, 415, 413, 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/consent` | Only while `AGENPAS_CONSENT_ENABLED` is on (off: the front guard's 404, as before). The buyer accepted the terms for the current step. See "Terms and privacy consent" for its checks and answers. |
 
@@ -377,13 +377,34 @@ records both, and "Add a card" has no terms of its own; on desktop that tap open
 under other words does not count for these. Without the offer: the approval's terms here, the card step's there. The Reap
 rail always asks twice (its rule, below). Both writes name the address drawn before the list opened; a changed one closes the list to show it. The page then
 reads "Add a card", never the payment step again. With no saved card left, the button "Add card" on the step posts the same
-(forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed, and no saved
-card after it). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
+(forwarded only while the choice is open and its terms accepted; never after a saved card was confirmed; the way back to a
+saved card is the next paragraph). The backend leaves the wait for the partner's card page, so the next screen is "Add a card" (its own
 terms first), then the `locking` screen while the order is locked again, then the approval on the new card. The
 view carries `card_choice.new_card` while the backend has not opened the card page yet ("Getting the secure card page
 ready…"). A choice that says `new_card` is never checked for the approval terms again: the backend records one only
 after them, and the write's own answer carries no consent block (checked again, the page flashed "not available right
 now" before the card page; staging run-through 11-27).
+
+**Back to the saved cards.** The step that waits for the new card ("Add a card", in every form, and the moment before its page
+is ready) ends with one small text link, **"Use a saved card"**, below its button. The view carries `can_use_saved_card: true`
+only for the backend's exact `true`, on the A2A rail, on that step, never on a held purchase and never where the saved cards are
+withheld (another browser's); an older backend sends none, and there is no link. No switch of its own. The press posts exactly
+`{"saved_card": true}`: no card is chosen by it, so no address and no terms go with it, and it goes to the backend whatever the
+gateway's read says (a second tab's repeat is answered as the first), except where the cards are withheld. Then:
+- **200**: "Getting your saved cards" while the backend locks the price again, then the card list on the same purchase, with a card
+  the buyer had before ticked. The card page's window is closed and an earlier pick forgotten. The total on the approval is the new one.
+- **409 `purchase_busy`** (the backend's worker holds the purchase), a lost answer or a 503: the page sends the same again by
+  itself, 5 times, 2 s apart; then "We couldn't do that just now. Try again.", with the link back.
+- **409 `new_card_added`** (the new card was confirmed first): the step gives way to "Your new card was added", which is said beside
+  the approval's button too, until the order is being placed. The usual approval step, never an error.
+- **409 `card_choice_closed`**: the purchase moved on another way; the page reads it again and shows where it is.
+
+A card added late on the partner's page is on the list (`late`, read by the view and not sent to the page) but is never ticked
+by the backend, by the view or by the page: when only such cards are left, the list opens with none ticked and "Use this card"
+waits for a pick. `card_choice.new_card_spent` (the purchase asked for as many new cards as it may): the list has no "Add a new
+card", and the POST is refused here. When no saved card can pay any more, the backend opens the card page again and the step
+says "Your saved cards can't be used here. Add a card to continue." The backend decides all of it in one write
+(pivota-backend docs/agent_purchases_routes.md, "Back to the saved cards").
 
 **How the buyer gets there.** While the backend waits on the card choice, its view is `locking` with
 `next_action = {kind: "card_choice", expires_at}` and no URL (pivota-backend docs/agent_purchases_routes.md). That step
