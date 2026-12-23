@@ -354,7 +354,7 @@ function validVariantPage(page, selected, storefrontPath = null) {
   // still has one: only Shopify lists options there.
   if (storefrontPath && (!Array.isArray(page) || (page.length === 1 ? page[0]?.available !== true
     : storefront.isSharedProductPage(storefrontPath)
-      || !page.every(v => typeof v?.variant_title === "string" && v.options?.length > 0)
+      || !page.every(v => v?.options?.length > 0 && (v.variant_title === null) === (page[0].variant_title === null))
       || new Set(page.map(v => JSON.stringify([v.variant_title, v.options]))).size !== page.length))) return false;
   return validOptions(page, selected, id => (storefrontPath
     ? storefront.isStorefrontSelection(storefrontPath, id) : storefront.NATIVE_ID.test(id)));

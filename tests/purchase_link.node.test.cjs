@@ -1715,6 +1715,12 @@ test("a store page's own options are listed for the buyer, and the pick is check
   // "A / B" with "C" reads like "A" with "B / C" in a title. The choices tell them apart.
   answer([variant('21', 'A / B', 'C', 2400), variant('22', 'A', 'B / C', 2400)]);
   assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 2);
+  // The backend leaves out titles that are all the same.
+  const untitled = v => ({ ...v, variant_title: null });
+  answer([untitled(variant('21', 'A / B', 'C', 2400)), untitled(variant('22', 'A', 'B / C', 2400))]);
+  assert.equal((await call('prepare_purchase', { product_url: url })).variants.length, 2);
+  answer([untitled(one), { ...untitled(one), variant_id: two.variant_id }]);
+  assert.equal((await error('prepare_purchase', { product_url: url })).code, 'MERCHANT_UNAVAILABLE');
   // Only Shopify lists options on Shopify's own route.
   answer([{ ...one, variant_title: null, options: [] }, two], { storefront_page: true });
   assert.equal((await error('prepare_purchase', { product_url: 'https://' + merchant_domain + '/products/canvas-tote' })).code,

@@ -30,7 +30,7 @@ const EITHER = new Set(['es', 'fr', 'de', 'it', 'pt', 'nl', 'no', 'fi', 'pl', 'h
 const MESSAGES = Object.freeze({
   link_invalid_url: 'Use the full https address of one product page, without a login, port or special characters.',
   link_unsupported_path: "This address could not be matched to one product's own page. Open the product and use its own page address, not a search, collection, cart or checkout page.",
-  link_unknown_parameter: "Part of this link after '?' or '#' may already choose an option, so it was not ignored. Send the plain product page address without a variant_id to list the options, ask the buyer which one they want, then use its exact variant_id. Never drop that part and take the default.",
+  link_unknown_parameter: "Part of this link after '?' or '#' may already choose an option, so it was not ignored. Send prepare_purchase the plain product page address without a variant_id to list the options, ask the buyer which one they want, then use its exact variant_id. Never drop that part and take the default.",
   link_market_conflict: "This link may be for another country or currency. Name the buyer's market and use the store's page for it.",
   link_variant_conflict: 'This link names a different option than variant_id. Ask the buyer which one they want.',
   link_not_prepared: 'Send the product_url that prepare_purchase returned for this item, not the pasted link.',
