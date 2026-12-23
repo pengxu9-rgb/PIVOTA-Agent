@@ -351,6 +351,16 @@ An address sent with a missing or wrong field goes to the first of them.
 **Text sizes.** The total is 34px on a phone and 40px from 900px wide (28px above the address form), titles 20px and 24px,
 the page's text 13 to 16px. An address field is never under 16px: an iPhone zooms the page into a smaller one.
 
+**Buttons, fields and colours** (`app.css`). A button answers the mouse and the finger (the browser's grey flash is off, so
+`:active` shows the press; an iPhone needs the page's empty `touchstart` listener for it). Not ready yet (terms not ticked) is
+a quiet grey whose label still reads (`--off`, `--off-text`); pressed and waiting for the answer keeps the button's own colour
+with a small spinner (`aria-busy`, set by `busy()`), so "Approving…" never looks switched off. Everything to fill in or pick has
+the same edge, `--field-line`, at least 3:1 on the sheet. The page test checks these colours in both themes. An address
+field loses its error as soon as it is right, and the line in the bar goes with the last one; the check before sending is the same.
+The footer's sentence about entering a card is only on the steps, never on a result or a message.
+The order's panel is at the top on every step, so the amount does not move from one to the next; from 900px wide it stays in the
+window while a long form scrolls. With the phone's text at its largest the bar scrolls inside itself, so the terms can always be reached.
+
 **The write** has the consent POST's cross-site checks (the exact public Origin; Sec-Fetch-Site same-origin when sent;
 else 403) and goes on only when the gateway's own fresh read shows the choice with that card and its terms accepted (a
 confirmed choice: only its own card again); the backend's consent check and compare-and-swap then decide. As for the

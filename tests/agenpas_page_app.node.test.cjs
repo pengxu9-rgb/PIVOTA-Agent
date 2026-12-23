@@ -3864,6 +3864,33 @@ test('large text: the bar is never taller than the window under the header, and 
   assert.match(rule, /overflow-y: auto;/);
 });
 
+test('contrast: control edges 3:1 and every button label 4.5:1, light and dark', () => {
+  const at = CSS.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(at > 0);
+  const read = (css) => Object.fromEntries([...css.matchAll(/^\s+(--[\w-]+): ([^;]+);/gm)].map((m) => [m[1], m[2].trim()]));
+  const light = read(CSS.slice(0, at));
+  const dark = { ...light, ...read(CSS.slice(at, CSS.indexOf('\n}\n', at))) };
+  const rgba = (c) => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(c);
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).concat(1);
+    return /^rgba\(([^)]+)\)$/.exec(c)[1].split(',').map(Number);
+  };
+  const over = (top, under) => { const t = rgba(top); const u = rgba(under); return [0, 1, 2].map((i) => t[i] * t[3] + u[i] * (1 - t[3])); };
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (top, under) => { const [x, y] = [lum(over(top, under)), lum(over(under, under))].sort((a, b) => b - a); return (x + 0.05) / (y + 0.05); };
+  for (const [name, t] of [['light', light], ['dark', dark]]) {
+    for (const [top, under, least] of [
+      ['--field-line', '--surface', 3], ['--off-text', '--off', 4.5], ['--accent-text', '--accent', 4.5],
+      ['--accent-text', '--accent-hover', 4.5], ['--accent-text', '--accent-press', 4.5], ['--text', '--soft-press', 4.5],
+      ['--muted', '--surface', 4.5], ['--stop', '--surface', 4.5], ['--focus', '--surface', 3],
+    ]) {
+      const got = ratio(t[top], t[under]);
+      assert.ok(got >= least, `${name}: ${top} on ${under} is ${got.toFixed(2)}, needs ${least}`);
+    }
+  }
+});
+
 test('one bar: each step has one main button, and it is in the bar', async () => {
   const signIn = view({ state: 'awaiting_buyer_authorization', screen: 'shop_sign_in', wallet: 'shop_pay', action: null });
   for (const [name, answers, label, press] of [
