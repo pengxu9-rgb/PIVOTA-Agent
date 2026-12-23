@@ -1203,7 +1203,7 @@ async function defaultSearchProducts({ query }) {
   for (const path of paths) {
     try {
       const resp = await axios.get(`${PIVOTA_BACKEND_BASE_URL}${path}`, {
-        headers: buildPivotaHeaders(),
+        headers: { ...buildPivotaHeaders(), 'X-Internal-Search-Timeout-Ms': String(SEARCH_TIMEOUT_MS) },
         timeout: SEARCH_TIMEOUT_MS,
         validateStatus: () => true,
         params: {
@@ -1527,6 +1527,7 @@ async function runRecoHybridResolveCandidates({ request, candidateOutput, logger
 module.exports = {
   runRecoHybridResolveCandidates,
   __internal: {
+    defaultSearchProducts,
     normalizeLang,
     normalizeSeed,
     normalizeProduct,
