@@ -31,6 +31,10 @@ const ITEMS = [
   item('q_duo', 'Harbour Light Duo', 'beauty/sets/gift-set', 'Gift Set'),
   item('q_serum', 'Tidal Moss Serum', 'beauty/skincare/treat/serum', 'Serum'),
   item('q_serum_2', 'Barrier Serum', 'beauty/skincare/treat/serum', 'Serum'),
+  item('q_retinol', 'Midnight Retinol Veil', null, null),
+  item('q_retinol_2', 'Harbour Retinol Serum', 'beauty/skincare/treat/serum', 'Serum'),
+  item('q_dry_shampoo', 'Dry Shampoo', 'beauty/haircare/shampoo', 'Shampoo'),
+  item('q_dry_skin', 'Dry Skin Veil', null, null),
   item('o_lacquer', 'Weighty Lid Lacquer', null, null, 'Ravenna Dew'),
 ];
 
@@ -83,8 +87,7 @@ suite('name words first: a brand and a few words of a product, on real PostgreSQ
     expect(off).not.toContain('q_lacquer');
     await boot('1');
     const on = await search('quillora lid lacquer', 50);
-    expect(on.slice(0, 2)).toEqual(['q_lacquer', 'q_primer']);
-    expect(on.slice(2)).toEqual(off.filter((id) => id !== 'q_primer'));
+    expect(on).toEqual(['q_lacquer', ...off]);
     // Not this item of another brand, not an item that carries no typed word, not one filed outside beauty.
     for (const id of ['o_lacquer', 'q_wall', 'q_other_shop']) expect(on).not.toContain(id);
     expect(await search('quillora marbled lid', 50)).not.toContain('q_other_shop');
@@ -98,6 +101,20 @@ suite('name words first: a brand and a few words of a product, on real PostgreSQ
     const single = await search('quillora pillow moss', 50);
     expect(single[0]).toBe('q_moss');
     expect(single).not.toContain('q_moss_set');
+  });
+
+  test('what is to be left out: on, the page is the same as off; a type of skin finds only what is named for it', async () => {
+    const queries = ['quillora without retinol', 'quillora no retinol', 'quillora not retinol', 'quillora retinol scares me', 'quillora skip the retinol'];
+    await boot(null);
+    const off = []; for (const query of queries) off.push(await search(query, 50));
+    expect(await search('quillora for dry skin', 50)).not.toContain('q_dry_skin');
+    await boot('1');
+    const on = []; for (const query of queries) on.push(await search(query, 50));
+    expect(on).toEqual(off);
+    expect(on.map((ids, i) => [queries[i], ids.length > 5, ids.includes('q_retinol')])).toEqual(queries.map((query) => [query, true, false]));
+    const dry = await search('quillora for dry skin', 50);
+    expect(dry[0]).toBe('q_dry_skin');
+    expect(dry[1]).not.toBe('q_dry_shampoo');
   });
 
   test('on: a kind and a name word, and pages that follow one another', async () => {

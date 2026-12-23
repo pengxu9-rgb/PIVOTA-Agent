@@ -603,8 +603,24 @@ function staticLexiconNames(key) {
   return STATIC_LEXICON_NAMES.get(key);
 }
 
-// The reviewed brand a name is, when it is nothing else.
+// The reviewed brand a name is, when it is nothing else. Reading a name in full takes about 1 ms, and this is asked about every
+// brand name in the catalog after each load: a name that is exactly a reviewed one is known, and one that holds none is not read.
+let reviewedNames = null;
+function loadReviewedNames() {
+  const brands = new Map();
+  for (const key of BEAUTY_BRAND_ALIAS_KEYS) {
+    for (const alias of (STATIC_BRAND_ALIASES[key] || []).map(normalizeBrandText)) {
+      brands.set(alias, brands.has(alias) && brands.get(alias) !== key ? null : key);
+    }
+  }
+  return { brands, joined: [...new Set([...brands.keys()].map((alias) => alias.replace(/^(?:the|a|an)\s+/, '').replace(/\s+/g, '')))].filter(Boolean) };
+}
 function reviewedBrandOf(name) {
+  reviewedNames ||= loadReviewedNames();
+  const text = normalizeBrandText(name);
+  if (reviewedNames.brands.get(text)) return reviewedNames.brands.get(text);
+  const joined = text.replace(/\s+/g, '');
+  if (!reviewedNames.joined.some((alias) => joined.includes(alias))) return null;
   const read = resolveBeautyBrandBrowseQuery(name);
   return read.brand_only && read.detection_mode === 'static_beauty' ? read.brand_key : null;
 }

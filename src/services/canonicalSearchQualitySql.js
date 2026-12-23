@@ -146,7 +146,8 @@ function buildCanonicalSearchQualitySql({ contract, params, categoryPredicate, d
     // copy. An explicit non-beauty category cannot be overridden by copy.
     const ownForm = `${ownName} ~ ${bind(`(^| )(${ownBeautyForm})($| )`)}`;
     // Many items have no category and a name that says no kind ("Lid Lacquer"). One that carries every name word typed is
-    // the item asked for. searchNameWordsFirst.js.
+    // the item asked for. searchNameWordsFirst.js. Two words typed apart ("soon jung") do not find one here ("Soonjung"): only
+    // the order knows those.
     const words = nameWordsFirstEnabled() ? typedNameWords(contract.effective_query, hard) : [];
     const named = words.map((word) => `${ownName} ~ ${bind(`(^| )${word}(e?s)?($| )`)}`).join(' AND ');
     where = `(${normalizedPath} LIKE 'beauty/%' OR (${normalizedPath} IN ('', 'beauty') AND ${named ? `(${ownForm} OR (${named}))` : ownForm}))`;

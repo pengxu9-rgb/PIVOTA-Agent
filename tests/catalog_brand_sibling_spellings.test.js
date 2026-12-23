@@ -644,6 +644,31 @@ describe('the catalog\'s names for a reviewed brand', () => {
     }
   });
 
+  test('on: every name is read as the reviewed list reads it in full, for all reviewed names', () => {
+    const typed = Object.values(reviewedAliases).flat().map((alias) => cache.brandDictionaryKey(alias)).filter(Boolean);
+    const stored = [...new Set(typed.flatMap((name) => [name, name.replace(/ /g, ''), name.replace(/^the /, ''), `${name} paris`, `new ${name}`]))];
+    const keys = Object.keys(reviewedAliases);
+    const inFull = (name) => { const read = resolveBeautyBrandBrowseQuery(name); return read.brand_only && read.detection_mode === 'static_beauty' ? read.brand_key : null; };
+    cache.__setBeautyBrandRowsForTest(stored.map((name) => beauty(name, 12)));
+    const slow = keys.map((key) => [key, [...cache.reviewedBrandStoredNames(key, inFull)]]);
+    cache.__setBeautyBrandRowsForTest(stored.map((name) => beauty(name, 12)));
+    expect(keys.map((key) => [key, [...resolveBoundBrandSiblingSpellings({ brand_key: key })]])).toEqual(slow);
+    expect(slow.filter(([, names]) => names.length > 0).length).toBeGreaterThan(30);
+  });
+
+  test('on: the names of other brands are not read in full: that takes about 1 ms each, on the first search after every load', () => {
+    const others = Array.from({ length: 1500 }, (_, i) => `quorv ${i} ${['labs', 'atelier', 'beauty'][i % 3]}`);
+    const cpu = (work) => { const start = process.cpuUsage(); work(); const { user, system } = process.cpuUsage(start); return user + system; };
+    load(...others);
+    const brand = brandOf(STATIC_NAME);
+    others.slice(0, 100).forEach((name) => resolveBeautyBrandBrowseQuery(name));
+    const hundredInFull = cpu(() => others.slice(0, 100).forEach((name) => resolveBeautyBrandBrowseQuery(name)));
+    load(...others, `${STATIC_NAME} beauty`);
+    let bound; const all = cpu(() => { bound = resolveBoundBrandSiblingSpellings(brand); });
+    expect(bound).toContain(`${STATIC_NAME} beauty`);
+    expect(all).toBeLessThan(hundredInFull * 4);
+  });
+
   test('on: a name on the reviewed not-a-sibling list is another brand', () => {
     load(`${STATIC_NAME} beauty`);
     const restore = __setReviewedNotSiblingSpellingsForTest([`${STATIC_NAME} usa`]);

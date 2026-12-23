@@ -31,7 +31,21 @@ test('the name words are what is left without the brand, the kind, filler words 
     ['quillora lash brushes', ['lash', 'brush']],
     ['quillora Lid LIDS', ['lid']],
     ['quillora crème brûlée', ['creme', 'brulee']],
+    ['where to buy quillora lacquer, shipping price', ['lacquer']],
+    ['quillora new arrivals sale', []],
+    // What says "leave this out" or "for this skin" is a word like any other: an item must carry it too.
+    ['quillora without retinol', ['without', 'retinol']],
+    ['quillora no retinol', ['no', 'retinol']],
+    ['quillora soap w/o scent', ['soap', 'without', 'scent']],
+    ['quillora hand cream -jasmine', ['hand', 'cream', 'without', 'jasmine']],
+    ['quillora for dry skin', ['dry', 'skin']],
+    ['quillora No. 5', []],
+    // The kind too, when it is what is left out.
+    ['quillora fragrance-free serum', ['fragrance', 'free', 'serum']],
+    ['quillora no perfume', ['no', 'perfume']],
   ]) assert.deepEqual(typedNameWords(query, hard), words, query);
+  // Typed joined, or in part, the brand is still no name word.
+  assert.deepEqual(typedNameWords('mossandlane lacquer', { brand: { brand_key: 'm', canonical: 'moss and lane', alias: 'moss and lane' } }), ['lacquer']);
 });
 
 test('a name carries a word in the plural, joined or split, and never as a part of another word', () => {
@@ -46,9 +60,33 @@ test('a name carries a word in the plural, joined or split, and never as a part 
   assert.equal(carriedWords({}, ['lid']), 0);
 });
 
-test('items with more of the words go first, the others keep their order, and none is lost', () => {
-  assert.deepEqual(order('quillora lid lacquer'), ['Lid Lacquer', 'Velvet Lid Primer', 'Artist Blush', 'Meadow Highlighter', 'Zephyr Mist']);
-  assert.deepEqual(order('quillora zephyr'), ['Zephyr Mist', 'Artist Blush', 'Meadow Highlighter', 'Lid Lacquer', 'Velvet Lid Primer']);
+test('items that carry every word go first, all others keep their order, and none is lost', () => {
+  assert.deepEqual(order('quillora lid lacquer'), ['Lid Lacquer', 'Artist Blush', 'Meadow Highlighter', 'Velvet Lid Primer', 'Zephyr Mist']);
+  assert.deepEqual(order('quillora lid'), ['Lid Lacquer', 'Velvet Lid Primer', 'Artist Blush', 'Meadow Highlighter', 'Zephyr Mist']);
+  assert.equal(order('quillora lid balm', PAGE).join(), titles(PAGE).join());
+});
+
+test('what a search leaves out, or a dry shampoo for dry skin, is never put first, however it is said', () => {
+  const list = ['Rose Water', 'Day Cream', 'Retinol Serum', 'Matte Tint', 'Alcohol Wipes', 'Dry Shampoo', 'Oily Scalp Tonic', 'Sebum Veil'].map((title) => ({ title }));
+  for (const query of ['quillora without retinol', 'quillora no retinol', 'quillora retinol free', 'quillora retinol-free', 'quillora avoid retinol',
+    'quillora retinol scares me', 'quillora serum w/o retinol', 'quillora -retinol', 'quillora instead of retinol', 'quillora not matte', "quillora that isn't matte",
+    'quillora nothing matte', 'quillora skip the alcohol', 'quillora i hate alcohol', 'quillora alcohol free', 'quillora anything but matte', 'quillora no sebum',
+    'quillora for dry skin', 'quillora for oily skin', 'quillora dry face', 'quillora where to buy sale']) assert.deepEqual(order(query, list), titles(list), query);
+  for (const [query, title] of [['quillora alcohol free', 'Alcohol-Free Mist'], ['quillora no sebum', 'No-Sebum Veil'], ['quillora for dry skin', 'Balm for Dry Skin'],
+    ['quillora fragrance-free', 'Fragrance-Free Milk']]) assert.equal(order(query, [...list, { title }])[0], title, query);
+});
+
+test('a search is read once, not once for every product, and another search is read anew', () => {
+  let reads = 0;
+  const counted = { target_domain: 'beauty', hard_constraints: {
+    brand: { brand_key: 'quillora', canonical: 'quillora', get alias() { reads += 1; return 'quillora'; } } } };
+  const named = (title, queryText) => carriesEveryNameWord({ title }, { queryText, contract: counted });
+  assert.equal(named('Lid Lacquer', 'quillora lid lacquer'), true);
+  const once = reads;
+  for (let i = 0; i < 50; i += 1) named('Lid Lacquer', 'quillora lid lacquer');
+  assert.equal(reads, once);
+  assert.equal(named('Lid Lacquer', 'quillora zephyr'), false);
+  assert.equal(named('Lid Lacquer', 'quillora lid lacquer'), true);
 });
 
 test('an item is the one named only when it carries every word, and a voucher or a free gift is not an item', () => {
@@ -62,9 +100,9 @@ test('an item is the one named only when it carries every word, and a voucher or
 
 test('the statement: an item with no category of its own needs every word typed, and only with the switch', () => {
   const names = require('../src/services/canonicalSearchQualitySql');
-  const build = () => {
+  const build = (effective_query = 'quillora lid lacquer') => {
     const params = [];
-    const { where } = buildCanonicalSearchQualitySql({ contract: { ...contract, query_class: 'brand_browse', effective_query: 'quillora lid lacquer' },
+    const { where } = buildCanonicalSearchQualitySql({ contract: { ...contract, query_class: 'brand_browse', effective_query },
       params, categoryPredicate: 'TRUE', defaultWhere: 'TRUE', defaultBrandWhere: '' });
     return where.split(' AND $')[0].split(names.identitySql(names.OWN_NAME_INPUTS_SQL)).join('NAME')
       .replace(/\$(\d+)/g, (_, n) => { const value = String(params[n - 1]); return value.length > 60 ? 'KIND' : `'${value}'`; })
@@ -72,8 +110,11 @@ test('the statement: an item with no category of its own needs every word typed,
   };
   const word = (text) => `NAME ~ '(^| )${text}(e?s)?($| )'`;
   assert.equal(build(), `((CATEGORY LIKE 'beauty/%' OR (CATEGORY IN ('', 'beauty') AND (NAME ~ KIND OR (${word('lid')} AND ${word('lacquer')})))))`);
+  const kindOnly = "((CATEGORY LIKE 'beauty/%' OR (CATEGORY IN ('', 'beauty') AND NAME ~ KIND)))";
+  assert.equal(build('quillora'), kindOnly);
+  assert.ok(build('quillora without retinol').includes(`(${word('without')} AND ${word('retinol')})`));
   delete process.env[FLAG];
-  assert.equal(build(), "((CATEGORY LIKE 'beauty/%' OR (CATEGORY IN ('', 'beauty') AND NAME ~ KIND)))");
+  assert.equal(build(), kindOnly);
 });
 
 test('an item filed outside beauty is not the one named, wherever it was found', () => {
