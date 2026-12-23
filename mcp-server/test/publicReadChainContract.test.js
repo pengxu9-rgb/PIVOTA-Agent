@@ -150,6 +150,15 @@ test("deep pages examine their own rows too, and stop at the search's window", a
   assert.deepEqual(seen.at(-1), [21, 10]);
 });
 
+test("a later page is marked for the search, a first one is not, and no caller can send the mark", async () => {
+  const seen = [];
+  const surface = createPublicReadToolSurface(executorReturning([row("sig_live_a")], { onCall: (_op, params) => seen.push(params.payload.search.shown_before) }));
+  for (const page of [undefined, 1, 2, 3]) await surface.callTool("search_catalog", { query: "serum", page_size: 10, ...(page ? { page } : {}) });
+  assert.deepEqual(seen, [undefined, undefined, 10, 20]);
+  await assert.rejects(() => surface.callTool("search_catalog", { query: "serum", shown_before: 10 }), /unknown argument/);
+  assert.equal(seen.length, 4);
+});
+
 test("page 1 stated explicitly still over-fetches", async () => {
   const seen = [];
   const surface = createPublicReadToolSurface(

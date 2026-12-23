@@ -14612,6 +14612,12 @@ function applySearchListPriceTiers(response, { search = {}, intent = null, budge
   }
 }
 
+// A page after the first, whose prices are not read at the stores. `shown_before`: the public MCP door asks for the rows from the top and
+// shows those after the pages before (publicReadToolSurface.js).
+function isLaterSearchPage(search) {
+  return Number(search?.page || 1) > 1 || Number(search?.offset || 0) > 0 || Number(search?.shown_before || 0) > 0;
+}
+
 // The overlay. The list price tiers are NOT applied here: a search answer is tiered once, at the invoke route's
 // final exit (finalizeSearchListPriceTiers), after every step that can still replace or reorder its list.
 function maybeOverlayLiveSearchPrice(response, search = {}, opts = {}) {
@@ -14639,7 +14645,7 @@ function maybeShadowCafe24CatalogSearch(response, search = {}, { buyerMarket = u
     if (!store || store.kernel_search_hop !== true) return;
     if (!syntheticLiveReadsAllowed()) return;
     if (store.cafe24_shadow_started === true) return;
-    if (Number(search.page || 1) > 1 || Number(search.offset || 0) > 0) return;
+    if (isLaterSearchPage(search)) return;
     store.cafe24_shadow_started = true;
     const market = typeof buyerMarket === 'string' && buyerMarket.trim()
       ? buyerMarket.trim()
@@ -14693,7 +14699,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
   if (!parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false)) return trackSearchOverlay(response, { skipped: 'flag_off' });
   // A synthetic call makes no live merchant read (src/guardrails/syntheticContext.js): the stored price stands.
   if (!syntheticLiveReadsAllowed()) return trackSearchOverlay(response, { skipped: 'synthetic_no_live_reads' });
-  if (Number(search.page || 1) > 1 || Number(search.offset || 0) > 0) return trackSearchOverlay(response, { skipped: 'page_gt_1' });
+  if (isLaterSearchPage(search)) return trackSearchOverlay(response, { skipped: 'page_gt_1' });
   // The mainline has already applied this constraint to stored prices. Repricing now
   // could return an offer outside the buyer's bound. Use the same resolved intent as
   // recall, including ranges and non-English phrases, instead of a prose regex.
@@ -14732,7 +14738,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
 // Not for a listed recall search: its shortlist makes its own store reads.
 function overdueReadApplies(search) {
   return overdueReadEnabled() && parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) && syntheticLiveReadsAllowed()
-    && !recallProjection.current() && !(Number(search?.page || 1) > 1) && !(Number(search?.offset || 0) > 0);
+    && !recallProjection.current() && !isLaterSearchPage(search);
 }
 
 async function withOverdueRowsRead(response, search, { intent = null, queryText = '' } = {}) {

@@ -14,7 +14,7 @@ const FIRST = ['Amber', 'Birch', 'Cedar', 'Dune', 'Ember', 'Fern', 'Grove', 'Hea
 const SECOND = ['Dawn', 'Harbor', 'Meadow', 'River', 'Summit', 'Valley'];
 const NAMES = SECOND.flatMap((second) => FIRST.map((first) => `${first} ${second}`));
 const each = (key, kind, category, type, count) => NAMES.slice(0, count)
-  .map((name, i) => ({ id: `${key}_${i}`, brand: 'Quillora', title: `${name} ${kind}`, category, type }));
+  .map((name, i) => ({ id: `${key}-${i}`, brand: 'Quillora', title: `${name} ${kind}`, category, type }));
 const ITEMS = [
   ...each('serum', 'Serum', 'beauty/skincare/treat/serum', 'Serum', 47),
   ...each('toner', 'Toner', 'beauty/skincare/tone/toner', 'Toner', 14),
@@ -179,6 +179,26 @@ test('pages of a search follow one another at every door', { skip: !url && 'need
       const past = await supertest(origin).post('/agent/shop/v1/invoke').send({ operation: 'find_products_multi',
         payload: { search: { query: 'serum', market: 'US', page_size: 10, page: 21 } }, metadata: { source: 'public_api', market: 'US' } });
       assert.deepEqual([past.status, past.body.error?.code], [400, 'PRIMARY_SEARCH_WINDOW_EXCEEDED']);
+    });
+
+    await t.test('prices are read at the stores for a first page, and for no other', async () => {
+      const asked = [];
+      app._debug.useSearchOverlayFetchForTest(async (address) => { asked.push(String(address)); return { ok: false, status: 503, headers: new Map(), text: async () => '', json: async () => ({}) }; });
+      process.env.SERVE_LIVE_MERCHANT_PRICE = 'true';
+      try {
+        for (const [door, search] of Object.entries(DOORS)) {
+          for (const page of [3, 2]) assert.deepEqual((await search('serum', page, 10)).shown, cut(whole.serum, 10)[page - 1]);
+          assert.deepEqual(asked, [], `${door}: a later page`);
+        }
+        assert.equal((await invoke({ query: 'serum', page_size: 10, offset: 5 })).products.length, 10);
+        assert.deepEqual(asked, [], 'a page that begins further down');
+        // The first page has as many read as before, 20: the ones it shows and the ones that may take their place.
+        await DOORS['/mcp']('serum', 1, 10);
+        assert.equal(new Set(asked).size, 20);
+      } finally {
+        delete process.env.SERVE_LIVE_MERCHANT_PRICE;
+        app._debug.useSearchOverlayFetchForTest(null);
+      }
     });
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));

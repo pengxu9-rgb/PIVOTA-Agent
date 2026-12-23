@@ -384,7 +384,8 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
             page_size: Math.min(SEARCH_RESULT_WINDOW, before + PUBLIC_READ_SEARCH_OVERFETCH),
           }
         : toolArgs;
-    let raw = await commerce.callTool(toolName, upstreamArgs, {});
+    // Said beside the arguments, so that the search treats it as the later page it is: only a first page has its prices read at the stores.
+    let raw = await commerce.callTool(toolName, upstreamArgs, {}, before > 0 ? { shownBefore: before } : {});
 
     // Accounting for the empty-page note (see EMPTY_SEARCH_NOTES in publicReadProjection.js). Captured
     // BEFORE this tier's own filters run, because "the upstream matched rows and we removed them all" and
