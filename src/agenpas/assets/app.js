@@ -108,10 +108,10 @@
     pendingPopup: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
-    // The rows of the page the bar at the bottom repeats in short (`dockLine`), and its lines.
+    // The card's and the address's rows on the page, and the line that repeats the card in the bar at the bottom.
     payRow: null,
     shipRow: null,
-    dockLines: [],
+    dockLine: null,
     dockWidth: null,
     addressNote: null,
     firstWaits: 0,
@@ -430,73 +430,54 @@
   // the first screen whatever is above it (app.css `.dock`). The page keeps that much room at its end (`--dock`): all
   // the rest can be scrolled clear of it.
   //
-  // What the buyer needs to know when they press is in the bar too: why the last press failed (`says`), and the card and
-  // the address while their rows are not on the first screen (a low screen). The full rows stay in the page.
-  function dock(node, view, card, says) {
-    return node ? append(dockHead(el('div', 'dock'), view, card, says), node) : null;
+  // In the bar too: why the last press failed (`says`), and the card while its row is not on the first screen (a low
+  // screen). The address is not repeated there (owner, 2026-12-23): it has its own section in the page.
+  function dock(node, card, says) {
+    return node ? append(dockHead(el('div', 'dock'), card, says), node) : null;
   }
 
-  function dockHead(bar, view, card, says) {
-    ui.dockLines = [];
-    dockLine(bar, 'Pay with', card ? [[card]] : null, ui.payRow);
-    dockLine(bar, 'Ship to', ui.shipRow ? shipToShort(view.ship_to) : null, ui.shipRow);
+  function dockHead(bar, card, says) {
+    ui.dockLine = null;
+    if (card && ui.payRow) {
+      var line = el('p', 'dock-line');
+      // The row itself is what is read aloud: this repeats it for the eye.
+      line.setAttribute('aria-hidden', 'true');
+      append(line, el('span', 'dock-line-name', 'Pay with'), document.createTextNode(' '), el('bdi', null, card));
+      ui.dockLine = { line: line, row: ui.payRow, shown: false };
+      bar.appendChild(line);
+    }
     (says || []).forEach(function (node) { append(bar, node); });
     return bar;
   }
 
-  function dockLine(bar, name, values, row) {
-    if (!values || !values.length || !row) return;
-    var line = el('p', 'dock-line');
-    // The row itself is what is read aloud: this repeats it for the eye.
-    line.setAttribute('aria-hidden', 'true');
-    append(line, el('span', 'dock-line-name', name));
-    values.forEach(function (part, i) {
-      part.forEach(function (value, k) {
-        line.appendChild(document.createTextNode(i && !k ? ', ' : ' '));
-        line.appendChild(el('bdi', null, value));
-      });
-    });
-    ui.dockLines.push({ line: line, row: row });
-    bar.appendChild(line);
-  }
-
-  /** The address in one line; every part of it, the name too, when the buyer is asked to check it. */
-  function shipToShort(a) {
-    return (ui.addressNote ? SHIP_TO_LINES : [['line1'], ['city', 'region', 'postal_code']]).map(function (names) {
-      return names.map(function (name) { return a[name]; }).filter(function (value) { return typeof value === 'string' && value; });
-    }).filter(function (part) { return part.length; });
-  }
-
-  // A line of the bar is needed only while its row does not fit on the first screen above the bar. Not measurable: shown.
+  // The card's line is needed only while its row does not fit on the first screen above the bar. Not measurable: shown.
   // Once shown it stays until the page is drawn again or gets another width: a phone's own bars change the height mid-scroll.
-  function fitDockLines(drawn) {
-    var lines = ui.dockLines;
+  function fitDockLine(drawn) {
+    var it = ui.dockLine;
+    if (!it) return;
     var width = window.innerWidth;
     var held = !window.getComputedStyle || window.getComputedStyle(drawn).position !== 'static';
-    lines.forEach(function (it) {
-      it.shown = held && (!it.row.getBoundingClientRect || (it.shown === true && ui.dockWidth === width));
-      it.line.hidden = !it.shown;
-    });
+    var stays = it.shown && ui.dockWidth === width;
     ui.dockWidth = width;
-    if (!held) return;
-    // A line that is shown makes the bar higher, which may cover the other row: looked at again.
-    for (var again = true; again;) {
-      again = false;
-      var room = window.innerHeight - drawn.offsetHeight;
-      lines.forEach(function (it) {
-        if (it.shown || it.row.getBoundingClientRect().bottom + (window.scrollY || 0) <= room) return;
-        it.shown = true;
-        it.line.hidden = false;
-        again = true;
-      });
-    }
+    it.line.hidden = !stays; // measured without it
+    it.shown = held && (stays || !it.row.getBoundingClientRect
+      || it.row.getBoundingClientRect().bottom + (window.scrollY || 0) > window.innerHeight - drawn.offsetHeight);
+    it.line.hidden = !it.shown;
+  }
+
+  /** The buyer is asked to check another address: its row is brought clear of the bar, once, when that address is drawn. */
+  function showChangedAddress() {
+    var n = ui.addressNote;
+    if (!n || !n.seal || n.brought || !ui.shipRow) return;
+    n.brought = true;
+    if (ui.shipRow.scrollIntoView) ui.shipRow.scrollIntoView({ block: 'nearest' });
   }
 
   function fitDock() {
     var root = document.documentElement;
     if (!root || !root.style || !root.style.setProperty) return;
     var drawn = document.querySelector ? document.querySelector('.dock') : null;
-    if (drawn) fitDockLines(drawn);
+    if (drawn) fitDockLine(drawn);
     root.style.setProperty('--dock', (drawn && drawn.offsetHeight ? drawn.offsetHeight : 0) + 'px');
     if (typeof window.ResizeObserver !== 'function' || drawn === ui.dockWatched) return;
     // Its height changes with the width of the page and with an error under the button.
@@ -666,7 +647,8 @@
     var accepted = Boolean(c && c.accepted);
     // Accepted: nothing to press until the next read, so no bar, unless there is something to say (the card was refused).
     var box = el('div', accepted && !says.some(Boolean) ? 'consent' : 'consent dock');
-    dockHead(box, view, opts && opts.card, says);
+    // The card is repeated only beside a button to press.
+    dockHead(box, accepted ? null : opts && opts.card, says);
     if (accepted) {
       append(box, spinner(), el('p', 'waiting-text', offered.step === 'card_binding'
         ? 'Thanks. Getting the secure card page ready…'
@@ -859,13 +841,11 @@
 
   // "Ship to": the name and address the API sends for an approval, each value in its own element (nothing is joined), as
   // text only. Null when the API sends none: the API then offers no approval (screen `address_unavailable`).
-  var SHIP_TO_LINES = [['first_name', 'last_name'], ['line1'], ['line2'], ['city', 'region', 'postal_code'], ['country']];
-
   function shipToBlock(view) {
     var a = view.ship_to;
     if (!a) return null;
     var value = el('dd', 'ship-to');
-    SHIP_TO_LINES.forEach(function (names) {
+    [['first_name', 'last_name'], ['line1'], ['line2'], ['city', 'region', 'postal_code'], ['country']].forEach(function (names) {
       var line = null;
       names.forEach(function (name) {
         if (typeof a[name] !== 'string' || !a[name]) return;
@@ -961,7 +941,7 @@
     if (ui.waitingKind === view.action.kind) {
       append(card, waitingBlock(view, opts.waiting));
     } else {
-      append(card, dock(hosted, view, opts.showCard && cardText(view), [addressSays()]));
+      append(card, dock(hosted, opts.showCard && cardText(view), [addressSays()]));
     }
     if (opts.otherBrowser && !linkExpired()) {
       var other = el('button', 'btn btn-ghost', 'Open in another browser');
@@ -1160,7 +1140,7 @@
       if (!wantsNew && !ui.cardBusy) preOpenHosted('approval', shown);
       submitCardChoice(wantsNew ? { new_card: true } : { handle: current.handle }, shown);
     });
-    card.appendChild(dock(approve, view, named, says));
+    card.appendChild(dock(approve, named, says));
     return card;
   }
 
@@ -2110,6 +2090,7 @@
     append(app, summaryCard(view), stepCard(view), noticeEl(), inAppRow(view));
     footFor(view);
     fitDock();
+    showChangedAddress();
   }
 
   // ---- in an agent's app: "Open in your browser" (a fallback) ---------------------------------------------------

@@ -435,18 +435,8 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .dock > .btn:first-child { margin-top: 0; }
 }
 
-/* In the bar: the card and the address in short, only while their rows are not on the first screen (app.js), and why the
-   last press failed. */
-.dock-line {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  margin: 0 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
+/* In the bar: the card, only while its row is not on the first screen (app.js), and why the last press failed. */
+.dock-line { margin: 0 0 6px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .dock-line[hidden] { display: none; }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
@@ -484,6 +474,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
     padding: 120px 56px;
   }
   /* In a low window the button is still held in view, at the bottom of its own column. */
+  html { scroll-padding-bottom: calc(var(--dock, 0px) + 16px); }
   .dock { position: sticky; bottom: 0; padding-bottom: 12px; background: var(--surface); }
   .hero-cap { display: inline-block; font-size: 13px; padding: 7px 14px; }
   .hero-store { font-size: 18px; }
