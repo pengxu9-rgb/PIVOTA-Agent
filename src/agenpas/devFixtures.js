@@ -40,6 +40,9 @@ const SCENARIOS = Object.freeze({
   // A Mastercard added on the first card page is asked for once more, on another page, after 10 s.
   card_again: { id: 'ap_000000000000000000000012' },
   card_retry: { id: 'ap_000000000000000000000013' },
+  // Which kind of card is about to be added (the backend's `card_networks`): with no card yet, and beside two saved cards.
+  card_kind: { id: 'ap_000000000000000000000014' },
+  card_kind_saved: { id: 'ap_000000000000000000000015' },
 });
 
 // shop_pay: when each link tapped Pay (dev memory only).
@@ -274,6 +277,19 @@ function fixturePurchase(claims, { now, accepted } = {}) {
       body.detail.last_error_code = 'vic_authorization_declined';
       return body;
     }
+    case 'card_kind': {
+      const agreed = accepted instanceof Map ? accepted.get('card_binding') : undefined;
+      if (!agreed) {
+        return base(id, 'needs_payment_method', {
+          card_networks: ['visa', 'mastercard'], consent: fixtureConsentBlock('card_binding', false, nowMs),
+          next_action: { kind: 'card_binding', expires_at: action('card_binding', claims.iat).expires_at, consent_required: true },
+        });
+      }
+      const state = step(Math.max(0, (nowMs - agreed) / 1000), [[0, 'needs_payment_method'], [20, 'completed']]);
+      if (state === 'completed') return base(id, state, { order_reference: '#1014', poll_after_seconds: null });
+      const only = accepted.get('card_network') === 'mastercard' ? { card_page_network: 'mastercard' } : {};
+      return base(id, state, { next_action: action('card_binding', claims.iat), consent: fixtureConsentBlock('card_binding', true, nowMs), ...only });
+    }
     case 'browser_memory':
       if (!(accepted instanceof Map) || !accepted.has('card_binding')) {
         return base(id, 'needs_payment_method', {
@@ -282,6 +298,7 @@ function fixturePurchase(claims, { now, accepted } = {}) {
         });
       }
       // falls through
+    case 'card_kind_saved':
     case 'card_choice': {
       const confirmed = cardConfirmed.get(addressKey(claims));
       const steps = accepted instanceof Map ? accepted : new Map();
@@ -292,6 +309,7 @@ function fixturePurchase(claims, { now, accepted } = {}) {
         return base(id, 'locking', {
           ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}),
           consent: { ...fixtureConsentBlock('approval', steps.has('approval'), nowMs), also: 'card_binding' },
+          ...(name === 'card_kind_saved' ? { card_networks: ['visa', 'mastercard'] } : {}),
           card_choice: {
             confirmed: false,
             ...(back && back.times >= FIXTURE_NEW_CARDS_MAX ? { new_card_spent: true } : {}),
@@ -431,7 +449,7 @@ function createFixtures({ now } = {}) {
       },
       // Same answers as the backend's card-choice write: the same card again is fine, another one is closed.
       async submitCardChoice(claims, handle) {
-        if (!['card_choice', 'browser_memory'].includes(scenarioForId(claims && claims.purchaseId))) return { kind: 'closed', code: 'card_choice_closed' };
+        if (!['card_choice', 'browser_memory', 'card_kind_saved'].includes(scenarioForId(claims && claims.purchaseId))) return { kind: 'closed', code: 'card_choice_closed' };
         // As the backend's gate: no card before the approval step's consent (nothing kept).
         if (!acceptedFor(claims).has('approval')) return { kind: 'consent_required' };
         const object = handle && typeof handle === 'object';
@@ -488,6 +506,7 @@ function createFixtures({ now } = {}) {
         if (!steps.has(consent.step)) {
           steps.set(consent.step, clock());
           if (consent.also) steps.set(consent.also, clock());
+          if (consent.card_network) steps.set('card_network', consent.card_network);
           if (consent.browser_buyer) steps.set('browser', consent.browser_buyer);
         }
         return { kind: 'recorded', ...(consent.browser_buyer && steps.get('browser') === consent.browser_buyer ? { linked: true } : {}) };

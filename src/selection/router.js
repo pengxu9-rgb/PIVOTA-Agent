@@ -62,6 +62,7 @@ const config = require('./config');
 const { KIND, TRANSFER_SECONDS, SELECTION_ID_RE, mintSelectionToken, verifySelectionToken } = require('./token');
 const { SelectionUnavailable, shopifyOptions } = require('./productOptions');
 const { createCurrencyMemo } = require('./shownCurrency');
+const { pack, sendPacked } = require('../agenpas/packedAsset');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 const API_PATH_RE = /^\/agenpaz\/api\/s\/(sel_[0-9a-f]{24})$/;
@@ -673,12 +674,12 @@ function createSelectionRouter(deps = {}) {
     const env = envOf();
     if (!served(req, env)) return next();
     const name = req.params[0];
-    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, fs.readFileSync(path.join(ASSET_DIR, n))]));
+    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, pack(fs.readFileSync(path.join(ASSET_DIR, n)))]));
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Content-Type', ASSETS[name]);
-    return res.status(200).send(assets[name]);
+    return sendPacked(req, res, assets[name]);
   });
 
   router.post(API_PATH_RE, async (req, res, next) => {

@@ -8,8 +8,9 @@
  * - There is NO card input anywhere: the card is typed only on the payment partner's hosted page, which opens in a
  *   popup (desktop) or a new tab / this tab (mobile and in-app webviews), because it cannot be framed. When the
  *   server says `open_mode: "embed"` (AGENPAS_EMBED_HOSTED_PAGES) it is framed instead.
- * - Polls at the server's poll_after_seconds (2..15 s), backs off on errors, stops when the purchase is final or
- *   the link has expired, and polls at once when the buyer comes back to this tab or closes the popup.
+ * - Polls every second for the first moments after anything happened here (the page opened, a press, the buyer back from the
+ *   secure page, a new step), every 2 s for the minutes after, then at the server's poll_after_seconds (2..15 s); backs off
+ *   on errors, stops when the purchase is final or the link has expired ("polling", below).
  * - CONSENT (only when the API sends `consent`, i.e. AGENPAS_CONSENT_ENABLED is on and the backend asks for it): before
  *   the card or approval step, links to the terms and the privacy notice, an UNCHECKED checkbox and
  *   "Agree and continue" (disabled until checked, and for a few seconds after the offer is first shown). The click
@@ -41,6 +42,8 @@
   // for this purchase. Kept with the token, sent only in the `X-Agenpas-Browser` header.
   var HANDOVER_KEY = 'agenpas:b:' + (match ? match[1] : '');
   var HANDOVER_RE = /^[A-Za-z0-9_-]{43}$/;
+  // The secure page this tab last sent the buyer to (`pageMark`: its step and a check number, never its address).
+  var OPENED_KEY = 'agenpas:o:' + (match ? match[1] : '');
   var handover = '';
   var token = readToken();
 
@@ -81,7 +84,9 @@
   }
 
   function forgetToken() {
-    try { window.sessionStorage.removeItem(TOKEN_KEY); window.sessionStorage.removeItem(HANDOVER_KEY); } catch (e) { /* ignore */ }
+    try {
+      [TOKEN_KEY, HANDOVER_KEY, OPENED_KEY].forEach(function (key) { window.sessionStorage.removeItem(key); });
+    } catch (e) { /* ignore */ }
   }
 
   // The cookies of this origin (the Shop session, the remembered browser) go with the reads and writes that can need them:
@@ -95,6 +100,13 @@
     // The buyer tapped "Don't remember" / "Not you?" beside the card step's terms.
     forgetBrowser: false,
     waitingKind: null,
+    // When the buyer came back from the secure page, or said they had finished there; the line that then says so; and the page
+    // they were on when this tab last held this one ("back from the secure page", below).
+    backAt: 0,
+    waitingLine: null,
+    openedBefore: readOpened(),
+    // The kind of card picked on the card step (no saved card), as in the list: 'new:<network>'.
+    kindDraft: null,
     cardAgainUrl: null,
     lastScreen: null,
     popup: null,
@@ -103,9 +115,13 @@
     popupKind: null,
     // The URL loaded into that popup: a re-issued session (same kind, new URL) is loaded, the same one only focused.
     popupUrl: null,
+    // The card page open in it is one that takes only one kind of card: it is the buyer's until they press here (popupIsTheirs).
+    popupKept: false,
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
+    // The buyer approved while adding a new card: {shown, total}, the address and the total they had on the page.
+    approveNext: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
     // The one drawn when the card list opened: the list has no address on it, and a new card can be asked for from there.
@@ -122,7 +138,12 @@
     errors: 0,
     stopped: false,
     lastPollAt: 0,
-    inFlight: false,
+    // When something last happened that the next step may follow in seconds ("polling", below), and when the open popup opened.
+    movedAt: 0,
+    popupAt: 0,
+    // The read under way: { at, timer, over, abort }. And how many of the buyer's presses are (`press`): no read then.
+    reading: null,
+    pressing: 0,
     noticeEl: null,
     lastJson: null,
     // The address form: what the buyer typed (kept across re-renders, in memory only, never stored), field errors
@@ -142,8 +163,10 @@
     addressSentBack: false,
     addressSentBackCount: 0,
     addressNotRequestedCount: 0,
-    // Reads that still show the form (and no terms) while sent back: after ADDRESS_SENT_BACK_MAX_READS, closed.
+    // Reads that still show the form (and no terms) while sent back, and when the first one was: after
+    // ADDRESS_SENT_BACK_MAX_READS over STUCK_AFTER_MS, closed.
     addressSentBackReads: 0,
+    addressSentBackAt: 0,
     addressClosed: false,
     // The consent offer on screen: { step, offer, shownAt, checked, posting, accepted, error, retryAt, button }.
     consent: null,
@@ -162,9 +185,6 @@
     // The radio that had the keyboard before a re-render (a handle): it gets the focus back.
     cardFocus: null,
     addressFocus: null,
-    // When the last card-choice POST was sent (ms): a poll that started before it answers with an older view, which is
-    // dropped (it would show the unconfirmed choice again after the confirmation).
-    cardPostAt: 0,
     // "Use a saved card", on the step that waits for a new one: a POST in flight or waiting to be sent again, how often it was,
     // its message; that the page is on its way back to the list; and that the new card turned out to be added already.
     savedBusy: false,
@@ -545,8 +565,66 @@
     return frame;
   }
 
+  // ---- back from the secure page --------------------------------------------------------------------------------
+  //
+  // The purchase hears of the new card or the approval a few seconds after the buyer has finished. Until then this page must
+  // not look as if they had done nothing: "Waiting for your approval" reads as "it did not work", and the step's own button as
+  // "do it again". So for the first moments after they come back the page says that it is CHECKING; then it waits as before.
+  // On a phone the secure page often takes this page's place, and coming back loads this one afresh: it finds in the tab's own
+  // storage that the buyer was sent to this very page, and waits for them instead of offering the step again.
+  var CHECKING_FOR_MS = 15 * 1000;
+
+  function readOpened() {
+    try { return (match && window.sessionStorage.getItem(OPENED_KEY)) || ''; } catch (e) { return ''; }
+  }
+
+  /** Tells one secure page from another. Not its address, which opens it. */
+  function pageMark(action) {
+    var n = 0;
+    for (var i = 0; i < action.url.length; i += 1) n = (n * 31 + action.url.charCodeAt(i)) % 4294967291;
+    return action.kind + ' ' + n;
+  }
+
+  /** The buyer is on this secure page from now on. */
+  function sentTo(action) {
+    ui.waitingKind = action.kind;
+    ui.backAt = 0;
+    try { window.sessionStorage.setItem(OPENED_KEY, pageMark(action)); } catch (e) { /* storage blocked: this page's life only */ }
+  }
+
+  /** The buyer is back. `said`: they pressed "I've finished", whatever window is still open. */
+  function checking(said) {
+    if (!ui.waitingKind || (!said && ui.popup && !windowClosed(ui.popup))) return;
+    ui.backAt = Date.now();
+    tellWaiting();
+  }
+
+  /** The first step this page draws, loaded afresh: the one the buyer was sent to from here before. */
+  function backFromBefore(view) {
+    if (!ui.openedBefore || !view.action) return;
+    if (view.action.open_mode !== 'embed' && isHttps(view.action.url) && pageMark(view.action) === ui.openedBefore) {
+      ui.waitingKind = view.action.kind;
+      ui.backAt = Date.now();
+    }
+    ui.openedBefore = '';
+  }
+
   function waitingBlock(text) {
     return append(el('div', 'waiting'), spinner(), el('p', 'waiting-text', text));
+  }
+
+  /** The secure page is open, or was: `opts.waiting`, or `opts.checking` while the buyer has just come back from it. */
+  function secureBlock(opts) {
+    ui.waitingLine = { node: el('p', 'waiting-text'), waiting: opts.waiting, checking: opts.checking };
+    ui.waitingLine.node.setAttribute('role', 'status');
+    tellWaiting();
+    return append(el('div', 'waiting'), spinner(), ui.waitingLine.node);
+  }
+
+  function tellWaiting() {
+    var line = ui.waitingLine;
+    var text = line && (within(CHECKING_FOR_MS, ui.backAt) ? line.checking : line.waiting);
+    if (line && line.node.textContent !== text) line.node.textContent = text;
   }
 
   // While the secure page is open, what the buyer can do here is in the bar like every step's button.
@@ -555,7 +633,7 @@
     if (again) again.className = 'btn btn-secondary';
     var check = el('button', 'btn btn-ghost', "I've finished — check now");
     check.type = 'button';
-    check.addEventListener('click', function () { pollNow(); });
+    check.addEventListener('click', function () { checking(true); pollNow(); });
     return again ? append(dock(again), check) : dock(check);
   }
 
@@ -573,7 +651,7 @@
 
   function consentReady() {
     var c = ui.consent;
-    return Boolean(c && c.checked && !c.posting && !c.accepted && Date.now() >= c.shownAt + c.dwellMs
+    return Boolean(c && c.checked && !(c.needsPick && !c.network) && !c.posting && !c.accepted && Date.now() >= c.shownAt + c.dwellMs
       && Date.now() >= (c.retryAt || 0));
   }
 
@@ -645,10 +723,10 @@
       scheduleConsentCheck();
       return;
     }
-    // Recorded, yet the step is still offered after a few reads: let the buyer agree again rather than wait forever.
+    // Recorded, yet the step is still offered after a few reads and a while: let the buyer agree again rather than wait forever.
     if (c.accepted) {
       c.waited += 1;
-      if (c.waited >= 3) adoptLatestOffer(c, 'Please agree once more to continue.');
+      if (c.waited >= 3 && !within(STUCK_AFTER_MS, c.acceptedAt)) adoptLatestOffer(c, 'Please agree once more to continue.');
     }
   }
 
@@ -681,6 +759,11 @@
     if (c && !accepted && !c.posting && (c.also || null) !== also) {
       c.also = also;
       c.checked = false;
+    }
+    // The kind of card picked on the page (`opts.kind`), sent with the card step's terms; not ready while one is still to pick.
+    if (c && !c.posting) {
+      c.network = (opts && opts.kind) || null;
+      c.needsPick = Boolean(opts && opts.needsPick);
     }
     // Accepted: nothing to press until the next read, so no bar, unless there is something to say (the card was refused).
     var box = el('div', accepted && !says.some(Boolean) ? 'consent' : 'consent dock');
@@ -772,26 +855,23 @@
     c.posting = true;
     c.error = null;
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/consent', {
+    press('/consent', {
       method: 'POST',
       headers: writeHeaders(shown),
       body: JSON.stringify(ui.view && ui.view.browser_memory && c.step === 'card_binding'
-        ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, remember: !ui.forgetBrowser }
+        ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, remember: !ui.forgetBrowser,
+          card_network: c.network || undefined }
         : c.also ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, also: c.also }
-          : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
+          : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at,
+            card_network: (c.step === 'card_binding' && c.network) || undefined }),
       cache: 'no-store',
       credentials: ui.view && ui.view.browser_memory && c.step === 'card_binding' ? 'same-origin' : 'omit',
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (body) {
-        var header = function (name) { return res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null; };
-        return { status: res.status, body: body, retryAfter: header('Retry-After'), guard: header('X-Agenpas-Guard') };
-      });
     }).then(function (r) {
       if (ui.consent !== c) return;
       if (r.status === 200) {
         c.posting = false;
         c.accepted = true;
+        c.acceptedAt = Date.now();
         if (c.step === 'shipping_address') {
           ui.addressConsentNote = null;
           ui.addressSentBack = false;
@@ -926,7 +1006,6 @@
   function addressChanged(drawn) {
     ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: drawn || ui.shipToDrawn, seal: null };
     ui.cardPickerOpen = false; // the address to check is on the page behind the list
-    ui.cardPostAt = Date.now(); // a read asked before this is older than what the write saw
   }
 
   /** The note ends with its screen and with its address (or when the address is the one that was drawn after all). True: it ended. */
@@ -949,7 +1028,7 @@
   function actionCard(view, opts) {
     var card = el('section', 'card step');
     append(card, el('h1', null, opts.title));
-    append(card, el('p', 'muted', opts.body));
+    if (opts.body) append(card, el('p', 'muted', opts.body));
     if (opts.more) append(card, el('p', 'muted', opts.more));
     if (opts.note) append(card, el('p', 'fine', opts.note));
     if (opts.showCard && cardText(view)) {
@@ -966,7 +1045,7 @@
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
         && (view.browser_memory !== 'known' || ui.forgetBrowser)
-        ? { onTap: function () { preOpenHosted('card_binding', null); } } : { card: opts.showCard && cardText(view) }));
+        ? firstCardTerms(view, card) : { card: opts.showCard && cardText(view) }));
       return card;
     }
     var hosted = view.action && view.action.open_mode !== 'embed' && ui.waitingKind !== view.action.kind
@@ -984,7 +1063,7 @@
       return card;
     }
     if (ui.waitingKind === view.action.kind) {
-      append(card, waitingBlock(opts.waiting), waitingBar(view));
+      append(card, secureBlock(opts), waitingBar(view));
     } else {
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays(), opts.showCard ? cardAddedLine() : null]));
     }
@@ -1000,9 +1079,10 @@
   // ---- the card choice ------------------------------------------------------------------------------------------
 
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  // A stale answer while the worker holds the purchase lasts a moment: the page sends the same card again, twice at most.
-  var CARD_CHOICE_RETRIES = 2;
-  var CARD_CHOICE_RETRY_MS = 1500;
+  // The backend's worker looks at a purchase for a moment at a time, and a write that comes just then is refused (as stale or
+  // busy): the page sends the same again after each of these waits in turn. The card and the address three times at most.
+  var BUSY_WAITS_MS = [700, 1000, 1500, 2000, 2000, 2000];
+  var CARD_CHOICE_RETRIES = 3;
 
   function cardLabel(card) {
     return card.label + (card.last4 ? ' ending ' + card.last4 : '');
@@ -1029,15 +1109,67 @@
   // without saying so.
   // "Add a new card" in the picker: a pick of its own (never a card handle, which is 24 hex).
   var NEW_CARD = 'new';
+  // Where the partner has a card page of its own for one kind (`view.card_networks`), the list has a line for each kind, picked as
+  // 'new:<network>'. Without it: the one line "Add a new card". A partner whose page takes them all sends none (one line again).
+  function isNewCard(pick) { return typeof pick === 'string' && (pick === NEW_CARD || pick.indexOf(NEW_CARD + ':') === 0); }
+  function kindOf(pick) { return isNewCard(pick) && pick !== NEW_CARD ? pick.slice(NEW_CARD.length + 1) : null; }
+  function newCardOptions(view) {
+    var kinds = view.card_networks || [];
+    if (!kinds.length) return [{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }];
+    return kinds.map(function (k) {
+      return { handle: NEW_CARD + ':' + k.network, label: 'Add ' + (/^[AEIOU]/.test(k.label) ? 'an ' : 'a ') + k.label, last4: null, added_on: null };
+    });
+  }
+  function newCardRequest(pick) { return kindOf(pick) ? { new_card: true, card_network: kindOf(pick) } : { new_card: true }; }
+  /** One line of the card list. */
+  function cardOption(c, picked, disabled, onPick) {
+    var option = el('label', picked ? 'card-option selected' : 'card-option');
+    var radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'card';
+    radio.value = c.handle;
+    radio.checked = picked;
+    radio.disabled = disabled;
+    radio.addEventListener('change', function () { ui.cardFocus = c.handle; onPick(c.handle); render(); });
+    if (ui.cardFocus === c.handle) {
+      ui.cardFocus = null;
+      setTimeout(function () { radio.focus(); }, 0);
+    }
+    var text = el('span', 'card-option-text');
+    append(text, el('span', 'card-option-label', isNewCard(c.handle) ? c.label : cardLabel(c)));
+    var added = isNewCard(c.handle) ? "On our payment partner's secure page" : cardAdded(c);
+    if (added) append(text, el('span', 'fine', added));
+    return append(option, radio, text);
+  }
+  /** The card step of a buyer with no saved card: the same list, of kinds only, when there is more than one to pick. */
+  function firstCardTerms(view, card) {
+    var opts = { onTap: function () { preOpenHosted('card_binding', null); } };
+    var options = view.card_networks ? newCardOptions(view) : [];
+    if (!options.length) return opts;
+    var pick = options.length === 1 ? options[0].handle : options.some(function (o) { return o.handle === ui.kindDraft; }) ? ui.kindDraft : null;
+    if (options.length > 1) {
+      var box = el('fieldset', 'card-picker');
+      box.setAttribute('aria-label', 'Choose a card');
+      var asking = Boolean(ui.consent && (ui.consent.posting || ui.consent.accepted));
+      options.forEach(function (o) { box.appendChild(cardOption(o, o.handle === pick, asking, function (h) { ui.kindDraft = h; })); });
+      card.appendChild(box);
+    }
+    opts.label = 'Agree and add card';
+    opts.sending = 'Adding…';
+    opts.kind = kindOf(pick);
+    opts.needsPick = true;
+    return opts;
+  }
   var CARD_PAGE_SOON = 'Getting the secure card page ready…';
 
   /** The terms of a new card, wherever it is asked for: when the backend takes one agreement for both steps, that one, and
    * (desktop) the card page's window opens on this tap: there is no later one of its own to open it. */
   function newCardTerms(view, opts) {
-    opts.label = 'Agree and add card';
+    opts.label = opts.label || 'Agree and add card';
     opts.sending = 'Adding…';
     opts.thanks = CARD_PAGE_SOON;
-    opts.then = function (shown) { submitCardChoice({ new_card: true }, shown); };
+    var pick = opts.pick;
+    opts.then = function (shown) { submitCardChoice(newCardRequest(pick), shown); };
     if (view.consent.also === 'card_binding') {
       opts.also = view.consent.also;
       opts.onTap = function () { if (!ui.cardBusy) preOpenHosted('card_binding', null, true); };
@@ -1045,52 +1177,65 @@
     return consentBlock(view, opts);
   }
 
-  function forgetVanishedPick(choice) {
+  function forgetVanishedPick(choice, view) {
     if (choice.confirmed) return;
     if (choice.new_card_spent) {
-      if (ui.cardDraft === NEW_CARD) ui.cardDraft = null;
-      if (ui.cardPickerDraft === NEW_CARD) ui.cardPickerDraft = null;
+      if (isNewCard(ui.cardDraft)) ui.cardDraft = null;
+      if (isNewCard(ui.cardPickerDraft)) ui.cardPickerDraft = null;
     }
-    if (ui.cardDraft && ui.cardDraft !== NEW_CARD && !hasCard(choice, ui.cardDraft)) {
+    // A kind that is not on the list any more (or "a new card" where the kinds are listed now) is picked again.
+    var listed = function (pick) { return newCardOptions(view).some(function (o) { return o.handle === pick; }); };
+    if (kindOf(ui.cardDraft) && !listed(ui.cardDraft)) ui.cardDraft = null;
+    if (isNewCard(ui.cardPickerDraft) && !listed(ui.cardPickerDraft)) ui.cardPickerDraft = null;
+    if (ui.cardDraft && !isNewCard(ui.cardDraft) && !hasCard(choice, ui.cardDraft)) {
       ui.cardDraft = null;
       ui.cardMessage = 'Your saved cards changed. Check the card, then approve again.';
     }
-    if (ui.cardPickerDraft && ui.cardPickerDraft !== NEW_CARD && !hasCard(choice, ui.cardPickerDraft)) ui.cardPickerDraft = null;
+    if (ui.cardPickerDraft && !isNewCard(ui.cardPickerDraft) && !hasCard(choice, ui.cardPickerDraft)) ui.cardPickerDraft = null;
   }
 
   function cardPicker(view, choice, current) {
     var box = el('fieldset', 'card-picker');
     box.setAttribute('aria-labelledby', 'agenpas-choose-card');
     // Null when only cards added after the buyer came back here are left: they pick one, none is ticked for them.
-    var draft = ui.cardPickerDraft || (ui.cardDraft === NEW_CARD ? NEW_CARD : current ? current.handle : null);
-    var options = choice.new_card_spent ? choice.cards
-      : choice.cards.concat([{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }]);
+    var draft = ui.cardPickerDraft || (isNewCard(ui.cardDraft) ? ui.cardDraft : current ? current.handle : null);
+    var options = choice.new_card_spent ? choice.cards : choice.cards.concat(newCardOptions(view));
     // Nothing is picked while a new card is being asked for. The way back is on the step that waits for it (savedCardRow).
     var asking = ui.cardBusy || Boolean(ui.consent && (ui.consent.posting || ui.consent.accepted) && choice.consent_pending);
     options.forEach(function (c) {
-      var on = c.handle === draft;
-      var option = el('label', on ? 'card-option selected' : 'card-option');
-      var radio = el('input');
-      radio.type = 'radio';
-      radio.name = 'card';
-      radio.value = c.handle;
-      radio.checked = on;
-      radio.disabled = asking;
-      radio.addEventListener('change', function () { ui.cardMessage = null; ui.cardPickerDraft = c.handle; ui.cardFocus = c.handle; render(); });
-      if (ui.cardFocus === c.handle) {
-        ui.cardFocus = null;
-        setTimeout(function () { radio.focus(); }, 0);
-      }
-      var text = el('span', 'card-option-text');
-      append(text, el('span', 'card-option-label', c.handle === NEW_CARD ? c.label : cardLabel(c)));
-      var added = c.handle === NEW_CARD ? "On our payment partner's secure page" : cardAdded(c);
-      if (added) append(text, el('span', 'fine', added));
-      append(option, radio, text);
-      box.appendChild(option);
+      box.appendChild(cardOption(c, c.handle === draft, asking, function (h) { ui.cardMessage = null; ui.cardPickerDraft = h; }));
     });
     var fine = el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.');
     // A new card goes straight on to the card page, from here (owner, 2026-12-23): never back to the order first. The
     // approval's terms still come before it (the backend ends a purchase that has a new card and no terms accepted).
+    if (view.card_networks && (view.consent || !choice.consent_pending)) {
+      // One step (owner, 2026-12-24): the card picked here, saved or new, is approved with here too.
+      if (ui.shipToSeen === null) append(box, shipToBlock(view));
+      // The amount is on the button that approves it, as on the page without a list, and nowhere else in the bar.
+      var upTo = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
+      var amount = upTo ? ' ' + upTo : '';
+      var note = [ui.cardMessage ? alertLine(ui.cardMessage) : null];
+      var fresh = isNewCard(draft);
+      var picked = fresh ? newCardRequest(draft) : { handle: draft };
+      if (choice.consent_pending) {
+        // With no saved card on the list every pick is a new card: the same terms before the pick as after it, so a tick given
+        // first is kept.
+        return append(box, fine, fresh || !choice.cards.length ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve' + amount,
+          needsPick: draft === null }) : consentBlock(view, {
+          says: note, label: 'Agree and approve' + amount, sending: 'Approving…', needsPick: draft === null,
+          onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
+          then: function (shown) { submitCardChoice(picked, shown); },
+        }));
+      }
+      var go = el('button', 'btn btn-primary', ui.cardBusy ? (fresh ? 'Adding…' : 'Approving…') : 'Approve' + amount);
+      go.type = 'button';
+      go.disabled = ui.cardBusy || draft === null;
+      go.addEventListener('click', function () {
+        if (!fresh && !ui.cardBusy) preOpenHosted('approval', ui.shipToDrawn);
+        submitCardChoice(picked, ui.shipToDrawn);
+      });
+      return append(box, dock(busy(go, ui.cardBusy), null, note), fine);
+    }
     if (draft === NEW_CARD && (view.consent || !choice.consent_pending)) {
       // The list opened on a page that was loaded on the card step: no address was drawn on it before. It is, for this press.
       if (ui.shipToSeen === null) append(box, shipToBlock(view));
@@ -1133,7 +1278,7 @@
       ui.cardPickerOpen = true;
       ui.shipToSeen = ui.shipToDrawn;
       ui.cardMessage = null;
-      ui.cardPickerDraft = ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle;
+      ui.cardPickerDraft = isNewCard(ui.cardDraft) ? ui.cardDraft : current.handle;
       ui.cardFocus = ui.cardPickerDraft;
       render();
       toFirstScreen();
@@ -1143,7 +1288,7 @@
 
   function chooseCardCard(view) {
     var choice = view.card_choice;
-    forgetVanishedPick(choice);
+    forgetVanishedPick(choice, view);
     // A choice still open: whatever an earlier approval on this page did, this one is not confirmed yet.
     if (!choice.confirmed) ui.cardConfirmed = false;
     var current = selectedCard(choice);
@@ -1154,8 +1299,10 @@
       return noticeCard('No card can be used here', "You haven't been charged. Go back to the chat to start again.");
     }
     // Only cards the buyer has not chosen yet: the list, with none of them ticked.
-    if (!current && !addOnly && !choice.confirmed && ui.cardDraft !== NEW_CARD) ui.cardPickerOpen = true;
-    if (addOnly) {
+    if (!current && !addOnly && !choice.confirmed && !isNewCard(ui.cardDraft)) ui.cardPickerOpen = true;
+    // No saved card left and more than one kind to add: the list, of the kinds.
+    if (addOnly && view.card_networks) ui.cardPickerOpen = true;
+    else if (addOnly) {
       ui.cardPickerOpen = false;
       ui.cardDraft = NEW_CARD;
     }
@@ -1165,7 +1312,8 @@
     var card = el('section', 'card step');
     if (ui.cardPickerOpen && !choice.confirmed && choice.new_card !== true) {
       // Changing the card: the cards, and nothing else, on the first screen. The order is back when one is picked.
-      ui.picking = true;
+      // Approved from here: the order and its total stay on the screen, above the cards.
+      ui.picking = !view.card_networks;
       ui.shipToDrawn = ui.shipToSeen;
       var title = el('h1', null, 'Choose a card');
       title.id = 'agenpas-choose-card';
@@ -1259,19 +1407,18 @@
   function submitCardChoice(choice, shown) {
     if (ui.cardBusy) return;
     ui.cardBusy = true;
+    // "Agree and approve" with a new card: its approval page may follow in the card page's window (reconcilePopups).
+    ui.approveNext = choice.new_card === true && ui.view && ui.view.card_networks
+      ? { shown: shown || null, total: ui.view.amounts && ui.view.amounts.quoted_total_minor } : null;
     ui.cardMessage = null;
     ui.addressNote = null;
-    ui.cardPostAt = Date.now();
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
+    press('/card-choice', {
       method: 'POST',
       headers: writeHeaders(shown),
       body: JSON.stringify(choice),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).then(function (r) {
       ui.cardBusy = false;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -1297,10 +1444,14 @@
       }
       if (refusal === 'card_choice_stale' && ui.cardRetries < CARD_CHOICE_RETRIES) {
         // Most often the worker is looking at the purchase this very moment: the same card again, shortly.
-        ui.cardRetries += 1;
         ui.cardBusy = true;
         render();
-        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice, shown); }, CARD_CHOICE_RETRY_MS);
+        setTimeout(function () {
+          if (ui.stopped) return; // a read showed that the purchase, or its link, ended meanwhile
+          ui.cardBusy = false;
+          submitCardChoice(choice, shown);
+        }, BUSY_WAITS_MS[ui.cardRetries]);
+        ui.cardRetries += 1;
         return;
       }
       ui.cardRetries = 0;
@@ -1341,8 +1492,7 @@
   // purchase stays the same one: its price is confirmed again, then the list opens. While the backend's worker holds the
   // purchase (a few seconds) the same request goes again. When the new card was added first, the page says
   // so and goes on to its approval.
-  var SAVED_CARD_RETRIES = 5;
-  var SAVED_CARD_RETRY_MS = 2000;
+  var SAVED_CARD_RETRIES = BUSY_WAITS_MS.length;
 
   /** The last line of the step that waits for the new card, below its button; null on every other step. */
   function savedCardRow(view) {
@@ -1397,15 +1547,12 @@
 
   function sendSavedCard() {
     if (ui.stopped) return;
-    fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
+    press('/card-choice', {
       method: 'POST',
       headers: writeHeaders(null),
       body: JSON.stringify({ saved_card: true }),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
       if (ui.stopped) return; // a read showed the purchase had ended meanwhile
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -1417,7 +1564,6 @@
         ui.cardPickerOpen = true;
         ui.backToCards = true;
         closePendingPopup();
-        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
         ui.view = r.body;
         ui.lastJson = viewKey(r.body);
         render();
@@ -1430,15 +1576,14 @@
       var refusal = r.body && typeof r.body.error === 'string' ? r.body.error : null;
       var again = r.status === 0 || r.status === 503 || (r.status === 409 && refusal === 'purchase_busy');
       if (again && ui.savedRetries < SAVED_CARD_RETRIES) {
+        setTimeout(sendSavedCard, BUSY_WAITS_MS[ui.savedRetries]);
         ui.savedRetries += 1;
-        setTimeout(sendSavedCard, SAVED_CARD_RETRY_MS);
         return;
       }
       if (r.status === 409 && refusal === 'new_card_added') {
         // Said until the order is being placed. The step that waited for it is over: it is not drawn again.
         ui.cardAdded = true;
         ui.cardAddedOn = cardPageOf(ui.view);
-        ui.cardPostAt = Date.now();
         savedCardFailed(null);
       } else if (r.status === 409 && refusal !== 'purchase_busy') savedCardFailed(null); // the purchase moved on: the next read says where to
       else if (r.status === 429) savedCardFailed('Too many tries. Wait a minute, then try again.');
@@ -1797,15 +1942,12 @@
     if (!body) return;
     ui.addressBusy = true;
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/shipping-address', {
+    press('/shipping-address', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).then(function (r) {
       ui.addressBusy = false;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -1894,8 +2036,7 @@
   var SHIP_FORM_FIELDS = { email: 'email', first_name: 'firstName', last_name: 'lastName', line1: 'addressLine1', line2: 'addressLine2',
     city: 'city', region: 'region', postal_code: 'postalCode' };
   var SHIP_FORM_OPTIONAL = ['phone', 'region', 'postalCode'];
-  var SHIP_FORM_RETRIES = 2;
-  var SHIP_FORM_RETRY_MS = 1500;
+  var SHIP_FORM_RETRIES = 3;
 
   function shipChangeButton(view) {
     var change = el('button', 'btn-change', 'Change');
@@ -1953,26 +2094,21 @@
     }
     ui.addressBusy = true;
     render();
-    sendShipForm(form, body, SHIP_FORM_RETRIES);
+    sendShipForm(form, body, 0);
   }
 
-  function sendShipForm(form, body, left) {
+  function sendShipForm(form, body, retries) {
     if (ui.stopped || ui.shipForm !== form) return; // a read showed that the purchase went on meanwhile
-    ui.cardPostAt = Date.now();
-    fetch('/agenpas/api/p/' + match[1] + '/ship-to', {
+    press('/ship-to', {
       method: 'POST',
       headers: writeHeaders(form.seal),
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
       if (ui.stopped || ui.shipForm !== form) return;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         closeShipForm();
-        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
         ui.view = r.body;
         ui.lastJson = viewKey(r.body);
         render();
@@ -1983,9 +2119,9 @@
       }
       if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
       var refusal = r.status === 409 && r.body ? r.body.error : null;
-      if (refusal === 'purchase_busy' && left > 0) {
+      if (refusal === 'purchase_busy' && retries < SHIP_FORM_RETRIES) {
         // The worker is looking at the purchase this very moment: the same again, shortly.
-        setTimeout(function () { sendShipForm(form, body, left - 1); }, SHIP_FORM_RETRY_MS);
+        setTimeout(function () { sendShipForm(form, body, retries + 1); }, BUSY_WAITS_MS[retries]);
         return;
       }
       ui.addressBusy = false;
@@ -2360,6 +2496,7 @@
             note: "You haven't been charged.",
             button: 'Set up my Mastercard',
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         if (view.card_retry) {
@@ -2373,6 +2510,7 @@
             button: 'Add card',
             otherBrowser: true,
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         if (view.browser_memory === 'known' && !ui.forgetBrowser) {
@@ -2381,13 +2519,24 @@
             body: "We'll look for the card you added in this browser. If it isn't there, you can add one.",
             button: 'Add card',
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
+          }));
+        }
+        if (view.card_page_network && view.action) {
+          // The partner's own page does not say it (owner's test, 2026-12-24).
+          return assurance(view, actionCard(view, {
+            title: 'Add your ' + view.card_page_network.label,
+            body: 'The next page takes only a ' + view.card_page_network.label + '.',
+            button: 'Add card',
+            waiting: 'Waiting for your card…',
           }));
         }
         return assurance(view, actionCard(view, {
-          title: 'Add a card',
-          body: "You'll enter it on our payment partner's secure page.",
+          title: view.consent && view.card_networks && view.card_networks.length > 1 ? 'Choose a card' : 'Add a card',
+          body: view.consent && view.card_networks && view.card_networks.length > 1 ? null : "You'll enter it on our payment partner's secure page.",
           button: 'Add card',
           waiting: 'Waiting for your card…',
+          checking: 'Checking your card…',
         }));
       case 'choose_card':
         return pickingCard(view);
@@ -2420,6 +2569,7 @@
           // The card was confirmed on this page with "Approve": this button only opens the secure page.
           button: ui.cardConfirmed ? 'Continue to the secure page' : quoted ? 'Approve ' + quoted : 'Approve',
           waiting: 'Waiting for your approval…',
+          checking: 'Checking your approval…',
           showCard: true,
         }));
       case 'authenticate':
@@ -2428,6 +2578,7 @@
           body: 'Your bank wants to confirm this purchase on its own secure page.',
           button: 'Continue to your bank',
           waiting: 'Waiting for your bank…',
+          checking: 'Checking with your bank…',
         });
       case 'shipping_address':
         return addressCard(view);
@@ -2436,7 +2587,7 @@
       case 'parked':
         return progressCard('Getting things ready…', 'This is taking a little longer than usual. This page updates on its own.');
       case 'placing':
-        return progressCard('Placing your order at ' + m + '…', 'This usually takes under a minute. You can keep this page open.');
+        return progressCard('Placing your order at ' + m + '…', 'This usually takes a minute or two. You can keep this page open, or go back to the chat.');
       case 'done':
         return doneCard(view);
       case 'failed':
@@ -2461,7 +2612,9 @@
     var view = ui.view;
     if (!view) return;
     if (view.screen !== ui.lastScreen) {
+      moved();
       ui.waitingKind = null;
+      ui.backAt = 0;
       ui.lastScreen = view.screen;
       // Forget the previous step, keeping the accepted tap time across placing
       // until a newer review is actually offered.
@@ -2475,10 +2628,12 @@
     // Approved, or over, meanwhile: nothing to change here any more.
     if (ui.shipForm && !view.ship_to_change) closeShipForm();
     cardAskedAgain(view);
+    backFromBefore(view);
     followSavedCard(view);
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
+    ui.waitingLine = null;
     ui.shipToDrawn = null;
     ui.payRow = null;
     ui.shipRow = null;
@@ -2680,9 +2835,10 @@
         ui.popupTimer = null;
         ui.popup = null;
         ui.popupUrl = null;
+        checking();
         pollNow();
       }
-    }, 1000);
+    }, 500);
   }
 
   // ---- popups this page opened --------------------------------------------------------------------------------------
@@ -2733,7 +2889,11 @@
     if (!isDesktop()) return;
     // A partner page is open in our window already (the terms shown again over a live card page): the named open would
     // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
-    if (ui.popup && !windowClosed(ui.popup)) return;
+    // Not the kept window of a card page: this press, for the approval, says that they are done with it.
+    if (ui.popup && !windowClosed(ui.popup)) {
+      if (kind === 'approval' && ui.popupKept) ui.pendingPopup = { kind: kind, win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: shown || null, ahead: ahead === true };
+      return;
+    }
     closePendingPopup();
     var w = null;
     try {
@@ -2766,8 +2926,10 @@
       w.location.href = action.url;
     }
     ui.popup = w;
+    ui.popupAt = Date.now();
     ui.popupKind = action.kind;
     ui.popupUrl = action.url;
+    ui.popupKept = action.kind === 'card_binding' && Boolean(ui.view && ui.view.card_page_network);
     try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
   }
@@ -2797,7 +2959,39 @@
     }
   }
 
+  /** The window of the step before, for the next step's page: nothing here waits for the old one any more. */
+  function takeOverPopup() {
+    var w = ui.popup;
+    if (ui.popupTimer) clearInterval(ui.popupTimer);
+    ui.popup = ui.popupKind = ui.popupUrl = ui.popupTimer = null;
+    ui.popupKept = false;
+    ui.waitingKind = null;
+    ui.backAt = 0;
+    return w;
+  }
+
+  /** The buyer approved the purchase as they added the card: the approval page follows in the window the card page was in, with no
+   * tap here. Only a window they left open, and only for the address and the total they approved: else its button, as ever. */
+  function approvalFollowsCard(view) {
+    var next = ui.approveNext;
+    if (!next || ui.popupKept || !ui.popup || ui.popupKind !== 'card_binding' || windowClosed(ui.popup) || view.terminal
+      || !PENDING_POPUP_SCREENS.approval[view.screen]) return;
+    ui.approveNext = null;
+    ui.pendingPopup = { kind: 'approval', win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: next.shown, ahead: false, total: next.total };
+  }
+
+  /**
+   * The partner's page for ONE kind of card also sets up the card's passkey, in that window. The purchase goes on as soon as the
+   * card counts as added, and nobody has shown yet that this is never before the buyer has finished there. So that window is
+   * not closed and not used for the next page while the purchase goes on: the next step waits for a press here.
+   */
+  function popupIsTheirs(view) {
+    return ui.popupKept && ui.popupKind === 'card_binding' && Boolean(PENDING_POPUP_SCREENS.approval[view.screen]);
+  }
+
   function reconcilePopups(view) {
+    if (ui.popupKind === 'card_binding' && view.card_page_network) ui.popupKept = true; // said by any read while it is open
+    approvalFollowsCard(view);
     var p = ui.pendingPopup;
     if (p) {
       var a = view.action;
@@ -2811,17 +3005,19 @@
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
+      } else if (p.total !== undefined && view.screen === 'approve' && view.amounts.quoted_total_minor !== p.total) {
+        closePendingPopup(); // another total than the one they approved: they see it first
       } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);
-        ui.waitingKind = a.kind;
+        sentTo(a);
         schedule(POLL_MIN);
       } else if (!(PENDING_POPUP_SCREENS[p.kind][view.screen] || (p.ahead && PENDING_POPUP_AHEAD[view.screen])) || (a && a.open_mode === 'embed') || view.terminal) {
         closePendingPopup();
       }
     }
     var over = ui.popupKind && STEP_OVER[ui.popupKind];
-    if (ui.popup && over && over[view.screen]) closeHostedPopup();
+    if (ui.popup && over && over[view.screen] && !popupIsTheirs(view)) closeHostedPopup();
   }
 
   function openHosted(action, ev) {
@@ -2836,7 +3032,7 @@
       // re-issued with a new URL (an expired one) is loaded into the open window below.
       if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
         try { ui.popup.focus(); } catch (e) { /* ignore */ }
-        ui.waitingKind = action.kind;
+        sentTo(action);
         render();
         schedule(POLL_MIN);
         return;
@@ -2851,18 +3047,66 @@
         try { w.opener = null; } catch (e) { /* ignore */ }
         showInPopup(w, action);
       } else {
-        // Popup blocked: go there in this tab. Coming back reloads this page, which picks up where it was.
+        // Popup blocked: go there in this tab. Coming back loads this page afresh, or shows it as it was left.
+        sentTo(action);
+        render();
         window.location.assign(action.url);
         return;
       }
     }
     // Mobile / webview: the link's own target=_blank (or an in-place navigation where a webview ignores it).
-    ui.waitingKind = action.kind;
+    sentTo(action);
     render();
     schedule(POLL_MIN);
   }
 
   // ---- polling -------------------------------------------------------------------------------------------------
+  //
+  // HOW SOON THE PAGE READS AGAIN. Each answer carries the server's pace (5 s while we work on the purchase, 15 s on a step
+  // that is the buyer's), and a buyer who is looking waits out every one of those seconds. So, on a page that is in view:
+  //   every second     for the first moments after something happened that the next step may follow in seconds: the page was
+  //                    opened or come back to, the buyer pressed something, the purchase moved to another step (`moved`);
+  //   every 2 s        for the minutes after, and for as long as a secure page that this page opened may be in use;
+  //   then             at the server's pace, as a tab that nobody sees always does.
+  // Every wait counts from the answer before it, and is never shorter than the server lets two reads be (router.js,
+  // READ_CACHE_MS). A failed read has its own wait, longer each time.
+  var SOON = 1;
+  var SOON_FOR_MS = 20 * 1000;
+  var QUICK_FOR_MS = 3 * 60 * 1000;
+  var POPUP_QUICK_FOR_MS = 10 * 60 * 1000;
+  // A read that got no answer in this time is given up and asked again (a phone that changed networks); one that was under
+  // way when the buyer left, sooner: the browser may have put it to sleep with the page.
+  var READ_GIVE_UP_MS = 10 * 1000;
+  var READ_LEFT_MS = 3 * 1000;
+  // A press of the buyer's (`press`), later than our server answers at its slowest.
+  var PRESS_GIVE_UP_MS = 20 * 1000;
+  // Reads that keep contradicting what the buyer did here: for this long it may be an answer from before it, then it is not.
+  var STUCK_AFTER_MS = 15 * 1000;
+
+  function moved() {
+    ui.movedAt = Date.now();
+  }
+
+  /** Less than `ms` ago. A clock that was set back meanwhile (a phone's) is no "just now". */
+  function within(ms, since) {
+    var age = Date.now() - since;
+    return age >= 0 && age < ms;
+  }
+
+  /** The seconds an answer named, within bounds; 0 when it named none. */
+  function named(seconds) {
+    return Number(seconds) ? Math.min(POLL_MAX, Math.max(POLL_MIN, Number(seconds))) : 0;
+  }
+
+  /** Seconds to the next read after an answer that named the server's own pace. */
+  function pace(served) {
+    var given = named(served) || POLL_MIN;
+    // The buyer is in a window this page opened, or waits in it for the secure page: this page may be hidden behind it.
+    var popup = (ui.popup && within(POPUP_QUICK_FOR_MS, ui.popupAt)) || (ui.pendingPopup && Date.now() < ui.pendingPopup.until);
+    if (document.visibilityState === 'hidden' && !popup) return given;
+    if (within(SOON_FOR_MS, ui.movedAt)) return SOON;
+    return popup || within(QUICK_FOR_MS, ui.movedAt) ? POLL_MIN : given;
+  }
 
   function linkExpired() {
     var exp = ui.view && ui.view.link_expires_at ? Date.parse(ui.view.link_expires_at) : NaN;
@@ -2873,20 +3117,73 @@
     ui.stopped = true;
     if (ui.pollTimer) clearTimeout(ui.pollTimer);
     ui.pollTimer = null;
+    if (ui.reading) giveUp(ui.reading);
+    closePendingPopup(); // no page comes for it any more
   }
 
-  function schedule(seconds) {
+  function pollAfter(seconds) {
     if (ui.stopped) return;
     if (ui.pollTimer) clearTimeout(ui.pollTimer);
-    var s = Math.min(POLL_MAX, Math.max(POLL_MIN, Number(seconds) || POLL_MIN));
-    ui.pollTimer = setTimeout(poll, s * 1000);
+    ui.pollTimer = setTimeout(poll, seconds * 1000);
   }
 
+  function schedule(served) {
+    pollAfter(pace(served));
+  }
+
+  /** The buyer is back, or the network. What failed meanwhile says nothing about now. */
+  function cameBack() {
+    if (ui.errors > 1) setNotice('');
+    ui.errors = 0;
+    pollNow();
+  }
+
+  /** Something happened: the next read is now, or as soon as one may follow the last. */
   function pollNow() {
     if (ui.stopped) return;
-    var since = (Date.now() - ui.lastPollAt) / 1000;
-    if (since >= POLL_MIN) poll();
-    else schedule(POLL_MIN - since);
+    moved();
+    if (ui.reading && !within(READ_LEFT_MS, ui.reading.at)) giveUp(ui.reading);
+    if (within(SOON * 1000, ui.lastPollAt)) pollAfter(SOON - (Date.now() - ui.lastPollAt) / 1000);
+    else poll();
+  }
+
+  function giveUp(read) {
+    clearTimeout(read.timer);
+    read.over = true; // whatever it still brings is not listened to
+    ui.reading = null;
+    if (read.abort) read.abort.abort();
+  }
+
+  /**
+   * Sends one press of the buyer's to the purchase: { status, body, retryAfter, guard }, or a rejection when no answer came.
+   *
+   * NO READ OVERLAPS IT. A read that was under way may have seen the purchase from before the press: drawn after the press's own
+   * answer, it would undo it on the page ("Approve" again, or the address form, empty). So that read is given up, and the next
+   * one waits until the press is answered. A press that gets no answer is given up too: the reads go on, and show if it counted.
+   */
+  function press(path, init) {
+    if (ui.reading) giveUp(ui.reading);
+    ui.pressing += 1;
+    pollAfter(SOON); // whatever becomes of the press, the page goes on reading
+    var abort = typeof AbortController === 'function' ? new AbortController() : null;
+    if (abort) init.signal = abort.signal;
+    init.referrerPolicy = 'no-referrer';
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { end(reject); if (abort) abort.abort(); }, PRESS_GIVE_UP_MS);
+      function end(how, answer) {
+        if (timer === null) return;
+        clearTimeout(timer);
+        timer = null;
+        ui.pressing -= 1;
+        how(answer);
+      }
+      fetch('/agenpas/api/p/' + match[1] + path, init).then(function (res) {
+        var header = function (name) { return res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null; };
+        return res.json().catch(function () { return null; }).then(function (body) {
+          end(resolve, { status: res.status, body: body, retryAfter: header('Retry-After'), guard: header('X-Agenpas-Guard') });
+        });
+      }).catch(function () { end(reject); });
+    });
   }
 
   function showExpired(ttlMinutes) {
@@ -2900,16 +3197,16 @@
   function onError() {
     ui.errors += 1;
     var backoff = Math.min(POLL_MAX, POLL_MIN * Math.pow(2, ui.errors - 1));
-    if (ui.view) {
-      setNotice('Reconnecting…');
-    } else {
-      renderMessage("We can't load your purchase right now", "We'll keep trying. You can leave this page open.");
+    // One lost read is not worth a word: the next one, 2 s later, mostly answers.
+    if (ui.errors > 1) {
+      if (ui.view) setNotice('Reconnecting…');
+      else renderMessage("We can't load your purchase right now", "We'll keep trying. You can leave this page open.");
     }
-    schedule(backoff);
+    pollAfter(backoff);
   }
 
   // The address step across reads. Sent back to the terms but the reads keep showing the form (the backend's read and
-  // write disagree): after a few such reads the step closes ("Go back to the chat") rather than wait forever. A read
+  // write disagree): after a few such reads and a while the step closes ("Go back to the chat") rather than wait forever. A read
   // that shows a NEW form (after one without it) starts the "not requested" count again.
   var ADDRESS_SENT_BACK_MAX_READS = 3;
   function trackAddressStep(body) {
@@ -2917,8 +3214,9 @@
     var hadForm = Boolean(ui.view && ui.view.address_request);
     if (hasForm && !hadForm) ui.addressNotRequestedCount = 0;
     if (ui.addressSentBack && hasForm && !body.consent) {
+      if (!ui.addressSentBackReads) ui.addressSentBackAt = Date.now();
       ui.addressSentBackReads += 1;
-      if (ui.addressSentBackReads >= ADDRESS_SENT_BACK_MAX_READS && !ui.addressClosed) {
+      if (ui.addressSentBackReads >= ADDRESS_SENT_BACK_MAX_READS && !within(STUCK_AFTER_MS, ui.addressSentBackAt) && !ui.addressClosed) {
         ui.addressClosed = true;
         ui.lastJson = null;
       }
@@ -2941,15 +3239,21 @@
   }
 
   function poll() {
-    if (ui.stopped || ui.inFlight) return;
+    if (ui.stopped || ui.reading) return;
     if (linkExpired()) {
       showExpired();
       return;
     }
-    ui.inFlight = true;
+    if (ui.pressing) {
+      pollAfter(SOON);
+      return;
+    }
     ui.lastPollAt = Date.now();
     var startedAt = ui.lastPollAt;
     var acceptedAt = ui.shopAcceptedAt;
+    var read = { at: startedAt, over: false, abort: typeof AbortController === 'function' ? new AbortController() : null };
+    read.timer = setTimeout(function () { giveUp(read); onError(); }, READ_GIVE_UP_MS);
+    ui.reading = read;
     fetch('/agenpas/api/p/' + match[1], {
       method: 'GET',
       headers: Object.assign({ Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
@@ -2957,19 +3261,17 @@
       cache: 'no-store',
       credentials: cookieMode(),
       referrerPolicy: 'no-referrer',
+      signal: read.abort ? read.abort.signal : undefined,
     }).then(function (res) {
       var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
       var sharedAge = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Agenpas-Review-Age-Ms') : null;
       return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after, sharedAge: sharedAge }; });
     }).then(function (r) {
-      ui.inFlight = false;
+      if (read.over) return;
+      clearTimeout(read.timer);
+      ui.reading = null;
       if (ui.stopped) return; // read before the purchase ended here: older than what the page shows
-      ui.lastPollAt = Date.now(); // POLL_MIN counts from the answer: the server then never sees two reads closer than that
-      if (r.status === 200 && r.body && typeof r.body.screen === 'string' && startedAt < ui.cardPostAt) {
-        // Read before the card was confirmed (or refused): older than what the page holds. Read again shortly.
-        schedule(POLL_MIN);
-        return;
-      }
+      ui.lastPollAt = Date.now(); // a wait counts from the answer: the server then never sees two reads closer than that
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         if (ui.shopAcceptedAt !== null && r.body.screen === 'shop_pay_review') {
           // Ignore a poll already in flight on Pay, or a read another instance
@@ -2998,6 +3300,10 @@
         ui.view = r.body;
         ui.lastJson = json;
         if (changed) render();
+        else {
+          tellWaiting();
+          if (ui.pendingPopup && Date.now() > ui.pendingPopup.until) closePendingPopup();
+        }
         setNotice('');
         if (r.body.terminal) {
           // Final: nothing more to fetch, and nothing left for the token to open.
@@ -3023,15 +3329,17 @@
         return;
       }
       if (r.status === 429 && !ui.view && ui.firstWaits < FIRST_WAITS_QUIET) {
-        // Another page of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
+        // Other pages of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
         // after a few of these the buyer is told that the purchase can't be loaded.
         ui.firstWaits += 1;
-        schedule(Number(r.retryAfter) || (r.body && Number(r.body.retry_after_seconds)) || POLL_MIN);
+        pollAfter(named(r.retryAfter) || named(r.body && r.body.retry_after_seconds) || POLL_MIN);
         return;
       }
       onError();
     }).catch(function () {
-      ui.inFlight = false;
+      if (read.over) return;
+      clearTimeout(read.timer);
+      if (ui.reading === read) ui.reading = null;
       if (ui.stopped) return;
       ui.lastPollAt = Date.now();
       onError();
@@ -3039,11 +3347,19 @@
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') pollNow();
+    if (document.visibilityState !== 'visible') return;
+    checking();
+    cameBack();
   });
   window.addEventListener('pageshow', function (ev) {
-    if (ev.persisted) pollNow();
+    if (!ev.persisted) return;
+    checking();
+    cameBack();
   });
+  // The phone has a network again: not at the end of the longest wait.
+  window.addEventListener('online', cameBack);
+  // Any press here, whatever it does: its answer may be a read away.
+  document.addEventListener('click', moved, true);
   // An iPhone draws a button's pressed state (`:active`, app.css) only on a page that listens for touches.
   document.addEventListener('touchstart', function () {}, { passive: true });
 
@@ -3052,5 +3368,6 @@
     renderMessage("This link isn't valid", 'Please open the link exactly as the chat gave it to you, or ask the chat for a new one.');
     return;
   }
+  moved();
   poll();
 }());

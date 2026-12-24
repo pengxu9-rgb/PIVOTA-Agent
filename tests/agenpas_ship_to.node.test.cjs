@@ -420,7 +420,7 @@ test('cache: the name and address are never in it: settled, under load, after a 
     let calls = 0;
     let mode = 'ok';
     const reader = { async read() { calls += 1; if (mode === 'throw') throw new Error('Zqboom'); if (mode === 'down') return { kind: 'unavailable', code: 'x' }; return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
-    const router = createAgenpasRouter({ reader, env, now: () => NOW, readCache: map, dropLater: (fn) => drops.push(fn), limits: { ip: { capacity: 1000 } } });
+    const router = createAgenpasRouter({ reader, env, now: () => NOW, readCache: map, dropLater: (fn) => drops.push(fn), busyWait: async () => {}, limits: { ip: { capacity: 1000 } } });
     const get = () => call(router, { path: `/agenpas/api/p/${AP}` });
     const first = await get();
     assert.deepEqual(first.body.ship_to, env === ENV ? SHOWN : undefined);
@@ -464,14 +464,16 @@ test('cache: with the flag on a kept answer that had an address is never shown: 
   assert.deepEqual([c.status, reads], [200, ['approval']], c.text);
 });
 
-// A purchase with an address to show, its backend reads counted, its clock ours.
-function polled({ env = ENV, read = { ...ASKS['choose card, terms first'], ship_to: RAW }, kind = 'recorded' } = {}) {
-  const w = { clock: NOW, reads: 0, sent: 0, map: new Map(), read };
+// A purchase with an address to show, its backend reads counted, its clock ours. `waited`: how long polls that came too soon
+// were kept; `patient: false`: the clock stands still meanwhile, so each of them is still too soon after it.
+function polled({ env = ENV, read = { ...ASKS['choose card, terms first'], ship_to: RAW }, kind = 'recorded', patient = true } = {}) {
+  const w = { clock: NOW, reads: 0, sent: 0, map: new Map(), read, waited: [] };
   const reader = {
     async read() { w.reads += 1; return { kind: 'accepted', purchase: w.read }; },
     async submitCardChoice() { w.sent += 1; return { kind: 'accepted', purchase: body('locking', { card_choice: { ...CHOICE, confirmed: true, expires_at: null }, ship_to: RAW }) }; },
   };
-  const router = createAgenpasRouter({ reader, consentWriter: { async record() { w.sent += 1; return { kind }; } }, env, now: () => w.clock, readCache: w.map, dropLater: () => {}, limits: { ip: { capacity: 1000 }, token: { capacity: 1000 } } });
+  const busyWait = async (ms) => { w.waited.push(ms); if (patient) w.clock += ms; };
+  const router = createAgenpasRouter({ reader, consentWriter: { async record() { w.sent += 1; return { kind }; } }, env, now: () => w.clock, readCache: w.map, dropLater: () => {}, busyWait, limits: { ip: { capacity: 1000 }, token: { capacity: 1000 } } });
   w.router = router;
   w.get = () => call(router, { path: `/agenpas/api/p/${AP}` });
   w.consent = () => call(router, { method: 'POST', path: `/agenpas/api/p/${AP}/consent`, payload: { step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at } });
@@ -479,56 +481,92 @@ function polled({ env = ENV, read = { ...ASKS['choose card, terms first'], ship_
   return w;
 }
 
-test('bound: at most one address read per purchase per 2 s for polls; a faster ask is 429 with a Retry-After and no body of the buyer\'s', async () => {
-  const w = polled();
+test('bound: at most one address read per purchase per second for polls: a faster ask waits out the second, then gets a read of its own', async () => {
+  for (const at of [1, 500, 999]) {
+    const w = polled();
+    assert.equal((await w.get()).status, 200);
+    w.clock = NOW + at;
+    const r = await w.get();
+    assert.deepEqual([r.status, r.body.ship_to, w.waited, w.reads], [200, SHOWN, [1005 - at], 2]);
+    assert.equal(/Zq|ship_to/.test(await cached(w.map)), false);
+  }
+});
+
+test('bound: a poll that is still too soon after that one wait is 429 with a Retry-After and no body of the buyer\'s', async () => {
+  const w = polled({ patient: false });
   assert.equal((await w.get()).status, 200);
-  for (const at of [1, 500, 1999]) {
+  for (const at of [1, 500, 999]) {
     w.clock = NOW + at;
     const r = await w.get();
     assert.deepEqual([r.status, r.body.error, r.headers['retry-after']], [429, 'rate_limited', '2'], String(at));
     assert.equal(/Zq|ship_to/.test(r.text), false);
   }
-  assert.equal(w.reads, 1);
-  w.clock = NOW + 2000;
+  assert.deepEqual([w.reads, w.waited.length], [1, 3]);
+  w.clock = NOW + 1000;
   assert.equal((await w.get()).status, 200);
-  assert.equal(w.reads, 2);
+  assert.deepEqual([w.reads, w.waited.length], [2, 3], 'a second after it: at once');
   assert.equal(/Zq|ship_to/.test(await cached(w.map)), false);
 });
 
-test('bound: two tabs on one link share it: however they interleave, one read per 2 s', async () => {
-  const w = polled();
+test('bound: a script that asks ten times a second gets one read a second', async () => {
+  const w = polled({ patient: false });
   let served = 0;
-  for (let ms = 0; ms < 60000; ms += 100) { // two tabs, 100 ms apart, each as fast as the route lets it
+  for (let ms = 0; ms < 60000; ms += 100) {
     w.clock = NOW + ms;
     if ((await w.get()).status === 200) served += 1;
   }
-  assert.deepEqual([w.reads, served], [30, 30]);
+  assert.deepEqual([w.reads, served], [60, 60]);
 });
 
-test('bound: a page that waits 2 s after each answer never meets it, for the whole life of a link, through both POSTs', async () => {
+test('bound: two pages of one link, each a second after its own answer, share it: every ask is answered, one read a second', async () => {
+  const starts = [];
+  const from = Date.now();
+  const clock = () => NOW + (Date.now() - from); // real time, on the fixtures' day
+  const reader = { async read() { starts.push(clock()); await new Promise((ok) => { setTimeout(ok, 60); }); return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
+  const router = createAgenpasRouter({ reader, env: ENV, now: clock, limits: { ip: { capacity: 1000 } } });
+  const openPage = async (after) => {
+    const seen = [];
+    await new Promise((ok) => { setTimeout(ok, after); });
+    while (Date.now() - from < 4000) {
+      const r = await call(router, { path: `/agenpas/api/p/${AP}` });
+      seen.push([r.status, Boolean(r.body.ship_to)]);
+      await new Promise((ok) => { setTimeout(ok, 1000); });
+    }
+    return seen;
+  };
+  const pages = await Promise.all([openPage(0), openPage(400)]);
+  for (const seen of pages) {
+    assert.ok(seen.length >= 2, String(seen.length));
+    for (const one of seen) assert.deepEqual(one, [200, true]);
+  }
+  assert.ok(starts.slice(1).every((t, i) => t - starts[i] >= 1000), starts.map((t) => t - NOW).join());
+});
+
+test('bound: a page that waits 1 s after each answer never meets it, through both POSTs', async () => {
   for (const kind of ['recorded', 'stale', 'too_soon', 'refused', 'unavailable']) {
     const w = polled({ kind });
     let polls = 0;
     const poll = async () => { polls += 1; const r = await w.get(); assert.equal(r.status, 200, `${kind} at ${w.clock - NOW}`); };
     await poll();
-    w.clock += 2000;
-    await poll();
-    // Agree, 1 s after an answer; the page then asks no sooner than 2 s after that answer.
     w.clock += 1000;
+    await poll();
+    // Agree, 0.4 s after an answer; the page then asks no sooner than 1 s after that answer.
+    w.clock += 400;
     const c = await w.consent();
     assert.notEqual(c.status, 429, kind);
     assert.equal(w.sent, 1);
-    w.clock += 1000;
+    w.clock += 600;
     await poll();
     w.read = { ...ASKS['choose card, terms accepted'], ship_to: RAW };
-    w.clock += 2000;
+    w.clock += 1000;
     await poll();
-    w.clock += 1500;
+    w.clock += 700;
     assert.equal((await w.card()).status, 200);
-    w.clock += 500;
+    w.clock += 300;
     await poll();
-    for (let i = 0; i < 880; i += 1) { w.clock += 2000; await poll(); }
+    for (let i = 0; i < 880; i += 1) { w.clock += 1000; await poll(); }
     assert.ok(w.reads >= polls && w.reads <= polls + 2);
+    assert.deepEqual(w.waited, []);
   }
 });
 
@@ -538,11 +576,11 @@ test('bound: a POST\'s read delays no poll, and a poll delays no POST', async ()
   w.clock += 10;
   assert.equal((await w.consent()).status, 200);
   assert.equal((await w.get()).status, 200); // recorded: the next poll reads afresh, at once
-  const stale = polled({ kind: 'stale' });
+  const stale = polled({ kind: 'stale', patient: false });
   await stale.get();
-  stale.clock += 1990;
+  stale.clock += 990;
   assert.equal((await stale.consent()).status, 409);
-  assert.equal((await stale.get()).status, 429); // the first poll's 2 s are not up, whatever the POST read
+  assert.equal((await stale.get()).status, 429); // the first poll's second is not up, whatever the POST read
   stale.clock += 10;
   assert.equal((await stale.get()).status, 200);
 });
@@ -553,16 +591,17 @@ test('bound: counted from the read\'s start: a slow read does not push the next 
   let release;
   let gate = new Promise((ok) => { release = ok; });
   const reader = { async read() { calls += 1; await gate; return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
-  const router = createAgenpasRouter({ reader, env: ENV, now: () => clock, dropLater: () => {}, limits: { ip: { capacity: 1000 } } });
+  const waited = [];
+  const router = createAgenpasRouter({ reader, env: ENV, now: () => clock, dropLater: () => {}, busyWait: async (ms) => { waited.push(ms); }, limits: { ip: { capacity: 1000 } } });
   const first = call(router, { path: `/agenpas/api/p/${AP}` });
   await new Promise((ok) => setTimeout(ok, 100));
-  clock += 1500; // it took 1.5 s
+  clock += 800; // it took 0.8 s
   release();
   assert.equal((await first).status, 200);
   gate = Promise.resolve();
-  clock += 500;
+  clock += 200;
   assert.equal((await call(router, { path: `/agenpas/api/p/${AP}` })).status, 200);
-  assert.equal(calls, 2);
+  assert.deepEqual([calls, waited], [2, []]);
 });
 
 test('bound: not for a purchase with no address to show, not with the flag off, not across purchases\' links', async () => {
@@ -572,7 +611,7 @@ test('bound: not for a purchase with no address to show, not with the flag off, 
   }
 });
 
-test('cache: an answer with no address, and the flag off, share one read for 2 s as before', async () => {
+test('cache: an answer with no address, and the flag off, share one read for a second', async () => {
   for (const [env, purchase] of [[ENV, body('needs_payment_method')], [ENV_OFF, { ...ASKS['choose card, terms first'], ship_to: RAW }]]) {
     let calls = 0;
     const reader = { async read() { calls += 1; return { kind: 'accepted', purchase }; } };
@@ -592,7 +631,7 @@ test('cache: pages that ask while one read is under way share it, however slow i
   const router = createAgenpasRouter({ reader, env: ENV, now: () => clock, readCache: map, dropLater: () => {}, limits: { ip: { capacity: 1000 } } });
   const asks = [call(router, { path: `/agenpas/api/p/${AP}` })];
   await new Promise((ok) => setTimeout(ok, 100));
-  clock += 3000; // past the 2 s, and still the one read
+  clock += 3000; // past the second, and still the one read
   asks.push(call(router, { path: `/agenpas/api/p/${AP}` }), call(router, { path: `/agenpas/api/p/${AP}` }));
   await new Promise((ok) => setTimeout(ok, 100));
   release();
@@ -754,7 +793,7 @@ test('seal: it is the read of the write itself that is judged, never a kept answ
   }
 });
 
-test('the flag off: the consent is judged by the answer kept for 2 seconds, as before', async () => {
+test('the flag off: the consent is judged by the answer kept for a second', async () => {
   for (const [env, reads] of [[ENV_OFF, 1], [ENV, 2]]) {
     let calls = 0;
     const reader = { async read() { calls += 1; return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
@@ -770,7 +809,7 @@ test('seal: the link secret changed between the read and the write: refused once
   const env = { ...ENV };
   const sent = [];
   const reader = { async read() { return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
-  const router = createAgenpasRouter({ reader, consentWriter: { async record() { sent.push(1); return { kind: 'recorded' }; } }, env, now: () => NOW + at, dropLater: () => {}, limits: { ip: { capacity: 1000 } } });
+  const router = createAgenpasRouter({ reader, consentWriter: { async record() { sent.push(1); return { kind: 'recorded' }; } }, env, now: () => NOW + at, dropLater: () => {}, busyWait: async (ms) => { at += ms; }, limits: { ip: { capacity: 1000 } } });
   const before = (await call(router, { path: `/agenpas/api/p/${AP}` })).body.ship_to_seal;
   const NEXT = 'ship-to-test-secret-0123456789abcdef-0002';
   env.AGENPAS_LINK_SECRET = NEXT;
@@ -778,10 +817,7 @@ test('seal: the link secret changed between the read and the write: refused once
   const post = (shown) => call(router, { method: 'POST', path: `/agenpas/api/p/${AP}/consent`, payload: TERMS, shown, link });
   const refused = await post(before);
   assert.deepEqual([refused.status, refused.body.error, sent.length], [409, 'address_changed', 0]);
-  // The poll after it keeps the page's own pace (pollNow): sooner than that it is told to wait, as any poll is.
-  const soon = await call(router, { path: `/agenpas/api/p/${AP}`, link });
-  assert.deepEqual([soon.status, sent.length], [429, 0]);
-  at = 2000;
+  // The poll after it comes at once and is kept for the rest of the second, as any poll is.
   const drawn = await call(router, { path: `/agenpas/api/p/${AP}`, link });
   assert.deepEqual([drawn.status, drawn.body.ship_to_seal !== before, drawn.body.ship_to_seal], [200, true, sealOf(RAW, AP, NEXT)]);
   assert.deepEqual([(await post(drawn.body.ship_to_seal)).status, sent.length], [200, 1]);
@@ -857,7 +893,7 @@ test('the address: a link signed for another buyer never gets it from a read und
 });
 
 test('bound: a page that draws no address, the image, and a purchase whose address is null do not spend it', async () => {
-  const w = polled();
+  const w = polled({ patient: false });
   const older = () => call(w.router, { path: `/agenpas/api/p/${AP}`, shows: null });
   const image = () => call(w.router, { path: `/agenpas/api/p/${AP}/image` });
   for (const ask of [older, image]) {
@@ -865,10 +901,10 @@ test('bound: a page that draws no address, the image, and a purchase whose addre
     w.map.clear();
     for (let i = 0; i < 3; i += 1) assert.notEqual((await ask()).status, 429);
     assert.equal((await w.get()).status, 200, 'the buyer\'s page is answered at once');
-    w.clock += 1000;
+    w.clock += 500;
     for (let i = 0; i < 2; i += 1) assert.notEqual((await ask()).status, 429, 'and meets no bound of its own');
     assert.equal((await w.get()).status, 429);
-    w.clock += 1000;
+    w.clock += 500;
     assert.equal((await w.get()).status, 200);
   }
   const none = polled({ read: body('placing', { ship_to: null }) });
@@ -877,14 +913,14 @@ test('bound: a page that draws no address, the image, and a purchase whose addre
   assert.equal(/ship_to/.test(await cached(none.map)), false);
 });
 
-test('cache: what is kept counts its 2 s from the answer, not from the question', async () => {
+test('cache: what is kept counts its second from the answer, not from the question', async () => {
   let clock = NOW;
   let calls = 0;
-  const reader = { async read() { calls += 1; clock += 1900; return { kind: 'accepted', purchase: body('needs_payment_method') }; } };
+  const reader = { async read() { calls += 1; clock += 900; return { kind: 'accepted', purchase: body('needs_payment_method') }; } };
   const router = createAgenpasRouter({ reader, env: ENV, now: () => clock, dropLater: () => {}, limits: { ip: { capacity: 1000 } } });
   const get = () => call(router, { path: `/agenpas/api/p/${AP}` });
   await get();
-  clock += 1900;
+  clock += 900;
   await get();
   assert.equal(calls, 1);
   clock += 100;
@@ -892,12 +928,12 @@ test('cache: what is kept counts its 2 s from the answer, not from the question'
   assert.equal(calls, 2);
 });
 
-test('cache: in production it empties itself 2 s after the answer, with nobody asking again, and keeps no process alive', async () => {
+test('cache: in production it empties itself a second after the answer, with nobody asking again, and keeps no process alive', async () => {
   const map = new Map();
   const reader = { async read() { return { kind: 'accepted', purchase: { ...ASKS['choose card, terms first'], ship_to: RAW } }; } };
   const timers = [];
   const real = global.setTimeout;
-  global.setTimeout = (fn, ms, ...rest) => { const t = real(fn, ms, ...rest); if (ms === 2000) timers.push(t); return t; };
+  global.setTimeout = (fn, ms, ...rest) => { const t = real(fn, ms, ...rest); if (ms === 1000) timers.push(t); return t; };
   let router;
   try {
     router = createAgenpasRouter({ reader, env: ENV, now: () => NOW, readCache: map, limits: { ip: { capacity: 1000 } } }); // no dropLater: the real one
@@ -907,7 +943,7 @@ test('cache: in production it empties itself 2 s after the answer, with nobody a
   }
   assert.equal(map.size, 1);
   assert.deepEqual([timers.length, timers[0].hasRef()], [1, false]);
-  await new Promise((ok) => setTimeout(ok, 1700));
+  await new Promise((ok) => setTimeout(ok, 700));
   assert.equal(map.size, 1);
   await new Promise((ok) => setTimeout(ok, 500));
   assert.equal(map.size, 0);

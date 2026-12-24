@@ -357,13 +357,26 @@ test('the backend\'s answers: stale 409, refused 400, unavailable / throw / no w
   assert.equal(down.headers['retry-after'], '5');
 });
 
-test('the same rate-limit buckets as the read: 429 with Retry-After', async () => {
-  const a = app({ limits: { token: { capacity: 1, refillPerSecond: 0.0001 } } });
+test('its own bucket per link: 429 with Retry-After; what the page reads never uses it up, nor a press the reads\'', async () => {
+  const one = { capacity: 1, refillPerSecond: 0.0001 };
+  const a = app({ limits: { consent: one, token: { ...one, capacity: 2 } } });
   const t = token();
-  assert.equal((await goodPost(a, { headers: { 'X-Agenpas-Link': t } })).status, 200);
-  const res = await goodPost(a, { headers: { 'X-Agenpas-Link': t } });
-  assert.equal(res.status, 429);
-  assert.equal(res.headers['retry-after'], '2');
+  const read = () => request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', t);
+  const agree = () => goodPost(a, { headers: { 'X-Agenpas-Link': t } });
+  assert.deepEqual([(await read()).status, (await read()).status, (await read()).status], [200, 200, 429]);
+  assert.equal((await agree()).status, 200);
+  const res = await agree();
+  assert.deepEqual([res.status, res.body.error, res.headers['retry-after']], [429, 'rate_limited', '2']);
+});
+
+test('one address, many buyers: their pages\' reads never refuse a press, and presses never a read', async () => {
+  const a = app({ limits: { ip: { capacity: 2, refillPerSecond: 0.0001 } } });
+  const read = () => request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.deepEqual([(await read()).status, (await read()).status, (await read()).status], [200, 200, 429]);
+  assert.deepEqual([(await goodPost(a)).status, (await goodPost(a)).status, (await goodPost(a)).status], [200, 200, 429]);
+  const b = app({ limits: { ip: { capacity: 2, refillPerSecond: 0.0001 } } });
+  assert.deepEqual([(await goodPost(b)).status, (await goodPost(b)).status, (await goodPost(b)).status], [200, 200, 429]);
+  assert.equal((await request(b).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token())).status, 200);
 });
 
 test('on another host the consent POST is not ours', async () => {
