@@ -329,10 +329,26 @@ again, and the reads go on and show whether it counted after all.
 **Back from the secure page.** The purchase hears of the new card or the approval a few seconds after the buyer has finished
 there. For 15 s after they come back, close the window or press "I've finished — check now", the page says "Checking your
 approval…" ("Checking your card…", "Checking with your bank…"); then "Waiting for your approval…" again, for a buyer who came
-back without finishing. "Open the secure page again" is there all the while. On a phone the secure page often takes this page's
-place, and coming back loads it afresh: the tab's `sessionStorage` then says which secure page the buyer was sent to (its step
-and a check number, never its address), and the page waits for that one instead of offering its button as if nothing had been
-done. Another secure page than that one is offered by its button, as ever.
+back without finishing. An approval is checked until 40 s after its page was opened as well: a Mastercard's is first asked for
+after 30 s. All of it is said in the bar, above "Open the secure page again" and "I've finished — check now": on a phone nothing
+behind the bar is seen without scrolling. Where the secure page is another tab, this one can't tell from where the buyer comes
+back, so it is a check each time; a window this page opened and that is gone is checked once. On a phone the secure page often
+takes this page's place, and coming back loads it afresh: the tab's `sessionStorage` then says which secure page the buyer was
+sent to (its step, a check number and when, never its address), and the page waits for that one instead of offering its button
+as if nothing had been done. Another secure page than that one is offered by its button, as ever.
+
+**When the card is declined there.** The purchase is never told: the payment partner goes on answering "not yet" until the
+approval page's time is over, 15 minutes (staging, 2026-12-24). So the approval step says it all the while the secure page is open
+or was, in the bar: "If the secure page said your card was declined, wait a few minutes, then open it again." With less than 5
+minutes left of that page's time, or of this page's own link, it no longer asks them to wait. Why wait: on that day all three approvals were declined that
+came within about a minute after one with the same card and amount; two of them were tried again after 3.5 and 5.5 minutes, on
+the same page loaded anew, and passed. The words are true for a buyer who approved as well: this page can't tell the two apart.
+On a wide screen "Open the secure page again" opens an approval page again at the first press, in a window of its own: the open
+one may show the decline, or be behind this one (Chrome does not let this page bring it forward). A double press is one press,
+and a page that is still loading is left to load, for 10 s. Nobody approves twice that way: once approved, the partner's link is
+spent. The card can't be changed on this step (an approval is asked for with one card), so the page does not offer it.
+To settle before Mastercard is switched on: its approval link is offered for 9 minutes only. After that the step has no page, and
+says "Getting the secure page ready…" without a button or advice until the purchase ends at 15 minutes.
 
 These are reads of our own backend only: they never make the backend ask the payment partner sooner. How soon the purchase
 itself moves is the backend's pace (pivota-backend docs/agent_purchases_routes.md, "How soon an A2A purchase moves").
@@ -661,11 +677,11 @@ payment partner's popup ("Getting the secure page ready…"), and the card page 
 carries it: no "Add card" tap. It is given up exactly as the approval popup is: closed if the terms are not
 recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
 it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add card".
-The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
-popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
-"session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
-new URL (an expired one) gets a window of its own. If the terms are shown again while a
-partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
+"Open the secure page again" (and any hosted button) never loads a card page again while this page knows its popup to be open
+(a reload forgets it): the partner's card session is single-use per buyer (a second load answers "session already used"). It only
+asks the browser to bring that popup forward, which Chrome ignores (its `opener` is cut; measured 2026-12-24). An approval page is opened again
+("When the card is declined there"), and a session re-issued with a new URL (an expired one) gets a window of its own. If the
+terms are shown again while a partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
 `{step, offer_id, issued_at}` (and, for a new card, `also`, refused 409 `consent_stale` unless the gateway's own read offers
