@@ -4631,6 +4631,43 @@ test('"Open the secure page again": an approval page is opened again at the firs
   }
 });
 
+test('too late to start the approval: the step says so, when the chat can start it again, and offers nothing to press', async () => {
+  const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const over = { ...WORDING_SCREENS.approve, action: null };
+  // The purchase ends up to a minute after its time; the chat can start it again only then, and no seconds are shown.
+  for (const [ends, when] of [['2026-11-17T12:15:00.000Z', `after ${clock('2026-11-17T12:16:00.000Z')}`],
+    ['2026-11-17T12:15:01.000Z', `after ${clock('2026-11-17T12:17:00.000Z')}`],
+    ['2026-11-17T12:15:59.000Z', `after ${clock('2026-11-17T12:17:00.000Z')}`], [null, 'in a few minutes']]) {
+    const h = harness({ search: '?in_app=1', answers: [ok(view({ ...over, approval_closed: { ends_at: ends } }))] });
+    h.start();
+    await settle();
+    assert.deepEqual(byClass(h, 'step')[0].children.map((n) => n.textContent), ["It's too late to start this approval",
+      'Already approved? Stay here: this page updates on its own.', 'Still approving on the secure page? Finish there.',
+      `Not approved, or was your card declined? Go back to the chat ${when} and ask to buy it again. Nothing has been charged.`]);
+    assert.doesNotMatch(h.text(), /Getting the secure page ready|Trouble paying/);
+    assert.deepEqual([hostedLinks(h).length, byClass(h, 'dock').length], [0, 0]);
+  }
+  // A backend that does not say it: as before.
+  const old = harness({ answers: [ok(view(over))] });
+  old.start();
+  await settle();
+  assert.match(old.text(), /Getting the secure page ready…/);
+});
+
+test('too late to start the approval: a buyer who started in time finishes it, and their window is left alone', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(view(WORDING_SCREENS.approve))] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  await waits(h, view({ ...WORDING_SCREENS.approve, action: null, approval_closed: { ends_at: '2026-11-17T12:15:20.000Z' } }), 5 * 1000);
+  assert.match(h.text(), /too late to start this approval/);
+  assert.deepEqual([pop.opened.length, pop.opened[0].w.closeAsked, pop.opened[0].w.closed], [1, false, false]);
+  await waits(h, view({ state: 'placing', screen: 'placing', action: null }), 5 * 1000);
+  assert.doesNotMatch(h.text(), /too late to start this approval/);
+  assert.equal(pop.opened[0].w.closeAsked, true, 'over now');
+});
+
 test('back from the secure page: loaded afresh, the page does not offer the step again as if nothing had been done', async () => {
   const opened = `agenpas:o:${PID}`;
   for (const [over, waiting, checks] of SECURE_STEPS) {

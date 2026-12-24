@@ -1652,6 +1652,20 @@
     return card;
   }
 
+  /** This approval can't be started any more. One started in time still counts, so the purchase goes on waiting until it ends. */
+  function approvalClosed(view) {
+    // The backend ends the purchase up to a minute after its time, and only then can the chat start it again: the next full minute
+    // after that one, because the seconds are not shown.
+    var ends = Math.ceil((Date.parse(view.approval_closed.ends_at) + 60 * 1000) / (60 * 1000)) * 60 * 1000;
+    var at = '';
+    try { at = isFinite(ends) ? new Date(ends).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; } catch (e) { /* no time, then */ }
+    // Nobody tells this page who approved, who is still at it and who was declined: a line for each.
+    return append(noticeCard("It's too late to start this approval", 'Already approved? Stay here: this page updates on its own.'),
+      el('p', 'muted', 'Still approving on the secure page? Finish there.'),
+      el('p', 'muted', 'Not approved, or was your card declined? Go back to the chat ' + (at ? 'after ' + at : 'in a few minutes')
+        + ' and ask to buy it again. Nothing has been charged.'));
+  }
+
   function resultCard(kind, title, body, extra) {
     var card = el('section', 'card step result result-' + kind);
     var icon = el('span', 'result-icon icon-' + kind);
@@ -2606,6 +2620,7 @@
         return noticeCard((view.outcome && view.outcome.title) || 'Some details are needed',
           (view.outcome && view.outcome.message) || 'Go back to the chat to continue.');
       case 'approve':
+        if (view.approval_closed && !view.action && !view.consent) return approvalClosed(view);
         return assurance(view, actionCard(view, {
           title: 'Approve your purchase',
           body: "With Face ID or fingerprint, on our payment partner's secure page.",
@@ -2721,6 +2736,7 @@
   function inAppRow(view) {
     if (!IN_APP || !token || !match || view.terminal || !IN_APP_SCREENS[view.screen] || linkExpired()) return null;
     if (view.screen === 'add_card' && view.card_retry) return null; // that step has its own offer
+    if (view.approval_closed) return null; // nothing to open there
     if (!ui.inAppRow) {
       ui.inAppRow = el('p', 'in-app-row');
       var open = el('button', 'in-app-open', 'Open in your browser');

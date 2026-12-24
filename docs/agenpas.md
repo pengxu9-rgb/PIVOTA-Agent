@@ -347,8 +347,15 @@ On a wide screen "Open the secure page again" opens an approval page again at th
 one may show the decline, or be behind this one (Chrome does not let this page bring it forward). A double press is one press,
 and a page that is still loading is left to load, for 10 s. Nobody approves twice that way: once approved, the partner's link is
 spent. The card can't be changed on this step (an approval is asked for with one card), so the page does not offer it.
-To settle before Mastercard is switched on: its approval link is offered for 9 minutes only. After that the step has no page, and
-says "Getting the secure page ready…" without a button or advice until the purchase ends at 15 minutes.
+
+**Too late to start the approval.** A Mastercard's approval has to be started within 9 minutes, and the purchase waits 15, for a
+buyer who started in time; any purchase ends up to a minute after its time. Until then the backend sends no page and says so
+(`detail.approval_link_closed`, with the purchase's end; the view's `approval_closed`). The step then says: "It's too late to start
+this approval", and a line for each buyer it may be: "Already approved? Stay here: this page updates on its own.", "Still approving
+on the secure page? Finish there.", "Not approved, or was your card declined? Go back to the chat after 10:47 PM and ask to buy it
+again. Nothing has been charged." The time is the first full minute that is at least a minute after the end: the chat can start the
+item again only once this purchase has ended. A link's preview shows the general card then. An older backend does not say it, and
+the step then says "Getting the secure page ready…", as before.
 
 These are reads of our own backend only: they never make the backend ask the payment partner sooner. How soon the purchase
 itself moves is the backend's pace (pivota-backend docs/agent_purchases_routes.md, "How soon an A2A purchase moves").

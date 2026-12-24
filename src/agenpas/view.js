@@ -1539,6 +1539,11 @@ function buildView(body, {
   if (screen === 'add_card' && action && action.kind === 'card_binding' && detail.card_step_reason === 'card_not_added') {
     view.card_retry = true;
   }
+  // Too late to start this approval, and the purchase has not ended (`approval_link_closed`, the same file): a Mastercard's waits
+  // on for one that was started in time, any purchase for a moment. The page says so, instead of getting a page ready that never comes.
+  if (screen === 'approve' && !action && rail === 'a2a' && isPlainObject(detail.approval_link_closed)) {
+    view.approval_closed = { ends_at: isoOrNull(detail.approval_link_closed.ends_at, nowMs).iso };
+  }
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).

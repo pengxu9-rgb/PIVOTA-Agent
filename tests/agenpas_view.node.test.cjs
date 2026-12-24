@@ -1301,3 +1301,22 @@ test('card_again: only on the card step, beside its page, for the exact reason',
   assert.equal('card_retry' in read('needs_payment_method', 'card_not_added', null), false);
   assert.equal('card_retry' in read('locking', 'card_not_added'), false);
 });
+
+test('approval_closed: only on the approval step without its page, when the backend says so, with the purchase’s end', () => {
+  const next = { type: 'open_url', kind: 'approval', url: APPROVE_PAGE, expires_at: '2026-11-17T12:15:00Z' };
+  const read = (state, closed, action = null, over = {}) => {
+    const body = unified(state, action ? { next_action: action } : {});
+    body.detail = { ...body.detail, ...(closed === undefined ? {} : { approval_link_closed: closed }), ...over };
+    return project(body);
+  };
+  const ends = { ends_at: '2026-11-17T12:15:00Z' };
+  const closed = read('awaiting_buyer_authorization', ends);
+  assert.deepEqual([closed.screen, closed.action, closed.approval_closed], ['approve', null, { ends_at: '2026-11-17T12:15:00.000Z' }]);
+  // An end that cannot be read, or none: still said, without a time.
+  for (const bad of [{}, { ends_at: null }, { ends_at: 'soon' }, { ends_at: 7 }]) {
+    assert.deepEqual(read('awaiting_buyer_authorization', bad).approval_closed, { ends_at: null });
+  }
+  for (const not of [undefined, null, true, 'closed']) assert.equal('approval_closed' in read('awaiting_buyer_authorization', not), false);
+  assert.equal('approval_closed' in read('awaiting_buyer_authorization', ends, next), false, 'beside its page there is nothing to say');
+  for (const state of ['needs_payment_method', 'locking', 'placing', 'expired']) assert.equal('approval_closed' in read(state, ends), false);
+});
