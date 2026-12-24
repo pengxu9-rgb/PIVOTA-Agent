@@ -808,7 +808,8 @@ function finalizeCatalogPage(body, search) {
       }
       if ('has_more' in out && !more) out.has_more = false;
     }
-    out.metadata = { ...body.metadata, partial: true };
+    // Emptied by our own filters after the decision: the search did complete. `partial` would tell the agent it did not.
+    out.metadata = { ...body.metadata, ...(n || rows.length ? { partial: true } : { rows_withheld: true }) };
     if (!n && out.final_decision === 'products_returned') out.final_decision = 'no_candidates';
     if (!n && decision?.final_decision === 'products_returned') {
       out.metadata.search_decision = { ...decision, final_decision: 'no_candidates' };

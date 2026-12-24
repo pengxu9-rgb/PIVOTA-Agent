@@ -587,7 +587,9 @@ test('visible product relevance and stale confidence are reconciled without lift
     assert.equal(answer.pagination.total_count,0);
     assert.equal(answer.pagination.has_more,false);
     assert.equal(answer.metadata.search_decision.final_decision,'no_candidates');
-    assert.equal(answer.metadata.partial,true);
+    // Rows this step removed make the page partial. A page that came in empty was emptied by our own filters earlier:
+    // that search completed, and must not be reported as one that did not.
+    assert.deepEqual([answer.metadata.partial, answer.metadata.rows_withheld], titles.length ? [true, undefined] : [undefined, true]);
   }
   const rows = ['LED Vanity Mirror','Bluetooth Headphone','Wireless Headphones'];
   assert.deepEqual(check('wireless headphones',rows).products.map(p=>p.title), [rows[2],rows[1]]);
