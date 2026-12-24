@@ -1615,8 +1615,9 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   }
   // Last: the order-tracking projection above rebuilds the answer from its own list of fields.
   if (orderRead && placedPurchase(out)) {
+    const contactsOn = process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED === "1";
     out.after_sales = afterSalesAnswer.storeAfterSales(isPlainObject(detail) ? detail.merchant_domain : undefined,
-      process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED === "1" ? storeSupport : undefined);
+      contactsOn ? storeSupport : undefined, contactsOn);
   }
   return out;
 }
