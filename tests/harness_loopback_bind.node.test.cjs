@@ -35,6 +35,7 @@ test('the files that send through a harness are the ones this covers', () => {
     'recommendation_price_tiers_door_cache.node.test.cjs',
     'search_overdue_read_doors.node.test.cjs',
     'search_sent_falsy_market_door.node.test.cjs',
+    'shopify_global_catalog_failed_search_doors.node.test.cjs',
     'shopify_global_catalog_lane_doors.node.test.cjs',
     'shopify_global_catalog_serve_doors.node.test.cjs',
   ]);

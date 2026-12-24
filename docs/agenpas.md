@@ -33,7 +33,6 @@ All read per request; no restart needed.
 | `AGENPAS_SHIP_TO_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: an A2A purchase's name and shipping address (the backend's `ship_to`, behind its flag of the same name) are shown wherever the buyer accepts the approval's terms or approves, and without them that step offers nothing (see "Ship to"). Off: the view has exactly its old members, whatever the backend sends. Turn the backend's flag on FIRST and this one off first: on alone, every A2A approval is blocked. |
 | `AGENPAS_DELIVERY_CHANGE_ENABLED` | off | Only while `AGENPAS_SHIP_TO_ENABLED` and `AGENPAS_CARD_PICKER_ENABLED` are in effect. On: the buyer's email is shown with the address, and while the backend says they may still be corrected (its `can_change_ship_to`, behind its flag of the same name) the card choice has "Change" beside them (see "Ship to"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. **Turn the backend's on only while every gateway instance is one that has this flag**: from then on it refuses an approval that does not name the details the buyer saw, and an older gateway names none. Turn it off there before the gateway is rolled back to an older version. |
 | `AGENPAS_CHAT_DELIVERY_ENABLED` | off | Only while `AGENPAS_DELIVERY_CHANGE_ENABLED` is in effect (so is all it needs). On, with links minted for the A2A rail and the purchase tools on: the tool `add_delivery_details` is listed, and the purchase tools tell the agent that the buyer may give their email and address in the chat or on the page (docs/orchestrated-purchase-tool.md, "add_delivery_details"). The page itself is the same. Off: the tool is unknown and every description is as before. |
-| `AGENPAS_BUYER_CANCEL_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: while the backend says the buyer may still end the purchase (its `can_cancel`, behind its flag of the same name; turn that one on first), the approve step has "Cancel this purchase", and `get_order` gains one sentence while links are minted for the A2A rail (see "Cancel"). Off: the write route does not exist (the host guard refuses it), the view has exactly its old members and every description is byte-identical. |
 | `AGENPAS_CONSENT_ENABLED` | off | On: the card and approval screens can take the buyer's acceptance of Pivota's Terms of Service and Privacy Policy (`POST /agenpas/api/p/<id>/consent`), the API view gains a `consent` member, and `start_purchase` / `get_order` (and, with the Reap rail served, UCP `create_checkout`) each gain one sentence. Off: that route does not exist (the host guard refuses it exactly as before), the view has exactly its old members, and every description is byte-identical. See "Terms and privacy consent". |
 | `AGENPAS_INTERNAL_CONSENT_KEY` | none | The dedicated key (`X-Internal-Key`, at least 32 characters) the gateway presents on the backend's internal consent write. Separate from `AGENPAS_INTERNAL_READ_KEY`, which stays read-only. Missing or short: every consent write is unavailable (503; nothing recorded). |
 | `AGENPAS_LEGAL_HOSTS` | `pivota.cc` | Comma-separated exact host names the terms and privacy links may point at (https, default port, no user-info, exact host, the same check as hosted pages). A link anywhere else drops the offer: "not available right now". |
@@ -79,7 +78,6 @@ Process-local, like the public read tier's limiter:
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
 | `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, `{"new_card": true}` or `{"saved_card": true}` (back from a new card, below), JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, for `saved_card` also 409 `purchase_busy` (send it again in a moment) and 409 `new_card_added` (it has 15 a minute of its own: one press is up to 6 POSTs), 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/ship-to` | `AGENPAS_DELIVERY_CHANGE_ENABLED` only. The buyer's corrected email and address, before the approval: the shipping-address write's JSON, whole; only `phone`, `region`, `postalCode` and `addressLine2` may be left out. The card choice's checks (token in `X-Agenpas-Link` only, the exact public Origin, Sec-Fetch-Site same-origin when sent, or 403) and its pace, 10 a minute per link. 200 next view, 422 `{field_errors}`, 409 `address_changed` (the page had drawn other details than the purchase holds now), 409 `ship_to_closed` (approved, or not waiting any more), 409 `purchase_busy` (send it again in a moment), 415, 413, 400, 429, 404, 410, 503. Nothing of it is logged. |
-| `POST /agenpas/api/p/:purchaseId/cancel` | `AGENPAS_BUYER_CANCEL_ENABLED` only. The buyer ends a purchase nothing was paid on: `{}`, JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 15 a minute per link (one press is up to 6 POSTs). 200 the ended view (a repeat too), 409 `purchase_busy` (send it again in a moment), 409 `cancel_too_late`, 415, 413, 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/consent` | Only while `AGENPAS_CONSENT_ENABLED` is on (off: the front guard's 404, as before). The buyer accepted the terms for the current step. See "Terms and privacy consent" for its checks and answers. |
 
 The page: `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, no inline script or style, no external
@@ -416,33 +414,6 @@ is on the AgenPas page itself, so with consent on the `start_purchase` / `get_or
 minted link as `next_action.action_url` too, exactly as for a consent-gated step (see "Agent surfaces"). A returning
 buyer with a saved card has no earlier step to open the page from: without this, nothing told the agent to hand the
 link over (staging run-through 11-27).
-
-## Cancel
-
-`AGENPAS_BUYER_CANCEL_ENABLED`, here and on the backend (its docs/agent_purchases_routes.md, `POST .../cancel`, has the rule
-and why a payment cannot slip through). A2A rail only.
-
-**The page.** Only where the buyer decides: while the view carries `can_cancel: true` and "Approve your purchase" shows its approve
-button, or waits for the approval (a buyer who came back without approving). Not on the address, card or other waiting steps, and
-not with the card list open. There, "Cancel this purchase" is the last line of the page, in the footer's small grey text:
-an option, never a highlight, and never in the bar at the bottom, which keeps the step's one button. It asks once, in the same
-small text ("Yes, cancel" / "Keep it"), before anything is sent. The buyer may be approving in the other window at that moment:
-the page says "cancelled" only from the backend's answer, and when the approval won it says it is too late and shows the order. A
-`purchase_busy` answer, a 503 or a lost answer sends the same request again, up to 5 times, 2 s apart (the backend answers a
-repeat as the first); then the page says it couldn't cancel and reads the purchase again. Done: "You cancelled this purchase",
-the partner's popup is closed, and the page stops reading.
-
-**The view.** `can_cancel` only for the backend's exact `true`, on the A2A rail, and never while the order is being placed, the
-outcome is unknown, the purchase is held or it is over. The gateway decides nothing itself: the backend's one statement does.
-
-**Who can.** A holder of the link, as for every write here; the agent holds it too. The most it can do is end a purchase nobody
-has paid for. There is no agent tool for it.
-
-**The agent** reads `expired` with `detail.last_error_code = buyer_cancelled`, and `get_order` says not to start it again unless
-the buyer asks.
-
-**Turn on** the backend first, then the gateway; **off** in the other order. A gateway older than this reads such a purchase as
-"This purchase expired".
 
 ## The remembered browser
 

@@ -44,10 +44,6 @@
  *                                 address wrong; the buyer sees it and can change it). On, with links minted for the A2A rail:
  *                                 the tool add_delivery_details is listed (mcp-server/src/deliveryDetailsTool.js), and the
  *                                 purchase tools say the buyer may give their email and address in the chat or on the page.
- *   AGENPAS_BUYER_CANCEL_ENABLED  default OFF (inside AGENPAS_ENABLED). On: while the backend says the buyer may still end the
- *                                 purchase (its `can_cancel`, behind its flag of the same name), the page has "Cancel this
- *                                 purchase" (POST /agenpas/api/p/:id/cancel). Off: that route does not exist and the page and
- *                                 the tool descriptions are as before. Turn the backend's flag on first.
  *   AGENPAS_DEV_FIXTURES          local development only: canned purchases instead of the backend. Refused (treated as
  *                                 off) on any managed platform or production environment (src/config/platform.js).
  *
@@ -133,11 +129,6 @@ function collectShipping(env = process.env) {
 /** The card choice: only with the consent flag on too (the backend takes the card only after the approval terms). */
 function cardPicker(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_CARD_PICKER_ENABLED') && consentEnabled(env);
-}
-
-/** The buyer's cancel: a purchase nothing was paid on can be ended from its page. */
-function buyerCancel(env = process.env) {
-  return isEnabled(env) && on(env, 'AGENPAS_BUYER_CANCEL_ENABLED');
 }
 
 /** The chat may add the email and address to an open purchase: only while the buyer sees both and can change them there. */
@@ -273,7 +264,6 @@ function viewFlags(env = process.env) {
     // Only while the flag is on: off, the projection is called exactly as before.
     ...(consentEnabled(env) ? { consentEnabled: true, legalHosts: legalHosts(env) } : {}),
     ...(cardPicker(env) ? { cardPicker: true } : {}),
-    ...(buyerCancel(env) ? { buyerCancel: true } : {}),
     ...(deliveryChange(env) ? { deliveryChange: true } : {}),
     ...(shopPay(env) ? { shopPay: true } : {}),
     // The reconciliation hold, only while the product-link path is on (urlPurchaseEnabled); off, as before.
@@ -285,7 +275,6 @@ module.exports = {
   MAX_TTL_SECONDS,
   viewFlags,
   browserMemory,
-  buyerCancel,
   cardPicker,
   shopPay,
   shopPayCheckoutKey,

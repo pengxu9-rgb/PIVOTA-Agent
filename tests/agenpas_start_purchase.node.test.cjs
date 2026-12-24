@@ -15,7 +15,6 @@ const { createAgenpasLinkMinter } = require('../src/agenpas/link');
 const { verifyLinkToken } = require('../src/agenpas/linkToken');
 const { readPreviewCard, readPreviewDescription } = require('../src/agenpas/preview');
 const agenpasView = require('../src/agenpas/view');
-const { createBackendPurchaseReader } = require('../src/agenpas/purchaseReader');
 
 const SECRET = 'start-purchase-test-secret-0123456789abcdef';
 const AP = 'ap_283fba3ce85c4e59bb331e54';
@@ -641,60 +640,6 @@ test('descriptions: the consent sentence ONLY with AGENPAS_CONSENT_ENABLED on; A
   });
   // Links not minted: no sentence at all, consent on or not.
   await withEnv({ ...REAP_ON, AGENPAS_ENABLED: undefined }, async () => assert.equal(describe(surface).includes('consent_required'), false));
-});
-
-test('descriptions: the buyer\'s cancel is one sentence on get_order, ONLY with AGENPAS_BUYER_CANCEL_ENABLED on and links for A2A', async () => {
-  const m = await mods();
-  const surface = await build();
-  const describe = () => JSON.stringify(surface.tools);
-  let baseline;
-  await withEnv(ON_ALL, async () => { baseline = describe(); });
-  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '0' }, async () => assert.equal(describe(), baseline));
-  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '1' }, async () => {
-    assert.ok(surface.tools.find((t) => t.name === 'get_order').description
-      .endsWith(`${m.surface.agenpasGetOrderSentence(30)} ${m.surface.AGENPAS_BUYER_CANCEL_SENTENCE}`));
-    assert.equal(describe().split(' ' + m.surface.AGENPAS_BUYER_CANCEL_SENTENCE).join(''), baseline); // nothing else changed
-  });
-  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '1', AGENPAS_ENABLED: undefined },
-    async () => assert.equal(describe().includes('buyer_cancelled'), false));
-});
-
-// The proof AGENPAS_BUYER_CANCEL_SENTENCE names in safety-kernel/test/noEffectWordsGated.test.js ("nothing was ordered or
-// charged"): the code the sentence is about is the backend's own answer, passed on by get_order and shown by the page. This
-// repo never writes it: not for a refused, busy, lost or failed cancel, nor for a purchase that went on or ended otherwise.
-test('buyer_cancelled is said only when the backend answered that the cancel won: get_order and the page never say it otherwise', async () => {
-  const says = (value) => /buyer_cancelled|you cancelled/i.test(JSON.stringify(value));
-  const purchase = (state, code) => ({ ...unified(), state, rail_state: state, next_action: null, poll_after_seconds: null,
-    detail: { id: AP, state, product_name: 'Sample Lip Gloss', ...(code ? { last_error_code: code } : {}) } });
-  const won = purchase('expired', 'buyer_cancelled');
-  const others = [
-    ...['routing', 'needs_payment_method', 'locking', 'awaiting_buyer_authorization', 'placing', 'completed', 'failed', 'refused', 'expired'].map((state) => purchase(state)),
-    purchase('expired', 'authorization_expired'), purchase('refused', 'vic_authorization_declined'), purchase('placing', 'money_result_seen'),
-  ];
-
-  // get_order and the page, each on what the backend answered to a read.
-  await withEnv({ ...ON_ALL, AGENPAS_BUYER_CANCEL_ENABLED: '1' }, async () => {
-    for (const body of [won, ...others]) {
-      const label = `${body.state} ${body.detail.last_error_code}`;
-      const answer = await (await build({ readBody: () => body })).callTool('get_order', { order_id: PP }, SESSION);
-      assert.ok(JSON.stringify(answer).includes(PP) && answer.state === body.state, `${label}: ${JSON.stringify(answer)}`);
-      assert.equal(says(answer), body === won, label);
-      assert.equal(says(agenpasView.projectPurchaseView(body, { purchaseId: PP, now: Date.now(), buyerCancel: true })), body === won, label);
-    }
-  });
-
-  // The page's cancel, on what the backend answered to the cancel itself (null: no answer came back).
-  const claims = { purchaseId: AP, agentId: SESSION.agent_id, userRef: SESSION.user_ref };
-  for (const [status, body] of [[200, won], ...others.map((b) => [200, b]), [409, { detail: { error: 'purchase_busy' } }],
-    [409, { detail: { error: 'cancel_too_late' } }], [409, { detail: { error: 'cancel_unavailable' } }], [404, {}], [500, {}], [503, {}], [null, null]]) {
-    const reader = createBackendPurchaseReader({ baseUrl: 'https://backend.example', internalKey: () => 'k', fetchImpl: async () => {
-      if (status === null) throw new Error('socket hang up');
-      return { status, text: async () => JSON.stringify(body) };
-    } });
-    const answer = await reader.cancelPurchase(claims);
-    assert.equal(answer.kind === 'accepted', status === 200, `${status} ${JSON.stringify(answer)}`);
-    assert.equal(says(answer), body === won, `${status} ${JSON.stringify(body)}`);
-  }
 });
 
 test('consent_required WITH a handoff URL of its own (consent already given) is not gated: the backend\'s page stays the handoff', async () => {

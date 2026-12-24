@@ -165,12 +165,6 @@
     // When the last card-choice POST was sent (ms): a poll that started before it answers with an older view, which is
     // dropped (it would show the unconfirmed choice again after the confirmation).
     cardPostAt: 0,
-    // "Cancel this purchase" (AGENPAS_BUYER_CANCEL_ENABLED): asked (the confirm step is open), a POST in flight or waiting to
-    // be sent again, how often it was, and its message.
-    cancelAsked: false,
-    cancelBusy: false,
-    cancelRetries: 0,
-    cancelMessage: null,
     // "Use a saved card", on the step that waits for a new one: a POST in flight or waiting to be sent again, how often it was,
     // its message; that the page is on its way back to the list; and that the new card turned out to be added already.
     savedBusy: false,
@@ -968,7 +962,6 @@
     // The terms first: no hosted page button exists until a later read carries its URL. On the card step the tap that
     // agrees also opens the card popup (desktop), filled as soon as a read carries the page: no "Add card" tap.
     if (view.consent && !view.action) {
-      ui.deciding = opts.decides === true && !(ui.consent && ui.consent.accepted);
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
         && (view.browser_memory !== 'known' || ui.forgetBrowser)
@@ -990,10 +983,8 @@
       return card;
     }
     if (ui.waitingKind === view.action.kind) {
-      ui.deciding = opts.decides === true; // back from the approval page without approving: the buyer may still stop
       append(card, waitingBlock(opts.waiting), waitingBar(view));
     } else {
-      ui.deciding = opts.decides === true && hosted !== null;
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays(), opts.showCard ? cardAddedLine() : null]));
     }
     if (opts.otherBrowser && !linkExpired()) {
@@ -1234,7 +1225,6 @@
         // A new card is only added here; its approval, with the amount, is a later step.
         card.appendChild(newCardTerms(view, { card: named, change: barChange, says: says }));
       } else if (view.consent) {
-        ui.deciding = !(ui.consent && ui.consent.accepted);
         card.appendChild(consentBlock(view, {
           card: named,
           change: barChange,
@@ -1249,7 +1239,6 @@
       }
       return card;
     }
-    ui.deciding = !wantsNew;
     var approve = el('button', 'btn btn-primary', ui.cardBusy ? (wantsNew ? 'Adding…' : 'Approving…')
       : wantsNew ? 'Add card' : 'Approve' + (quoted ? ' ' + quoted : ''));
     approve.type = 'button';
@@ -1349,7 +1338,7 @@
   //
   // One small text link, only on the step that waits for the new card and only while the API says the buyer may go back. The
   // purchase stays the same one: its price is confirmed again, then the list opens. While the backend's worker holds the
-  // purchase (a few seconds) the same request goes again, as for the cancel. When the new card was added first, the page says
+  // purchase (a few seconds) the same request goes again. When the new card was added first, the page says
   // so and goes on to its approval.
   var SAVED_CARD_RETRIES = 5;
   var SAVED_CARD_RETRY_MS = 2000;
@@ -1453,110 +1442,6 @@
       } else if (r.status === 409 && refusal !== 'purchase_busy') savedCardFailed(null); // the purchase moved on: the next read says where to
       else if (r.status === 429) savedCardFailed('Too many tries. Wait a minute, then try again.');
       else savedCardFailed("We couldn't do that just now. Try again.");
-    });
-  }
-
-  // ---- the buyer's cancel (AGENPAS_BUYER_CANCEL_ENABLED) ---------------------------------------------------------
-  //
-  // Offered, never highlighted: small text at the end of the page, the question too, so the step's own button stays the
-  // only big one. Only where the buyer decides (`ui.deciding`, set by the step just drawn): beside an approve button, and while
-  // the page waits for the approval, for a buyer who came back without approving. And only while the backend says nothing
-  // was paid yet. Not on the address, card or other waiting steps, nor with the card list open.
-  // One question before anything is sent. The backend answers "busy" while a write of its own is out, for a few seconds:
-  // the same request goes again (it is safe to repeat), then the page says where the purchase stands.
-  var CANCEL_RETRIES = 5;
-  var CANCEL_RETRY_MS = 2000;
-
-  function cancelRow(view) {
-    if (view.terminal) return null;
-    var open = (view.can_cancel === true && ui.deciding) || ui.cancelBusy;
-    if (!open) ui.cancelAsked = false;
-    if (!open && !ui.cancelMessage) return null;
-    var row = el('div', 'cancel-row');
-    if (ui.cancelMessage) append(row, alertLine(ui.cancelMessage));
-    if (!open) return row;
-    if (!ui.cancelAsked) {
-      var ask = el('button', 'cancel-open', 'Cancel this purchase');
-      ask.type = 'button';
-      ask.addEventListener('click', function () { ui.cancelAsked = true; ui.cancelMessage = null; ui.cancelFocus = 'no'; render(); });
-      if (ui.cancelFocus === 'ask') ui.cancelTarget = ask;
-      return append(row, ask);
-    }
-    var yes = el('button', 'cancel-open cancel-yes', ui.cancelBusy ? 'Cancelling…' : 'Yes, cancel');
-    yes.type = 'button';
-    yes.disabled = ui.cancelBusy;
-    yes.addEventListener('click', submitCancel);
-    var no = el('button', 'cancel-open cancel-no', 'Keep it');
-    no.type = 'button';
-    no.disabled = ui.cancelBusy;
-    no.addEventListener('click', function () { ui.cancelAsked = false; ui.cancelMessage = null; ui.cancelFocus = 'ask'; render(); });
-    if (ui.cancelFocus === 'no') ui.cancelTarget = no;
-    return append(row, el('p', 'cancel-ask', "Cancel this purchase? Nothing will be ordered and you won't be charged."), yes, no);
-  }
-
-  /** After a press the line is drawn again: the keyboard goes to what replaced it, clear of the bar at the bottom. */
-  function focusCancel() {
-    var target = ui.cancelTarget;
-    ui.cancelTarget = null;
-    ui.cancelFocus = null;
-    if (!target) return;
-    if (target.focus) target.focus({ preventScroll: true });
-    if (target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
-  }
-
-  function submitCancel() {
-    if (ui.cancelBusy) return;
-    ui.cancelBusy = true;
-    ui.cancelRetries = 0;
-    ui.cancelMessage = null;
-    render();
-    sendCancel();
-  }
-
-  function cancelFailed(text) {
-    ui.cancelBusy = false;
-    ui.cancelAsked = false;
-    ui.cancelMessage = text;
-    pollNow();
-    render();
-  }
-
-  function sendCancel() {
-    if (ui.stopped) return;
-    fetch('/agenpas/api/p/' + match[1] + '/cancel', {
-      method: 'POST',
-      headers: writeHeaders(null),
-      body: '{}',
-      cache: 'no-store',
-      credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
-    }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
-      if (ui.stopped) return; // a read showed the purchase had ended meanwhile
-      if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
-        ui.cancelBusy = false;
-        ui.cancelAsked = false;
-        ui.view = r.body;
-        ui.lastJson = viewKey(r.body);
-        closePendingPopup();
-        render(); // closes the partner's page too, once the purchase is over
-        if (r.body.terminal) { stop(); forgetToken(); return; }
-        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
-        schedule(r.body.poll_after_seconds);
-        return;
-      }
-      if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
-      var refusal = r.body && typeof r.body.error === 'string' ? r.body.error : null;
-      var again = r.status === 0 || r.status === 503 || (r.status === 409 && refusal === 'purchase_busy');
-      if (again && ui.cancelRetries < CANCEL_RETRIES) {
-        ui.cancelRetries += 1;
-        setTimeout(sendCancel, CANCEL_RETRY_MS);
-        return;
-      }
-      if (r.status === 409 && refusal === 'cancel_too_late') cancelFailed("It's too late to cancel here. This page shows what happens next.");
-      else if (r.status === 429) cancelFailed('Too many tries. Wait a minute, then try again.');
-      else cancelFailed("We couldn't cancel it just now. Please try again in a moment.");
     });
   }
 
@@ -2535,7 +2420,6 @@
           button: ui.cardConfirmed ? 'Continue to the secure page' : quoted ? 'Approve ' + quoted : 'Approve',
           waiting: 'Waiting for your approval…',
           showCard: true,
-          decides: true,
         }));
       case 'authenticate':
         return actionCard(view, {
@@ -2597,17 +2481,15 @@
     ui.shipToDrawn = null;
     ui.payRow = null;
     ui.shipRow = null;
-    ui.deciding = false; // set by the step where the buyer decides; cancelRow, drawn after it, reads it
     ui.picking = false;
     var summary = summaryCard(view);
     var step = stepCard(view);
     if (ui.picking && summary) summary.className += ' summary-picking';
     append(step, savedCardRow(view));
-    append(app, summary, step, noticeEl(), inAppRow(view), cancelRow(view));
+    append(app, summary, step, noticeEl(), inAppRow(view));
     footFor(view);
     fitDock();
     showChangedAddress();
-    focusCancel();
   }
 
   // ---- in an agent's app: "Open in your browser" (a fallback) ---------------------------------------------------
@@ -3080,7 +2962,7 @@
       return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after, sharedAge: sharedAge }; });
     }).then(function (r) {
       ui.inFlight = false;
-      if (ui.stopped) return; // read before the buyer cancelled: older than what the page shows
+      if (ui.stopped) return; // read before the purchase ended here: older than what the page shows
       ui.lastPollAt = Date.now(); // POLL_MIN counts from the answer: the server then never sees two reads closer than that
       if (r.status === 200 && r.body && typeof r.body.screen === 'string' && startedAt < ui.cardPostAt) {
         // Read before the card was confirmed (or refused): older than what the page holds. Read again shortly.
