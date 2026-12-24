@@ -47,6 +47,8 @@ const ATTACHED = {
   'shop-c:00000000000000ca': ['an inactive seed', null],
   'shop-c:00000000000000cb': ['a product key the catalog does not hold', null],
   'shop-c:00000000000000cc': ['a second seed with this id that opens by itself', false],
+  'ext_attached': ['an id of another form, attached', 'sig_live'],
+  'ext_alone': ['an id of another form, not attached', false],
 };
 
 suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () => {
@@ -102,6 +104,7 @@ suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () =
       seed('shop-y:00000000000000b0', 'ext_rekeyed_placeholder_17', 'shop-y.example', 'USD'),
       ...[['c1', 'pk_live'], ['c2', 'pk_unknown'], ['c3', 'pk_suppressed'], ['c4', 'pk_no_page'], ['c5', 'pk_no_id'], ['c6', 'pk_live'], ['c6', 'pk_other'],
         ['c7', 'pk_live'], ['c7', 'pk_live'], ['cb', 'pk_gone'], ['cc', 'pk_live'], ['cc', null]].map(([n, attached], i) => seed(`c${i}`, `shop-c:00000000000000${n}`, 'shop-c.example', 'USD', { attached })),
+      seed('c30', 'ext_attached', 'shop-c.example', 'USD', { attached: 'pk_live' }), seed('c31', 'ext_alone', 'shop-c.example', 'USD'),
       seed('c20', 'shop-q:00000000000000c8', 'shop-q.example', 'USD', { attached: 'pk_live' }),
       seed('c21', 'shop-c:00000000000000c9', 'shop-c.example', 'MYR', { attached: 'pk_live' }),
       seed('c22', 'shop-c:00000000000000ca', 'shop-c.example', 'USD', { attached: 'pk_live', status: 'inactive' }),
