@@ -1803,17 +1803,20 @@ function approvalView(over = {}) {
 // AS CHROME DOES IT (measured 2026-12-24, two local origins). A window opened from the page's hidden frame has the frame as its
 // `opener`: it is found again by its name FROM THE FRAME, which brings it in front (`inFront` counts that), it can be loaded and
 // closed, and `focus()` does nothing (`focused` counts how often it was asked). Looked for by that name from the page itself, it
-// would get the page as its opener: never allowed here. A window opened from the page (`frame: false`: no such frame) has its
+// would get the page as its opener: never allowed here. A window opened from the page (`frame: false`: no such frame; 'refuses': no window from it) has its
 // `opener` cut by the page. From then on one that shows another origin's page is not ours to steer: loading it anew throws,
 // whichever way, `close()` and `focus()` do nothing, and its name finds it no more (a new window opens). While it is still the empty
 // one we opened, all of that works, and only then can its document be read. A page arrives as soon as it is loaded, or with `slow`
-// when the test sets the window's `onItsWay` to false.
-function popupRecorder({ slow = false, frame = true } = {}) {
+// when the test sets the window's `onItsWay` to false. `safari`: as its engine does it, a window opened EMPTY says `closed` as soon as
+// the partner's page is loaded into it, though the buyer sees that page.
+const OPENING_URL = 'https://agenpas.example/agenpaz/opening';
+function popupRecorder({ slow = false, frame = true, safari = false } = {}) {
   const opened = [];
   const calls = [];
   const named = new Map();
   const openBy = (from) => (url, name, features) => {
     calls.push({ url, name, features, from });
+    if (from === 'frame' && frame === 'refuses') return null;
     const live = name ? named.get(name) : null;
     assert.ok(!(live && live.opener === 'frame' && from === 'page'), "the page would become the opener of the partner's window");
     if (live && !live.closed && live.ours()) { live.inFront += 1; return live; }
@@ -1822,6 +1825,7 @@ function popupRecorder({ slow = false, frame = true } = {}) {
       w.location.replaced = u;
       w.location.replaces.push(u);
       w.onItsWay = slow;
+      if (safari && url === '') w.closed = true;
     };
     const doc = { title: '', body: { textContent: '' } };
     const w = {
@@ -1858,7 +1862,7 @@ test('approval popup: Approve opens it in the tap, the approval page fills it wi
   click(buttons(h, 'Approve $23.49')[0]);
   // Inside the tap, before the POST has answered: one popup, ours, blank, saying it is getting ready, not opened by this page itself.
   assert.equal(pop.opened.length, 1);
-  assert.equal(pop.opened[0].url, '');
+  assert.equal(pop.opened[0].url, OPENING_URL);
   assert.equal(pop.opened[0].w.opener, 'frame');
   assert.match(pop.opened[0].w.document.body.textContent, /Getting the secure page ready/);
   await settle();
@@ -2000,7 +2004,7 @@ test('card terms: Agree and continue opens the popup in the tap, the card page f
   agreeToCardTerms(h);
   // Inside the tap: one popup, ours, blank, saying it is getting ready, not opened by this page itself; only the consent POST has started.
   assert.equal(pop.opened.length, 1);
-  assert.equal(pop.opened[0].url, '');
+  assert.equal(pop.opened[0].url, OPENING_URL);
   assert.match(pop.opened[0].name, /^agenpas_hosted_\w{8,}$/);
   assert.equal(pop.opened[0].w.opener, 'frame');
   assert.match(pop.opened[0].w.document.body.textContent, /Getting the secure page ready/);
@@ -2160,7 +2164,7 @@ test('a re-issued session (same kind, new URL) gets a window of its own by its b
 
 // ---- the frame that the partner's windows are opened from ---------------------------------------------------------------
 
-async function cardPageOpen(options = {}) {
+async function cardWindow(options = {}) {
   const pop = popupRecorder(options);
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() }] });
   h.start();
@@ -2171,10 +2175,11 @@ async function cardPageOpen(options = {}) {
 }
 
 test('the partner\'s windows are opened from one hidden, empty frame of the page, which stays when the page is drawn again', async () => {
-  const { h, pop, w } = await cardPageOpen();
+  const { h, pop, w } = await cardWindow();
   const frames = h.document.body.children.filter((n) => n.tagName === 'IFRAME');
   assert.equal(frames.length, 1);
   assert.deepEqual([frames[0].hidden, frames[0].src, frames[0].getAttribute('src')], [true, undefined, undefined]);
+  assert.equal(frames[0].getAttribute('sandbox'), undefined, 'the windows opened from it would be sandboxed too');
   h.runNext();
   await settle();
   assert.deepEqual(h.document.body.children.filter((n) => n.tagName === 'IFRAME'), frames);
@@ -2182,22 +2187,37 @@ test('the partner\'s windows are opened from one hidden, empty frame of the page
   assert.deepEqual([w.opener, pop.calls.map((c) => c.from)], ['frame', ['frame']]);
 });
 
-test('no window from the frame: the page opens it itself, cuts its opener, and the button never loads the card page again', async () => {
-  const { pop, w, press } = await cardPageOpen({ frame: false });
-  assert.deepEqual([w.opener, pop.calls.map((c) => c.from), w.location.replaces], [null, ['page'], [BIND_URL]]);
+test('no window from the frame (none there, or the browser refuses it one): the page opens it itself, cuts its opener, and the button never loads the card page again', async () => {
+  for (const [frame, froms] of [[false, ['page']], ['refuses', ['frame', 'page']]]) {
+    const { pop, w, press } = await cardWindow({ frame });
+    assert.deepEqual([w.opener, pop.calls.map((c) => c.from), w.location.replaces], [null, froms, [BIND_URL]]);
+    press();
+    press();
+    assert.deepEqual([pop.opened.length, pop.calls.length, w.focused, w.location.replaces.length, w.closeAsked], [1, froms.length, 3, 1, false]);
+  }
+});
+
+test('a window has a name of its own, also when the page is loaded again at the same moment', async () => {
+  const names = [];
+  for (let i = 0; i < 3; i += 1) names.push((await cardWindow()).pop.opened[0].name);
+  assert.equal(new Set(names).size, 3, names.join(' '));
+});
+
+test('Safari\'s engine: the window is not opened empty, so it is not taken for closed and the card page is loaded once', async () => {
+  const { pop, w, press } = await cardWindow({ safari: true });
   press();
   press();
-  assert.deepEqual([pop.opened.length, pop.calls.length, w.focused, w.location.replaces.length, w.closeAsked], [1, 1, 3, 1, false]);
+  assert.deepEqual([pop.opened.length, w.location.replaces, w.inFront, w.closed], [1, [BIND_URL], 2, false]);
 });
 
 test('a card window that its name no longer finds: the empty one the browser opened goes again, the buyer\'s page is left alone', async () => {
-  const { pop, w, press } = await cardPageOpen();
+  const { pop, w, press } = await cardWindow();
   pop.named.clear();
   press();
   assert.deepEqual(pop.opened.map((o) => [o.w.location.replaces.length, o.w.closed]), [[1, false], [0, true]]);
   assert.equal(w.focused, 2, 'and still asked to come forward');
   // The same while the partner's page is still on its way: nothing that may be that page is closed.
-  const slow = await cardPageOpen({ slow: true });
+  const slow = await cardWindow({ slow: true });
   slow.pop.named.clear();
   slow.press();
   assert.equal(slow.w.closeAsked, false);

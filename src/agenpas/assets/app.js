@@ -2949,8 +2949,8 @@
    */
   function preOpenHosted(kind, shown, ahead) {
     if (!isDesktop()) return;
-    // A partner page is open in our window already (the terms shown again over a live card page): the named open would
-    // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
+    // A partner page is open in our window already (the terms shown again over a live card page): no second one beside it, and a
+    // refusal must not close the buyer's page. Leave it; the step's button stays the way.
     // Not the kept window of a card page: this press, for the approval, says that they are done with it.
     if (ui.popup && !windowClosed(ui.popup)) {
       if (kind !== 'approval' || !ui.popupKept) return;
@@ -2977,9 +2977,10 @@
 
   /**
    * An empty, hidden frame of this page. The partner's windows are opened FROM IT, so that it is their `opener`, not this page:
-   * - the page in such a window reaches only the frame, and the browser refuses it this tab, as it did while the opener was cut;
-   * - this page can bring the window forward, load into it and close it. With the opener cut Chrome lets it do none of that
-   *   (both measured 2026-12-24).
+   * - the page in such a window can't move or close this tab, nor load anything into the frame (Chrome and Safari's engine refuse it);
+   * - this page can bring the window forward, load into it and close it. With the opener cut it can neither bring it
+   *   forward nor close it.
+   * All measured 2026-12-24; not in Firefox.
    * It stays for as long as the page does: without its opener no window is found again.
    */
   var openerFrame = null;
@@ -2997,16 +2998,18 @@
   }
 
   /**
-   * A new, empty window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN, and nothing is ever loaded into
-   * a window twice: a browser may refuse it. A name nobody can guess or meet again: by the name of an earlier window (before this
-   * page was loaded afresh) a browser could hand that one back.
+   * A new window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN, and no two of them are ever loaded into
+   * the same one: a browser may refuse it. It opens with a small page of ours that says to wait, not empty: filled later, a window
+   * opened empty is cut off from this page by Safari's engine, says `closed` while the buyer is in it, and the button then loads
+   * their card page a second time (measured 2026-12-24; router.js, OPENING_HTML). A name nobody can guess or meet again: by the name
+   * of an earlier window (before this page was loaded afresh) a browser could hand that one back.
    */
   function freshWindow() {
     var name = 'agenpas_hosted_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
     var features = 'popup=yes,width=480,height=760';
     var w = null;
     ui.freshName = '';
-    try { w = openerFrame.contentWindow.open('', name, features); } catch (e) { /* no frame: below */ }
+    try { w = openerFrame.contentWindow.open(window.location.origin + '/agenpaz/opening', name, features); } catch (e) { /* no frame: below */ }
     if (w) {
       ui.freshName = name;
       return w;
@@ -3124,7 +3127,7 @@
   // And while the partner's page is still on its way into it (a slow line), opening another would start the load from zero.
   var ON_ITS_WAY_MS = 10 * 1000;
 
-  /** Nothing of the partner's has arrived in it: it is still the empty window this page opened. */
+  /** Nothing of the partner's has arrived in it: it is still empty, or shows our own words. */
   function stillEmpty(w) {
     try { return Boolean(w.document); } catch (e) { return false; }
   }

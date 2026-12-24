@@ -679,7 +679,7 @@ recorded, the purchase leaves "Add a card" or ends, the page is to be framed (em
 it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add card".
 "Open the secure page again" (and any hosted button) never loads a card page again while this page knows its popup to be open
 (a reload forgets it): the partner's card session is single-use per buyer (a second load answers "session already used"). It
-brings that popup in front of our page ("Hosted pages cannot be framed"). An approval page is opened again
+brings that popup in front of our page, where the browser opened it from our frame ("Hosted pages cannot be framed"). An approval page is opened again
 ("When the card is declined there"), and a session re-issued with a new URL (an expired one) gets a window of its own. If the
 terms are shown again while a partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
@@ -755,13 +755,15 @@ Privacy Policy, with version tags) is Peng's / legal's.
 The payment partner's card page and approval page send `frame-ancestors 'none'` and `X-Frame-Options: SAMEORIGIN`.
 So they open:
 
-- desktop (fine pointer, wide window): a popup, opened as `about:blank`, then navigated, so our page can notice it close. If the
-  popup is blocked, this tab navigates there and the buyer comes back to the link. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN;
+- desktop (fine pointer, wide window): a popup, opened with a small page of ours (`GET /agenpaz/opening`, "Getting the secure page
+  ready…"), then navigated, so our page can notice it close. If the popup is blocked, this tab navigates there and the buyer comes back to the link. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN;
   nothing is loaded into one twice. It is opened FROM AN EMPTY, HIDDEN FRAME of our page, which is then its `opener`: the page in it
-  reaches that frame and never our tab (the browser refuses it, and `frame-src 'none'` refuses the frame any page), while ours can
-  find the window by its name, bring it forward and close it. With the opener cut instead, Chrome lets ours do none of that
-  (measured 2026-12-24: loading another page into it throws, `close()` and `focus()` do nothing); that is still what happens where a
-  browser opens nothing from the frame. Never look for such a window by name from the page itself: that makes our tab its opener. Our page
+  can move or close neither our tab nor the frame (Chrome and Safari's engine refuse it), while ours can find the window by its name, bring
+  it forward and close it. With the opener cut instead, ours can do none of that (loading another page into it throws, `close()` and
+  `focus()` do nothing); that is still what happens where a browser opens nothing from the frame. All measured 2026-12-24, not in Firefox. The small page is the one page of ours without a `Cross-Origin-Opener-Policy`, on purpose:
+  a window opened empty, by a page that sends that header, is cut off by Safari's engine once the partner's page is in it. It then says
+  `closed` while the buyer is there, and "Open the secure page again" loaded their card page a second time (WebKit, measured
+  2026-12-24). Never look for such a window by name from the page itself: that makes our tab its opener. Our page
   closes a popup it opened once that step is over, where the browser allows it (the partner's page may stay on "safe to close now"): the approval
   once the order is being placed or ended, the card page once the card is in, the bank's page once the order ended;
   never on a screen that does not say the step moved on ("not available right now"). Not the card page

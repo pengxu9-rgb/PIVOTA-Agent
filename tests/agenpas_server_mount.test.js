@@ -112,12 +112,28 @@ describe('AgenPas routes in the gateway app', () => {
   test('dark by default: each AgenPas path answers like a path that never existed', async () => {
     const app = require('../src/server');
     const baseline = await request(app).get('/agenpas-path-that-never-existed');
-    for (const p of [`/agenpaz/p/${PID}`, `/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start']) {
+    for (const p of [`/agenpaz/p/${PID}`, `/agenpas/p/${PID}`, `/agenpas/api/p/${PID}`, '/agenpas/assets/app.js', '/agenpas/dev/start', '/agenpaz/opening']) {
       const resp = await request(app).get(p);
       expect(resp.status).toBe(baseline.status);
       expect(resp.headers['content-type']).toBe(baseline.headers['content-type']);
       expect(resp.headers['content-security-policy']).toBe(baseline.headers['content-security-policy']);
       expect(resp.text.replace(p.split('?')[0], '<path>')).toBe(baseline.text.replace('/agenpas-path-that-never-existed', '<path>'));
+    }
+  });
+
+  test('the page a window opens with is served on the AgenPas host only, at its one address, with no Cross-Origin-Opener-Policy', async () => {
+    process.env.AGENPAS_ENABLED = '1';
+    process.env.AGENPAS_LINK_SECRET = 'server-mount-test-secret-0123456789abcdef';
+    process.env.AGENPAS_PUBLIC_BASE_URL = 'https://agenpas.example';
+    const app = require('../src/server');
+    const page = await request(app).get('/agenpaz/opening').set('Host', 'agenpas.example');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Getting the secure page ready…');
+    expect(page.headers['cross-origin-opener-policy']).toBeUndefined();
+    expect((await request(app).get('/agenpaz/opening').set('Host', 'other.example')).status).toBe(404);
+    for (const p of ['/agenpaz/opening/', '/agenpaz/openin%67', '/agenpaz/opening/..%2findex.html', '/AGENPAZ/opening']) {
+      const r = await rawGet(app, p, 'agenpas.example');
+      expect([p, r.status]).toEqual([p, 404]);
     }
   });
 
