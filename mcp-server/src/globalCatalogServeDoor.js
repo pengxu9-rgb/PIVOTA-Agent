@@ -34,8 +34,8 @@
 //     compare, is not offered: the item names it with the reason (`options_outside_limits`), and an item with none left
 //     is dropped. A store, a category, another currency or a price written in the query still keeps the search here;
 //   - a search of ours that ends in an error gives that error, and the catalog's answer is dropped, unless
-//     SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1 (default unset). Then, when the error is one of time or load
-//     (ranOutOf) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
+//     SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1 (default unset). Then, when our search ran out of time
+//     (timedOut) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
 //     No item, or not in yet: the original error, at the same moment. Every other error is untouched;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
 //     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
@@ -72,7 +72,7 @@ import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
-import { ranOutCode } from "./catalogPrimaryDecision.js";
+import { ranOutOfTime } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
 const { scrubQuery, hasProductWords } = catalogSearchQuery;
@@ -573,28 +573,25 @@ const unfinished = new WeakMap(); // an answer that stands in for a failed searc
 export const failureBehind = (value) => (isObj(value) ? unfinished.get(value) : undefined);
 
 /**
- * Why our own search ended without an answer, when that was time or load: "timeout", "busy", else null.
- * CATALOG_SEARCH_TIMEOUT and CATALOG_BUSY name it. MERCHANT_UNAVAILABLE is what the kernel calls everything it has no
- * name for, so it counts only with the mark the kernel sets when our own request ran into its deadline.
+ * Did our own search fail because the product lookup ran out of time? Only CATALOG_SEARCH_TIMEOUT says so. Not
+ * CATALOG_BUSY: the backend answers it when it could not look up the caller's access, the gateway when a source is
+ * overloaded, and here the two look the same. Not MERCHANT_UNAVAILABLE, also when our request ran into its deadline:
+ * the backend said nothing, so access is not confirmed. No other source answers for either
+ * (docs/catalog-access-and-hosted-search.md, "Failure diagnosis").
  */
-export function ranOutOf(failure) {
-  if (failure instanceof PivotaCommerceError) {
-    if (failure.code === "CATALOG_SEARCH_TIMEOUT") return "timeout";
-    if (failure.code === "CATALOG_BUSY") return "busy";
-    return failure.code === "MERCHANT_UNAVAILABLE" && failure.detail?.upstream_timeout === true ? "timeout" : null;
-  }
-  const code = failure instanceof Error ? null : ranOutCode(failure);
-  return code && (code === "CATALOG_BUSY" ? "busy" : "timeout");
+export function timedOut(failure) {
+  return failure instanceof PivotaCommerceError ? failure.code === "CATALOG_SEARCH_TIMEOUT"
+    : !(failure instanceof Error) && ranOutOfTime(failure);
 }
 
 /** The page that stands in for our own when it could not be read: no rows, no total, no page count, and says why. */
-function failedPage(why, dialect) {
+function failedPage(dialect) {
   if (dialect === "ucp") return {
     ucp: { version: UCP_RESPONSE_VERSION, status: "success" }, products: [],
     messages: [{ type: "warning", code: "products.search_incomplete", path: "$.products", content: OWN_SEARCH_UNFINISHED, content_type: "plain" }],
   };
   return { status: "success", success: true, products: [], message: OWN_SEARCH_UNFINISHED, retriable: true,
-    metadata: { partial: true, external_seed_incomplete: true, external_seed_skip_reason: why === "busy" ? "overloaded" : "query_timeout" } };
+    metadata: { partial: true, external_seed_incomplete: true, external_seed_skip_reason: "query_timeout" } };
 }
 
 // --- the serve step ------------------------------------------------------------------------------------------------
@@ -731,12 +728,12 @@ export function createGlobalCatalogServe({
   const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
   const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
-  const failedFor = (failure) => (envOf()[BESIDE_FAILED_FLAG] === "1" ? ranOutOf(failure) : null);
+  const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
 
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
-  function standIn(failure, why, r, p, options) {
+  function standIn(failure, r, p, options) {
     const items = r.reason === "ok" && mayServe(p) ? itemsOf(r, p) : [];
-    const merged = withCatalogItems(failedPage(why, p.dialect), items, options);
+    const merged = withCatalogItems(failedPage(p.dialect), items, options);
     line(p, { reason: "own_search_failed", catalog_items: items.length, appended: merged.appended,
       duplicates: merged.duplicates, latency_ms: r.latencyMs });
     if (!merged.appended) return null;
@@ -747,9 +744,8 @@ export function createGlobalCatalogServe({
   /** The same for a failure that was thrown. It waits for nothing: the catalog's answer is in already, or it is not used. */
   async function besideError(error, p, pending, options) {
     try {
-      const why = failedFor(error);
-      if (!why) return null;
-      return standIn(error, why, await Promise.race([pending, Promise.resolve({ reason: "not_in_yet", latencyMs: null })]), p, options);
+      if (!mayStandIn(error)) return null;
+      return standIn(error, await Promise.race([pending, Promise.resolve({ reason: "not_in_yet", latencyMs: null })]), p, options);
     } catch {
       return null;
     }
@@ -760,8 +756,7 @@ export function createGlobalCatalogServe({
     let r;
     try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
-      const why = failedFor(value);
-      if (why) return standIn(value, why, r, p, options) || value;
+      if (mayStandIn(value)) return standIn(value, r, p, options) || value;
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
