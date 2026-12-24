@@ -40,6 +40,10 @@
  *                                                  card_choice_stale / card_choice_closed from the backend, and for
  *                                                  {saved_card} purchase_busy (send it again in a moment) or
  *                                                  new_card_added (the purchase goes on with the new card).
+ *   POST /agenpas/api/p/:purchaseId/ship-to       ONLY while AGENPAS_DELIVERY_CHANGE_ENABLED is on: the buyer's corrected
+ *                                                  email and address before the approval (the address write's body, the card
+ *                                                  choice's checks). 409 address_changed (the page had drawn another one),
+ *                                                  ship_to_closed, or purchase_busy (send it again in a moment).
  *   POST /agenpas/api/p/:purchaseId/cancel        ONLY while AGENPAS_BUYER_CANCEL_ENABLED is on: the buyer ends a purchase
  *                                                  nothing was paid on (JSON, the card choice's checks). 409
  *                                                  purchase_busy (send it again in a moment) or cancel_too_late.
@@ -86,11 +90,11 @@ const PAGE_SHOWN_HEADER = 'X-Agenpas-Shown';
  * different for every purchase. Never logged. Its key is derived from the link secret under a label of its own, so a seal is never
  * a link's signature and a signature never a seal. The values are one JSON list: no two addresses, however their words are
  * split over the fields, are the same text. After the secret changes every seal does: the next write is refused once, and the
- * page is drawn with the new one. */
-function sealShipTo(secret, purchaseId, raw) {
+ * page is drawn with the new one. `email`: part of it once it is shown with the address (AGENPAS_DELIVERY_CHANGE_ENABLED). */
+function sealShipTo(secret, purchaseId, raw, ...email) {
   const values = [...SHIP_TO_FIELDS, 'country'].map((k) => (Object.prototype.hasOwnProperty.call(raw, k) ? raw[k] : null));
   const key = crypto.createHmac('sha256', String(secret)).update('agenpas/ship-to-seal/v1').digest();
-  return crypto.createHmac('sha256', key).update(JSON.stringify([purchaseId, values])).digest('hex');
+  return crypto.createHmac('sha256', key).update(JSON.stringify([purchaseId, values, ...email])).digest('hex');
 }
 
 /** This read offers the approval beside an address, and the page's write names another one, or none: it was not shown it. */
@@ -122,13 +126,19 @@ const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 const READ_CACHE_MS = 2000;
 const READ_CACHE_MAX_KEYS = 5000;
 
-/** What the read cache keeps of an answer: all of it but the buyer's name and address (the top-level `ship_to`; nothing else
- * in the body holds them). The same object when there is none. */
+/** What the read cache keeps of an answer: all of it but the buyer's name, address and email (the top-level `ship_to`,
+ * `ship_to_email` and the `ship_to_ref` that names them; nothing else in the body holds them). The same object when there is none. */
+const SHIP_TO_MEMBERS = Object.freeze(['ship_to', 'ship_to_email', 'ship_to_ref']);
 function keptAnswer(answer) {
   const purchase = answer && answer.purchase;
-  if (!purchase || typeof purchase !== 'object' || !Object.prototype.hasOwnProperty.call(purchase, 'ship_to')) return answer;
-  const { ship_to: _shipTo, ...rest } = purchase;
-  return { ...answer, purchase: rest };
+  if (!purchase || typeof purchase !== 'object' || !SHIP_TO_MEMBERS.some((k) => Object.prototype.hasOwnProperty.call(purchase, k))) return answer;
+  return { ...answer, purchase: Object.fromEntries(Object.entries(purchase).filter(([k]) => !SHIP_TO_MEMBERS.includes(k))) };
+}
+/** The backend's name for the email and address this read carries: every approval takes it back there, whatever our own
+ * switches say (docs/agenpas.md, "Ship to"). Null when it sent none. */
+const SHIP_TO_REF_RE = /^[0-9a-f]{32}$/;
+function shipToRefOf(purchase) {
+  return typeof purchase.ship_to_ref === 'string' && SHIP_TO_REF_RE.test(purchase.ship_to_ref) ? purchase.ship_to_ref : null;
 }
 /** Whether an answer has an address to show at all (a null one has none). */
 function hasAddress(answer) {
@@ -140,12 +150,15 @@ const TOKEN_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 2 });
 // The address write, per link token: 5 a minute.
 const ADDRESS_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 5 / 60 });
 const ADDRESS_BODY_MAX_BYTES = 4096;
+/** The change is the whole address; the phone, a region and a postcode may be left out (assets/app.js offers them as optional). */
+const SHIP_TO_CHANGE_REQUIRED = Object.freeze(['email', 'firstName', 'lastName', 'addressLine1', 'city', 'country']);
 // The image, per link token: a page asks once per load, so a burst of 5 and one every 5 s only ever stops a script.
 const IMAGE_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 1 / 5 });
 // An image answer is the image alone: nothing in it may run, load or be framed.
 const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
+const SHIP_TO_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/ship-to$/;
 const CANCEL_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/cancel$/;
 const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
@@ -201,6 +214,8 @@ const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60
 const CANCEL_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
 /** "Use a saved card": as many, for the same reason, and none of the card choice's own. */
 const SAVED_CARD_LIMIT = CANCEL_LIMIT;
+/** The change of the email and address: a press is up to 3 POSTs, as the card choice's. */
+const SHIP_TO_LIMIT = CARD_CHOICE_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
 /** The authorize URL the backend minted: https, default port, no credentials, Shop's accounts host only. */
@@ -735,6 +750,7 @@ function createAgenpasRouter(deps = {}) {
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
   const cancelBuckets = createTokenBucketLimiter({ ...CANCEL_LIMIT, ...(limits.cancel || {}), now });
   const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
+  const shipToBuckets = createTokenBucketLimiter({ ...SHIP_TO_LIMIT, ...(limits.shipTo || {}), now });
   const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
   const shopCallbackBuckets = createTokenBucketLimiter({ ...SHOP_CALLBACK_LIMIT, ...(limits.shopCallback || {}), now });
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
@@ -833,7 +849,8 @@ function createAgenpasRouter(deps = {}) {
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
     const cardChoicePost = req.method === 'POST' && CARD_CHOICE_PATH_RE.test(req.path) && config.cardPicker(env);
     const cancelPost = req.method === 'POST' && CANCEL_PATH_RE.test(req.path) && config.buyerCancel(env);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !cancelPost && !isConsentPost(req, env)
+    const shipToPost = req.method === 'POST' && SHIP_TO_PATH_RE.test(req.path) && config.deliveryChange(env);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !cancelPost && !shipToPost && !isConsentPost(req, env)
       && !isShopPayPost(req, req.path, env)) {
       return next('router');
     }
@@ -907,7 +924,7 @@ function createAgenpasRouter(deps = {}) {
       now: now(),
       linkExpiresAt: claims.exp,
       linkTtlMinutes: Math.max(1, Math.floor((claims.exp - claims.iat) / 60)),
-      ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw) => sealShipTo(config.linkSecret(env), purchaseId, raw) } : {}),
+      ...(config.shipTo(env) ? { shipTo: true, pageShowsShipTo: drawsShipTo(req), sealShipTo: (raw, ...email) => sealShipTo(config.linkSecret(env), purchaseId, raw, ...email) } : {}),
     };
   }
 
@@ -1206,7 +1223,8 @@ function createAgenpasRouter(deps = {}) {
     let answer;
     try {
       answer = reader && typeof reader.submitCardChoice === 'function'
-        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true } : handle)
+        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true } : handle,
+          savedCard ? null : shipToRefOf(current.purchase))
         : { kind: 'unavailable', code: 'no_writer' };
     } catch {
       answer = { kind: 'unavailable', code: 'threw' };
@@ -1231,6 +1249,11 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface: 'card_choice', reason: answer.kind });
       return res.status(409).json({ error: answer.kind === 'busy' ? 'purchase_busy' : answer.kind });
     }
+    if (answer && answer.kind === 'ship_to_changed') {
+      // Changed between our read and the backend's write (another tab): the page reads again and shows what is there now.
+      logRefusal({ surface: 'card_choice', reason: 'backend_ship_to_changed' });
+      return res.status(409).json({ error: 'address_changed' });
+    }
     if (answer && answer.kind === 'closed') {
       logRefusal({ surface: 'card_choice', reason: 'closed' });
       return res.status(409).json({ error: 'card_choice_closed' });
@@ -1239,6 +1262,74 @@ function createAgenpasRouter(deps = {}) {
     log('warn', { surface: 'card_choice', outcome: 'unavailable', reason: (answer && typeof answer.code === 'string' && answer.code) || 'unknown' });
     res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
     return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
+  });
+
+  /*
+   * THE CHANGE OF THE EMAIL AND ADDRESS (AGENPAS_DELIVERY_CHANGE_ENABLED; docs/agenpas.md, "Ship to"). The card choice's
+   * checks (linkGate), the address write's body. It goes on ONLY when our own fresh read offers it beside the very details this
+   * page had drawn when the buyer opened the form, and with that read's `ship_to_ref`: the backend compares it again under the
+   * purchase's lock. What the buyer typed goes to the backend and nowhere else: field errors are codes.
+   */
+  router.post('/agenpas/api/p/:purchaseId/ship-to', async (req, res) => {
+    const surface = 'ship_to';
+    const claims = linkGate(req, res, surface, { write: true, buckets: shipToBuckets });
+    if (!claims) return undefined;
+    const env = envOf();
+    const purchaseId = req.params.purchaseId;
+    const refuse = (error, reason = error) => {
+      logRefusal({ surface, reason });
+      return res.status(409).json({ error });
+    };
+    const unavailable = (code) => {
+      log('warn', { surface, outcome: 'unavailable', reason: typeof code === 'string' ? code : 'unknown' });
+      res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+      return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
+    };
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) {
+      logRefusal({ surface, reason: parsed.error });
+      return res.status(parsed.status).json({ error: parsed.error });
+    }
+    const fixture = fixturesFor(req, env);
+    const reader = fixture ? fixtureReader : backendReader;
+    forgetRead(claims, fixture);
+    const current = await readOnce(reader, claims, fixture, { wantsAddress: true, fresh: true });
+    if (current && current.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    if (!current || current.kind !== 'accepted') return unavailable(current && current.code);
+    const projected = projectPurchaseView(current.purchase, viewOptions(env, purchaseId, claims, req));
+    const ref = shipToRefOf(current.purchase);
+    if (!projected.ship_to_change || !ref) return refuse('ship_to_closed', 'not_offered');
+    if (shownAnother(req, projected.ship_to_seal)) return refuse('address_changed');
+    const checked = validateAddress(parsed.body, { required: SHIP_TO_CHANGE_REQUIRED, country: projected.ship_to_change.country });
+    if (!checked.ok) {
+      logRefusal({ surface, reason: 'invalid_address' });
+      return res.status(422).json({ error: 'invalid_address', field_errors: checked.field_errors });
+    }
+    let answer;
+    try {
+      answer = reader && typeof reader.changeShipTo === 'function'
+        ? await reader.changeShipTo(claims, checked.value, ref)
+        : { kind: 'unavailable', code: 'no_writer' };
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    // Whatever happened, the next poll reads afresh.
+    forgetRead(claims, fixture);
+    switch (answer && answer.kind) {
+      case 'accepted': {
+        const view = forBrowser(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, claims, req)), answer.purchase, env, claims, req);
+        log('info', { surface, outcome: 'accepted', state: view.state, screen: view.screen });
+        return res.status(200).json(view);
+      }
+      case 'invalid':
+        logRefusal({ surface, reason: 'backend_invalid' });
+        return res.status(422).json({ error: 'invalid_address', field_errors: sanitizeFieldErrors(answer.field_errors) });
+      case 'ship_to_changed': return refuse('address_changed', 'backend_ship_to_changed');
+      case 'busy': return refuse('purchase_busy');
+      case 'closed': return refuse('ship_to_closed');
+      case 'not_found': return res.status(404).json({ error: 'not_found' });
+      default: return unavailable(answer && answer.code);
+    }
   });
 
   /*
@@ -1317,8 +1408,9 @@ function createAgenpasRouter(deps = {}) {
   // a popup): the backend's signed state names the purchase, and the `__Host-` cookie set with the start binds it to the
   // browser that started it.
 
-  /** The common gate of a link-bearing Shop Pay route. Answers and returns null, or returns the verified claims. */
-  function shopLinkGate(req, res, surface, { write }) {
+  /** The common gate of a link-bearing route (Shop Pay's, and the change of the address). Answers and returns null, or returns
+   * the verified claims. */
+  function linkGate(req, res, surface, { write, buckets = shopPayBuckets }) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
@@ -1358,7 +1450,7 @@ function createAgenpasRouter(deps = {}) {
       else res.status(404).json({ error: 'link_invalid' });
       return null;
     }
-    if (!shopPayBuckets.allow(`s:${digest(token)}`)) {
+    if (!buckets.allow(`s:${digest(token)}`)) {
       tooMany(res, surface, 'rate_limited_token');
       return null;
     }
@@ -1413,7 +1505,7 @@ function createAgenpasRouter(deps = {}) {
     // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
     if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_login';
-    const claims = shopLinkGate(req, res, surface, { write: true });
+    const claims = linkGate(req, res, surface, { write: true });
     if (!claims) return undefined;
     const parsed = await readSmallJsonBody(req);
     if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
@@ -1551,7 +1643,7 @@ function createAgenpasRouter(deps = {}) {
     // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
     if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_review';
-    const claims = shopLinkGate(req, res, surface, { write: false });
+    const claims = linkGate(req, res, surface, { write: false });
     if (!claims) return undefined;
     if (!shopSessionGate(req, res, surface)) return undefined;
     const shopPay = shopClientFor(req);
@@ -1582,14 +1674,14 @@ function createAgenpasRouter(deps = {}) {
     return shopUnavailable(res, surface, answer && answer.code);
   });
 
-  // THE PAY TAP: exactly what the review showed. A valid, unexpired link for THIS purchase (shopLinkGate) and the fresh
+  // THE PAY TAP: exactly what the review showed. A valid, unexpired link for THIS purchase (linkGate) and the fresh
   // read offering the review, or nothing is sent. The backend records the tap; its sender re-reads the checkout and
   // completes it only if it still matches this tap exactly.
   router.post('/agenpas/api/p/:purchaseId/shop-pay', async (req, res, next) => {
     // Off: not this route at all (the gate above already passes no such POST; this holds for every verb).
     if (!config.shopPay(envOf())) return next('router');
     const surface = 'shop_pay';
-    const claims = shopLinkGate(req, res, surface, { write: true });
+    const claims = linkGate(req, res, surface, { write: true });
     if (!claims) return undefined;
     if (!shopSessionGate(req, res, surface)) return undefined;
     const parsed = await readSmallJsonBody(req);
@@ -1842,7 +1934,7 @@ const DEV_PATHS = [/^\/agenpas\/dev\/start$/];
 const UNSAFE_PATH_RE = /[%\\]|\.\.|\/\/|\/\.(?:\/|$)/;
 
 // The writes the AgenPas host admits besides the consent POST: the address (only while address collection is on), the
-// card choice (only while the card picker is on) and the buyer's cancel (only while its flag is on).
+// card choice (only while the card picker is on), the change of the address and the buyer's cancel (only while their flags are on).
 
 function admitted(req, env) {
   // The non-GET shapes: the consent POST (only while AGENPAS_CONSENT_ENABLED is on), the address POST (only while
@@ -1853,7 +1945,7 @@ function admitted(req, env) {
   if (UNSAFE_PATH_RE.test(raw)) return false;
   if (req.method === 'POST') {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
-      || (config.buyerCancel(env) && CANCEL_PATH_RE.test(raw))
+      || (config.deliveryChange(env) && SHIP_TO_PATH_RE.test(raw)) || (config.buyerCancel(env) && CANCEL_PATH_RE.test(raw))
       || isShopPayPost(req, raw, env)
       // The product picker's API (src/selection/router.js), only while the picker is configured.
       || (selectionConfig.available(env) && SELECTION_API_PATH_RE.test(raw))

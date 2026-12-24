@@ -53,6 +53,11 @@ const FIXTURE_SHOP_REVIEW = Object.freeze({
   pay_with: 'Shop Pay · Visa •••• 4242', checkout_fingerprint: '0'.repeat(64), terms_version: 'fixture-terms-1',
 });
 
+// What the approval's page shows of an A2A fixture's buyer, and what each link changed it to (dev memory only).
+const FIXTURE_SHIP_TO = Object.freeze({ ship_to_email: 'sam@example.test', ship_to: Object.freeze({
+  first_name: 'Sam', last_name: 'Placeholder', line1: '1 Example Way', city: 'Sample City', region: 'CA', postal_code: '00000', country: 'US' }) });
+const shipToChanged = new Map();
+
 // The buyer's cancel: which links ended their purchase (dev memory only).
 const cancelledLinks = new Set();
 
@@ -369,12 +374,22 @@ function fixturePurchase(claims, { now, accepted } = {}) {
   }
 }
 
+/** The backend's `ship_to` and its members on an A2A fixture that is at the approval. */
+function withShipTo(claims, purchase) {
+  if (!purchase || !/^ap_/.test(claims.purchaseId) || !['locking', 'awaiting_buyer_authorization'].includes(purchase.state)) return purchase;
+  const shown = shipToChanged.get(addressKey(claims)) || FIXTURE_SHIP_TO;
+  return {
+    ...purchase, ...shown, ship_to_ref: digestOf(shown).slice(0, 32),
+    ...(purchase.card_choice && !purchase.card_choice.confirmed && !purchase.card_choice.new_card ? { can_change_ship_to: true } : {}),
+  };
+}
+
 /** The backend's `can_cancel` on an A2A fixture, or the ended purchase once this link cancelled it. */
 function withCancel(claims, purchase) {
   if (!purchase || !/^ap_/.test(claims.purchaseId)) return purchase;
   if (cancelledLinks.has(addressKey(claims))) {
     const ended = { ...purchase, state: 'expired', poll_after_seconds: null, detail: { ...purchase.detail, last_error_code: 'buyer_cancelled' } };
-    for (const key of ['can_cancel', 'next_action', 'card_choice', 'consent', 'ship_to']) delete ended[key];
+    for (const key of ['can_cancel', 'next_action', 'card_choice', 'consent', 'ship_to', 'ship_to_email', 'ship_to_ref', 'can_change_ship_to']) delete ended[key];
     return ended;
   }
   return ['routing', 'needs_payment_method', 'locking', 'awaiting_buyer_authorization'].includes(purchase.state)
@@ -400,8 +415,21 @@ function createFixtures({ now } = {}) {
   return Object.freeze({
     reader: Object.freeze({
       async read(claims) {
-        const purchase = withCancel(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }));
+        const purchase = withCancel(claims, withShipTo(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) })));
         return purchase ? { kind: 'accepted', purchase } : { kind: 'not_found' };
+      },
+      // Same answers as the backend's change of the email and address: only beside the ones the page showed.
+      async changeShipTo(claims, address, shipToRef) {
+        const purchase = withShipTo(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }));
+        if (!purchase) return { kind: 'not_found' };
+        if (purchase.can_change_ship_to !== true) return { kind: 'closed', code: 'ship_to_closed' };
+        if (purchase.ship_to_ref !== shipToRef) return { kind: 'ship_to_changed' };
+        shipToChanged.set(addressKey(claims), { ship_to_email: address.email, ship_to: {
+          first_name: address.firstName, last_name: address.lastName, line1: address.addressLine1,
+          ...(address.addressLine2 ? { line2: address.addressLine2 } : {}), city: address.city,
+          ...(address.region ? { region: address.region } : {}), ...(address.postalCode ? { postal_code: address.postalCode } : {}), country: address.country,
+        } });
+        return { kind: 'accepted', purchase: withShipTo(claims, purchase) };
       },
       // Same answers as the backend's cancel: only before the order is being placed, and a repeat is the first answer.
       async cancelPurchase(claims) {
@@ -452,7 +480,7 @@ function createFixtures({ now } = {}) {
         const given = cardConfirmed.get(key);
         if (given && given.cardId !== card.id) return { kind: 'closed', code: 'card_choice_closed' };
         if (!given) cardConfirmed.set(key, { cardId: card.id, at: clock() / 1000 });
-        return { kind: 'accepted', purchase: fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) }) };
+        return { kind: 'accepted', purchase: withShipTo(claims, fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) })) };
       },
     }),
     // The Shop Pay rail's backend calls, as the backend answers them (dev only). The sign-in never opens Shop here.

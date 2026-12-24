@@ -39,13 +39,21 @@ export function purchaseRefusalWire(error, body) {
       && (start ? body.detail.refusal_code : body.detail.reason) === "row_variant_unverified") {
     const message = storeRefusal.verificationMessage(detail.verification_reason);
     const guidance = storeRefusal.buyerGuidance(detail.verification_reason);
+    const again = detail.ask_without_option === true ? " " + storeRefusal.LIST_OPTIONS_AGAIN : "";
+    if (!detail.verification_reason && again) {
+      // The answer says no more than "not verified". What to do next is the useful part.
+      body.message = "The store did not confirm this option. Its number may be outdated.";
+      body.recovery = (start ? "Check get_order first if an earlier attempt has an unknown outcome. " : "")
+        + "Do not start a purchase for it." + again;
+      return;
+    }
     if (!message || !guidance) return;
     Object.assign(body.detail, guidance);
     body.detail.verification_reason = detail.verification_reason;
     body.message = message;
     body.recovery = (start ? "Check get_order first if an earlier attempt has an unknown outcome. " : "")
       + "Do not start a purchase until prepare_purchase verifies the buyer's exact item and price."
-      + storeRefusal.previewGuidance(guidance);
+      + storeRefusal.previewGuidance(guidance) + again;
   }
 }
 

@@ -1433,6 +1433,30 @@ test('only bounded, consistent store check 429s carry retry guidance on a produc
   }
 });
 
+test('an option the store does not confirm: start_purchase and the product read say how to list what it sells now', async t => {
+  const { state, call, error } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  for (const verification_reason of [undefined, 'variant_mismatch']) {
+    const refusal = [409, { detail: { error: 'row_variant_unverified', verification_reason } }];
+    state.create = refusal;
+    const failure = await error('start_purchase', start);
+    assert.match(failure.recovery, /^Check get_order first/);
+    assert.match(failure.recovery, /call prepare_purchase again with the same product_url and quantity 1, but without variant_id/);
+    assert.equal(failure.detail.refusal_code, 'row_variant_unverified');
+    state.prepare = refusal;
+    const args = { product_url: pdp, variant_id: 'item-2' };
+    assert.match((await call('read_storefront_product', args)).message, /call this tool again without variant_id/);
+    assert.doesNotMatch((await call('read_storefront_product', { product_url: pdp })).message ?? '', /again without variant_id/);
+  }
+  state.prepare = [409, { detail: { error: 'row_variant_unverified', verification_reason: 'store_timeout' } }];
+  assert.equal((await call('read_storefront_product', { product_url: pdp, variant_id: 'item-2' })).message, 'The store did not answer in time.');
+  // Without the browser gateway the tool needs a variant_id: it is never told to leave it out.
+  process.env[Object.keys(GUEST_ON)[0]] = '0';
+  state.prepare = [409, { detail: { error: 'row_variant_unverified' } }];
+  const plain = await error('prepare_purchase', prepare);
+  assert.equal(plain.message, 'This selection could not be verified. Check the product link and variant.');
+  assert.doesNotMatch(plain.recovery, /without variant_id/);
+});
+
 test('verification reasons survive prepare and start without echoing untrusted backend explanations', async t => {
   const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
   const reason = 'row_variant_unverified';

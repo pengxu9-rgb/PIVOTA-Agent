@@ -31,6 +31,7 @@ import { PivotaCommerceError, IDEMPOTENCY_CONFLICT_ANSWERS, KERNEL_ANSWERED_REFU
 import { sanitizeResult } from "../../safety-kernel/src/protocol/resultSanitizer.js";
 import afterSalesAnswer from "../../safety-kernel/src/protocol/afterSalesAnswer.cjs";
 import agenpasView from "../../src/agenpas/view.js";
+import mcpPlatformPolicy from "../../src/services/mcpPlatformPolicy.js";
 import agenpasCards from "../../src/agenpas/cards.js";
 // The SHARED buyer/address/item intake — the SAME module the ACP REST door uses. See the BUYER INTAKE note
 // below the params mapping for what it fixes here and why it is imported rather than reimplemented.
@@ -54,8 +55,9 @@ import {
 import orderTracking from "../../src/services/orderTracking.js";
 import { deriveUserRef } from "../auth/userRef.js";
 import {
-  CREATE_PRODUCT_SELECTION, OPEN_IN_BROWSER_SENTENCE, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionToolEnabled, withBuyerUrl,
+  CREATE_PRODUCT_SELECTION, OPEN_IN_BROWSER_SENTENCE, PRODUCT_SELECTION_TOOL, createProductSelection, productSelectionTool, productSelectionToolEnabled, withBuyerUrl,
 } from "./productSelectionTool.js";
+import { ADD_DELIVERY_DETAILS, ADD_DELIVERY_DETAILS_TOOL, addDeliveryDetails, checkedDeliveryDetails, deliveryDetailsRefusalWire } from "./deliveryDetailsTool.js";
 import { BASKET_TOOL, CREATE_BASKET, basketToolEnabled, createBasket, withBasketUrl } from "./basketTool.js";
 import { createPublicReadCache, stableStringify } from "./publicReadCache.js";
 // The UCP wire-shape translation (step 3). It owns the UCP `tools/list` schemas AND the `tools/call` argument
@@ -385,6 +387,10 @@ export const AGENPAS_CONSENT_SENTENCE = "When `next_action.consent_required` is 
 // on and links are minted for the rail that has it. Off, the description is exactly as above.
 export const AGENPAS_BUYER_CANCEL_SENTENCE = "A purchase that reads `expired` with `detail.last_error_code` = `buyer_cancelled` was cancelled by the buyer on their AgenPaz page: nothing was ordered or charged. Do not start it again unless they ask.";
 
+// The delivery details from the chat (deliveryDetailsTool.js): one more sentence on start_purchase and get_order, ONLY while
+// add_delivery_details is listed. Off, both descriptions are exactly as above.
+export const AGENPAS_CHAT_DELIVERY_SENTENCE = mcpPlatformPolicy.CHAT_DELIVERY_SENTENCE;
+
 // Native reads wrap the Reap detail and expose next_action. UCP consent reads carry the same detail alone.
 function reapPreviewQuoteExpiryMs({ detail, next_action: action }) {
   // ONLY THE QUOTE'S OWN EXPIRY ESTABLISHES A LIVE QUOTE. Reap may omit it (its spec does not require `expiresAt`),
@@ -661,6 +667,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (dialect === TOOL_DIALECTS.mcp && toolName === START_PURCHASE_TOOL && orchestratedPurchaseToolEnabled(process.env)) {
       return callStartPurchase(toolArgs, sessionContext);
     }
+    // `add_delivery_details` (native MCP only; dark unless the buyer's page shows and can change them, read per call).
+    if (dialect === TOOL_DIALECTS.mcp && toolName === ADD_DELIVERY_DETAILS && chatDeliveryEnabled()) {
+      return callAddDeliveryDetails(toolArgs, sessionContext);
+    }
     const op = (dialect === TOOL_DIALECTS.ucp ? OP_BY_UCP_TOOL : OP_BY_MCP)[toolName];
     if (!op) throw new UnknownToolError(toolName);
 
@@ -759,6 +769,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     }
     if (options.freshMerchantRead === true && (op.id === "get_product" || op.id === "get_offers")) {
       ctx.freshMerchantRead = true;
+    }
+    // A later page that this process's public door cuts from the top (publicReadToolSurface.js). Not an argument: no caller can send it.
+    if (op.id === "search_catalog" && Number.isInteger(options.shownBefore) && options.shownBefore > 0) {
+      params.payload.search.shown_before = options.shownBefore;
     }
     if (op.id === "get_order" && options.requireBoundOrder === true) {
       params.require_bound_order = true;
@@ -1143,6 +1157,21 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return partnerPurchaseAnswer(isAgenpasServedAnswer(out) ? withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx, hostedStart) : out);
   }
 
+  /** `add_delivery_details`: start_purchase's door discipline and answer, and `delivery_details` (deliveryDetailsTool.js). */
+  async function callAddDeliveryDetails(toolArgs, sessionContext) {
+    if (toolArgs === undefined) toolArgs = {};
+    if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
+    assertDeclaredArguments({ id: ADD_DELIVERY_DETAILS, mcp: ADD_DELIVERY_DETAILS }, toolArgs, ADD_DELIVERY_DETAILS_TOOL.inputSchema);
+    const args = checkedDeliveryDetails(toolArgs);
+    const ctx = buildContext(sessionContext);
+    if (!nonEmpty(ctx.user_ref) || !nonEmpty(ctx.acp_session_id)) throw new IdentityRequiredError();
+    const { order, deliveryDetails } = await addDeliveryDetails(args, orchestratedPurchase && orchestratedPurchase.createClient);
+    let out = sanitizeResult(order, { handoffAllowed: true });
+    delete out.agenpas_url;
+    if (!heldForReconciliation(out) && isAgenpasServedAnswer(out)) out = withAgenpasUrl(out, orchestratedPurchase?.agenpasLink, ctx);
+    return { ...partnerPurchaseAnswer(out), delivery_details: deliveryDetails };
+  }
+
   /**
    * AgenPas (docs/agenpas.md): an ADDITIVE `agenpas_url`, the buyer's own page for this purchase, minted for the
    * VERIFIED caller (ctx.agent_id + ctx.user_ref, never tool arguments). The minter answers null while
@@ -1270,9 +1299,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const consent = consentOn(link) && servesAny ? ` ${AGENPAS_CONSENT_SENTENCE}` : "";
     const cancel = typeof link.buyerCancelEnabled === "function" && link.buyerCancelEnabled() === true
       && typeof link.servesRail === "function" && link.servesRail("a2a") === true ? ` ${AGENPAS_BUYER_CANCEL_SENTENCE}` : "";
+    const chat = chatDeliveryEnabled() ? ` ${AGENPAS_CHAT_DELIVERY_SENTENCE}` : "";
     return list.map((tool) => {
-      if (tool.name === START_PURCHASE_TOOL) return { ...tool, description: `${tool.description} ${agenpasStartPurchaseSentence(minutes)}${consent}` };
-      if (tool.name === "get_order" && orderReadOn) return { ...tool, description: `${tool.description} ${agenpasGetOrderSentence(minutes)}${consent}${cancel}` };
+      if (tool.name === START_PURCHASE_TOOL) return { ...tool, description: `${tool.description} ${agenpasStartPurchaseSentence(minutes)}${consent}${chat}` };
+      if (tool.name === "get_order" && orderReadOn) return { ...tool, description: `${tool.description} ${agenpasGetOrderSentence(minutes)}${consent}${cancel}${chat}` };
       return tool;
     });
   }
@@ -1359,6 +1389,18 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     return basketToolEnabled(process.env) && productSelectionEnabled();
   }
 
+  // The delivery details from the chat: the purchase tools, and a buyer's page for the A2A rail that shows them and lets the
+  // buyer change them (src/agenpas/config.js chatDelivery). Any of it off: the tool is not listed and its name is unknown.
+  function chatDeliveryEnabled() {
+    const link = orchestratedPurchase?.agenpasLink;
+    try {
+      return orchestratedPurchaseToolEnabled(process.env) && agenpasLinksAvailable() && consentOn(link)
+        && link.servesRail?.("a2a") === true && link.chatDeliveryEnabled?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
   function recentOrdersEnabled() {
     return typeof orchestratedPurchase?.readClient?.listRecentOrders === "function" &&
       orchestratedPurchase.recentOrdersAllowed?.() === true;
@@ -1370,6 +1412,7 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (name === CREATE_BASKET) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && basketEnabled();
     if (name === CREATE_PRODUCT_SELECTION) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productSelectionEnabled();
     if (name === PREPARE_PURCHASE) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && productLinksEnabled();
+    if (name === ADD_DELIVERY_DETAILS) return normalizeDialect(dialect) === TOOL_DIALECTS.mcp && chatDeliveryEnabled();
     if (name === MERCHANT_QUOTE_TOOL) return merchantCheckoutQuoteDoorOpen();
     if (name === START_PURCHASE_TOOL && normalizeDialect(dialect) === TOOL_DIALECTS.mcp) {
       return orchestratedPurchaseToolEnabled(process.env);
@@ -1387,7 +1430,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       const linkStart = productLinkStartTool();
       const purchases = linkStart ? [prepareTool(), linkStart]
         : orchestratedPurchaseToolEnabled(process.env) ? [{ ...startPurchaseToolDefinition() }] : [];
-      if (linkStart && productSelectionEnabled()) purchases.push({ ...PRODUCT_SELECTION_TOOL });
+      if (chatDeliveryEnabled()) purchases.push({ ...ADD_DELIVERY_DETAILS_TOOL });
+      if (linkStart && productSelectionEnabled()) purchases.push({ ...productSelectionTool() });
       if (readEnabled(orchestratedPurchase?.createClient)) purchases.push(readTool);
       if (linkStart && basketEnabled()) purchases.push({ ...BASKET_TOOL });
       if (recentOrdersEnabled()) purchases.push(recentOrdersTool);
@@ -2811,6 +2855,7 @@ export function toToolError(error) {
     body.recovery = "the original attempt is permanently closed; explicitly start a new checkout with a fresh idempotency_key";
   }
   purchaseRefusalWire(error, body);
+  deliveryDetailsRefusalWire(error, body);
   // PARTNER_DOOR_ONE_PRODUCT_ID's read refusals: the reason is our own vocabulary (snake_case, never a request
   // value), and for PRODUCT_NOT_SERVABLE it is the serving gate's reason code, the fact the code exists to carry.
   if (error instanceof PivotaCommerceError

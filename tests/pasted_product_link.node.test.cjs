@@ -312,6 +312,36 @@ test('an exact link with a prefix is asked as sent, and once more at the product
   assert.deepEqual(sent(), ['https://shop.example/en-ca/products/glow-serum']);
 });
 
+const AGAIN = /call prepare_purchase again with the same product_url and quantity 1, but without variant_id \(and without \?variant= in the link\)/;
+
+test('an option the store does not confirm: the answer says how to see what it sells now, and doing so lists it', async t => {
+  const { state, call, error } = await fixture(t);
+  const prepare = { ...base, product_url: PDP, variant_id: '7' };
+  for (const reason of [null, 'variant_mismatch']) {
+    state.reply = refusedByStore(reason);
+    for (const args of [prepare, { ...base, product_url: PDP + '?variant=7' }]) {
+      const refusal = await error('prepare_purchase', args);
+      assert.match(refusal.recovery, AGAIN);
+      assert.match(refusal.recovery, /^Do not start a purchase/);
+      assert.equal(refusal.message, reason ? 'The store could not confirm this exact variant or SKU.'
+        : 'The store did not confirm this option. Its number may be outdated.');
+      assert.equal(refusal.detail.reason, 'row_variant_unverified');
+      assert.equal('ask_without_option' in refusal.detail, false);
+    }
+  }
+  // Any other answer names its own next step, and a call that named no option is never told to name none.
+  for (const reason of ['out_of_stock', 'store_timeout', 'product_url_mismatch', 'checkout_disabled']) {
+    state.reply = refusedByStore(reason);
+    assert.doesNotMatch((await error('prepare_purchase', prepare)).recovery, AGAIN, reason);
+  }
+  for (const reply of [refusedByStore(), refusedByStore('variant_mismatch')]) {
+    state.reply = reply;
+    assert.doesNotMatch((await error('prepare_purchase', { ...base, product_url: PDP })).recovery, AGAIN);
+  }
+  state.reply = [409, { error: 'seller_excluded' }];
+  assert.doesNotMatch((await error('prepare_purchase', prepare)).recovery, AGAIN);
+});
+
 test('a variant taken from the link needs the same proof when Shopify-only fields were dropped with it', async t => {
   const { state, call, error } = await fixture(t);
   state.reply = [200, chosen()];

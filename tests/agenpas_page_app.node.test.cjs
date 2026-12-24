@@ -4759,3 +4759,237 @@ test('saved cards: the link is a text link of its own, 44px to press, and takes 
   assert.match(rule, /text-decoration: underline/);
   assert.match(rule, /background: transparent/);
 });
+
+// ---- the email beside the address, and "Change" for both (AGENPAS_DELIVERY_CHANGE_ENABLED) ------------------------
+
+const BUYER_EMAIL = 'zqbuyer@example.test';
+const changeable = (over = {}, seal = SEAL, ship_to = SHIP_TO) => ({
+  ...sealed(choiceView(over), seal, ship_to), ship_to_email: BUYER_EMAIL, ship_to_change: { country: 'US' },
+});
+const shipChange = (h) => h.app.all((n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Change address and email')[0];
+const shipPosts = (h) => h.fetches.filter((f) => /\/ship-to$/.test(f.url));
+const sentShip = (h) => shipPosts(h).map((f) => [f.init.headers['X-Agenpas-Shown'], JSON.parse(f.init.body)]);
+const FILLED = { email: BUYER_EMAIL, firstName: 'Zqfirst', lastName: 'Zqlast', addressLine1: '<b>7731</b> Zqline', addressLine2: 'Zqtwo', city: 'Zqcity', region: 'ZQ', postalCode: '77319', country: 'US' };
+const values = (h) => Object.fromEntries(h.app.all((n) => n.tagName === 'INPUT' || n.tagName === 'SELECT').filter((n) => n.value).map((n) => [n.name, n.value]));
+async function formOpen(first = changeable(), ...after) {
+  const h = await page(first);
+  click(shipChange(h));
+  h.answer(...after);
+  return h;
+}
+
+test('ship-to change: the email is drawn under the name, as text, on every step that shows the address', async () => {
+  for (const [name, b] of Object.entries({ choice: changeable(), approve: { ...sealed(view({ ...WORDING_SCREENS.approve })), ship_to_email: '<i>zq</i>@example.test' },
+    'confirming, terms first': { ...sealed(view({ ...WORDING_SCREENS.confirming_total, consent: { ...consentView().consent, step: 'approval' } })), ship_to_email: BUYER_EMAIL } })) {
+    const h = await page(b);
+    assert.deepEqual(shipParts(h), [SHIP_LINES[0], [['BDI', b.ship_to_email]], ...SHIP_LINES.slice(1)], name);
+    assert.equal(Boolean(shipChange(h)), name === 'choice', name);
+  }
+  // No email from the API, no word about one: the page as it was.
+  assert.deepEqual(shipParts(await page(sealed(choiceView()))), SHIP_LINES);
+});
+
+test('ship-to change: the form holds what the page showed, is all there is on the screen, and sends the whole address beside its seal', async () => {
+  const saved = { ...changeable({}, SEAL2, SHIP2), ship_to_email: 'zqnew@example.test' };
+  const h = await formOpen(changeable(), ok(saved));
+  assert.deepEqual(values(h), FILLED);
+  assert.equal(byName(h, 'phone').value, '', 'never shown, so never filled in');
+  assert.match(h.text(), /New phone \(optional\)/);
+  assert.match(h.text(), /State \(optional\)/);
+  assert.equal(byClass(h, 'summary-picking').length, 1);
+  assert.deepEqual([byClass(h, 'ship-to').length, byClass(h, 'card-row').length, byClass(h, 'btn-primary').length], [0, 0, 1], 'one button');
+  type(byName(h, 'email'), ' zqnew@example.test ');
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.deepEqual(sentShip(h), [[SEAL, { ...FILLED, email: 'zqnew@example.test', city: 'Zqother' }]]);
+  const { init } = shipPosts(h)[0];
+  const cardCredentials = 'same-origin'; // as the card choice's: its answer shows the saved cards of this browser
+  assert.deepEqual([init.method, init.headers['X-Agenpas-Link'], init.cache, init.referrerPolicy, init.credentials], ['POST', TOKEN, 'no-store', 'no-referrer', cardCredentials]);
+  assert.equal(formOf(h), undefined);
+  assert.match(h.text(), /Zqother/);
+  assert.match(h.text(), /zqnew@example\.test/);
+  // The next approval is beside the new one.
+  h.answer(ok(confirmedChoice()));
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(posted(h).at(-1), ['card-choice', SEAL2]);
+});
+
+test('ship-to change: nothing typed over, or the link back: the order again, and nothing is sent', async () => {
+  for (const leave of [(h) => submit(h), (h) => { type(byName(h, 'city'), 'Zqtyped'); click(buttons(h, 'Back to your order')[0]); },
+    (h) => { type(byName(h, 'city'), 'Zqcity '); submit(h); }]) {
+    const h = await formOpen();
+    leave(h);
+    await settle();
+    assert.deepEqual([shipPosts(h).length, formOf(h), shipParts(h).length], [0, undefined, 6]);
+    // Opened again: what the page shows, not what was typed and left.
+    click(shipChange(h));
+    assert.deepEqual(values(h), FILLED);
+  }
+});
+
+test('ship-to change: only a new phone typed is a change too', async () => {
+  const h = await formOpen(changeable(), ok(changeable()));
+  type(byName(h, 'phone'), '415 555 0199');
+  submit(h);
+  await settle();
+  assert.deepEqual(sentShip(h), [[SEAL, { ...FILLED, phone: '415 555 0199' }]]);
+});
+
+test('ship-to change: a letter the page could not draw is typed again, never sent back as its sign', async () => {
+  const h = await formOpen(changeable({}, SEAL, { ...SHIP_TO, first_name: 'Zq\uFFFDfirst' }));
+  assert.equal(byName(h, 'firstName').value, '');
+  submit(h);
+  await settle();
+  assert.equal(shipPosts(h).length, 0);
+  assert.match(byName(h, 'firstName').parentNode.textContent, /This is required/);
+});
+
+test('ship-to change: what is wrong is said at its field, by the page first and by the server\'s answer too', async () => {
+  const h = await formOpen(changeable(), { status: 422, body: { error: 'invalid_address', field_errors: { addressLine1: 'invalid' } } }, { status: 422, body: { error: 'invalid_address', field_errors: {} } });
+  type(byName(h, 'email'), 'zq@');
+  submit(h);
+  await settle();
+  assert.equal(shipPosts(h).length, 0);
+  assert.match(byName(h, 'email').parentNode.textContent, /Enter a valid email address/);
+  type(byName(h, 'email'), 'zqnew@example.test');
+  submit(h);
+  await settle();
+  assert.match(byName(h, 'addressLine1').parentNode.textContent, /Check this field/);
+  assert.equal(byName(h, 'email').value, 'zqnew@example.test', 'what was typed stays');
+  submit(h);
+  await settle();
+  assert.match(byClass(h, 'dock')[0].textContent, /Check your address, then try again/);
+});
+
+test('ship-to change: the purchase is busy: the same goes again twice, the button waits, then the page says so', async () => {
+  const BUSY = { status: 409, body: { error: 'purchase_busy' } };
+  const h = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, ok(changeable({}, SEAL2, SHIP2)));
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  submit(h); // a second press while it is on its way
+  await settle();
+  assert.equal(shipPosts(h).length, 1);
+  assert.match(h.text(), /Saving…/);
+  assert.equal(buttons(h, 'Back to your order')[0].disabled, true);
+  h.runNext();
+  await settle();
+  h.runNext();
+  await settle();
+  assert.equal(shipPosts(h).length, 3);
+  assert.deepEqual(new Set(sentShip(h).map((x) => JSON.stringify(x))).size, 1);
+  assert.match(h.text(), /Zqother/);
+  const h2 = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, BUSY);
+  type(byName(h2, 'city'), 'Zqother');
+  submit(h2);
+  await settle();
+  for (let i = 0; i < 2; i += 1) { h2.runNext(); await settle(); }
+  assert.equal(shipPosts(h2).length, 3);
+  assert.match(byClass(h2, 'dock')[0].textContent, /couldn't save that just now/);
+  assert.equal(byName(h2, 'city').value, 'Zqother');
+});
+
+test('ship-to change: another tab changed it first: that one is drawn, with the sentence beside it', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), { status: 409, body: { error: 'address_changed' } }, ok(changeable({ poll_after_seconds: 3 }, SEAL2, SHIP2)));
+  type(byName(h, 'city'), 'Zqmine');
+  submit(h);
+  await settle();
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.equal(formOf(h), undefined);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('ship-to change: the purchase went on meanwhile: the form closes and the next read says where to', async () => {
+  // Said by the write itself.
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), { status: 409, body: { error: 'ship_to_closed' } }, ok(sealed(approvalView())));
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  if (formOf(h) || shipChange(h)) await readsAgain(h);
+  assert.deepEqual([formOf(h), shipChange(h)], [undefined, undefined]);
+  // Or by a read while the form is open, or while the change is waiting to be sent again: nothing more goes.
+  for (const busyFirst of [false, true]) {
+    const h2 = await formOpen(changeable({ poll_after_seconds: 3 }), ...(busyFirst ? [{ status: 409, body: { error: 'purchase_busy' } }] : []), ok(sealed(approvalView())));
+    if (busyFirst) {
+      type(byName(h2, 'city'), 'Zqother');
+      submit(h2);
+      await settle();
+      h2.clock.t += 20000;
+    }
+    h2.listeners.visibilitychange();
+    if (!busyFirst) await readsAgain(h2).catch(() => {});
+    await settle();
+    const before = shipPosts(h2).length;
+    for (let i = 0; i < 3; i += 1) { h2.answer(ok(sealed(approvalView()))); h2.runNext(); await settle(); }
+    assert.deepEqual([formOf(h2), shipPosts(h2).length], [undefined, before], String(busyFirst));
+  }
+});
+
+test('ship-to change: an unchanged read leaves the open form and what is typed alone; a changed one keeps what is typed', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), ok(changeable({ poll_after_seconds: 3 })), ok(changeable({ poll_after_seconds: 3, quantity: 2 })));
+  type(byName(h, 'city'), 'Zqtyped');
+  const form = formOf(h);
+  await readsAgain(h);
+  assert.equal(formOf(h), form);
+  await readsAgain(h);
+  assert.equal(byName(h, 'city').value, 'Zqtyped');
+});
+
+test('ship-to change: no answer, too many tries, and a link that has ended', async () => {
+  for (const [answer, says] of [[{ lost: true }, /couldn't save that just now/], [{ status: 503, body: {} }, /couldn't save that just now/], [{ status: 429, body: {} }, /Too many tries/]]) {
+    const h = await formOpen(changeable({ poll_after_seconds: 15 }), answer);
+    type(byName(h, 'city'), 'Zqother');
+    submit(h);
+    await settle();
+    assert.match(byClass(h, 'dock')[0].textContent, says);
+    assert.equal(byName(h, 'city').value, 'Zqother');
+  }
+  const h = await formOpen(changeable(), { status: 410, body: { link_ttl_minutes: 30 } });
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.equal(formOf(h), undefined);
+  assert.equal(h.pollTimers().length, 0);
+});
+
+test('ship-to change: a read asked before the change is older than its answer, and is not drawn', async () => {
+  let late;
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }),
+    { ...ok(changeable({ poll_after_seconds: 3 })), wait: new Promise((done) => { late = done; }) }, ok(changeable({ poll_after_seconds: 3 }, SEAL2, SHIP2)));
+  h.clock.t += 20000;
+  h.listeners.visibilitychange(); // the read goes, and is answered last
+  h.clock.t += 10;
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.match(h.text(), /Zqother/);
+  late();
+  await settle();
+  assert.match(h.text(), /Zqother/);
+});
+
+test('ship-to change: not while the approval is on its way', async () => {
+  const h = await page(changeable());
+  h.answer({ ...ok(confirmedChoice()), wait: new Promise(() => {}) });
+  assert.equal(shipChange(h).disabled, false);
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.equal(shipChange(h).disabled, true);
+});
+
+test('ship-to change: what was typed goes with the form, and is never what another form starts from', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), ok(addressView(['email', 'city'])));
+  type(byName(h, 'city'), 'Zqtyped');
+  await readsAgain(h);
+  assert.deepEqual([byName(h, 'city').value, byName(h, 'email').value], ['', '']);
+});
+
+test('ship-to change: the first address form is as it was: its own phone label, its own button', async () => {
+  const h = await page(addressView(['email', 'phone']));
+  assert.match(h.text(), /Phone/);
+  assert.doesNotMatch(h.text(), /New phone|Back to your order/);
+  assert.equal(buttons(h, 'Continue').length, 1);
+});
