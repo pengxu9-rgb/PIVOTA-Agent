@@ -146,8 +146,13 @@ test('what the buyer said goes to the backend once, in its names; the answer is 
     const { claims } = verifyLinkToken(out.agenpas_url.split('#t=')[1], { purchaseId: PP, aud: 'https://agenpas.example', secret: SECRET });
     assert.equal(claims.purchaseId, PP);
     for (const hidden of ['rail', 'executor', 'rail_purchase_id', 'rail_state']) assert.equal(hidden in out, false, hidden);
-    // Nothing the buyer said comes back or is logged.
-    assert.equal(/zq|77319|4155550100/i.test(JSON.stringify(out) + w.logged.join('')), false);
+    // Nothing the buyer said comes back or is logged. The link's token is read as what it says: its encoded text holds a
+    // time and random letters, which spell "zq" now and then. Its random part (n) is left out for the same reason.
+    const token = out.agenpas_url.split('#t=')[1];
+    const said = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(typeof said.n, 'string');
+    const told = JSON.stringify(out).split(token).join('') + JSON.stringify({ ...said, n: undefined }) + w.logged.join('');
+    assert.equal(/zq|77319|4155550100/i.test(told), false);
   });
 });
 
