@@ -48,6 +48,24 @@ export function purchaseRefusalWire(error, body) {
       return;
     }
     if (!message || !guidance) return;
+    if (start && detail.catalog_item === true) {
+      // Bought by product_id: the agent holds no page link, so prepare_purchase cannot answer it. The store was asked and
+      // did not confirm; our stored price is never used instead (the owner's rule).
+      Object.assign(body.detail, {
+        verified: false,
+        suggestion: guidance.next_actions.includes("ask_product_link") ? "Which size or colour do you want?" : guidance.suggestion,
+        next_actions: guidance.next_actions.filter((action) => action !== "ask_product_link" && action !== "buy_on_store_site"),
+        verification_reason: detail.verification_reason,
+      });
+      body.message = message;
+      body.recovery = "Check get_order first if an earlier attempt has an unknown outcome. This call opened nothing. "
+        + (guidance.next_actions[0] === "retry_after"
+          ? "Wait a moment, then repeat the identical start_purchase once, with the same idempotency_key. If the store still does not confirm, use get_offers to find another seller."
+          : guidance.next_actions[0] === "choose_variant"
+            ? "Do not repeat it for this option. Read get_product again and let the buyer choose, or use get_offers to find another seller."
+            : "Do not repeat it. Use get_offers or get_alternatives to find another seller.");
+      return;
+    }
     Object.assign(body.detail, guidance);
     body.detail.verification_reason = detail.verification_reason;
     body.message = message;

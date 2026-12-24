@@ -385,7 +385,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
       log('warn', { outcome: KIND.unavailable, code: 'malformed', http_status: status });
       return { kind: KIND.unavailable, code: 'malformed', http_status: status };
     }
-    if (linkRequest && status === 429) {
+    if (status === 429) { // the store check's own limit, by its exact envelope; any other 429 is read below
       const delay = readStoreCheckDelay(parsed);
       if (delay !== null) {
         log('info', { outcome: KIND.refused, code: LIMIT, http_status: status });
@@ -411,7 +411,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
       || dailyLimit !== null) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
-      if (linkRequest && reason === 'row_variant_unverified') {
+      // Why the store's live read proved nothing (a fixed list of our own codes), for a link and a catalog item alike.
+      if (reason === 'row_variant_unverified') {
         const verification = readVerificationReason(parsed);
         if (verification) refused.verification_reason = verification;
       }
