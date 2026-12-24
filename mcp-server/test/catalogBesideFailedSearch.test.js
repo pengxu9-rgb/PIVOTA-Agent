@@ -1,4 +1,4 @@
-// Shopify's products when our own search failed for lack of time or load (SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH,
+// Shopify's products when our own search ran out of time (SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH,
 // mcp-server/src/globalCatalogServeDoor.js), on both doors, with the ranked search door (recallServeDoor.js) off and on.
 // Every surface, search and log is a fake, and so is the clock. Nothing leaves the process.
 
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 import { BESIDE_FAILED_FLAG, createGlobalCatalogServe, globalCatalogServeSurface, OWN_SEARCH_UNFINISHED } from "../src/globalCatalogServeDoor.js";
 import { recallServeSurface } from "../src/recallServeDoor.js";
-import { carryPrimaryDecision, ranOutCode } from "../src/catalogPrimaryDecision.js";
+import { carryPrimaryDecision, ranOutOfTime } from "../src/catalogPrimaryDecision.js";
 import { partnerSearchAnswer } from "../src/partnerSearchAnswer.js";
 import { toToolResult } from "../src/commerceToolSurface.js";
 import { ToolValidationError } from "../src/toolValidationError.js";
@@ -32,12 +32,6 @@ const FOUND = [
 ];
 
 const timeout = () => new PivotaCommerceError("CATALOG_SEARCH_TIMEOUT", { operation: "find_products_multi", upstream_timeout: true });
-const RAN_OUT = {
-  CATALOG_SEARCH_TIMEOUT: timeout,
-  CATALOG_BUSY: () => new PivotaCommerceError("CATALOG_BUSY", { operation: "find_products_multi" }),
-  "MERCHANT_UNAVAILABLE after our own deadline": () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { operation: "find_products_multi", upstream_timeout: true }),
-};
-
 const after = (ms, result) => () => new Promise((resolve, reject) => {
   setTimeout(() => (result instanceof Error ? reject(result) : resolve(typeof result === "function" ? result() : result)), ms);
 });
@@ -79,12 +73,11 @@ async function run([dialect, ranked], { own, shopify = after(300, FOUND), env = 
 const shopifyRows = (value) => value.shopify_catalog_results ?? value.results;
 const wire = (value) => JSON.parse(toToolResult(value).content[0].text);
 
-test("our own search ran out of time or capacity and Shopify's products are in: they are the answer, on every door", async () => {
+test("our own search ran out of time and Shopify's products are in: they are the answer, on every door", async () => {
   for (const door of DOORS) {
-    for (const [name, make] of Object.entries(RAN_OUT)) {
-      const error = make();
+    for (const error of [timeout(), new PivotaCommerceError("CATALOG_SEARCH_TIMEOUT", { operation: "find_products_multi" })]) {
       const { value, ms, serveLines, searches } = await run(door, { own: after(3700, error) });
-      const at = `${label(door)}: ${name}`;
+      const at = label(door);
       assert.equal(shopifyRows(value)?.length, 2, at);
       assert.deepEqual(shopifyRows(value).map((r) => r.title), ["Catalog one", "Catalog two"], at);
       assert.equal(ms, 3700, `${at}: when the error would have gone out`);
@@ -97,8 +90,6 @@ test("our own search ran out of time or capacity and Shopify's products are in: 
 });
 
 test("the exact answer on /mcp: no page that reads as finished, and what to do", async () => {
-  const busy = await run(["mcp", false], { own: after(3700, RAN_OUT.CATALOG_BUSY()) });
-  assert.equal(partnerSearchAnswer(busy.value).metadata.external_seed_skip_reason, "overloaded");
   const { value } = await run(["mcp", false], { own: after(3700, timeout()) });
   const { shopify_catalog_results: rows, shopify_catalog_note: note, ...page } = wire(partnerSearchAnswer(value));
   assert.deepEqual(page, {
@@ -222,10 +213,12 @@ test("Shopify paused after failures, or a search with limits that was not sent: 
 
 test("every other error is the error of today, whatever Shopify found", async () => {
   const others = [
-    ...["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "USER_AUTH_REQUIRED", "PARTNER_ASSERTION_REJECTED", "NO_MERCHANT_OFFER"]
+    // Access is not confirmed while the catalog is busy, or when it never answered: no other source may answer.
+    ...["CATALOG_BUSY", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "USER_AUTH_REQUIRED", "PARTNER_ASSERTION_REJECTED", "NO_MERCHANT_OFFER"]
       .map((code) => new PivotaCommerceError(code, { operation: "find_products_multi" })),
     new PivotaCommerceError("MERCHANT_UNAVAILABLE", { operation: "find_products_multi", upstream_status: 500 }),
-    new PivotaCommerceError("MERCHANT_UNAVAILABLE", { operation: "find_products_multi", upstream_timeout: "yes" }),
+    new PivotaCommerceError("CATALOG_BUSY", { operation: "find_products_multi", upstream_status: 503 }),
+    new PivotaCommerceError("MERCHANT_UNAVAILABLE", { operation: "find_products_multi", upstream_timeout: true }),
     new ToolValidationError("no", "CATALOG_SEARCH_TIMEOUT"),
     Object.assign(new Error("no"), { code: "CATALOG_BUSY" }),
     Object.assign(new Error("no"), { code: "CATALOG_SEARCH_TIMEOUT", error: "CATALOG_SEARCH_TIMEOUT", status: "error" }),
@@ -277,8 +270,8 @@ const asDoor = (dialect, answer) => (dialect === "mcp" ? answer
 
 test("the same failure as a value: the same answer, no later than today", async () => {
   for (const door of DOORS) {
-    for (const code of ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY"]) {
-      const own = after(3700, () => asDoor(door[0], failed(code)));
+    {
+      const own = after(3700, () => asDoor(door[0], failed("CATALOG_SEARCH_TIMEOUT")));
       const today = await run(door, { own, env: { [BESIDE_FAILED_FLAG]: "" } });
       const { value, ms, serveLines } = await run(door, { own });
       assert.equal(ms, today.ms, label(door));
@@ -309,14 +302,15 @@ test("a page with products, a refusal or a bare server error is never read as th
   for (const answer of [
     { status: "success", products: [row], metadata: { external_seed_query_timeout: true } },
     { status: "error", success: false, error: "CATALOG_SEARCH_TIMEOUT", products: [row] },
-    { status: "success", success: true, products: [], code: "CATALOG_BUSY" },
+    { status: "success", success: true, products: [], code: "CATALOG_SEARCH_TIMEOUT" },
+    failed("CATALOG_BUSY"),
     { status: "error", success: false, error: "CATALOG_ACCESS_DENIED" },
-    { status: "error", success: false, error: "CATALOG_BUSY", metadata: { upstream_status: 403 } },
+    { status: "error", success: false, error: "CATALOG_SEARCH_TIMEOUT", metadata: { upstream_status: 403 } },
     { status: "error", success: false, http_status: 500 },
     { status: "error", success: false, error: "SOMETHING_ELSE" },
     { status: "success", products: [] }, null, "text", [],
   ]) {
-    assert.equal(ranOutCode(answer), null, JSON.stringify(answer));
+    assert.equal(ranOutOfTime(answer), false, JSON.stringify(answer));
     if (!answer || typeof answer !== "object" || Array.isArray(answer)) continue;
     for (const door of DOORS) {
       const own = after(1000, () => asDoor(door[0], answer));
@@ -325,7 +319,7 @@ test("a page with products, a refusal or a bare server error is never read as th
       assert.deepEqual([now.value, now.error, now.ms, now.lines], [today.value, today.error, today.ms, today.lines], label(door));
     }
   }
-  assert.equal(ranOutCode(failed("CATALOG_BUSY")), "CATALOG_BUSY");
+  assert.equal(ranOutOfTime(failed("CATALOG_SEARCH_TIMEOUT")), true);
 });
 
 test("the slot and the pause are Shopify's own: a failed search of ours changes neither", async () => {

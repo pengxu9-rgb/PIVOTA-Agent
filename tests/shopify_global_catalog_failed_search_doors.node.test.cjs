@@ -149,11 +149,18 @@ test('an agent not on the list, and a refusal by the backend: the same bytes wit
   }
 });
 
-test('the backend says it is busy: the same products, and the answer says so', async () => {
-  backendAnswers(503, { detail: { code: 'CATALOG_BUSY' } });
-  const off = await send(mcp());
-  assert.equal(off.value.error.code, 'CATALOG_BUSY');
-  const on = await send(mcp(), { beside: true });
-  assert.equal(on.value.shopify_catalog_results.length, 2);
-  assert.equal(on.value.metadata.external_seed_skip_reason, 'overloaded');
+test('the backend could not look up access, or a source of ours is overloaded: the same bytes with the switch on', async () => {
+  // To the door both are CATALOG_BUSY, and only one of them comes after a confirmed access.
+  for (const [status, body] of [[503, { detail: { code: 'CATALOG_BUSY' } }],
+    [200, { status: 'success', products: [], total: 0, metadata: { route_health: { external_seed_budget_reason: 'agent_capacity' } } }]]) {
+    backendAnswers(status, body);
+    for (const request of [mcp(), ucp()]) {
+      for (const ranked of [false, true]) {
+        const [off, on] = [await send(request, { ranked }), await send(request, { ranked, beside: true })];
+        assert.equal(on.value.error.code, 'CATALOG_BUSY');
+        assert.equal(maskIds(on.text), maskIds(off.text));
+        assert.equal(on.serveLines.length, 0);
+      }
+    }
+  }
 });
