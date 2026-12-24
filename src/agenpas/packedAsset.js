@@ -2,7 +2,7 @@
 
 /**
  * A buyer page's script, style or logo in the smallest form the browser takes: compressed once, when the files are loaded.
- * The checkout script is 151 KB as it stands and 38 KB like this, and the page draws nothing before it is there.
+ * The checkout script is some 150 KB as it stands and 40 KB like this, and the page draws nothing before it is there.
  */
 const zlib = require('node:zlib');
 

@@ -3079,7 +3079,7 @@ test('the terms name what is drawn, not what the answer carries', async () => {
   }
 });
 
-test('one tap: the terms answered only after another address is drawn: the card still names the one at the tap', async () => {
+test('one tap: no other address is drawn until the terms are answered, and the card names the one at the tap', async () => {
   const pop = popupRecorder();
   const h = harness({ desktop: true, open: pop.open, answers: [ok(sealed(pendingChoiceView()))] });
   h.start();
@@ -3087,13 +3087,14 @@ test('one tap: the terms answered only after another address is drawn: the card 
   tick(h, checkbox(h));
   advance(h, 4100);
   let recorded;
-  h.answer({ ...ok({ recorded: true }), wait: new Promise((done) => { recorded = done; }) }, ok(sealed(pendingChoiceView(), SEAL2, SHIP2)), ok(confirmedChoice()));
+  h.answer({ ...ok({ recorded: true }), wait: new Promise((done) => { recorded = done; }) }, ok(confirmedChoice()));
   click(onetap(h));
   await settle();
-  h.clock.t += 20000;
-  h.listeners.visibilitychange();
+  h.clock.t += 10000;
+  h.listeners.visibilitychange(); // back on the page: no read goes beside the press
   await settle();
-  assert.match(h.text(), /Zqother/, 'the other address is drawn');
+  assert.deepEqual(posted(h), [['consent', SEAL]]);
+  assert.equal(h.fetches.length, 2);
   recorded();
   await settle();
   assert.deepEqual(posted(h), [['consent', SEAL], ['card-choice', SEAL]]);
@@ -3228,12 +3229,13 @@ test('a read asked before the refusal does not decide what is said', async () =>
   advance(h, 4100);
   let refuse;
   let read;
-  h.answer({ ...CHANGED, wait: new Promise((done) => { refuse = done; }) }, { ...ok(sealed(pendingChoiceView())), wait: new Promise((done) => { read = done; }) },
+  h.answer({ ...ok(sealed(pendingChoiceView())), wait: new Promise((done) => { read = done; }) }, { ...CHANGED, wait: new Promise((done) => { refuse = done; }) },
     ok(sealed(pendingChoiceView(), SEAL2, SHIP2)));
-  click(onetap(h));
   h.clock.t += 20000;
   h.listeners.visibilitychange(); // this read is asked first, and answered last
   h.clock.t += 100;
+  click(onetap(h));
+  await settle();
   refuse();
   await settle();
   read();
@@ -5036,4 +5038,223 @@ test('ship-to change: the first address form is as it was: its own phone label, 
   assert.match(h.text(), /Phone/);
   assert.doesNotMatch(h.text(), /New phone|Back to your order/);
   assert.equal(buttons(h, 'Continue').length, 1);
+});
+
+// ---- a press and the reads around it -----------------------------------------------------------------------------
+//
+// The page reads every second just when the buyer presses. A read that was under way then may have seen the purchase from before
+// the press and be answered last: drawn, it would undo on the page what the press's own answer says. And one that sees the press
+// before the press is answered takes away what that answer is for. So no read overlaps a press.
+
+/** An answer that comes when the test says so. */
+function whenTold(answer) {
+  let go;
+  const wait = new Promise((done) => { go = done; });
+  return [{ ...answer, wait }, async () => { go(); await settle(); }];
+}
+const TYPED = { email: 'buyer@example.com', firstName: 'Zqfirst', lastName: 'Zqlast', addressLine1: 'Zqline', city: 'Zqcity', region: 'ZQ', postalCode: '77319' };
+const moving = () => view({ state: 'routing', screen: 'preparing', action: null });
+// Each press of the buyer's: where it is pressed, how, the answer that takes it, and its button when it may be pressed again.
+const PRESSES = {
+  card: { at: () => choiceView(), go: (h) => click(buttons(h, 'Approve $23.49')[0]), taken: () => confirmedChoice(), again: 'Approve $23.49' },
+  terms: {
+    at: () => consentView(),
+    go: (h) => { tick(h, checkbox(h)); advance(h, 4100); click(buttons(h, 'Agree and continue')[0]); },
+    taken: () => ({ recorded: true }), again: 'Agree and continue',
+  },
+  saved: { at: () => backable(), go: (h) => click(buttons(h, USE_SAVED)[0]), taken: () => reopened(), again: USE_SAVED },
+  address: {
+    at: () => addressView(Object.keys(TYPED)),
+    go: (h) => { Object.entries(TYPED).forEach(([k, v]) => type(byName(h, k), v)); submit(h); },
+    taken: moving, again: 'Continue',
+  },
+  change: {
+    at: () => changeable(),
+    go: (h) => { if (!formOf(h)) click(shipChange(h)); type(byName(h, 'city'), 'Zqother'); submit(h); },
+    taken: () => changeable({}, SEAL2, SHIP2), again: 'Save',
+  },
+};
+const readsOf = (h) => h.fetches.filter((f) => f.init.method === 'GET').length;
+const pressesOf = (h) => h.fetches.filter((f) => f.init.method === 'POST').length;
+const readDue = (h) => h.timers.find((t) => t.fn.name === 'poll');
+
+for (const [name, { at, go, taken }] of Object.entries(PRESSES)) {
+  test(`a press (${name}): a read that was under way is given up, none is asked until the press is answered, and then they go on`, async () => {
+    const h = await page(at());
+    h.clock.t += 5000;
+    const [older, answerRead] = whenTold(ok(at()));
+    const [answer, answerPress] = whenTold(ok(taken()));
+    h.answer(older, answer);
+    h.runNamed('poll');
+    await settle();
+    assert.equal(readsOf(h), 2, 'under way');
+    const { signal } = h.fetches[1].init;
+    go(h);
+    await settle();
+    assert.equal(pressesOf(h), 1);
+    assert.equal(signal.aborted, true);
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(h.runNamed('poll'), 1000);
+      h.listeners.visibilitychange();
+      await settle();
+    }
+    assert.equal(readsOf(h), 2, 'none beside the press');
+    await answerPress();
+    const shows = h.text();
+    await answerRead();
+    assert.equal(h.text(), shows, 'the older read undoes nothing');
+    const reads = readsOf(h);
+    h.answer(ok(moving()));
+    if (reads === 2) assert.equal(h.runNamed('poll'), 1000);
+    await settle();
+    assert.equal(readsOf(h), 3, 'and the page reads on');
+  });
+
+  test(`a press (${name}): whatever it is answered, the page reads on until its link or the purchase ends`, async () => {
+    const over = [410, 404];
+    for (const [status, body] of [[200, taken()], [200, null], [400, {}], [403, { error: 'forbidden' }], [404, { error: 'link_invalid' }], [404, null],
+      ...['consent_required', 'consent_stale', 'consent_too_soon', 'address_changed', 'card_choice_stale', 'card_choice_not_offered', 'card_choice_closed',
+        'purchase_busy', 'new_card_added', 'address_not_requested', 'address_not_taken', 'address_already_set', 'ship_to_closed', 'other'].map((error) => [409, { error }]),
+      [410, { error: 'link_expired' }], [413, {}], [415, {}], [422, { field_errors: { city: 'invalid' } }], [429, { error: 'rate_limited' }], [500, null], [503, { error: 'unavailable' }], [0, null]]) {
+      const h = await page(at());
+      h.clock.t += 5000;
+      h.answer(status ? { status, body } : { lost: true });
+      go(h);
+      await settle();
+      const ended = over.includes(status) && !readDue(h);
+      if (ended) assert.match(h.text(), /expired|isn't valid|can't find/, `${status} ${JSON.stringify(body)}`);
+      else assert.ok(readDue(h) || h.fetches.at(-1).init.method === 'GET', `${status} ${JSON.stringify(body)}: silent`);
+    }
+  });
+
+  test(`a press (${name}): no answer in 20 s: said, it can be pressed again, the page reads on, and a late answer is not listened to`, async () => {
+    const { again } = PRESSES[name];
+    const h = await page(at());
+    h.clock.t += 5000;
+    // The way back to the saved cards, and the change of the address, are sent again by themselves when no answer came.
+    const [never, late] = whenTold(ok(taken()));
+    h.answer(never);
+    go(h);
+    await settle();
+    const { signal } = h.fetches.at(-1).init;
+    const limit = h.timers.find((t) => t.ms === 20000);
+    assert.ok(limit, 'a limit of its own');
+    assert.equal(buttons(h, again).some((b) => !b.disabled), false, 'on its way');
+    h.timers.splice(h.timers.indexOf(limit), 1);
+    h.clock.t = limit.at;
+    limit.fn();
+    await settle();
+    assert.equal(signal.aborted, true);
+    if (name === 'saved') {
+      h.timers.filter((t) => /^BUSY|sendSavedCard$/.test(t.fn.name)).forEach((t) => h.timers.splice(h.timers.indexOf(t), 1));
+    } else {
+      const button = buttons(h, again).find((b) => !b.disabled) || (name === 'terms' && buttons(h, again)[0]);
+      assert.ok(button, h.text());
+      assert.match(h.text(), /couldn't|Something/i);
+    }
+    const shows = h.text();
+    await late();
+    assert.equal(h.text(), shows, 'too late');
+    h.answer(ok(moving()));
+    h.runNamed('poll');
+    await settle();
+    assert.equal(h.fetches.at(-1).init.method, 'GET');
+    assert.equal(h.timers.some((t) => t.ms === 20000), false);
+  });
+}
+
+test('one tap: a read that saw the terms accepted before they were answered does not keep the card from being sent', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(pendingChoiceView())] });
+  h.start();
+  await settle();
+  tick(h, checkbox(h));
+  advance(h, 6000);
+  const [read, answerRead] = whenTold(ok(choiceView())); // the terms are on record: Approve
+  const [terms, answerTerms] = whenTold(ok({ recorded: true }));
+  h.answer(read, terms, ok(confirmedChoice()), ok(approvalView()));
+  h.runNamed('poll');
+  click(onetap(h));
+  await settle();
+  await answerRead();
+  assert.equal(buttons(h, 'Approve $23.49').length, 0, 'the tap is on its way');
+  await answerTerms();
+  assert.equal(cardPosts(h).length, 1);
+  assert.match(h.text(), /Getting the secure page ready…/);
+  h.runNamed('poll');
+  await settle();
+  assert.equal(pop.opened.length, 1);
+  assert.equal(pop.opened[0].w.location.replaced, APPROVE_URL);
+});
+
+test('approved: the phone\'s clock is set back an hour, and the page still goes on', async () => {
+  const h = await page(choiceView());
+  h.answer(ok(confirmedChoice()));
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  h.clock.t -= 61 * 60 * 1000;
+  h.timers.forEach((t) => { t.at -= 61 * 60 * 1000; });
+  h.answer(ok(approvalView()));
+  h.runNamed('poll');
+  await settle();
+  assert.match(h.text(), /Continue to the secure page/);
+});
+
+test('approval popup: given up after 3 minutes also when the answers never change', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(choiceView()), ok(confirmedChoice())] });
+  h.start();
+  await settle();
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  const { w } = pop.opened[0];
+  const since = h.clock.t;
+  while (!w.closed && h.clock.t - since < 10 * 60 * 1000) {
+    h.answer(ok(confirmedChoice()));
+    h.runNamed('poll');
+    await settle();
+  }
+  const after = h.clock.t - since;
+  assert.ok(after > 180000 && after <= 186000, `${after}`);
+});
+
+test('approval popup: closed when the link ends, or the purchase is not found, while it waits', async () => {
+  for (const ends of [{ status: 410, body: { error: 'link_expired' } }, { status: 404, body: { error: 'link_invalid' } }, { status: 404, body: { error: 'not_found' } }]) {
+    const pop = popupRecorder();
+    const h = harness({ desktop: true, open: pop.open, answers: [ok(choiceView()), ok(confirmedChoice()), ends] });
+    h.start();
+    await settle();
+    click(buttons(h, 'Approve $23.49')[0]);
+    await settle();
+    assert.equal(pop.opened[0].w.closed, false);
+    h.runNamed('poll');
+    await settle();
+    assert.equal(pop.opened[0].w.closed, true, JSON.stringify(ends));
+  }
+});
+
+test('no window allowed: the page that the browser kept while the buyer was away says that it is checking', async () => {
+  const h = harness({ desktop: true, open: () => null, answers: [ok(approvalView())] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  assert.equal(h.location.assigned, APPROVE_URL);
+  h.answer(ok(approvalView()));
+  h.listeners.pageshow({ persisted: true });
+  await settle();
+  assert.equal(waitingSays(h), 'Checking your approval…');
+  assert.deepEqual(hostedLinks(h).map((a) => a.textContent), ['Open the secure page again']);
+});
+
+test('a card that waits to be sent again is not sent once the link has ended', async () => {
+  const h = await page(choiceView());
+  h.answer({ status: 409, body: { error: 'card_choice_stale' } }, { status: 410, body: { error: 'link_expired' } });
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.equal(cardPosts(h).length, 1);
+  h.runNamed('poll'); // the read of that moment
+  await settle();
+  assert.match(h.text(), /This link has expired/);
+  while (h.runNext() !== null) await settle();
+  assert.equal(cardPosts(h).length, 1);
 });

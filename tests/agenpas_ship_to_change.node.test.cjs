@@ -261,6 +261,10 @@ test('the change: the card choice\'s checks: the exact origin, same-origin, JSON
   assert.equal((await w.change('{')).status, 400);
   assert.deepEqual(w.sent, []);
   assert.equal((await w.change(FORM, { 'Sec-Fetch-Site': 'same-origin' })).status, 200);
+  const busy = await world({ limits: { ip: { capacity: 3, refillPerSecond: 0.0001 } } }); // the pages behind this address read a lot
+  const drawn = { 'X-Agenpas-Shown': await busy.drawn() };
+  assert.deepEqual([(await busy.call('GET', '')).status, (await busy.call('GET', '')).status, (await busy.call('GET', '')).status], [200, 200, 429]);
+  assert.equal((await busy.call('POST', '/ship-to', FORM, drawn)).status, 200);
   const slow = await world({ limits: { shipTo: { capacity: 2, refillPerSecond: 1 / 60 } } });
   const one = { 'X-Agenpas-Link': token() }; // the pace is per link
   const statuses = [];

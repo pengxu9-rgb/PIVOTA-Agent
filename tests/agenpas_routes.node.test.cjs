@@ -664,6 +664,18 @@ test('api: one client IP over its bucket gets 429 before any token is checked', 
   assert.equal(other.status, 200);
 });
 
+test('api: fifty buyers behind one address read at the pace of a purchase, and none is refused', async () => {
+  let clock = NOW;
+  const a = app({ now: () => clock });
+  const links = Array.from({ length: 50 }, () => token());
+  for (let t = 0; t < 20; t += 1) { // each page every two seconds
+    const from = (t % 2) * 25;
+    const codes = await Promise.all(links.slice(from, from + 25).map(async (l) => (await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', l)).status));
+    assert.deepEqual([...new Set(codes)], [200], `second ${t}`);
+    clock += 1000;
+  }
+});
+
 test('api: a read is dropped from memory when its second is up, not only called stale (a body can hold an address)', async () => {
   const drops = [];
   const calls = [];

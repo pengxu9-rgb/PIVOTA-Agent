@@ -51,9 +51,11 @@ The backend read also uses `PIVOTA_API_BASE`, through the private backend hop.
 
 Process-local, like the public read tier's limiter:
 
-- a token bucket per client IP (60, refilling 15/s; looser because buyers share carrier NAT addresses), checked
-  before any token work, and one per link token (10, refilling 2/s; a page polls every 1..15 s). Over either: 429
-  `rate_limited` with `Retry-After`;
+- a token bucket per client IP (120, refilling 30/s: some fifty buyers at once behind one carrier NAT address, each page
+  reading about every two seconds during a purchase), checked before any token work, and one per link token (10, refilling
+  2/s; a page polls every 1..15 s). Over either: 429 `rate_limited` with `Retry-After`;
+- the buyer's presses (the POSTs below) have buckets of their own, so what pages read never refuses one: per client IP 30,
+  refilling 5/s, and one per link token for each kind of press (the terms: 10, refilling 10 a minute);
 - the image route has its own bucket per link token (5, refilling one per 5 s; a page asks once per load), after the
   same IP bucket, and caches each store image per URL;
 - a single-flight read with a 1 s cache per (agent id, purchase id): however many pages poll one purchase, the
@@ -317,6 +319,11 @@ second has passed since the last answer. A read that gets no answer in 10 s is g
 out when the buyer comes back, after 3 s. One lost read says nothing; the second in a row shows "Reconnecting…" (before the first
 answer: "We can't load your purchase right now"), and coming back to the page starts that count again. Rules that count reads
 which contradict what the buyer just did (the terms offered again, the address form shown again) also need 15 s of them.
+
+No read overlaps a press (the terms, a card, the address). One that was under way when the buyer pressed is given up, because it may
+have seen the purchase from before and would undo on the page what the press's own answer says; the next one goes when the
+press is answered. A press that gets no answer in 20 s is given up too: the page says that it did not work, the buyer can press
+again, and the reads go on and show whether it counted after all.
 
 **Back from the secure page.** The purchase hears of the new card or the approval a few seconds after the buyer has finished
 there. For 15 s after they come back, close the window or press "I've finished — check now", the page says "Checking your
@@ -654,7 +661,7 @@ carries a malformed `application/json` body is served normally there, where befo
 answered 400 `Invalid JSON`; nothing else on the host changes). Checked in this order: the per-IP bucket; the exact `Origin` (= `AGENPAS_PUBLIC_BASE_URL`) and
 `Sec-Fetch-Site`, which refuses only when it is SENT and is not `same-origin` (older Safari / iOS 15 send none; the
 exact Origin, the JSON content type, the link header and the refused preflight remain) (else 403 `forbidden`); `Content-Type: application/json` (else 415); the link (404 /
-410 / 503 as for the read); the per-link bucket (429); the body (400, or 413 over 1 kB). Then the gateway's OWN latest
+410 / 503 as for the read); its own per-link bucket (429); the body (400, or 413 over 1 kB). Then the gateway's OWN latest
 read (the same 1 s single-flight cache the page's poll fills): the step must be the one that read offers now, or 409
 `consent_stale`; the versions sent to the backend are that read's, never the browser's. Answers: 200
 `{recorded: true}` (the read cache entry is dropped, so the next poll sees the hosted page), 409 `consent_stale` and

@@ -135,8 +135,9 @@
     // When something last happened that the next step may follow in seconds ("polling", below), and when the open popup opened.
     movedAt: 0,
     popupAt: 0,
-    // The read under way: { at, timer, over, abort }.
+    // The read under way: { at, timer, over, abort }. And how many of the buyer's presses are (`press`): no read then.
     reading: null,
+    pressing: 0,
     noticeEl: null,
     lastJson: null,
     // The address form: what the buyer typed (kept across re-renders, in memory only, never stored), field errors
@@ -178,9 +179,6 @@
     // The radio that had the keyboard before a re-render (a handle): it gets the focus back.
     cardFocus: null,
     addressFocus: null,
-    // When the last card-choice POST was sent (ms): a poll that started before it answers with an older view, which is
-    // dropped (it would show the unconfirmed choice again after the confirmation).
-    cardPostAt: 0,
     // "Use a saved card", on the step that waits for a new one: a POST in flight or waiting to be sent again, how often it was,
     // its message; that the page is on its way back to the list; and that the new card turned out to be added already.
     savedBusy: false,
@@ -845,7 +843,7 @@
     c.posting = true;
     c.error = null;
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/consent', {
+    press('/consent', {
       method: 'POST',
       headers: writeHeaders(shown),
       body: JSON.stringify(ui.view && ui.view.browser_memory && c.step === 'card_binding'
@@ -854,12 +852,6 @@
           : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
       cache: 'no-store',
       credentials: ui.view && ui.view.browser_memory && c.step === 'card_binding' ? 'same-origin' : 'omit',
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (body) {
-        var header = function (name) { return res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null; };
-        return { status: res.status, body: body, retryAfter: header('Retry-After'), guard: header('X-Agenpas-Guard') };
-      });
     }).then(function (r) {
       if (ui.consent !== c) return;
       if (r.status === 200) {
@@ -1000,7 +992,6 @@
   function addressChanged(drawn) {
     ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: drawn || ui.shipToDrawn, seal: null };
     ui.cardPickerOpen = false; // the address to check is on the page behind the list
-    ui.cardPostAt = Date.now(); // a read asked before this is older than what the write saw
   }
 
   /** The note ends with its screen and with its address (or when the address is the one that was drawn after all). True: it ended. */
@@ -1336,17 +1327,13 @@
     ui.cardBusy = true;
     ui.cardMessage = null;
     ui.addressNote = null;
-    ui.cardPostAt = Date.now();
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
+    press('/card-choice', {
       method: 'POST',
       headers: writeHeaders(shown),
       body: JSON.stringify(choice),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).then(function (r) {
       ui.cardBusy = false;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -1374,7 +1361,11 @@
         // Most often the worker is looking at the purchase this very moment: the same card again, shortly.
         ui.cardBusy = true;
         render();
-        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice, shown); }, BUSY_WAITS_MS[ui.cardRetries]);
+        setTimeout(function () {
+          if (ui.stopped) return; // a read showed that the purchase, or its link, ended meanwhile
+          ui.cardBusy = false;
+          submitCardChoice(choice, shown);
+        }, BUSY_WAITS_MS[ui.cardRetries]);
         ui.cardRetries += 1;
         return;
       }
@@ -1471,15 +1462,12 @@
 
   function sendSavedCard() {
     if (ui.stopped) return;
-    fetch('/agenpas/api/p/' + match[1] + '/card-choice', {
+    press('/card-choice', {
       method: 'POST',
       headers: writeHeaders(null),
       body: JSON.stringify({ saved_card: true }),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
       if (ui.stopped) return; // a read showed the purchase had ended meanwhile
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -1491,7 +1479,6 @@
         ui.cardPickerOpen = true;
         ui.backToCards = true;
         closePendingPopup();
-        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
         ui.view = r.body;
         ui.lastJson = viewKey(r.body);
         render();
@@ -1512,7 +1499,6 @@
         // Said until the order is being placed. The step that waited for it is over: it is not drawn again.
         ui.cardAdded = true;
         ui.cardAddedOn = cardPageOf(ui.view);
-        ui.cardPostAt = Date.now();
         savedCardFailed(null);
       } else if (r.status === 409 && refusal !== 'purchase_busy') savedCardFailed(null); // the purchase moved on: the next read says where to
       else if (r.status === 429) savedCardFailed('Too many tries. Wait a minute, then try again.');
@@ -1871,15 +1857,12 @@
     if (!body) return;
     ui.addressBusy = true;
     render();
-    fetch('/agenpas/api/p/' + match[1] + '/shipping-address', {
+    press('/shipping-address', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).then(function (r) {
       ui.addressBusy = false;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
@@ -2031,21 +2014,16 @@
 
   function sendShipForm(form, body, retries) {
     if (ui.stopped || ui.shipForm !== form) return; // a read showed that the purchase went on meanwhile
-    ui.cardPostAt = Date.now();
-    fetch('/agenpas/api/p/' + match[1] + '/ship-to', {
+    press('/ship-to', {
       method: 'POST',
       headers: writeHeaders(form.seal),
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: cookieMode(),
-      referrerPolicy: 'no-referrer',
-    }).then(function (res) {
-      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
     }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
       if (ui.stopped || ui.shipForm !== form) return;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         closeShipForm();
-        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
         ui.view = r.body;
         ui.lastJson = viewKey(r.body);
         render();
@@ -2936,8 +2914,9 @@
         try { w.opener = null; } catch (e) { /* ignore */ }
         showInPopup(w, action);
       } else {
-        // Popup blocked: go there in this tab. Coming back reloads this page, which picks up where it was.
+        // Popup blocked: go there in this tab. Coming back loads this page afresh, or shows it as it was left.
         sentTo(action);
+        render();
         window.location.assign(action.url);
         return;
       }
@@ -2966,6 +2945,8 @@
   // way when the buyer left, sooner: the browser may have put it to sleep with the page.
   var READ_GIVE_UP_MS = 10 * 1000;
   var READ_LEFT_MS = 3 * 1000;
+  // A press of the buyer's (`press`), later than our server answers at its slowest.
+  var PRESS_GIVE_UP_MS = 20 * 1000;
   // Reads that keep contradicting what the buyer did here: for this long it may be an answer from before it, then it is not.
   var STUCK_AFTER_MS = 15 * 1000;
 
@@ -3004,6 +2985,7 @@
     if (ui.pollTimer) clearTimeout(ui.pollTimer);
     ui.pollTimer = null;
     if (ui.reading) giveUp(ui.reading);
+    closePendingPopup(); // no page comes for it any more
   }
 
   function pollAfter(seconds) {
@@ -3037,6 +3019,38 @@
     read.over = true; // whatever it still brings is not listened to
     ui.reading = null;
     if (read.abort) read.abort.abort();
+  }
+
+  /**
+   * Sends one press of the buyer's to the purchase: { status, body, retryAfter, guard }, or a rejection when no answer came.
+   *
+   * NO READ OVERLAPS IT. A read that was under way may have seen the purchase from before the press: drawn after the press's own
+   * answer, it would undo it on the page ("Approve" again, or the address form, empty). So that read is given up, and the next
+   * one waits until the press is answered. A press that gets no answer is given up too: the reads go on, and show if it counted.
+   */
+  function press(path, init) {
+    if (ui.reading) giveUp(ui.reading);
+    ui.pressing += 1;
+    pollAfter(SOON); // whatever becomes of the press, the page goes on reading
+    var abort = typeof AbortController === 'function' ? new AbortController() : null;
+    if (abort) init.signal = abort.signal;
+    init.referrerPolicy = 'no-referrer';
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { end(reject); if (abort) abort.abort(); }, PRESS_GIVE_UP_MS);
+      function end(how, answer) {
+        if (timer === null) return;
+        clearTimeout(timer);
+        timer = null;
+        ui.pressing -= 1;
+        how(answer);
+      }
+      fetch('/agenpas/api/p/' + match[1] + path, init).then(function (res) {
+        var header = function (name) { return res.headers && typeof res.headers.get === 'function' ? res.headers.get(name) : null; };
+        return res.json().catch(function () { return null; }).then(function (body) {
+          end(resolve, { status: res.status, body: body, retryAfter: header('Retry-After'), guard: header('X-Agenpas-Guard') });
+        });
+      }).catch(function () { end(reject); });
+    });
   }
 
   function showExpired(ttlMinutes) {
@@ -3097,6 +3111,10 @@
       showExpired();
       return;
     }
+    if (ui.pressing) {
+      pollAfter(SOON);
+      return;
+    }
     ui.lastPollAt = Date.now();
     var startedAt = ui.lastPollAt;
     var acceptedAt = ui.shopAcceptedAt;
@@ -3121,11 +3139,6 @@
       ui.reading = null;
       if (ui.stopped) return; // read before the purchase ended here: older than what the page shows
       ui.lastPollAt = Date.now(); // a wait counts from the answer: the server then never sees two reads closer than that
-      if (r.status === 200 && r.body && typeof r.body.screen === 'string' && startedAt < ui.cardPostAt) {
-        // Read before the card was confirmed (or refused): older than what the page holds. Read again shortly.
-        schedule(POLL_MIN);
-        return;
-      }
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         if (ui.shopAcceptedAt !== null && r.body.screen === 'shop_pay_review') {
           // Ignore a poll already in flight on Pay, or a read another instance
@@ -3154,7 +3167,10 @@
         ui.view = r.body;
         ui.lastJson = json;
         if (changed) render();
-        else tellWaiting();
+        else {
+          tellWaiting();
+          if (ui.pendingPopup && Date.now() > ui.pendingPopup.until) closePendingPopup();
+        }
         setNotice('');
         if (r.body.terminal) {
           // Final: nothing more to fetch, and nothing left for the token to open.

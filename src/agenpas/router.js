@@ -50,8 +50,9 @@
  * AGENPAS_PUBLIC_BASE_URL is unset, on any host other than its host, and for any /agenpas path not listed above.
  *
  * ABUSE VALVES on the API (process-local, like src/services/publicReadRateLimit.js): a token bucket per client IP
- * (checked first) and one per link token, each answering 429 with Retry-After; and a single-flight read with a ~2 s
- * cache per (agent id, purchase id), so any number of pollers of one purchase cost the backend one read per 2 s.
+ * (checked first) and one per link token, each answering 429 with Retry-After, the buyer's presses apart from the reads: a
+ * press is never refused because of what other pages read; and a single-flight read with a ~1 s cache per (agent id,
+ * purchase id), so any number of pollers of one purchase cost the backend one read a second.
  *
  * LOGS. AgenPas's own lines carry an event, an outcome and a reason code: never the token, a header or a body, and
  * not the purchase id. Refusals are SAMPLED (the first few per reason per minute, then a count). The app's request
@@ -146,6 +147,8 @@ function hasAddress(answer) {
 }
 // Per link token: a page polls every 1..15 s, so 2/s with a burst of 10 only ever stops a script.
 const TOKEN_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 2 });
+// The terms, per link token: at most four steps have some, and a buyer may have to agree again when they changed.
+const CONSENT_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
 // The address write, per link token: 5 a minute.
 const ADDRESS_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 5 / 60 });
 const ADDRESS_BODY_MAX_BYTES = 4096;
@@ -460,9 +463,11 @@ function readSmallJsonBody(req) {
     req.on('error', () => finish({ ok: false, status: 400, error: 'invalid_body' }));
   });
 }
-// Per client IP: looser, because many buyers can share one carrier NAT address. 15/s: as many pages as read at their quickest
-// (one a second, for the first moments after a press) on one instance.
-const IP_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 15 });
+// Per client IP: looser, because many buyers can share one carrier NAT address. A page reads about every two seconds on average
+// during a purchase, at its quickest every second: some fifty buyers at once behind one address, on each instance.
+const IP_LIMIT = Object.freeze({ capacity: 120, refillPerSecond: 30 });
+// Their presses, apart from what their pages read: a press is up to 7 POSTs, and there are a handful in a purchase.
+const IP_PRESS_LIMIT = Object.freeze({ capacity: 30, refillPerSecond: 5 });
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 2;
 const LOG_SAMPLE_PER_MINUTE = 5;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -709,7 +714,7 @@ function consentBodyOf(body) {
  *   fixtureReader?: { read: Function },               tests only
  *   fixtureConsentWriter?: { record: Function },      tests only
  *   imageFetcher?: { get: (url) => Promise<object> },  the product image fetch (productImage.js; src/server.js wires it)
- *   limits?: { token?: object, ip?: object },         tests only: token bucket options
+ *   limits?: { token?: object, ip?: object },         tests only: token bucket options (`ip`: of the reads' and the presses' bucket)
  * }} deps
  */
 function createAgenpasRouter(deps = {}) {
@@ -744,6 +749,7 @@ function createAgenpasRouter(deps = {}) {
 
   const limits = deps.limits || {};
   const tokenBuckets = createTokenBucketLimiter({ ...TOKEN_LIMIT, ...(limits.token || {}), now });
+  const consentBuckets = createTokenBucketLimiter({ ...CONSENT_LIMIT, ...(limits.consent || {}), now });
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
   const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
@@ -753,6 +759,7 @@ function createAgenpasRouter(deps = {}) {
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
   const shopPayClient = deps.shopPay && typeof deps.shopPay.pay === 'function' ? deps.shopPay : null;
   const ipBuckets = createTokenBucketLimiter({ ...IP_LIMIT, ...(limits.ip || {}), now });
+  const ipPressBuckets = createTokenBucketLimiter({ ...IP_PRESS_LIMIT, ...(limits.ip || {}), now });
   const imageBuckets = createTokenBucketLimiter({ ...IMAGE_LIMIT, ...(limits.image || {}), now });
   const imageFetcher = deps.imageFetcher && typeof deps.imageFetcher.get === 'function' ? deps.imageFetcher : null;
 
@@ -1043,7 +1050,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'address', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'address', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
     if (!req._body && !isJsonContentType(req)) {
       logRefusal({ surface: 'address', reason: 'unsupported_media_type' });
@@ -1147,7 +1154,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'card_choice', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'card_choice', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
     // The consent POST's cross-site defence (the card cannot be changed once its token exists): the exact public Origin,
     // and Sec-Fetch-Site same-origin when sent. A holder of the link with a script of its own can still send it, as for
@@ -1352,7 +1359,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) {
+    if (!(write ? ipPressBuckets : ipBuckets).allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) {
       tooMany(res, surface, 'rate_limited_ip');
       return null;
     }
@@ -1510,7 +1517,7 @@ function createAgenpasRouter(deps = {}) {
     if (!config.shopPay(env)) return next('router');
     const surface = 'shop_callback';
     setCommonHeaders(res);
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
     if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) {
       logRefusal({ surface, reason: 'origin' });
       return res.status(403).json({ error: 'forbidden' });
@@ -1681,7 +1688,7 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface: 'consent', reason });
       return res.status(status).json({ error });
     };
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'consent', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'consent', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return refuse(404, 'link_invalid', 'bad_purchase_id');
     if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) return refuse(403, 'forbidden', 'origin');
     // Sec-Fetch-Site refuses only when it is SENT and says anything but same-origin: older browsers (Safari before
@@ -1700,7 +1707,7 @@ function createAgenpasRouter(deps = {}) {
       }
       return res.status(404).json({ error: 'link_invalid' });
     }
-    if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'consent', 'rate_limited_token');
+    if (!consentBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'consent', 'rate_limited_token');
     const parsed = await parseConsentJson(req, res);
     if (parsed.error) {
       const tooLarge = parsed.error && (parsed.error.type === 'entity.too.large' || parsed.error.status === 413);

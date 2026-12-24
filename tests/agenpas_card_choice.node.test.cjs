@@ -320,6 +320,13 @@ test('POST: the backend\'s stale / closed / not found / outage answers', async (
   }
 });
 
+test('POST: what the pages behind the same address read never refuses it', async () => {
+  const a = app({ limits: { ip: { capacity: 1, refillPerSecond: 0.0001 } } });
+  const read = () => request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
+  assert.deepEqual([(await read()).status, (await read()).status], [200, 429]);
+  assert.deepEqual([(await post(a)).status, (await post(a)).status], [200, 429]);
+});
+
 test('POST: 10 a minute per link (429 with Retry-After), per link: another link is unaffected', async () => {
   const a = app({ reader: fakeBackend() });
   const t = token();

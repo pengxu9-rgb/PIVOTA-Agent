@@ -378,8 +378,10 @@ test('POST: 5 a minute per link (429 with Retry-After)', async () => {
   assert.ok(limited.headers['retry-after']);
 });
 
-test('POST: the per-IP bucket applies too', async () => {
+test('POST: the per-IP bucket applies too, apart from what the pages behind that address read', async () => {
   const a = app({ limits: { ip: { capacity: 1, refillPerSecond: 0.0001 } } });
+  const read = () => request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token()).set('X-Forwarded-For', '203.0.113.5, 198.51.100.1');
+  assert.deepEqual([(await read()).status, (await read()).status], [200, 429]);
   assert.equal((await post(a).set('X-Forwarded-For', '203.0.113.5, 198.51.100.1')).status, 200);
   assert.equal((await post(a).set('X-Forwarded-For', '203.0.113.5, 198.51.100.1')).status, 429);
 });
