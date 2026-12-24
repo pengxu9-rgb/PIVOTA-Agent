@@ -44,9 +44,6 @@
  *                                                  email and address before the approval (the address write's body, the card
  *                                                  choice's checks). 409 address_changed (the page had drawn another one),
  *                                                  ship_to_closed, or purchase_busy (send it again in a moment).
- *   POST /agenpas/api/p/:purchaseId/cancel        ONLY while AGENPAS_BUYER_CANCEL_ENABLED is on: the buyer ends a purchase
- *                                                  nothing was paid on (JSON, the card choice's checks). 409
- *                                                  purchase_busy (send it again in a moment) or cancel_too_late.
  *
  * DARK BY DEFAULT. While AGENPAS_ENABLED is off every request is handed straight to `next()`, so an /agenpas path
  * answers exactly what it answered before this module existed (the app's normal not-found). The same happens while
@@ -159,7 +156,6 @@ const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
 const SHIP_TO_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/ship-to$/;
-const CANCEL_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/cancel$/;
 const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_ASSET_PATHS = new Set(['/agenpas/assets/select.js', '/agenpas/assets/select.css']);
@@ -210,10 +206,8 @@ const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_addr
 // The card choice, per link token: one Approve is up to 3 POSTs (the page retries a stale answer twice), and a buyer may
 // press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
-// One press is up to 6 POSTs (the page asks again while the backend is busy).
-const CANCEL_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
-/** "Use a saved card": as many, for the same reason, and none of the card choice's own. */
-const SAVED_CARD_LIMIT = CANCEL_LIMIT;
+/** "Use a saved card": one press is up to 6 POSTs (the page asks again while the backend is busy), and none of the card choice's own. */
+const SAVED_CARD_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
 /** The change of the email and address: a press is up to 3 POSTs, as the card choice's. */
 const SHIP_TO_LIMIT = CARD_CHOICE_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
@@ -748,7 +742,6 @@ function createAgenpasRouter(deps = {}) {
   const tokenBuckets = createTokenBucketLimiter({ ...TOKEN_LIMIT, ...(limits.token || {}), now });
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
-  const cancelBuckets = createTokenBucketLimiter({ ...CANCEL_LIMIT, ...(limits.cancel || {}), now });
   const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
   const shipToBuckets = createTokenBucketLimiter({ ...SHIP_TO_LIMIT, ...(limits.shipTo || {}), now });
   const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
@@ -848,9 +841,8 @@ function createAgenpasRouter(deps = {}) {
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
     const cardChoicePost = req.method === 'POST' && CARD_CHOICE_PATH_RE.test(req.path) && config.cardPicker(env);
-    const cancelPost = req.method === 'POST' && CANCEL_PATH_RE.test(req.path) && config.buyerCancel(env);
     const shipToPost = req.method === 'POST' && SHIP_TO_PATH_RE.test(req.path) && config.deliveryChange(env);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !cancelPost && !shipToPost && !isConsentPost(req, env)
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !shipToPost && !isConsentPost(req, env)
       && !isShopPayPost(req, req.path, env)) {
       return next('router');
     }
@@ -1330,73 +1322,6 @@ function createAgenpasRouter(deps = {}) {
       case 'not_found': return res.status(404).json({ error: 'not_found' });
       default: return unavailable(answer && answer.code);
     }
-  });
-
-  /*
-   * THE BUYER'S CANCEL (AGENPAS_BUYER_CANCEL_ENABLED; docs/agenpas.md, "Cancel"). The card choice's checks: JSON, the exact
-   * public Origin, the link token in its header only, a bucket per link. No read of our own first: the backend decides in
-   * one statement whether nothing was paid, and answers a repeat as the first, so the page may send it again.
-   */
-  router.post('/agenpas/api/p/:purchaseId/cancel', async (req, res) => {
-    const env = envOf();
-    setCommonHeaders(res);
-    const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'cancel', 'rate_limited_ip');
-    if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
-    const fetchSite = req.headers['sec-fetch-site'];
-    if (firstString(req.headers.origin) !== config.publicBaseUrl(env)
-      || (fetchSite !== undefined && firstString(fetchSite) !== 'same-origin')) {
-      logRefusal({ surface: 'cancel', reason: 'cross_site' });
-      return res.status(403).json({ error: 'forbidden' });
-    }
-    if (!req._body && !isJsonContentType(req)) {
-      logRefusal({ surface: 'cancel', reason: 'unsupported_media_type' });
-      return res.status(415).json({ error: 'unsupported_media_type' });
-    }
-    const token = firstString(req.headers[LINK_HEADER]);
-    const verdict = verify(token, purchaseId);
-    if (!verdict.ok) {
-      logRefusal({ surface: 'cancel', reason: verdict.reason });
-      if (verdict.reason === REASON.noSecret) return res.status(503).json({ error: 'unavailable' });
-      if (verdict.reason === REASON.expired) return res.status(410).json({ error: 'link_expired', link_ttl_minutes: config.linkTtlMinutes(env) });
-      return res.status(404).json({ error: 'link_invalid' });
-    }
-    if (!cancelBuckets.allow(`x:${digest(token)}`)) return tooMany(res, 'cancel', 'rate_limited_token');
-    const parsed = await readSmallJsonBody(req);
-    if (!parsed.ok) {
-      logRefusal({ surface: 'cancel', reason: parsed.error });
-      return res.status(parsed.status).json({ error: parsed.error });
-    }
-    const fixture = fixturesFor(req, env);
-    const reader = fixture ? fixtureReader : backendReader;
-    let answer;
-    try {
-      answer = reader && typeof reader.cancelPurchase === 'function'
-        ? await reader.cancelPurchase(verdict.claims)
-        : { kind: 'unavailable', code: 'no_writer' };
-    } catch {
-      answer = { kind: 'unavailable', code: 'threw' };
-    }
-    // Whatever happened, the next poll reads afresh.
-    forgetRead(verdict.claims, fixture);
-    if (answer && answer.kind === 'accepted') {
-      const view = forBrowser(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req)),
-        answer.purchase, env, verdict.claims, req);
-      log('info', { surface: 'cancel', outcome: 'accepted', state: view.state, screen: view.screen });
-      return res.status(200).json(view);
-    }
-    if (answer && answer.kind === 'busy') {
-      logRefusal({ surface: 'cancel', reason: 'busy' });
-      return res.status(409).json({ error: 'purchase_busy' });
-    }
-    if (answer && answer.kind === 'closed') {
-      logRefusal({ surface: 'cancel', reason: 'closed' });
-      return res.status(409).json({ error: 'cancel_too_late' });
-    }
-    if (answer && answer.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
-    log('warn', { surface: 'cancel', outcome: 'unavailable', reason: (answer && typeof answer.code === 'string' && answer.code) || 'unknown' });
-    res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
-    return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
   });
 
   // ---- THE SHOP PAY RAIL'S PAGE STEPS (pivota-backend ADR-036, S1 PR 5; only while AGENPAS_SHOP_PAY_ENABLED is on) ----
@@ -1934,7 +1859,7 @@ const DEV_PATHS = [/^\/agenpas\/dev\/start$/];
 const UNSAFE_PATH_RE = /[%\\]|\.\.|\/\/|\/\.(?:\/|$)/;
 
 // The writes the AgenPas host admits besides the consent POST: the address (only while address collection is on), the
-// card choice (only while the card picker is on), the change of the address and the buyer's cancel (only while their flags are on).
+// card choice (only while the card picker is on) and the change of the address (only while its flag is on).
 
 function admitted(req, env) {
   // The non-GET shapes: the consent POST (only while AGENPAS_CONSENT_ENABLED is on), the address POST (only while
@@ -1945,7 +1870,7 @@ function admitted(req, env) {
   if (UNSAFE_PATH_RE.test(raw)) return false;
   if (req.method === 'POST') {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
-      || (config.deliveryChange(env) && SHIP_TO_PATH_RE.test(raw)) || (config.buyerCancel(env) && CANCEL_PATH_RE.test(raw))
+      || (config.deliveryChange(env) && SHIP_TO_PATH_RE.test(raw))
       || isShopPayPost(req, raw, env)
       // The product picker's API (src/selection/router.js), only while the picker is configured.
       || (selectionConfig.available(env) && SELECTION_API_PATH_RE.test(raw))
