@@ -476,8 +476,7 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   /* Where the buyer's own step comes first (app.js, ACTION_FIRST): the item with its price beside it, then what the
      price leaves out. A stopped purchase keeps its amount and that amount's name, not its parts. */
   .summary-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; padding-top: 20px; padding-bottom: 20px; }
-  .summary-line > .hero-cap { justify-self: start; }
-  .summary-line > .hero-cap, .summary-line > .hero-store, .summary-line > .hero-sub { grid-column: 1 / -1; }
+  .summary-line > .hero-store, .summary-line > .hero-sub { grid-column: 1 / -1; }
   .summary-line > .hero-item { grid-column: 1; grid-row: 3 / span 2; margin: 0; padding: 0; border-radius: 0; background: transparent; }
   .summary-line > .hero-item .hero-item-image { flex-basis: 40px; width: 40px; height: 40px; border-radius: 10px; }
   .summary-line .hero-item-name, .summary-line .hero-item-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -485,6 +484,11 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
   .summary-line > .hero-amount { grid-column: 2; grid-row: 3; font-size: 16px; line-height: 20px; letter-spacing: 0; text-align: right; }
   .summary-line > .hero-label { grid-column: 2; grid-row: 4; margin: 2px 0 0; font-weight: 400; text-align: right; }
   .summary-line > .hero-sub { grid-row: 5; margin-top: 10px; font-size: 13px; }
+  /* "You'll approve up to" reads into its amount: one line of their own, under the item. */
+  .summary-line > .hero-label-cap { grid-column: 1; grid-row: 5; margin: 12px 0 0; line-height: 20px; text-align: left; }
+  .summary-line > .hero-label-cap + .hero-amount { grid-row: 5; margin-top: 12px; }
+  .summary-line > .hero-label-cap ~ .hero-item { grid-column: 1 / -1; }
+  .summary-line > .hero-label-cap ~ .hero-sub { grid-row: 6; }
   .summary-line > .hero-parts { display: none; }
   /* Changing the card: the list has the first screen to itself; the order is back with the card. */
   .summary-picking { display: none; }
