@@ -118,9 +118,10 @@ function pastedProductLink(raw, { variantId, market: named } = {}) {
  * "checkout."), the backend refuses and says where (shopify_link_evidence.py AtAnotherAddress). Null: it named none, or nothing usable.
  */
 function atMainHost(url, mainHost) {
-  const [, host, path] = /^https:\/\/([^/?#]+)(\/[^?#]*)$/.exec(url) ?? [];
-  if (typeof mainHost !== 'string' || mainHost.length > 253 || !HOST.test(mainHost) || mainHost === host || !SHOPIFY_PATH.test(path)) return null;
-  return { merchant_domain: hostKey(mainHost), product_url: `https://${mainHost}${path.slice(path.lastIndexOf('/products/')).replace(/\/$/, '')}` };
+  const [, host, path = ''] = /^https:\/\/([^/?#]+)(\/[^?#]*)$/.exec(url) ?? [];
+  const page = SHOPIFY_PATH.test(path) && /\/products\/[^/]+(?=\/?$)/i.exec(path)[0];
+  if (!page || typeof mainHost !== 'string' || mainHost.length > 253 || !HOST.test(mainHost) || mainHost === host) return null;
+  return { merchant_domain: hostKey(mainHost), product_url: `https://${mainHost}${page}` };
 }
 
 module.exports = { pastedProductLink, linkMessage, isTrackingKey, atMainHost };

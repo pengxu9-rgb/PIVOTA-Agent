@@ -528,6 +528,7 @@ test("a product's page at the shop's own main address: another host, the plain p
   assert.deepEqual(at('www.shop.example', 'shop.example'), { merchant_domain: 'shop.example', product_url: PDP });
   assert.deepEqual(at('shop.example', 'checkout.shop.example'), { merchant_domain: 'checkout.shop.example', product_url: 'https://checkout.shop.example/products/glow-serum' });
   assert.equal(atMainHost('https://shop.example/en-us/collections/face/products/glow-serum/', 'www.shop.example').product_url, 'https://www.shop.example/products/glow-serum');
+  assert.equal(atMainHost('https://shop.example/Collections/All/Products/Glow-Serum', 'www.shop.example').product_url, 'https://www.shop.example/Products/Glow-Serum');
   for (const host of ['shop.example', undefined, null, '', 7, {}, ['www.shop.example'], 'www.shop.example/x', 'www.shop.example:8443', 'u@www.shop.example', 'www.shop.example?a', 'WWW.shop.example',
     'www shop.example', 'localhost', '127.0.0.1', 'xn--0', `${'a.'.repeat(130)}example`]) assert.equal(at('shop.example', host), null, String(host));
   for (const url of [PAGE, 'https://shop.example/collections/x', 'https://shop.example', `${PDP}?variant=7`, 'http://shop.example/products/x']) assert.equal(atMainHost(url, 'www.shop.example'), null, url);
