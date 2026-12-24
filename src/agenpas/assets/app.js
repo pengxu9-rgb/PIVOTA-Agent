@@ -283,9 +283,6 @@
       || Boolean(view.card_choice && view.card_choice.new_card === true && !view.card_choice.confirmed);
     var card = el('section', 'card summary' + (away || (ACTION_FIRST.indexOf(view.screen) >= 0 && !(open && quoted)) ? ' summary-line' : '')
       + (view.screen === 'shipping_address' ? ' summary-compact' : ''));
-    if (open && quoted && view.wallet !== 'shop_pay') {
-      append(card, el('p', 'hero-cap', (view.state === 'placing' ? 'You approved up to ' : "You'll approve up to ") + quoted));
-    }
     if (view.merchant_domain) append(card, el('p', 'hero-store', view.merchant_domain));
     // Done: the total charged, when it could be read (the result card says "See your email receipt" when not).
     var amount = done ? money(a.final_total_minor, view.currency) : (quoted || items);
@@ -295,8 +292,12 @@
       // "Quoted total" ("Maximum" for one we built, "Amount" when we can't say which): the buyer may never have approved
       // it, and nothing says it was charged.
       var stopped = storeQuoted(view) ? 'Quoted total' : ceilingOf(view) === 'allowance' ? 'Maximum' : 'Amount';
-      var label = done ? 'Total charged' : quoted ? (open ? null : stopped) : (qty > 1 ? 'Price for ' + qty + ' items' : 'Item price');
-      if (label) append(card, el('p', 'hero-label', label));
+      // The most the buyer approves is said once: these words lead straight into the one big number. Shop Pay's total is
+      // exact, so it never reads "up to".
+      var upTo = open && quoted && view.wallet !== 'shop_pay'
+        ? (view.state === 'placing' ? 'You approved up to' : "You'll approve up to") : null;
+      var label = done ? 'Total charged' : quoted ? (open ? upTo : stopped) : (qty > 1 ? 'Price for ' + qty + ' items' : 'Item price');
+      if (label) append(card, el('p', upTo ? 'hero-label hero-label-cap' : 'hero-label', label));
       append(card, el('p', open || done ? 'hero-amount' : 'hero-amount hero-amount-off', amount));
     }
     if (!done) {
