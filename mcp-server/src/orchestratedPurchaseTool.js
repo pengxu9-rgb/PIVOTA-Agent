@@ -177,6 +177,19 @@ export function withUnlistedArguments(schema) {
   return { ...schema, properties: { ...schema.properties, payment_method: paymentMethods.PAYMENT_METHOD_SCHEMA,
     payment_preference: START_PURCHASE_INPUT_SCHEMA.properties.payment_preference } };
 }
+/** What the log says of the arguments a start_purchase ARRIVED with (a client's own app service may drop one our list does not
+ * show, without a word): the NAMES that are ours, in our order, and how many were not. A name we do not have is counted and
+ * never written: it is the caller's text. No value, but for `payment_method`: its two words, and only as our own. */
+export function receivedArguments(schema, args) {
+  const ours = Object.keys(schema.properties);
+  const method = Object.hasOwn(args, "payment_method") ? paymentMethods.readPaymentMethod(args.payment_method) : undefined;
+  return {
+    event: "start_purchase_arguments",
+    fields: ours.filter((name) => Object.hasOwn(args, name)),
+    unknown_fields: Object.keys(args).filter((name) => !ours.includes(name)).length,
+    ...(method === undefined ? {} : { payment_method: method ? `${method.type}:${method.network || method.wallet}` : "unreadable" }),
+  };
+}
 /** What a refusal lists as accepted: the listing's arguments, never the one only a retry or an older caller sends. */
 export function listedArguments(schema, env = process.env) {
   const unlisted = startPurchasePaymentMethodEnabled(env) ? "payment_preference" : "payment_method";
