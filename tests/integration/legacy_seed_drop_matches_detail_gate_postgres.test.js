@@ -33,6 +33,22 @@ const CASES = {
   'shop-y:00000000000000b0': ["only as another seed's own id", false],
 };
 
+// id -> the catalog product's id the row is served under instead of being dropped; null: nothing opens it; false: its own id does.
+const ATTACHED = {
+  'shop-c:00000000000000c1': ['a live catalog product', 'sig_live'],
+  'shop-c:00000000000000c2': ['a page nobody has judged yet', null],
+  'shop-c:00000000000000c3': ['a suppressed catalog product', null],
+  'shop-c:00000000000000c4': ['a page known to fail', null],
+  'shop-c:00000000000000c5': ['a catalog product without a page id', null],
+  'shop-c:00000000000000c6': ['two seeds that name different products', null],
+  'shop-c:00000000000000c7': ['two seeds that name the same product', 'sig_live'],
+  'shop-q:00000000000000c8': ['a quarantined source domain', null],
+  'shop-c:00000000000000c9': ['a currency no market is served in', null],
+  'shop-c:00000000000000ca': ['an inactive seed', null],
+  'shop-c:00000000000000cb': ['a product key the catalog does not hold', null],
+  'shop-c:00000000000000cc': ['a second seed with this id that opens by itself', false],
+};
+
 suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () => {
   let db;
   let schema;
@@ -54,7 +70,10 @@ suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () =
         status text, market text);
       CREATE TABLE catalog_source_quarantine (
         quarantine_id text, match_type text, match_value text, state text, expires_at timestamptz);
-      CREATE TABLE catalog_products (product_key text PRIMARY KEY);
+      CREATE TABLE catalog_products (product_key text PRIMARY KEY, pivota_signature_id text, suppressed_at timestamptz, pdp_will_render boolean);
+      INSERT INTO catalog_products VALUES ('pk_live', 'sig_live', NULL, TRUE), ('pk_unknown', 'sig_unknown', NULL, NULL),
+        ('pk_suppressed', 'sig_suppressed', now(), TRUE), ('pk_no_page', 'sig_no_page', NULL, FALSE), ('pk_no_id', NULL, NULL, TRUE),
+        ('pk_other', 'sig_other', NULL, TRUE);
     `);
     await db.query(`INSERT INTO catalog_source_quarantine VALUES
       ('q1', 'domain', 'Shop-Q.example', 'active', NULL),
@@ -81,6 +100,11 @@ suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () =
       seed('s16', 'shop-w:00000000000000af', 'shop-w.example', 'USD'),
       // a seed whose own id is a legacy-shaped string: the seed-id branch of the old, wider match
       seed('shop-y:00000000000000b0', 'ext_rekeyed_placeholder_17', 'shop-y.example', 'USD'),
+      ...[['c1', 'pk_live'], ['c2', 'pk_unknown'], ['c3', 'pk_suppressed'], ['c4', 'pk_no_page'], ['c5', 'pk_no_id'], ['c6', 'pk_live'], ['c6', 'pk_other'],
+        ['c7', 'pk_live'], ['c7', 'pk_live'], ['cb', 'pk_gone'], ['cc', 'pk_live'], ['cc', null]].map(([n, attached], i) => seed(`c${i}`, `shop-c:00000000000000${n}`, 'shop-c.example', 'USD', { attached })),
+      seed('c20', 'shop-q:00000000000000c8', 'shop-q.example', 'USD', { attached: 'pk_live' }),
+      seed('c21', 'shop-c:00000000000000c9', 'shop-c.example', 'MYR', { attached: 'pk_live' }),
+      seed('c22', 'shop-c:00000000000000ca', 'shop-c.example', 'USD', { attached: 'pk_live', status: 'inactive' }),
     ];
     for (const r of rows) {
       await db.query(
@@ -112,6 +136,12 @@ suite('the legacy seed drop and the gated detail read agree on PostgreSQL', () =
     }
     if (ORIGINAL_DATABASE_URL === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = ORIGINAL_DATABASE_URL;
+  });
+
+  it('an attached seed is served under its catalog product, and only when that page is live', async () => {
+    const ids = Object.keys(ATTACHED);
+    const answers = await servability.confirmNoOpenableLegacySeeds(ids, { queryFn: (sql, params) => db.query(sql, params) });
+    expect(ids.map((id) => [ATTACHED[id][0], answers.get(id)])).toEqual(ids.map((id) => [ATTACHED[id][0], ATTACHED[id][1] ?? true]));
   });
 
   it('every id the drop keeps opens for some market, and every id that opens for none is dropped', async () => {

@@ -201,6 +201,14 @@ test("a degraded lane must NOT be renderable as a definitive negative", async ()
   assert.match(out.note, /could not be completed/i);
 });
 
+test("rows our egress removed before they got here are filtered out too, not an absence", async () => {
+  const answer = (metadata) => createPublicReadToolSurface(recordingExecutor([], () => ({ products: [], metadata })))
+    .callTool("search_catalog", { query: "cat toy" });
+  assert.equal((await answer({ rows_withheld: true })).empty_reason, "filtered_out");
+  assert.equal((await answer({})).empty_reason, "no_match");
+  assert.doesNotMatch(JSON.stringify(await answer({ rows_withheld: true })), /rows_withheld/);
+});
+
 test("an empty caused by this tier's OWN filters says so, not that nothing matched", async () => {
   // Reseller-sourced rows: the upstream matched, the first-party sourcing
   // filter removes every one of them. The products exist; this tier will not
