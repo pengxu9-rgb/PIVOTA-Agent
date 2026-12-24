@@ -276,8 +276,9 @@ always says what it is:
   amount (approve, choose a card, Shop Pay's review), while it is confirmed or placed, and once it was charged. On the
   address, card and Shop sign-in steps, while a secure page is open, and on a stopped or held purchase it is a short
   summary (`summary-line`): the store, the item and the amount with its label. What the buyer can do while waiting is in the bar.
-- Once quoted it is the quoted total, with "You'll approve up to <quoted total>" above it ("You approved up to" while
-  the order is placed) and the items, shipping and tax listed beside each other (no sum is implied).
+- Once quoted it is the quoted total, said once in the panel (owner, 2026-12-24): "You'll approve up to" ("You approved up
+  to" while the order is placed) is the label right above the number, and the items, shipping and tax are listed beside
+  each other (no sum is implied). In a phone's short summary the label and the amount share one line under the item.
 - A placed order shows "Total charged" when the total could be read.
 - A purchase that stopped, and a HELD one ("We're checking with the store", final or not), keeps its amount, dimmed,
   with no "you'll approve" line and no added claim. An amount there is labelled "Maximum" (one we built from

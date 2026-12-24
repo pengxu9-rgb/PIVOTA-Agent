@@ -1242,7 +1242,7 @@ test('panel: before the store prices the cart the number is LABELLED the item pr
   h.start();
   await settle();
   assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$18.00']);
-  assert.equal(byClass(h, 'hero-cap').length, 0);
+  assert.equal(byClass(h, 'hero-label-cap').length, 0);
   assert.deepEqual(byClass(h, 'summary').map((n) => n.className), ['card summary summary-line']);
   assert.match(h.text(), /merchant\.example/);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Item price']);
@@ -1285,7 +1285,7 @@ test('panel: amounts are drawn in the purchase\'s own currency and its own minor
   h.start();
   await settle();
   assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['€23.49']);
-  assert.deepEqual(byClass(h, 'hero-cap').map((n) => n.textContent), ["You'll approve up to €23.49"]);
+  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ["You'll approve up to"]);
   assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Items €18.00 · Shipping €3.99 · Tax €1.50']);
   assert.deepEqual(hostedLinks(h).map((n) => n.textContent), ['Approve €23.49']);
   assert.doesNotMatch(h.text(), /\$/);
@@ -1329,7 +1329,7 @@ test('panel: a HELD purchase that is not final ("checking with the store") shows
   h.start();
   await settle();
   assert.match(h.text(), /don't try again/);
-  assert.equal(byClass(h, 'hero-cap').length, 0);
+  assert.equal(byClass(h, 'hero-label-cap').length, 0);
   assert.doesNotMatch(h.text(), /approve up to|approved up to|can't be more than|most you're approving|before you approve/);
   const amount = byClass(h, 'hero-amount');
   assert.deepEqual(amount.map((n) => n.textContent), ['$23.49']);
@@ -1339,7 +1339,7 @@ test('panel: a HELD purchase that is not final ("checking with the store") shows
   assert.equal(h.app.all((n) => n.tagName === 'BUTTON' || (n.tagName === 'A' && /btn/.test(n.className))).length, 0);
 });
 
-test('panel: once quoted, the amount is the quoted total, the cap is said once, and the parts are listed without a sum', async () => {
+test('panel: once quoted, the amount is the quoted total, the amount is said once under its words, and the parts are listed without a sum', async () => {
   const quoted = view({
     state: 'awaiting_buyer_authorization', screen: 'approve',
     amounts: { unit_price_minor: 1800, quoted_total_minor: 2349, final_total_minor: null, shipping_minor: 399, tax_minor: 150 },
@@ -1349,7 +1349,11 @@ test('panel: once quoted, the amount is the quoted total, the cap is said once, 
   h.start();
   await settle();
   assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$23.49']);
-  assert.deepEqual(byClass(h, 'hero-cap').map((n) => n.textContent), ["You'll approve up to $23.49"]);
+  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ["You'll approve up to"]);
+  // The amount is in the panel once, straight after the words that say what it is.
+  const panel = byClass(h, 'summary')[0];
+  assert.equal(panel.textContent.split('$23.49').length - 1, 1);
+  assert.match(panel.textContent, /You'll approve up to\s*\$23\.49/);
   assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Items $18.00 · Shipping $3.99 · Tax $1.50']);
   assert.equal(/\+/.test(byClass(h, 'hero-sub')[0].textContent), false);
   assert.deepEqual(hostedLinks(h).map((n) => n.textContent), ['Approve $23.49']);
@@ -1364,7 +1368,8 @@ test('panel: while the order is placed the cap reads "You approved up to"; a qua
   const h = harness({ answers: [{ status: 200, body: placing }] });
   h.start();
   await settle();
-  assert.deepEqual(byClass(h, 'hero-cap').map((n) => n.textContent), ['You approved up to $41.49']);
+  assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['You approved up to']);
+  assert.match(byClass(h, 'summary')[0].textContent, /You approved up to\s*\$41\.49/);
   assert.deepEqual(byClass(h, 'hero-item-meta').map((n) => n.textContent), ['Qty 2 · $18.00 each']);
   assert.match(byClass(h, 'hero-sub')[0].textContent, /^Items \$36\.00 · /);
 });
@@ -1380,7 +1385,7 @@ test('panel: a placed order shows the total charged and neither the cap nor the 
   await settle();
   assert.deepEqual(byClass(h, 'hero-amount').map((n) => n.textContent), ['$22.97']);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Total charged']);
-  assert.equal(byClass(h, 'hero-cap').length, 0);
+  assert.equal(byClass(h, 'hero-label-cap').length, 0);
   assert.equal(byClass(h, 'hero-sub').length, 0);
   assert.equal(byClass(h, 'assure').length, 0);
   assert.doesNotMatch(h.text(), /approve up to|approved up to/);
@@ -1412,7 +1417,7 @@ test('panel: a purchase that stopped keeps its amount, dimmed, and claims nothin
   assert.deepEqual(amount.map((n) => n.textContent), ['$23.49']);
   assert.match(amount[0].className, /hero-amount-off/);
   assert.deepEqual(byClass(h, 'hero-label').map((n) => n.textContent), ['Maximum']);
-  assert.equal(byClass(h, 'hero-cap').length, 0);
+  assert.equal(byClass(h, 'hero-label-cap').length, 0);
   assert.equal(byClass(h, 'assure').length, 0);
   assert.deepEqual(byClass(h, 'back-hint').map((n) => n.textContent), ['You can go back to the chat to try again.']);
 });
@@ -2527,7 +2532,8 @@ for (const screen of Object.keys(WORDING_SCREENS)) {
       const quoted = await drawn(screen, ceiling, QUOTED_AMOUNTS);
       assert.deepEqual(textsOf(quoted, 'assure'), ASSURED.includes(screen) ? w.assure : [], 'the line once there is an amount');
       assert.deepEqual(textsOf(quoted, 'hero-label'),
-        screen === 'done' ? ['Total charged'] : ['failed', 'outcome_unknown'].includes(screen) ? [w.label] : []);
+        screen === 'done' ? ['Total charged'] : ['failed', 'outcome_unknown'].includes(screen) ? [w.label]
+          : [screen === 'placing' ? 'You approved up to' : "You'll approve up to"]);
       const plain = await drawn(screen, ceiling, PLAIN_AMOUNTS);
       assert.deepEqual(textsOf(plain, 'assure'), ASSURED.includes(screen) && screen !== 'approve' ? [w.first] : []);
       const open = !['done', 'failed', 'outcome_unknown'].includes(screen);
@@ -4339,7 +4345,7 @@ test('action first: while the secure page is open the order gives way, and both 
   click(hostedLinks(h)[0]);
   runDue(h);
   assert.equal(PANEL(h), true);
-  assert.equal(byClass(h, 'hero-cap').length, 1, 'the most they approve is still said');
+  assert.equal(byClass(h, 'hero-label-cap').length, 1, 'the most they approve is still said');
   assert.match(byClass(h, 'waiting')[0].textContent, /Waiting for your approval/);
   const bar = byClass(h, 'dock');
   assert.equal(bar.length, 1);

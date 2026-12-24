@@ -166,6 +166,8 @@ require.cache[dbPath].exports = {
 const supertest = require('supertest');
 const nock = require('nock');
 const {
+  createLegacySeedProbeBackoff,
+  createLegacySeedProbeCache,
   dropUnopenableLegacySeedRows,
   isLegacySeedIdFilterEnabled,
   isLegacySeedProductId,
@@ -289,6 +291,37 @@ test('async drop: only a row the database says has no active seed is dropped; to
   assert.deepEqual(r.body.products.map((p) => p.product_id), [LEGACY_OPEN, EXT_ID.product_id]);
   assert.equal(r.body.total, 3);
   assert.equal(body.products.length, 3, 'the input is not mutated');
+});
+
+test('a row whose seed belongs to a catalog product is served under that product\'s id, not dropped', async () => {
+  const attached = { ...DEAD, title: 'Cat toy placeholder', rank: 1 };
+  const other = { ...ROUTED, product_id: 'shop-c:00000000000000c1', id: 'shop-c:00000000000000c1' };
+  const noActiveSeeds = async () => new Map([[DEAD.product_id, 'sig_catalog1'], [other.product_id, 'sig_catalog1'], [LEGACY_OPEN, false]]);
+  const cache = createLegacySeedProbeCache();
+  const run = (products, extra = {}) => dropUnopenableLegacySeedRows({ total: products.length, products },
+    { noActiveSeeds, env: {}, cache, backoff: createLegacySeedProbeBackoff(), ...extra });
+
+  const one = await run([attached, ROUTED]);
+  assert.deepEqual([one.body.products[0].product_id, one.body.products[0].id, one.body.products[0].external_product_id, one.body.products[0].title],
+    ['sig_catalog1', 'sig_catalog1', DEAD.product_id, 'Cat toy placeholder']);
+  assert.deepEqual([one.rekeyedCount, one.droppedIds, one.dedupedCount, one.body.total], [1, [], 0, 2]);
+  assert.equal(attached.product_id, DEAD.product_id, 'the input is not mutated');
+
+  // Two listings of one catalog product are one result, and the catalog's own row wins wherever it stands.
+  const twice = await run([attached, other]);
+  assert.deepEqual([twice.body.products.map((p) => p.title), twice.dedupedCount, twice.body.total], [['Cat toy placeholder'], 1, 1]);
+  const own = { product_id: 'sig_catalog1', id: 'sig_catalog1', merchant_id: 'merch_obs_brand', title: 'Catalog row' };
+  const beside = await run([attached, own]);
+  assert.deepEqual([beside.body.products.map((p) => p.title), beside.rekeyedCount, beside.dedupedCount], [['Catalog row'], 0, 1]);
+
+  // Remembered like every other answer; an id of any other shape is no answer, and the row stays as it is.
+  const cached = await run([attached], { noActiveSeeds: async () => { throw new Error('not asked again'); } });
+  assert.deepEqual([cached.body.products[0].product_id, cached.cachedCount], ['sig_catalog1', 1]);
+  for (const bad of ['https://a.test/x', 'prod::x', '', 7, null]) {
+    const r = await dropUnopenableLegacySeedRows({ products: [attached] },
+      { noActiveSeeds: async () => new Map([[DEAD.product_id, bad]]), env: {}, cache: null, backoff: createLegacySeedProbeBackoff() });
+    assert.deepEqual([r.body.products[0].product_id, r.failedOpenCount], [DEAD.product_id, 1], String(bad));
+  }
 });
 
 test('async drop fails OPEN: a probe that throws, times out or is missing keeps the row', async () => {

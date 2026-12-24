@@ -177,6 +177,19 @@ export function withUnlistedArguments(schema) {
   return { ...schema, properties: { ...schema.properties, payment_method: paymentMethods.PAYMENT_METHOD_SCHEMA,
     payment_preference: START_PURCHASE_INPUT_SCHEMA.properties.payment_preference } };
 }
+/** What the log says of the arguments a start_purchase ARRIVED with (a client's own app service may drop one our list does not
+ * show, without a word): the NAMES that are ours, in our order, and how many were not. A name we do not have is counted and
+ * never written: it is the caller's text. No value, but for `payment_method`: its two words, and only as our own. */
+export function receivedArguments(schema, args) {
+  const ours = Object.keys(schema.properties);
+  const method = Object.hasOwn(args, "payment_method") ? paymentMethods.readPaymentMethod(args.payment_method) : undefined;
+  return {
+    event: "start_purchase_arguments",
+    fields: ours.filter((name) => Object.hasOwn(args, name)),
+    unknown_fields: Object.keys(args).filter((name) => !ours.includes(name)).length,
+    ...(method === undefined ? {} : { payment_method: method ? `${method.type}:${method.network || method.wallet}` : "unreadable" }),
+  };
+}
 /** What a refusal lists as accepted: the listing's arguments, never the one only a retry or an older caller sends. */
 export function listedArguments(schema, env = process.env) {
   const unlisted = startPurchasePaymentMethodEnabled(env) ? "payment_preference" : "payment_method";
@@ -422,11 +435,9 @@ async function purchaseResult(created, readClient, log, body) {
       }
       return pendingRead(created.purchaseId, created.rail);
     }
-    case "refused":
-      if (body.product_url) {
-        const limited = storeLimitError(created, START_PURCHASE_TOOL);
-        if (limited) throw limited;
-      }
+    case "refused": {
+      const limited = storeLimitError(created, START_PURCHASE_TOOL);
+      if (limited) throw limited;
       if (created.code === "price_changed") {
         throw new PivotaCommerceError("PRICE_CHANGED", { op: START_PURCHASE_TOOL, reason: "purchase_price_changed" });
       }
@@ -468,16 +479,17 @@ async function purchaseResult(created, readClient, log, body) {
       }
       // The backend has no such item at an address with a market or collection prefix, and says nothing more. The
       // address to use is the one that prepare_purchase returned.
-      const verification = body.product_url && (created.verification_reason
-        || (created.code === "row_variant_unverified" && hasLinkPrefix(body.product_url) ? "product_url_mismatch" : null));
+      const verification = created.verification_reason
+        || (body.product_url && created.code === "row_variant_unverified" && hasLinkPrefix(body.product_url) ? "product_url_mismatch" : null);
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
-        ...(verification ? { verification_reason: verification } : {}),
+        ...(verification ? { verification_reason: verification, ...(body.product_url ? {} : { catalog_item: true }) } : {}),
         ...(body.product_url && listsOptionsWithout(created.code, verification) ? { ask_without_option: true } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
         ...(created.code === "payment_method_not_available" && Array.isArray(created.payment_methods) ? { payment_methods: created.payment_methods } : {}),
         ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
       });
+    }
     case "unauthenticated":
       throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", { op: START_PURCHASE_TOOL, reason: "agent_api_key_required" });
     case "not_available":

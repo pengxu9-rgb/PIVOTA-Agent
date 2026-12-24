@@ -73,7 +73,7 @@ async function fixture(t, overrides = {}, gatewayIdentity) {
       throw new Error('unexpected operation');
     },
   }, {
-    cache: false, orchestratedPurchase: {
+    cache: false, log: deps.logger, orchestratedPurchase: {
       createClient: createAgentPurchaseCreateClient(deps), readClient: createAgentPurchaseReadClient(deps),
       agenpasLink: createAgenpasLinkMinter(), doorReader: { async readVariant() { state.reads++; } },
     },
@@ -1878,4 +1878,41 @@ test('a seller refusal is explicit only on a product read and never echoes merch
   state.prepare = [403, { error: 'seller_identity_unverified' }];
   await assert.rejects(call('read_storefront_product', args));
   assert.ok(state.calls.every(c => c.body.purpose === 'product_read'));
+});
+
+test('the log names the arguments a start_purchase came with, and never what was in them', async t => {
+  const { state, call, error } = await fixture(t);
+  const lines = () => state.logs.filter(entry => entry && entry.event === 'start_purchase_arguments');
+  const mastercard = { type: 'card', network: 'mastercard' };
+  await call('start_purchase', { ...start, payment_method: mastercard });
+  assert.equal(lines().length, 1);
+  assert.deepEqual([...lines()[0].fields].sort(), Object.keys({ ...start, payment_method: 1 }).sort());
+  assert.deepEqual([lines()[0].unknown_fields, lines()[0].payment_method], [0, 'card:mastercard']);
+  await call('start_purchase', start);
+  assert.equal('payment_method' in lines()[1], false, 'one that never arrived is missing from the line');
+  assert.equal(lines()[1].fields.includes('payment_method'), false);
+
+  // Everything a caller can write, in the values, in the method and in a name of its own: none of it is in a line.
+  const secret = 'PRIVATE-4111111111111111-buyer@example.test';
+  for (const args of [
+    { ...start, payment_method: { type: 'card', network: secret } }, { ...start, payment_method: secret },
+    { ...start, payment_method: { ...mastercard, note: secret } }, { ...start, [secret]: secret, another: secret },
+    { ...start, merchant_domain: secret, product_url: secret, variant_id: secret, customer_email: secret, consent_version: secret,
+      idempotency_key: secret, quantity: secret, shipping_address: { name: secret, [secret]: secret } },
+  ]) await error('start_purchase', args);
+  const refused = lines().slice(2);
+  assert.equal(refused.length, 5, 'a refused call is logged too');
+  assert.deepEqual(refused.map(l => l.payment_method), ['unreadable', 'unreadable', 'unreadable', undefined, undefined]);
+  assert.deepEqual(refused.map(l => l.unknown_fields), [0, 0, 0, 2, 0]);
+  const written = JSON.stringify(lines());
+  assert.ok(!written.includes('PRIVATE') && !written.includes('4111') && !written.includes('example.test'));
+  for (const value of Object.values(start).filter(v => typeof v === 'string')) assert.ok(!written.includes(value), 'no value');
+  for (const line of lines()) assert.deepEqual(Object.keys(line).filter(k => !['event', 'fields', 'unknown_fields', 'payment_method'].includes(k)), []);
+});
+
+test('a log that fails never costs the buyer the purchase', async t => {
+  const { state, call } = await fixture(t);
+  state.logs.push = (entry) => { if (entry.event === 'start_purchase_arguments') throw new Error('log is down'); };
+  await call('start_purchase', start);
+  assert.ok(state.calls.some(c => c.route === 'create'));
 });

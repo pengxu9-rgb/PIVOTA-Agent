@@ -137,6 +137,12 @@ The switch changes what every agent is shown, and decides the listing only: a ca
 switch goes off still finds its purchase. Deploy the backend that reads the field first, and turn its
 `PAYMENT_METHOD_CHOICE_ENABLED` on before this switch. To go back, turn this one off first.
 
+**What arrived** is one log line per `start_purchase` call, `event: "start_purchase_arguments"`, before anything is refused: `fields`,
+the names of our own arguments that were in the call, `unknown_fields`, how many others were (a number: their names are the caller's
+text), and `payment_method` as our own two words (`card:mastercard`, or `unreadable`). Never another value. A client may reach us
+through an app service that keeps a copy of our tool list and leaves out, without an error, an argument the list does not show
+(seen on 2026-12-24): then the name is missing here, and the purchase opens as if nothing had been said.
+
 With the switch on, `payment_preference.rail` is not listed (it names partners). A caller that still sends it on a catalog
 start is answered as before; a product link refuses it, as before.
 

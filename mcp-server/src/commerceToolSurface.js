@@ -112,6 +112,7 @@ import {
   withoutUnusedContact,
   startPurchaseToolDefinition,
   withUnlistedArguments,
+  receivedArguments,
 } from "./orchestratedPurchaseTool.js";
 import queryLengthLimit from "../../src/findProductsMulti/queryLengthLimit.js";
 import { cacheHitField, describeUpstreamEnvelope, noteToolCall } from "./toolCallOutcome.js";
@@ -1113,6 +1114,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (toolArgs === undefined) toolArgs = {};
     if (!isPlainObject(toolArgs)) throw new ToolValidationError("Tool arguments must be an object.");
     const schema = startPurchaseCallSchema();
+    // Before anything is refused: what came through the door, by name only. A log that fails is never the buyer's.
+    try {
+      if (logger) (logger.info || logger.warn).call(logger, receivedArguments(schema, toolArgs), "start_purchase arguments received");
+    } catch { /* measurement only */ }
     const undeclared = findUndeclaredArguments(schema, toolArgs);
     if (undeclared.length > 0) {
       throw new ToolValidationError(
@@ -1615,8 +1620,9 @@ export function partnerPurchaseAnswer(out, { orderRead = false } = {}) {
   }
   // Last: the order-tracking projection above rebuilds the answer from its own list of fields.
   if (orderRead && placedPurchase(out)) {
+    const contactsOn = process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED === "1";
     out.after_sales = afterSalesAnswer.storeAfterSales(isPlainObject(detail) ? detail.merchant_domain : undefined,
-      process.env.AGENT_STORE_SUPPORT_CONTACT_ENABLED === "1" ? storeSupport : undefined);
+      contactsOn ? storeSupport : undefined, contactsOn);
   }
   return out;
 }

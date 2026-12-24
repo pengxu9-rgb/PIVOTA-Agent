@@ -64,6 +64,10 @@ const BUYER_CONTACTS = (how) => `The buyer contacts the store directly, ${how}, 
 // an "if". An agent may fill it in; the buyer reads it and sends it, because it is the buyer's message to the store.
 const BUYER_USES_THE_PAGE = "The store takes these on its contact page: give the buyer the link in contact.page_url to open. If the page has a form and you can fill in web pages, you may prefill it with the order number from the store's order confirmation email and what the buyer needs; the buyer checks it and sends it.";
 
+// A store's contact is read after somebody buys there, so an order read at once may not have it yet. Nothing is pushed: the
+// agent finds it on the same order later.
+const CONTACT_MAY_FOLLOW = "Pivota looks for the store's published contact after an order: when the buyer needs the store, call get_order for this order again, and after_sales.contact has it if one was found.";
+
 // How the store can be reached, as the backend read it from the store's own public pages (`store_support` on the
 // purchase read). The backend decides WHICH address may be given and for how long; here only the shape is held, field by
 // field, so nothing else in that object can reach an agent. A page is given only on the host of the store that sold the
@@ -96,9 +100,10 @@ function storeContact(raw, storeDomain) {
 
 /**
  * get_order's `after_sales`: who handles a return or refund, the store's domain when we hold one, and how to reach that
- * store when `support` (the backend's `store_support`) says so. No contact without a store to name.
+ * store when `support` (the backend's `store_support`) says so. No contact without a store to name. `mayFollow`: contacts
+ * are given out here, so an order without one is worth reading again.
  */
-function storeAfterSales(storeDomain, support) {
+function storeAfterSales(storeDomain, support, mayFollow = false) {
   const known = typeof storeDomain === 'string' && STORE_DOMAIN.test(storeDomain);
   const contact = known ? storeContact(support, storeDomain) : null;
   return {
@@ -106,7 +111,8 @@ function storeAfterSales(storeDomain, support) {
     ...(known ? { store_domain: storeDomain.toLowerCase() } : {}),
     ...(contact ? { contact } : {}),
     message: `Returns, refunds, exchanges and other problems with this order are handled by the store that sold it, not by Pivota. ${
-      contact && !contact.email ? BUYER_USES_THE_PAGE : BUYER_CONTACTS(contact ? HOW_TO_REACH_WITH_CONTACT : HOW_TO_REACH)}`,
+      contact && !contact.email ? BUYER_USES_THE_PAGE : BUYER_CONTACTS(contact ? HOW_TO_REACH_WITH_CONTACT : HOW_TO_REACH)}${
+      known && !contact && mayFollow ? ` ${CONTACT_MAY_FOLLOW}` : ''}`,
   };
 }
 

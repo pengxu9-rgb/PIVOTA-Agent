@@ -536,6 +536,53 @@ test('definite backend refusals are named and final; nothing is read back', asyn
   }
 });
 
+// A catalog item is priced by the store at the create (pivota-backend AGENPAZ_KNOWN_ITEM_LIVE_ENTRY). When the store does
+// not confirm it, the agent is told why and what to do, never "price changed" and never our stored price.
+test('a catalog item the store did not confirm: the reason, and whether to try again', async () => {
+  const again = /repeat the identical start_purchase once, with the same idempotency_key/;
+  for (const [reason, retry, words, actions] of [
+    ['store_timeout', true, 'The store did not answer in time.', ['retry_after', 'find_other_sellers']],
+    ['store_response_invalid', true, 'The store response could not be verified.', ['retry_after', 'find_other_sellers']],
+    ['price_unverified', true, 'The current unit price could not be verified.', ['retry_after', 'find_other_sellers']],
+    ['out_of_stock', false, 'The selected item is out of stock.', ['choose_variant', 'find_other_sellers']],
+    ['variant_mismatch', false, 'The store could not confirm this exact variant or SKU.', ['choose_variant']],
+    ['checkout_disabled', false, 'The checkout method for this item is disabled.', ['find_other_sellers']],
+  ]) {
+    const backend = fakeBackend();
+    const body = houseError('row_variant_unverified', 409);
+    body.detail.verification_reason = body.error.details.verification_reason = reason;
+    backend.state.post = { status: 409, body };
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    assert.equal(err.code, 'OPERATION_NOT_ALLOWED', reason);
+    assert.equal(err.message, words);
+    assert.deepEqual({ ...err.detail, suggestion: undefined }, { reason: 'purchase_refused', refusal_code: 'row_variant_unverified',
+      verified: false, suggestion: undefined, next_actions: actions, verification_reason: reason });
+    assert.equal(again.test(err.recovery), retry, reason);
+    assert.match(err.recovery, /^Check get_order first if an earlier attempt has an unknown outcome\. This call opened nothing\./);
+    assert.doesNotMatch(JSON.stringify(err), /prepare_purchase|product link|page link|catalog_item|can_start_purchase/, reason);
+  }
+});
+
+test('a catalog item: a reason we do not know, or none, is the plain refusal as before', async () => {
+  for (const reason of [undefined, 'made_up', 'https://a.test/x', 7]) {
+    const backend = fakeBackend();
+    const body = houseError('row_variant_unverified', 409);
+    if (reason !== undefined) body.detail.verification_reason = body.error.details.verification_reason = reason;
+    backend.state.post = { status: 409, body };
+    const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+    assert.deepEqual(err.detail, { reason: 'purchase_refused', refusal_code: 'row_variant_unverified' });
+  }
+});
+
+test('a catalog item: our own limit on store checks says how long to wait, and is no unknown outcome', async () => {
+  const backend = fakeBackend();
+  backend.state.post = { status: 429, body: { error: 'store_check_rate_limited', retry_after_seconds: 20 } };
+  const { err } = await withEnv(ON, async () => call(await build({ backend }), args()));
+  assert.equal(err.code, 'STORE_CHECK_RATE_LIMITED');
+  assert.equal(err.detail.retry_after_seconds, 20);
+  assert.match(err.recovery, /same idempotency_key/);
+});
+
 test('contract: the backend\'s recorded country refusal (A2A door) reaches the agent as MARKET_NOT_SUPPORTED, keeping markets', async () => {
   // Written by the backend's own route test (tests/test_agenpas_shipping_address.py; see the fixture folder's README);
   // read here, where the catalog-ID start has its catalog harness (tests/market_not_supported.node.test.cjs checks

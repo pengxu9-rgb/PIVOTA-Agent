@@ -73,6 +73,21 @@ test('a store with a contact page and no email: the agent passes the link on, or
   assert.equal(storeAfterSales('shop.example', { ...SUPPORT, email: undefined, page_url: 'https://other.example/pages/contact' }).message, none);
 });
 
+test('an order without a contact yet: the agent is told to read it again when the buyer needs the store', () => {
+  const plain = storeAfterSales('shop.example');
+  const waits = storeAfterSales('shop.example', undefined, true);
+  assert.deepEqual({ ...waits, message: plain.message }, plain, 'only the words differ');
+  assert.ok(waits.message.startsWith(plain.message), 'and what to do meanwhile stays');
+  assert.match(waits.message.slice(plain.message.length), /when the buyer needs the store, call get_order for this order again.*if one was found/);
+  assert.doesNotMatch(waits.message, NO_EFFECT);
+  assert.deepEqual(restartInstructions(waits.message), []);
+  assert.doesNotMatch(waits.message, /https?:|www\.|@|temporarily|try again|new price/i);
+  for (const given of [SUPPORT, { ...SUPPORT, email: undefined }]) {
+    assert.deepEqual(storeAfterSales('shop.example', given, true), storeAfterSales('shop.example', given), 'a contact is there: nothing to wait for');
+  }
+  assert.deepEqual(storeAfterSales(undefined, undefined, true), storeAfterSales(), 'no store is known: nothing will follow');
+});
+
 test('a store contact that is not what it should be is left out, never repaired', () => {
   for (const email of ['', 7, 'help', 'help@shop', '@shop.example', 'a b@shop.example', 'help@shop.example ', 'help@shop.example\n', 'Help <help@shop.example>', 'help@shop.example?subject=x',
     'mailto:help@shop.example', 'a..b@shop.example', 'help@shop..example', 'help@10.0.0.1', `${'a'.repeat(65)}@shop.example`, `help@${'a.'.repeat(130)}example`]) {
