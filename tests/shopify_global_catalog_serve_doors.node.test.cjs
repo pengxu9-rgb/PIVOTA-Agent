@@ -44,7 +44,7 @@ const variant = (n, host) => ({
   availability: { available: true },
 });
 const CATALOG_PRODUCTS = [
-  { id: 'gid://shopify/p/one', title: 'Catalog one', variants: [variant(11, 'shop-x.example.com')] },
+  { id: 'gid://shopify/p/one', title: 'Catalog one', brand: 'North Fork', media: [{ type: 'image', url: 'https://cdn.example.com/one.jpg?v=1' }], variants: [variant(11, 'shop-x.example.com')] },
   { id: 'gid://shopify/p/two', title: 'Catalog two', variants: [variant(22, 'shop-y.example.com')] },
 ];
 
@@ -192,6 +192,7 @@ test('listed: /mcp keeps its products as they were and adds the catalog items in
     assert.equal(item.source, 'shopify_global_catalog');
     assert.equal('how_to_buy' in item, false);
   }
+  assert.deepEqual(items.map((i) => [i.brand, i.image_url]), [['North Fork', 'https://cdn.example.com/one.jpg?v=1'], [undefined, undefined]]);
   assert.equal(items[0].product_url, 'https://shop-x.example.com/products/item-11');
   assert.equal(items[0].catalog_variants[0].shopify_variant_id, 'gid://shopify/ProductVariant/11?shcgid=cat-1&shclid=clk-11');
   assert.equal(items[0].shcgid, 'cat-1');
@@ -231,6 +232,7 @@ test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the item
   assert.deepEqual(value.ucp, unset.ucp);
   assert.deepEqual(Object.keys(value).filter((k) => !(k in unset)).sort(), ['shopify_catalog_note', 'shopify_catalog_results']);
   assert.equal(catalogItems(value).length, 2);
+  assert.deepEqual([catalogItems(value)[0].brand, catalogItems(value)[0].image_url], ['North Fork', 'https://cdn.example.com/one.jpg?v=1']);
   const text = textContent(out.text);
   assert.match(text, /"shopify_catalog_results": \[/);
   assert.match(text, /"shopify_catalog_note": "Shopify Global Catalog results are informational\..*Never default to the first option\./);

@@ -322,10 +322,14 @@ With `AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED=1`, outside the partner sandbox, `pr
 a pasted link to the product's own address before the existing URL checks, which all still apply (`src/services/pastedProductLink.js`).
 `read_storefront_product` always does. The result does not depend on the calling agent.
 
-- Advertising fields (`utm_*`, `gclid` and the others named in the module) and page-section anchors are dropped. A value
+- Advertising and affiliate fields (`utm_*`, `gclid`, `cjevent` and the others named in the module) and page-section anchors are dropped. A value
   holding `;` or `?` is refused, since it can start another field.
+- Our own click tag (`pvt_click_id`, `pvt_rk`) is dropped too: it stands on store links that we handed out ourselves. An option
+  inside such a link came from a listing, so it is not taken as the buyer's choice. Without that option the page is the same
+  product on Shopify only, so it counts only for a store the backend proves is Shopify.
 - On a Shopify path, `variant=<id>` supplies the variant for a read or a preview. `start_purchase` never takes a variant from
-  the link: send the approved `variant_id`. Two different IDs are refused.
+  the link: send the approved `variant_id`. Two different IDs are refused, except in a link with our own click tag: the one
+  in it came from a listing.
 - On a Shopify path, Shopify's own fields (`ref`, `_pos` and similar), a matching `country` or `currency`, a language or
   collection prefix and the buyer's own market prefix are dropped too (`/en-us/collections/a/products/x` is `/products/x`).
   Another country's prefix, `country` or `currency` is refused. `/de/` can be German or Germany, so it is dropped only when
@@ -337,6 +341,10 @@ A link the URL checks already accept is sent exactly as it always was. The backe
 must stay the same request. For such a link with a prefix and a separate `variant_id`, `prepare_purchase` asks once more at
 the product's own address, and only when the backend refused the first address without a reason from the store.
 It also asks once more, with the slash, when a slash at the end was dropped and the page says that this is not its address.
+And when a Shopify shop answers at another address of its own site (`www.` added or left out, or a site that a brand builds itself
+beside its `checkout.` address), the backend refuses with `seller_identity_unverified` and names the shop's main address as
+`main_host`. `prepare_purchase` and `read_storefront_product` then ask there once. The answer carries the `product_url` and the
+`merchant_domain` to start the purchase with. `start_purchase` never asks twice: it says to call `prepare_purchase` first.
 
 A product name may hold a word like `basket`, `order` or `login` (`/products/basket-tote`). A name made only of such words
 and numbers (`/products/cart-add`, `/products/order-1234`) is refused.

@@ -48,12 +48,19 @@ export async function readStorefrontProduct(args, client) {
   // Nothing was contacted. Say what is wrong with the link, not that the store or product failed.
   if (!link.ok) return badLink(link.reason);
   if (!storefront.isReadablePath(link.product_url.slice(("https://" + link.host).length))) return badLink("link_unsupported_path");
-  const { host, product_url: url } = link;
+  let { host, product_url: url } = link;
   const id = args.variant_id ?? link.variant_id;
-  const result = await client.preparePurchase({
+  const ask = () => client.preparePurchase({
     purpose: "product_read", item_source: "cart_link", merchant_domain: host, product_url: url,
     market_country: market, quantity: 1, ...(id ? { variant_id: id } : {}),
   });
+  let result = await ask();
+  // The shop named its own main address, as for prepare_purchase.
+  const main = result?.kind === "refused" ? pasted.atMainHost(url, result.main_host) : null;
+  if (main) {
+    [host, url] = [result.main_host, main.product_url];
+    result = await ask();
+  }
   const limited = storeLimitError(result, READ_PRODUCT);
   if (limited) throw limited;
   if (result?.kind === "refused") {
@@ -95,7 +102,7 @@ export async function readStorefrontProduct(args, client) {
   // What was dropped from the link says nothing about the item on Shopify only. A catalog answer can come from any
   // platform: it counts with a native variant ID. When nothing was moved, the caller's own exact ID is proof enough.
   const proven = p.source === "shopify" || (p.source === "ucp" && storefront.NATIVE_ID.test(p.variant_id));
-  if (!proven && link.moved) return badLink("link_unsupported_path");
+  if (!proven && (link.moved || main)) return badLink("link_unsupported_path");
   if (!proven && link.shopify_only && !args.variant_id) return badLink("link_unknown_parameter");
   const notice = cached ? {
     cached_observation: true,

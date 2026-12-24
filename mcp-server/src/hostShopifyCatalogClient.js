@@ -32,6 +32,13 @@ function https(value) {
 function host(value) {
   return typeof value === "string" && DOMAIN.test(value) ? value.toLowerCase().replace(/^www\./, "") : undefined;
 }
+/** The product's first picture, or one option's: a plain https address, exactly as the catalog sent it. */
+function pictureOf(p) {
+  for (const m of [p.media, ...(Array.isArray(p.variants) ? p.variants : []).map(v => v?.media)].flat()) {
+    if (m && (m.type === undefined || m.type === "image") && typeof m.url === "string" && m.url.length <= 512 && !/[\s"<>]/.test(m.url) && https(m.url)) return m.url;
+  }
+  return null;
+}
 function inputId(value, sellerHost) {
   if (typeof value === "string" && GID.test(value)) return value;
   const url = https(value);
@@ -80,7 +87,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand, strictDiscovery, price }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -150,6 +157,7 @@ export function createHostShopifyCatalogClient({
             p.variants_page_info?.has_next_page === true ||
             p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
         if (!variants.length) continue;
+        const picture = includePicture ? pictureOf(p) : null;
         const normalized = {
           id: p.id, title: text(p.title), handle: text(p.handle), variants,
           ...((strict || includeBrand) && p.options !== undefined ? {
@@ -159,6 +167,7 @@ export function createHostShopifyCatalogClient({
             })) : null,
           } : {}),
           ...(includeBrand || strict ? { brand: text(p.brand) || text(p.vendor) } : {}),
+          ...(picture ? { image_url: picture } : {}),
         };
         if (check && observeProduct(normalized, p, {
           source: "shopify_global_catalog", market, currency,

@@ -120,6 +120,8 @@ export function usesHostedShipping(args) {
 }
 
 const hostKey = host => host.toLowerCase().replace(/^www\./, "");
+// Says where a visit came from, on any store: advertising, and the click tag on the links we hand out ourselves.
+const TRACKING_FIELD = /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid|pvt_click_id|pvt_rk)=[a-z0-9._%+-]*$/i;
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 // Deliberately narrow first release. Only literal Shopify product paths and an optional same-variant
@@ -135,7 +137,7 @@ function shopifyLinkSelector(args) {
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
-      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (field === "variant=" + id || TRACKING_FIELD.test(field)) continue;
       if (productUrl.isShopifySearchField(field)) continue;
       return null;
     }
@@ -168,7 +170,7 @@ function guestLinkSelector(args) {
   for (const section of match.slice(3)) {
     if (!section) continue;
     for (const field of section.split("&")) {
-      if (field === "variant=" + id || /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(field)) continue;
+      if (field === "variant=" + id || TRACKING_FIELD.test(field)) continue;
       if (shopify && productUrl.isShopifySearchField(field)) continue;
       return null;
     }
@@ -236,8 +238,8 @@ export function marketProblemsDetail(problems, single = false) {
 // and an address that a purchase could not start from is refused before the buyer chooses anything.
 //
 // A preview may take the variant the link states. A purchase never does: start_purchase needs the variant_id the buyer
-// approved, and one that disagrees is refused. Nor does it drop a prefix: only a preview can prove that the shorter
-// address is the same product, and it returns that address.
+// approved, and one that disagrees is refused, unless the link carries our own tag: a listing chose that one. Nor does it
+// drop a prefix: only a preview can prove that the shorter address is the same product, and it returns that address.
 function readPastedLink(args, prepare, market, hosted = false) {
   if (!expanded()) return { args, reason: null };
   const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market });
@@ -293,7 +295,7 @@ function previewSelector(args) {
     const origin = match[1].toLowerCase(), path = match[2];
     if (!HOST.test(origin) || /^www\.www\./.test(origin) || hostKey(host) !== hostKey(origin)
         || !HOST.test(hostKey(origin)) || /\/products\//i.test(path) || !storefront.isStorefrontPath(path)
-        || (match[3] && !match[3].split("&").every(v => /^(?:utm_[a-z0-9_]+|gclid|fbclid|srsltid)=[a-z0-9._%+-]*$/i.test(v)))) return null;
+        || (match[3] && !match[3].split("&").every(v => TRACKING_FIELD.test(v)))) return null;
     return { merchant_domain: origin, product_url: "https://" + origin + path };
   }
   if (typeof host !== "string" || !HOST.test(host) || hostKey(host) !== page.host_key
@@ -399,7 +401,14 @@ export async function preparePurchase(args, client, hosted = false) {
     selector = { ...selector, product_url: link.slashed };
     result = await client.preparePurchase({ ...body, product_url: link.slashed });
   }
-  const moved = link.moved || selector.product_url === link.plain;
+  // The shop named its own main address: only there it confirms itself. A SKU is no Shopify option, so it is not asked about again.
+  const main = expanded() && result?.kind === "refused" && (!Object.hasOwn(selector, "variant_id") || storefront.NATIVE_ID.test(selector.variant_id))
+    ? pasted.atMainHost(selector.product_url, result.main_host) : null;
+  if (main) {
+    selector = { ...selector, ...main };
+    result = await client.preparePurchase({ ...body, ...main });
+  }
+  const moved = link.moved || selector.product_url === link.plain || Boolean(main);
   const limited = storeLimitError(result, PREPARE_PURCHASE);
   if (limited) throw limited;
   const unavailable = () => new PivotaCommerceError("MERCHANT_UNAVAILABLE", { reason: "prepare_unavailable" });

@@ -16,8 +16,14 @@ const hostKey = host => host.replace(/^www\./, '');
 // Set by ad networks, mail tools and analytics on any site, in any case. An encoded key is refused.
 const AD_KEYS = new Set(['gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', 'gad_source', 'gad_campaignid', 'fbclid', 'srsltid',
   'msclkid', 'ttclid', 'twclid', 'yclid', 'li_fat_id', 'igshid', 'igsh', 'epik', 'irclickid', 'irgwc', 'mc_cid', 'mc_eid',
-  '_gl', '_ga', '_kx']);
+  '_gl', '_ga', '_kx',
+  // Affiliate networks and apps: who sent the visitor. A link found through another search mostly carries one of these.
+  'awc', 'sv1', 'sv_campaign_id', 'cjevent', 'cjdata', 'ranmid', 'raneaid', 'ransiteid', 'sscid', 'irpid', 'afsrc', 'sca_ref', 'rfsn']);
+// Our own click tag, on store links that we handed out in a search, an offer or a product answer. A purchase makes its own.
+const OWN_KEYS = new Set(['pvt_click_id', 'pvt_rk']);
 const isAdKey = key => /^(?:utm|hsa)_[a-z0-9_]+$/i.test(key) || AD_KEYS.has(key.toLowerCase());
+/** Whether a link field only says where a visit came from, on any store. */
+const isTrackingKey = key => isAdKey(key) || OWN_KEYS.has(key);
 // A second separator inside a value can start another field (`utm_source=a;color=red`, `gclid=1?variant=8`).
 const isOpaque = value => !/[;?]/.test(value);
 // Page sections. Any other fragment may be a page's own option selector.
@@ -44,7 +50,8 @@ const refuse = reason => ({ ok: false, reason });
  *   market it did not name is left out, never defaulted by the caller: the link is then read for the US.
  * @returns {{ ok: true, host: string, product_url: string, variant_id: string|null, moved: boolean, shopify_only: boolean }
  *          | { ok: false, reason: string }}
- *   `variant_id` is the one the LINK states, never a guess. `moved`: a market or collection prefix was dropped.
+ *   `variant_id` is the one the LINK states, never a guess. Null for a link with our own click tag: we wrote that one, from a
+ *   listing, so an option in it is nobody's choice. `moved`: a market or collection prefix was dropped.
  *   `shopify_only`: that, or a field was dropped because Shopify gives it no say in the item. Elsewhere the same part
  *   can name another item, so the caller must not use the result unless the store is proven to be Shopify, or (when
  *   nothing was moved) the caller named the exact variant itself.
@@ -75,18 +82,23 @@ function pastedProductLink(raw, { variantId, market: named } = {}) {
   let stated = null, shopifyOnly = moved;
   const fragment = (m[4] || '').split(':~:')[0];
   const sections = [m[3], SECTIONS.has(fragment.toLowerCase()) ? '' : fragment];
-  for (const field of sections.flatMap(s => (s || '').split('&'))) {
+  const fields = sections.flatMap(s => (s || '').split('&'));
+  const ours = fields.some(field => OWN_KEYS.has(field.split('=')[0]));
+  // `sharedid` could be a saved design or basket on some store. Beside this field it is the same network's.
+  const impact = fields.some(field => /^irclickid=/i.test(field));
+  for (const field of fields) {
     if (field === '') continue;
     const at = field.indexOf('=');
     const key = at < 0 ? field : field.slice(0, at), value = at < 0 ? '' : field.slice(at + 1);
-    if (isAdKey(key) && isOpaque(value)) continue;
+    if ((isTrackingKey(key) || (impact && key.toLowerCase() === 'sharedid')) && isOpaque(value)) continue;
     // Shopify's own fields say nothing about the item there. No other platform's SKU travels with them.
     const native = shopify && (variantId === undefined || NATIVE_ID.test(variantId));
     if (native && TRACKING_KEYS.has(key) && isOpaque(value)) {
       shopifyOnly = true;
       continue;
     }
-    if (key === 'variant' && (shopify ? NATIVE_ID.test(value) : value === variantId)) {
+    // In a link of ours any option is dropped below, also one that our card-number filter made unreadable.
+    if (key === 'variant' && (shopify ? ours || NATIVE_ID.test(value) : value === variantId)) {
       if (stated !== null && stated !== value) return refuse('link_variant_conflict');
       stated = value;
     } else if (native && (key === 'country' || key === 'currency')) {
@@ -94,8 +106,22 @@ function pastedProductLink(raw, { variantId, market: named } = {}) {
       if (value !== (key === 'country' ? market : Object.hasOwn(linkCurrencies, market) && linkCurrencies[market])) return refuse('link_market_conflict');
     } else return refuse('link_unknown_parameter');
   }
+  // Without its option the page is the same product on Shopify only.
+  if (ours && stated !== null) [stated, shopifyOnly] = [null, true];
   if (stated !== null && variantId !== undefined && variantId !== stated) return refuse('link_variant_conflict');
   return { ok: true, host, product_url: 'https://' + host + path, variant_id: stated, moved, shopify_only: shopifyOnly };
 }
 
-module.exports = { pastedProductLink, linkMessage };
+/**
+ * The product's page at the address that a Shopify shop names as its own, as { merchant_domain, product_url }. A shop confirms itself
+ * at its main address only. Asked elsewhere on its site ("www." added or left out, or a site that a brand builds itself beside
+ * "checkout."), the backend refuses and says where (shopify_link_evidence.py AtAnotherAddress). Null: it named none, or nothing usable.
+ */
+function atMainHost(url, mainHost) {
+  const [, host, path = ''] = /^https:\/\/([^/?#]+)(\/[^?#]*)$/.exec(url) ?? [];
+  const page = SHOPIFY_PATH.test(path) && /\/products\/[^/]+(?=\/?$)/i.exec(path)[0];
+  if (!page || typeof mainHost !== 'string' || mainHost.length > 253 || !HOST.test(mainHost) || mainHost === host) return null;
+  return { merchant_domain: hostKey(mainHost), product_url: `https://${mainHost}${page}` };
+}
+
+module.exports = { pastedProductLink, linkMessage, isTrackingKey, atMainHost };

@@ -35,6 +35,12 @@ export function purchaseRefusalWire(error, body) {
       ? "If an earlier attempt has an unknown outcome, check get_order first. After detail.retry_after_seconds retry only the identical request with the same idempotency_key."
       : "Wait detail.retry_after_seconds before retrying the same product check.";
   }
+  if (error.code === "OPERATION_NOT_ALLOWED" && start && detail.another_address === true) {
+    body.message = "This store has another main address than the one in this link.";
+    body.recovery = "Check get_order first if an earlier attempt has an unknown outcome. This call opened nothing. "
+      + "Call prepare_purchase with this link, then start with the merchant_domain and product_url that it returns.";
+    return;
+  }
   if (error.code === "OPERATION_NOT_ALLOWED" && body.detail
       && (start ? body.detail.refusal_code : body.detail.reason) === "row_variant_unverified") {
     const message = storeRefusal.verificationMessage(detail.verification_reason);

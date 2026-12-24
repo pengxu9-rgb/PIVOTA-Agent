@@ -485,6 +485,7 @@ async function purchaseResult(created, readClient, log, body) {
         op: START_PURCHASE_TOOL, reason: "purchase_refused", refusal_code: created.code,
         ...(verification ? { verification_reason: verification, ...(body.product_url ? {} : { catalog_item: true }) } : {}),
         ...(body.product_url && listsOptionsWithout(created.code, verification) ? { ask_without_option: true } : {}),
+        ...(body.product_url && created.main_host ? { another_address: true } : {}),
         ...(created.code === "shipping_country_unsupported" && Array.isArray(created.markets) ? { markets: created.markets } : {}),
         ...(created.code === "payment_method_not_available" && Array.isArray(created.payment_methods) ? { payment_methods: created.payment_methods } : {}),
         ...(created.code === "invalid_address" && created.field === "phone" ? { field: "shipping_address.phone" } : {}),
