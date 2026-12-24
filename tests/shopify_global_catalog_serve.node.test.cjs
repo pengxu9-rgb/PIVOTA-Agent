@@ -57,9 +57,10 @@ function catalogVariant(n, host, { url, tracked = true, price = 12900, available
     availability: { available },
   };
 }
-function catalogProduct(n, variants, title = `Catalog item ${n}`) {
-  return { id: `gid://shopify/p/prod${n}`, title, variants };
+function catalogProduct(n, variants, title = `Catalog item ${n}`, fields = {}) {
+  return { id: `gid://shopify/p/prod${n}`, title, variants, ...fields };
 }
+const PICTURE = 'https://cdn.example.com/s/files/1/trail.jpg?v=17&width=640';
 
 // The answer the catalog sends for a search: product 1 carries the attribution on its id AND on its page URL; product
 // 2 is a page our own rows already name (another spelling of it); products 3..16 are fourteen more sellers.
@@ -68,7 +69,7 @@ function catalogProducts() {
     catalogProduct(1, [
       catalogVariant(1001, 'shop-a.example.com', { url: 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url' }),
       catalogVariant(1002, 'shop-a.example.com', { url: 'https://shop-a.example.com/products/trail-runner?variant=1002', title: 'Size 10', price: 13900, available: false }),
-    ], 'Trail runner'),
+    ], 'Trail runner', { brand: 'North Fork', media: [{ type: 'image', url: PICTURE, alt_text: 'A shoe' }, { type: 'image', url: 'https://cdn.example.com/second.jpg' }] }),
     catalogProduct(2, [catalogVariant(2001, 'shop-b.example.com', { url: 'https://www.shop-b.example.com/products/Dup-Item/' })]),
     ...Array.from({ length: 14 }, (_, i) => catalogProduct(3 + i, [catalogVariant(3001 + i, `shop-c${i}.example.com`)])),
   ];
@@ -241,6 +242,8 @@ test('listed agent, /mcp: products untouched, catalog items in their own field: 
   assert.equal(first.shcgid, undefined);
   assert.equal(first.shclid, undefined);
   assert.equal(first.catalog_available, null);
+  assert.deepEqual([first.brand, first.image_url], ['North Fork', PICTURE], 'the brand and the first picture, its address exactly as sent');
+  assert.ok(items.slice(1).every((i) => !('brand' in i) && !('image_url' in i)), 'a product sent without them says nothing about them');
   assert.equal(first.catalog_variants[0].product_url, 'https://shop-a.example.com/products/trail-runner?variant=1001&shcgid=cat-1&shclid=clk-url');
   assert.equal(first.merchant_domain, 'shop-a.example.com');
   assert.equal(first.catalog_variants[0].shcgid, 'cat-1');
@@ -661,6 +664,30 @@ test('the shadow still observes every partner call (listed or not), and always t
     assert.equal(observed[0].normalValue, answer, 'the shadow sees the inner answer, not the catalog items');
     assert.equal(observed[0].query, QUERY);
     assert.equal(out.products[0], answer.products[0]);
+  }
+});
+
+test('a picture is passed on only as a plain https image, from the product or from one of its options', async () => {
+  const shown = async (fields, media) => {
+    const v = catalogVariant(1001, 'shop-a.example.com');
+    const { view } = buildView({ search: realClient([catalogProduct(1, [media === undefined ? v : { ...v, media }], 'Trail runner', fields)]).search });
+    return catalogItems(await view.callTool('search_catalog', nativeSearch))[0];
+  };
+  const image = (url, type = 'image') => ({ type, url });
+  assert.equal((await shown({ media: [image('https://cdn.example.com/film.mp4', 'video'), image(PICTURE)] })).image_url, PICTURE);
+  assert.equal((await shown({ media: [] }, [image(PICTURE)])).image_url, PICTURE, "the option's own");
+  assert.equal((await shown({ media: [image(PICTURE)] }, [image('https://cdn.example.com/option.jpg')])).image_url, PICTURE, "the product's comes first");
+  assert.equal((await shown({ media: [{ url: PICTURE }] })).image_url, PICTURE, 'an entry that names no type');
+  for (const url of ['http://cdn.example.com/a.jpg', 'javascript:alert(1)', 'data:image/png;base64,AA==', 'https://user:pw@cdn.example.com/a.jpg',
+    'https://cdn.example.com/a.jpg"onerror="x', 'https://cdn.example.com/a b.jpg', 'https://127.0.0.1/a.jpg', `https://cdn.example.com/${'a'.repeat(512)}`, '', 7, null, undefined]) {
+    const item = await shown({ media: [image(url)] });
+    assert.equal(item.title, 'Trail runner', String(url).slice(0, 40));
+    assert.equal('image_url' in item, false, String(url).slice(0, 40));
+  }
+  for (const media of [undefined, null, 'x', 7, {}, [null], [[]]]) assert.equal('image_url' in await shown({ media }), false, JSON.stringify(media));
+  // The brand as a name. An empty one, or one that is no text, is left out. The older field name counts too.
+  for (const [fields, brand] of [[{ brand: ' North Fork ' }, 'North Fork'], [{ vendor: 'North Fork' }, 'North Fork'], [{ brand: '  ' }, undefined], [{ brand: { name: 'x' } }, undefined]]) {
+    assert.equal((await shown(fields)).brand, brand, JSON.stringify(fields));
   }
 });
 
