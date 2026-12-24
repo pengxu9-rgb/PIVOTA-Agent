@@ -100,8 +100,11 @@
     // The buyer tapped "Don't remember" / "Not you?" beside the card step's terms.
     forgetBrowser: false,
     waitingKind: null,
-    // When the buyer came back from the secure page, or said they had finished there; the line that then says so; and the page
-    // they were on when this tab last held this one ("back from the secure page", below).
+    // "Back from the secure page" (below): when the buyer was sent there from here, whether the window it was in is gone, when they
+    // came back, or said they had finished there; the line that then says so; and the page they were on when this tab last held
+    // this one.
+    openedAt: 0,
+    windowGone: false,
     backAt: 0,
     waitingLine: null,
     openedBefore: readOpened(),
@@ -113,7 +116,7 @@
     popupTimer: null,
     // The step the open hosted popup is for (its `action.kind`): the page closes the popup once that step is over.
     popupKind: null,
-    // The URL loaded into that popup: a re-issued session (same kind, new URL) is loaded, the same one only focused.
+    // The URL loaded into that popup: a re-issued session (same kind, new URL) gets a window of its own (openHosted).
     popupUrl: null,
     // The card page open in it is one that takes only one kind of card: it is the buyer's until they press here (popupIsTheirs).
     popupKept: false,
@@ -574,7 +577,17 @@
   // "do it again". So for the first moments after they come back the page says that it is CHECKING; then it waits as before.
   // On a phone the secure page often takes this page's place, and coming back loads this one afresh: it finds in the tab's own
   // storage that the buyer was sent to this very page, and waits for them instead of offering the step again.
+  //
+  // All this is said in the bar, above the buttons: on a phone nothing behind the bar is seen without scrolling.
+  //
+  // A CARD THAT IS DECLINED THERE IS NEVER HEARD OF HERE. The secure page tells the buyer; the purchase goes on hearing "not yet"
+  // (staging, 2026-12-24) until that page's time is over, 15 minutes. So the approval step says what to do then, all the while the
+  // secure page is open or was (`opts.help`). It has to be true for a buyer who approved as well: nobody can tell the two apart.
   var CHECKING_FOR_MS = 15 * 1000;
+  // An approval may be heard of only this long after its page was opened: a Mastercard's is first asked for after 30 s.
+  var APPROVAL_HEARD_MS = 40 * 1000;
+  // Nobody is told to wait a few minutes when that page, or this page's own link, has less time left than this (`opts.helpLate`).
+  var LATE_MS = 5 * 60 * 1000;
 
   function readOpened() {
     try { return (match && window.sessionStorage.getItem(OPENED_KEY)) || ''; } catch (e) { return ''; }
@@ -590,13 +603,21 @@
   /** The buyer is on this secure page from now on. */
   function sentTo(action) {
     ui.waitingKind = action.kind;
+    ui.openedAt = Date.now();
+    ui.windowGone = false;
     ui.backAt = 0;
-    try { window.sessionStorage.setItem(OPENED_KEY, pageMark(action)); } catch (e) { /* storage blocked: this page's life only */ }
+    try { window.sessionStorage.setItem(OPENED_KEY, pageMark(action) + ' ' + ui.openedAt); } catch (e) { /* storage blocked: this page's life only */ }
   }
 
-  /** The buyer is back. `said`: they pressed "I've finished", whatever window is still open. */
-  function checking(said) {
-    if (!ui.waitingKind || (!said && ui.popup && !windowClosed(ui.popup))) return;
+  /**
+   * The buyer is back. `how`: 'said' when they pressed "I've finished", whatever window is still open; 'closed' when the window this
+   * page opened is gone; nothing when this tab is in view again. That may be from the secure page or from anywhere, so it is a check
+   * each time; but not once their window is gone: they were not there. Gone while they looked at this tab, that is: a page that cuts
+   * itself off (Cross-Origin-Opener-Policy) makes its window say `closed` too, and they may be in it.
+   */
+  function checking(how) {
+    if (!ui.waitingKind || (how !== 'said' && ui.popup && !windowClosed(ui.popup)) || (!how && ui.windowGone)) return;
+    if (how === 'closed' && document.visibilityState === 'visible') ui.windowGone = true;
     ui.backAt = Date.now();
     tellWaiting();
   }
@@ -604,8 +625,10 @@
   /** The first step this page draws, loaded afresh: the one the buyer was sent to from here before. */
   function backFromBefore(view) {
     if (!ui.openedBefore || !view.action) return;
-    if (view.action.open_mode !== 'embed' && isHttps(view.action.url) && pageMark(view.action) === ui.openedBefore) {
+    var kept = /^(\S+ \d+)(?: (\d+))?$/.exec(ui.openedBefore); // without the time: kept by the page before this one
+    if (kept && view.action.open_mode !== 'embed' && isHttps(view.action.url) && pageMark(view.action) === kept[1]) {
       ui.waitingKind = view.action.kind;
+      ui.openedAt = Number(kept[2] || 0);
       ui.backAt = Date.now();
     }
     ui.openedBefore = '';
@@ -615,28 +638,44 @@
     return append(el('div', 'waiting'), spinner(), el('p', 'waiting-text', text));
   }
 
-  /** The secure page is open, or was: `opts.waiting`, or `opts.checking` while the buyer has just come back from it. */
-  function secureBlock(opts) {
-    ui.waitingLine = { node: el('p', 'waiting-text'), waiting: opts.waiting, checking: opts.checking };
-    ui.waitingLine.node.setAttribute('role', 'status');
+  /** The secure page is open, or was: `opts.waiting`, or `opts.checking` while the buyer has just come back from it. And `opts.help`. */
+  function secureBlock(view, opts) {
+    var ends = [view.action.expires_at, view.link_expires_at].map(Date.parse).filter(isFinite);
+    var line = ui.waitingLine = { node: el('p', 'waiting-text'), help: opts.help ? el('p', 'fine waiting-help') : null, says: opts,
+      until: Math.min.apply(null, ends) };
+    line.node.setAttribute('role', 'status');
     tellWaiting();
-    return append(el('div', 'waiting'), spinner(), ui.waitingLine.node);
+    return [append(el('div', 'waiting'), spinner(), line.node), line.help];
   }
 
   function tellWaiting() {
     var line = ui.waitingLine;
-    var text = line && (within(CHECKING_FOR_MS, ui.backAt) ? line.checking : line.waiting);
-    if (line && line.node.textContent !== text) line.node.textContent = text;
+    if (!line) return;
+    var checks = within(CHECKING_FOR_MS, ui.backAt)
+      || (ui.backAt > 0 && ui.waitingKind === 'approval' && within(APPROVAL_HEARD_MS, ui.openedAt));
+    setText(line.node, checks ? line.says.checking : line.says.waiting);
+    if (line.help) setText(line.help, line.until - Date.now() < LATE_MS ? line.says.helpLate : line.says.help);
   }
 
-  // While the secure page is open, what the buyer can do here is in the bar like every step's button.
-  function waitingBar(view) {
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  // While the secure page is open, what this page says of it and what the buyer can do here is in the bar like every step's button.
+  function waitingBar(view, opts) {
+    var says = secureBlock(view, opts);
     var again = hostedButton(view, 'Open the secure page again');
     if (again) again.className = 'btn btn-secondary';
+    if (again && says[1]) {
+      // Read aloud with the button, not by itself (the whole page is a live region): most buyers have approved.
+      says[1].id = 'waiting-help';
+      says[1].setAttribute('aria-hidden', 'true');
+      again.setAttribute('aria-describedby', 'waiting-help');
+    }
     var check = el('button', 'btn btn-ghost', "I've finished — check now");
     check.type = 'button';
-    check.addEventListener('click', function () { checking(true); pollNow(); });
-    return again ? append(dock(again), check) : dock(check);
+    check.addEventListener('click', function () { checking('said'); pollNow(); });
+    return again ? append(dock(again, null, says), check) : dock(check, null, says);
   }
 
   // ---- consent -------------------------------------------------------------------------------------------------
@@ -1065,7 +1104,7 @@
       return card;
     }
     if (ui.waitingKind === view.action.kind) {
-      append(card, secureBlock(opts), waitingBar(view));
+      append(card, waitingBar(view, opts));
     } else {
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays(), opts.showCard ? cardAddedLine() : null]));
     }
@@ -1611,6 +1650,20 @@
     var card = el('section', 'card step');
     append(card, el('h1', null, title), el('p', 'muted', body));
     return card;
+  }
+
+  /** This approval can't be started any more. One started in time still counts, so the purchase goes on waiting until it ends. */
+  function approvalClosed(view) {
+    // The backend ends the purchase up to a minute after its time, and only then can the chat start it again: the next full minute
+    // after that one, because the seconds are not shown.
+    var ends = Math.ceil((Date.parse(view.approval_closed.ends_at) + 60 * 1000) / (60 * 1000)) * 60 * 1000;
+    var at = '';
+    try { at = isFinite(ends) ? new Date(ends).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; } catch (e) { /* no time, then */ }
+    // Nobody tells this page who approved, who is still at it and who was declined: a line for each.
+    return append(noticeCard("It's too late to start this approval", 'Already approved? Stay here: this page updates on its own.'),
+      el('p', 'muted', 'Still approving on the secure page? Finish there.'),
+      el('p', 'muted', 'Not approved, or was your card declined? Go back to the chat ' + (at ? 'after ' + at : 'in a few minutes')
+        + ' and ask to buy it again. Nothing has been charged.'));
   }
 
   function resultCard(kind, title, body, extra) {
@@ -2532,6 +2585,7 @@
             body: 'The next page takes only a ' + view.card_page_network.label + '.',
             button: 'Add card',
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         return assurance(view, actionCard(view, {
@@ -2566,6 +2620,7 @@
         return noticeCard((view.outcome && view.outcome.title) || 'Some details are needed',
           (view.outcome && view.outcome.message) || 'Go back to the chat to continue.');
       case 'approve':
+        if (view.approval_closed && !view.action && !view.consent) return approvalClosed(view);
         return assurance(view, actionCard(view, {
           title: 'Approve your purchase',
           body: "With Face ID or fingerprint, on our payment partner's secure page.",
@@ -2573,6 +2628,8 @@
           button: ui.cardConfirmed ? 'Continue to the secure page' : quoted ? 'Approve ' + quoted : 'Approve',
           waiting: 'Waiting for your approval…',
           checking: 'Checking your approval…',
+          help: 'If the secure page said your card was declined, wait a few minutes, then open it again.',
+          helpLate: 'If the secure page said your card was declined, open it again to try once more.',
           showCard: true,
         }));
       case 'authenticate':
@@ -2679,6 +2736,7 @@
   function inAppRow(view) {
     if (!IN_APP || !token || !match || view.terminal || !IN_APP_SCREENS[view.screen] || linkExpired()) return null;
     if (view.screen === 'add_card' && view.card_retry) return null; // that step has its own offer
+    if (view.approval_closed) return null; // nothing to open there
     if (!ui.inAppRow) {
       ui.inAppRow = el('p', 'in-app-row');
       var open = el('button', 'in-app-open', 'Open in your browser');
@@ -2854,7 +2912,7 @@
         ui.popupTimer = null;
         ui.popup = null;
         ui.popupUrl = null;
-        checking();
+        checking('closed');
         pollNow();
       }
     }, 500);
@@ -3030,6 +3088,16 @@
     if (ui.popup && over && over[view.screen] && !popupIsTheirs(view)) closeHostedPopup();
   }
 
+  // A press this soon after the window opened is the second half of a double press.
+  var JUST_OPENED_MS = 2 * 1000;
+  // And while the partner's page is still on its way into it (a slow line), opening another would start the load from zero.
+  var ON_ITS_WAY_MS = 10 * 1000;
+
+  /** Nothing of the partner's has arrived in it: it is still the empty window this page opened. */
+  function stillEmpty(w) {
+    try { return Boolean(w.document); } catch (e) { return false; }
+  }
+
   function openHosted(action, ev) {
     if (!isHttps(action.url)) {
       ev.preventDefault();
@@ -3037,10 +3105,16 @@
     }
     if (isDesktop()) {
       ev.preventDefault();
-      // The partner's page for this step is already open: bring it forward, never load it again. A card session is
-      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). A session
-      // re-issued with a new URL (an expired one), and the page of another step, get a window of their own below.
-      if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
+      // The partner's page for this step is already open. A CARD page is asked to come forward and never loaded again: its session is
+      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). Only asked: its
+      // `opener` is cut, and Chrome then ignores `focus()` (measured 2026-12-24). An APPROVAL page is opened again, as the button
+      // says, in a window of its own: the open one may be behind this one, or say that the card was declined, and the same page
+      // loaded anew can be approved (staging, the same day). Nobody approves twice that way: once approved, the link is spent (the
+      // partner's documentation). A session re-issued with a new URL (an expired one), and the page of another step, get a window of
+      // their own below.
+      var stays = action.kind !== 'approval' || within(JUST_OPENED_MS, ui.popupAt)
+        || (within(ON_ITS_WAY_MS, ui.popupAt) && stillEmpty(ui.popup));
+      if (stays && ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
         try { ui.popup.focus(); } catch (e) { /* ignore */ }
         sentTo(action);
         render();

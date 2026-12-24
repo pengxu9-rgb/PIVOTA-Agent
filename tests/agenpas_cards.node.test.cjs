@@ -76,6 +76,13 @@ test('with a switch off, the card follows the page: no address form, no address 
   assert.ok(!steps(off).includes('address'));
 });
 
+test('an approval that is too late to start gets the general card, as the page then has nothing to approve', () => {
+  const purchaseId = 'ap_000000000000000000000001';
+  const body = { purchase_id: purchaseId, rail: 'a2a', state: 'awaiting_buyer_authorization', totals: {}, detail: { id: purchaseId } };
+  const step = (detail) => cards.cardStepForPurchase({ ...body, detail: { ...body.detail, ...detail } }, { purchaseId, env: ENV_ALL });
+  assert.deepEqual([step({}), step({ approval_link_closed: { ends_at: '2026-11-17T12:15:00Z' } })], ['approve', 'review']);
+});
+
 test('a body the page cannot project gets the general card, never an error', (t) => {
   for (const body of [null, undefined, 'text', 42, {}, { state: 'awaiting_buyer_authorization' }]) {
     assert.ok(cards.isCardStep(cards.cardStepForPurchase(body, { purchaseId: 'ap_000000000000000000000001', env: ENV_ALL })));
