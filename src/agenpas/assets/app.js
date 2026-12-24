@@ -105,6 +105,8 @@
     backAt: 0,
     waitingLine: null,
     openedBefore: readOpened(),
+    // The kind of card picked on the card step (no saved card), as in the list: 'new:<network>'.
+    kindDraft: null,
     cardAgainUrl: null,
     lastScreen: null,
     popup: null,
@@ -116,6 +118,8 @@
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
+    // The buyer approved while adding a new card: {shown, total}, the address and the total they had on the page.
+    approveNext: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
     // The one drawn when the card list opened: the list has no address on it, and a new card can be asked for from there.
@@ -644,7 +648,7 @@
 
   function consentReady() {
     var c = ui.consent;
-    return Boolean(c && c.checked && !c.posting && !c.accepted && Date.now() >= c.shownAt + c.dwellMs
+    return Boolean(c && c.checked && !(c.needsPick && !c.network) && !c.posting && !c.accepted && Date.now() >= c.shownAt + c.dwellMs
       && Date.now() >= (c.retryAt || 0));
   }
 
@@ -753,6 +757,11 @@
       c.also = also;
       c.checked = false;
     }
+    // The kind of card picked on the page (`opts.kind`), sent with the card step's terms; not ready while one is still to pick.
+    if (c && !c.posting) {
+      c.network = (opts && opts.kind) || null;
+      c.needsPick = Boolean(opts && opts.needsPick);
+    }
     // Accepted: nothing to press until the next read, so no bar, unless there is something to say (the card was refused).
     var box = el('div', accepted && !says.some(Boolean) ? 'consent' : 'consent dock');
     // The card is repeated only beside a button to press.
@@ -847,9 +856,11 @@
       method: 'POST',
       headers: writeHeaders(shown),
       body: JSON.stringify(ui.view && ui.view.browser_memory && c.step === 'card_binding'
-        ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, remember: !ui.forgetBrowser }
+        ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, remember: !ui.forgetBrowser,
+          card_network: c.network || undefined }
         : c.also ? { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at, also: c.also }
-          : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at }),
+          : { step: c.step, offer_id: c.offer.id, issued_at: c.offer.issued_at,
+            card_network: (c.step === 'card_binding' && c.network) || undefined }),
       cache: 'no-store',
       credentials: ui.view && ui.view.browser_memory && c.step === 'card_binding' ? 'same-origin' : 'omit',
     }).then(function (r) {
@@ -1014,7 +1025,7 @@
   function actionCard(view, opts) {
     var card = el('section', 'card step');
     append(card, el('h1', null, opts.title));
-    append(card, el('p', 'muted', opts.body));
+    if (opts.body) append(card, el('p', 'muted', opts.body));
     if (opts.more) append(card, el('p', 'muted', opts.more));
     if (opts.note) append(card, el('p', 'fine', opts.note));
     if (opts.showCard && cardText(view)) {
@@ -1031,7 +1042,7 @@
       // A browser that remembers a card may need no card page: none is opened ahead for it.
       card.appendChild(consentBlock(view, view.screen === 'add_card' && view.consent.step === 'card_binding'
         && (view.browser_memory !== 'known' || ui.forgetBrowser)
-        ? { onTap: function () { preOpenHosted('card_binding', null); } } : { card: opts.showCard && cardText(view) }));
+        ? firstCardTerms(view, card) : { card: opts.showCard && cardText(view) }));
       return card;
     }
     var hosted = view.action && view.action.open_mode !== 'embed' && ui.waitingKind !== view.action.kind
@@ -1095,15 +1106,67 @@
   // without saying so.
   // "Add a new card" in the picker: a pick of its own (never a card handle, which is 24 hex).
   var NEW_CARD = 'new';
+  // Where the partner has a card page of its own for one kind (`view.card_networks`), the list has a line for each kind, picked as
+  // 'new:<network>'. Without it: the one line "Add a new card". A partner whose page takes them all sends none (one line again).
+  function isNewCard(pick) { return typeof pick === 'string' && (pick === NEW_CARD || pick.indexOf(NEW_CARD + ':') === 0); }
+  function kindOf(pick) { return isNewCard(pick) && pick !== NEW_CARD ? pick.slice(NEW_CARD.length + 1) : null; }
+  function newCardOptions(view) {
+    var kinds = view.card_networks || [];
+    if (!kinds.length) return [{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }];
+    return kinds.map(function (k) {
+      return { handle: NEW_CARD + ':' + k.network, label: 'Add ' + (/^[AEIOU]/.test(k.label) ? 'an ' : 'a ') + k.label, last4: null, added_on: null };
+    });
+  }
+  function newCardRequest(pick) { return kindOf(pick) ? { new_card: true, card_network: kindOf(pick) } : { new_card: true }; }
+  /** One line of the card list. */
+  function cardOption(c, picked, disabled, onPick) {
+    var option = el('label', picked ? 'card-option selected' : 'card-option');
+    var radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'card';
+    radio.value = c.handle;
+    radio.checked = picked;
+    radio.disabled = disabled;
+    radio.addEventListener('change', function () { ui.cardFocus = c.handle; onPick(c.handle); render(); });
+    if (ui.cardFocus === c.handle) {
+      ui.cardFocus = null;
+      setTimeout(function () { radio.focus(); }, 0);
+    }
+    var text = el('span', 'card-option-text');
+    append(text, el('span', 'card-option-label', isNewCard(c.handle) ? c.label : cardLabel(c)));
+    var added = isNewCard(c.handle) ? "On our payment partner's secure page" : cardAdded(c);
+    if (added) append(text, el('span', 'fine', added));
+    return append(option, radio, text);
+  }
+  /** The card step of a buyer with no saved card: the same list, of kinds only, when there is more than one to pick. */
+  function firstCardTerms(view, card) {
+    var opts = { onTap: function () { preOpenHosted('card_binding', null); } };
+    var options = view.card_networks ? newCardOptions(view) : [];
+    if (!options.length) return opts;
+    var pick = options.length === 1 ? options[0].handle : options.some(function (o) { return o.handle === ui.kindDraft; }) ? ui.kindDraft : null;
+    if (options.length > 1) {
+      var box = el('fieldset', 'card-picker');
+      box.setAttribute('aria-label', 'Choose a card');
+      var asking = Boolean(ui.consent && (ui.consent.posting || ui.consent.accepted));
+      options.forEach(function (o) { box.appendChild(cardOption(o, o.handle === pick, asking, function (h) { ui.kindDraft = h; })); });
+      card.appendChild(box);
+    }
+    opts.label = 'Agree and add card';
+    opts.sending = 'Adding…';
+    opts.kind = kindOf(pick);
+    opts.needsPick = true;
+    return opts;
+  }
   var CARD_PAGE_SOON = 'Getting the secure card page ready…';
 
   /** The terms of a new card, wherever it is asked for: when the backend takes one agreement for both steps, that one, and
    * (desktop) the card page's window opens on this tap: there is no later one of its own to open it. */
   function newCardTerms(view, opts) {
-    opts.label = 'Agree and add card';
+    opts.label = opts.label || 'Agree and add card';
     opts.sending = 'Adding…';
     opts.thanks = CARD_PAGE_SOON;
-    opts.then = function (shown) { submitCardChoice({ new_card: true }, shown); };
+    var pick = opts.pick;
+    opts.then = function (shown) { submitCardChoice(newCardRequest(pick), shown); };
     if (view.consent.also === 'card_binding') {
       opts.also = view.consent.also;
       opts.onTap = function () { if (!ui.cardBusy) preOpenHosted('card_binding', null, true); };
@@ -1111,52 +1174,61 @@
     return consentBlock(view, opts);
   }
 
-  function forgetVanishedPick(choice) {
+  function forgetVanishedPick(choice, view) {
     if (choice.confirmed) return;
     if (choice.new_card_spent) {
-      if (ui.cardDraft === NEW_CARD) ui.cardDraft = null;
-      if (ui.cardPickerDraft === NEW_CARD) ui.cardPickerDraft = null;
+      if (isNewCard(ui.cardDraft)) ui.cardDraft = null;
+      if (isNewCard(ui.cardPickerDraft)) ui.cardPickerDraft = null;
     }
-    if (ui.cardDraft && ui.cardDraft !== NEW_CARD && !hasCard(choice, ui.cardDraft)) {
+    // A kind that is not on the list any more (or "a new card" where the kinds are listed now) is picked again.
+    var listed = function (pick) { return newCardOptions(view).some(function (o) { return o.handle === pick; }); };
+    if (kindOf(ui.cardDraft) && !listed(ui.cardDraft)) ui.cardDraft = null;
+    if (isNewCard(ui.cardPickerDraft) && !listed(ui.cardPickerDraft)) ui.cardPickerDraft = null;
+    if (ui.cardDraft && !isNewCard(ui.cardDraft) && !hasCard(choice, ui.cardDraft)) {
       ui.cardDraft = null;
       ui.cardMessage = 'Your saved cards changed. Check the card, then approve again.';
     }
-    if (ui.cardPickerDraft && ui.cardPickerDraft !== NEW_CARD && !hasCard(choice, ui.cardPickerDraft)) ui.cardPickerDraft = null;
+    if (ui.cardPickerDraft && !isNewCard(ui.cardPickerDraft) && !hasCard(choice, ui.cardPickerDraft)) ui.cardPickerDraft = null;
   }
 
   function cardPicker(view, choice, current) {
     var box = el('fieldset', 'card-picker');
     box.setAttribute('aria-labelledby', 'agenpas-choose-card');
     // Null when only cards added after the buyer came back here are left: they pick one, none is ticked for them.
-    var draft = ui.cardPickerDraft || (ui.cardDraft === NEW_CARD ? NEW_CARD : current ? current.handle : null);
-    var options = choice.new_card_spent ? choice.cards
-      : choice.cards.concat([{ handle: NEW_CARD, label: 'Add a new card', last4: null, added_on: null }]);
+    var draft = ui.cardPickerDraft || (isNewCard(ui.cardDraft) ? ui.cardDraft : current ? current.handle : null);
+    var options = choice.new_card_spent ? choice.cards : choice.cards.concat(newCardOptions(view));
     // Nothing is picked while a new card is being asked for. The way back is on the step that waits for it (savedCardRow).
     var asking = ui.cardBusy || Boolean(ui.consent && (ui.consent.posting || ui.consent.accepted) && choice.consent_pending);
     options.forEach(function (c) {
-      var on = c.handle === draft;
-      var option = el('label', on ? 'card-option selected' : 'card-option');
-      var radio = el('input');
-      radio.type = 'radio';
-      radio.name = 'card';
-      radio.value = c.handle;
-      radio.checked = on;
-      radio.disabled = asking;
-      radio.addEventListener('change', function () { ui.cardMessage = null; ui.cardPickerDraft = c.handle; ui.cardFocus = c.handle; render(); });
-      if (ui.cardFocus === c.handle) {
-        ui.cardFocus = null;
-        setTimeout(function () { radio.focus(); }, 0);
-      }
-      var text = el('span', 'card-option-text');
-      append(text, el('span', 'card-option-label', c.handle === NEW_CARD ? c.label : cardLabel(c)));
-      var added = c.handle === NEW_CARD ? "On our payment partner's secure page" : cardAdded(c);
-      if (added) append(text, el('span', 'fine', added));
-      append(option, radio, text);
-      box.appendChild(option);
+      box.appendChild(cardOption(c, c.handle === draft, asking, function (h) { ui.cardMessage = null; ui.cardPickerDraft = h; }));
     });
     var fine = el('p', 'fine', 'Saved with our payment partner. We keep its brand and last four digits.');
     // A new card goes straight on to the card page, from here (owner, 2026-12-23): never back to the order first. The
     // approval's terms still come before it (the backend ends a purchase that has a new card and no terms accepted).
+    if (view.card_networks && (view.consent || !choice.consent_pending)) {
+      // One step (owner, 2026-12-24): the card picked here, saved or new, is approved with here too.
+      if (ui.shipToSeen === null) append(box, shipToBlock(view));
+      // The amount beside the button that approves it: on a phone the order above is out of sight by then.
+      var upTo = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
+      var note = [ui.cardMessage ? alertLine(ui.cardMessage) : null, upTo ? el('p', 'dock-total', "You'll approve up to " + upTo) : null];
+      var fresh = isNewCard(draft);
+      var picked = fresh ? newCardRequest(draft) : { handle: draft };
+      if (choice.consent_pending) {
+        return append(box, fine, fresh ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve' }) : consentBlock(view, {
+          says: note, label: 'Agree and approve', sending: 'Approving…', needsPick: draft === null,
+          onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
+          then: function (shown) { submitCardChoice(picked, shown); },
+        }));
+      }
+      var go = el('button', 'btn btn-primary', ui.cardBusy ? (fresh ? 'Adding…' : 'Approving…') : 'Approve');
+      go.type = 'button';
+      go.disabled = ui.cardBusy || draft === null;
+      go.addEventListener('click', function () {
+        if (!fresh && !ui.cardBusy) preOpenHosted('approval', ui.shipToDrawn);
+        submitCardChoice(picked, ui.shipToDrawn);
+      });
+      return append(box, dock(busy(go, ui.cardBusy), null, note), fine);
+    }
     if (draft === NEW_CARD && (view.consent || !choice.consent_pending)) {
       // The list opened on a page that was loaded on the card step: no address was drawn on it before. It is, for this press.
       if (ui.shipToSeen === null) append(box, shipToBlock(view));
@@ -1199,7 +1271,7 @@
       ui.cardPickerOpen = true;
       ui.shipToSeen = ui.shipToDrawn;
       ui.cardMessage = null;
-      ui.cardPickerDraft = ui.cardDraft === NEW_CARD ? NEW_CARD : current.handle;
+      ui.cardPickerDraft = isNewCard(ui.cardDraft) ? ui.cardDraft : current.handle;
       ui.cardFocus = ui.cardPickerDraft;
       render();
       toFirstScreen();
@@ -1209,7 +1281,7 @@
 
   function chooseCardCard(view) {
     var choice = view.card_choice;
-    forgetVanishedPick(choice);
+    forgetVanishedPick(choice, view);
     // A choice still open: whatever an earlier approval on this page did, this one is not confirmed yet.
     if (!choice.confirmed) ui.cardConfirmed = false;
     var current = selectedCard(choice);
@@ -1220,8 +1292,10 @@
       return noticeCard('No card can be used here', "You haven't been charged. Go back to the chat to start again.");
     }
     // Only cards the buyer has not chosen yet: the list, with none of them ticked.
-    if (!current && !addOnly && !choice.confirmed && ui.cardDraft !== NEW_CARD) ui.cardPickerOpen = true;
-    if (addOnly) {
+    if (!current && !addOnly && !choice.confirmed && !isNewCard(ui.cardDraft)) ui.cardPickerOpen = true;
+    // No saved card left and more than one kind to add: the list, of the kinds.
+    if (addOnly && view.card_networks) ui.cardPickerOpen = true;
+    else if (addOnly) {
       ui.cardPickerOpen = false;
       ui.cardDraft = NEW_CARD;
     }
@@ -1231,7 +1305,8 @@
     var card = el('section', 'card step');
     if (ui.cardPickerOpen && !choice.confirmed && choice.new_card !== true) {
       // Changing the card: the cards, and nothing else, on the first screen. The order is back when one is picked.
-      ui.picking = true;
+      // Approved from here: the order and its total stay on the screen, above the cards.
+      ui.picking = !view.card_networks;
       ui.shipToDrawn = ui.shipToSeen;
       var title = el('h1', null, 'Choose a card');
       title.id = 'agenpas-choose-card';
@@ -1325,6 +1400,9 @@
   function submitCardChoice(choice, shown) {
     if (ui.cardBusy) return;
     ui.cardBusy = true;
+    // "Agree and approve" with a new card: its approval page may follow in the card page's window (reconcilePopups).
+    ui.approveNext = choice.new_card === true && ui.view && ui.view.card_networks
+      ? { shown: shown || null, total: ui.view.amounts && ui.view.amounts.quoted_total_minor } : null;
     ui.cardMessage = null;
     ui.addressNote = null;
     render();
@@ -2437,9 +2515,18 @@
             checking: 'Checking your card…',
           }));
         }
+        if (view.card_page_network && view.action) {
+          // The partner's own page does not say it (owner's test, 2026-12-24).
+          return assurance(view, actionCard(view, {
+            title: 'Add your ' + view.card_page_network.label,
+            body: 'The next page takes only a ' + view.card_page_network.label + '.',
+            button: 'Add card',
+            waiting: 'Waiting for your card…',
+          }));
+        }
         return assurance(view, actionCard(view, {
-          title: 'Add a card',
-          body: "You'll enter it on our payment partner's secure page.",
+          title: view.consent && view.card_networks && view.card_networks.length > 1 ? 'Choose a card' : 'Add a card',
+          body: view.consent && view.card_networks && view.card_networks.length > 1 ? null : "You'll enter it on our payment partner's secure page.",
           button: 'Add card',
           waiting: 'Waiting for your card…',
           checking: 'Checking your card…',
@@ -2860,7 +2947,22 @@
     }
   }
 
+  /** The buyer approved the purchase as they added the card: the approval page follows in the window the card page was in, with no
+   * tap here. Only a window they left open, and only for the address and the total they approved: else its button, as ever. */
+  function approvalFollowsCard(view) {
+    var next = ui.approveNext;
+    if (!next || !ui.popup || ui.popupKind !== 'card_binding' || windowClosed(ui.popup) || view.terminal
+      || !PENDING_POPUP_SCREENS.approval[view.screen]) return;
+    var w = ui.popup;
+    if (ui.popupTimer) clearInterval(ui.popupTimer);
+    ui.popup = ui.popupKind = ui.popupUrl = ui.popupTimer = null;
+    ui.waitingKind = null;
+    ui.approveNext = null;
+    ui.pendingPopup = { kind: 'approval', win: w, until: Date.now() + PENDING_POPUP_MS, shown: next.shown, ahead: false, total: next.total };
+  }
+
   function reconcilePopups(view) {
+    approvalFollowsCard(view);
     var p = ui.pendingPopup;
     if (p) {
       var a = view.action;
@@ -2874,6 +2976,8 @@
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
+      } else if (p.total !== undefined && view.screen === 'approve' && view.amounts.quoted_total_minor !== p.total) {
+        closePendingPopup(); // another total than the one they approved: they see it first
       } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);

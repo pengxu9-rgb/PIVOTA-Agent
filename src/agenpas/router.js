@@ -31,7 +31,7 @@
  *                                                  409 address_not_requested when the gateway's read shows no form;
  *                                                  409 address_not_taken for the backend's other 409s.
  *   POST /agenpas/api/p/:purchaseId/card-choice   ONLY while AGENPAS_CARD_PICKER_ENABLED is on: the card the buyer
- *                                                  approves with, {handle}, or {new_card: true} for "Add a new card",
+ *                                                  approves with, {handle}, or {new_card: true} (with card_network) for "Add a new card",
  *                                                  or {saved_card: true} for the way back from it
  *                                                  (JSON, token in `X-Agenpas-Link`, exact
  *                                                  Origin, Sec-Fetch-Site same-origin when sent, or 403). 409
@@ -684,12 +684,13 @@ const BROWSER_BUSY_WAIT_MS = 600;
 
 /** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. On the card step also
  * `remember` (true / false), what the buyer left the notice on. On the approval also `also: 'card_binding'`: the page
- * worded its one agreement for a new card too. */
+ * worded its one agreement for a new card too. On the card step also `card_network`: the kind of card they pressed. */
 function consentBodyOf(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also');
+  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also' && k !== 'card_network');
   if ('also' in body && (body.also !== 'card_binding' || body.step !== 'approval')) return null;
   if ('remember' in body && (typeof body.remember !== 'boolean' || body.step !== 'card_binding')) return null;
+  if ('card_network' in body && (!isCardNetwork(body.card_network) || body.step !== 'card_binding')) return null;
   if (keys.length !== CONSENT_BODY_KEYS.length || !CONSENT_BODY_KEYS.every((k) => keys.includes(k))) return null;
   const { step, offer_id: offerId, issued_at: issuedAt } = body;
   if (!CONSENT_STEPS.has(step)) return null;
@@ -698,7 +699,16 @@ function consentBodyOf(body) {
   return {
     step, offer_id: offerId, issued_at: issuedAt,
     ...('remember' in body ? { remember: body.remember } : {}), ...('also' in body ? { also: body.also } : {}),
+    ...('card_network' in body ? { card_network: body.card_network } : {}),
   };
+}
+
+function isCardNetwork(value) {
+  return typeof value === 'string' && /^[a-z]{2,24}$/.test(value);
+}
+/** The view this page shows offers a button for this kind of card. */
+function offersNetwork(view, network) {
+  return Array.isArray(view.card_networks) && view.card_networks.some((n) => n.network === network);
 }
 
 /**
@@ -1191,7 +1201,10 @@ function createAgenpasRouter(deps = {}) {
     }
     const handle = single && typeof sent.handle === 'string' && CARD_HANDLE_RE.test(sent.handle) ? sent.handle : null;
     // Or exactly {new_card: true}: the buyer chose "Add a new card" (the backend then opens the card page).
-    const newCard = single && sent.new_card === true;
+    // With the kind of card beside it where the page asked which: {new_card: true, card_network: "visa"}.
+    const kindSent = Boolean(sent && typeof sent === 'object' && !Array.isArray(sent) && Object.keys(sent).length === 2
+      && sent.new_card === true && isCardNetwork(sent.card_network));
+    const newCard = (single && sent.new_card === true) || kindSent;
     if (!handle && !newCard && !savedCard) {
       logRefusal({ surface: 'card_choice', reason: 'invalid_card_choice' });
       return res.status(400).json({ error: 'invalid_card_choice' });
@@ -1216,7 +1229,8 @@ function createAgenpasRouter(deps = {}) {
     // Back to the saved cards: unless the read offers it and the page may not show it (the cards are another browser's).
     const offered = savedCard ? projected.can_use_saved_card === true || current.purchase.can_use_saved_card !== true
       : newCard
-      ? Boolean(choice && !choice.confirmed && !choice.new_card_spent)
+      ? Boolean(choice && !choice.confirmed && !choice.new_card_spent
+        && (!kindSent || choice.new_card || offersNetwork(projected, sent.card_network)))
       : Boolean(card && !choice.new_card && (!choice.confirmed || card.selected));
     if (!offered) {
       logRefusal({ surface: 'card_choice', reason: 'not_offered' });
@@ -1235,7 +1249,7 @@ function createAgenpasRouter(deps = {}) {
     let answer;
     try {
       answer = reader && typeof reader.submitCardChoice === 'function'
-        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true } : handle,
+        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true, ...(kindSent ? { cardNetwork: sent.card_network } : {}) } : handle,
           savedCard ? null : shipToRefOf(current.purchase))
         : { kind: 'unavailable', code: 'no_writer' };
     } catch {
@@ -1731,6 +1745,9 @@ function createAgenpasRouter(deps = {}) {
     const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     if (!toRecord || toRecord.step !== consent.step) return refuse(409, 'consent_stale', 'not_offered');
     if (consent.also && toRecord.also !== consent.also) return refuse(409, 'consent_stale', 'also_not_offered');
+    if (consent.card_network && !offersNetwork(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req)), consent.card_network)) {
+      return refuse(409, 'consent_stale', 'card_network_not_offered');
+    }
     // The approval's terms are accepted beside an address: it must be the one this page had drawn when the buyer pressed.
     if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 

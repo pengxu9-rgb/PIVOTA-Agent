@@ -523,6 +523,8 @@ select.field-input { margin-left: -4px; width: calc(100% + 4px); }
 .dock-change { flex: none; min-height: 44px; margin: -12px -8px -12px 0; padding: 0 8px; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .dock-change:focus-visible { outline: 3px solid var(--focus); outline-offset: -6px; }
 .dock-line[hidden] { display: none; }
+.dock-total { margin: 0 0 8px; font-weight: 600; }
+.dock-total + .consent-intro { margin-top: 0; }
 .dock-line:not([hidden]) + .consent-intro { margin-top: 12px; }
 .dock-line-name { color: var(--muted); font-weight: 400; }
 .dock > .form-error, .dock > .card-added { margin: 0 0 10px; }

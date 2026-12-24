@@ -914,6 +914,19 @@ function cardLabelFor(network) {
   return Object.prototype.hasOwnProperty.call(CARD_NETWORK_LABELS, key) ? CARD_NETWORK_LABELS[key] : 'Card';
 }
 
+/** The kinds of card the buyer may add now: the backend's `card_networks` (pivota-backend, behind its
+ * AGENPAS_CARD_KIND_ENABLED), each with its name from the list above. One with no name here is left out. */
+const CARD_NETWORK_RE = /^[a-z]{2,24}$/;
+function cardNetworksFor(raw) {
+  const out = [];
+  for (const network of Array.isArray(raw) ? raw : []) {
+    if (typeof network !== 'string' || !CARD_NETWORK_RE.test(network) || out.some((n) => n.network === network)) continue;
+    const label = cardLabelFor(network);
+    if (label !== 'Card') out.push({ network, label });
+  }
+  return out;
+}
+
 function paymentCardFor(raw, screen) {
   if (!CARD_SCREENS.has(screen) || !isPlainObject(raw)) return null;
   const last4 = typeof raw.last4 === 'string' ? raw.last4 : '';
@@ -1530,6 +1543,15 @@ function buildView(body, {
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).
   if (cardChoice) view.card_choice = cardChoice;
+  // Which kind of card they are about to add: only where their next press opens the card page (its terms, or an open choice).
+  const addsCard = (screen === 'add_card' && !action && consent && consent.step === 'card_binding')
+    || (screen === 'choose_card' && cardChoice && !cardChoice.confirmed && !cardChoice.new_card && !cardChoice.new_card_spent);
+  const cardNetworks = addsCard && rail === 'a2a' ? cardNetworksFor(src.card_networks) : [];
+  if (cardNetworks.length) view.card_networks = cardNetworks;
+  // The partner's page to open takes one kind of card only (the backend's `card_page_network`): the page says which.
+  const [pageNetwork] = screen === 'add_card' && action && action.kind === 'card_binding' && rail === 'a2a'
+    ? cardNetworksFor([src.card_page_network]) : [];
+  if (pageNetwork) view.card_page_network = pageNetwork;
   // "Use a saved card": only while the backend says the buyer may go back from the new card, on the step that waits for it (a
   // held or ended purchase has another screen).
   if (cardPicker && src.can_use_saved_card === true && rail === 'a2a'

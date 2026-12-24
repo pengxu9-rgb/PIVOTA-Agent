@@ -5258,3 +5258,175 @@ test('a card that waits to be sent again is not sent once the link has ended', a
   while (h.runNext() !== null) await settle();
   assert.equal(cardPosts(h).length, 1);
 });
+
+// ---- one card list, approved from it (owner, 2026-12-24) ----------------------------------------------------------
+//
+// Where the partner has a page of its own for one kind of card, the read says the kinds (`card_networks`). The list then has a line
+// to add each, and ONE button: "Agree and approve" with the card picked, saved or new. Without `card_networks` every page above is
+// what it was: once the partner's page takes them all, the two lines are one again.
+
+const KINDS = [{ network: 'visa', label: 'Visa' }, { network: 'mastercard', label: 'Mastercard' }];
+function pick(h, value) {
+  const input = radio(h, value);
+  input.checked = true;
+  (input.listeners.change || []).forEach((fn) => fn());
+}
+const radios = (h) => h.app.all((n) => n.type === 'radio').map((n) => n.value);
+async function list(body, options = {}) {
+  const h = harness({ ...options, answers: [{ status: 200, body }] });
+  h.start();
+  await settle();
+  if (buttons(h, 'Change').length) click(buttons(h, 'Change')[0]);
+  return h;
+}
+
+test('card list: a line for each kind, the order still on the screen, and one button', async () => {
+  const h = await list({ ...bothTerms(), card_networks: KINDS });
+  assert.match(h.text(), /Choose a card.*Visa ending 4242.*Visa ending 1881.*Add a Visa.*Add a Mastercard/);
+  assert.deepEqual(radios(h), [H_NEWEST, H_OLDER, 'new:visa', 'new:mastercard']);
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve']);
+  assert.equal(docks(h)[0].all((n) => n.className === 'dock-total')[0].textContent, "You'll approve up to $23.49", 'the amount is beside the button');
+  assert.equal(byClass(h, 'summary-picking').length, 0);
+  assert.doesNotMatch(h.text(), /Use this card|Add a new card/);
+});
+
+test('card list: "Agree and approve" with a new card records both agreements, then asks for a card of that kind', async () => {
+  for (const kind of ['visa', 'mastercard']) {
+    const h = await list({ ...bothTerms(), card_networks: KINDS });
+    pick(h, `new:${kind}`);
+    assert.equal(onetap(h, 'Agree and approve').disabled, true, 'not before the terms are ticked');
+    tick(h, termsBox(h));
+    advance(h, 4100);
+    h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() });
+    click(onetap(h, 'Agree and approve'));
+    await settle();
+    assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at, also: 'card_binding' }]);
+    assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ new_card: true, card_network: kind }]);
+    assert.match(h.text(), /Getting the secure card page ready/);
+  }
+});
+
+test('card list: "Agree and approve" with a saved card approves with that card, from the list', async () => {
+  const pop = popupRecorder();
+  const h = await list({ ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
+  pick(h, H_OLDER);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: confirmedChoice() });
+  click(onetap(h, 'Agree and approve'));
+  assert.equal(pop.opened.length, 1, 'the approval page\'s window opens in the tap');
+  await settle();
+  assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at }], 'the approval alone');
+  assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { handle: H_OLDER });
+});
+
+test('card list: with the terms accepted already the one button is "Approve", saved or new', async () => {
+  for (const [value, sent] of [[H_OLDER, { handle: H_OLDER }], ['new:mastercard', { new_card: true, card_network: 'mastercard' }]]) {
+    const h = await list(choiceView({ card_networks: KINDS }));
+    pick(h, value);
+    assert.deepEqual(mains(h).map((b) => b.textContent), ['Approve']);
+    h.answer({ status: 200, body: newCardAsked() });
+    click(mains(h)[0]);
+    await settle();
+    assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), sent);
+  }
+});
+
+test('card list: with no saved card to use the kinds are the list, and nothing can be pressed before one is picked', async () => {
+  const h = await list({ ...bothTerms(), card_networks: KINDS, card_choice: { confirmed: false, withheld: true, cards: [], consent_pending: true } });
+  assert.deepEqual(radios(h), ['new:visa', 'new:mastercard']);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  assert.equal(mains(h)[0].disabled, true);
+  pick(h, 'new:visa');
+  assert.equal(mains(h)[0].disabled, false);
+});
+
+test('card list: a kind that is no longer on the list is not sent; the saved card in use is picked again', async () => {
+  const h = harness({ answers: [{ status: 200, body: choiceView({ card_networks: KINDS }) }, { status: 200, body: choiceView({ card_networks: [KINDS[0]] }) }] });
+  countFocus(h);
+  h.start();
+  await settle();
+  click(buttons(h, 'Change')[0]);
+  pick(h, 'new:mastercard');
+  await nextRead(h);
+  assert.deepEqual(radios(h), [H_NEWEST, H_OLDER, 'new:visa']);
+  assert.equal(radio(h, H_NEWEST).checked, true);
+});
+
+test('card list: once the partner\'s one page takes every card, it is one line and the pages are what they were', async () => {
+  const h = await list(bothTerms());
+  assert.deepEqual(radios(h), [H_NEWEST, H_OLDER, 'new']);
+  assert.match(h.text(), /Add a new card/);
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Use this card']);
+});
+
+test('first card: the same list, of the kinds; the one picked goes with the terms, and its page opens from that tap', async () => {
+  const pop = popupRecorder();
+  const h = await list(consentView({ card_networks: KINDS }), { desktop: true, open: pop.open });
+  assert.match(h.text(), /Choose a card/);
+  assert.deepEqual(radios(h), ['new:visa', 'new:mastercard']);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  assert.deepEqual(mains(h).map((b) => [b.textContent, b.disabled]), [['Agree and add card', true]], 'one must be picked');
+  pick(h, 'new:mastercard');
+  assert.equal(mains(h)[0].disabled, false);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: consentView({ consent: null }) });
+  click(mains(h)[0]);
+  assert.equal(pop.opened.length, 1);
+  await settle();
+  assert.deepEqual(consentPosts(h), [{ step: 'card_binding', offer_id: OFFER.id, issued_at: OFFER.issued_at, card_network: 'mastercard' }]);
+});
+
+test('first card: one kind needs no list; a browser that remembers a card is not asked', async () => {
+  const one = await list(consentView({ card_networks: [KINDS[1]] }));
+  assert.deepEqual(radios(one), []);
+  tick(one, termsBox(one));
+  advance(one, 4100);
+  one.answer({ status: 200, body: { recorded: true } });
+  click(mains(one)[0]);
+  await settle();
+  assert.equal(consentPosts(one)[0].card_network, 'mastercard');
+  const known = await list(consentView({ card_networks: KINDS, browser_memory: 'known' }));
+  assert.deepEqual([radios(known), mains(known).map((b) => b.textContent)], [[], ['Agree and continue']]);
+});
+
+test('first card: before a page that takes only a Mastercard, the step says so', async () => {
+  const h = await page(view({ card_page_network: KINDS[1] }));
+  assert.match(h.text(), /Add your Mastercard The next page takes only a Mastercard\./);
+  assert.doesNotMatch((await page(view())).text(), /takes only/);
+});
+
+// ---- the approval page follows the new card's, in its window ------------------------------------------------------
+
+async function approvedWithNewCard(next, { leftOpen = true } = {}) {
+  const pop = popupRecorder();
+  const h = await list({ ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
+  pick(h, 'new:mastercard');
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: cardPage() });
+  click(onetap(h, 'Agree and approve'));
+  await settle();
+  await nextRead(h);
+  assert.equal(pop.opened[0].w.location.replaced, cardPage().action.url);
+  if (!leftOpen) pop.opened[0].w.closed = true;
+  h.answer({ status: 200, body: next });
+  await nextRead(h);
+  return { h, w: pop.opened[0].w, opened: pop.opened.length };
+}
+
+test('approved with a new card: the approval page follows in the same window, with no tap', async () => {
+  const { w, opened } = await approvedWithNewCard(approvalView());
+  assert.deepEqual([w.location.replaced, w.closed === true, opened], [APPROVE_URL, false, 1]);
+});
+
+test('approved with a new card: another total, another address or a closed window is left to the button', async () => {
+  const other = approvalView();
+  const dearer = { ...other, amounts: { ...other.amounts, quoted_total_minor: 2350 } };
+  for (const [name, next, options] of [['total', dearer], ['address', sealed(approvalView())], ['closed', approvalView(), { leftOpen: false }]]) {
+    const { h, w } = await approvedWithNewCard(next, options);
+    assert.notEqual(w.location.replaced, APPROVE_URL, name);
+    assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL), name);
+  }
+});
