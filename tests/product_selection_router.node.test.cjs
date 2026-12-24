@@ -6,11 +6,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const express = require('express');
 const request = require('supertest');
 
 const { createSelectionRouter, SESSION_HEADER } = require('../src/selection/router');
 const { KIND, mintSelectionToken } = require('../src/selection/token');
+const { assertPacked } = require('./_support/packedAssets.cjs');
 
 const ORIGIN = 'https://buyer.example';
 const SECRET = 'selection-link-secret-for-tests-0123456789';
@@ -321,6 +324,7 @@ test('the page: a static shell on the AgenPas host only, strict CSP, no store, n
     const asset = await request(f.a).get(`/agenpas/assets/${name}`).set('Host', 'buyer.example');
     assert.equal(asset.status, 200, name);
     assert.match(asset.headers['content-type'], type);
+    await assertPacked(f.a, { host: 'buyer.example', path: `/agenpas/assets/${name}`, file: fs.readFileSync(path.join(__dirname, '..', 'src', 'selection', 'assets', name)) });
   }
   // The agent's in-app marker (step 6) is read by the page script only: the same shell, nothing from it in the page.
   const inApp = await request(f.a).get(`/agenpaz/s/${SEL}?in_app=1`).set('Host', 'buyer.example');

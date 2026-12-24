@@ -102,6 +102,7 @@ function shownAnother(req, seal) {
   return shown.length !== now.length || !crypto.timingSafeEqual(shown, now);
 }
 const { productImageUrlFor } = require('./productImage');
+const { pack, sendPacked } = require('./packedAsset');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
 const ASSETS = Object.freeze({
@@ -120,7 +121,8 @@ const ASSETS = Object.freeze({
 const ASSET_PATHS = new Set(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
 const LINK_HEADER = 'x-agenpas-link';
 const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
-const READ_CACHE_MS = 2000;
+// As long as the page waits between two reads at its quickest (assets/app.js, SOON): each of its reads is a fresh one.
+const READ_CACHE_MS = 1000;
 const READ_CACHE_MAX_KEYS = 5000;
 
 /** What the read cache keeps of an answer: all of it but the buyer's name, address and email (the top-level `ship_to`,
@@ -142,7 +144,7 @@ function hasAddress(answer) {
   const purchase = answer && answer.purchase;
   return Boolean(purchase) && typeof purchase === 'object' && purchase.ship_to !== undefined && purchase.ship_to !== null;
 }
-// Per link token: a page polls every 2..15 s, so 2/s with a burst of 10 only ever stops a script.
+// Per link token: a page polls every 1..15 s, so 2/s with a burst of 10 only ever stops a script.
 const TOKEN_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 2 });
 // The address write, per link token: 5 a minute.
 const ADDRESS_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 5 / 60 });
@@ -203,12 +205,12 @@ const SHOP_CALLBACK_LIMIT = Object.freeze({ capacity: 4, refillPerSecond: 4 / 60
 // _DESTINATION_KEYS). Shown to the link's holder on this page only; never logged, never kept here.
 const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_address', 'extended_address',
   'address_locality', 'address_region', 'postal_code', 'address_country']);
-// The card choice, per link token: one Approve is up to 3 POSTs (the page retries a stale answer twice), and a buyer may
-// press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
+// The card choice, per link token: one Approve is up to 4 POSTs (the page retries a stale answer three times), and a buyer
+// may press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
-/** "Use a saved card": one press is up to 6 POSTs (the page asks again while the backend is busy), and none of the card choice's own. */
+/** "Use a saved card": one press is up to 7 POSTs (the page asks again while the backend is busy), and none of the card choice's own. */
 const SAVED_CARD_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
-/** The change of the email and address: a press is up to 3 POSTs, as the card choice's. */
+/** The change of the email and address: a press is up to 4 POSTs, as the card choice's. */
 const SHIP_TO_LIMIT = CARD_CHOICE_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
@@ -458,8 +460,9 @@ function readSmallJsonBody(req) {
     req.on('error', () => finish({ ok: false, status: 400, error: 'invalid_body' }));
   });
 }
-// Per client IP: looser, because many buyers can share one carrier NAT address.
-const IP_LIMIT = Object.freeze({ capacity: 30, refillPerSecond: 5 });
+// Per client IP: looser, because many buyers can share one carrier NAT address. 15/s: as many pages as read at their quickest
+// (one a second, for the first moments after a press) on one instance.
+const IP_LIMIT = Object.freeze({ capacity: 60, refillPerSecond: 15 });
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 2;
 const LOG_SAMPLE_PER_MINUTE = 5;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -499,6 +502,7 @@ function loadAssets() {
   for (const name of Object.keys(ASSETS)) out[name] = fs.readFileSync(path.join(ASSET_DIR, name));
   // Keep the formatter and its caller in one cached script, including for already-open checkout pages.
   out['app.js'] = Buffer.concat([fs.readFileSync(path.join(ASSET_DIR, 'money.js')), Buffer.from('\n'), out['app.js']]);
+  for (const name of Object.keys(out)) if (/\.(?:js|css|svg)$/.test(name)) out[name] = pack(out[name]);
   return out;
 }
 
@@ -701,7 +705,7 @@ function consentBodyOf(body) {
  *   dropLater?: (fn, ms) => void,                     tests only: the timer that empties the read cache
  *   readCache?: Map,                                  tests only: the read cache itself
  *   consentWriter?: { record: (claims, consent) => Promise<object> },  the backend consent write (purchaseReader.js)
- *   busyWait?: (ms) => Promise<void>,                 tests only: the pause before an acceptance is sent again
+ *   busyWait?: (ms) => Promise<void>,                 tests only: the pause before an acceptance is sent again, or a poll that came too soon
  *   fixtureReader?: { read: Function },               tests only
  *   fixtureConsentWriter?: { record: Function },      tests only
  *   imageFetcher?: { get: (url) => Promise<object> },  the product image fetch (productImage.js; src/server.js wires it)
@@ -782,8 +786,9 @@ function createAgenpasRouter(deps = {}) {
   }
   // `wantsAddress`: the caller shows or requires the buyer's address. It is NEVER in this map: the answer is kept without it
   // (`keptAnswer`), and a kept answer that had one is no hit for such a caller, who reads afresh (or joins a read under way).
-  // A POLL that wants it gets at most one such read per purchase per READ_CACHE_MS, counted from that read's start; a faster ask is
-  // `throttled` (429). The page never asks faster: it waits POLL_MIN after the answer. A POST's own read is not a poll (each
+  // Polls that want it get one such read per purchase per READ_CACHE_MS between them, counted from that read's start; a faster
+  // ask is `throttled`: `wait` until the next (the route waits, once). One page never asks faster: it waits a second after the
+  // answer. Two open pages of one link do, and then share each read. A POST's own read is not a poll (each
   // has its own bucket) and never delays the poll that follows it. Nor does the poll of a page that draws no address (it does
   // not want it), or of a purchase whose address is null. `fresh`: never a kept answer, never one under way (a write judges
   // what the buyer saw against the purchase as it is now).
@@ -795,7 +800,9 @@ function createAgenpasRouter(deps = {}) {
       if (onShared) onShared(Math.max(0, t - hit.startedAt));
       return hit.promise;
     }
-    if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) return Promise.resolve({ kind: 'throttled' });
+    if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) {
+      return Promise.resolve({ kind: 'throttled', wait: hit.polledAt + READ_CACHE_MS - t });
+    }
     if (reads.size >= READ_CACHE_MAX_KEYS) {
       for (const [k, v] of reads) if (!v.pending && t - v.at >= READ_CACHE_MS) reads.delete(k);
       if (reads.size >= READ_CACHE_MAX_KEYS) reads.clear();
@@ -867,7 +874,8 @@ function createAgenpasRouter(deps = {}) {
     }
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('Content-Type', type);
-    return res.status(200).send(assets[req.params.name]);
+    const file = assets[req.params.name];
+    return Buffer.isBuffer(file) ? res.status(200).send(file) : sendPacked(req, res, file);
   });
 
   router.get(['/agenpaz/p/:purchaseId', '/agenpas/p/:purchaseId'], (req, res) => {
@@ -943,9 +951,14 @@ function createAgenpasRouter(deps = {}) {
     if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'api', 'rate_limited_token');
     const fixture = fixturesFor(req, env);
     let sharedAgeMs = null;
-    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, {
+    const poll = () => readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, {
       wantsAddress: config.shipTo(env) && drawsShipTo(req), poll: true, onShared(age) { sharedAgeMs = age; },
     });
+    let answer = await poll();
+    if (answer && answer.kind === 'throttled') {
+      await busyWait(answer.wait + 5); // a timer may end a moment early
+      answer = await poll();
+    }
     if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
       // Authorize only this GET, after any shared read resolves. A cookie

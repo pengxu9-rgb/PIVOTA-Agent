@@ -96,7 +96,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     },
     matchMedia: () => ({ matches: desktop }),
     open: open || (() => null),
-    addEventListener() {},
+    addEventListener(name, fn) { listeners[name] = fn; },
   };
   const document = {
     visibilityState: 'visible',
@@ -144,7 +144,7 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     }
   }
   const context = vm.createContext({
-    window, document, fetch, URL, URLSearchParams, Date: FakeDate, Blob, FileReader,
+    window, document, fetch, URL, URLSearchParams, Date: FakeDate, Blob, FileReader, AbortController,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: removeTimer,
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: removeTimer,
     ...(intl ? { Intl: intl } : {}),
@@ -154,6 +154,15 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
+    /** Run the one-shot timer that calls the page's own function of this name; its delay in ms, or null when none is set. */
+    runNamed(name) {
+      const timer = timers.find((x) => !x.repeat && x.fn.name === name);
+      if (!timer) return null;
+      removeTimer(timer.id);
+      clock.t = Math.max(clock.t, timer.at);
+      timer.fn();
+      return timer.ms;
+    },
     /** Run the next one-shot timer (advancing the clock to it); returns its delay in ms. */
     runNext() {
       const pending = timers.filter((x) => !x.repeat).sort((a, b) => a.at - b.at);
@@ -170,6 +179,15 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
 
 async function settle() {
   for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
+}
+
+/** How long the page waits after this answer once nothing has happened for a while: the server's own pace. */
+async function calmPace(h, body) {
+  h.clock.t += 3 * 60 * 1000;
+  h.answer({ status: 200, body });
+  h.runNamed('poll');
+  await settle();
+  return h.pollTimers()[0].ms;
 }
 
 // `amounts.ceiling` as the API sends it for an `ap_` purchase (an allowance ceiling), unless a test says otherwise.
@@ -243,20 +261,20 @@ test('errors back off 2, 4, 8, 15, 15 s; a success resets the backoff', async ()
   h.start();
   await settle();
   const delays = [];
-  delays.push(h.runNext()); // the success's own interval (5 s)
+  delays.push(h.runNext()); // the page has just been opened: 1 s
   for (let i = 0; i < 5; i += 1) {
     h.answer({ status: 503, body: { error: 'unavailable' } });
     await settle();
     delays.push(h.runNext());
   }
   await settle();
-  assert.deepEqual(delays, [5000, 2000, 4000, 8000, 15000, 15000]);
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 15000, 15000]);
   h.answer({ status: 200, body: view() });
   await settle();
   h.runNext();
   await settle();
   h.answer({ status: 503, body: { error: 'unavailable' } });
-  assert.equal(h.runNext(), 5000);
+  assert.equal(h.runNext(), 2000);
   await settle();
   assert.equal(h.runNext(), 2000, 'backoff starts again from 2 s');
 });
@@ -305,11 +323,13 @@ test('embed mode: the frame is not recreated by an unchanged answer, an error, o
   h.runNext();
   await settle();
   assert.equal(frames()[0], frame, 'unchanged answer');
-  h.answer({ status: 503, body: { error: 'unavailable' } });
-  h.runNext();
-  await settle();
-  assert.equal(frames()[0], frame, 'error');
-  assert.match(h.text(), /Reconnecting…/);
+  for (const said of [false, true]) { // one lost read is not worth a word
+    h.answer({ status: 503, body: { error: 'unavailable' } });
+    h.runNext();
+    await settle();
+    assert.equal(frames()[0], frame, 'error');
+    assert.equal(/Reconnecting…/.test(h.text()), said);
+  }
   h.answer({ status: 200, body: embedded });
   h.runNext();
   await settle();
@@ -340,7 +360,7 @@ test('a purchase held while placing: the checking screen, no "under a minute", n
   assert.match(h.text(), /don't try again/);
   assert.equal(/under a minute/.test(h.text()), false);
   assert.equal(/try again from|go back to the chat to try again/i.test(h.text()), false);
-  assert.equal(h.pollTimers()[0].ms, 15000, 'still polling');
+  assert.equal(await calmPace(h, held), 15000, 'still polling');
   assert.equal(h.storage.has(`agenpas:t:${PID}`), true, 'not final: the token is kept');
 });
 
@@ -362,7 +382,7 @@ test('a parked purchase: "Getting things ready…", polling goes on, the token i
   await settle();
   assert.match(h.text(), /Getting things ready…/);
   assert.equal(/try again/i.test(h.text()), false);
-  assert.equal(h.pollTimers()[0].ms, 15000);
+  assert.equal(await calmPace(h, parked), 15000);
   assert.equal(h.storage.has(`agenpas:t:${PID}`), true);
 });
 
@@ -378,7 +398,7 @@ test('a held purchase still in approval: no approve button, the checking copy, p
   assert.equal(/Approve \$|Approve your purchase|Face ID/.test(h.text()), false);
   assert.equal(h.app.all((n) => n.tagName === 'A' && /btn/.test(n.className)).length, 0);
   assert.match(h.text(), /don't try again/);
-  assert.equal(h.pollTimers()[0].ms, 15000);
+  assert.equal(await calmPace(h, held), 15000);
 });
 
 test('operator_confirmed_not_charged: the operator wording once, no second "try again" line, polling stops', async () => {
@@ -838,25 +858,27 @@ test('consent: a new offer id on every read does not re-render (the tick and foc
 });
 
 test('"not available right now": no button of any kind, polling goes on, the token is kept', async () => {
-  const h = harness({ answers: [{ status: 200, body: view({ screen: 'unavailable', action: null, poll_after_seconds: 15 }) }] });
+  const unavailable = view({ screen: 'unavailable', action: null, poll_after_seconds: 15 });
+  const h = harness({ answers: [{ status: 200, body: unavailable }] });
   h.start();
   await settle();
   assert.match(h.text(), /This step isn't available right now/);
   assert.equal(findAll(h, (n) => n.tagName === 'A' || n.tagName === 'IFRAME' || n.tagName === 'INPUT').length, 0);
-  assert.equal(h.pollTimers()[0].ms, 15000);
+  assert.equal(await calmPace(h, unavailable), 15000);
   assert.equal(h.storage.has(`agenpas:t:${PID}`), true);
 });
 
 test('details needed (contact re-entry): go back to the chat, no card button, polling goes on', async () => {
-  const h = harness({ answers: [{ status: 200, body: view({
+  const needed = view({
     screen: 'details_needed', action: null, poll_after_seconds: 15,
     outcome: { kind: 'details_needed', title: 'Some details are needed', message: 'Your contact details need to be entered again before this purchase can go on. Go back to the chat to continue.', retry_hint: false, outcome_unknown: false },
-  }) }] });
+  });
+  const h = harness({ answers: [{ status: 200, body: needed }] });
   h.start();
   await settle();
   assert.match(h.text(), /Go back to the chat to continue/);
   assert.equal(findAll(h, (n) => n.tagName === 'A' || n.tagName === 'INPUT').length, 0);
-  assert.equal(h.pollTimers()[0].ms, 15000);
+  assert.equal(await calmPace(h, needed), 15000);
 });
 
 // ---- review round 2 ----------------------------------------------------------------------------------------------
@@ -1160,7 +1182,7 @@ test('address: 409 address_not_requested re-reads; a second one closes the step'
   assert.equal(findAll(h2, (n) => n.tagName === 'FORM').length, 0);
 });
 
-test('address: sent back to the terms but the reads keep showing the form: after 3 such reads the step closes (no endless wait)', async () => {
+test('address: sent back to the terms but the reads keep showing the form: after 3 such reads and 15 s the step closes (no endless wait)', async () => {
   const h = harness({ answers: [{ status: 200, body: addressView(['email']) }] });
   h.start();
   await settle();
@@ -1168,14 +1190,15 @@ test('address: sent back to the terms but the reads keep showing the form: after
   h.answer({ status: 409, body: { error: 'consent_required' } });
   submit(h);
   await settle();
-  for (const n of [1, 2]) {
+  const at = [];
+  while (at.length < 40 && !/here any more/.test(h.text())) {
+    assert.match(h.text(), /Checking the terms…/, `read ${at.length}: still waiting`);
     h.answer({ status: 200, body: addressView(['email']) });
     await nextRead(h);
-    assert.match(h.text(), /Checking the terms…/, `read ${n}: still waiting`);
+    at.push(h.clock.t);
   }
-  h.answer({ status: 200, body: addressView(['email']) });
-  await nextRead(h);
   assert.match(h.text(), /We can't take your address here any more Go back to the chat\./);
+  assert.deepEqual([at[at.length - 1] - at[0], at[1] - at[0]], [15000, 1000], 'reads a second apart are not three answers');
   assert.equal(findAll(h, (n) => n.tagName === 'FORM').length, 0);
   assert.equal(h.fetches.filter((f) => f.init.method === 'POST').length, 1, 'never sent again');
 });
@@ -2575,7 +2598,7 @@ test('wording: before the approval only a store\'s own quote says the store is b
   }
 });
 
-test('polling: whatever asks, the page waits 2 s after the ANSWER, not after the question (a slow one never lets two reads meet)', async () => {
+test('polling: whatever asks, the page waits 1 s after the ANSWER, not after the question (a slow one never lets two reads meet)', async () => {
   for (const first of [{ status: 200, body: view(), takes: 1500 }, { status: 503, body: { error: 'unavailable' }, takes: 1500 }, { lost: true, takes: 1500 }]) {
     const h = harness({ answers: [first, { status: 200, body: view() }, { status: 200, body: view() }] });
     h.start();
@@ -2585,13 +2608,236 @@ test('polling: whatever asks, the page waits 2 s after the ANSWER, not after the
     h.listeners.visibilitychange();
     await settle();
     assert.equal(h.fetches.length, 1, 'not yet');
-    assert.ok(h.pollTimers().every((x) => x.ms >= 1400), 'and none is set sooner');
-    assert.equal(h.pollTimers().length, 1);
-    h.clock.t += 1400;
+    assert.deepEqual(h.pollTimers().map((x) => x.ms), [400], 'the rest of the second, and no more');
+    h.clock.t += 400;
     h.listeners.visibilitychange();
     await settle();
     assert.equal(h.fetches.length, 2);
   }
+});
+
+// The same answer each time, for `ms` on the page's own clock: the waits between its reads, longest runs together.
+async function waits(h, body, ms) {
+  const out = [];
+  for (const end = h.clock.t + ms; h.clock.t < end;) {
+    h.answer({ status: 200, body });
+    const wait = h.runNamed('poll');
+    await settle();
+    if (!out.length || out[out.length - 1][0] !== wait) out.push([wait, 0]);
+    out[out.length - 1][1] += 1;
+  }
+  return out;
+}
+const MINUTE = 60 * 1000;
+
+test('pace: every second for 20 s after the page is opened, every 2 s until three minutes, then the server\'s own', async () => {
+  for (const [served, own] of [[15, 15000], [5, 5000]]) {
+    const body = view({ poll_after_seconds: served });
+    const h = harness({ answers: [ok(body)] });
+    h.start();
+    await settle();
+    assert.deepEqual(await waits(h, body, 3 * MINUTE), [[1000, 20], [2000, 80]]);
+    assert.deepEqual(await waits(h, body, MINUTE), [[own, MINUTE / own]]);
+  }
+});
+
+test('pace: a press, the buyer back on the page, the secure window closed and a new step start it again; an answer that changes nothing of these does not', async () => {
+  const body = view({ poll_after_seconds: 15 });
+  const pop = popupRecorder();
+  const calm = async () => {
+    const h = harness({ desktop: true, open: pop.open, answers: [ok(body)] });
+    h.start();
+    await settle();
+    await waits(h, body, 4 * MINUTE);
+    assert.equal(h.pollTimers()[0].ms, 15000);
+    h.clock.t += 1000; // of these 15 s
+    return h;
+  };
+  const readsAtOnce = async (h, happens) => {
+    const n = h.fetches.length;
+    h.answer(ok(body));
+    happens();
+    await settle();
+    assert.equal(h.fetches.length, n + 1);
+  };
+  const back = await calm();
+  await readsAtOnce(back, back.listeners.visibilitychange);
+  assert.deepEqual(await waits(back, body, 30 * 1000), [[1000, 20], [2000, 5]]);
+
+  const pressed = await calm();
+  pressed.listeners.click();
+  assert.deepEqual(await waits(pressed, body, 30 * 1000), [[15000, 1], [1000, 6], [2000, 5]], 'the next read stands, the ones after it are sooner');
+
+  const step = await calm();
+  const next = view({ state: 'awaiting_buyer_authorization', screen: 'approve', action: { ...view().action, kind: 'approval' }, poll_after_seconds: 15 });
+  assert.deepEqual(await waits(step, next, 30 * 1000), [[15000, 1], [1000, 16]]);
+
+  const same = await calm();
+  const other = view({ poll_after_seconds: 15, amounts: { ...view().amounts, unit_price_minor: 1900 } });
+  assert.deepEqual(await waits(same, other, MINUTE), [[15000, 5]]);
+
+  const closed = await calm();
+  click(hostedLinks(closed)[0]);
+  await waits(closed, body, 4 * MINUTE);
+  closed.clock.t += 1000;
+  pop.opened[pop.opened.length - 1].w.closed = true;
+  await readsAtOnce(closed, closed.timers.find((t) => t.repeat && t.ms === 500).fn); // the window is looked at twice a second
+  assert.deepEqual(await waits(closed, body, 10 * 1000), [[1000, 10]]);
+});
+
+test('pace: a tab that nobody sees keeps the server\'s own, unless it is behind the window it opened (ten minutes at most)', async () => {
+  const body = view({ poll_after_seconds: 15 });
+  const hidden = harness({ answers: [ok(body)] });
+  hidden.start();
+  await settle();
+  hidden.document.visibilityState = 'hidden';
+  hidden.listeners.visibilitychange();
+  assert.deepEqual(await waits(hidden, body, 91 * 1000), [[1000, 1], [15000, 6]]);
+
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(body)] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  h.document.visibilityState = 'hidden';
+  assert.deepEqual((await waits(h, body, 12 * MINUTE)).map((w) => w[0]), [1000, 2000, 15000]);
+  assert.ok(h.clock.t - T0 >= 10 * MINUTE);
+
+  // The window opened ahead, still waiting for its page.
+  const ahead = harness({ desktop: true, open: popupRecorder().open, answers: [ok(choiceView())] });
+  ahead.start();
+  await settle();
+  ahead.document.visibilityState = 'hidden';
+  ahead.answer(ok(confirmedChoice()));
+  click(buttons(ahead, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(await waits(ahead, confirmedChoice(), 40 * 1000), [[1000, 20], [2000, 10]]);
+});
+
+test('pace: a phone clock that is set back does not keep the page quick for ever', async () => {
+  const body = view({ poll_after_seconds: 15, link_expires_at: null });
+  const h = harness({ answers: [ok(body)] });
+  h.start();
+  await settle();
+  h.clock.t -= 60 * MINUTE;
+  for (const t of h.timers) t.at -= 60 * MINUTE;
+  assert.deepEqual(await waits(h, body, 31 * 1000), [[1000, 1], [15000, 2]]);
+});
+
+test('reads: one that is not answered is given up after 10 s and asked again; what it still brings is not shown', async () => {
+  let release;
+  const slow = { status: 200, body: view({ screen: 'placing', state: 'placing', action: null }), wait: new Promise((resolve) => { release = resolve; }) };
+  const h = harness({ answers: [ok(view()), slow, ok(view())] });
+  h.start();
+  await settle();
+  h.runNamed('poll');
+  await settle();
+  const asked = h.fetches[1].init.signal;
+  assert.equal(asked.aborted, false);
+  assert.deepEqual(h.timers.map((t) => t.ms), [10000], 'the only timer is the one that gives it up');
+  h.runNext();
+  assert.equal(asked.aborted, true);
+  assert.doesNotMatch(h.text(), /Reconnecting/);
+  release();
+  await settle();
+  assert.match(h.text(), /Add card/);
+  assert.equal(h.runNext(), 2000);
+  await settle();
+  assert.equal(h.fetches.length, 3);
+  assert.equal(h.pollTimers().length, 1, 'answered: nothing gives it up any more');
+});
+
+test('reads: the buyer is back while an old one hangs: a new one goes at once; one that has only just gone is waited for', async () => {
+  for (const [age, asks] of [[2900, 2], [3000, 3]]) {
+    const h = harness({ answers: [ok(view()), { ...ok(view()), wait: new Promise(() => {}) }, ok(view({ screen: 'placing', state: 'placing', action: null }))] });
+    h.start();
+    await settle();
+    h.runNamed('poll');
+    await settle();
+    h.clock.t += age;
+    h.listeners.visibilitychange();
+    await settle();
+    assert.equal(h.fetches.length, asks, String(age));
+    assert.equal(/Placing your order/.test(h.text()), asks === 3);
+  }
+});
+
+test('reads: a lost one says nothing, two in a row say so, and coming back to the page starts afresh', async () => {
+  const lost = { lost: true };
+  const h = harness({ answers: [ok(view()), lost, lost, lost] });
+  h.start();
+  await settle();
+  for (const said of [false, true]) {
+    h.runNamed('poll');
+    await settle();
+    assert.equal(/Reconnecting…/.test(h.text()), said);
+  }
+  h.clock.t += 1000;
+  h.listeners.visibilitychange();
+  assert.doesNotMatch(h.text(), /Reconnecting/);
+  await settle();
+  assert.doesNotMatch(h.text(), /Reconnecting/);
+  assert.equal(h.pollTimers()[0].ms, 2000);
+  // The first load the same: "Loading your purchase…" stays over one lost read.
+  const first = harness({ answers: [lost, lost, ok(view())] });
+  first.start();
+  await settle();
+  assert.equal(first.app.children.length, 0);
+  first.runNext();
+  await settle();
+  assert.match(first.text(), /We can't load your purchase right now/);
+  first.runNext();
+  await settle();
+  assert.match(first.text(), /Add card/);
+});
+
+test('reads: the network is back: at once, not at the end of the longest wait', async () => {
+  const h = harness({ answers: [ok(view())] });
+  h.start();
+  await settle();
+  for (let i = 0; i < 5; i += 1) {
+    h.answer({ lost: true });
+    h.runNamed('poll');
+    await settle();
+  }
+  assert.equal(h.pollTimers()[0].ms, 15000);
+  h.clock.t += 1000;
+  h.answer(ok(view()));
+  h.listeners.online();
+  await settle();
+  assert.doesNotMatch(h.text(), /Reconnecting/);
+  assert.equal(h.pollTimers()[0].ms, 1000);
+});
+
+test('reads: one that hangs when the page is done is over with it', async () => {
+  const h = harness({ answers: [ok(choiceView()), { ...ok(choiceView()), wait: new Promise(() => {}) }, { status: 410, body: { error: 'link_expired', link_ttl_minutes: 30 } }] });
+  h.start();
+  await settle();
+  h.runNamed('poll');
+  await settle();
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.match(h.text(), /This link has expired/);
+  assert.equal(h.fetches[1].init.signal.aborted, true);
+  assert.equal(h.pollTimers().length, 0);
+});
+
+test('consent: recorded, and reads a second apart still offer the step: the buyer is asked again only after 15 s of them', async () => {
+  const h = harness({ answers: [ok(consentView())] });
+  h.start();
+  await settle();
+  await readyToAgree(h);
+  h.answer(ok({ recorded: true }), ok(consentView()));
+  clickAgree(h);
+  await settle();
+  const agreed = h.clock.t;
+  while (h.clock.t - agreed < 60 * 1000 && !/agree once more/.test(h.text())) {
+    h.answer(ok(consentView()));
+    h.runNamed('poll');
+    await settle();
+  }
+  assert.match(h.text(), /Please agree once more to continue\./);
+  assert.equal(h.clock.t - agreed, 15000);
 });
 
 // ---- the address before the approval (the API sends `ship_to` only with AGENPAS_SHIP_TO_ENABLED) ------------------
@@ -2702,14 +2948,17 @@ test('polling: the first load that is asked to wait goes on loading, and asks ag
     assert.equal(h.fetches.length, 3);
     assert.ok(h.app.children.length > 0);
   }
-  // Once it has an answer, a 429 is what it was: the notice, and what is drawn stays.
-  const h = harness({ answers: [{ status: 200, body: view() }, { status: 429, headers: { 'retry-after': '2' }, body: {} }] });
+  // Once it has an answer, a 429 is a lost read like any other: what is drawn stays, and the second in a row is said.
+  const wait = { status: 429, headers: { 'retry-after': '2' }, body: {} };
+  const h = harness({ answers: [{ status: 200, body: view() }, wait, wait] });
   h.start();
   await settle();
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /Reconnecting/);
-  assert.match(h.text(), /Add card/);
+  for (const said of [false, true]) {
+    h.runNext();
+    await settle();
+    assert.equal(/Reconnecting/.test(h.text()), said);
+    assert.match(h.text(), /Add card/);
+  }
 });
 
 // ---- what was drawn when the buyer pressed: the two writes, and the popup ------------------------------------------
@@ -3008,10 +3257,10 @@ test('the popup opened beside an address loads nothing by itself when the approv
 
 test('polling: a first load that is asked to wait says so after three quiet answers, and goes on', async () => {
   const wait = { status: 429, headers: { 'retry-after': '2' }, body: {} };
-  const h = harness({ answers: [wait, wait, wait, wait, wait, { status: 200, body: view() }] });
+  const h = harness({ answers: [wait, wait, wait, wait, wait, wait, { status: 200, body: view() }] });
   h.start();
   await settle();
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 4; i += 1) { // and one more, as any first lost read
     assert.equal(h.app.children.length, 0);
     h.runNext();
     await settle();
@@ -4147,14 +4396,12 @@ const no = (error, status = 409) => ({ status, body: { error } });
 const savedPosts = (h) => cardPosts(h).filter((f) => JSON.parse(f.init.body).saved_card === true);
 /** Every repeat the page has waiting, one after another (never a read). */
 async function repeats(h) {
-  for (let i = 0; i < 10; i += 1) {
-    const t = h.timers.find((x) => !x.repeat && x.ms === 2000);
-    if (!t) return;
-    h.timers.splice(h.timers.indexOf(t), 1);
-    h.clock.t += 2000;
-    t.fn();
+  const waits = [];
+  for (let ms = h.runNamed('sendSavedCard'); ms !== null && waits.length < 10; ms = h.runNamed('sendSavedCard')) {
+    waits.push(ms);
     await settle();
   }
+  return waits;
 }
 
 test('saved cards: one small link on every form of the step that waits for the new card, last on it, only when the API says so', async () => {
@@ -4230,16 +4477,16 @@ test('saved cards: while the purchase is held for a moment the page asks again b
   assert.equal(savedPosts(h).length, 1);
   assert.equal(buttons(h, GETTING_SAVED).length, 1);
   assert.equal(notes(h).length, 0);
-  await repeats(h);
+  assert.deepEqual(await repeats(h), [700, 1000, 1500]);
   assert.equal(savedPosts(h).length, 4);
   assert.match(h.text(), /Getting your saved cards/);
 
   const g = await page(backable({ poll_after_seconds: 15 }));
-  g.answer(...Array(6).fill(no('purchase_busy')), ok(backable({ poll_after_seconds: 15 })));
+  g.answer(...Array(7).fill(no('purchase_busy')), ok(backable({ poll_after_seconds: 15 })));
   click(buttons(g, USE_SAVED)[0]);
   await settle();
-  await repeats(g);
-  assert.equal(savedPosts(g).length, 6, 'not for ever');
+  assert.deepEqual(await repeats(g), [700, 1000, 1500, 2000, 2000, 2000]);
+  assert.equal(savedPosts(g).length, 7, 'not for ever');
   assert.deepEqual(notes(g), ["We couldn't do that just now. Try again."]);
   assert.equal(buttons(g, USE_SAVED)[0].disabled, false);
 });
@@ -4547,8 +4794,16 @@ test('ship-to change: what is wrong is said at its field, by the page first and 
   assert.match(byClass(h, 'dock')[0].textContent, /Check your address, then try again/);
 });
 
-test('ship-to change: the purchase is busy: the same goes again twice, the button waits, then the page says so', async () => {
+test('ship-to change: the purchase is busy: the same goes again three times, the button waits, then the page says so', async () => {
   const BUSY = { status: 409, body: { error: 'purchase_busy' } };
+  const again = async (page) => { // the timer of the form that was sent, not the page's next read
+    const t = page.timers.find((x) => !x.repeat && x.fn.name !== 'poll');
+    page.timers.splice(page.timers.indexOf(t), 1);
+    page.clock.t += t.ms;
+    t.fn();
+    await settle();
+    return t.ms;
+  };
   const h = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, ok(changeable({}, SEAL2, SHIP2)));
   type(byName(h, 'city'), 'Zqother');
   submit(h);
@@ -4558,19 +4813,16 @@ test('ship-to change: the purchase is busy: the same goes again twice, the butto
   assert.equal(shipPosts(h).length, 1);
   assert.match(h.text(), /Saving…/);
   assert.equal(buttons(h, 'Back to your order')[0].disabled, true);
-  h.runNext();
-  await settle();
-  h.runNext();
-  await settle();
+  assert.deepEqual([await again(h), await again(h)], [700, 1000]);
   assert.equal(shipPosts(h).length, 3);
   assert.deepEqual(new Set(sentShip(h).map((x) => JSON.stringify(x))).size, 1);
   assert.match(h.text(), /Zqother/);
-  const h2 = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, BUSY);
+  const h2 = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, BUSY, BUSY);
   type(byName(h2, 'city'), 'Zqother');
   submit(h2);
   await settle();
-  for (let i = 0; i < 2; i += 1) { h2.runNext(); await settle(); }
-  assert.equal(shipPosts(h2).length, 3);
+  assert.deepEqual([await again(h2), await again(h2), await again(h2)], [700, 1000, 1500]);
+  assert.equal(shipPosts(h2).length, 4);
   assert.match(byClass(h2, 'dock')[0].textContent, /couldn't save that just now/);
   assert.equal(byName(h2, 'city').value, 'Zqother');
 });

@@ -8,8 +8,9 @@
  * - There is NO card input anywhere: the card is typed only on the payment partner's hosted page, which opens in a
  *   popup (desktop) or a new tab / this tab (mobile and in-app webviews), because it cannot be framed. When the
  *   server says `open_mode: "embed"` (AGENPAS_EMBED_HOSTED_PAGES) it is framed instead.
- * - Polls at the server's poll_after_seconds (2..15 s), backs off on errors, stops when the purchase is final or
- *   the link has expired, and polls at once when the buyer comes back to this tab or closes the popup.
+ * - Polls every second for the first moments after anything happened here (the page opened, a press, the buyer back from the
+ *   secure page, a new step), every 2 s for the minutes after, then at the server's poll_after_seconds (2..15 s); backs off
+ *   on errors, stops when the purchase is final or the link has expired ("polling", below).
  * - CONSENT (only when the API sends `consent`, i.e. AGENPAS_CONSENT_ENABLED is on and the backend asks for it): before
  *   the card or approval step, links to the terms and the privacy notice, an UNCHECKED checkbox and
  *   "Agree and continue" (disabled until checked, and for a few seconds after the offer is first shown). The click
@@ -122,7 +123,11 @@
     errors: 0,
     stopped: false,
     lastPollAt: 0,
-    inFlight: false,
+    // When something last happened that the next step may follow in seconds ("polling", below), and when the open popup opened.
+    movedAt: 0,
+    popupAt: 0,
+    // The read under way: { at, timer, over, abort }.
+    reading: null,
     noticeEl: null,
     lastJson: null,
     // The address form: what the buyer typed (kept across re-renders, in memory only, never stored), field errors
@@ -142,8 +147,10 @@
     addressSentBack: false,
     addressSentBackCount: 0,
     addressNotRequestedCount: 0,
-    // Reads that still show the form (and no terms) while sent back: after ADDRESS_SENT_BACK_MAX_READS, closed.
+    // Reads that still show the form (and no terms) while sent back, and when the first one was: after
+    // ADDRESS_SENT_BACK_MAX_READS over STUCK_AFTER_MS, closed.
     addressSentBackReads: 0,
+    addressSentBackAt: 0,
     addressClosed: false,
     // The consent offer on screen: { step, offer, shownAt, checked, posting, accepted, error, retryAt, button }.
     consent: null,
@@ -644,10 +651,10 @@
       scheduleConsentCheck();
       return;
     }
-    // Recorded, yet the step is still offered after a few reads: let the buyer agree again rather than wait forever.
+    // Recorded, yet the step is still offered after a few reads and a while: let the buyer agree again rather than wait forever.
     if (c.accepted) {
       c.waited += 1;
-      if (c.waited >= 3) adoptLatestOffer(c, 'Please agree once more to continue.');
+      if (c.waited >= 3 && !within(STUCK_AFTER_MS, c.acceptedAt)) adoptLatestOffer(c, 'Please agree once more to continue.');
     }
   }
 
@@ -791,6 +798,7 @@
       if (r.status === 200) {
         c.posting = false;
         c.accepted = true;
+        c.acceptedAt = Date.now();
         if (c.step === 'shipping_address') {
           ui.addressConsentNote = null;
           ui.addressSentBack = false;
@@ -999,9 +1007,10 @@
   // ---- the card choice ------------------------------------------------------------------------------------------
 
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  // A stale answer while the worker holds the purchase lasts a moment: the page sends the same card again, twice at most.
-  var CARD_CHOICE_RETRIES = 2;
-  var CARD_CHOICE_RETRY_MS = 1500;
+  // The backend's worker looks at a purchase for a moment at a time, and a write that comes just then is refused (as stale or
+  // busy): the page sends the same again after each of these waits in turn. The card and the address three times at most.
+  var BUSY_WAITS_MS = [700, 1000, 1500, 2000, 2000, 2000];
+  var CARD_CHOICE_RETRIES = 3;
 
   function cardLabel(card) {
     return card.label + (card.last4 ? ' ending ' + card.last4 : '');
@@ -1296,10 +1305,10 @@
       }
       if (refusal === 'card_choice_stale' && ui.cardRetries < CARD_CHOICE_RETRIES) {
         // Most often the worker is looking at the purchase this very moment: the same card again, shortly.
-        ui.cardRetries += 1;
         ui.cardBusy = true;
         render();
-        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice, shown); }, CARD_CHOICE_RETRY_MS);
+        setTimeout(function () { ui.cardBusy = false; submitCardChoice(choice, shown); }, BUSY_WAITS_MS[ui.cardRetries]);
+        ui.cardRetries += 1;
         return;
       }
       ui.cardRetries = 0;
@@ -1340,8 +1349,7 @@
   // purchase stays the same one: its price is confirmed again, then the list opens. While the backend's worker holds the
   // purchase (a few seconds) the same request goes again. When the new card was added first, the page says
   // so and goes on to its approval.
-  var SAVED_CARD_RETRIES = 5;
-  var SAVED_CARD_RETRY_MS = 2000;
+  var SAVED_CARD_RETRIES = BUSY_WAITS_MS.length;
 
   /** The last line of the step that waits for the new card, below its button; null on every other step. */
   function savedCardRow(view) {
@@ -1429,8 +1437,8 @@
       var refusal = r.body && typeof r.body.error === 'string' ? r.body.error : null;
       var again = r.status === 0 || r.status === 503 || (r.status === 409 && refusal === 'purchase_busy');
       if (again && ui.savedRetries < SAVED_CARD_RETRIES) {
+        setTimeout(sendSavedCard, BUSY_WAITS_MS[ui.savedRetries]);
         ui.savedRetries += 1;
-        setTimeout(sendSavedCard, SAVED_CARD_RETRY_MS);
         return;
       }
       if (r.status === 409 && refusal === 'new_card_added') {
@@ -1893,8 +1901,7 @@
   var SHIP_FORM_FIELDS = { email: 'email', first_name: 'firstName', last_name: 'lastName', line1: 'addressLine1', line2: 'addressLine2',
     city: 'city', region: 'region', postal_code: 'postalCode' };
   var SHIP_FORM_OPTIONAL = ['phone', 'region', 'postalCode'];
-  var SHIP_FORM_RETRIES = 2;
-  var SHIP_FORM_RETRY_MS = 1500;
+  var SHIP_FORM_RETRIES = 3;
 
   function shipChangeButton(view) {
     var change = el('button', 'btn-change', 'Change');
@@ -1952,10 +1959,10 @@
     }
     ui.addressBusy = true;
     render();
-    sendShipForm(form, body, SHIP_FORM_RETRIES);
+    sendShipForm(form, body, 0);
   }
 
-  function sendShipForm(form, body, left) {
+  function sendShipForm(form, body, retries) {
     if (ui.stopped || ui.shipForm !== form) return; // a read showed that the purchase went on meanwhile
     ui.cardPostAt = Date.now();
     fetch('/agenpas/api/p/' + match[1] + '/ship-to', {
@@ -1982,9 +1989,9 @@
       }
       if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
       var refusal = r.status === 409 && r.body ? r.body.error : null;
-      if (refusal === 'purchase_busy' && left > 0) {
+      if (refusal === 'purchase_busy' && retries < SHIP_FORM_RETRIES) {
         // The worker is looking at the purchase this very moment: the same again, shortly.
-        setTimeout(function () { sendShipForm(form, body, left - 1); }, SHIP_FORM_RETRY_MS);
+        setTimeout(function () { sendShipForm(form, body, retries + 1); }, BUSY_WAITS_MS[retries]);
         return;
       }
       ui.addressBusy = false;
@@ -2435,7 +2442,7 @@
       case 'parked':
         return progressCard('Getting things ready…', 'This is taking a little longer than usual. This page updates on its own.');
       case 'placing':
-        return progressCard('Placing your order at ' + m + '…', 'This usually takes under a minute. You can keep this page open.');
+        return progressCard('Placing your order at ' + m + '…', 'This usually takes a minute or two. You can keep this page open, or go back to the chat.');
       case 'done':
         return doneCard(view);
       case 'failed':
@@ -2460,6 +2467,7 @@
     var view = ui.view;
     if (!view) return;
     if (view.screen !== ui.lastScreen) {
+      moved();
       ui.waitingKind = null;
       ui.lastScreen = view.screen;
       // Forget the previous step, keeping the accepted tap time across placing
@@ -2681,7 +2689,7 @@
         ui.popupUrl = null;
         pollNow();
       }
-    }, 1000);
+    }, 500);
   }
 
   // ---- popups this page opened --------------------------------------------------------------------------------------
@@ -2765,6 +2773,7 @@
       w.location.href = action.url;
     }
     ui.popup = w;
+    ui.popupAt = Date.now();
     ui.popupKind = action.kind;
     ui.popupUrl = action.url;
     try { w.focus(); } catch (e) { /* ignore */ }
@@ -2862,6 +2871,50 @@
   }
 
   // ---- polling -------------------------------------------------------------------------------------------------
+  //
+  // HOW SOON THE PAGE READS AGAIN. Each answer carries the server's pace (5 s while we work on the purchase, 15 s on a step
+  // that is the buyer's), and a buyer who is looking waits out every one of those seconds. So, on a page that is in view:
+  //   every second     for the first moments after something happened that the next step may follow in seconds: the page was
+  //                    opened or come back to, the buyer pressed something, the purchase moved to another step (`moved`);
+  //   every 2 s        for the minutes after, and for as long as a secure page that this page opened may be in use;
+  //   then             at the server's pace, as a tab that nobody sees always does.
+  // Every wait counts from the answer before it, and is never shorter than the server lets two reads be (router.js,
+  // READ_CACHE_MS). A failed read has its own wait, longer each time.
+  var SOON = 1;
+  var SOON_FOR_MS = 20 * 1000;
+  var QUICK_FOR_MS = 3 * 60 * 1000;
+  var POPUP_QUICK_FOR_MS = 10 * 60 * 1000;
+  // A read that got no answer in this time is given up and asked again (a phone that changed networks); one that was under
+  // way when the buyer left, sooner: the browser may have put it to sleep with the page.
+  var READ_GIVE_UP_MS = 10 * 1000;
+  var READ_LEFT_MS = 3 * 1000;
+  // Reads that keep contradicting what the buyer did here: for this long it may be an answer from before it, then it is not.
+  var STUCK_AFTER_MS = 15 * 1000;
+
+  function moved() {
+    ui.movedAt = Date.now();
+  }
+
+  /** Less than `ms` ago. A clock that was set back meanwhile (a phone's) is no "just now". */
+  function within(ms, since) {
+    var age = Date.now() - since;
+    return age >= 0 && age < ms;
+  }
+
+  /** The seconds an answer named, within bounds; 0 when it named none. */
+  function named(seconds) {
+    return Number(seconds) ? Math.min(POLL_MAX, Math.max(POLL_MIN, Number(seconds))) : 0;
+  }
+
+  /** Seconds to the next read after an answer that named the server's own pace. */
+  function pace(served) {
+    var given = named(served) || POLL_MIN;
+    // The buyer is in a window this page opened, or waits in it for the secure page: this page may be hidden behind it.
+    var popup = (ui.popup && within(POPUP_QUICK_FOR_MS, ui.popupAt)) || (ui.pendingPopup && Date.now() < ui.pendingPopup.until);
+    if (document.visibilityState === 'hidden' && !popup) return given;
+    if (within(SOON_FOR_MS, ui.movedAt)) return SOON;
+    return popup || within(QUICK_FOR_MS, ui.movedAt) ? POLL_MIN : given;
+  }
 
   function linkExpired() {
     var exp = ui.view && ui.view.link_expires_at ? Date.parse(ui.view.link_expires_at) : NaN;
@@ -2872,20 +2925,40 @@
     ui.stopped = true;
     if (ui.pollTimer) clearTimeout(ui.pollTimer);
     ui.pollTimer = null;
+    if (ui.reading) giveUp(ui.reading);
   }
 
-  function schedule(seconds) {
+  function pollAfter(seconds) {
     if (ui.stopped) return;
     if (ui.pollTimer) clearTimeout(ui.pollTimer);
-    var s = Math.min(POLL_MAX, Math.max(POLL_MIN, Number(seconds) || POLL_MIN));
-    ui.pollTimer = setTimeout(poll, s * 1000);
+    ui.pollTimer = setTimeout(poll, seconds * 1000);
   }
 
+  function schedule(served) {
+    pollAfter(pace(served));
+  }
+
+  /** The buyer is back, or the network. What failed meanwhile says nothing about now. */
+  function cameBack() {
+    if (ui.errors > 1) setNotice('');
+    ui.errors = 0;
+    pollNow();
+  }
+
+  /** Something happened: the next read is now, or as soon as one may follow the last. */
   function pollNow() {
     if (ui.stopped) return;
-    var since = (Date.now() - ui.lastPollAt) / 1000;
-    if (since >= POLL_MIN) poll();
-    else schedule(POLL_MIN - since);
+    moved();
+    if (ui.reading && !within(READ_LEFT_MS, ui.reading.at)) giveUp(ui.reading);
+    if (within(SOON * 1000, ui.lastPollAt)) pollAfter(SOON - (Date.now() - ui.lastPollAt) / 1000);
+    else poll();
+  }
+
+  function giveUp(read) {
+    clearTimeout(read.timer);
+    read.over = true; // whatever it still brings is not listened to
+    ui.reading = null;
+    if (read.abort) read.abort.abort();
   }
 
   function showExpired(ttlMinutes) {
@@ -2899,16 +2972,16 @@
   function onError() {
     ui.errors += 1;
     var backoff = Math.min(POLL_MAX, POLL_MIN * Math.pow(2, ui.errors - 1));
-    if (ui.view) {
-      setNotice('Reconnecting…');
-    } else {
-      renderMessage("We can't load your purchase right now", "We'll keep trying. You can leave this page open.");
+    // One lost read is not worth a word: the next one, 2 s later, mostly answers.
+    if (ui.errors > 1) {
+      if (ui.view) setNotice('Reconnecting…');
+      else renderMessage("We can't load your purchase right now", "We'll keep trying. You can leave this page open.");
     }
-    schedule(backoff);
+    pollAfter(backoff);
   }
 
   // The address step across reads. Sent back to the terms but the reads keep showing the form (the backend's read and
-  // write disagree): after a few such reads the step closes ("Go back to the chat") rather than wait forever. A read
+  // write disagree): after a few such reads and a while the step closes ("Go back to the chat") rather than wait forever. A read
   // that shows a NEW form (after one without it) starts the "not requested" count again.
   var ADDRESS_SENT_BACK_MAX_READS = 3;
   function trackAddressStep(body) {
@@ -2916,8 +2989,9 @@
     var hadForm = Boolean(ui.view && ui.view.address_request);
     if (hasForm && !hadForm) ui.addressNotRequestedCount = 0;
     if (ui.addressSentBack && hasForm && !body.consent) {
+      if (!ui.addressSentBackReads) ui.addressSentBackAt = Date.now();
       ui.addressSentBackReads += 1;
-      if (ui.addressSentBackReads >= ADDRESS_SENT_BACK_MAX_READS && !ui.addressClosed) {
+      if (ui.addressSentBackReads >= ADDRESS_SENT_BACK_MAX_READS && !within(STUCK_AFTER_MS, ui.addressSentBackAt) && !ui.addressClosed) {
         ui.addressClosed = true;
         ui.lastJson = null;
       }
@@ -2940,15 +3014,17 @@
   }
 
   function poll() {
-    if (ui.stopped || ui.inFlight) return;
+    if (ui.stopped || ui.reading) return;
     if (linkExpired()) {
       showExpired();
       return;
     }
-    ui.inFlight = true;
     ui.lastPollAt = Date.now();
     var startedAt = ui.lastPollAt;
     var acceptedAt = ui.shopAcceptedAt;
+    var read = { at: startedAt, over: false, abort: typeof AbortController === 'function' ? new AbortController() : null };
+    read.timer = setTimeout(function () { giveUp(read); onError(); }, READ_GIVE_UP_MS);
+    ui.reading = read;
     fetch('/agenpas/api/p/' + match[1], {
       method: 'GET',
       headers: Object.assign({ Accept: 'application/json', 'X-Agenpas-Link': token, 'X-Agenpas-Shows': 'ship-to' },
@@ -2956,14 +3032,17 @@
       cache: 'no-store',
       credentials: cookieMode(),
       referrerPolicy: 'no-referrer',
+      signal: read.abort ? read.abort.signal : undefined,
     }).then(function (res) {
       var after = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
       var sharedAge = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Agenpas-Review-Age-Ms') : null;
       return res.json().catch(function () { return null; }).then(function (body) { return { status: res.status, body: body, retryAfter: after, sharedAge: sharedAge }; });
     }).then(function (r) {
-      ui.inFlight = false;
+      if (read.over) return;
+      clearTimeout(read.timer);
+      ui.reading = null;
       if (ui.stopped) return; // read before the purchase ended here: older than what the page shows
-      ui.lastPollAt = Date.now(); // POLL_MIN counts from the answer: the server then never sees two reads closer than that
+      ui.lastPollAt = Date.now(); // a wait counts from the answer: the server then never sees two reads closer than that
       if (r.status === 200 && r.body && typeof r.body.screen === 'string' && startedAt < ui.cardPostAt) {
         // Read before the card was confirmed (or refused): older than what the page holds. Read again shortly.
         schedule(POLL_MIN);
@@ -3022,15 +3101,17 @@
         return;
       }
       if (r.status === 429 && !ui.view && ui.firstWaits < FIRST_WAITS_QUIET) {
-        // Another page of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
+        // Other pages of this link asked a moment ago: still loading, and the next ask is when the answer says. Not for ever:
         // after a few of these the buyer is told that the purchase can't be loaded.
         ui.firstWaits += 1;
-        schedule(Number(r.retryAfter) || (r.body && Number(r.body.retry_after_seconds)) || POLL_MIN);
+        pollAfter(named(r.retryAfter) || named(r.body && r.body.retry_after_seconds) || POLL_MIN);
         return;
       }
       onError();
     }).catch(function () {
-      ui.inFlight = false;
+      if (read.over) return;
+      clearTimeout(read.timer);
+      if (ui.reading === read) ui.reading = null;
       if (ui.stopped) return;
       ui.lastPollAt = Date.now();
       onError();
@@ -3038,11 +3119,15 @@
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') pollNow();
+    if (document.visibilityState === 'visible') cameBack();
   });
   window.addEventListener('pageshow', function (ev) {
-    if (ev.persisted) pollNow();
+    if (ev.persisted) cameBack();
   });
+  // The phone has a network again: not at the end of the longest wait.
+  window.addEventListener('online', cameBack);
+  // Any press here, whatever it does: its answer may be a read away.
+  document.addEventListener('click', moved, true);
   // An iPhone draws a button's pressed state (`:active`, app.css) only on a page that listens for touches.
   document.addEventListener('touchstart', function () {}, { passive: true });
 
@@ -3051,5 +3136,6 @@
     renderMessage("This link isn't valid", 'Please open the link exactly as the chat gave it to you, or ask the chat for a new one.');
     return;
   }
+  moved();
   poll();
 }());

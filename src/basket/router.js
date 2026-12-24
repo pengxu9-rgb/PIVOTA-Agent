@@ -72,6 +72,7 @@ const config = require('./config');
 const { BASKET_ID_RE, KIND, TRANSFER_SECONDS, mintBasketToken, verifyBasketToken } = require('./token');
 const { SelectionUnavailable, StoreUnavailable, shopifyOptions } = require('../selection/productOptions');
 const { createCurrencyMemo } = require('../selection/shownCurrency');
+const { pack, sendPacked } = require('../agenpas/packedAsset');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 
 // A store read that never got an answer: our timeout, or the network (DNS, a refused or reset connection, TLS).
@@ -788,12 +789,12 @@ function createBasketRouter(deps = {}) {
     const env = envOf();
     if (!served(req, env)) return next();
     const name = req.params[0];
-    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, fs.readFileSync(path.join(ASSET_DIR, n))]));
+    if (!assets) assets = Object.fromEntries(Object.keys(ASSETS).map((n) => [n, pack(fs.readFileSync(path.join(ASSET_DIR, n)))]));
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Content-Type', ASSETS[name]);
-    return res.status(200).send(assets[name]);
+    return sendPacked(req, res, assets[name]);
   });
 
   router.post(API_PATH_RE, async (req, res, next) => {
