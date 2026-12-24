@@ -760,6 +760,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (options.freshMerchantRead === true && (op.id === "get_product" || op.id === "get_offers")) {
       ctx.freshMerchantRead = true;
     }
+    // A later page that this process's public door cuts from the top (publicReadToolSurface.js). Not an argument: no caller can send it.
+    if (op.id === "search_catalog" && Number.isInteger(options.shownBefore) && options.shownBefore > 0) {
+      params.payload.search.shown_before = options.shownBefore;
+    }
     if (op.id === "get_order" && options.requireBoundOrder === true) {
       params.require_bound_order = true;
       ctx.allowMerchant = options.allowMerchant;

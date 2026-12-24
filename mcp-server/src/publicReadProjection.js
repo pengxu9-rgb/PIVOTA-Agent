@@ -351,12 +351,14 @@ function emptySearchNote(emptyReason) {
   return EMPTY_SEARCH_NOTES[emptyReason] || EMPTY_SEARCH_NOTES.no_match;
 }
 
+// How many products one page of this tier shows, for the size the caller asked for.
+function searchPageSize(limit) {
+  return Math.min(MAX_SEARCH_RESULTS, Number.isInteger(limit) && limit > 0 ? limit : DEFAULT_SEARCH_RESULTS);
+}
+
 function projectSearchCatalog(raw, { base = DEFAULT_PDP_BASE, limit, emptyReason } = {}) {
   const r = isObj(raw) ? raw : {};
-  const cap = Math.min(
-    MAX_SEARCH_RESULTS,
-    Number.isInteger(limit) && limit > 0 ? limit : DEFAULT_SEARCH_RESULTS
-  );
+  const cap = searchPageSize(limit);
   const products = arr(r.products)
     .map((p) => productSummary(p, base))
     .filter(Boolean)
@@ -554,4 +556,5 @@ export {
   DENYLIST_FIELDS,
   MAX_RESPONSE_BYTES,
   MAX_SEARCH_RESULTS,
+  searchPageSize,
 };

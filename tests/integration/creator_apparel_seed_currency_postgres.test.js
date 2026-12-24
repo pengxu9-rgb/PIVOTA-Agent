@@ -109,4 +109,29 @@ suite('creator apparel lane seed currency, real PostgreSQL', () => {
     expect(served.filter((id) => ['app_sgd', 'app_null', 'app_blank'].includes(id))).toEqual([]);
     expect([...new Set((resp.body.products || []).map((p) => p.currency))]).toEqual(['USD']);
   });
+
+  test('pages of ten follow one another wherever the size is given, and no answer tells how they were cut', async () => {
+    const ids = Array.from({ length: 24 }, (_, i) => `shirt_${String(i).padStart(2, '0')}`);
+    for (const id of ids) await seedRow(id, 'USD');
+    try {
+      const app = require('../../src/server');
+      const ask = async (payload) => {
+        const resp = await request(app).post('/agent/shop/v1/invoke')
+          .send({ operation: 'find_products_multi', payload, metadata: { source: 'creator-agent-ui', creator_id: 'creator_test' } });
+        expect(resp.body.metadata?.query_source).toBe('agent_products_creator_external_seed_direct');
+        expect(resp.text).not.toMatch(/page_cut/i);
+        return resp.body.products.map((p) => String(p.external_seed_id || p.external_product_id || p.product_id));
+      };
+      const search = { query: 'black linen button shirt' };
+      const all = await ask({ search: { ...search, limit: 50 } });
+      expect([...all].sort()).toEqual(['app_usd', ...ids].sort());
+      for (const shape of [(page) => ({ search: { ...search, page, page_size: 10 } }), (page) => ({ search: { ...search, page }, page_size: 10 }), (page) => ({ search: { ...search, page, limit: 10 } })]) {
+        const pages = [];
+        for (const page of [1, 2, 3]) pages.push(await ask(shape(page)));
+        expect(pages).toEqual([all.slice(0, 10), all.slice(10, 20), all.slice(20)]);
+      }
+    } finally {
+      await db.query("DELETE FROM external_product_seeds WHERE id LIKE 'shirt%'");
+    }
+  });
 });

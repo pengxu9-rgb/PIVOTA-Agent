@@ -9,8 +9,8 @@
 // listings, which the app-directory sourcing policy excludes (docs/openai_apps_v1_plan.md §1, §5).
 
 import { emptySearchReason, isDegradedSearch, isDegradedUpstream } from "./emptySearchReason.js";
-import { createCommerceToolSurface, UnknownToolError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
-import { projectPublicReadResult, productSummary, MAX_SEARCH_RESULTS } from "./publicReadProjection.js";
+import { createCommerceToolSurface, UnknownToolError, ToolValidationError, commerceToolParamsKey, commerceToolMarketAssumed, marketAssumedMember } from "./commerceToolSurface.js";
+import { projectPublicReadResult, productSummary, searchPageSize, MAX_SEARCH_RESULTS } from "./publicReadProjection.js";
 import priceVerificationFacts from "../../src/observability/priceVerificationFacts.js";
 import {
   filterFirstPartyRows,
@@ -37,11 +37,16 @@ const PUBLIC_READ_SEARCH_OVERFETCH = MAX_SEARCH_RESULTS;
 // over-fetch size, so it is a safety valve rather than a limit reached in normal operation.
 const PUBLIC_READ_CHAIN_FILTER_MAX_EXAMINED = MAX_SEARCH_RESULTS * 2;
 
-// Absent / 1 / anything non-numeric all mean "first page" — the only page where inflating page_size does not
-// move the caller's window. Kept deliberately strict: a page we cannot read as 1 is treated as a deep page.
-function isFirstPage(toolArgs) {
-  const page = toolArgs == null ? undefined : toolArgs.page;
-  return page === undefined || page === null || page === 1;
+// A search on this tier shows its first 100 products, on as many pages as the caller likes. A later page is asked for from the top and
+// each of its rows is probed (computeTool), so it costs more the later it is: about four first pages at the 100th product. Anyone can
+// ask here without signing in, so it ends there.
+const PUBLIC_READ_SEARCH_DEPTH = 100;
+
+// How many of the rows this tier can show belong to the pages before this one, in the size the projector shows. 0 for the first page,
+// which absent, 1 and anything that is not a page number mean.
+function shownBefore(toolArgs) {
+  const page = Number.isInteger(toolArgs?.page) && toolArgs.page > 1 ? toolArgs.page : 1;
+  return (page - 1) * searchPageSize(toolArgs?.page_size);
 }
 
 // QUERY-STRING HYGIENE AT THE TIER BOUNDARY.
@@ -368,16 +373,25 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // to the caller's page_size turns those drops into backfill. Bounded by MAX_SEARCH_RESULTS, so this can
     // never ask for more than the public tier was already allowed to return.
     //
-    // FIRST PAGE ONLY. `page` is expressed in units of `page_size`, so inflating page_size while leaving
-    // `page` alone RELOCATES the caller's window — page 2 of size 10 (rows 11-20) would fetch page 2 of size
-    // 20 (rows 21-40) and silently skip ten products. On deeper pages we pass the caller's args through
-    // untouched: the window stays correct and the filter may return a short page, which is honest — those
-    // rows were unfetchable anyway.
+    // EVERY PAGE FROM THE TOP. The first page is filled from the rows below it, by as many as the filters dropped, so where the next
+    // one begins is known only by filtering from the top again. Asked by its number, page 2 of 10 would begin at row 11: a product
+    // shown to fill page 1 would be shown twice. So a later page asks for the rows of the pages before it as well, and leaves out what
+    // those pages showed. One upstream search per page, as before.
+    const before = toolName === "search_catalog" ? shownBefore(toolArgs) : 0;
+    if (before >= PUBLIC_READ_SEARCH_DEPTH) {
+      throw new ToolValidationError(`search_catalog: \`page\` is past the first ${PUBLIC_READ_SEARCH_DEPTH} products, which is as far as a ` +
+        "search goes here. Narrow the search instead: name a brand, a kind of product or a price range.");
+    }
     const upstreamArgs =
-      toolName === "search_catalog" && isFirstPage(toolArgs)
-        ? { ...(toolArgs ?? {}), page_size: PUBLIC_READ_SEARCH_OVERFETCH }
+      toolName === "search_catalog"
+        ? {
+            ...(toolArgs ?? {}),
+            ...(before > 0 ? { page: 1 } : {}),
+            page_size: before + PUBLIC_READ_SEARCH_OVERFETCH,
+          }
         : toolArgs;
-    let raw = await commerce.callTool(toolName, upstreamArgs, {});
+    // Said beside the arguments, so that the search treats it as the later page it is: only a first page has its prices read at the stores.
+    let raw = await commerce.callTool(toolName, upstreamArgs, {}, before > 0 ? { shownBefore: before } : {});
 
     // Accounting for the empty-page note (see EMPTY_SEARCH_NOTES in publicReadProjection.js). Captured
     // BEFORE this tier's own filters run, because "the upstream matched rows and we removed them all" and
@@ -423,7 +437,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
       // search would otherwise fan out one resolver probe per pooled row. Rows past the cap are TRUNCATED,
       // never passed through: an unexamined row must never reach the page, or the contract leaks right back
       // in. The cap sits well above the projector's own ceiling, so it does not bind in normal operation.
-      const examined = raw.products.slice(0, PUBLIC_READ_CHAIN_FILTER_MAX_EXAMINED);
+      const examined = raw.products.slice(0, before + PUBLIC_READ_CHAIN_FILTER_MAX_EXAMINED);
       const truncated = raw.products.length - examined.length;
       if (truncated > 0 && logger) {
         logger.info({ tool: toolName, truncated_unexamined_rows: truncated }, "public_read chain filter cap");
@@ -438,6 +452,10 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
       }
     }
 
+    if (before > 0 && raw && Array.isArray(raw.products)) {
+      raw = { ...raw, page: toolArgs.page, products: raw.products.filter((p) => productSummary(p, PUBLIC_PDP_BASE)).slice(before) };
+    }
+
     // Slim the verbose internal result to the public allowlisted shape (docs/openai_apps_v1_plan.md §3):
     // strips diagnostics/telemetry/internal ids/timestamps, caps size. The search limit is threaded so the
     // projector honors the requested page size even though the upstream ignores it.
@@ -448,7 +466,7 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // Degradation outranks filtering: if the lane never answered, nothing was learned about the catalog and
     // no filter verdict is meaningful. Otherwise, rows that arrived and were removed here are a coverage
     // limit of THIS tier, which the note must say rather than deny the products exist.
-    const emptyReason = emptySearchReason({ degraded: upstreamDegraded, withheld: upstreamMatchedCount > 0 });
+    const emptyReason = emptySearchReason({ degraded: upstreamDegraded, withheld: upstreamMatchedCount > before });
     const value = projectPublicReadResult(toolName, raw, { base: PUBLIC_PDP_BASE, limit, emptyReason });
     const emptySearchPage =
       toolName === "search_catalog" && Array.isArray(value.products) && value.products.length === 0;
