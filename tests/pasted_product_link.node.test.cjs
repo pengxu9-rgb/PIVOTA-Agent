@@ -569,6 +569,19 @@ test('a shop that names its own main address is asked there once, and the answer
   }
 });
 
+test("the backend's own refusal is read: its captured answer leads to the shop's main address, for a check, a read and a start", async t => {
+  const wire = require('./fixtures/shop-main-address-backend-wire.json');
+  const { state, call, error } = await fixture(t);
+  const asked = 'https://store.example/products/new-shade', own = 'https://checkout.store.example/products/new-shade', merchant_domain = 'checkout.store.example';
+  const then = answer => c => (c.product_url === own ? [200, answer] : [wire.status, wire.body]);
+  state.reply = then(chosen({ merchant_domain, product_key: 'shopify_live:v1:abc' }));
+  assert.deepEqual((({ product_url, selection }) => [product_url, selection.merchant_domain])(await call('prepare_purchase', { product_url: asked, variant_id: '7' })), [own, merchant_domain]);
+  state.reply = then({ product_read: item({ merchant_domain, product_url: own }) });
+  assert.equal((await call('read_storefront_product', { product_url: asked, variant_id: '7' })).product.product_url, own);
+  assert.match((await error('start_purchase', { ...START, quantity: 1, merchant_domain: 'store.example', product_url: asked, variant_id: '7' })).message, /another main address/);
+  assert.deepEqual(state.calls.map(c => c.product_url), [asked, own, asked, own, asked]);
+});
+
 test('without that address, or for a SKU, there is no second question; with it, the second answer is the answer', async t => {
   const { state, error, call } = await fixture(t);
   const exact = { ...base, product_url: PDP, variant_id: '7' }, own = 'https://www.shop.example/products/glow-serum';

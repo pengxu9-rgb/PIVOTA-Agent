@@ -1,0 +1,20 @@
+{
+  "captured": "the real answer of pivota-backend POST /agent/v2/commerce/purchases/prepare (tests/shopify_live_link_cases.py, a made-up shop), without its time and request id",
+  "status": 409,
+  "body": {
+    "status": "error",
+    "error": {
+      "code": "CONFLICT",
+      "message": "seller_identity_unverified",
+      "details": {
+        "error": "seller_identity_unverified",
+        "main_host": "checkout.store.example"
+      },
+      "documentation_url": "https://api.pivota.cc/agent/docs/overview"
+    },
+    "detail": {
+      "error": "seller_identity_unverified",
+      "main_host": "checkout.store.example"
+    }
+  }
+}
