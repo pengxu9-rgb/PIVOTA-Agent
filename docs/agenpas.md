@@ -426,9 +426,12 @@ card page: beside the card step's terms, or an open choice. "Choose a card" list
 with the order and its total above it, and has ONE button, **"Agree and approve $X"** ("Approve $X" once the terms are accepted): the card
 picked, saved or new, is approved with from there. A new one is sent as exactly `{"new_card": true, "card_network": "visa"}`. On
 desktop its approval page then follows in the window the card page was in, with no tap here, but only for the address and the total
-that were on the screen; else, and on a phone, by the step's button. A buyer with no saved card has the same list of the kinds alone,
-with "Agree and add card" (the most they would pay is not known yet, so nothing is approved there), and the kind goes with the card
-step's consent (`card_network`). Only a kind this gateway's own read offers is sent on; else 409 `consent_stale` /
+that were on the screen; else, and on a phone, by the step's button. A buyer with no saved card has the same list of the kinds alone.
+When the backend sends them the choice (`card_choice.first_card: true` with no cards, behind its worker's
+`AGENPAS_APPROVE_WITH_FIRST_CARD_ENABLED`), the price is locked: the address with its "Change", the most they pay and "Agree and
+approve" are there, and it is their approval with the card they add next. Else they are on the card step, with "Agree and add card"
+(the most they would pay is not known yet, so nothing is approved there), and the kind goes with that step's consent
+(`card_network`). Only a kind this gateway's own read offers is sent on; else 409 `consent_stale` /
 `card_choice_not_offered`. While the page to open takes one kind only (the backend's `card_page_network`), the step before it says "The
 next page takes only a Mastercard." A browser that remembers a card is not asked. When the partner's one page takes every card the
 backend sends no `card_networks`: the list has its one "Add a new card" again, and the page and both requests are what they were.
@@ -871,7 +874,8 @@ approval on the new card ending 7777), `needs_address` (with `AGENPAS_COLLECT_SH
 `AGENPAS_COLLECT_SHIPPING=1` and `AGENPAS_CONSENT_ENABLED=1`: the terms on the address screen, then the form, then the card
 step), `happy` (about a minute from routing to completed), `outcome_unknown`, `refused`, `declined`,
 `unknown_state`, `expired`, `card_kind` and `card_kind_saved` (with `AGENPAS_CONSENT_ENABLED=1` and `AGENPAS_CARD_PICKER_ENABLED=1`:
-"Visa" or "Mastercard" before the card page, with no card yet and beside two saved ones), and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
+"Visa" or "Mastercard" before the card page, with no card yet and beside two saved ones), `first_card` and `first_card_one_page` (the
+same switches: approving while adding a first card, with the kinds and with one card page for all), and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
 the approval page appear only after the terms are accepted on the page; the fixture links point at `pivota.cc`). Hosted page buttons point at `hosted.example`, which resolves nowhere; the purchase
 advances on its own timeline either way.
 

@@ -5510,3 +5510,49 @@ test('approved with a new card: another total, another address or a closed windo
     assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL), name);
   }
 });
+
+// ---- a buyer with no card yet approves while adding one ----------------------------------------------------------
+
+const firstCardView = (over = {}) => ({ ...bothTerms(), card_choice: { confirmed: false, first_card: true, consent_pending: true, cards: [] }, ...over });
+
+test('first purchase: the address, the most they pay and one button; it approves and asks for the card', async () => {
+  const pop = popupRecorder();
+  const body = { ...firstCardView({ card_networks: KINDS }), ship_to: SHIP_TO, ship_to_seal: SEAL, ship_to_email: 'buyer@example.test', ship_to_change: { country: 'US' } };
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body }] });
+  countFocus(h);
+  h.start();
+  await settle();
+  assert.deepEqual(radios(h), ['new:visa', 'new:mastercard']);
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve $23.49']);
+  assert.equal(docks(h)[0].textContent.split('$23.49').length, 2, 'the amount is on the button, and nowhere else in the bar');
+  assert.equal(shipParts(h).length > 0, true, 'the address it goes to is on this screen');
+  assert.equal(buttons(h, 'Change').length, 1, 'and can be corrected here');
+  pick(h, 'new:mastercard');
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: { ...body, card_choice: { confirmed: false, first_card: true, new_card: true, cards: [] } } },
+    { status: 200, body: cardPage() }, { status: 200, body: sealed(approvalView()) });
+  click(onetap(h, 'Agree and approve $23.49'));
+  await settle();
+  assert.deepEqual(posted(h).map(([where, shown]) => [where, shown]), [['consent', SEAL], ['card-choice', SEAL]], 'both beside the address that was drawn');
+  assert.deepEqual(consentPosts(h)[0].also, 'card_binding');
+  assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true, card_network: 'mastercard' });
+  await nextRead(h);
+  assert.equal(pop.opened[0].w.location.replaced, cardPage().action.url);
+  await nextRead(h);
+  assert.equal(pop.opened[0].w.location.replaced, APPROVE_URL, 'the approval page follows in the same window');
+});
+
+test('first purchase: once one page takes every card there is no list, and the button still approves', async () => {
+  const h = harness({ answers: [{ status: 200, body: firstCardView() }] });
+  h.start();
+  await settle();
+  assert.deepEqual(radios(h), []);
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve $23.49']);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() });
+  click(mains(h)[0]);
+  await settle();
+  assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true });
+});

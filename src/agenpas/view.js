@@ -950,6 +950,12 @@ const CARD_ADDED_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T ]|$)/
 
 function cardChoiceFor(raw, nowMs) {
   if (!isPlainObject(raw) || !Array.isArray(raw.cards)) return null;
+  // A buyer with no card yet (the backend's exact `first_card`): the same choice with nothing saved to show, only a card to add.
+  if (raw.first_card === true) {
+    const due = isoOrNull(raw.expires_at, nowMs);
+    if (raw.cards.length || raw.confirmed === true || !due.iso || due.past) return null;
+    return { confirmed: false, first_card: true, ...(raw.new_card === true ? { new_card: true } : {}), cards: [] };
+  }
   if (raw.cards.length < 1 || raw.cards.length > CARD_CHOICE_MAX) return null;
   const cards = [];
   const late = new Set();

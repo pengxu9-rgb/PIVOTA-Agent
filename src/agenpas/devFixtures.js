@@ -43,6 +43,9 @@ const SCENARIOS = Object.freeze({
   // Which kind of card is about to be added (the backend's `card_networks`): with no card yet, and beside two saved cards.
   card_kind: { id: 'ap_000000000000000000000014' },
   card_kind_saved: { id: 'ap_000000000000000000000015' },
+  // A buyer with no card yet who approves while adding one (the backend's `first_card`): with the kinds, and with one page for all.
+  first_card: { id: 'ap_000000000000000000000016' },
+  first_card_one_page: { id: 'ap_000000000000000000000017' },
 });
 
 // shop_pay: when each link tapped Pay (dev memory only).
@@ -298,6 +301,8 @@ function fixturePurchase(claims, { now, accepted } = {}) {
         });
       }
       // falls through
+    case 'first_card':
+    case 'first_card_one_page':
     case 'card_kind_saved':
     case 'card_choice': {
       const confirmed = cardConfirmed.get(addressKey(claims));
@@ -309,12 +314,13 @@ function fixturePurchase(claims, { now, accepted } = {}) {
         return base(id, 'locking', {
           ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}),
           consent: { ...fixtureConsentBlock('approval', steps.has('approval'), nowMs), also: 'card_binding' },
-          ...(name === 'card_kind_saved' ? { card_networks: ['visa', 'mastercard'] } : {}),
+          ...(name === 'card_kind_saved' || name === 'first_card' ? { card_networks: ['visa', 'mastercard'] } : {}),
           card_choice: {
             confirmed: false,
             ...(back && back.times >= FIXTURE_NEW_CARDS_MAX ? { new_card_spent: true } : {}),
             expires_at: new Date((claims.iat + 30 * 60) * 1000).toISOString(),
-            cards: FIXTURE_CARDS.map((c, i) => ({
+            ...(name.startsWith('first_card') ? { first_card: true } : {}),
+            cards: name.startsWith('first_card') ? [] : FIXTURE_CARDS.map((c, i) => ({
               handle: fixtureCardHandle(id, c.id), network: c.network, last4: c.last4, added_at: c.added_at, selected: i === 0,
             })),
           },
@@ -323,7 +329,7 @@ function fixturePurchase(claims, { now, accepted } = {}) {
       if (confirmed.cardId === FIXTURE_NEW_CARD.id) {
         // "Add a new card": the card page (its own terms first), then, once the terms are accepted and the card bound,
         // the order is locked again and approved on the new card.
-        const back = { can_use_saved_card: true, ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}) };
+        const back = { ...(name.startsWith('first_card') ? {} : { can_use_saved_card: true }), ...(steps.has('browser') ? { browser_buyer: steps.get('browser') } : {}) };
         // From this new card's own page: its terms may have been accepted for one before it.
         const boundFrom = steps.has('card_binding') ? Math.max(steps.get('card_binding'), confirmed.at * 1000) : null;
         if (!boundFrom) {
@@ -449,7 +455,7 @@ function createFixtures({ now } = {}) {
       },
       // Same answers as the backend's card-choice write: the same card again is fine, another one is closed.
       async submitCardChoice(claims, handle) {
-        if (!['card_choice', 'browser_memory', 'card_kind_saved'].includes(scenarioForId(claims && claims.purchaseId))) return { kind: 'closed', code: 'card_choice_closed' };
+        if (!['card_choice', 'browser_memory', 'card_kind_saved', 'first_card', 'first_card_one_page'].includes(scenarioForId(claims && claims.purchaseId))) return { kind: 'closed', code: 'card_choice_closed' };
         // As the backend's gate: no card before the approval step's consent (nothing kept).
         if (!acceptedFor(claims).has('approval')) return { kind: 'consent_required' };
         const object = handle && typeof handle === 'object';

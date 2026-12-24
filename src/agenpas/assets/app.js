@@ -1209,7 +1209,8 @@
     // approval's terms still come before it (the backend ends a purchase that has a new card and no terms accepted).
     if (view.card_networks && (view.consent || !choice.consent_pending)) {
       // One step (owner, 2026-12-24): the card picked here, saved or new, is approved with here too.
-      if (ui.shipToSeen === null) append(box, shipToBlock(view));
+      // Not seen on a screen before this one (a buyer with no card yet starts here): with its "Change", as on that screen.
+      if (ui.shipToSeen === null) append(box, shipToBlock(view, true));
       // The amount is on the button that approves it, as on the page without a list, and nowhere else in the bar.
       var upTo = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
       var amount = upTo ? ' ' + upTo : '';
@@ -1291,8 +1292,9 @@
     // A choice still open: whatever an earlier approval on this page did, this one is not confirmed yet.
     if (!choice.confirmed) ui.cardConfirmed = false;
     var current = selectedCard(choice);
-    // The saved cards belong to another browser (or somebody else's): none is shown, and the buyer is just asked to add one.
-    var withheld = choice.withheld === true && !choice.confirmed;
+    // Nothing saved to show: the saved cards belong to another browser (or somebody else's), or the buyer has none yet. They are
+    // just asked to add one.
+    var withheld = (choice.withheld === true || choice.first_card === true) && !choice.confirmed;
     var addOnly = !current && !choice.cards.length && (choice.choose_another === true || withheld);
     if (addOnly && choice.new_card_spent) {
       return noticeCard('No card can be used here', "You haven't been charged. Go back to the chat to start again.");
@@ -1371,7 +1373,9 @@
       // ONE tap: the terms, the card and (for a saved card) the approval popup, together.
       if (view.consent && wantsNew) {
         // A new card is only added here; its approval, with the amount, is a later step.
-        card.appendChild(newCardTerms(view, { card: named, change: barChange, says: says }));
+        // The buyer's first card: the purchase is approved with it, for the amount on the button.
+        card.appendChild(newCardTerms(view, { card: named, change: barChange, says: says,
+          label: choice.first_card ? 'Agree and approve' + (quoted ? ' ' + quoted : '') : null }));
       } else if (view.consent) {
         card.appendChild(consentBlock(view, {
           card: named,
@@ -1388,7 +1392,7 @@
       return card;
     }
     var approve = el('button', 'btn btn-primary', ui.cardBusy ? (wantsNew ? 'Adding…' : 'Approving…')
-      : wantsNew ? 'Add card' : 'Approve' + (quoted ? ' ' + quoted : ''));
+      : wantsNew && !choice.first_card ? 'Add card' : 'Approve' + (quoted ? ' ' + quoted : ''));
     approve.type = 'button';
     approve.disabled = ui.cardBusy;
     approve.addEventListener('click', function () {
@@ -1407,7 +1411,7 @@
     if (ui.cardBusy) return;
     ui.cardBusy = true;
     // "Agree and approve" with a new card: its approval page may follow in the card page's window (reconcilePopups).
-    ui.approveNext = choice.new_card === true && ui.view && ui.view.card_networks
+    ui.approveNext = choice.new_card === true && ui.view && (ui.view.card_networks || (ui.view.card_choice && ui.view.card_choice.first_card))
       ? { shown: shown || null, total: ui.view.amounts && ui.view.amounts.quoted_total_minor } : null;
     ui.cardMessage = null;
     ui.addressNote = null;
