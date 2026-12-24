@@ -28,7 +28,10 @@
 //        database answers that no seed passes the route's own gate for ANY buyer (confirmNoOpenableLegacySeeds,
 //        built from the same clause as the route, below). A probe that cannot be asked (no database, an error,
 //        a timeout, the failure backoff) keeps the row. Only this case is dropped, and only while
-//        SEARCH_DROP_LEGACY_SEED_IDS is on (default on).
+//        SEARCH_DROP_LEGACY_SEED_IDS is on (default on);
+//      - `rename` (async, in the same question): the seed is attached to a live catalog product, so that product's own
+//        page opens it. The row then carries the catalog product's `sig_` id. Dropping it lost the product: a search
+//        outside beauty has no second row for it, and the page came back empty.
 //
 // Everything else (`ext_…`/`ext:…`, `sig_`, observed sellers, connected merchants) is not touched.
 //
@@ -58,6 +61,7 @@ const { isGateEnabled: isPurchasabilityGateEnabled } = require('./merchantPurcha
 // `<slug>:<16 lowercase hex>`. The slug is `_normalize_token(domain)` with spaces turned to '-', so only
 // [a-z0-9] runs joined by single '-'.
 const LEGACY_SEED_PRODUCT_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*:[0-9a-f]{16}$/;
+const CATALOG_ID_RE = /^sig_[A-Za-z0-9_-]{1,120}$/;
 
 // The fields the eval harness and agents read as a row's link (scripts/agent-readiness-eval/lib/responses.cjs).
 const LINK_FIELDS = ['pivota_url', 'pdp_url', 'url', 'canonical_url', 'pivota_canonical_url'];
@@ -267,7 +271,10 @@ function createLegacySeedProbeBackoff({ now = () => Date.now() } = {}) {
   };
 }
 
-/** A small per-process TTL cache of the database's answers: id -> true (no active seed) | false (one is active). */
+/** One answer of the database about a legacy id: no lane opens it (true), its own does (false), or the catalog's id for it. */
+const isProbeAnswer = (value) => typeof value === 'boolean' || (typeof value === 'string' && CATALOG_ID_RE.test(value));
+
+/** A small per-process TTL cache of the database's answers (isProbeAnswer). */
 function createLegacySeedProbeCache({ maxEntries = PROBE_CACHE_MAX_ENTRIES, now = () => Date.now() } = {}) {
   const entries = new Map();
   return {
@@ -281,7 +288,7 @@ function createLegacySeedProbeCache({ maxEntries = PROBE_CACHE_MAX_ENTRIES, now 
       return hit.value;
     },
     set(id, value, ttlMs) {
-      if (!(ttlMs > 0) || typeof value !== 'boolean') return;
+      if (!(ttlMs > 0) || !isProbeAnswer(value)) return;
       entries.delete(id);
       entries.set(id, { value, expiresAt: now() + ttlMs });
       while (entries.size > maxEntries) entries.delete(entries.keys().next().value);
@@ -324,18 +331,18 @@ function batchFromPerId(noActiveSeed) {
 }
 
 /**
- * ASYNC half: drop the legacy rows that TRULY cannot open (header).
+ * ASYNC half: drop the legacy rows that TRULY cannot open, and rename the ones a catalog product's page opens (header).
  *
  * `noActiveSeeds(ids)` asks about the whole page at once and resolves a Map id -> true (no active seed
- * matches) | false; an id missing from it is unknown, and a throw means it could not ask. Only a literal
- * `true` drops a row. (`noActiveSeed(id)`, the per-id form, is still accepted.)
+ * matches) | false | the catalog product's `sig_` id; an id missing from it is unknown, and a throw means it could not
+ * ask. Only a literal `true` drops a row. (`noActiveSeed(id)`, the per-id form, is still accepted.)
  *
  * GD-2: ONE call per page, under ONE total deadline (`deadlineMs`); past it, or on any failure, every
  * unanswered row is kept, so the page is exactly the fail-open page. Answers are remembered for `cacheTtlMs`.
  * P3-b: a failed ask trips `backoff` for `backoffMs`; while it is active nothing is asked (cached answers still
  * apply) and the unanswered rows are kept.
- * @returns {Promise<{ body: any, droppedIds: string[], failedOpenCount: number, cachedCount: number,
- *   backedOff: boolean }>}
+ * @returns {Promise<{ body: any, droppedIds: string[], rekeyedCount: number, dedupedCount: number,
+ *   failedOpenCount: number, cachedCount: number, backedOff: boolean }>}
  */
 async function dropUnopenableLegacySeedRows(
   body,
@@ -351,7 +358,7 @@ async function dropUnopenableLegacySeedRows(
   } = {},
 ) {
   const holder = productsHolder(body);
-  const none = { body, droppedIds: [], failedOpenCount: 0, cachedCount: 0, backedOff: false };
+  const none = { body, droppedIds: [], rekeyedCount: 0, dedupedCount: 0, failedOpenCount: 0, cachedCount: 0, backedOff: false };
   const ask = typeof noActiveSeeds === 'function'
     ? noActiveSeeds
     : typeof noActiveSeed === 'function' ? batchFromPerId(noActiveSeed) : null;
@@ -368,7 +375,7 @@ async function dropUnopenableLegacySeedRows(
   if (useCache) {
     for (const { pid } of candidates) {
       const hit = cache.get(pid);
-      if (typeof hit === 'boolean' && !answers.has(pid)) {
+      if (isProbeAnswer(hit) && !answers.has(pid)) {
         answers.set(pid, hit);
         cachedCount += 1;
       }
@@ -382,7 +389,7 @@ async function dropUnopenableLegacySeedRows(
       if (fresh instanceof Map) {
         for (const pid of toAsk) {
           const value = fresh.get(pid);
-          if (typeof value !== 'boolean') continue;
+          if (!isProbeAnswer(value)) continue;
           answers.set(pid, value);
           if (useCache) cache.set(pid, value, cacheTtlMs);
         }
@@ -396,22 +403,40 @@ async function dropUnopenableLegacySeedRows(
 
   let failedOpenCount = 0;
   const dead = new Set();
+  const renamed = new Map(); // row index -> the catalog product's id
   for (const { index, pid } of candidates) {
     const value = answers.get(pid);
     if (value === true) dead.add(index);
+    else if (typeof value === 'string') renamed.set(index, value);
     else if (value !== false) failedOpenCount += 1;
   }
-  if (!dead.size) return { body, droppedIds: [], failedOpenCount, cachedCount, backedOff };
+  if (!dead.size && !renamed.size) return { ...none, failedOpenCount, cachedCount, backedOff };
+  // One id is one result (GD-4): a row that already carries the catalog product's id is the listing, wherever it stands.
+  const taken = new Set(holder.products.filter((_, index) => !renamed.has(index)).map((row) => (row ? rowProductId(row) : '')));
   const droppedIds = [];
-  const products = holder.products.filter((row, index) => {
-    if (!dead.has(index)) return true;
-    droppedIds.push(rowProductId(row));
-    return false;
+  let rekeyedCount = 0;
+  let dedupedCount = 0;
+  const products = [];
+  holder.products.forEach((row, index) => {
+    if (dead.has(index)) {
+      droppedIds.push(rowProductId(row));
+      return;
+    }
+    const id = renamed.get(index);
+    if (id && taken.has(id)) {
+      dedupedCount += 1;
+      return;
+    }
+    if (id) {
+      taken.add(id);
+      rekeyedCount += 1;
+    }
+    products.push(id ? rekeyRow({ ...row, pivota_signature_id: id }) : row);
   });
   const extra = typeof holder.total === 'number'
-    ? { total: Math.max(products.length, holder.total - droppedIds.length) }
+    ? { total: Math.max(products.length, holder.total - droppedIds.length - dedupedCount) }
     : {};
-  return { body: withProducts(body, holder, products, extra), droppedIds, failedOpenCount, cachedCount, backedOff };
+  return { body: withProducts(body, holder, products, extra), droppedIds, rekeyedCount, dedupedCount, failedOpenCount, cachedCount, backedOff };
 }
 
 // ---- GD-3: the gates a re-routed legacy detail read is held to -------------------------------------------
@@ -439,10 +464,10 @@ const SERVED_SEED_CURRENCIES = Object.freeze(
     .filter((c) => /^[A-Z]{3}$/.test(c))
     .sort(),
 );
-function legacySeedGateClause(idExpr, currencyTerm) {
+function legacySeedGateClause(idExpr, currencyTerm, attached = 'attached_product_key IS NULL') {
   return [
     `external_product_id = ${idExpr}`,
-    'AND attached_product_key IS NULL',
+    `AND ${attached}`,
     `AND ${SEED_CURRENCY_SQL} ${currencyTerm}`,
     buildQuarantineAntiJoinSql({
       domainExpr: `${SEED_TABLE}.domain`,
@@ -457,18 +482,29 @@ const LEGACY_SEED_DETAIL_MATCH_CLAUSE = legacySeedGateClause('$1', '= $2');
 const LEGACY_SEED_SERVED_CURRENCY_TERM = `IN (${SERVED_SEED_CURRENCIES.map((c) => `'${c}'`).join(', ')})`;
 const LEGACY_SEED_OPENABLE_CLAUSE = legacySeedGateClause('req.id', LEGACY_SEED_SERVED_CURRENCY_TERM);
 
-// The drop's statement: one row per requested id, `openable` = the route opens it for some buyer.
+// The same gates for a seed that IS attached.
+const LEGACY_SEED_CATALOG_CLAUSE = legacySeedGateClause('req.id', LEGACY_SEED_SERVED_CURRENCY_TERM, 'attached_product_key IS NOT NULL');
+
+// The drop's statement: one row per requested id, `openable` = the route opens it for some buyer, `catalog_id` = the page id
+// of the catalog product it is attached to: live, its page known to open (backend pdp_renderability_store.py names this
+// predicate for every reader), and the only one (two seeds with this id can name two).
 const LEGACY_SEED_OPENABLE_BATCH_SQL = `
   SELECT
     req.id AS product_id,
-    EXISTS (SELECT 1 FROM ${SEED_TABLE} WHERE status = 'active' AND ${LEGACY_SEED_OPENABLE_CLAUSE}) AS openable
+    EXISTS (SELECT 1 FROM ${SEED_TABLE} WHERE status = 'active' AND ${LEGACY_SEED_OPENABLE_CLAUSE}) AS openable,
+    (SELECT CASE WHEN count(DISTINCT page.id) = 1 THEN min(page.id) END
+       FROM ${SEED_TABLE} CROSS JOIN LATERAL (
+         SELECT cp.pivota_signature_id AS id FROM catalog_products cp
+          WHERE cp.product_key = ${SEED_TABLE}.attached_product_key AND cp.suppressed_at IS NULL
+            AND cp.pdp_will_render IS TRUE) page
+      WHERE status = 'active' AND ${LEGACY_SEED_CATALOG_CLAUSE}) AS catalog_id
   FROM unnest($1::text[]) AS req(id)
 `;
 
 /**
  * The drop's question for a page of ids, in ONE statement: Map id -> true when NO seed passes the route's gate
- * for any buyer (no lane can open it), false when one does. An id the statement did not answer is absent
- * (unknown: the row is kept). Throws on a failed query or a malformed answer.
+ * for any buyer (no lane can open it), false when one does, and the catalog product's id when only that opens it.
+ * An id the statement did not answer is absent (unknown: the row is kept). Throws on a failed query or a malformed answer.
  */
 async function confirmNoOpenableLegacySeeds(productIds, { queryFn }) {
   const ids = Array.from(new Set((Array.isArray(productIds) ? productIds : []).map((v) => text(v)).filter(Boolean)));
@@ -483,7 +519,8 @@ async function confirmNoOpenableLegacySeeds(productIds, { queryFn }) {
     const id = typeof row.product_id === 'string' ? row.product_id : '';
     if (!requested.has(id)) throw new Error('legacy seed openable batch answered an id it was not asked');
     if (typeof row.openable !== 'boolean') throw new Error('legacy seed openable column is not boolean');
-    out.set(id, row.openable === false);
+    const catalogId = text(row.catalog_id);
+    out.set(id, row.openable ? false : CATALOG_ID_RE.test(catalogId) ? catalogId : true);
   }
   return out;
 }

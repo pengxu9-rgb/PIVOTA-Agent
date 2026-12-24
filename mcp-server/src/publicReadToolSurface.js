@@ -466,7 +466,9 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
     // Degradation outranks filtering: if the lane never answered, nothing was learned about the catalog and
     // no filter verdict is meaningful. Otherwise, rows that arrived and were removed here are a coverage
     // limit of THIS tier, which the note must say rather than deny the products exist.
-    const emptyReason = emptySearchReason({ degraded: upstreamDegraded, withheld: upstreamMatchedCount > before });
+    // The gateway's own egress may have removed them before they got here (catalogDiscovery.finalizeCatalogPage).
+    const emptyReason = emptySearchReason({ degraded: upstreamDegraded,
+      withheld: upstreamMatchedCount > before || raw?.metadata?.rows_withheld === true });
     const value = projectPublicReadResult(toolName, raw, { base: PUBLIC_PDP_BASE, limit, emptyReason });
     const emptySearchPage =
       toolName === "search_catalog" && Array.isArray(value.products) && value.products.length === 0;
