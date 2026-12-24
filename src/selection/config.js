@@ -15,6 +15,10 @@
  *                                     door is asked about the variants just before eligibility, quote and approve,
  *                                     and what it said goes to the backend (`door_reads` / `door_read`), which
  *                                     decides what it proves (pivota-backend services/a2a_door_live_proof.py).
+ *   AGENT_SELECTION_CHAT_CHOICE_ENABLED the option the buyer names in the chat, default off: on, create_product_selection's
+ *                                     variant_id is sent as the chat's word (`chosen_in_chat`), an open page moves to
+ *                                     it, and the page opens on it with its price checked. The backend's own switch of
+ *                                     the same name must be on FIRST: an older backend refuses the extra field.
  */
 
 const agenpasConfig = require('../agenpas/config');
@@ -28,6 +32,10 @@ function isEnabled(env = process.env) {
 
 function doorReadEnabled(env = process.env) {
   return TRUTHY.has(String(env.AGENT_SELECTION_DOOR_READ_ENABLED || '').trim().toLowerCase());
+}
+
+function chatChoiceEnabled(env = process.env) {
+  return TRUTHY.has(String(env.AGENT_SELECTION_CHAT_CHOICE_ENABLED || '').trim().toLowerCase());
 }
 
 function linkSecret(env = process.env) {
@@ -57,4 +65,4 @@ function available(env = process.env) {
   }
 }
 
-module.exports = { MIN_SECRET_CHARS, available, doorReadEnabled, internalKey, isEnabled, linkSecret, publicBaseUrl };
+module.exports = { MIN_SECRET_CHARS, available, chatChoiceEnabled, doorReadEnabled, internalKey, isEnabled, linkSecret, publicBaseUrl };

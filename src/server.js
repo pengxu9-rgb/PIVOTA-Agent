@@ -13658,30 +13658,49 @@ function normalizeAgentProductsListResponse(raw, ctx = {}) {
 // point — after policy ranking and LLM rerank, so trimming never shrinks the
 // pool those stages rank over. Strict-contract responses are left untouched
 // (their shape is parity-locked with the backend).
+//
+// An answer handed on with the rows of the other pages cut from them says itself where its page begins and how long it is (readSearchPage).
+// It is cut by that, whatever the request says or its contract is. A symbol, because JSON leaves those out: it cannot leave with an answer.
+const PAGE_CUT = Symbol('page_cut');
+
+// The same cut and nothing else, for when the function below fails.
+function cutToPage(body) {
+  const pageCut = body?.metadata?.[PAGE_CUT];
+  if (!pageCut || !Array.isArray(body.products)) return body;
+  const { [PAGE_CUT]: _done, ...metadata } = body.metadata;
+  return { ...body, products: body.products.slice(pageCut.start, pageCut.start + pageCut.size), page_size: pageCut.size, metadata };
+}
+
 function enforceFindProductsMultiRequestedPageSize({ responseBody, searchParams, queryText = '' }) {
   if (!responseBody || typeof responseBody !== 'object' || Array.isArray(responseBody)) {
     return responseBody;
   }
-  const search =
-    searchParams && typeof searchParams === 'object' && !Array.isArray(searchParams)
-      ? searchParams
-      : {};
-  const explicitRaw = search.page_size ?? search.pageSize ?? search.limit;
-  if (explicitRaw === undefined || explicitRaw === null || explicitRaw === '') {
-    return responseBody;
-  }
-  const parsedLimit = Math.floor(Number(explicitRaw));
-  // Invalid or non-positive values are treated as "not requested", never as 1.
-  if (!Number.isFinite(parsedLimit) || parsedLimit < 1) return responseBody;
-  const requestedLimit = Math.min(parsedLimit, SEARCH_LIMIT_MAX);
-  if (
-    String(responseBody?.metadata?.contract_bridge?.resolved_contract || '') ===
-    'shop_invoke_strict'
-  ) {
-    return responseBody;
+  const { [PAGE_CUT]: pageCut = null, ...existingMetadata } = responseBody.metadata && typeof responseBody.metadata === 'object'
+    && !Array.isArray(responseBody.metadata) ? responseBody.metadata : {};
+  const start = pageCut ? pageCut.start : 0;
+  let requestedLimit = pageCut ? pageCut.size : 0;
+  if (!pageCut) {
+    const search =
+      searchParams && typeof searchParams === 'object' && !Array.isArray(searchParams)
+        ? searchParams
+        : {};
+    const explicitRaw = search.page_size ?? search.pageSize ?? search.limit;
+    if (explicitRaw === undefined || explicitRaw === null || explicitRaw === '') {
+      return responseBody;
+    }
+    const parsedLimit = Math.floor(Number(explicitRaw));
+    // Invalid or non-positive values are treated as "not requested", never as 1.
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 1) return responseBody;
+    requestedLimit = Math.min(parsedLimit, SEARCH_LIMIT_MAX);
+    if (
+      String(responseBody?.metadata?.contract_bridge?.resolved_contract || '') ===
+      'shop_invoke_strict'
+    ) {
+      return responseBody;
+    }
   }
   const products = Array.isArray(responseBody.products) ? responseBody.products : null;
-  if (!products || products.length <= requestedLimit) return responseBody;
+  if (!products || (!start && products.length <= requestedLimit)) return responseBody;
   // Brand page guard: a brand-name query must not have its brand-matching
   // items trimmed away in favor of items that don't match the brand at all.
   // The failure this fixes: the primary pool returns irrelevant products
@@ -13732,13 +13751,9 @@ function enforceFindProductsMultiRequestedPageSize({ responseBody, searchParams,
   } catch (_) {
     // best-effort: the guard must never break page-size enforcement
   }
-  const existingMetadata =
-    responseBody.metadata && typeof responseBody.metadata === 'object' && !Array.isArray(responseBody.metadata)
-      ? responseBody.metadata
-      : {};
   return {
     ...responseBody,
-    products: orderedProducts.slice(0, requestedLimit),
+    products: orderedProducts.slice(start, start + requestedLimit),
     page_size: requestedLimit,
     metadata: {
       ...existingMetadata,
@@ -14612,6 +14627,12 @@ function applySearchListPriceTiers(response, { search = {}, intent = null, budge
   }
 }
 
+// A page after the first, whose prices are not read at the stores. `shown_before`: the public MCP door asks for the rows from the top and
+// shows those after the pages before (publicReadToolSurface.js).
+function isLaterSearchPage(search) {
+  return Number(search?.page || 1) > 1 || Number(search?.offset || 0) > 0 || Number(search?.shown_before || 0) > 0;
+}
+
 // The overlay. The list price tiers are NOT applied here: a search answer is tiered once, at the invoke route's
 // final exit (finalizeSearchListPriceTiers), after every step that can still replace or reorder its list.
 function maybeOverlayLiveSearchPrice(response, search = {}, opts = {}) {
@@ -14639,7 +14660,7 @@ function maybeShadowCafe24CatalogSearch(response, search = {}, { buyerMarket = u
     if (!store || store.kernel_search_hop !== true) return;
     if (!syntheticLiveReadsAllowed()) return;
     if (store.cafe24_shadow_started === true) return;
-    if (Number(search.page || 1) > 1 || Number(search.offset || 0) > 0) return;
+    if (isLaterSearchPage(search)) return;
     store.cafe24_shadow_started = true;
     const market = typeof buyerMarket === 'string' && buyerMarket.trim()
       ? buyerMarket.trim()
@@ -14693,7 +14714,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
   if (!parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false)) return trackSearchOverlay(response, { skipped: 'flag_off' });
   // A synthetic call makes no live merchant read (src/guardrails/syntheticContext.js): the stored price stands.
   if (!syntheticLiveReadsAllowed()) return trackSearchOverlay(response, { skipped: 'synthetic_no_live_reads' });
-  if (Number(search.page || 1) > 1 || Number(search.offset || 0) > 0) return trackSearchOverlay(response, { skipped: 'page_gt_1' });
+  if (isLaterSearchPage(search)) return trackSearchOverlay(response, { skipped: 'page_gt_1' });
   // The mainline has already applied this constraint to stored prices. Repricing now
   // could return an offer outside the buyer's bound. Use the same resolved intent as
   // recall, including ranges and non-English phrases, instead of a prose regex.
@@ -14732,7 +14753,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
 // Not for a listed recall search: its shortlist makes its own store reads.
 function overdueReadApplies(search) {
   return overdueReadEnabled() && parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false) && syntheticLiveReadsAllowed()
-    && !recallProjection.current() && !(Number(search?.page || 1) > 1) && !(Number(search?.offset || 0) > 0);
+    && !recallProjection.current() && !isLaterSearchPage(search);
 }
 
 async function withOverdueRowsRead(response, search, { intent = null, queryText = '' } = {}) {
@@ -16872,20 +16893,59 @@ async function withStageBudget(promise, timeoutMs, timeoutLabel) {
   }
 }
 
-// The kind of product a search names (searchNamedKind.js). A slow database costs a search 300 ms, no more: up to 200 here, and what
-// is left after today's reads, for the second read. After that it is answered as without the switch.
-const NAMED_KIND_LIMITS = Object.freeze({ lookupMs: 200, extraMs: 300 });
-// Tests only (app._debug.useNamedKindLimitsForTest, NODE_ENV=test): on a busy machine the lookup alone can take longer than that.
-let _namedKindLimits = NAMED_KIND_LIMITS;
+// The kind of product a search names (searchNamedKind.js). One request has one second for it, from its first look on: for the lookup, for
+// the second read beside today's, and for all its lanes together. After that it is answered as without the switch. Not less than
+// a second: a page that gives up shows the wrong products, or is cut from another order than the pages before and after it, with
+// some products twice and others never.
+const NAMED_KIND_MS = 1000;
+// Tests only (app._debug.useNamedKindLimitForTest, NODE_ENV=test): on a busy machine the lookup alone can take longer than that.
+let _namedKindMs = NAMED_KIND_MS;
+// One object per request, { until, latest }.
+const INVOKE_NAMED_KIND_CONTEXT = new AsyncLocalStorage();
+// A caller that waits for less than two seconds says so (X-Internal-Search-Timeout-Ms: this gateway's chat does). The kind gets half of
+// that at most, so that today's answer still arrives in time.
+const namedKindTime = (req) => {
+  const callerMs = Number(req?.headers?.['x-internal-search-timeout-ms']);
+  return callerMs > 0 ? { latest: Date.now() + callerMs / 2 } : {};
+};
+// The time also covers the wait for a free connection, and the database stops the statement when it is over: a slow moment must not
+// fill the pool with reads nobody waits for.
+const namedKindQuery = (time) => async (sql, params) => {
+  const timeoutMs = time.until - Date.now();
+  if (timeoutMs <= 0) throw new Error('no time left for the kind of product');
+  const { queryWithBudget } = dbModuleForLaneDeadlines;
+  return typeof queryWithBudget === 'function' ? queryWithBudget(sql, params, { timeoutMs, stopOnServer: true }) : query(sql, params);
+};
+// What the kind cost one request, for its log line: milliseconds and counts, never the search, added up over its lanes. `read_wait_ms` is
+// how long the second read kept the search waiting after today's reads were done. Nothing is noted while the switch is off.
+const noteNamedKindCost = (cost) => {
+  const stages = INVOKE_FPM_STAGE_CONTEXT.getStore();
+  if (!stages) return;
+  const total = (stages.named_kind ||= { lookups: 0, lookup_ms: 0, reads: 0, read_ms: 0, read_wait_ms: 0, rows: 0, given_up: 0 });
+  for (const [key, value] of Object.entries(cost)) total[key] += value;
+};
 async function findNamedKindInTime(args) {
+  const startedAt = Date.now();
   // Outside the limit: this check is shared by every search, and one that is cut short turns stored names off for ten minutes.
   if (!(await searchNamedKind.namedKindReady(query))) return null;
-  const startedAt = Date.now();
-  const kind = await withStageBudgetDb(() => searchNamedKind.findNamedKind({ ...args, query }), _namedKindLimits.lookupMs, 'named_kind_lookup').catch((err) => {
+  const time = INVOKE_NAMED_KIND_CONTEXT.getStore() || {};
+  time.until ??= Math.min(Date.now() + _namedKindMs, time.latest ?? Infinity);
+  const leftMs = time.until - Date.now();
+  if (leftMs <= 0) return null;
+  // The lookup has its own second, whatever this search has left: others ask for the same words and wait for the same lookup.
+  const lookupTime = { until: Date.now() + _namedKindMs };
+  let givenUp = 0;
+  const kind = await withStageBudget(
+    searchNamedKind.rememberedKind({ ...args, query: namedKindQuery(lookupTime) }, (lookup) => withStageBudget(lookup(), _namedKindMs, 'named_kind_lookup')), leftMs, 'named_kind_lookup',
+  ).catch((err) => {
     logger.warn({ err: err?.message || String(err) }, 'named kind lookup given up');
+    givenUp = 1;
+    // Not once more in a later lane of this request.
+    time.until = 0;
     return null;
   });
-  return kind && { ...kind, leftMs: _namedKindLimits.extraMs - (Date.now() - startedAt) };
+  noteNamedKindCost({ lookups: 1, lookup_ms: Date.now() - startedAt, given_up: givenUp });
+  return kind && { ...kind, time };
 }
 
 async function resolvePdpSimilarWithBudget(
@@ -20762,24 +20822,48 @@ function scoreCreatorHumanApparelExternalSeedProduct({
   };
 }
 
+// Which rows of the ranked list a page is cut from. The agent doors ask with `page_size`, most other callers with `limit`. Read from
+// `limit` alone, page 2 of 10 began at row 21: rows 11 to 20 were on no page, and a list of 11 to 19 had an empty page 2.
+// `safeLimit` is what the rules that order the first products look at: from `limit` alone, so that `page_size` never changes the order.
+function readSearchPage(search = {}, cutLater = false) {
+  const sizeOf = (value) => Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(value || 20) || 20)));
+  const safeLimit = sizeOf(search.limit);
+  const askedSize = search.page_size || search.pageSize;
+  // Without the last cut, `page_size` cuts nothing and the pages are of `limit`. A size below 1 is no size there either.
+  const pageSize = FPM_ENFORCE_REQUESTED_PAGE_SIZE && Number(askedSize) >= 1 ? sizeOf(askedSize) : safeLimit;
+  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
+  const safeOffset = Math.max(
+    0,
+    Number.isFinite(Number(search.offset))
+      ? Math.floor(Number(search.offset))
+      : (safePage - 1) * pageSize,
+  );
+  // Steps between here and the last cut can still reorder or drop rows: products of the brand asked for go first, near-duplicates leave.
+  // So the pages cut from the same rows (1 and 2 of 10, from the first 20) are all handed those rows, go through the same steps and are cut
+  // after them: no product on two of them, none pushed off both. Only for a caller whose answer goes through that cut (`cutLater`), which
+  // cuts by what the answer carries (PAGE_CUT) and not by the request: the size is not always where the request is read again.
+  const rows = pageSize * Math.ceil(safeLimit / pageSize);
+  const shared = cutLater && rows > pageSize && safeOffset % pageSize === 0;
+  const start = shared ? safeOffset % rows : 0;
+  const rowsStart = safeOffset - start;
+  return {
+    pageSize, safeLimit, safePage, safeOffset, rowsStart, rowsEnd: rowsStart + (shared ? rows : pageSize),
+    pageCut: shared ? { [PAGE_CUT]: { start, size: pageSize } } : {},
+  };
+}
+
 async function searchCreatorHumanApparelExternalSeedProductsDirect({
   search = {},
   metadata = {},
   intent = null,
+  cutLater = false,
 } = {}) {
   if (!process.env.DATABASE_URL) return null;
 
   const queryText = extractSearchQueryText(search);
   if (!String(queryText || '').trim()) return null;
 
-  const safeLimit = Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(search.limit || 20) || 20)));
-  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
-  const safeOffset = Math.max(
-    0,
-    Number.isFinite(Number(search.offset))
-      ? Math.floor(Number(search.offset))
-      : (safePage - 1) * safeLimit,
-  );
+  const { safeLimit, safePage, rowsStart, rowsEnd, pageCut } = readSearchPage(search, cutLater);
   const inStockOnly = parseQueryBoolean(search.in_stock_only ?? search.inStockOnly) === true;
   // servedMarkets(), not primaryMarket(). These lanes take no request override, so the
   // deployment's list is the entire answer here and taking its head discards the rest.
@@ -20846,7 +20930,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
       return String(right.product?.title || '').localeCompare(String(left.product?.title || ''));
     });
   const rankedProducts = scored.map((item) => item.product);
-  const pagedProducts = rankedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const pagedProducts = rankedProducts.slice(rowsStart, rowsEnd);
 
   return {
     status: 'success',
@@ -20861,6 +20945,7 @@ async function searchCreatorHumanApparelExternalSeedProductsDirect({
         : 'I couldn’t find a matching product in the current catalog. Try a more specific brand, style, or category.',
     metadata: {
       query_source: 'agent_products_creator_external_seed_direct',
+      ...pageCut,
       fetched_at: new Date().toISOString(),
       external_seed_only_requested: true,
       external_seed_rows_fetched: selectedScope.rawProducts.length,
@@ -24074,6 +24159,7 @@ async function searchBeautyExternalSeedProductsMainline({
   creatorScoped = false,
   inspectProductId = null,
   namedKind: namedKindOfCaller = null,
+  cutLater = false,
 } = {}) {
   if (!PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED) return null;
   if (!process.env.DATABASE_URL) return null;
@@ -24145,15 +24231,8 @@ async function searchBeautyExternalSeedProductsMainline({
   const searchQualityContractApplied = isBeautySearchQualityContractApplied(searchQualityContract);
   const searchQualityEnforced =
     searchQualityContractApplied && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce';
-  const safeLimit = Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.floor(Number(search.limit || 20) || 20)));
-  const safePage = Math.max(1, Math.floor(Number(search.page || 1) || 1));
-  const safeOffset = Math.max(
-    0,
-    Number.isFinite(Number(search.offset))
-      ? Math.floor(Number(search.offset))
-      : (safePage - 1) * safeLimit,
-  );
-  if (safeOffset + safeLimit > 200) {
+  const { pageSize, safeLimit, safePage, safeOffset, rowsStart, rowsEnd, pageCut } = readSearchPage(search, cutLater);
+  if (safeOffset + pageSize > 200) {
     throw Object.assign(new Error('The primary search result window is limited to 200 items.'), {
       code: 'PRIMARY_SEARCH_WINDOW_EXCEEDED', status: 400,
     });
@@ -24438,13 +24517,17 @@ async function searchBeautyExternalSeedProductsMainline({
   // The second read: products named so, beside today's read. When it fails, today's read answers alone.
   const namedKindArgs = namedKind && {
     ...canonicalRowsArgs, query: queryText, categoryPathPrefix: null, categoryMode: null, brandFilter: null, namedKind, limit: searchNamedKind.READ_DEPTH,
+    deps: { query: namedKindQuery(namedKind.time) },
   };
-  const namedKindRowsPromise = !namedKind ? Promise.resolve([]) : (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
-    ? runWithDbDeadline({ budgetMs: FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS, label: 'beauty_named_kind_recall' }, () => fetchCanonicalChainRows(namedKindArgs))
-    : fetchCanonicalChainRows(namedKindArgs)).catch((err) => {
-    logger.warn({ err: err?.message || String(err) }, 'named kind read failed');
-    return [];
-  });
+  const namedKindStartedAt = Date.now();
+  let namedKindGivenUp = 0;
+  let namedKindReadMs = 0;
+  const namedKindRowsPromise = !namedKind ? Promise.resolve([])
+    : withStageBudget(fetchCanonicalChainRows(namedKindArgs), namedKind.time.until - Date.now(), 'named_kind_read').catch((err) => {
+      logger.warn({ err: err?.message || String(err) }, 'named kind read given up');
+      namedKindGivenUp = 1;
+      return [];
+    }).finally(() => { namedKindReadMs = Date.now() - namedKindStartedAt; });
   const readSeeds = () => queryBeautyExternalSeedRowsFast({
       market,
       markets,
@@ -24462,9 +24545,9 @@ async function searchBeautyExternalSeedProductsMainline({
     seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
     canonicalRowsPromise,
   ]);
-  const namedKindRows = namedKind
-    ? await withStageBudget(namedKindRowsPromise, namedKind.leftMs, 'named_kind_read').catch(() => [])
-    : [];
+  const namedKindWaitedFrom = Date.now();
+  const namedKindRows = await namedKindRowsPromise;
+  if (namedKind) noteNamedKindCost({ reads: 1, read_ms: namedKindReadMs, read_wait_ms: Date.now() - namedKindWaitedFrom, rows: namedKindRows.length, given_up: namedKindGivenUp });
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
@@ -24592,15 +24675,17 @@ async function searchBeautyExternalSeedProductsMainline({
   // Products named for the kind that cannot be shown (sold out, another market) are none: the page is today's, and so is a refusal.
   const shownKind = namedKind && rankedProducts.some((product) => product[searchNamedKind.NAMED_KIND] === true) ? namedKind : null;
   if (namedKind && !shownKind) {
+    // Not once more in a later lane of this request.
+    namedKind.time.until = 0;
     if (namedKindOfCaller) return null;
     if (searchQualityContract !== askedSearchQualityContract) {
-      return searchBeautyExternalSeedProductsMainline({ search, metadata, intent, creatorScoped, inspectProductId, namedKind: false });
+      return searchBeautyExternalSeedProductsMainline({ search, metadata, intent, creatorScoped, inspectProductId, cutLater, namedKind: false });
     }
   }
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
   const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
-  const pagedProducts = balancedProducts.slice(safeOffset, safeOffset + safeLimit);
+  const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
@@ -24650,8 +24735,8 @@ async function searchBeautyExternalSeedProductsMainline({
         : null,
       display_rank: balancedIdx >= 0 ? balancedIdx + 1 : null,
       total_ranked: balancedProducts.length,
-      in_visible_page: balancedIdx >= 0 && balancedIdx >= safeOffset && balancedIdx < safeOffset + safeLimit,
-      page_size: safeLimit,
+      in_visible_page: balancedIdx >= 0 && balancedIdx >= safeOffset && balancedIdx < safeOffset + pageSize,
+      page_size: pageSize,
     };
   }
 
@@ -24669,6 +24754,7 @@ async function searchBeautyExternalSeedProductsMainline({
       : {}),
     metadata: {
       query_source: querySource,
+      ...pageCut,
       ...(promptInspect ? { prompt_inspect: promptInspect } : {}),
       primary_result_window: 200,
       total_is_lower_bound: true,
@@ -35814,7 +35900,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     if (door === 'mcp' && (name === 'list_recent_orders' ||
         (req.body?.method === 'tools/list' && process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') ||
         ((process.env.AGENPAZ_ORDER_TRACKING_ENABLED === '1' || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1')
-          && ['get_order', 'start_purchase'].includes(name)))) {
+          && ['get_order', 'start_purchase', 'add_delivery_details'].includes(name)))) {
       res.setHeader('Cache-Control', 'private, no-store');
     }
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP
@@ -44774,6 +44860,7 @@ function seedAttributionMintMarket(search, _payload, metadata) {
 }
 
 async function handleInvokeRequest(req, res, routeContext = {}) {
+  INVOKE_NAMED_KIND_CONTEXT.enterWith(namedKindTime(req));
   const clientChannel = String(routeContext.client_channel || 'shop').trim().toLowerCase() || 'shop';
   // Decision D-10: `market_assumed` DOWNGRADES a market's provenance (its links are never stamped observed), so a
   // client may not set it. Kept only on this gateway's own vouched loopback search (loopbackCallerAssertion.js),
@@ -45144,6 +45231,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           ? {
               fpm_stage_breakdown: fpmStageBreakdown,
               ...(fpmStageBreakdown.recall ? { fpm_parallel_reads: fpmStageBreakdown.recall } : {}),
+              ...(fpmStageBreakdown.named_kind ? { fpm_named_kind: fpmStageBreakdown.named_kind } : {}),
               fpm_stage_total_ms: fpmStageBreakdown.reduce(
                 (sum, entry) => sum + Math.max(0, Number(entry?.latency_ms || 0) || 0),
                 0,
@@ -45663,9 +45751,10 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       );
       try {
         if (
-          FPM_ENFORCE_REQUESTED_PAGE_SIZE &&
-          String(debugRuntime.operation || req?.body?.operation || '').trim().toLowerCase() ===
-            'find_products_multi'
+          finalBody?.metadata?.[PAGE_CUT] ||
+          (FPM_ENFORCE_REQUESTED_PAGE_SIZE &&
+            String(debugRuntime.operation || req?.body?.operation || '').trim().toLowerCase() ===
+              'find_products_multi')
         ) {
           const payloadBodyForLimit =
             req?.body?.payload && typeof req.body.payload === 'object' && !Array.isArray(req.body.payload)
@@ -45695,6 +45784,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           },
           'failed to enforce requested page_size on find_products_multi response',
         );
+        finalBody = cutToPage(finalBody);
       }
 
       let seedAttributionContainer = null;
@@ -46150,6 +46240,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               intent: null,
               creatorScoped: earlyCreatorScoped,
               namedKind: earlyNamedKind,
+              cutLater: true,
             });
             // None of the products named so can be shown: the rest of the door answers, as today.
             if (!directResponse && !earlyNamedKind) {
@@ -46764,6 +46855,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             search: { ...publicBeautySearch, query: publicBeautyQueryText },
             metadata,
             intent: effectiveIntent,
+            cutLater: true,
           });
           if (!indexed) throw new Error('beauty_primary_recall_unavailable');
           return res.status(200).json(indexed);
@@ -46816,6 +46908,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               search: { ...publicBeautySearch, query: publicBeautyQueryText, limit, page, offset },
               metadata,
               intent: effectiveIntent,
+              cutLater: true,
             });
             if (Array.isArray(indexed?.products) && indexed.products.length > 0) {
               const indexedMetadata = indexed.metadata || {};
@@ -53003,6 +53096,8 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
             search,
             metadata,
             intent: effectiveIntent,
+            // Merged with products of the creator's cache, the page is cut right there.
+            cutLater: !creatorCacheSearchResponse?.products?.length,
           });
           creatorHumanApparelDirectRouteDebug.result = directResponse ? 'response' : 'null_response';
           if (directResponse) {
@@ -53144,6 +53239,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
               metadata,
               intent: effectiveIntent,
               creatorScoped: isCreatorHumanApparelSource,
+              cutLater: true,
             });
           } finally {
             // Third early-return lane; same reasoning.
@@ -57590,6 +57686,9 @@ module.exports._debug = {
   buildBeautyExternalSeedRecallPatterns,
   maybeOverlayLiveSearchPrice,
   withOverdueRowsRead,
+  readSearchPage,
+  cutToPage,
+  PAGE_CUT,
   finalizeSearchListPriceTiers,
   // The gateway-side synthetic gates (src/guardrails/syntheticContext.js).
   setCachedShopifyMerchantCurrency,
@@ -57618,11 +57717,11 @@ module.exports._debug = {
     if (process.env.NODE_ENV !== 'test') throw new Error('useSearchOverlayFetchForTest is for tests only');
     _searchOverlayFetchForTest = typeof fetchImpl === 'function' ? fetchImpl : null;
   },
-  // `null`: production's own limits. Returns the limits now in force.
-  useNamedKindLimitsForTest(limits) {
-    if (process.env.NODE_ENV !== 'test') throw new Error('useNamedKindLimitsForTest is for tests only');
-    _namedKindLimits = Object.freeze({ ...NAMED_KIND_LIMITS, ...limits });
-    return _namedKindLimits;
+  // No argument: production's own limit. Returns the limit now in force.
+  useNamedKindLimitForTest(ms) {
+    if (process.env.NODE_ENV !== 'test') throw new Error('useNamedKindLimitForTest is for tests only');
+    _namedKindMs = ms ?? NAMED_KIND_MS;
+    return _namedKindMs;
   },
   useUcpLiveClientForTest(ucpClient) {
     if (_ucpLiveShared) throw new Error('the UCP live client is already built');

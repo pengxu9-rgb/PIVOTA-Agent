@@ -11,6 +11,11 @@
 // selection, from the `transfer` action, to open or copy). Display only: it grants nothing. The transfer link never
 // carries it, so the offer does not follow the buyer into the real browser.
 //
+// FROM THE CHAT (`chosen_in_chat` in the answer, only while the server's switch is on). The option the buyer named in the
+// chat is picked for them and its price asked for, once per version and option (`asked`), however often the page reads
+// again; after that it takes a tap. The buyer sees it and can change it, and only their own tap goes to checkout. Coming
+// back to a page that stayed open, it reads again: the chat may have moved the selection meanwhile.
+//
 // NAVIGATION. The page posts only to its own selection's API and navigates only to the checkout URL the API answers
 // (the AgenPas purchase page on this same origin). It never follows a product or photo URL.
 'use strict'
@@ -75,7 +80,8 @@
     expiry,
     photoKey,
     photoGeneration = 0,
-    staleRetry = false
+    staleRetry = false,
+    asked
 
   class Failure extends Error {
     constructor(status, body) {
@@ -433,6 +439,15 @@
   const REFUSAL_COPY = {
     price_mismatch: 'The price for this option just changed. Check it again.',
   }
+  // Said whichever step was refused, a pick's price check or the approval. "That option": after a refused pick the page
+  // may show the offer the buyer already held, for another option.
+  const REFUSED_BECAUSE = {
+    // The buyer's other purchase of this item was paid or may have been: choosing again would be a second order.
+    purchase_in_progress: 'You may already have an order for this item. Check it in your chat before ordering it again.',
+    // Our own limit on how often a store is checked, not an answer about the option: every option would get it.
+    store_check_rate_limited: "We can't check this store again just yet. Please try that option again in about 10 minutes.",
+    amount_over_limit: 'That option costs more than checkout can take right now. Choose another.',
+  }
   // In an agent's app, the checkout page gets the marker too: that is where the card and passkey screens are, so its
   // own "Open in your browser" fallback appears there (gw: the checkout page's in-app row).
   function forCheckout(url) {
@@ -450,6 +465,8 @@
       if (action === 'approve') location.assign(next.url)
       return
     }
+    if (result.state === 'closed' && result.closed_by === 'chat')
+      return finish('Continue in your chat', 'Your order for this item was started in the chat. Open its checkout link there.')
     if (result.state === 'closed') return finish('Selection canceled', 'No order was placed.')
     if (result.state === 'expired') return finish('Link expired', 'Ask your agent for a new link.')
     if (result.state === 'check_status') {
@@ -479,14 +496,23 @@
     if (result.changed) feedback = 'The store changed this product. Please choose again.'
     if (result.refused) feedback = REFUSAL_COPY[result.refused.reason] || 'That option is not available through checkout right now. Choose another.'
     if (result.review_required) feedback = 'Checkout could not open that option. Please choose again.'
-    // The buyer's other purchase of this item was paid or may have been: choosing again would be a second order.
-    if (result.refused && result.refused.reason === 'purchase_in_progress') feedback = 'You may already have an order for this item. Check it in your chat before ordering it again.'
-    if (result.expired_offer) feedback = 'Your offer expired. Recheck it before continuing.'
+    if (result.refused && REFUSED_BECAUSE[result.refused.reason]) feedback = REFUSED_BECAUSE[result.refused.reason]
+    // Not over a refused pick (it names its option): the held offer ran out too, but the buyer asked about another one.
+    if (result.expired_offer && !(result.refused && (result.refused.variant_id || REFUSED_BECAUSE[result.refused.reason]))) feedback = 'Your offer expired. Recheck it before continuing.'
+    const hint = rows.find((c) => c.id === data.suggested)
+    // Once: an answer that refused a pick is not asked again.
+    const fromChat = data.chosen_in_chat === true && !result.refused
+    const offered = fromChat && hint?.available
+    // The chat moving the selection raises its version. A refused call (409) that left it as it was must not start a round
+    // of store reads and price checks without a tap.
+    const key = data.version + ' ' + data.suggested
+    const ask = offered && asked !== key
+    if (offered) picks = hint.values.slice()
+    else if (fromChat && !feedback) feedback = 'The option from your chat isn’t available here. Please choose another.'
     byId('name').textContent = data.name
     byId('merchant').textContent = data.merchant
-    const hint = rows.find((c) => c.id === data.suggested)
     byId('hint').hidden = !hint || picks.some((v) => v !== null)
-    if (hint) byId('hint').textContent = 'From your link · ' + label(hint.title) + (hint.available ? '' : ' · ' + unavailableNote([hint]))
+    if (hint) byId('hint').textContent = (data.chosen_in_chat ? 'From your chat · ' : 'From your link · ') + label(hint.title) + (hint.available ? '' : ' · ' + unavailableNote([hint]))
     byId('loading').hidden = true
     byId('finish').hidden = true
     byId('screen').hidden = false
@@ -501,6 +527,13 @@
     showImage(preview?.id ?? null)
     notice(feedback)
     updateSummary()
+    // Queued: the call that brought this answer ends first.
+    if (ask)
+      Promise.resolve().then(() => {
+        if (busy || data !== result) return
+        asked = key
+        send('select', { variant_id: hint.id }, feedback)
+      })
     if (result.state === 'verified_offer') {
       expiry = setTimeout(
         () => {
@@ -558,6 +591,21 @@
       byId('retry').disabled = false
       if (focused && document.activeElement === document.body)
         byId('groups').querySelector('[data-choice="' + focused + '"]')?.focus({ preventScroll: true })
+    }
+  }
+
+  // The buyer comes back from the chat to a page that stayed open: show the selection as it is now, if it moved. Quiet: the
+  // page stays as it is when nothing moved, on any failure, and when the buyer has tapped something meanwhile.
+  async function comeBack() {
+    if (document.visibilityState !== 'visible' || busy || !data || !('chosen_in_chat' in data) || byId('screen').hidden) return
+    const shown = data
+    try {
+      const result = await request({ action: 'read' })
+      if (busy || data !== shown || result.version === shown.version) return
+      clearTimeout(expiry)
+      render(result, 'read', '')
+    } catch {
+      /* the next tap says what is wrong */
     }
   }
 
@@ -685,6 +733,8 @@
   byId('transferRetry').onclick = getTransferLink
   byId('notNow').onclick = () => byId('transfer').close()
   byId('transfer').addEventListener('close', closeTransfer)
+
+  document.addEventListener('visibilitychange', comeBack)
 
   approve.onclick = () => {
     if (data.state === 'verified_offer' && data.variant_id === exact()?.id) send('approve', { confirmed: true })

@@ -32,6 +32,11 @@ export const OPEN_IN_BROWSER_SENTENCE = "In a mobile app, open this link in an i
   + "Chrome Custom Tabs), so the buyer stays in your app, or in the phone's default browser; never in an iframe or an embedded "
   + "WebView, where passkeys may not load.";
 
+// Listed only while the option can be passed on from the chat (AGENT_SELECTION_CHAT_CHOICE_ENABLED, productSelectionTool()).
+export const CHAT_CHOICE_SENTENCE = " If the buyer names the option in chat, even after they have the link, call again with the "
+  + "same client_reference and its variant_id: their page shows it and they confirm there. prepare_purchase without "
+  + "variant_id lists the options.";
+
 export const PRODUCT_SELECTION_TOOL = {
   name: CREATE_PRODUCT_SELECTION,
   description: "Let the signed-in US buyer choose and approve the exact item from a store's product page. "
@@ -60,6 +65,16 @@ export const PRODUCT_SELECTION_TOOL = {
     },
   },
 };
+
+/** create_product_selection as listed now (read per tools/list). */
+export function productSelectionTool(env = process.env) {
+  if (!selectionConfig.chatChoiceEnabled(env)) return PRODUCT_SELECTION_TOOL;
+  const schema = PRODUCT_SELECTION_TOOL.inputSchema;
+  return { ...PRODUCT_SELECTION_TOOL, description: PRODUCT_SELECTION_TOOL.description + CHAT_CHOICE_SENTENCE,
+    inputSchema: { ...schema, properties: { ...schema.properties, variant_id: { ...schema.properties.variant_id,
+      description: "The option the buyer named in the chat. Their page opens on it; they can still change it there. "
+        + "option_from_chat in the answer says whether the page took it: set, or not_changed once they approved." } } } };
+}
 
 /** Listed and accepted only while the picker is fully configured (read per call). */
 export function productSelectionToolEnabled(env = process.env) {
@@ -92,10 +107,12 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   const canonical = productUrl.canonicalProductUrl(args.product_url, args.variant_id ? { variantId: args.variant_id } : {});
   if (!canonical.ok) return { status: "not_eligible", reason: "unsupported_url", detail: canonical.reason, retryable: false };
   const variant = args.variant_id || canonical.variant_id || null;
+  // The buyer's own word: only a variant_id the agent names, never one the shared link happens to carry.
+  const said = Boolean(args.variant_id) && selectionConfig.chatChoiceEnabled();
   const result = await client?.createProductSelection?.({
     product_url: canonical.product_url, merchant_domain: canonical.host, market_country: args.market_country,
     client_reference: args.client_reference, gateway_user_ref: ctx.user_ref,
-    ...(variant ? { suggested_variant_id: variant } : {}),
+    ...(variant ? { suggested_variant_id: variant } : {}), ...(said ? { chosen_in_chat: true } : {}),
   });
   if (result?.kind === "unauthenticated") throw refuse("agent_api_key_required");
   if (result?.kind === "rejected") throw refuse("caller_credentials_rejected");
@@ -121,6 +138,8 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   }
   const out = { status: STATUS[row.status], selection_id: row.selection_id, selection_expires_at: row.expires_at };
   if (row.status === "started" && typeof row.purchase_id === "string") out.purchase_id = row.purchase_id;
+  // Whether the page was given the option just named (the buyer may still pick another there). Not once they approved.
+  if (said) out.option_from_chat = row.status === "awaiting_buyer" && row.suggested_variant_id === args.variant_id ? "set" : "not_changed";
   return out;
 }
 

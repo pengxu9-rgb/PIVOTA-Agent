@@ -52,6 +52,11 @@ function buyerGuidance(reason) {
   }
 }
 
+// The store does not confirm the option an agent named, usually because its number is outdated. Naming none lists what the
+// store sells now. The link's own ?variant= would name it again.
+const LIST_OPTIONS_AGAIN = 'To see the options the store sells now, call prepare_purchase again with the same product_url '
+  + 'and quantity 1, but without variant_id (and without ?variant= in the link). Then let the buyer choose.';
+
 function previewGuidance(guidance) {
   if (guidance?.next_actions[0] === 'retry_after' && guidance.next_actions.length > 1) {
     return ' Recheck with prepare_purchase at most once after waiting, then look for other sellers.';
@@ -96,4 +101,4 @@ function readStoreCheckDelay(body) {
   return validDelay(delay) ? delay : null;
 }
 
-module.exports = { buyerGuidance, previewGuidance, LIMIT, validDelay, verificationMessage, readVerificationReason, readStoreCheckDelay };
+module.exports = { LIST_OPTIONS_AGAIN, buyerGuidance, previewGuidance, LIMIT, validDelay, verificationMessage, readVerificationReason, readStoreCheckDelay };

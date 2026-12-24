@@ -130,8 +130,26 @@ export function scopedVetoOutcome(value) {
     ? value.metadata.search_quality_contract : undefined };
 }
 
+const RAN_OUT = "CATALOG_SEARCH_TIMEOUT";
+const projectedRanOut = new WeakSet();
+
+/**
+ * Did our own search run out of time, and answer so as a VALUE: a failed answer without a row whose own error code is
+ * RAN_OUT? Not a page with rows, a refusal, a busy catalog (its access may be unconfirmed), or a failure that only
+ * looks like a timeout (a bare 5xx). The UCP door projects such an answer to an empty page: that page counts as it.
+ */
+export function ranOutOfTime(value) {
+  if (!value || typeof value !== "object") return false;
+  if (projectedRanOut.has(value)) return true;
+  if (value.ucp || !(value.status === "error" || value.success === false)) return false;
+  if ([value.products, value.results].some(rows => rows != null && (!Array.isArray(rows) || rows.length))) return false;
+  const code = [value.error?.code, value.error, value.error_code, value.code].find(c => typeof c === "string");
+  return code === RAN_OUT && scopedVetoOutcome(value).reason === RAN_OUT;
+}
+
 export function carryPrimaryDecision(primary, projected) {
   if (projected && typeof projected === "object") {
+    if (ranOutOfTime(primary)) projectedRanOut.add(projected);
     if (primaryAllowsSupplement(primary)) admittedProjections.add(projected);
     else projectedVetoes.set(projected, scopedVetoOutcome(primary));
   }

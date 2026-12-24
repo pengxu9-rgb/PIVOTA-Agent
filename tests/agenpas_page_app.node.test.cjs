@@ -4129,343 +4129,12 @@ test('one bar, Shop sign-in: a blocked window leaves Continue to Shop in the bar
   assert.deepEqual(byClass(h, 'dock').map((d) => d.textContent), ['Open Shop again']);
 });
 
-// ---- the buyer's cancel (AGENPAS_BUYER_CANCEL_ENABLED) ------------------------------------------------------------
-
-const cancellable = (over = {}) => view({
-  can_cancel: true, state: 'awaiting_buyer_authorization', screen: 'approve', action: APPROVE_ACTION, amounts: QUOTED_AMOUNTS, ...over,
-});
-const cancelledView = () => view({
-  state: 'expired', screen: 'expired', terminal: true, action: null, poll_after_seconds: null,
-  outcome: { kind: 'buyer_cancelled', title: 'You cancelled this purchase', message: "Nothing was ordered and you weren't charged. You can go back to the chat now.", retry_hint: false, outcome_unknown: false },
-});
-const buttonNamed = (h, name) => h.app.all((n) => n.tagName === 'BUTTON' && n.textContent === name)[0];
-const press = (h, name) => { const b = buttonNamed(h, name); assert.ok(b, name); assert.notEqual(b.disabled, true, name); b.listeners.click[0]({ preventDefault() {} }); };
-const cancels = (h) => h.fetches.filter((f) => /\/cancel$/.test(f.url));
-
-test('cancel: only when the view says so, in the page and never in the bar, and nothing is sent before the question', async () => {
-  const none = harness({ answers: [{ status: 200, body: cancellable({ can_cancel: undefined }) }] });
-  none.start();
-  await settle();
-  assert.equal(/cancel/i.test(none.text()), false);
-  const h = harness({ answers: [{ status: 200, body: cancellable() }] });
-  h.start();
-  await settle();
-  const link = buttonNamed(h, 'Cancel this purchase');
-  assert.ok(link);
-  for (let n = link; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false);
-  assert.ok(h.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0]); // the step is as it was
-  press(h, 'Cancel this purchase');
-  assert.match(h.text(), /Cancel this purchase\? .*Nothing will be ordered and you won't be charged\./);
-  assert.equal(cancels(h).length, 0);
-  // An option, never a highlight: neither the line nor its question has a button of the page's own size.
-  for (const name of ['Yes, cancel', 'Keep it']) assert.equal(/\bbtn\b/.test(buttonNamed(h, name).className), false, name);
-  press(h, 'Keep it');
-  assert.ok(buttonNamed(h, 'Cancel this purchase'));
-  assert.equal(cancels(h).length, 0);
-});
-
-test('cancel: confirmed, the purchase is over: one POST with the link in its header, no more reads, the token forgotten', async () => {
-  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancelledView() }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  assert.equal(buttonNamed(h, 'Cancelling…').disabled, true);
-  await settle();
-  const [sent] = cancels(h);
-  assert.equal(cancels(h).length, 1);
-  assert.equal(sent.url, `/agenpas/api/p/${PID}/cancel`);
-  assert.deepEqual([sent.init.method, sent.init.body, sent.init.headers['X-Agenpas-Link']], ['POST', '{}', TOKEN]);
-  assert.match(h.text(), /You cancelled this purchase/);
-  assert.match(h.text(), /you weren't charged/);
-  assert.equal(h.app.all((n) => n.tagName === 'BUTTON').length, 0);
-  assert.equal(h.pollTimers().length, 0);
-  assert.equal(h.storage.has(`agenpas:t:${PID}`), false);
-});
-
-test('cancel: busy, unavailable and lost answers send the same again, 2 s apart; then it says it could not', async () => {
-  const again = [{ status: 409, body: { error: 'purchase_busy' } }, { lost: true }, { status: 503, body: { error: 'unavailable' } }];
-  const h = harness({ answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) }, ...again, { status: 200, body: cancelledView() }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  await settle();
-  for (let i = 1; i <= 3; i += 1) {
-    assert.equal(cancels(h).length, i);
-    assert.ok(buttonNamed(h, 'Cancelling…'));
-    assert.equal(h.runNext(), 2000);
-    await settle();
-  }
-  assert.equal(cancels(h).length, 4);
-  assert.match(h.text(), /You cancelled this purchase/);
-
-  const g = harness({ answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) },
-    ...Array.from({ length: 6 }, () => ({ status: 409, body: { error: 'purchase_busy' } }))] });
-  g.start();
-  await settle();
-  press(g, 'Cancel this purchase');
-  press(g, 'Yes, cancel');
-  await settle();
-  for (let i = 0; i < 5; i += 1) { g.answer({ status: 200, body: cancellable() }); g.runNext(); await settle(); }
-  assert.equal(cancels(g).length, 6);
-  assert.match(g.text(), /We couldn't cancel it just now/);
-  assert.ok(buttonNamed(g, 'Cancel this purchase')); // may be tried again
-});
-
-test('cancel: too late says so, reads again, and the line goes once the order is being placed', async () => {
-  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 409, body: { error: 'cancel_too_late' } },
-    { status: 200, body: view({ state: 'placing', screen: 'placing', action: null }) }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  await settle();
-  assert.match(h.text(), /It's too late to cancel here/);
-  h.runNext();
-  await settle();
-  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
-  assert.match(h.text(), /It's too late to cancel here/);
-  assert.equal(cancels(h).length, 1);
-});
-
-test('cancel: a read that started before it never brings the open purchase back', async () => {
-  let release;
-  const slow = new Promise((resolve) => { release = resolve; });
-  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancellable({ state: 'locking' }), wait: slow }, { status: 200, body: cancelledView() }] });
-  h.start();
-  await settle();
-  h.runNext(); // the next read is on its way
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  await settle();
-  assert.match(h.text(), /You cancelled this purchase/);
-  release();
-  await settle();
-  assert.match(h.text(), /You cancelled this purchase/);
-  assert.equal(h.pollTimers().length, 0);
-});
-
-test('cancel: only beside the approve button, never on another step', async () => {
-  const cancelAt = async (body) => {
-    const h = harness({ answers: [{ status: 200, body }] });
-    h.start();
-    await settle();
-    return h;
-  };
-  const shown = (h) => Boolean(buttonNamed(h, 'Cancel this purchase'));
-  // Every step the page has: only the two that carry an approve button.
-  for (const [screen, over] of Object.entries(WORDING_SCREENS)) {
-    const base = screen === 'choose_card' ? choiceView() : view(over);
-    const h = await cancelAt({ ...base, amounts: { ...QUOTED_AMOUNTS, ceiling: 'allowance' }, can_cancel: true });
-    assert.equal(shown(h), ['approve', 'choose_card'].includes(screen), screen);
-  }
-  for (const over of [
-    { state: 'routing', screen: 'preparing', action: null },
-    { screen: 'authenticate', action: { ...APPROVE_ACTION, kind: 'authentication' } },
-    { screen: 'unavailable', action: null },
-    { screen: 'details_needed', action: null },
-    { action: null }, // the approve step, its secure page not ready yet: nothing to press
-  ]) assert.equal(shown(await cancelAt(cancellable(over))), false, JSON.stringify(over).slice(0, 80));
-  const choice = choiceView().card_choice;
-  const cards = (over) => choiceView({ can_cancel: true, card_choice: { ...choice, ...over } });
-  assert.equal(shown(await cancelAt(cards({ confirmed: true }))), false); // approved here: the secure page is on its way
-  assert.equal(shown(await cancelAt(cards({ new_card: true }))), false);
-  // The terms and the approval in one tap: the same step. The terms for a card, or for a total still being confirmed: not.
-  const terms = { ...consentView().consent, step: 'approval' };
-  assert.equal(shown(await cancelAt({ ...cards({ consent_pending: true }), consent: terms })), true);
-  assert.equal(shown(await cancelAt(cards({ consent_pending: true }))), false); // no terms to agree to: no button
-  assert.equal(shown(await cancelAt(cancellable({ action: null, consent: terms }))), true);
-  assert.equal(shown(await cancelAt(consentView({ can_cancel: true }))), false);
-  assert.equal(shown(await cancelAt(consentView({ can_cancel: true, state: 'locking', screen: 'confirming_total', consent: terms }))), false);
-});
-
-test('cancel: it goes while the card list is open or a new card is picked, and its question closes', async () => {
-  const h = harness({ answers: [{ status: 200, body: choiceView({ can_cancel: true }) }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  click(buttons(h, 'Change')[0]);
-  assert.equal(/Cancel this purchase|Yes, cancel/.test(h.text()), false);
-  radio(h, H_OLDER).listeners.change[0]();
-  assert.equal(/Cancel this purchase|Yes, cancel/.test(h.text()), false);
-  click(buttons(h, 'Use this card')[0]);
-  assert.ok(buttonNamed(h, 'Cancel this purchase')); // the approve button is back; the question is not
-  assert.equal(buttonNamed(h, 'Yes, cancel'), undefined);
-  assert.equal(cancels(h).length, 0);
-
-  // "Add a new card" in the list goes to the card's page: no approve button, so no cancel, before or after the answer.
-  click(buttons(h, 'Change')[0]);
-  radio(h, 'new').listeners.change[0]();
-  h.answer({ status: 200, body: choiceView({ can_cancel: true, card_choice: { ...choiceView().card_choice, new_card: true } }) });
-  click(buttons(h, 'Add a new card').filter((b) => b.className.includes('btn-primary'))[0]);
-  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
-  await settle();
-  assert.match(h.text(), /Add a card/);
-  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
-  // No card left to approve with: the button only adds one, with the terms to accept or without.
-  for (const [body, label] of [[choiceView, 'Add card'], [pendingChoiceView, 'Agree and add card']]) {
-    const base = body({ can_cancel: true });
-    const g = harness({ answers: [{ status: 200, body: { ...base, card_choice: { ...base.card_choice, cards: [], choose_another: true } } }] });
-    g.start();
-    await settle();
-    assert.ok(buttonNamed(g, label), g.text());
-    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined, label);
-  }
-});
-
-test('cancel: it goes once the terms are accepted, while the secure page is prepared', async () => {
-  for (const body of [pendingChoiceView({ can_cancel: true }), cancellable({ action: null, consent: { ...consentView().consent, step: 'approval' } })]) {
-    const g = harness({ answers: [{ status: 200, body }] });
-    g.start();
-    await settle();
-    assert.ok(buttonNamed(g, 'Cancel this purchase'));
-    tick(g, checkbox(g));
-    advance(g, 4100);
-    g.answer({ status: 200, body: { recorded: true } }, { status: 503, body: { error: 'unavailable' } }, { status: 503, body: { error: 'unavailable' } });
-    click(buttons(g, 'Agree and')[0]);
-    await settle();
-    assert.match(g.text(), /Thanks\. You'll approve on our payment partner's secure page/);
-    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined);
-  }
-});
-
-test('cancel: the question stays open across a read that changes the page', async () => {
-  const h = harness({ answers: [{ status: 200, body: cancellable() }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  h.answer({ status: 200, body: cancellable({ product_name: 'Another Lip Gloss' }) });
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /Another Lip Gloss/);
-  assert.ok(buttonNamed(h, 'Yes, cancel'));
-});
-
-test('cancel: once confirmed it stays "Cancelling…" to the answer, whatever step a read shows meanwhile', async () => {
-  let release;
-  const slow = new Promise((resolve) => { release = resolve; });
-  const h = harness({ answers: [{ status: 200, body: cancellable() }, { status: 200, body: cancelledView(), wait: slow },
-    { status: 200, body: cancellable({ state: 'locking', screen: 'confirming_total', action: null }) }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /Getting your approval ready/);
-  assert.equal(buttonNamed(h, 'Cancelling…').disabled, true);
-  release();
-  await settle();
-  assert.match(h.text(), /You cancelled this purchase/);
-});
-
-// The buyer opened the approval page and came back without approving: this page waits, and may still end the purchase. They
-// may also be approving in that window right now, so nothing here says "cancelled" before the backend does.
-async function backFromApproval(...more) {
-  const popup = { closed: false, opener: {}, location: {}, close() { this.closed = true; }, focus() {}, document: { write() {}, close() {} } };
-  const h = harness({ desktop: true, open: () => popup, answers: [{ status: 200, body: cancellable({ poll_after_seconds: 15 }) }] });
-  h.start();
-  await settle();
-  h.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0].listeners.click[0]({ preventDefault() {} });
-  await settle();
-  assert.match(h.text(), /Waiting for your approval/);
-  h.answer(...more);
-  return { h, popup };
-}
-const PLACING = () => view({ state: 'placing', screen: 'placing', action: null, amounts: QUOTED_AMOUNTS });
-const PLACED = () => view({ ...WORDING_SCREENS.done, amounts: QUOTED_AMOUNTS });
-
-test('cancel: also while the page waits for the approval, small and never in the bar, but not while it waits for a card or a bank', async () => {
-  const { h, popup } = await backFromApproval({ status: 200, body: cancelledView() });
-  const link = buttonNamed(h, 'Cancel this purchase');
-  assert.ok(link);
-  assert.equal(/\bbtn\b/.test(link.className), false);
-  for (let n = link; n; n = n.parentNode) assert.equal(/\bdock\b/.test(n.className), false);
-  press(h, 'Cancel this purchase');
-  assert.equal(cancels(h).length, 0);
-  press(h, 'Yes, cancel');
-  assert.doesNotMatch(h.text(), /You cancelled/); // not before the backend says so
-  await settle();
-  assert.match(h.text(), /You cancelled this purchase/);
-  assert.equal(popup.closed, true); // nothing left to approve there
-  assert.equal(h.pollTimers().length, 0);
-  for (const over of [{ screen: 'authenticate', action: { ...APPROVE_ACTION, kind: 'authentication' } },
-    { state: 'needs_payment_method', screen: 'add_card', action: { ...APPROVE_ACTION, kind: 'card_binding' } }]) {
-    const g = harness({ desktop: true, open: () => ({ closed: false, opener: {}, location: {}, close() {}, focus() {}, document: { write() {}, close() {} } }), answers: [{ status: 200, body: cancellable(over) }] });
-    g.start();
-    await settle();
-    g.app.all((n) => n.tagName === 'A' && /btn-primary/.test(n.className))[0].listeners.click[0]({ preventDefault() {} });
-    await settle();
-    assert.match(g.text(), /Waiting for your (bank|card)/);
-    assert.equal(buttonNamed(g, 'Cancel this purchase'), undefined, over.screen);
-  }
-});
-
-test('cancel: the approval got there first: the page says it is too late, then what happened, never "cancelled"', async () => {
-  const { h } = await backFromApproval({ status: 409, body: { error: 'cancel_too_late' } }, { status: 200, body: PLACING() });
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  await settle();
-  assert.match(h.text(), /It's too late to cancel here/);
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /It's too late to cancel here/);
-  assert.equal(buttonNamed(h, 'Cancel this purchase'), undefined);
-  h.answer({ status: 200, body: PLACED() });
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /R-1/); // the order it became
-  assert.doesNotMatch(h.text(), /cancel/i);
-  assert.equal(cancels(h).length, 1);
-});
-
-test('cancel: the answer is lost and the order goes through: the page shows the order and asks to cancel no more', async () => {
-  const { h } = await backFromApproval({ lost: true }, { status: 200, body: PLACED() }, { status: 200, body: PLACED() });
-  press(h, 'Cancel this purchase');
-  press(h, 'Yes, cancel');
-  await settle();
-  assert.ok(buttonNamed(h, 'Cancelling…'));
-  // The next read is due before the repeat, as when it was already on its way.
-  h.timers.filter((t) => !t.repeat).forEach((t) => { if (t.ms !== 2000) t.at = h.clock.t; });
-  h.runNext();
-  await settle();
-  assert.match(h.text(), /R-1/);
-  assert.doesNotMatch(h.text(), /cancel/i);
-  while (h.pollTimers().length) { h.runNext(); await settle(); }
-  assert.equal(cancels(h).length, 1);
-  assert.match(h.text(), /R-1/);
-});
-
-test('cancel: it closes the waiting window "Agree and add card" opened, before that card step exists', async () => {
-  const opened = [];
-  const open = () => { const w = { closed: false, opener: {}, location: {}, close() { this.closed = true; }, focus() {}, document: { write() {}, close() {} } }; opened.push(w); return w; };
-  let release;
-  const slow = new Promise((resolve) => { release = resolve; });
-  const base = pendingChoiceView({ can_cancel: true, poll_after_seconds: 15 });
-  const h = harness({ desktop: true, open, answers: [{ status: 200, body: { ...base, consent: { ...base.consent, also: 'card_binding' } } }] });
-  h.start();
-  await settle();
-  press(h, 'Cancel this purchase');
-  h.answer({ status: 200, body: cancelledView(), wait: slow });
-  press(h, 'Yes, cancel');
-  click(buttons(h, 'Change')[0]);
-  radio(h, 'new').listeners.change[0]();
-  tick(h, h.app.all((n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0]);
-  advance(h, 4100);
-  h.answer({ status: 200, body: { recorded: true }, wait: new Promise(() => {}) }); // the agreement is still on its way
-  click(buttons(h, 'Agree and add card')[0]);
-  assert.equal(opened.length, 1);
-  await settle();
-  assert.equal(opened[0].closed, false);
-  release();
-  await settle();
-  assert.match(h.text(), /You cancelled this purchase/);
-  assert.equal(opened[0].closed, true);
-});
-
 // ---- back from "Add a new card" to the saved cards ---------------------------------------------------------------
 
+const buttonNamed = (h, name) => h.app.all((n) => n.tagName === 'BUTTON' && n.textContent === name)[0];
+const press = (h, name) => { const b = buttonNamed(h, name); assert.ok(b, name); assert.notEqual(b.disabled, true, name); b.listeners.click[0]({ preventDefault() {} }); };
+const PLACING = () => view({ state: 'placing', screen: 'placing', action: null, amounts: QUOTED_AMOUNTS });
+const PLACED = () => view({ ...WORDING_SCREENS.done, amounts: QUOTED_AMOUNTS });
 const USE_SAVED = 'Use a saved card';
 const GETTING_SAVED = 'Getting your saved cards…';
 const backable = (over = {}) => cardPageView({ can_use_saved_card: true, ...over });
@@ -4674,6 +4343,21 @@ test('saved cards: the window opened ahead for a card page is closed too', async
   assert.equal(radio(h, H_NEWEST).checked, true);
 });
 
+test('saved cards: the answer says the purchase is over: a read that started before it never brings the open one back', async () => {
+  const h = await page(backable());
+  let release;
+  h.answer({ ...ok(backable({ poll_after_seconds: 7 })), wait: new Promise((resolve) => { release = resolve; }) }, ok(PLACED()));
+  h.runNext(); // a read on its way
+  click(buttons(h, USE_SAVED)[0]);
+  await settle();
+  const over = h.text();
+  assert.equal(buttons(h, USE_SAVED).length, 0);
+  release();
+  await settle();
+  assert.equal(h.text(), over);
+  assert.equal(h.pollTimers().length, 0);
+});
+
 test('saved cards: a read made before the buyer was back is older than the page, and is not shown', async () => {
   const h = await page(backable());
   let release;
@@ -4758,4 +4442,238 @@ test('saved cards: the link is a text link of its own, 44px to press, and takes 
   assert.match(rule, /min-height: 44px/);
   assert.match(rule, /text-decoration: underline/);
   assert.match(rule, /background: transparent/);
+});
+
+// ---- the email beside the address, and "Change" for both (AGENPAS_DELIVERY_CHANGE_ENABLED) ------------------------
+
+const BUYER_EMAIL = 'zqbuyer@example.test';
+const changeable = (over = {}, seal = SEAL, ship_to = SHIP_TO) => ({
+  ...sealed(choiceView(over), seal, ship_to), ship_to_email: BUYER_EMAIL, ship_to_change: { country: 'US' },
+});
+const shipChange = (h) => h.app.all((n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Change address and email')[0];
+const shipPosts = (h) => h.fetches.filter((f) => /\/ship-to$/.test(f.url));
+const sentShip = (h) => shipPosts(h).map((f) => [f.init.headers['X-Agenpas-Shown'], JSON.parse(f.init.body)]);
+const FILLED = { email: BUYER_EMAIL, firstName: 'Zqfirst', lastName: 'Zqlast', addressLine1: '<b>7731</b> Zqline', addressLine2: 'Zqtwo', city: 'Zqcity', region: 'ZQ', postalCode: '77319', country: 'US' };
+const values = (h) => Object.fromEntries(h.app.all((n) => n.tagName === 'INPUT' || n.tagName === 'SELECT').filter((n) => n.value).map((n) => [n.name, n.value]));
+async function formOpen(first = changeable(), ...after) {
+  const h = await page(first);
+  click(shipChange(h));
+  h.answer(...after);
+  return h;
+}
+
+test('ship-to change: the email is drawn under the name, as text, on every step that shows the address', async () => {
+  for (const [name, b] of Object.entries({ choice: changeable(), approve: { ...sealed(view({ ...WORDING_SCREENS.approve })), ship_to_email: '<i>zq</i>@example.test' },
+    'confirming, terms first': { ...sealed(view({ ...WORDING_SCREENS.confirming_total, consent: { ...consentView().consent, step: 'approval' } })), ship_to_email: BUYER_EMAIL } })) {
+    const h = await page(b);
+    assert.deepEqual(shipParts(h), [SHIP_LINES[0], [['BDI', b.ship_to_email]], ...SHIP_LINES.slice(1)], name);
+    assert.equal(Boolean(shipChange(h)), name === 'choice', name);
+  }
+  // No email from the API, no word about one: the page as it was.
+  assert.deepEqual(shipParts(await page(sealed(choiceView()))), SHIP_LINES);
+});
+
+test('ship-to change: the form holds what the page showed, is all there is on the screen, and sends the whole address beside its seal', async () => {
+  const saved = { ...changeable({}, SEAL2, SHIP2), ship_to_email: 'zqnew@example.test' };
+  const h = await formOpen(changeable(), ok(saved));
+  assert.deepEqual(values(h), FILLED);
+  assert.equal(byName(h, 'phone').value, '', 'never shown, so never filled in');
+  assert.match(h.text(), /New phone \(optional\)/);
+  assert.match(h.text(), /State \(optional\)/);
+  assert.equal(byClass(h, 'summary-picking').length, 1);
+  assert.deepEqual([byClass(h, 'ship-to').length, byClass(h, 'card-row').length, byClass(h, 'btn-primary').length], [0, 0, 1], 'one button');
+  type(byName(h, 'email'), ' zqnew@example.test ');
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.deepEqual(sentShip(h), [[SEAL, { ...FILLED, email: 'zqnew@example.test', city: 'Zqother' }]]);
+  const { init } = shipPosts(h)[0];
+  const cardCredentials = 'same-origin'; // as the card choice's: its answer shows the saved cards of this browser
+  assert.deepEqual([init.method, init.headers['X-Agenpas-Link'], init.cache, init.referrerPolicy, init.credentials], ['POST', TOKEN, 'no-store', 'no-referrer', cardCredentials]);
+  assert.equal(formOf(h), undefined);
+  assert.match(h.text(), /Zqother/);
+  assert.match(h.text(), /zqnew@example\.test/);
+  // The next approval is beside the new one.
+  h.answer(ok(confirmedChoice()));
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.deepEqual(posted(h).at(-1), ['card-choice', SEAL2]);
+});
+
+test('ship-to change: nothing typed over, or the link back: the order again, and nothing is sent', async () => {
+  for (const leave of [(h) => submit(h), (h) => { type(byName(h, 'city'), 'Zqtyped'); click(buttons(h, 'Back to your order')[0]); },
+    (h) => { type(byName(h, 'city'), 'Zqcity '); submit(h); }]) {
+    const h = await formOpen();
+    leave(h);
+    await settle();
+    assert.deepEqual([shipPosts(h).length, formOf(h), shipParts(h).length], [0, undefined, 6]);
+    // Opened again: what the page shows, not what was typed and left.
+    click(shipChange(h));
+    assert.deepEqual(values(h), FILLED);
+  }
+});
+
+test('ship-to change: only a new phone typed is a change too', async () => {
+  const h = await formOpen(changeable(), ok(changeable()));
+  type(byName(h, 'phone'), '415 555 0199');
+  submit(h);
+  await settle();
+  assert.deepEqual(sentShip(h), [[SEAL, { ...FILLED, phone: '415 555 0199' }]]);
+});
+
+test('ship-to change: a letter the page could not draw is typed again, never sent back as its sign', async () => {
+  const h = await formOpen(changeable({}, SEAL, { ...SHIP_TO, first_name: 'Zq\uFFFDfirst' }));
+  assert.equal(byName(h, 'firstName').value, '');
+  submit(h);
+  await settle();
+  assert.equal(shipPosts(h).length, 0);
+  assert.match(byName(h, 'firstName').parentNode.textContent, /This is required/);
+});
+
+test('ship-to change: what is wrong is said at its field, by the page first and by the server\'s answer too', async () => {
+  const h = await formOpen(changeable(), { status: 422, body: { error: 'invalid_address', field_errors: { addressLine1: 'invalid' } } }, { status: 422, body: { error: 'invalid_address', field_errors: {} } });
+  type(byName(h, 'email'), 'zq@');
+  submit(h);
+  await settle();
+  assert.equal(shipPosts(h).length, 0);
+  assert.match(byName(h, 'email').parentNode.textContent, /Enter a valid email address/);
+  type(byName(h, 'email'), 'zqnew@example.test');
+  submit(h);
+  await settle();
+  assert.match(byName(h, 'addressLine1').parentNode.textContent, /Check this field/);
+  assert.equal(byName(h, 'email').value, 'zqnew@example.test', 'what was typed stays');
+  submit(h);
+  await settle();
+  assert.match(byClass(h, 'dock')[0].textContent, /Check your address, then try again/);
+});
+
+test('ship-to change: the purchase is busy: the same goes again twice, the button waits, then the page says so', async () => {
+  const BUSY = { status: 409, body: { error: 'purchase_busy' } };
+  const h = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, ok(changeable({}, SEAL2, SHIP2)));
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  submit(h); // a second press while it is on its way
+  await settle();
+  assert.equal(shipPosts(h).length, 1);
+  assert.match(h.text(), /Saving…/);
+  assert.equal(buttons(h, 'Back to your order')[0].disabled, true);
+  h.runNext();
+  await settle();
+  h.runNext();
+  await settle();
+  assert.equal(shipPosts(h).length, 3);
+  assert.deepEqual(new Set(sentShip(h).map((x) => JSON.stringify(x))).size, 1);
+  assert.match(h.text(), /Zqother/);
+  const h2 = await formOpen(changeable({ poll_after_seconds: 15 }), BUSY, BUSY, BUSY);
+  type(byName(h2, 'city'), 'Zqother');
+  submit(h2);
+  await settle();
+  for (let i = 0; i < 2; i += 1) { h2.runNext(); await settle(); }
+  assert.equal(shipPosts(h2).length, 3);
+  assert.match(byClass(h2, 'dock')[0].textContent, /couldn't save that just now/);
+  assert.equal(byName(h2, 'city').value, 'Zqother');
+});
+
+test('ship-to change: another tab changed it first: that one is drawn, with the sentence beside it', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), { status: 409, body: { error: 'address_changed' } }, ok(changeable({ poll_after_seconds: 3 }, SEAL2, SHIP2)));
+  type(byName(h, 'city'), 'Zqmine');
+  submit(h);
+  await settle();
+  if (!/Zqother/.test(h.text())) await readsAgain(h);
+  assert.equal(formOf(h), undefined);
+  assert.match(h.text(), /Zqother/);
+  assert.deepEqual(notes(h), [ADDRESS_NOTE]);
+});
+
+test('ship-to change: the purchase went on meanwhile: the form closes and the next read says where to', async () => {
+  // Said by the write itself.
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), { status: 409, body: { error: 'ship_to_closed' } }, ok(sealed(approvalView())));
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  if (formOf(h) || shipChange(h)) await readsAgain(h);
+  assert.deepEqual([formOf(h), shipChange(h)], [undefined, undefined]);
+  // Or by a read while the form is open, or while the change is waiting to be sent again: nothing more goes.
+  for (const busyFirst of [false, true]) {
+    const h2 = await formOpen(changeable({ poll_after_seconds: 3 }), ...(busyFirst ? [{ status: 409, body: { error: 'purchase_busy' } }] : []), ok(sealed(approvalView())));
+    if (busyFirst) {
+      type(byName(h2, 'city'), 'Zqother');
+      submit(h2);
+      await settle();
+      h2.clock.t += 20000;
+    }
+    h2.listeners.visibilitychange();
+    if (!busyFirst) await readsAgain(h2).catch(() => {});
+    await settle();
+    const before = shipPosts(h2).length;
+    for (let i = 0; i < 3; i += 1) { h2.answer(ok(sealed(approvalView()))); h2.runNext(); await settle(); }
+    assert.deepEqual([formOf(h2), shipPosts(h2).length], [undefined, before], String(busyFirst));
+  }
+});
+
+test('ship-to change: an unchanged read leaves the open form and what is typed alone; a changed one keeps what is typed', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), ok(changeable({ poll_after_seconds: 3 })), ok(changeable({ poll_after_seconds: 3, quantity: 2 })));
+  type(byName(h, 'city'), 'Zqtyped');
+  const form = formOf(h);
+  await readsAgain(h);
+  assert.equal(formOf(h), form);
+  await readsAgain(h);
+  assert.equal(byName(h, 'city').value, 'Zqtyped');
+});
+
+test('ship-to change: no answer, too many tries, and a link that has ended', async () => {
+  for (const [answer, says] of [[{ lost: true }, /couldn't save that just now/], [{ status: 503, body: {} }, /couldn't save that just now/], [{ status: 429, body: {} }, /Too many tries/]]) {
+    const h = await formOpen(changeable({ poll_after_seconds: 15 }), answer);
+    type(byName(h, 'city'), 'Zqother');
+    submit(h);
+    await settle();
+    assert.match(byClass(h, 'dock')[0].textContent, says);
+    assert.equal(byName(h, 'city').value, 'Zqother');
+  }
+  const h = await formOpen(changeable(), { status: 410, body: { link_ttl_minutes: 30 } });
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.equal(formOf(h), undefined);
+  assert.equal(h.pollTimers().length, 0);
+});
+
+test('ship-to change: a read asked before the change is older than its answer, and is not drawn', async () => {
+  let late;
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }),
+    { ...ok(changeable({ poll_after_seconds: 3 })), wait: new Promise((done) => { late = done; }) }, ok(changeable({ poll_after_seconds: 3 }, SEAL2, SHIP2)));
+  h.clock.t += 20000;
+  h.listeners.visibilitychange(); // the read goes, and is answered last
+  h.clock.t += 10;
+  type(byName(h, 'city'), 'Zqother');
+  submit(h);
+  await settle();
+  assert.match(h.text(), /Zqother/);
+  late();
+  await settle();
+  assert.match(h.text(), /Zqother/);
+});
+
+test('ship-to change: not while the approval is on its way', async () => {
+  const h = await page(changeable());
+  h.answer({ ...ok(confirmedChoice()), wait: new Promise(() => {}) });
+  assert.equal(shipChange(h).disabled, false);
+  click(buttons(h, 'Approve $23.49')[0]);
+  await settle();
+  assert.equal(shipChange(h).disabled, true);
+});
+
+test('ship-to change: what was typed goes with the form, and is never what another form starts from', async () => {
+  const h = await formOpen(changeable({ poll_after_seconds: 3 }), ok(addressView(['email', 'city'])));
+  type(byName(h, 'city'), 'Zqtyped');
+  await readsAgain(h);
+  assert.deepEqual([byName(h, 'city').value, byName(h, 'email').value], ['', '']);
+});
+
+test('ship-to change: the first address form is as it was: its own phone label, its own button', async () => {
+  const h = await page(addressView(['email', 'phone']));
+  assert.match(h.text(), /Phone/);
+  assert.doesNotMatch(h.text(), /New phone|Back to your order/);
+  assert.equal(buttons(h, 'Continue').length, 1);
 });

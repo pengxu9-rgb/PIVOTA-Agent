@@ -113,6 +113,7 @@ the list, prompts, logs and PRs.
 | `ORCHESTRATED_PURCHASE_TOOL_ENABLED` (gateway, read per call) | Lists and serves `start_purchase` on the native MCP door (`/mcp`). Off: not listed, and a call is an unknown tool. The UCP door never lists it. |
 | `AGENT_PURCHASE_ORDER_READ_ENABLED` (gateway) | Lets `get_order` read the purchase back. **Required**: `start_purchase` stays dark unless this is on too, because a purchase it opened must be one the agent can poll. |
 | `AGENPAZ_ORDER_HISTORY_ENABLED=1` (gateway and backend) | Enables recent receipt lookup for eligible signed-in buyers. The gateway also requires `AGENT_PURCHASE_ORDER_READ_ENABLED`. |
+| `AGENPAS_CHAT_DELIVERY_ENABLED` (gateway and backend) | Lists and serves `add_delivery_details`: the buyer's email and address from the chat, for a purchase that is already open. In effect only while the buyer's page shows both and lets the buyer change them. See [`add_delivery_details`](#add_delivery_details). |
 | `PAYMENT_ORCHESTRATOR_ENABLED`, `AGENT_PURCHASE_LEDGER_ENABLED` (backend) | The backend's create and read doors. Off: the create answers 404, which this tool reports as an unknown outcome. |
 | Backend rail dials (`A2A_RAIL_*`, `REAP_AGENTIC_*`) | Which rail may take the purchase; see the backend router. |
 
@@ -380,6 +381,11 @@ For example, an approved partner can check a product-page URL like this one.
   as `store_timeout`, `variant_mismatch`, `price_unverified` or `checkout_disabled`.
   No purchase should start without an exact successful preview and buyer approval.
   A generic HTTP 429 cannot establish that a start failed before a write.
+- When the call named an option and the store does not confirm it (no
+  `verification_reason`, or `variant_mismatch`), `recovery` says how to go on:
+  call `prepare_purchase` without `variant_id` (and without `?variant=` in the
+  link) to list what the store sells now. An option number from a search can be
+  outdated. `read_storefront_product` says the same in `message`.
 
 HTML cart building and private browser checkout have separate settings.
 See [the browser checklist](guest-browser.md) for controlled testing.
@@ -489,7 +495,7 @@ Turn on in this order, one at a time:
 Turn off in reverse: the tool switch first, wait 30 minutes so open purchases can finish,
 then the page's form, web and the worker. Never leave the tool switch on while the page's
 form is off. A host with a cached schema can still open a purchase then, its page has no
-form, and the address cannot be added to that purchase.
+form, and only `add_delivery_details`, where it is on, can add the address to that purchase.
 
 A backend without the signed-in change answers a signed-in start without an address as not
 available, so release the backend first. These settings apply to every caller at once.
@@ -502,6 +508,43 @@ with identical retries before removing the hosted shipping switch. When that swi
 is off, the gateway rejects `collect_shipping` even on retries. If the backend stops
 accepting new attempts first, keep the gateway switches on for same-key recovery.
 Do not disable the shipping form or backend capture for in-flight buyers.
+
+### `add_delivery_details`
+
+The buyer may give their email and address in the chat or on the AgenPaz page, whichever they like, also after the
+purchase was opened without them. While `next_action.kind` is `shipping_address`, the agent sends what the buyer said:
+
+```json
+{
+  "order_id": "pp_0123456789abcdef01234567",
+  "customer_email": "buyer@example.test",
+  "shipping_address": {
+    "name": "Example Buyer", "phone": "+14155550100", "address_line1": "1 Example St",
+    "city": "Example", "state": "CA", "postal_code": "00000", "country": "US"
+  }
+}
+```
+
+Send either field alone when the purchase has the other one. The answer is the purchase, as `get_order` gives it, with
+`delivery_details`: `added`, or `already_saved` when the purchase had exactly these (the same call again is safe).
+
+- **It fills what is missing and never replaces anything.** If the buyer already entered an address on the page, or another one
+  was added before, the answer is `OPERATION_NOT_ALLOWED` / `delivery_details_already_set` and nothing changes. Only the
+  buyer changes details that are there, with "Change" on their page, until they approve.
+- **The buyer sees both before approving.** An address can be heard wrong in a chat, so the tool exists only while the page
+  shows the email and the address and has "Change" (`AGENPAS_DELIVERY_CHANGE_ENABLED`, [agenpas.md](agenpas.md#ship-to)).
+  Turn any of that off and the tool is unknown again.
+- The card, the terms, the approval and the passkey or wallet stay on the page.
+- The purchase's country was fixed by its price: another one is refused by field name. So is anything the backend finds
+  missing or wrong, always as the field and never with its value. Nothing the buyer said is logged or answered back.
+- Other refusals: `QUOTE_NOT_FOUND` / `order_not_found` (no such purchase of this buyer), `delivery_details_closed` (it does not ask any more), `purchase_ended`, `shipping_country_unsupported`,
+  `not_available`. `MERCHANT_UNAVAILABLE` / `delivery_details_unknown` means it may have been saved: send the same call again.
+
+Who may call it is who may call `start_purchase`, for the same buyer's purchases. While it is listed, the purchase tools tell the
+agent to offer both ways; while it is not, they say what they said before, and a host that may not buy is not told of it.
+
+Turn on, each its own step: "Change" on the page first, in its own order (agenpas.md); then `AGENPAS_CHAT_DELIVERY_ENABLED`
+on the backend, then here. Turn off in reverse. Hosts cache tool lists: refresh the connector afterwards.
 
 ### AgenPaz eligibility for US storefront links
 

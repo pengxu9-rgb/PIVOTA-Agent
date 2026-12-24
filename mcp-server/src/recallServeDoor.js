@@ -13,7 +13,7 @@ import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from 
 import discovery from "../../src/services/catalogDiscovery.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
-import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, isOrdinaryMiss, OPTION_FIELDS, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
+import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, failureBehind, isOrdinaryMiss, OPTION_FIELDS, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
 
 export const RECALL_AGENTS_FLAG = "RECALL_SERVE_AGENT_IDS";
 export const CONTRACT = "pivota.search_results.v1";
@@ -22,6 +22,7 @@ export const BUDGET_MS = 5000;
 export const MAX_RESULTS = 40;
 export const NOTE = "Verified prices and stock reflect a live store check. Unchecked links do not confirm availability or purchase eligibility. "
   + "Use only the buyer’s chosen option, never list order. A price_range appears only when every shown option was checked, and covers those in stock. Confirm price and stock at checkout. " + OPTION_FIELDS;
+const OWN_FAILED_NOTE = "Our own catalog could not finish this search, so its products are missing here. Try the same search again shortly. ";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const idText = (v) => (typeof v === "string" || (typeof v === "number" && Number.isFinite(v)) ? String(v).slice(0, 200) : null);
@@ -153,6 +154,9 @@ function brokerFor(extraSources, budgetMs, now) {
       { name: "own_index", kind: "stored", primary: true,
         search: async (_, { innerCall, searchRows }) => {
           const v = await innerCall;
+          // Shopify's rows stand in for our own failed search: to this source that is still the failure.
+          const failed = failureBehind(v);
+          if (failed instanceof Error) throw failed;
           if (!isList(v)) return [];
           return v.products.filter(isObj).map((p) => {
             const card = searchRows ? ucpCard(p, searchRows) : p;
@@ -180,6 +184,24 @@ function brokerFor(extraSources, budgetMs, now) {
   return broker;
 }
 
+const rankedOf = (rows) => rows.map(({ result }, i) => ({ rank: i + 1, ...result }));
+const contractOf = (ranked, market, traceId) => ({
+  contract: CONTRACT,
+  trace_id: traceId,
+  market: market || null,
+  results: ranked,
+  counts: {
+    total: ranked.length,
+    buyable: ranked.filter((r) => r.buy_status === "buyable").length,
+    link_only: ranked.filter((r) => r.buy_status !== "buyable").length,
+  },
+});
+
+function failAsBefore(failure) {
+  if (failure instanceof Error) throw failure;
+  return failure;
+}
+
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
   searchRows, projection, requirePrimary = false, getSellerProof, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
@@ -189,6 +211,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   // cannot be used on paths that skipped verification. Check after settlement
   // as the handoff itself can arrive late. Propagate the original denial.
   const primaryOnly = () => ({ served: null, innerCall: innerCall.then(value => {
+    if (failureBehind(value)) return standInAnswer(value);
     if (projection?.reader && isList(value)) {
       throw new PivotaCommerceError("CATALOG_SEARCH_TIMEOUT", { operation: "search_catalog", upstream_timeout: true });
     }
@@ -197,18 +220,28 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   // Observe a late denial on the original, independently bounded primary call.
   innerCall.catch((err) => { failure = err; });
   const ucp = Boolean(searchRows);
-  let recalled, ranked, health, page, partial;
+  // Our own search failed after the budget, and Shopify's rows were in by then: this contract's answer, from them alone.
+  const standInAnswer = (value) => {
+    try {
+      const rows = byRelevance(value[CATALOG_RESULTS_FIELD].map((item, source_position) =>
+        ({ item: { ...item, source_position }, result: linkOf(item, market) })), query);
+      if (rows.length) return { ...contractOf(rankedOf(rows), market, newTraceId()), has_more: false, retriable: true, note: OWN_FAILED_NOTE + NOTE };
+    } catch { /* the failure stands */ }
+    return failAsBefore(failureBehind(value));
+  };
+  let recalled, ranked, health, page, partial, behind;
   let moved = 0;
   try {
     if (args && !queryOnlySourcesAllowed(args, "mcp")) return { innerCall, served: null };
     const broker = brokerFor(extraSources, budgetMs, now);
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
     const status = recalled.sources[0]?.status;
-    partial = status !== "ok" || !(isList(inner) || isOrdinaryMiss(inner));
+    behind = failureBehind(inner);
+    partial = Boolean(behind) || status !== "ok" || !(isList(inner) || isOrdinaryMiss(inner));
     // The broker deadline limits supplemental work. The primary still owns
     // its decision and transport deadline. Do not retry or serve other rows.
     if (status === "timeout") return primaryOnly();
-    if (partial && (requirePrimary || !searchOutage(failure || inner?.error || inner))) {
+    if (partial && !behind && (requirePrimary || !searchOutage(failure || inner?.error || inner))) {
       return { innerCall, served: null };
     }
     // Do not rank away the primary decision or run a live shortlist for
@@ -219,7 +252,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
 
     const reader = projection?.reader;
     const finished = now();
-    const items = partial ? recalled.items.filter((item) => item.source !== "own_index" && item.source !== SERVE_SOURCE)
+    const items = partial ? recalled.items.filter((item) => item.source !== "own_index" && (behind || item.source !== SERVE_SOURCE))
       : recalled.items;
     const rows = byRelevance(items.map((item) => {
       const result = linkOf(item, market);
@@ -241,31 +274,26 @@ export async function serveRecall({ callInner, args, query, market, extraSources
         selected = rows.filter((row) => pageRows.has(row)).sort(byGroup);
       }
     }
-    ranked = selected.map(({ result }, i) => ({ rank: i + 1, ...result }));
+    ranked = rankedOf(selected);
     health = broker.health();
   } catch {
     return primaryOnly();
   }
 
   if (failure?.code === "CATALOG_SEARCH_TIMEOUT" && !ranked.length) return { innerCall, served: null };
+  // Not reachable while every item of that view has a page the broker can name. The failure, never an empty list.
+  if (behind && !ranked.length) return { innerCall: innerCall.then(() => failAsBefore(behind)), served: null };
   const traceId = newTraceId();
   const status = requirePrimary ? discovery.seedStatus(inner?.metadata)
     : inner?.metadata?.external_seed_query_timeout === true ? "timeout" : null;
   const served = {
     ...(requirePrimary && status ? { metadata: { external_seed_incomplete: true, external_seed_skip_reason:
       status === "timeout" ? "query_timeout" : status === "overloaded" ? "overloaded" : "source_unavailable" } } : {}),
-    contract: CONTRACT,
-    trace_id: traceId,
-    market: market || null,
-    results: ranked,
-    counts: {
-      total: ranked.length,
-      buyable: ranked.filter((r) => r.buy_status === "buyable").length,
-      link_only: ranked.filter((r) => r.buy_status !== "buyable").length,
-    },
+    ...contractOf(ranked, market, traceId),
     has_more: ucp
       ? page.pagination?.has_next_page === true
       : page.has_more === true || page.pagination?.has_more === true,
+    ...(behind ? { retriable: true } : {}),
     // Only UCP supplies an opaque continuation cursor and dialect warnings (e.g. an unapplied filter).
     ...(ucp && page.pagination ? { pagination: page.pagination } : {}),
     ...(ucp && page.messages ? { messages: page.messages } : {}),
@@ -276,7 +304,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     ...(!ranked.length && text(page.reply) ? { reply: page.reply } : {}),
     // Our own rows are only the brand's closest names (UCP carries this in `messages`, above).
     note: (page.note === closestName.CLOSEST_NAME_NOTE && ranked.length ? closestName.CLOSEST_NAME_NOTE + " " : "") + (
-      partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
+      behind ? OWN_FAILED_NOTE + NOTE
+      : partial ? "Primary search unavailable. Results may be incomplete. " + NOTE
       : status === "timeout" ? "Some sources timed out. Results may be incomplete. " + NOTE
       : status ? "Some sources are unavailable. Results may be incomplete. " + NOTE : NOTE),
   };

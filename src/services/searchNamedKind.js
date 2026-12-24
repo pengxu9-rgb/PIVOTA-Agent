@@ -21,7 +21,7 @@ const { identitySql, storedNameNormEnabled } = require('./canonicalSearchQuality
 const { storedFoldVerified } = require('./storedNameNormProbe');
 const { carriedWords, singular } = require('./searchNameWordsFirst');
 const { readLeftOut } = require('./searchLeftOut');
-const logger = require('../logger');
+const { createTtlCache } = require('./merchantPurchasabilityClient');
 
 const FLAG = 'SEARCH_NAMED_KIND';
 const namedKindEnabled = (env = process.env) => String(env[FLAG] || '').trim() === '1';
@@ -136,61 +136,78 @@ function orderingContract(contract, kind) {
 /**
  * The kind this search names, when today's search looks elsewhere for it or not at all; otherwise null.
  * `beautyWords`: the search uses words of beauty. Without them, only a kind that is filed under beauty counts.
+ * Throws when the database does. A search asks through rememberedKind.
  */
 async function findNamedKind({ queryText, contract, query, beautyWords = true } = {}) {
   const hard = contract?.hard_constraints;
   if (!namedKindEnabled() || !String(queryText || '').trim() || !hard || hard.brand || hard.exact_product_anchor) return null;
   if (contract.query_understanding?.hard_negatives?.non_merchandise_query === true) return null;
-  try {
-    const parts = partsOf(queryText, contract);
-    if (!parts.length || !(await namedKindReady(query))) return null;
-    const refused = isRefused(contract);
-    const known = beautyWords || !refused;
-    const { words, typed } = readLeftOut(queryText, hard);
-    const wanted = typed.filter((word) => !SMALL.has(word) && !words.includes(word));
-    // "Snorkel mask" is no face mask and "printer toner" no toner. Where the search itself knows no category, a kind of one word
-    // counts only when some product carries the words beside it too; without a word of beauty, every word of the search.
-    const mustOf = (phrase) => {
-      if (!known) return wanted;
-      if (!refused || phrase.includes(' ')) return [];
-      return (parts.find((part) => part.singles.includes(phrase))?.singles || []).filter((word) => !NON_DISTINCTIVE.has(word));
-    };
-    const usable = (found) => found.whole > 0;
-    const pairs = (await census(parts.flatMap((part) => part.pairs), query, mustOf)).filter(usable);
-    let alone = null;
-    let best = null;
-    // The kind stands first: "foundation with spf", "body wash for a gift".
-    for (const part of parts) {
-      best = pairs.filter((found) => part.pairs.includes(found.phrase) && isKind(found)).sort((a, b) => b.ends - a.ends || b.n - a.n)[0];
-      if (best) break;
-      alone ||= (await census(parts.flatMap((each) => each.singles), query, mustOf)).filter(usable);
-      // Of single words the last is the kind ("cream foundation"), and only if it ends names: "hand" is filed in one place too.
-      best = alone.filter((found) => part.singles.includes(found.phrase) && isKind(found) && found.ends >= 0.3)
-        .sort((a, b) => part.singles.lastIndexOf(b.phrase) - part.singles.lastIndexOf(a.phrase))[0];
-      if (best) break;
-    }
-    // One product that carries the whole phrase is a better answer than none.
-    const first = parts.map((part) => pairs.filter((found) => part.pairs.includes(found.phrase)).at(-1)).find(Boolean);
-    if (!best && refused) best = first || (beautyWords && parts.length === 1 && parts[0].singles.length === 1 && alone?.[0]);
-    if (!best) return null;
-    const sure = isKind(best) && best.known >= best.n * 0.3;
-    const filed = sure ? best.path : null;
-    // "Cuticle oil" has no word of beauty either, but it is the whole search, and what is named so is filed under beauty if anywhere.
-    const nothingElse = best.known > 0 && best.filed.every((row) => within(row.path, 'beauty')) && best.phrase.split(' ').length === wanted.length;
-    if (filed ? !within(filed, 'beauty') : !known && !nothingElse) return null;
-    const prefix = hard.category_path_prefix;
-    if (prefix) {
-      if (best.filed.reduce((sum, row) => sum + (within(row.path, prefix) ? row.n : 0), 0) >= Math.max(1, best.known / 2)) return null;
-      // One word never overrules the category a search has ("tan foam", "beard wash"). It adds products filed nowhere ("deodorant").
-      if (filed && !best.phrase.includes(' ')) return null;
-    }
-    const { phrase } = best;
-    return { phrase, filed, where: (bind) => namedKindWhere(phrase, bind) };
-  } catch (err) {
-    // Today's search answers as it does without this.
-    logger.warn({ err: err?.message || String(err) }, 'named kind lookup failed');
-    return null;
+  const parts = partsOf(queryText, contract);
+  if (!parts.length || !(await namedKindReady(query))) return null;
+  const refused = isRefused(contract);
+  const known = beautyWords || !refused;
+  const { words, typed } = readLeftOut(queryText, hard);
+  const wanted = typed.filter((word) => !SMALL.has(word) && !words.includes(word));
+  // "Snorkel mask" is no face mask and "printer toner" no toner. Where the search itself knows no category, a kind of one word
+  // counts only when some product carries the words beside it too; without a word of beauty, every word of the search.
+  const mustOf = (phrase) => {
+    if (!known) return wanted;
+    if (!refused || phrase.includes(' ')) return [];
+    return (parts.find((part) => part.singles.includes(phrase))?.singles || []).filter((word) => !NON_DISTINCTIVE.has(word));
+  };
+  const usable = (found) => found.whole > 0;
+  const pairs = (await census(parts.flatMap((part) => part.pairs), query, mustOf)).filter(usable);
+  let alone = null;
+  let best = null;
+  // The kind stands first: "foundation with spf", "body wash for a gift".
+  for (const part of parts) {
+    best = pairs.filter((found) => part.pairs.includes(found.phrase) && isKind(found)).sort((a, b) => b.ends - a.ends || b.n - a.n)[0];
+    if (best) break;
+    alone ||= (await census(parts.flatMap((each) => each.singles), query, mustOf)).filter(usable);
+    // Of single words the last is the kind ("cream foundation"), and only if it ends names: "hand" is filed in one place too.
+    best = alone.filter((found) => part.singles.includes(found.phrase) && isKind(found) && found.ends >= 0.3)
+      .sort((a, b) => part.singles.lastIndexOf(b.phrase) - part.singles.lastIndexOf(a.phrase))[0];
+    if (best) break;
   }
+  // One product that carries the whole phrase is a better answer than none.
+  const first = parts.map((part) => pairs.filter((found) => part.pairs.includes(found.phrase)).at(-1)).find(Boolean);
+  if (!best && refused) best = first || (beautyWords && parts.length === 1 && parts[0].singles.length === 1 && alone?.[0]);
+  if (!best) return null;
+  const sure = isKind(best) && best.known >= best.n * 0.3;
+  const filed = sure ? best.path : null;
+  // "Cuticle oil" has no word of beauty either, but it is the whole search, and what is named so is filed under beauty if anywhere.
+  const nothingElse = best.known > 0 && best.filed.every((row) => within(row.path, 'beauty')) && best.phrase.split(' ').length === wanted.length;
+  if (filed ? !within(filed, 'beauty') : !known && !nothingElse) return null;
+  const prefix = hard.category_path_prefix;
+  if (prefix) {
+    if (best.filed.reduce((sum, row) => sum + (within(row.path, prefix) ? row.n : 0), 0) >= Math.max(1, best.known / 2)) return null;
+    // One word never overrules the category a search has ("tan foam", "beard wash"). It adds products filed nowhere ("deodorant").
+    if (filed && !best.phrase.includes(' ')) return null;
+  }
+  const { phrase } = best;
+  return { phrase, filed, where: (bind) => namedKindWhere(phrase, bind) };
+}
+
+// What the lookup said is kept for five minutes, in this process, so a next page or the same search does not ask the catalog again. A
+// lookup that was given up is kept for five seconds only: the door asks in two places for one search, and would wait twice. Not
+// longer: the pages of a search are answered by different servers, and one that remembers its bad moment would differ from the others.
+const REMEMBER_MS = 5 * 60 * 1000;
+const GIVEN_UP_MS = 5000;
+const answers = createTtlCache({ maxEntries: 500 });
+
+/** What findNamedKind says, remembered; throws as it does. `limited(lookup)` runs the lookup and throws when its time is over. */
+function rememberedKind({ queryText, contract, beautyWords, query }, limited) {
+  // Everything the lookup reads. Not the market: it does not matter here, and one place of the door knows it before the other.
+  const key = JSON.stringify([queryText, beautyWords, contract?.target_domain, contract?.query_class, { ...contract?.hard_constraints, market: null },
+    contract?.query_understanding?.hard_negatives?.non_merchandise_query]);
+  let answer = answers.get(key);
+  if (!answer) {
+    answer = limited(() => findNamedKind({ queryText, contract, beautyWords, query }));
+    // Searches asked for at the same time wait for the same lookup.
+    answers.set(key, answer, REMEMBER_MS);
+    answer.catch(() => answers.set(key, answer, GIVEN_UP_MS));
+  }
+  return answer;
 }
 
 /** The WHERE of the second read: products named so, filed under beauty or nowhere. */
@@ -224,4 +241,4 @@ function namedKindFirst(products, { queryText, kind, contract } = {}) {
   return products.map((product, i) => ({ product, i, at: place(product) })).sort((a, b) => a.at - b.at || a.i - b.i).map(({ product }) => product);
 }
 
-module.exports = { FLAG, NAMED_KIND, READ_DEPTH, contractForKind, findNamedKind, namedKindEnabled, namedKindFirst, namedKindReady, orderingContract, partsOf };
+module.exports = { FLAG, NAMED_KIND, READ_DEPTH, _forgetForTest: () => answers.clear(), contractForKind, findNamedKind, namedKindEnabled, namedKindFirst, namedKindReady, orderingContract, partsOf, rememberedKind };

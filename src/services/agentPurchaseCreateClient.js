@@ -37,6 +37,7 @@ const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpa
 const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { promotionFields, productPromotionFields, cartCheckFields, CART_CHECK_HEADER, CART_CHECK_VERSION } = require('./agenpazPromotion');
+const { sanitizeFieldErrors } = require('../agenpas/shippingAddress');
 const { readBackendMarketRefusal, BACKEND_REASON: BACKEND_MARKET_REASON } = require('./marketNotSupported');
 
 const AGENT_PURCHASES_PATH = '/agent/v2/commerce/purchases';
@@ -139,6 +140,13 @@ function conflictPurchaseId(body) {
   const found = candidates.find((value) => railOf(value) !== null);
   return found || null;
 }
+
+// The chat's delivery details (pivota-backend POST .../{id}/delivery-details): every 409 that says "nothing was changed".
+const DELIVERY_REFUSALS = new Set([
+  'delivery_details_already_set', 'delivery_details_closed', 'purchase_ended', 'shipping_country_unsupported',
+]);
+const DELIVERY_SAVED = new Set(['added', 'already_saved']);
+const DELIVERY_PURCHASE_ID_RE = /^(?:pp|ap|rp|sp)_[0-9a-f]{24}$/;
 
 // The A2A rail's markets (the backend's a2a_markets.MARKETS). A country refusal's `markets` is read only when every
 // entry is one of these, once each: our own codes, never a request value.
@@ -549,7 +557,61 @@ function createAgentPurchaseCreateClient(deps = {}) {
     return { kind: KIND.unavailable, code, http_status: status };
   }
 
-  return { startPurchase, preparePurchase, createProductSelection, createBasket, hasCallerCredentials, timeoutMs };
+  /**
+   * The email and address the buyer gave in the chat, for their open purchase (docs/orchestrated-purchase-tool.md,
+   * "add_delivery_details"), with the same credentials as the create. Fills what is missing, never replaces; the same call again
+   * is safe. Outcomes: accepted {purchase, deliveryDetails} | invalid {field_errors: codes} | refused {code} (nothing was
+   * changed) | not_found | not_available (the switch) | rejected (401) | unauthenticated | unavailable {code} (not known).
+   */
+  async function addDeliveryDetails(purchaseId, buyer) {
+    if (typeof purchaseId !== 'string' || !DELIVERY_PURCHASE_ID_RE.test(purchaseId)) return { kind: 'not_found' };
+    const headers = requestHeaders();
+    if (!headers) return { kind: KIND.unauthenticated };
+    if (!baseUrl || typeof fetchImpl !== 'function') return { kind: KIND.unavailable, code: 'unconfigured' };
+    if (!isPlainObject(buyer)) return { kind: KIND.unavailable, code: 'invalid_body' };
+    const identity = await gatewayIdentityToken(gatewayIdentity);
+    if (identity) headers[GATEWAY_IDENTITY_HEADER] = identity;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let status;
+    let parsed;
+    try {
+      const res = await fetchImpl(`${baseUrl}${AGENT_PURCHASES_PATH}/${purchaseId}/delivery-details`, {
+        method: 'POST', headers, body: JSON.stringify({ buyer }), signal: controller.signal, redirect: 'error',
+      });
+      status = Number(res && res.status);
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      parsed = text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
+    } catch (err) {
+      const code = controller.signal.aborted || (err && err.name === 'AbortError') ? 'timeout' : 'transport';
+      log('warn', { outcome: KIND.unavailable, code, op: 'delivery_details' });
+      return { kind: KIND.unavailable, code };
+    } finally {
+      clearTimeout(timer);
+    }
+    const said = (kind, more = {}) => {
+      log(kind === KIND.unavailable ? 'warn' : 'info', { outcome: kind, ...(more.code ? { code: more.code } : {}), http_status: status, op: 'delivery_details' });
+      return { kind, ...more };
+    };
+    if (status === 200) {
+      const { delivery_details: saved, ...purchase } = isPlainObject(parsed) ? parsed : {};
+      return DELIVERY_SAVED.has(saved) && typeof purchase.state === 'string' && /^pp_[0-9a-f]{24}$/.test(purchase.purchase_id)
+        && (purchase.purchase_id === purchaseId || purchase.rail_purchase_id === purchaseId)
+        ? said(KIND.accepted, { purchase, deliveryDetails: saved }) : said(KIND.unavailable, { code: 'malformed' });
+    }
+    if (status === 422) {
+      const raw = isPlainObject(parsed) ? parsed.field_errors || (isPlainObject(parsed.detail) ? parsed.detail.field_errors : undefined) : undefined;
+      return said('invalid', { field_errors: sanitizeFieldErrors(raw) });
+    }
+    const reason = canonicalBackendReasonCode(status, parsed);
+    if (status === 401) return said('rejected');
+    if (status === 404 && reason === 'not_available') return said('not_available', { code: reason });
+    if (status === 404 && reason === 'purchase_not_found') return said('not_found');
+    if (status === 409 && DELIVERY_REFUSALS.has(reason)) return said(KIND.refused, { code: reason });
+    return said(KIND.unavailable, { code: reason || (Number.isFinite(status) && status >= 500 ? 'http_5xx' : `http_${status}`) });
+  }
+
+  return { startPurchase, preparePurchase, createProductSelection, createBasket, addDeliveryDetails, hasCallerCredentials, timeoutMs };
 }
 
 module.exports = {

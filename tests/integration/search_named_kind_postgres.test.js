@@ -48,7 +48,7 @@ const FLAG = 'SEARCH_NAMED_KIND';
 const STORED = 'CANONICAL_CATALOG_STORED_NAME_NORM';
 
 suite('the kind of product, by name, on real PostgreSQL', () => {
-  let db, schema, priorEnv, origin, server, calls, depths, fail, slow, useLimits;
+  let db, schema, priorEnv, origin, server, calls, depths, budgets, fail, slow, useLimit, forget;
   const held = [];
   beforeAll(async () => {
     db = new Client({ connectionString: url }); await db.connect();
@@ -63,7 +63,7 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
 
   beforeEach(async () => {
     priorEnv = { ...process.env };
-    calls = []; depths = []; fail = null; slow = null;
+    calls = []; depths = []; budgets = []; fail = null; slow = null;
     nock.disableNetConnect(); nock.enableNetConnect((host) => host.includes('127.0.0.1'));
     jest.resetModules();
     Object.assign(process.env, { DATABASE_URL: url, PIVOTA_API_BASE: 'http://upstream-disabled.test', PIVOTA_API_KEY: 'test', API_MODE: 'REAL',
@@ -74,23 +74,24 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
       PIVOT_BEAUTY_TOKEN_RELEVANCE_RANK_ENABLED: 'true', GATEWAY_DYNAMIC_BRAND_DETECT: '1', GATEWAY_CATALOG_BEAUTY_BRAND_CONTRACT: '1' });
     const rest = fixtureDbQuery(db, { sqlCalls: [], coldDictionary: false });
     const kindOf = (sql) => (sql.includes('catalog_products_identity_fold') ? 'probe' : /AS whole/.test(sql) ? 'lookup' : sql.includes('candidate_products AS') ? 'read' : null);
-    jest.doMock('../../src/db', () => ({
-      query: async (sql, params) => {
-        const kind = kindOf(sql);
-        if (kind) calls.push(kind);
-        if (kind === 'read') depths.push(params[2]);
-        if (kind && fail?.(kind, calls)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-        if (kind && slow?.(kind, calls)) await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 15000);
-          held.push(() => { clearTimeout(timer); resolve(); });
-        });
-        return kind === 'probe' || kind === 'lookup' ? db.query(sql, params) : rest(sql, params);
-      },
-    }));
+    const query = async (sql, params) => {
+      const kind = kindOf(sql);
+      if (kind) calls.push(kind);
+      if (kind === 'read') depths.push(params[2]);
+      if (kind && fail?.(kind, calls)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      const wait = kind && slow?.(kind, calls);
+      if (wait) await new Promise((resolve) => {
+        const timer = setTimeout(resolve, wait === true ? 15000 : wait);
+        held.push(() => { clearTimeout(timer); resolve(); });
+      });
+      return kind === 'probe' || kind === 'lookup' ? db.query(sql, params) : rest(sql, params);
+    };
+    jest.doMock('../../src/db', () => ({ query, queryWithBudget: (sql, params, options) => { budgets.push([kindOf(sql), options]); return query(sql, params); } }));
     const app = require('../../src/server');
-    // Without the real limits, 200 and 300 ms: a busy machine would answer as without the switch. The test of the limits sets them back.
-    useLimits = app._debug.useNamedKindLimitsForTest;
-    useLimits({ lookupMs: 30000, extraMs: 30000 });
+    // Without the real limit, one second: a busy machine would answer as without the switch. The test of the limit sets it back.
+    useLimit = app._debug.useNamedKindLimitForTest;
+    useLimit(30000);
+    forget = require('../../src/services/searchNamedKind')._forgetForTest || (() => {});
     server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
     origin = `http://127.0.0.1:${server.address().port}`;
     await require('../../src/findProductsMulti/brandDictionaryCache').refresh();
@@ -102,16 +103,22 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
     process.env = priorEnv; jest.dontMock('../../src/db'); jest.resetModules(); nock.cleanAll(); nock.enableNetConnect();
   });
   // The switch is read per call.
-  const answer = async (on, query, { limit = 50, page = 1, domain = 'beauty', stored = 'on' } = {}) => {
+  const answer = async (on, query, { limit = 50, page = 1, domain = 'beauty', stored = 'on', offset, fresh = true, count = true, callerMs } = {}) => {
     if (on) process.env[FLAG] = '1'; else delete process.env[FLAG];
     process.env[STORED] = stored;
-    calls.length = 0; depths.length = 0;
-    const res = await request(origin).post('/agent/shop/v1/invoke').send({ operation: 'find_products_multi',
-      payload: { search: { query, ...(domain ? { domain } : {}), market: 'US', page, limit } }, metadata: { source: 'public_api', market: 'US' } });
+    if (count) { calls.length = 0; depths.length = 0; }
+    // Each search on its own, unless it is a next page.
+    if (fresh) forget();
+    const res = await request(origin).post('/agent/shop/v1/invoke').set(callerMs ? { 'X-Internal-Search-Timeout-Ms': String(callerMs) } : {}).send({ operation: 'find_products_multi',
+      payload: { search: { query, ...(domain ? { domain } : {}), market: 'US', page, offset, limit } }, metadata: { source: 'public_api', market: 'US' } });
     return res;
   };
   const ids = (body) => (body.products || []).map((p) => p.product_key || p.product_ref?.product_id || p.id);
   const search = async (...args) => { const res = await answer(...args); expect(res.status).toBe(200); return ids(res.body); };
+  const heard = () => {
+    const warned = jest.spyOn(require('../../src/logger'), 'warn');
+    return () => warned.mock.calls.map((call) => call[1]).filter((text) => /named kind/.test(text));
+  };
   const strip = (body) => JSON.stringify(body, (key, value) => (/(_at|_ms|duration|latency|request_id|trace|as_of)/i.test(key) ? undefined : value));
 
   test('a kind filed elsewhere: its products come first, and what today shows is all still there', async () => {
@@ -137,6 +144,40 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
     const all = await search(true, 'hand cream');
     const pages = []; for (const page of [1, 2, 3, 4]) pages.push(...(await search(true, 'hand cream', { limit: 5, page })));
     expect(pages).toEqual(all.slice(0, 20));
+  });
+
+  test('a later page is cut from the order of the first one, on the server that answered it or another', async () => {
+    const pageOf = (on, page, more = {}) => search(on, 'hand cream', { limit: 5, page, ...more });
+    const today = [];
+    const named = [];
+    for (const page of [1, 2, 3]) { today.push(await pageOf(false, page)); named.push(await pageOf(true, page)); }
+    expect(named).not.toEqual(today);
+    // The lookup fails after the first page: it is not asked again.
+    await pageOf(true, 1);
+    fail = (kind) => kind === 'lookup';
+    expect([await pageOf(true, 2, { fresh: false }), await pageOf(true, 3, { fresh: false })]).toEqual(named.slice(1));
+    expect(calls).not.toContain('lookup');
+    // Another server answers the next page. It asks, and finds the same.
+    fail = null;
+    expect(await pageOf(true, 2)).toEqual(named[1]);
+    expect(calls).toContain('lookup');
+  });
+
+  test('one search asks the catalog once, though the door asks in two places', async () => {
+    const said = heard();
+    // Whether the lookup failed or found no kind.
+    for (const query of ['hand cream', 'serum']) {
+      fail = (kind) => query === 'hand cream' && kind === 'lookup';
+      await search(true, query, { domain: null });
+      expect([query, calls.filter((call) => call === 'lookup').length]).toEqual([query, 1]);
+    }
+    // Its second read fails in the first place: the second one answers as today, without a second read of its own.
+    const off = await search(false, 'hand cream', { domain: null });
+    expect(calls).toEqual(['read']);
+    fail = (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length % 2 === 0;
+    expect(await search(true, 'hand cream', { domain: null })).toEqual(off);
+    expect(calls.filter((call) => call !== 'probe')).toEqual(['lookup', 'read', 'read', 'read']);
+    expect(said()).toEqual(['named kind lookup given up', 'named kind read given up']);
   });
 
   test('a kind the search does not know: a normal answer in place of the refusal', async () => {
@@ -197,6 +238,7 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
   });
 
   test('a lookup or a second read that fails leaves the answer of today; so does a database without stored names', async () => {
+    const said = heard();
     const off = await search(false, 'hand cream');
     fail = (kind) => kind === 'lookup';
     expect(await search(true, 'hand cream')).toEqual(off);
@@ -205,9 +247,37 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
     const once = await search(true, 'hand cream');
     expect(calls.filter((call) => call === 'read')).toHaveLength(2);
     expect(once).toEqual(off);
+    expect(said()).toEqual(['named kind lookup given up', 'named kind read given up']);
     fail = null;
     expect(await search(true, 'hand cream', { stored: 'off' })).toEqual(await search(false, 'hand cream', { stored: 'off' }));
     expect(calls).not.toContain('lookup');
+  });
+
+  test('the log line of a search says what the kind cost it, and not what was searched for', async () => {
+    const logged = jest.spyOn(require('../../src/logger'), 'info');
+    const cost = () => logged.mock.calls.map((call) => call[0]).filter((line) => line?.operation === 'find_products_multi' && 'latency_ms' in line).at(-1);
+    await search(false, 'hand cream');
+    expect(cost()).not.toHaveProperty('fpm_named_kind');
+    slow = (kind, all) => (kind === 'lookup' ? 40 : kind === 'read' && all.filter((call) => call === 'read').length === 2 && 60);
+    await search(true, 'hand cream');
+    const { lookup_ms, read_ms, read_wait_ms, ...counts } = cost().fpm_named_kind;
+    expect(counts).toEqual({ lookups: 1, reads: 1, rows: 16, given_up: 0 });
+    expect(lookup_ms).toBeGreaterThanOrEqual(35);
+    expect(read_ms).toBeGreaterThanOrEqual(55);
+    expect(read_wait_ms).toBeLessThanOrEqual(read_ms);
+    expect(JSON.stringify(cost().fpm_named_kind)).not.toMatch(/hand|cream/i);
+    slow = null;
+    // Given up: the lookup in both places of the door, or the second read of the one that made it.
+    fail = (kind) => kind === 'lookup';
+    await search(true, 'hand cream');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 0, rows: 0, given_up: 1 });
+    fail = (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length === 2;
+    await search(true, 'hand cream');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 1, rows: 0, given_up: 1 });
+    // No kind: looked for, and nothing more was read.
+    fail = null;
+    await search(true, 'serum');
+    expect(cost().fpm_named_kind).toMatchObject({ lookups: 1, reads: 0, given_up: 0 });
   });
 
   test('a lookup or a second read that is slow is not waited for', async () => {
@@ -219,21 +289,81 @@ suite('the kind of product, by name, on real PostgreSQL', () => {
       expect(Date.now() - startedAt).toBeLessThan(10000);
       return out;
     };
-    expect(useLimits(null)).toEqual({ lookupMs: 200, extraMs: 300 });
+    expect(useLimit()).toBe(1000);
     slow = (kind) => kind === 'lookup';
     expect(await inTime(() => search(true, 'hand cream'))).toEqual(off);
     expect(calls).toContain('lookup');
+    expect(await inTime(() => search(true, 'hand cream', { limit: 5, page: 2 }))).toEqual(off.slice(5, 10));
     expect((await inTime(() => answer(true, 'makeup brush'))).body.reply).toBe('Please search for a product, brand, category, or skin concern.');
-    // The second read starts only once the lookup is through, so here the lookup may take its time. The 300 ms for both stay.
-    useLimits({ lookupMs: 30000 });
+    // The second read starts only once the lookup is through, so here it is known before the time starts.
+    slow = null;
+    useLimit(30000);
+    await search(true, 'hand cream');
+    useLimit();
     slow = (kind, all) => kind === 'read' && all.filter((call) => call === 'read').length === 2;
-    expect(await inTime(() => search(true, 'hand cream'))).toEqual(off);
-    expect(calls.filter((call) => call === 'read')).toHaveLength(2);
+    expect(await inTime(() => search(true, 'hand cream', { fresh: false }))).toEqual(off);
+    expect(calls).toEqual(['read', 'read']);
   });
 
-  test('the limits cannot be changed outside a test', () => {
+  test('one second for both statements together, which the database keeps to as well', async () => {
+    useLimit();
+    await search(true, 'serum');
+    // Today's reads are not among them.
+    const off = budgets.length;
+    await search(false, 'hand cream');
+    expect(budgets).toHaveLength(off);
+    useLimit(30000);
+    budgets = [];
+    slow = (kind) => (kind === 'lookup' ? 300 : 0);
+    await search(true, 'hand cream');
+    const [lookup, read] = budgets;
+    expect(budgets.map(([kind, options]) => [kind, options.stopOnServer])).toEqual([['lookup', true], ['read', true]]);
+    expect(lookup[1].timeoutMs).toBeLessThanOrEqual(30000);
+    expect(read[1].timeoutMs).toBeLessThanOrEqual(lookup[1].timeoutMs - 290);
+    // A search can need two lookups. When the time is over after the first, the second is not sent.
+    slow = null;
+    budgets = [];
+    await search(true, 'hand wash');
+    expect(budgets.map(([kind]) => kind)).toEqual(['lookup', 'lookup']);
+    useLimit(300);
+    slow = (kind) => (kind === 'lookup' ? 600 : 0);
+    budgets = [];
+    await search(true, 'hand wash');
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(budgets).toHaveLength(1);
+  });
+
+  test('a caller that waits only a short time: the kind gets half of it, and the lookup serves the others all the same', async () => {
+    const off = await search(false, 'hand cream');
+    budgets = [];
+    await search(true, 'hand cream', { callerMs: 20000 });
+    const [[, lookup], [, read]] = budgets;
+    expect(lookup.timeoutMs).toBeGreaterThan(20000);
+    expect(read.timeoutMs).toBeLessThanOrEqual(10000);
+    // More than two seconds: no more than the limit for everyone.
+    useLimit(5000);
+    budgets = [];
+    await search(true, 'hand cream', { callerMs: 60000 });
+    expect(budgets[1][1].timeoutMs).toBeLessThanOrEqual(5000);
+
+    // Two searches for the same words and one slow lookup: the one in a hurry is answered as without the switch, the other has the kind.
+    useLimit(30000);
+    const said = heard();
+    let done = 0;
+    slow = (kind) => (kind === 'lookup' ? 3000 : 0);
+    calls.length = 0;
+    forget();
+    const hurried = search(true, 'hand cream', { callerMs: 400, fresh: false, count: false }).then((page) => { done = done || 1; return page; });
+    const other = search(true, 'hand cream', { fresh: false, count: false }).then((page) => { done = done || 2; return page; });
+    expect(await hurried).toEqual(off);
+    expect((await other).slice(0, 12).every((id) => id.startsWith('hand_'))).toBe(true);
+    expect([done, calls.filter((call) => call === 'lookup').length]).toEqual([1, 1]);
+    expect(said()).toEqual(['named kind lookup given up']);
+  });
+
+  test('the limit cannot be changed outside a test', () => {
     process.env.NODE_ENV = 'production';
-    expect(() => useLimits({ lookupMs: 30000 })).toThrow('for tests only');
+    expect(() => useLimit(30000)).toThrow('for tests only');
   });
 
   test('an answer says nothing of the phrase, the category or the mark', async () => {

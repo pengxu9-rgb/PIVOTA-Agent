@@ -43,6 +43,12 @@
  *   pick: `door_read`), and what the store said goes to the backend, which decides what it proves. A door that says
  *   nothing sends nothing: the call is the call it was. Off, no door is asked.
  *
+ * THE CHAT (AGENT_SELECTION_CHAT_CHOICE_ENABLED, read per call; default off). An option the buyer named in the chat is on
+ *   the row as `data.chosen_in_chat` beside its suggested variant, until a pick or a quote here. On, the view says so
+ *   (`chosen_in_chat`): the page opens on that option and asks for its price at once, and reads again when the buyer comes
+ *   back to it from the chat. It never approves: that stays the buyer's one tap. A row the backend closed because the chat
+ *   opened the purchase (`data.closed_by`) says so whatever the switch says.
+ *
  * LOGS. Event, action, outcome, reason code. Never a token, a selection id, a URL or a body.
  */
 
@@ -237,7 +243,7 @@ function createSelectionRouter(deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const backend = deps.backend;
   const logger = deps.logger && typeof deps.logger.warn === 'function' ? deps.logger : null;
-  const cache = new Map(); // selection id -> {at, product, eligible}
+  const cache = new Map(); // selection id -> {at, product, eligible: Map(asked variant id -> boolean) | null}
   const currencies = createCurrencyMemo({ now }); // which product pages are priced in USD (display only)
   const reads = new Map(); // selection id -> {start, count}
   const photoUrls = new Map(); // selection id -> {at, agentId, userRef, expiresAt, urls}: what `photo` may fetch, for whom, until when
@@ -333,7 +339,8 @@ function createSelectionRouter(deps = {}) {
       // StoreUnavailable (a bot wall, a rate limit, the store down), a transport error: retryable, the row untouched.
       throw new Refusal(503, 'unavailable');
     }
-    // Which picks the catalog would price now (a hint: quote and approve decide). Unknown on any failure.
+    // Which picks the backend would quote now (a hint: quote and approve decide). Unknown on any failure, and for the
+    // options past the 100 one call may ask about: an option nobody asked about is never shown as unavailable.
     let eligible = null;
     let at = now();
     const ids = product.choices.filter((c) => c.available).map((c) => c.id).slice(0, 100);
@@ -348,7 +355,10 @@ function createSelectionRouter(deps = {}) {
     } else if (ids.length) {
       const reads = await doorReads(row, ids);
       const answer = await backend.eligibility(id, agentId, { variant_ids: ids, ...(reads ? { door_reads: reads } : {}) });
-      if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) eligible = new Set(answer.body.eligible);
+      if (answer.kind === 'ok' && Array.isArray(answer.body.eligible)) {
+        const allowed = new Set(answer.body.eligible);
+        eligible = new Map(ids.map((v) => [v, allowed.has(v)]));
+      }
     }
     const entry = { at, product, eligible };
     cache.set(id, entry);
@@ -394,7 +404,9 @@ function createSelectionRouter(deps = {}) {
     if (!pickable) photoUrls.delete(row.selection_id); // nothing left to choose: no photos either
     if (row.phase === 'started') return checkoutLink(live(row), claims);
     if (row.phase === 'starting') return { state: 'check_status', version: row.version };
-    if (row.phase === 'closed') return { state: 'closed' };
+    if (row.phase === 'closed') {
+      return { state: 'closed', ...(isPlainObject(row.data) && row.data.closed_by === 'chat' ? { closed_by: 'chat' } : {}) };
+    }
     if (Math.floor(now() / 1000) >= row.expires_at) return { state: 'expired' };
     const { product, eligible } = await storeRead(row, claims.agentId);
     const picks = isPlainObject(row.data) && Array.isArray(row.data.picks) ? row.data.picks : null;
@@ -408,13 +420,17 @@ function createSelectionRouter(deps = {}) {
     const common = {
       version: row.version, name: product.name, merchant: row.merchant_domain, model: product.model, picks,
       suggested: row.suggested_variant_id || null,
+      ...(config.chatChoiceEnabled(envOf())
+        // A quote keeps the row's other data: from then on the page's own word (the option it priced) counts.
+        ? { chosen_in_chat: Boolean(row.suggested_variant_id) && isPlainObject(row.data)
+          && row.data.chosen_in_chat === true && !row.data.quote } : {}),
       photos: canShow,
       product_photo: canShow ? photoKey(photos.product) : null,
       choices: product.choices.map(({ id, title, available, amount }) => ({
         id, title, available,
         ...(canShow && photos[id] ? { photo: photoKey(photos[id]) } : {}),
-        // "Not available through checkout" (with "View on store") when the catalog would not price it.
-        checkout: available ? (eligible ? eligible.has(id) : null) : false,
+        // "Not available through checkout" (with "View on store") when the backend would not quote it; null: unknown.
+        checkout: available ? (eligible?.get(id) ?? null) : false,
         ...(product.currency === 'USD' ? { listed_minor: amount } : {}),
       })),
     };

@@ -182,3 +182,54 @@ test('an agent id the buyer link cannot carry is refused before any row is creat
   const ok = await f.call(args, { ...session, agent_id: 'p'.repeat(128) });
   assert.match(ok.buyer_url, /#s=v1\./);
 });
+
+const CHAT = 'AGENT_SELECTION_CHAT_CHOICE_ENABLED';
+const chatOn = (t) => {
+  process.env[CHAT] = '1';
+  t.after(() => { delete process.env[CHAT]; });
+};
+
+test('the option from the chat: with the switch off nothing is sent, answered or listed differently', async t => {
+  const { call, state, surface } = await fixture(t, { answer: [200, row()] });
+  const picker = await import('../mcp-server/src/productSelectionTool.js');
+  const out = await call({ ...args, variant_id: '101' });
+  assert.equal('chosen_in_chat' in state.calls[0].body, false);
+  assert.equal('option_from_chat' in out, false);
+  const listed = surface.tools.find((tool) => tool.name === 'create_product_selection');
+  assert.deepEqual(listed, picker.PRODUCT_SELECTION_TOOL);
+});
+
+test('the option from the chat: only a variant_id the agent names is the buyer\'s word, never the shared link\'s own', async t => {
+  const { call, state } = await fixture(t, { answer: [200, row({ suggested_variant_id: '101' })] });
+  chatOn(t);
+  const told = await call({ ...args, variant_id: '101' });
+  assert.deepEqual([state.calls[0].body.suggested_variant_id, state.calls[0].body.chosen_in_chat], ['101', true]);
+  assert.equal(told.option_from_chat, 'set');
+  assert.ok(told.buyer_url);
+  const linked = await call(args);
+  assert.equal(state.calls[1].body.suggested_variant_id, '101');
+  assert.equal('chosen_in_chat' in state.calls[1].body, false);
+  assert.equal('option_from_chat' in linked, false);
+});
+
+test('the option from the chat: an approved, closed or unmoved page is never called changed', async t => {
+  const { call, state } = await fixture(t);
+  chatOn(t);
+  for (const over of [{ suggested_variant_id: '102' }, { suggested_variant_id: null }, { status: 'starting', phase: 'starting' },
+    { status: 'started', phase: 'started', purchase_id: 'ap_' + '1'.repeat(24) }, { status: 'closed', phase: 'closed' }]) {
+    state.answer = [200, row(over)];
+    assert.equal((await call({ ...args, variant_id: '101' })).option_from_chat, 'not_changed', JSON.stringify(over));
+  }
+});
+
+test('the option from the chat: the tool says how, in the listing only while the switch is on, within what hosts read', async t => {
+  const { surface } = await fixture(t);
+  const picker = await import('../mcp-server/src/productSelectionTool.js');
+  chatOn(t);
+  const listed = surface.tools.find((tool) => tool.name === 'create_product_selection');
+  assert.equal(listed.description, picker.PRODUCT_SELECTION_TOOL.description + picker.CHAT_CHOICE_SENTENCE);
+  assert.match(listed.description, /even after they have the link, call again with the same client_reference/);
+  assert.ok(listed.description.length <= 1024, String(listed.description.length));
+  assert.match(listed.inputSchema.properties.variant_id.description, /named in the chat/);
+  assert.equal(listed.inputSchema.properties.variant_id.pattern, picker.PRODUCT_SELECTION_TOOL.inputSchema.properties.variant_id.pattern);
+});

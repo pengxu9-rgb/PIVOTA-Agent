@@ -33,6 +33,10 @@
 //     filter, and both limits are checked again on every option of its answer. An option outside them, or without a price to
 //     compare, is not offered: the item names it with the reason (`options_outside_limits`), and an item with none left
 //     is dropped. A store, a category, another currency or a price written in the query still keeps the search here;
+//   - a search of ours that ends in an error gives that error, and the catalog's answer is dropped, unless
+//     SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1 (default unset). Then, when our search ran out of time
+//     (timedOut) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
+//     No item, or not in yet: the original error, at the same moment. Every other error is untouched;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
 //     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
@@ -67,6 +71,9 @@ import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
+import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
+import { ranOutOfTime } from "./catalogPrimaryDecision.js";
+import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
 const { scrubQuery, hasProductWords } = catalogSearchQuery;
 
@@ -78,6 +85,7 @@ export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
 // Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
 export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
+export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
 export const SERVE_MAX_ITEMS = 10;
 export const SERVE_SEARCH_LIMIT = 10;
 export const SERVE_MAX_VARIANTS = 20;
@@ -96,6 +104,8 @@ export const HOW_TO_BUY = "Shopify Global Catalog results are informational. Thi
 export const LEFT_OUT = "options_outside_limits names options that do not fit the price or stock asked for, with the reason. "
   + "Tell the buyer when one of them is what they asked for. Do not present another option as it.";
 export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
+export const OWN_SEARCH_UNFINISHED = `Our own catalog could not finish this search, so its products are missing here. That does not mean it has none. `
+  + `Try the same search again shortly. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 const DEFAULT_MARKET = "US";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
@@ -555,6 +565,35 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
     appended: kept.length, duplicates, listed };
 }
 
+// --- our own search did not finish -----------------------------------------------------------------------------------
+
+const unfinished = new WeakMap(); // an answer that stands in for a failed search of ours -> that failure
+
+/** The failure an answer of this view stands in for (the original error, or the original answer); undefined otherwise. */
+export const failureBehind = (value) => (isObj(value) ? unfinished.get(value) : undefined);
+
+/**
+ * Did our own search fail because the product lookup ran out of time? Only CATALOG_SEARCH_TIMEOUT says so. Not
+ * CATALOG_BUSY: the backend answers it when it could not look up the caller's access, the gateway when a source is
+ * overloaded, and here the two look the same. Not MERCHANT_UNAVAILABLE, also when our request ran into its deadline:
+ * the backend said nothing, so access is not confirmed. No other source answers for either
+ * (docs/catalog-access-and-hosted-search.md, "Failure diagnosis").
+ */
+export function timedOut(failure) {
+  return failure instanceof PivotaCommerceError ? failure.code === "CATALOG_SEARCH_TIMEOUT"
+    : !(failure instanceof Error) && ranOutOfTime(failure);
+}
+
+/** The page that stands in for our own when it could not be read: no rows, no total, no page count, and says why. */
+function failedPage(dialect) {
+  if (dialect === "ucp") return {
+    ucp: { version: UCP_RESPONSE_VERSION, status: "success" }, products: [],
+    messages: [{ type: "warning", code: "products.search_incomplete", path: "$.products", content: OWN_SEARCH_UNFINISHED, content_type: "plain" }],
+  };
+  return { status: "success", success: true, products: [], message: OWN_SEARCH_UNFINISHED, retriable: true,
+    metadata: { partial: true, external_seed_incomplete: true, external_seed_skip_reason: "query_timeout" } };
+}
+
 // --- the serve step ------------------------------------------------------------------------------------------------
 
 const ERROR_REASONS = Object.freeze({
@@ -686,14 +725,41 @@ export function createGlobalCatalogServe({
     return Promise.race([pending, late]).finally(() => clearTimeout(timer));
   }
 
+  const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market,
+    currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
+  const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
+  const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
+
+  /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
+  function standIn(failure, r, p, options) {
+    const items = r.reason === "ok" && mayServe(p) ? itemsOf(r, p) : [];
+    const merged = withCatalogItems(failedPage(p.dialect), items, options);
+    line(p, { reason: "own_search_failed", catalog_items: items.length, appended: merged.appended,
+      duplicates: merged.duplicates, latency_ms: r.latencyMs });
+    if (!merged.appended) return null;
+    unfinished.set(merged.value, failure);
+    return merged.value;
+  }
+
+  /** The same for a failure that was thrown. It waits for nothing: the catalog's answer is in already, or it is not used. */
+  async function besideError(error, p, pending, options) {
+    try {
+      if (!mayStandIn(error)) return null;
+      return standIn(error, await Promise.race([pending, Promise.resolve({ reason: "not_in_yet", latencyMs: null })]), p, options);
+    } catch {
+      return null;
+    }
+  }
+
   /** The inner answer with the catalog items beside its products (a new object), or the inner answer itself. Never throws. */
   async function finish(value, p, pending, options) {
     let r;
     try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
+      if (mayStandIn(value)) return standIn(value, r, p, options) || value;
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
-      if (!serveAgentIds(envOf()).has(p.agentId) || queryWithheld?.()) return value;
-      const items = catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market, currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
+      if (!mayServe(p)) return value;
+      const items = itemsOf(r, p);
       const merged = withCatalogItems(value, items, options);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
@@ -709,7 +775,7 @@ export function createGlobalCatalogServe({
 
   function stateForTest() { return { inFlight, failures, openUntilMs }; }
 
-  return { plan, start, finish, stateForTest };
+  return { plan, start, finish, besideError, stateForTest };
 }
 
 let defaultServe = null;
@@ -723,7 +789,8 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
 
 /**
  * The door view: a view of a door's tool surface that serves the catalog to listed agents (see the header). For
- * every other call it calls the inner surface and returns its answer as it is; an inner failure is rethrown untouched.
+ * every other call it calls the inner surface and returns its answer as it is; an inner failure is rethrown untouched,
+ * except as BESIDE_FAILED_FLAG allows.
  *
  * @param {object} surface  a door's tool surface ({ tools, callTool, ... })
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
@@ -764,8 +831,16 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
       }
       if (!p) return surface.callTool(toolName, toolArgs, ...rest);
       const pending = step.start(p);
-      const value = await surface.callTool(toolName, toolArgs, ...rest);
-      return step.finish(value, p, pending, { deferDedupe: rest[1]?.searchRows instanceof WeakMap });
+      const options = { deferDedupe: rest[1]?.searchRows instanceof WeakMap };
+      let value;
+      try {
+        value = await surface.callTool(toolName, toolArgs, ...rest);
+      } catch (error) {
+        const instead = typeof step.besideError === "function" ? await step.besideError(error, p, pending, options) : null;
+        if (!instead) throw error;
+        return instead;
+      }
+      return step.finish(value, p, pending, options);
     },
   });
   return Object.freeze(view);

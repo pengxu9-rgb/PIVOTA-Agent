@@ -818,7 +818,7 @@ async function fetchCandidatesViaAgentSearch({
     try {
       const resp = await axios.get(`${baseUrl}/agent/v1/products/search`, {
         params,
-        headers: buildUpstreamHeaders({ pivotaApiKey, checkoutToken }),
+        headers: { ...buildUpstreamHeaders({ pivotaApiKey, checkoutToken }), 'X-Internal-Search-Timeout-Ms': String(safeTimeout) },
         timeout: safeTimeout,
         validateStatus: () => true,
       });

@@ -707,15 +707,20 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
   // The shared marked-price parser prevents budgeted requests from leaving
   // for a query-only source. Pin its imports and audit it for sinks too.
-  assert.deepEqual(specs, ['../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js', '../../src/services/catalogSearchQuery.js',
-    './catalogOptionProof.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js']);
+  // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
+  assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
+    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
+    './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+  const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
+    .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+  assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
   const proof = fs.readFileSync(path.join(ROOT, 'mcp-server/src/catalogOptionProof.js'), 'utf8');
   const matcher = fs.readFileSync(path.join(ROOT, 'src/services/catalogOptionEvidence.js'), 'utf8');
   assert.match(proof, /^import evidence from "\.\.\/\.\.\/src\/services\/catalogOptionEvidence\.js";/);
   assert.doesNotMatch(proof.slice(proof.indexOf('\n')) + matcher, /\b(?:require\(|import\s|import\()/);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher), false);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');

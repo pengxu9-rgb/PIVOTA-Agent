@@ -33,7 +33,7 @@ None of these settings enrolls a new agent. The two gateway settings use separat
 | `CATALOG_ACCESS_DENIED` | The upstream operation returned 401 or 403, including an older response wrapped as a successful empty result. | Verify the environment, service binding, active backend registration and allowed scope. A buyer reconnect cannot repair the service credential. |
 | `CATALOG_AUTH_UNAVAILABLE` | Credential lookup failed without a known transient cause. | Inspect lookup health. Do not retry or show supplemental cards. |
 | `CATALOG_BUSY` | A credential lookup failed again after one backend retry and returned the explicit `CATALOG_BUSY` code. | The caller can retry later. REST signals a one-second delay. Do not show other sources. |
-| `CATALOG_SEARCH_TIMEOUT` | A product lookup ran out of time. | Check external retrieval time and source counters. An empty timed-out result is retryable, including after the final product filter. REST returns 504. |
+| `CATALOG_SEARCH_TIMEOUT` | A product lookup ran out of time. | Check external retrieval time and source counters. An empty timed-out result is retryable, including after the final product filter. REST returns 504. With `SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1` a listed agent gets the Shopify results already fetched beside it, marked as incomplete. |
 | Partial answer | At least one source timed out. | Count only the results returned. Keep the incomplete answer out of shared search caches. |
 | Successful empty result | The search produced no candidates. | Inspect platform coverage, query routing and ranking independently of credentials. |
 

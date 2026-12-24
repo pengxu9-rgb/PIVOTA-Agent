@@ -262,6 +262,11 @@ function readPastedLink(args, prepare, market, hosted = false) {
     slashed: url !== link.product_url && !link.shopify_only ? link.product_url : null };
 }
 
+/** Whether naming no option may help after this refusal of a named one: the store lists what it sells now. */
+export function listsOptionsWithout(code, why) {
+  return expanded() && code === "row_variant_unverified" && (!why || why === "variant_mismatch");
+}
+
 /** Whether this product link has a market or collection prefix that the product's own address does not have. */
 export function hasLinkPrefix(url) {
   const path = expanded() && /^https:\/\/[^/]+(\/.*)$/i.exec(url)?.[1];
@@ -415,6 +420,7 @@ export async function preparePurchase(args, client, hosted = false) {
       ? "checkout_unverified" : result.verification_reason;
     if (reason) throw new PivotaCommerceError("OPERATION_NOT_ALLOWED", {
       op: PREPARE_PURCHASE, reason, ...(why ? { verification_reason: why } : {}),
+      ...(Object.hasOwn(selector, "variant_id") && listsOptionsWithout(reason, why) ? { ask_without_option: true } : {}),
     });
     throw unavailable();
   }

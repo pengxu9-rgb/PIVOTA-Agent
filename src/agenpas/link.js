@@ -102,7 +102,7 @@ function createAgenpasLinkMinter({ env } = {}) {
     },
     ttlMinutes: () => config.linkTtlMinutes(envOf()),
     servesRail: (rail) => servesRail(rail, envOf()),
-    buyerCancelEnabled: () => config.buyerCancel(envOf()),
+    chatDeliveryEnabled: () => config.chatDelivery(envOf()),
     consentEnabled: () => {
       try {
         return config.consentEnabled(envOf());
