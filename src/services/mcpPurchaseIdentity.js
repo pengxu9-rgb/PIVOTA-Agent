@@ -4,7 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { HOSTED_PREPARE_TOOL } = require('./purchaseLinkSchemas');
-const { LIMIT, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
+const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox } = require('../config/platform');
@@ -113,8 +113,8 @@ function withPurchaseIdentity(context, run, env = process.env) {
     return credentials.run({ headers: {}, catalogAgentId }, () => run(session));
   }
   const history = name === 'list_recent_orders';
-  if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'].includes(name)) ||
-      (name === 'get_order' && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
+  if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'add_delivery_details', 'get_order'].includes(name)) ||
+      (['get_order', 'add_delivery_details'].includes(name) && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
       // `collect_shipping` is the tool's to accept or refuse (its own dial): no credential is chosen by it.
       (name === 'start_purchase' && (!args?.product_url || ['merchant_id', 'product_id', 'payment_preference']
         .some(field => Object.hasOwn(args, field))))) return ordinary();
@@ -173,6 +173,8 @@ function hostedPreviewResult(out, context, env = process.env) {
   if (!guidance) return out;
   Object.assign(outcome, guidance);
   outcome.recovery += previewGuidance(guidance);
+  // The tool says this only when naming no option can help (purchaseLink.js listsOptionsWithout).
+  if (typeof error.recovery === 'string' && error.recovery.endsWith(LIST_OPTIONS_AGAIN)) outcome.recovery += ` ${LIST_OPTIONS_AGAIN}`;
   if (result._meta?.sandbox === true) outcome.sandbox = true;
   const projected = {
     content: [{ type: 'text', text: JSON.stringify(outcome) }], structuredContent: outcome,
@@ -195,7 +197,7 @@ function projectSession(out, context, env) {
       tools.some(t => t.name === 'start_purchase' && t.inputSchema?.oneOf && t.inputSchema?.properties?.product_url)) {
     return purchaseClientTools(out, context, env);
   }
-  const filtered = tools.filter(tool => !['prepare_purchase', 'start_purchase'].includes(tool.name)
+  const filtered = tools.filter(tool => !['prepare_purchase', 'start_purchase', 'add_delivery_details'].includes(tool.name)
     && (granted || tool.name !== 'read_storefront_product'));
   if (filtered.length === tools.length) return out;
   return { ...out, body: { ...out.body, result: { ...out.body.result, tools: filtered } } };
@@ -210,9 +212,14 @@ function projectSession(out, context, env) {
 const FORM_NOTE = 'Set collect_shipping to true so the buyer enters their email and US address there. Then omit customer_email ' +
   'and shipping_address and do not ask for them in chat. If they already gave both in chat, send both instead. ' +
   'Keep the same choice on retries. ';
-const formFields = ({ customer_email: email, shipping_address: address }) => ({
+// While the listing has add_delivery_details (the chat may add them later too), both ways are offered as equals.
+const BOTH_WAYS_NOTE = 'The buyer gives their email and US address in chat or on AgenPaz: offer both. In chat: send both here. ' +
+  'On AgenPaz: Set collect_shipping to true and omit both. If they then give them in chat, use add_delivery_details. ' +
+  'Keep the same choice on retries. ';
+const formFields = ({ customer_email: email, shipping_address: address }, bothWays) => ({
   collect_shipping: { type: 'boolean',
-    description: 'Set to true so the buyer enters their email and US delivery address on AgenPaz. Then omit customer_email and shipping_address.' },
+    description: (bothWays ? 'Set to true if the buyer would rather enter' : 'Set to true so the buyer enters')
+      + ' their email and US delivery address on AgenPaz. Then omit customer_email and shipping_address.' },
   customer_email: { ...email, description: 'Omit with collect_shipping. Otherwise required unless the verified credential provides it.' },
   shipping_address: { ...address, description: 'Omit with collect_shipping. Otherwise the full US address the buyer already gave in this chat.' },
 });
@@ -224,6 +231,7 @@ function purchaseClientTools(out, context, env = process.env) {
   const client = nativePurchaseClient(context, env);
   const legacy = client === legacyClientId(env);
   const result = out?.body?.result;
+  const bothWays = Array.isArray(result?.tools) && result.tools.some(t => t.name === 'add_delivery_details');
   if (!client || (!legacy && !purchaseBindings(env).has(client)) ||
       !Array.isArray(result?.tools) || !result.tools.some(t => t.name === 'prepare_purchase')) return out;
   const tools = result.tools.map(tool => {
@@ -235,14 +243,14 @@ function purchaseClientTools(out, context, env = process.env) {
     const schema = tool.inputSchema;
     if (!schema?.oneOf || !schema.properties?.product_url) return tool;
     const { merchant_id, product_id, payment_preference, collect_shipping: form, ...listed } = schema.properties;
-    const fields = form ? { ...listed, ...formFields(listed) } : listed;
+    const fields = form ? { ...listed, ...formFields(listed, bothWays) } : listed;
     const address = fields.shipping_address;
     return {
       ...tool,
       annotations: legacy ? tool.annotations : { ...tool.annotations, readOnlyHint: false, destructiveHint: true },
       description: 'Start one US purchase after prepare_purchase and explicit buyer approval of the item and price. ' +
         'Use the same URL, variant and quantity. Copy consent_version unchanged. Only the buyer accepts terms and pays on AgenPaz. ' +
-        (form ? FORM_NOTE : '') +
+        (form ? (bothWays ? BOTH_WAYS_NOTE : FORM_NOTE) : '') +
         'Use a new idempotency_key only for a different purchase the buyer asked for, never while an earlier purchase of the item is open or its outcome is unknown. Retry a purchase with its own key and identical arguments. ' +
         'Give the buyer the complete agenpas_url verbatim, including its fragment. If pending, poll get_order using order_id. ' +
         'If reconciliation_required is true or retry_allowed is false, only poll get_order.' +

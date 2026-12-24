@@ -132,6 +132,9 @@
     addressMessage: null,
     addressMessageEl: null,
     addressBusy: false,
+    // "Change" beside the address (AGENPAS_DELIVERY_CHANGE_ENABLED): the form is open. { seal, before }: the address it was
+    // opened beside, and what its fields held then. What is typed is in `address`, as for the form above.
+    shipForm: null,
     // Shown above the terms when an address submit was sent back to them (409 consent_required).
     addressConsentNote: null,
     // Sent back to the terms: the form is not drawn again until the buyer accepts them on this page. A second send-back
@@ -882,8 +885,9 @@
   }
 
   // "Ship to": the name and address the API sends for an approval, each value in its own element (nothing is joined), as
-  // text only. Null when the API sends none: the API then offers no approval (screen `address_unavailable`).
-  function shipToBlock(view) {
+  // text only. Null when the API sends none: the API then offers no approval (screen `address_unavailable`). The buyer's email is
+  // under the name, when the API sends it. `change`: with "Change", for the two of them, while the API says they may be corrected.
+  function shipToBlock(view, change) {
     var a = view.ship_to;
     if (!a) return null;
     var value = el('dd', 'ship-to');
@@ -896,10 +900,12 @@
         line = line || value.appendChild(el('span', 'ship-to-line'));
         line.appendChild(el('bdi', 'ship-to-part', a[name]));
       });
+      // Under the name: on a phone the end of the address can be below the first screen, and the email is what goes wrong.
+      if (view.ship_to_email && names[0] === 'first_name') append(value, append(el('span', 'ship-to-line'), el('bdi', 'ship-to-part', view.ship_to_email)));
     });
     var rows = el('dl', 'rows');
-    var row = el('div', 'row');
-    append(row, el('dt', null, 'Ship to'), value);
+    var row = el('div', change && view.ship_to_change ? 'row card-row' : 'row');
+    append(row, el('dt', null, 'Ship to'), value, change && view.ship_to_change ? shipChangeButton(view) : null);
     ui.shipToDrawn = sealOf(view);
     ui.shipRow = row;
     return append(rows, row);
@@ -922,8 +928,8 @@
 
   // A write was refused because the purchase's address is not the one that was drawn: said beside the next address, and only
   // there. `drawn`: what was on the page. `seal`: the address it is said beside, once that has been read.
-  function addressChanged() {
-    ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: ui.shipToDrawn, seal: null };
+  function addressChanged(drawn) {
+    ui.addressNote = { screen: ui.view ? ui.view.screen : null, drawn: drawn || ui.shipToDrawn, seal: null };
     ui.cardPickerOpen = false; // the address to check is on the page behind the list
     ui.cardPostAt = Date.now(); // a read asked before this is older than what the write saw
   }
@@ -1212,7 +1218,7 @@
       append(card, append(rows, row));
       ui.payRow = row;
     }
-    append(card, shipToBlock(view));
+    append(card, shipToBlock(view, true));
     if (!pressable) append(card, addressSays());
     if (choice.confirmed) {
       var prep = el('div', 'waiting');
@@ -1754,7 +1760,9 @@
     var id = 'agenpas-' + field;
     // One box per field, its label inside; `field-<name>` sets how wide it sits in a row.
     var wrap = el('div', 'field field-' + field + (ui.addressErrors[field] ? ' field-bad' : ''));
-    var label = el('label', 'field-label', addedLabel ? meta.label + ' (optional)' : meta.label);
+    // The phone is never shown on this page: left empty, the one the store has already stays.
+    var name = ui.shipForm && field === 'phone' ? 'New phone' : meta.label;
+    var label = el('label', 'field-label', addedLabel ? name + ' (optional)' : name);
     label.setAttribute('for', id);
     var input;
     if (meta.options) {
@@ -1816,6 +1824,26 @@
     return wrap;
   }
 
+  /** The fields and their button. `note`: said above it. */
+  function addressForm(fields, added, country, label, note, send) {
+    var form = el('form', 'address-form');
+    form.setAttribute('novalidate', 'novalidate');
+    fields.forEach(function (f) { form.appendChild(addressInput(f, added, country)); });
+    append(form, note);
+    var submit = el('button', 'btn btn-primary', ui.addressBusy ? 'Saving…' : label);
+    submit.type = 'submit';
+    if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
+    var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
+    if (msg) msg.className = 'field-error form-error';
+    ui.addressMessageEl = msg;
+    form.appendChild(dock(busy(submit, ui.addressBusy), null, [msg]));
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      send();
+    });
+    return form;
+  }
+
   function addressCard(view) {
     if (ui.addressClosed) {
       return noticeCard("We can't take your address here any more", 'Go back to the chat.');
@@ -1847,28 +1875,10 @@
     var card = el('section', 'card step');
     append(card, el('h1', null, 'Where should we send it?'),
       el('p', 'muted', 'Your address goes to ' + merchantName(view) + ' so they can ship your order.'));
-    var form = el('form', 'address-form');
-    form.setAttribute('novalidate', 'novalidate');
-    var country = marketOf(view);
-    fields.forEach(function (f) { form.appendChild(addressInput(f, added, country)); });
     // Sent back to the terms (409 consent_required): said here too until the next read shows them.
-    if (ui.addressConsentNote) {
-      var sentBack = el('p', 'fine', ui.addressConsentNote);
-      sentBack.setAttribute('role', 'status');
-      form.appendChild(sentBack);
-    }
-    var submit = el('button', 'btn btn-primary', ui.addressBusy ? 'Saving…' : 'Continue');
-    submit.type = 'submit';
-    if (ui.addressBusy) submit.setAttribute('disabled', 'disabled');
-    var msg = ui.addressMessage ? alertLine(ui.addressMessage) : null;
-    if (msg) msg.className = 'field-error form-error';
-    ui.addressMessageEl = msg;
-    form.appendChild(dock(busy(submit, ui.addressBusy), null, [msg]));
-    form.addEventListener('submit', function (ev) {
-      ev.preventDefault();
-      submitAddress(view, fields, added);
-    });
-    card.appendChild(form);
+    var sentBack = ui.addressConsentNote ? el('p', 'fine', ui.addressConsentNote) : null;
+    if (sentBack) sentBack.setAttribute('role', 'status');
+    card.appendChild(addressForm(fields, added, marketOf(view), 'Continue', sentBack, function () { submitAddress(view, fields, added); }));
     return assurance(view, card);
   }
 
@@ -1877,21 +1887,28 @@
     ui.addressFocus = fields.filter(function (f) { return ui.addressErrors[f]; })[0] || null;
   }
 
-  function submitAddress(view, fields, added) {
-    if (ui.addressBusy) return;
-    var errors = checkAddress(fields, ui.address, added, marketOf(view));
+  /** What the form sends, or null when a field is wrong (it is then drawn with what to correct). */
+  function filledIn(fields, added, country) {
+    var errors = checkAddress(fields, ui.address, added, country);
     ui.addressErrors = errors;
     ui.addressMessage = Object.keys(errors).length ? 'Please check the highlighted fields.' : null;
     if (Object.keys(errors).length) {
       focusFirstError(fields);
       render();
-      return;
+      return null;
     }
     var body = {};
     fields.forEach(function (f) {
       var v = String(ui.address[f] || '').trim();
       if (v) body[f] = v;
     });
+    return body;
+  }
+
+  function submitAddress(view, fields, added) {
+    if (ui.addressBusy) return;
+    var body = filledIn(fields, added, marketOf(view));
+    if (!body) return;
     ui.addressBusy = true;
     render();
     fetch('/agenpas/api/p/' + match[1] + '/shipping-address', {
@@ -1979,6 +1996,129 @@
     }).catch(function () {
       ui.addressBusy = false;
       ui.addressMessage = "We couldn't save your address just now. Please try again in a moment.";
+      render();
+    });
+  }
+
+  // ---- "Change" beside the address, before the approval (AGENPAS_DELIVERY_CHANGE_ENABLED) --------------------------
+  //
+  // The same fields, holding what the page shows, and one button. Nothing was typed over: that button is the way back, and
+  // nothing is sent; the link at the top is the way back that keeps the address as it was. The change goes with the seal of the
+  // address the form was opened beside, so it never replaces one the buyer has not seen.
+  var SHIP_FORM_FIELDS = { email: 'email', first_name: 'firstName', last_name: 'lastName', line1: 'addressLine1', line2: 'addressLine2',
+    city: 'city', region: 'region', postal_code: 'postalCode' };
+  var SHIP_FORM_OPTIONAL = ['phone', 'region', 'postalCode'];
+  var SHIP_FORM_RETRIES = 2;
+  var SHIP_FORM_RETRY_MS = 1500;
+
+  function shipChangeButton(view) {
+    var change = el('button', 'btn-change', 'Change');
+    change.type = 'button';
+    change.setAttribute('aria-label', 'Change address and email');
+    change.disabled = ui.cardBusy || Boolean(ui.consent && ui.consent.posting);
+    change.addEventListener('click', function () {
+      var shown = Object.assign({ email: view.ship_to_email }, view.ship_to);
+      var before = {};
+      Object.keys(SHIP_FORM_FIELDS).forEach(function (k) {
+        // One with a letter the page could not draw is typed again, never sent back as the sign that stands for it.
+        if (typeof shown[k] === 'string' && shown[k].indexOf('\uFFFD') < 0) before[SHIP_FORM_FIELDS[k]] = shown[k];
+      });
+      ui.shipForm = { seal: ui.shipToDrawn, before: before };
+      ui.address = Object.assign({}, before);
+      ui.addressErrors = {};
+      ui.addressMessage = null;
+      ui.addressNote = null;
+      ui.cardMessage = null;
+      render();
+      toFirstScreen();
+    });
+    return change;
+  }
+
+  function closeShipForm() {
+    ui.shipForm = null;
+    ui.address = {};
+    ui.addressErrors = {};
+    ui.addressMessage = null;
+    ui.addressBusy = false;
+  }
+
+  function shipFormCard(view) {
+    var card = el('section', 'card step');
+    var back = el('button', 'saved-card-open', 'Back to your order');
+    back.type = 'button';
+    back.disabled = ui.addressBusy;
+    back.addEventListener('click', function () { closeShipForm(); render(); toFirstScreen(); });
+    append(card, back, el('h1', null, 'Where should we send it?'));
+    card.appendChild(addressForm(ADDRESS_ORDER, SHIP_FORM_OPTIONAL, view.ship_to_change.country, 'Save', null, function () { submitShipForm(view); }));
+    return card;
+  }
+
+  function submitShipForm(view) {
+    if (ui.addressBusy) return;
+    var form = ui.shipForm;
+    var body = filledIn(ADDRESS_ORDER, SHIP_FORM_OPTIONAL, view.ship_to_change.country);
+    if (!body) return;
+    if (ADDRESS_ORDER.every(function (f) { return f === 'country' || (body[f] || '') === (form.before[f] || ''); })) {
+      closeShipForm();
+      render();
+      toFirstScreen();
+      return;
+    }
+    ui.addressBusy = true;
+    render();
+    sendShipForm(form, body, SHIP_FORM_RETRIES);
+  }
+
+  function sendShipForm(form, body, left) {
+    if (ui.stopped || ui.shipForm !== form) return; // a read showed that the purchase went on meanwhile
+    ui.cardPostAt = Date.now();
+    fetch('/agenpas/api/p/' + match[1] + '/ship-to', {
+      method: 'POST',
+      headers: writeHeaders(form.seal),
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      credentials: cookieMode(),
+      referrerPolicy: 'no-referrer',
+    }).then(function (res) {
+      return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
+    }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
+      if (ui.stopped || ui.shipForm !== form) return;
+      if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
+        closeShipForm();
+        ui.cardPostAt = Date.now(); // a read already on its way is older than this answer
+        ui.view = r.body;
+        ui.lastJson = viewKey(r.body);
+        render();
+        toFirstScreen();
+        if (r.body.terminal) { stop(); forgetToken(); return; }
+        schedule(r.body.poll_after_seconds);
+        return;
+      }
+      if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
+      var refusal = r.status === 409 && r.body ? r.body.error : null;
+      if (refusal === 'purchase_busy' && left > 0) {
+        // The worker is looking at the purchase this very moment: the same again, shortly.
+        setTimeout(function () { sendShipForm(form, body, left - 1); }, SHIP_FORM_RETRY_MS);
+        return;
+      }
+      ui.addressBusy = false;
+      if (refusal === 'address_changed') {
+        // Changed in another tab: that one is drawn, for the buyer to check.
+        closeShipForm();
+        addressChanged(form.seal);
+        pollNow();
+      } else if (r.status === 409 && refusal !== 'purchase_busy') {
+        closeShipForm(); // the purchase moved on: the next read says where to
+        pollNow();
+      } else if (r.status === 422) {
+        ui.addressErrors = (r.body && r.body.field_errors) || {};
+        ui.addressMessage = Object.keys(ui.addressErrors).length ? 'Please check the highlighted fields.' : 'Check your address, then try again.';
+        focusFirstError(ADDRESS_ORDER);
+      } else {
+        ui.addressMessage = r.status === 429 ? 'Too many tries. Wait a minute, then try again.'
+          : "We couldn't save that just now. Please try again in a moment.";
+      }
       render();
     });
   }
@@ -2308,6 +2448,10 @@
 
   /** The card list alone; a read may close it (the card confirmed elsewhere, or gone), then the step is whole again. */
   function pickingCard(view) {
+    if (ui.shipForm) {
+      ui.picking = true; // the form, and nothing else, as for the card list
+      return assurance(view, shipFormCard(view));
+    }
     var card = chooseCardCard(view);
     return ui.picking ? card : assurance(view, card);
   }
@@ -2443,6 +2587,8 @@
       ui.shopReviewFailed = false;
       ui.shopPaid = false;
     }
+    // Approved, or over, meanwhile: nothing to change here any more.
+    if (ui.shipForm && !view.ship_to_change) closeShipForm();
     cardAskedAgain(view);
     followSavedCard(view);
     reconcilePopups(view);

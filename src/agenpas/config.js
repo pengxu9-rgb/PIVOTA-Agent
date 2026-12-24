@@ -36,6 +36,14 @@
  *                                 (the backend's `ship_to`, behind its flag of the same name) are shown wherever the
  *                                 buyer accepts the approval's terms or approves, and WITHOUT them that step offers
  *                                 nothing: no terms, no button. Turn the backend's flag on first, this one off first.
+ *   AGENPAS_DELIVERY_CHANGE_ENABLED  default OFF (needs the address above and the card choice). On: the buyer's email is shown
+ *                                 with the address, and while the backend says they may be corrected (its `can_change_ship_to`,
+ *                                 behind its flag of the same name) the page has "Change" there (POST /agenpas/api/p/:id/
+ *                                 ship-to). Off: that route does not exist and the page is as before.
+ *   AGENPAS_CHAT_DELIVERY_ENABLED   default OFF, and only while AGENPAS_DELIVERY_CHANGE_ENABLED is in effect (a chat can hear an
+ *                                 address wrong; the buyer sees it and can change it). On, with links minted for the A2A rail:
+ *                                 the tool add_delivery_details is listed (mcp-server/src/deliveryDetailsTool.js), and the
+ *                                 purchase tools say the buyer may give their email and address in the chat or on the page.
  *   AGENPAS_BUYER_CANCEL_ENABLED  default OFF (inside AGENPAS_ENABLED). On: while the backend says the buyer may still end the
  *                                 purchase (its `can_cancel`, behind its flag of the same name), the page has "Cancel this
  *                                 purchase" (POST /agenpas/api/p/:id/cancel). Off: that route does not exist and the page and
@@ -132,6 +140,11 @@ function buyerCancel(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_BUYER_CANCEL_ENABLED');
 }
 
+/** The chat may add the email and address to an open purchase: only while the buyer sees both and can change them there. */
+function chatDelivery(env = process.env) {
+  return deliveryChange(env) && on(env, 'AGENPAS_CHAT_DELIVERY_ENABLED');
+}
+
 /** The remembered browser (browserMemory.js): only where a saved card can be chosen. */
 function browserMemory(env = process.env) {
   return cardPicker(env) && on(env, 'AGENPAS_BROWSER_MEMORY_ENABLED');
@@ -148,6 +161,11 @@ function shopPay(env = process.env) {
 /** The address before the approval (docs/agenpas.md, "Ship to"). */
 function shipTo(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_SHIP_TO_ENABLED');
+}
+
+/** The buyer corrects the email and address before the approval: only where both are shown and the page asks for the approval. */
+function deliveryChange(env = process.env) {
+  return shipTo(env) && cardPicker(env) && on(env, 'AGENPAS_DELIVERY_CHANGE_ENABLED');
 }
 
 /**
@@ -256,6 +274,7 @@ function viewFlags(env = process.env) {
     ...(consentEnabled(env) ? { consentEnabled: true, legalHosts: legalHosts(env) } : {}),
     ...(cardPicker(env) ? { cardPicker: true } : {}),
     ...(buyerCancel(env) ? { buyerCancel: true } : {}),
+    ...(deliveryChange(env) ? { deliveryChange: true } : {}),
     ...(shopPay(env) ? { shopPay: true } : {}),
     // The reconciliation hold, only while the product-link path is on (urlPurchaseEnabled); off, as before.
     ...(urlPurchaseEnabled(env) ? { reconciliationHold: true } : {}),
@@ -275,6 +294,8 @@ module.exports = {
   collectShipping,
   MIN_SECRET_CHARS,
   consentEnabled,
+  deliveryChange,
+  chatDelivery,
   devFixturesAllowed,
   devFixturesEnabled,
   embedHostedPages,

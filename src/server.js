@@ -35900,7 +35900,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     if (door === 'mcp' && (name === 'list_recent_orders' ||
         (req.body?.method === 'tools/list' && process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') ||
         ((process.env.AGENPAZ_ORDER_TRACKING_ENABLED === '1' || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1')
-          && ['get_order', 'start_purchase'].includes(name)))) {
+          && ['get_order', 'start_purchase', 'add_delivery_details'].includes(name)))) {
       res.setHeader('Cache-Control', 'private, no-store');
     }
     // MCP OAuth front door (additive, gated by MCP_OAUTH_ENABLED). Lets a native frontier MCP

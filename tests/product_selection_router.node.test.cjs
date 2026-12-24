@@ -506,3 +506,37 @@ test('a product with more options than one check may ask: the rest stay choosabl
   const picked = await f.post(f.a, { action: 'select', version: opened.body.version, variant_id: '1130' }, opened.body.session);
   assert.deepEqual([picked.status, picked.body.state, picked.body.variant_id], [200, 'verified_offer', '1130'], JSON.stringify(picked.body));
 });
+
+test('the option from the chat is named to the page only while its switch is on, until a pick or a quote', async () => {
+  const f = fixture();
+  Object.assign(f.row, { suggested_variant_id: '102', data: { chosen_in_chat: true } });
+  const view = async (env) => (await f.post(f.app(env), { action: 'open', token: f.launch() })).body;
+  assert.equal('chosen_in_chat' in await view(ENV), false);
+  const ON = { ...ENV, AGENT_SELECTION_CHAT_CHOICE_ENABLED: '1' };
+  const named = await view(ON);
+  assert.deepEqual([named.state, named.suggested, named.chosen_in_chat], ['choose_variant', '102', true]);
+  const on = f.app(ON);
+  // A quote for either option, then the same row after the offer ran out: the page's own word counts from then on.
+  const quoted = await f.post(on, { action: 'select', version: named.version, variant_id: '101' }, named.session);
+  assert.deepEqual([quoted.body.state, quoted.body.chosen_in_chat], ['verified_offer', false]);
+  assert.equal(f.row.data.chosen_in_chat, true);
+  f.clock.t += 16 * 60 * 1000;
+  const later = await view(ON);
+  assert.deepEqual([later.expired_offer, later.chosen_in_chat], [true, false]);
+  for (const [suggested_variant_id, data] of [[null, { chosen_in_chat: true }], ['102', { chosen_in_chat: 'yes' }], ['102', null], ['102', { picks: [null] }]]) {
+    Object.assign(f.row, { phase: 'choosing', suggested_variant_id, data });
+    assert.equal((await view(ON)).chosen_in_chat, false);
+  }
+});
+
+test('a page the chat closed says so; a cancelled one answers what it did', async () => {
+  const f = fixture();
+  f.row.phase = 'closed';
+  const answer = async (data) => {
+    f.row.data = data;
+    const { session, ...body } = (await f.post(f.a, { action: 'open', token: f.launch() })).body;
+    return body;
+  };
+  assert.deepEqual(await answer({ closed_by: 'chat' }), { state: 'closed', closed_by: 'chat' });
+  for (const data of [null, {}, { picks: [null] }, { closed_by: 'someone' }]) assert.deepEqual(await answer(data), { state: 'closed' });
+});

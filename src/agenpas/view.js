@@ -1018,6 +1018,13 @@ const SHIP_TO_REPLACED_RE = new RegExp(`(?!(?<=${JOINED_LETTER}\\p{M}*)[\\u200C\
 const SHIP_TO_COUNTRIES = new Map([['US', 'United States'], ['CA', 'Canada'], ['AU', 'Australia'], ['NZ', 'New Zealand'],
   ['SG', 'Singapore'], ['JP', 'Japan'], ['KR', 'South Korea'], ['TW', 'Taiwan'], ['HK', 'Hong Kong']]);
 
+/** One value as the page draws it, or null when nothing of it can be read. */
+function drawnText(value) {
+  if (typeof value !== 'string' || [...value].length > SHIP_TO_MAX_CHARS) return null;
+  const text = value.replace(/[\t\n\v\f\r]+/g, ' ').replace(SHIP_TO_REPLACED_RE, '\uFFFD').replace(/\s+/gu, ' ').trim();
+  return /[\p{L}\p{N}]/u.test(text) ? text : null;
+}
+
 function shipToFor(raw) {
   if (!isPlainObject(raw)) return null;
   const out = {};
@@ -1027,9 +1034,8 @@ function shipToFor(raw) {
       if (SHIP_TO_REQUIRED.includes(field)) return null;
       continue;
     }
-    if (typeof value !== 'string' || [...value].length > SHIP_TO_MAX_CHARS) return null;
-    const text = value.replace(/[\t\n\v\f\r]+/g, ' ').replace(SHIP_TO_REPLACED_RE, '\uFFFD').replace(/\s+/gu, ' ').trim();
-    if (!/[\p{L}\p{N}]/u.test(text)) return null;
+    const text = drawnText(value);
+    if (text === null) return null;
     out[field] = text;
   }
   const country = typeof raw.country === 'string' ? SHIP_TO_COUNTRIES.get(raw.country) : undefined;
@@ -1268,7 +1274,7 @@ const DETAILS_NEEDED_COPY = Object.freeze({
 function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
-  shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false, buyerCancel = false,
+  shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false, buyerCancel = false, deliveryChange = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1451,9 +1457,12 @@ function buildView(body, {
   // disagree on: only a body that is the Reap rail's in every field is not asked.
   // The Shop Pay rail has no approval step here: the store's total is confirmed on its own review screen.
   const needsAddress = shipTo && !shopPayRail && (rail !== 'reap' || saysA2a(src, detail, purchaseId));
-  const address = needsAddress && pageShowsShipTo ? shipToFor(src.ship_to) : null;
+  // Its email is shown with it once the backend sends one (deliveryChange): one that cannot be drawn is no address either.
+  const hasEmail = deliveryChange && src.ship_to_email !== undefined;
+  const email = hasEmail ? drawnText(src.ship_to_email) : null;
+  const address = needsAddress && pageShowsShipTo && (!hasEmail || email) ? shipToFor(src.ship_to) : null;
   // What the page sends back with a write once it has DRAWN this address (router.js): of the values as they were sent here.
-  const seal = address && typeof sealShipTo === 'function' ? sealShipTo(src.ship_to) : null;
+  const seal = address && typeof sealShipTo === 'function' ? sealShipTo(src.ship_to, ...(hasEmail ? [src.ship_to_email] : [])) : null;
   const approves = screen === 'approve' || (screen === 'choose_card' && !cardChoice.confirmed && !cardChoice.new_card);
   // Whatever the screen: no approval page in the answer either.
   if (needsAddress && !address && action && action.kind === 'approval') action = null;
@@ -1546,6 +1555,11 @@ function buildView(body, {
   // Only where the buyer is asked to approve (or has just chosen the card): otherwise no member at all.
   if (address && (screen === 'approve' || screen === 'choose_card' || (screen === 'confirming_total' && consent))) {
     view.ship_to = address;
+    if (email) view.ship_to_email = email;
+    // "Change": while the backend says so, on the open card choice only (its country is the purchase's own, and stays).
+    if (email && src.can_change_ship_to === true && rail === 'a2a' && cardChoice && !cardChoice.confirmed && !cardChoice.new_card) {
+      view.ship_to_change = { country: src.ship_to.country };
+    }
     if (seal) view.ship_to_seal = seal;
     if (record && seal && record.step === 'approval') record = { ...record, ship_to_seal: seal };
   }
@@ -1570,7 +1584,8 @@ function buildView(body, {
  * @param {object} body  the backend's unified purchase body
  * @param {{ purchaseId: string, hostedHosts: string[], embed?: boolean, now?: number, linkExpiresAt?: number,
  *           linkTtlMinutes?: number, collectShipping?: boolean, consentEnabled?: boolean, legalHosts?: string[],
- *           cardPicker?: boolean, buyerCancel?: boolean, shipTo?: boolean, pageShowsShipTo?: boolean, sealShipTo?: (raw) => string }} opts
+ *           cardPicker?: boolean, buyerCancel?: boolean, shipTo?: boolean, pageShowsShipTo?: boolean,
+ *           sealShipTo?: (raw, email?) => string, deliveryChange?: boolean }} opts
  *        linkExpiresAt is the link token's `exp` (unix seconds); linkTtlMinutes its lifetime, for the page's copy;
  *        consentEnabled is AGENPAS_CONSENT_ENABLED, legalHosts AGENPAS_LEGAL_HOSTS
  */

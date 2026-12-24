@@ -15,7 +15,9 @@ const titles = Object.freeze({
 });
 const reads = new Set(['search_catalog', 'get_product', 'get_offers', 'get_alternatives',
   'recommend_products', 'get_intel', 'read_storefront_product']);
-const purchases = new Set(['prepare_purchase', 'start_purchase', 'list_recent_orders']);
+// What start_purchase and get_order say while add_delivery_details is listed (mcp-server/src/commerceToolSurface.js).
+const CHAT_DELIVERY_SENTENCE = 'While `next_action.kind` is `shipping_address`, the buyer can enter their email and address on that page or tell you them here: then call add_delivery_details.';
+const purchases = new Set(['prepare_purchase', 'start_purchase', 'add_delivery_details', 'list_recent_orders']);
 const agentBuckets = new Map();
 const MAX_KEYS_PER_AGENT = 10000;
 const warned = new Set();
@@ -206,7 +208,21 @@ function allows(p, name) {
   return reads.has(name);
 }
 
+// get_order stays for a host that may not buy, and must not send it to a tool it does not have.
+function withoutUnlistedChatTool(out) {
+  const tools = out?.body?.result?.tools;
+  const said = ' ' + CHAT_DELIVERY_SENTENCE;
+  if (!Array.isArray(tools) || tools.some(t => t.name === 'add_delivery_details') || !tools.some(t => t.description?.includes(said))) return out;
+  return { ...out, body: { ...out.body, result: { ...out.body.result,
+    tools: tools.map(t => (t.description?.includes(said) ? { ...t, description: t.description.replace(said, '') } : t)) } } };
+}
+
+// Every tools/list answer passes here last, whoever asks.
 function filter(out, p) {
+  return withoutUnlistedChatTool(allowedTools(out, p));
+}
+
+function allowedTools(out, p) {
   const result = out?.body?.result;
   if (!p || !Array.isArray(result?.tools)) return out;
   if (p.denyPurchasesOnly) {
@@ -245,4 +261,4 @@ function admit(p, rpc, door, log, now = Date.now()) {
   return decision === 'allow' ? null : decision;
 }
 
-module.exports = { managedPartner, partnerAccess, access, filter, admit, profile, approved };
+module.exports = { CHAT_DELIVERY_SENTENCE, managedPartner, partnerAccess, access, filter, admit, profile, approved };
