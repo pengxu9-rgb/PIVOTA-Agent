@@ -4340,6 +4340,114 @@ test('action first: while the secure page is open the order gives way, and both 
   assert.equal(h.fetches.length, before + 1, 'it reads the purchase again');
 });
 
+// The line beside the spinner while the secure page is open, or after it.
+const waitingSays = (h) => byClass(h, 'waiting').map((n) => n.textContent).join();
+const SECURE_STEPS = [
+  [{ screen: 'add_card' }, 'Waiting for your card…', 'Checking your card…'],
+  [{ screen: 'add_card', card_retry: true }, 'Waiting for your card…', 'Checking your card…'],
+  [{ screen: 'add_card', card_again: true }, 'Waiting for your card…', 'Checking your card…'],
+  [{ ...WORDING_SCREENS.approve }, 'Waiting for your approval…', 'Checking your approval…'],
+  [{ state: 'awaiting_buyer_authorization', screen: 'authenticate', action: { ...view().action, kind: 'authentication' } }, 'Waiting for your bank…', 'Checking with your bank…'],
+];
+
+test('back from the secure page: for 15 s the page says that it is checking, then it waits as before', async () => {
+  for (const [over, waiting, checks] of SECURE_STEPS) {
+    const body = view(over);
+    const h = harness({ answers: [ok(body)] });
+    h.start();
+    await settle();
+    click(hostedLinks(h)[0]);
+    h.document.visibilityState = 'hidden';
+    h.listeners.visibilitychange();
+    assert.equal(waitingSays(h), waiting);
+    const line = byClass(h, 'waiting-text')[0];
+    assert.equal(line.attrs.role, 'status');
+    h.clock.t += 40 * 1000;
+    h.document.visibilityState = 'visible';
+    h.answer(ok(body));
+    h.listeners.visibilitychange();
+    assert.equal(waitingSays(h), checks, 'at once, before any answer');
+    assert.equal(byClass(h, 'waiting-text')[0], line, 'in place: nothing is drawn anew');
+    await settle();
+    await waits(h, body, 13 * 1000);
+    assert.equal(waitingSays(h), checks);
+    await waits(h, body, 3 * 1000);
+    assert.equal(waitingSays(h), waiting, 'they came back without finishing');
+    assert.ok(hostedLinks(h).some((a) => a.textContent === 'Open the secure page again'));
+    // "I've finished — check now": the press is answered on the page too. Opened once more: it waits.
+    h.answer(ok(body));
+    click(buttons(h, "I've finished — check now")[0]);
+    assert.equal(waitingSays(h), checks);
+    click(hostedLinks(h).find((a) => a.textContent === 'Open the secure page again'));
+    assert.equal(waitingSays(h), waiting);
+  }
+});
+
+test('back from the secure page: a window that is still open is waited for, one that the buyer closed is checked', async () => {
+  const body = view(WORDING_SCREENS.approve);
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [ok(body)] });
+  h.start();
+  await settle();
+  click(hostedLinks(h)[0]);
+  h.answer(ok(body));
+  h.listeners.visibilitychange(); // another tab, and back, beside the open window
+  await settle();
+  assert.equal(waitingSays(h), 'Waiting for your approval…');
+  h.answer(ok(body));
+  click(buttons(h, "I've finished — check now")[0]);
+  assert.equal(waitingSays(h), 'Checking your approval…', 'the buyer says so');
+  await settle();
+  await waits(h, body, 16 * 1000);
+  assert.equal(waitingSays(h), 'Waiting for your approval…');
+  pop.opened[0].w.closed = true;
+  h.timers.find((t) => t.repeat && t.ms === 500).fn();
+  assert.equal(waitingSays(h), 'Checking your approval…');
+});
+
+test('back from the secure page: loaded afresh, the page does not offer the step again as if nothing had been done', async () => {
+  const opened = `agenpas:o:${PID}`;
+  for (const [over, waiting, checks] of SECURE_STEPS) {
+    const body = view(over);
+    const first = harness({ answers: [ok(body)] });
+    first.start();
+    await settle();
+    assert.equal(first.storage.has(opened), false);
+    click(hostedLinks(first)[0]);
+    const kept = first.storage.get(opened);
+    assert.match(kept, new RegExp(`^${body.action.kind} \\d+$`), 'the step and a number');
+    // The secure page took this tab, and the buyer went back: no fragment, the tab's own storage.
+    const again = async (answer) => {
+      const h = harness({ hash: '', answers: [ok(answer)] });
+      for (const [k, v] of first.storage) h.storage.set(k, v);
+      h.start();
+      await settle();
+      return h;
+    };
+    const back = await again(body);
+    assert.equal(waitingSays(back), checks);
+    assert.deepEqual(hostedLinks(back).map((a) => a.textContent), ['Open the secure page again']);
+    await waits(back, body, 16 * 1000);
+    assert.equal(waitingSays(back), waiting);
+    // Another secure page than the one they were sent to: offered by its button, as ever.
+    const other = await again(view({ ...over, action: { ...body.action, url: `${body.action.url}2` } }));
+    assert.equal(waitingSays(other), '');
+    assert.equal(hostedLinks(other).length, 1);
+    assert.notEqual(hostedLinks(other)[0].textContent, 'Open the secure page again');
+    // Only the first step drawn is the one they came back to.
+    const later = await again(view({ state: 'placing', screen: 'placing', action: null }));
+    later.answer(ok(body));
+    later.runNamed('poll');
+    await settle();
+    assert.equal(waitingSays(later), checks, 'a step without a secure page says nothing about it');
+    // Final: nothing is kept.
+    later.answer(ok(view({ state: 'expired', screen: 'expired', action: null, terminal: true })));
+    later.runNamed('poll');
+    await settle();
+    assert.equal(later.storage.has(opened), false);
+  }
+});
+
 test('action first: when the Shop Pay total could not be read, Check again is in the bar and reads it', async () => {
   const { h } = await onPhone(shopReviewView(), {}, [{ status: 503, body: { error: 'unavailable' } }]);
   await settle();

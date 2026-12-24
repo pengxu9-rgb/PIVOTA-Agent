@@ -42,6 +42,8 @@
   // for this purchase. Kept with the token, sent only in the `X-Agenpas-Browser` header.
   var HANDOVER_KEY = 'agenpas:b:' + (match ? match[1] : '');
   var HANDOVER_RE = /^[A-Za-z0-9_-]{43}$/;
+  // The secure page this tab last sent the buyer to (`pageMark`: its step and a check number, never its address).
+  var OPENED_KEY = 'agenpas:o:' + (match ? match[1] : '');
   var handover = '';
   var token = readToken();
 
@@ -82,7 +84,9 @@
   }
 
   function forgetToken() {
-    try { window.sessionStorage.removeItem(TOKEN_KEY); window.sessionStorage.removeItem(HANDOVER_KEY); } catch (e) { /* ignore */ }
+    try {
+      [TOKEN_KEY, HANDOVER_KEY, OPENED_KEY].forEach(function (key) { window.sessionStorage.removeItem(key); });
+    } catch (e) { /* ignore */ }
   }
 
   // The cookies of this origin (the Shop session, the remembered browser) go with the reads and writes that can need them:
@@ -96,6 +100,11 @@
     // The buyer tapped "Don't remember" / "Not you?" beside the card step's terms.
     forgetBrowser: false,
     waitingKind: null,
+    // When the buyer came back from the secure page, or said they had finished there; the line that then says so; and the page
+    // they were on when this tab last held this one ("back from the secure page", below).
+    backAt: 0,
+    waitingLine: null,
+    openedBefore: readOpened(),
     cardAgainUrl: null,
     lastScreen: null,
     popup: null,
@@ -551,8 +560,66 @@
     return frame;
   }
 
+  // ---- back from the secure page --------------------------------------------------------------------------------
+  //
+  // The purchase hears of the new card or the approval a few seconds after the buyer has finished. Until then this page must
+  // not look as if they had done nothing: "Waiting for your approval" reads as "it did not work", and the step's own button as
+  // "do it again". So for the first moments after they come back the page says that it is CHECKING; then it waits as before.
+  // On a phone the secure page often takes this page's place, and coming back loads this one afresh: it finds in the tab's own
+  // storage that the buyer was sent to this very page, and waits for them instead of offering the step again.
+  var CHECKING_FOR_MS = 15 * 1000;
+
+  function readOpened() {
+    try { return (match && window.sessionStorage.getItem(OPENED_KEY)) || ''; } catch (e) { return ''; }
+  }
+
+  /** Tells one secure page from another. Not its address, which opens it. */
+  function pageMark(action) {
+    var n = 0;
+    for (var i = 0; i < action.url.length; i += 1) n = (n * 31 + action.url.charCodeAt(i)) % 4294967291;
+    return action.kind + ' ' + n;
+  }
+
+  /** The buyer is on this secure page from now on. */
+  function sentTo(action) {
+    ui.waitingKind = action.kind;
+    ui.backAt = 0;
+    try { window.sessionStorage.setItem(OPENED_KEY, pageMark(action)); } catch (e) { /* storage blocked: this page's life only */ }
+  }
+
+  /** The buyer is back. `said`: they pressed "I've finished", whatever window is still open. */
+  function checking(said) {
+    if (!ui.waitingKind || (!said && ui.popup && !windowClosed(ui.popup))) return;
+    ui.backAt = Date.now();
+    tellWaiting();
+  }
+
+  /** The first step this page draws, loaded afresh: the one the buyer was sent to from here before. */
+  function backFromBefore(view) {
+    if (!ui.openedBefore || !view.action) return;
+    if (view.action.open_mode !== 'embed' && isHttps(view.action.url) && pageMark(view.action) === ui.openedBefore) {
+      ui.waitingKind = view.action.kind;
+      ui.backAt = Date.now();
+    }
+    ui.openedBefore = '';
+  }
+
   function waitingBlock(text) {
     return append(el('div', 'waiting'), spinner(), el('p', 'waiting-text', text));
+  }
+
+  /** The secure page is open, or was: `opts.waiting`, or `opts.checking` while the buyer has just come back from it. */
+  function secureBlock(opts) {
+    ui.waitingLine = { node: el('p', 'waiting-text'), waiting: opts.waiting, checking: opts.checking };
+    ui.waitingLine.node.setAttribute('role', 'status');
+    tellWaiting();
+    return append(el('div', 'waiting'), spinner(), ui.waitingLine.node);
+  }
+
+  function tellWaiting() {
+    var line = ui.waitingLine;
+    var text = line && (within(CHECKING_FOR_MS, ui.backAt) ? line.checking : line.waiting);
+    if (line && line.node.textContent !== text) line.node.textContent = text;
   }
 
   // While the secure page is open, what the buyer can do here is in the bar like every step's button.
@@ -561,7 +628,7 @@
     if (again) again.className = 'btn btn-secondary';
     var check = el('button', 'btn btn-ghost', "I've finished — check now");
     check.type = 'button';
-    check.addEventListener('click', function () { pollNow(); });
+    check.addEventListener('click', function () { checking(true); pollNow(); });
     return again ? append(dock(again), check) : dock(check);
   }
 
@@ -991,7 +1058,7 @@
       return card;
     }
     if (ui.waitingKind === view.action.kind) {
-      append(card, waitingBlock(opts.waiting), waitingBar(view));
+      append(card, secureBlock(opts), waitingBar(view));
     } else {
       append(card, dock(hosted, opts.showCard && cardText(view), [addressSays(), opts.showCard ? cardAddedLine() : null]));
     }
@@ -2366,6 +2433,7 @@
             note: "You haven't been charged.",
             button: 'Set up my Mastercard',
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         if (view.card_retry) {
@@ -2379,6 +2447,7 @@
             button: 'Add card',
             otherBrowser: true,
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         if (view.browser_memory === 'known' && !ui.forgetBrowser) {
@@ -2387,6 +2456,7 @@
             body: "We'll look for the card you added in this browser. If it isn't there, you can add one.",
             button: 'Add card',
             waiting: 'Waiting for your card…',
+            checking: 'Checking your card…',
           }));
         }
         return assurance(view, actionCard(view, {
@@ -2394,6 +2464,7 @@
           body: "You'll enter it on our payment partner's secure page.",
           button: 'Add card',
           waiting: 'Waiting for your card…',
+          checking: 'Checking your card…',
         }));
       case 'choose_card':
         return pickingCard(view);
@@ -2426,6 +2497,7 @@
           // The card was confirmed on this page with "Approve": this button only opens the secure page.
           button: ui.cardConfirmed ? 'Continue to the secure page' : quoted ? 'Approve ' + quoted : 'Approve',
           waiting: 'Waiting for your approval…',
+          checking: 'Checking your approval…',
           showCard: true,
         }));
       case 'authenticate':
@@ -2434,6 +2506,7 @@
           body: 'Your bank wants to confirm this purchase on its own secure page.',
           button: 'Continue to your bank',
           waiting: 'Waiting for your bank…',
+          checking: 'Checking with your bank…',
         });
       case 'shipping_address':
         return addressCard(view);
@@ -2469,6 +2542,7 @@
     if (view.screen !== ui.lastScreen) {
       moved();
       ui.waitingKind = null;
+      ui.backAt = 0;
       ui.lastScreen = view.screen;
       // Forget the previous step, keeping the accepted tap time across placing
       // until a newer review is actually offered.
@@ -2482,10 +2556,12 @@
     // Approved, or over, meanwhile: nothing to change here any more.
     if (ui.shipForm && !view.ship_to_change) closeShipForm();
     cardAskedAgain(view);
+    backFromBefore(view);
     followSavedCard(view);
     reconcilePopups(view);
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
+    ui.waitingLine = null;
     ui.shipToDrawn = null;
     ui.payRow = null;
     ui.shipRow = null;
@@ -2687,6 +2763,7 @@
         ui.popupTimer = null;
         ui.popup = null;
         ui.popupUrl = null;
+        checking();
         pollNow();
       }
     }, 500);
@@ -2822,7 +2899,7 @@
       } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         showInPopup(p.win, a);
-        ui.waitingKind = a.kind;
+        sentTo(a);
         schedule(POLL_MIN);
       } else if (!(PENDING_POPUP_SCREENS[p.kind][view.screen] || (p.ahead && PENDING_POPUP_AHEAD[view.screen])) || (a && a.open_mode === 'embed') || view.terminal) {
         closePendingPopup();
@@ -2844,7 +2921,7 @@
       // re-issued with a new URL (an expired one) is loaded into the open window below.
       if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
         try { ui.popup.focus(); } catch (e) { /* ignore */ }
-        ui.waitingKind = action.kind;
+        sentTo(action);
         render();
         schedule(POLL_MIN);
         return;
@@ -2860,12 +2937,13 @@
         showInPopup(w, action);
       } else {
         // Popup blocked: go there in this tab. Coming back reloads this page, which picks up where it was.
+        sentTo(action);
         window.location.assign(action.url);
         return;
       }
     }
     // Mobile / webview: the link's own target=_blank (or an in-place navigation where a webview ignores it).
-    ui.waitingKind = action.kind;
+    sentTo(action);
     render();
     schedule(POLL_MIN);
   }
@@ -3076,6 +3154,7 @@
         ui.view = r.body;
         ui.lastJson = json;
         if (changed) render();
+        else tellWaiting();
         setNotice('');
         if (r.body.terminal) {
           // Final: nothing more to fetch, and nothing left for the token to open.
@@ -3119,10 +3198,14 @@
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') cameBack();
+    if (document.visibilityState !== 'visible') return;
+    checking();
+    cameBack();
   });
   window.addEventListener('pageshow', function (ev) {
-    if (ev.persisted) cameBack();
+    if (!ev.persisted) return;
+    checking();
+    cameBack();
   });
   // The phone has a network again: not at the end of the longest wait.
   window.addEventListener('online', cameBack);

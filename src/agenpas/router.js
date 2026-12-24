@@ -1065,7 +1065,7 @@ function createAgenpasRouter(deps = {}) {
     }
     const fixture = fixturesFor(req, env);
     const reader = fixture ? fixtureReader : backendReader;
-    // A FRESH read (never the 2 s cache: a read cached on this instance before a consent recorded elsewhere must not
+    // A FRESH read (never the read cache: a read cached on this instance before a consent recorded elsewhere must not
     // send the buyer back to the terms), and what it shows decides: the address goes on ONLY when the page would show
     // the form (A2A, the shipping step, its consent satisfied or not gated, not held, not placing).
     forgetRead(verdict.claims, fixture);
@@ -1191,7 +1191,7 @@ function createAgenpasRouter(deps = {}) {
     }
     const fixture = fixturesFor(req, env);
     const reader = fixture ? fixtureReader : backendReader;
-    // A FRESH read (never the 2 s cache), and what it shows decides: the card goes on ONLY when the page would show the
+    // A FRESH read (never the read cache), and what it shows decides: the card goes on ONLY when the page would show the
     // choice with that card on it (the flag on, A2A, locking, not held, not confirmed by another card).
     forgetRead(verdict.claims, fixture);
     const current = await readOnce(reader, verdict.claims, fixture, { wantsAddress: config.shipTo(env), fresh: config.shipTo(env) });
@@ -1415,7 +1415,7 @@ function createAgenpasRouter(deps = {}) {
     return fixturesFor(req, envOf()) ? fixtureShopPay : shopPayClient;
   }
 
-  /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the 2 s cache. */
+  /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the read cache. */
   async function shopFreshView(req, res, claims, surface) {
     const env = envOf();
     const fixture = fixturesFor(req, env);

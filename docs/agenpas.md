@@ -318,6 +318,14 @@ out when the buyer comes back, after 3 s. One lost read says nothing; the second
 answer: "We can't load your purchase right now"), and coming back to the page starts that count again. Rules that count reads
 which contradict what the buyer just did (the terms offered again, the address form shown again) also need 15 s of them.
 
+**Back from the secure page.** The purchase hears of the new card or the approval a few seconds after the buyer has finished
+there. For 15 s after they come back, close the window or press "I've finished — check now", the page says "Checking your
+approval…" ("Checking your card…", "Checking with your bank…"); then "Waiting for your approval…" again, for a buyer who came
+back without finishing. "Open the secure page again" is there all the while. On a phone the secure page often takes this page's
+place, and coming back loads it afresh: the tab's `sessionStorage` then says which secure page the buyer was sent to (its step
+and a check number, never its address), and the page waits for that one instead of offering its button as if nothing had been
+done. Another secure page than that one is offered by its button, as ever.
+
 These are reads of our own backend only: they never make the backend ask the payment partner sooner. How soon the purchase
 itself moves is the backend's pace (pivota-backend docs/agent_purchases_routes.md, "How soon an A2A purchase moves").
 
@@ -734,7 +742,7 @@ kind for the state and unexpired. The page itself opens only `https:` URLs.
   decodes to the same bytes is refused, so no altered token verifies). Then `aud` must be this deployment's
   `AGENPAS_PUBLIC_BASE_URL`, the purchase id must equal the route's, `iat` must not be in the future (60 s skew), the
   lifetime must be at most 30 min, and it must not be expired.
-- The page forgets the token (memory and its tab's `sessionStorage` copy) once the purchase is final or the link is
+- The page forgets the token (memory and its tab's `sessionStorage` copy, with the note of the last secure page) once the purchase is final or the link is
   refused. Buyer- and agent-facing copy about the lifetime is derived from the configured TTL.
 - It is a bearer grant to SEE one purchase's status and open its hosted pages, which themselves require the buyer's
   card or passkey, and (only while `AGENPAS_CONSENT_ENABLED` is on) to record the acceptance of the terms for that
