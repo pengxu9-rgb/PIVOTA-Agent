@@ -89,7 +89,7 @@ function partnerEmptyReason(value) {
     zeroResult.classifyEmptyReason(cause) === EMPTY_CLASSES.DEGRADED);
   if (!degraded && (value.clarification || metadata.search_decision?.clarify_triggered === true ||
       [EMPTY_REASONS.CLARIFY, EMPTY_REASONS.POLICY_SAFE_EMPTY].includes(cause))) return undefined;
-  const withheld = metadata.serving_currency_guard?.dropped_count > 0 ||
+  const withheld = metadata.rows_withheld === true || metadata.serving_currency_guard?.dropped_count > 0 ||
     [EMPTY_REASONS.MARKET_UNPRICED, EMPTY_REASONS.SAFETY_FILTERED, EMPTY_REASONS.SERVING_REJECTED].includes(cause);
   return emptySearchReason({ degraded, withheld });
 }

@@ -129,6 +129,9 @@ test("empty_reason: the closed set, from the lane's own markers, and only when n
     // An ordinary empty beauty page is marked failed by the lane; it is still a miss.
     ["no_match", { status: "failed", success: false, metadata: { failure_class: "beauty_mainline_empty" } }],
     ["filtered_out", guard(2)],
+    // Found, then removed by our own egress (catalogDiscovery.finalizeCatalogPage): the search did complete.
+    ["filtered_out", { metadata: { rows_withheld: true } }],
+    ["upstream_degraded", { metadata: { rows_withheld: true, partial: true } }],
     ["no_match", guard(0)],
     ["upstream_degraded", { status: "failed" }],
     ["upstream_degraded", { success: false }],
