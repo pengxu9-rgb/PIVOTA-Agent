@@ -120,8 +120,10 @@
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
-    // The buyer approved while adding a new card: {shown, total}, the address and the total they had on the page.
-    approveNext: null,
+    // How many windows this page has opened (freshWindow).
+    windows: 0,
+    // This page asked for a new card, and no choice has been offered since.
+    cardAsked: false,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
     // The one drawn when the card list opened: the list has no address on it, and a new card can be asked for from there.
@@ -1406,9 +1408,6 @@
   function submitCardChoice(choice, shown) {
     if (ui.cardBusy) return;
     ui.cardBusy = true;
-    // "Agree and approve" with a new card: its approval page may follow in the card page's window (reconcilePopups).
-    ui.approveNext = choice.new_card === true && ui.view && ui.view.card_networks
-      ? { shown: shown || null, total: ui.view.amounts && ui.view.amounts.quoted_total_minor } : null;
     ui.cardMessage = null;
     ui.addressNote = null;
     render();
@@ -1422,6 +1421,7 @@
       ui.cardBusy = false;
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         ui.cardConfirmed = true;
+        ui.cardAsked = choice.new_card === true;
         ui.cardRetries = 0;
         ui.cardPickerOpen = false;
         ui.view = r.body;
@@ -1524,6 +1524,9 @@
     var onTheWay = view.screen === 'add_card' || view.screen === 'confirming_total';
     if (choosing || !(onTheWay || view.screen === 'choose_card' || view.screen === 'approve')
       || (view.screen === 'add_card' && cardPageOf(view) !== ui.cardAddedOn)) ui.cardAdded = false;
+    // The new card this page asked for is in: said beside the approval, whose page needs a press of its own.
+    if (choosing || view.terminal) ui.cardAsked = false;
+    if (ui.cardAsked && view.screen === 'approve') ui.cardAdded = true;
     if (!onTheWay || view.can_use_saved_card === true) ui.backToCards = false;
     if (choosing || view.screen === 'approve' || view.terminal) ui.savedMessage = null;
   }
@@ -2607,7 +2610,17 @@
     suffix.hidden = !name;
   }
 
+  /** Draws the page. A fault while it is drawn never leaves the last screen there for good: the next read draws again, whatever it says. */
   function render() {
+    try {
+      draw();
+    } catch (e) {
+      ui.lastJson = null;
+      if (window.console && window.console.error) window.console.error(e);
+    }
+  }
+
+  function draw() {
     var view = ui.view;
     if (!view) return;
     if (view.screen !== ui.lastScreen) {
@@ -2629,7 +2642,13 @@
     cardAskedAgain(view);
     backFromBefore(view);
     followSavedCard(view);
-    reconcilePopups(view);
+    try {
+      reconcilePopups(view);
+    } catch (e) {
+      // The windows are a comfort: without them every step has its button. They are forgotten, and the page is drawn.
+      ui.pendingPopup = ui.popup = ui.popupKind = ui.popupUrl = null;
+      if (window.console && window.console.error) window.console.error(e);
+    }
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.waitingLine = null;
@@ -2890,19 +2909,13 @@
     // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
     // Not the kept window of a card page: this press, for the approval, says that they are done with it.
     if (ui.popup && !windowClosed(ui.popup)) {
-      if (kind === 'approval' && ui.popupKept) ui.pendingPopup = { kind: kind, win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: shown || null, ahead: ahead === true };
-      return;
+      if (kind !== 'approval' || !ui.popupKept) return;
+      closeHostedPopup();
     }
     closePendingPopup();
-    var w = null;
-    try {
-      w = window.open('', 'agenpas_hosted', 'popup=yes,width=480,height=760');
-    } catch (e) {
-      w = null;
-    }
+    var w = freshWindow();
     // Blocked: the approve screen's button stays the way there, exactly as before.
     if (!w) return;
-    try { w.opener = null; } catch (e) { /* ignore */ }
     try {
       w.document.title = 'Secure page';
       w.document.body.textContent = 'Getting the secure page ready…';
@@ -2918,11 +2931,29 @@
     }
   }
 
+  /**
+   * A new, empty window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN. Its `opener` is cut, so that the
+   * page in it can never steer this one; and once it shows that page, the browser lets us steer it no more either: loading another
+   * page into it throws (Chrome, measured 2026-12-24), and a close may be ignored. So nothing is ever loaded into a window twice.
+   */
+  function freshWindow() {
+    var w = null;
+    ui.windows += 1;
+    try {
+      // A name of its own: by the last one's name a browser could hand that one back.
+      w = window.open('', 'agenpas_hosted' + (ui.windows > 1 ? '_' + ui.windows : ''), 'popup=yes,width=480,height=760');
+      if (w) w.opener = null;
+    } catch (e) { /* no window, or one with its opener: the page in it is our partner's */ }
+    return w;
+  }
+
+  /** Loads the step's page into a fresh window. False when the browser refuses: that window goes, and the step has its button. */
   function showInPopup(w, action) {
     try {
       w.location.replace(action.url);
     } catch (e) {
-      w.location.href = action.url;
+      try { w.close(); } catch (e2) { /* ignore */ }
+      return false;
     }
     ui.popup = w;
     ui.popupAt = Date.now();
@@ -2931,6 +2962,7 @@
     ui.popupKept = action.kind === 'card_binding' && Boolean(ui.view && ui.view.card_page_network);
     try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
+    return true;
   }
 
   /**
@@ -2951,6 +2983,7 @@
     ui.popup = null;
     ui.popupKind = null;
     ui.popupUrl = null;
+    ui.popupKept = false;
     if (ui.popupTimer) clearInterval(ui.popupTimer);
     ui.popupTimer = null;
     if (!windowClosed(w)) {
@@ -2958,31 +2991,10 @@
     }
   }
 
-  /** The window of the step before, for the next step's page: nothing here waits for the old one any more. */
-  function takeOverPopup() {
-    var w = ui.popup;
-    if (ui.popupTimer) clearInterval(ui.popupTimer);
-    ui.popup = ui.popupKind = ui.popupUrl = ui.popupTimer = null;
-    ui.popupKept = false;
-    ui.waitingKind = null;
-    ui.backAt = 0;
-    return w;
-  }
-
-  /** The buyer approved the purchase as they added the card: the approval page follows in the window the card page was in, with no
-   * tap here. Only a window they left open, and only for the address and the total they approved: else its button, as ever. */
-  function approvalFollowsCard(view) {
-    var next = ui.approveNext;
-    if (!next || ui.popupKept || !ui.popup || ui.popupKind !== 'card_binding' || windowClosed(ui.popup) || view.terminal
-      || !PENDING_POPUP_SCREENS.approval[view.screen]) return;
-    ui.approveNext = null;
-    ui.pendingPopup = { kind: 'approval', win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: next.shown, ahead: false, total: next.total };
-  }
-
   /**
    * The partner's page for ONE kind of card also sets up the card's passkey, in that window. The purchase goes on as soon as the
    * card counts as added, and nobody has shown yet that this is never before the buyer has finished there. So that window is
-   * not closed and not used for the next page while the purchase goes on: the next step waits for a press here.
+   * not closed while the purchase goes on: the next step waits for a press here, as after any card page.
    */
   function popupIsTheirs(view) {
     return ui.popupKept && ui.popupKind === 'card_binding' && Boolean(PENDING_POPUP_SCREENS.approval[view.screen]);
@@ -2990,7 +3002,6 @@
 
   function reconcilePopups(view) {
     if (ui.popupKind === 'card_binding' && view.card_page_network) ui.popupKept = true; // said by any read while it is open
-    approvalFollowsCard(view);
     var p = ui.pendingPopup;
     if (p) {
       var a = view.action;
@@ -3004,13 +3015,12 @@
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
-      } else if (p.total !== undefined && view.screen === 'approve' && view.amounts.quoted_total_minor !== p.total) {
-        closePendingPopup(); // another total than the one they approved: they see it first
       } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
-        showInPopup(p.win, a);
-        sentTo(a);
-        schedule(POLL_MIN);
+        if (showInPopup(p.win, a)) {
+          sentTo(a);
+          schedule(POLL_MIN);
+        }
       } else if (!(PENDING_POPUP_SCREENS[p.kind][view.screen] || (p.ahead && PENDING_POPUP_AHEAD[view.screen])) || (a && a.open_mode === 'embed') || view.terminal) {
         closePendingPopup();
       }
@@ -3028,7 +3038,7 @@
       ev.preventDefault();
       // The partner's page for this step is already open: bring it forward, never load it again. A card session is
       // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). A session
-      // re-issued with a new URL (an expired one) is loaded into the open window below.
+      // re-issued with a new URL (an expired one), and the page of another step, get a window of their own below.
       if (ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
         try { ui.popup.focus(); } catch (e) { /* ignore */ }
         sentTo(action);
@@ -3036,16 +3046,12 @@
         schedule(POLL_MIN);
         return;
       }
-      var w = null;
-      try {
-        w = window.open('', 'agenpas_hosted', 'popup=yes,width=480,height=760');
-      } catch (e) {
-        w = null;
-      }
-      if (w) {
-        try { w.opener = null; } catch (e) { /* ignore */ }
-        showInPopup(w, action);
-      } else {
+      if (ui.popup) closeHostedPopup();
+      // The one opened ahead for this step is still empty: this press fills it.
+      var waiting = ui.pendingPopup && !windowClosed(ui.pendingPopup.win) ? ui.pendingPopup.win : null;
+      ui.pendingPopup = null;
+      var w = waiting || freshWindow();
+      if (!w || !showInPopup(w, action)) {
         // Popup blocked: go there in this tab. Coming back loads this page afresh, or shows it as it was left.
         sentTo(action);
         render();
