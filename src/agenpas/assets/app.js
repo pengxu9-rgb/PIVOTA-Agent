@@ -123,8 +123,9 @@
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
-    // How many windows this page has opened (freshWindow).
-    windows: 0,
+    // The name of the window opened last, and of the popup: by it a window is found again (bringForward). '' for one that can't be.
+    freshName: '',
+    popupName: '',
     // This page asked for a new card, and no choice has been offered since.
     cardAsked: false,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
@@ -2975,19 +2976,63 @@
   }
 
   /**
-   * A new, empty window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN. Its `opener` is cut, so that the
-   * page in it can never steer this one; and once it shows that page, the browser lets us steer it no more either: loading another
-   * page into it throws (Chrome, measured 2026-12-24), and a close may be ignored. So nothing is ever loaded into a window twice.
+   * An empty, hidden frame of this page. The partner's windows are opened FROM IT, so that it is their `opener`, not this page:
+   * - the page in such a window reaches only the frame, and the browser refuses it this tab, as it did while the opener was cut;
+   * - this page can bring the window forward, load into it and close it. With the opener cut Chrome lets it do none of that
+   *   (both measured 2026-12-24).
+   * It stays for as long as the page does: without its opener no window is found again.
+   */
+  var openerFrame = null;
+
+  function addOpenerFrame() {
+    try {
+      openerFrame = el('iframe');
+      openerFrame.hidden = true;
+      openerFrame.setAttribute('aria-hidden', 'true');
+      openerFrame.tabIndex = -1;
+      document.body.appendChild(openerFrame);
+    } catch (e) {
+      openerFrame = null; // freshWindow does without it
+    }
+  }
+
+  /**
+   * A new, empty window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN, and nothing is ever loaded into
+   * a window twice: a browser may refuse it. A name nobody can guess or meet again: by the name of an earlier window (before this
+   * page was loaded afresh) a browser could hand that one back.
    */
   function freshWindow() {
+    var name = 'agenpas_hosted_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    var features = 'popup=yes,width=480,height=760';
     var w = null;
-    ui.windows += 1;
+    ui.freshName = '';
+    try { w = openerFrame.contentWindow.open('', name, features); } catch (e) { /* no frame: below */ }
+    if (w) {
+      ui.freshName = name;
+      return w;
+    }
+    // From this page itself, its opener cut: the partner's page must never be able to steer this tab. Such a window is not found again.
     try {
-      // A name of its own: by the last one's name a browser could hand that one back.
-      w = window.open('', 'agenpas_hosted' + (ui.windows > 1 ? '_' + ui.windows : ''), 'popup=yes,width=480,height=760');
+      w = window.open('', name, features);
       if (w) w.opener = null;
     } catch (e) { /* no window, or one with its opener: the page in it is our partner's */ }
     return w;
+  }
+
+  /**
+   * On a press here: the partner's window comes in front of this page again. Chrome does that only when the window's opener asks for
+   * it by its name; `focus()` is for the browsers that listen to it. Nothing is loaded.
+   */
+  function bringForward() {
+    var w = null;
+    if (ui.popupName) {
+      try { w = openerFrame.contentWindow.open('', ui.popupName); } catch (e) { /* only asked, below */ }
+      // The name found nothing, and the browser opened an empty window: it goes again. Never one with a page in it or on its way.
+      if (w && w !== ui.popup && stillEmpty(w) && !stillEmpty(ui.popup)) {
+        try { w.close(); } catch (e) { /* ignore */ }
+      }
+    }
+    try { ui.popup.focus(); } catch (e) { /* ignore */ }
   }
 
   /** Loads the step's page into a fresh window. False when the browser refuses: that window goes, and the step has its button. */
@@ -2999,6 +3044,7 @@
       return false;
     }
     ui.popup = w;
+    ui.popupName = ui.freshName;
     ui.popupAt = Date.now();
     ui.popupKind = action.kind;
     ui.popupUrl = action.url;
@@ -3024,6 +3070,7 @@
   function closeHostedPopup() {
     var w = ui.popup;
     ui.popup = null;
+    ui.popupName = '';
     ui.popupKind = null;
     ui.popupUrl = null;
     ui.popupKept = false;
@@ -3089,17 +3136,16 @@
     }
     if (isDesktop()) {
       ev.preventDefault();
-      // The partner's page for this step is already open. A CARD page is asked to come forward and never loaded again: its session is
-      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). Only asked: its
-      // `opener` is cut, and Chrome then ignores `focus()` (measured 2026-12-24). An APPROVAL page is opened again, as the button
-      // says, in a window of its own: the open one may be behind this one, or say that the card was declined, and the same page
-      // loaded anew can be approved (staging, the same day). Nobody approves twice that way: once approved, the link is spent (the
+      // The partner's page for this step is already open. A CARD page is brought forward and never loaded again: its session is
+      // single-use (sandbox proof 12-07: a second load answers "session already used" and the buyer is stuck). An APPROVAL page is
+      // opened again, as the button says, in a window of its own: the open one may say that the card was declined, and the same page
+      // loaded anew can be approved (staging, 2026-12-24). Nobody approves twice that way: once approved, the link is spent (the
       // partner's documentation). A session re-issued with a new URL (an expired one), and the page of another step, get a window of
       // their own below.
       var stays = action.kind !== 'approval' || within(JUST_OPENED_MS, ui.popupAt)
         || (within(ON_ITS_WAY_MS, ui.popupAt) && stillEmpty(ui.popup));
       if (stays && ui.popup && !windowClosed(ui.popup) && ui.popupKind === action.kind && ui.popupUrl === action.url) {
-        try { ui.popup.focus(); } catch (e) { /* ignore */ }
+        bringForward();
         sentTo(action);
         render();
         schedule(POLL_MIN);
@@ -3432,6 +3478,7 @@
     renderMessage("This link isn't valid", 'Please open the link exactly as the chat gave it to you, or ask the chat for a new one.');
     return;
   }
+  addOpenerFrame();
   moved();
   poll();
 }());

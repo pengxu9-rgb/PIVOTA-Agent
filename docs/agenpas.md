@@ -344,7 +344,7 @@ minutes left of that page's time, or of this page's own link, it no longer asks 
 came within about a minute after one with the same card and amount; two of them were tried again after 3.5 and 5.5 minutes, on
 the same page loaded anew, and passed. The words are true for a buyer who approved as well: this page can't tell the two apart.
 On a wide screen "Open the secure page again" opens an approval page again at the first press, in a window of its own: the open
-one may show the decline, or be behind this one (Chrome does not let this page bring it forward). A double press is one press,
+one may show the decline. The old window is closed. A double press is one press,
 and a page that is still loading is left to load, for 10 s. Nobody approves twice that way: once approved, the partner's link is
 spent. The card can't be changed on this step (an approval is asked for with one card), so the page does not offer it.
 To settle before Mastercard is switched on: its approval link is offered for 9 minutes only. After that the step has no page, and
@@ -678,8 +678,8 @@ carries it: no "Add card" tap. It is given up exactly as the approval popup is: 
 recorded, the purchase leaves "Add a card" or ends, the page is to be framed (embed mode), or 3 minutes pass without
 it; a page that comes later is offered by its button. Mobile, webviews and a blocked popup keep "Add card".
 "Open the secure page again" (and any hosted button) never loads a card page again while this page knows its popup to be open
-(a reload forgets it): the partner's card session is single-use per buyer (a second load answers "session already used"). It only
-asks the browser to bring that popup forward, which Chrome ignores (its `opener` is cut; measured 2026-12-24). An approval page is opened again
+(a reload forgets it): the partner's card session is single-use per buyer (a second load answers "session already used"). It
+brings that popup in front of our page ("Hosted pages cannot be framed"). An approval page is opened again
 ("When the card is declined there"), and a session re-issued with a new URL (an expired one) gets a window of its own. If the
 terms are shown again while a partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
@@ -755,9 +755,13 @@ Privacy Policy, with version tags) is Peng's / legal's.
 The payment partner's card page and approval page send `frame-ancestors 'none'` and `X-Frame-Options: SAMEORIGIN`.
 So they open:
 
-- desktop (fine pointer, wide window): a popup, opened as `about:blank`, its opener cut, then navigated, so our page
-  can notice it close. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN: with the opener cut the page in it can never steer ours, and the
-  browser no longer lets ours steer it (Chrome, measured 2026-12-24: loading another page into it throws, `close()` does nothing); if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
+- desktop (fine pointer, wide window): a popup, opened as `about:blank`, then navigated, so our page can notice it close. If the
+  popup is blocked, this tab navigates there and the buyer comes back to the link. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN;
+  nothing is loaded into one twice. It is opened FROM AN EMPTY, HIDDEN FRAME of our page, which is then its `opener`: the page in it
+  reaches that frame and never our tab (the browser refuses it, and `frame-src 'none'` refuses the frame any page), while ours can
+  find the window by its name, bring it forward and close it. With the opener cut instead, Chrome lets ours do none of that
+  (measured 2026-12-24: loading another page into it throws, `close()` and `focus()` do nothing); that is still what happens where a
+  browser opens nothing from the frame. Never look for such a window by name from the page itself: that makes our tab its opener. Our page
   closes a popup it opened once that step is over, where the browser allows it (the partner's page may stay on "safe to close now"): the approval
   once the order is being placed or ended, the card page once the card is in, the bank's page once the order ended;
   never on a screen that does not say the step moved on ("not available right now"). Not the card page
