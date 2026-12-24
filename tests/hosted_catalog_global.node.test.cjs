@@ -35,7 +35,7 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent,
   };
   for (const setting of ['PUBLIC_READ_MCP_ENABLED', 'RECALL_SERVE_AGENT_IDS', 'MCP_CATALOG_OAUTH_CLIENT_IDS',
-    'MCP_CATALOG_OAUTH_TESTERS_ONLY', 'MCP_CATALOG_TESTERS_JSON', 'MCP_PILOT_BUYERS_JSON', 'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE']) {
+    'MCP_CATALOG_OAUTH_TESTERS_ONLY', 'MCP_CATALOG_TESTERS_JSON', 'MCP_PILOT_BUYERS_JSON', 'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE', 'SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH']) {
     delete process.env[setting];
   }
   nock.disableNetConnect();
@@ -121,6 +121,24 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   }
   grants([[mine, now - 60, now + 60, true]]);
   await search(true);
+  // Our own search runs out of time: with the switch the tester gets Shopify's products, anybody else the error.
+  const askTimedOut = async () => {
+    const timedOut = nock(invoke).post('/agent/shop/v1/invoke').reply(504, { success: false, error: 'CATALOG_SEARCH_TIMEOUT', retriable: true });
+    const response = await requestTo(server).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_catalog', arguments: { query: 'garden hose', market: 'US' } } }).expect(200);
+    timedOut.done();
+    return JSON.parse(response.body.result.content[0].text);
+  };
+  assert.equal((await askTimedOut()).error.code, 'CATALOG_SEARCH_TIMEOUT');
+  process.env.SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH = '1';
+  const beside = await askTimedOut();
+  assert.equal(beside.shopify_catalog_results.length, 1);
+  assert.deepEqual([beside.products, beside.retriable, beside.metadata.partial], [[], true, true]);
+  grants([[digest(agent, issuer, client, 'somebody_else'), now - 60, now + 60, true]]);
+  const [callsBefore, refused] = [calls.length, await askTimedOut()];
+  assert.equal(refused.error.code, 'CATALOG_SEARCH_TIMEOUT');
+  assert.equal(calls.length, callsBefore, 'nobody else causes a request to Shopify');
+  delete process.env.SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH;
   delete process.env.MCP_CATALOG_TESTERS_JSON;
   for (const value of ['0', '']) {
     process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = value;
