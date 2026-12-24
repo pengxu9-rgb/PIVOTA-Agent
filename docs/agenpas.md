@@ -424,9 +424,8 @@ switch here). The partner may have a card page of its own for one kind of card, 
 then carries `card_networks: [{network, label}]` (only kinds with a name in the fixed list) while the buyer's next press can open the
 card page: beside the card step's terms, or an open choice. "Choose a card" lists the saved cards, "Add a Visa" and "Add a Mastercard",
 with the order and its total above it, and has ONE button, **"Agree and approve $X"** ("Approve $X" once the terms are accepted): the card
-picked, saved or new, is approved with from there. A new one is sent as exactly `{"new_card": true, "card_network": "visa"}`. On
-desktop its approval page then follows in the window the card page was in, with no tap here, but only for the address and the total
-that were on the screen; else, and on a phone, by the step's button. A buyer with no saved card has the same list of the kinds alone.
+picked, saved or new, is approved with from there. A new one is sent as exactly `{"new_card": true, "card_network": "visa"}`. Once
+it is in, the approval is a step of its own: it says "Your new card was added." and its button opens the approval page. A buyer with no saved card has the same list of the kinds alone.
 When the backend sends them the choice (`card_choice.first_card: true` with no cards, behind its worker's
 `AGENPAS_APPROVE_WITH_FIRST_CARD_ENABLED`), the price is locked: the address with its "Change", the most they pay and "Agree and
 approve" are there, and it is their approval with the card they add next. Else they are on the card step, with "Agree and add card"
@@ -667,7 +666,7 @@ it; a page that comes later is offered by its button. Mobile, webviews and a blo
 The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
 popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
 "session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
-new URL (an expired one) is loaded into the open window. If the terms are shown again while a
+new URL (an expired one) gets a window of its own. If the terms are shown again while a
 partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
@@ -743,13 +742,14 @@ The payment partner's card page and approval page send `frame-ancestors 'none'` 
 So they open:
 
 - desktop (fine pointer, wide window): a popup, opened as `about:blank`, its opener cut, then navigated, so our page
-  can notice it close; if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
-  closes a popup it opened once that step is over (the partner's page may stay on "safe to close now"): the approval
+  can notice it close. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN: with the opener cut the page in it can never steer ours, and the
+  browser no longer lets ours steer it (Chrome, measured 2026-12-24: loading another page into it throws, `close()` does nothing); if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
+  closes a popup it opened once that step is over, where the browser allows it (the partner's page may stay on "safe to close now"): the approval
   once the order is being placed or ended, the card page once the card is in, the bank's page once the order ended;
   never on a screen that does not say the step moved on ("not available right now"). Not the card page
   that takes only one kind of card (`card_page_network`): it sets up the card's passkey too, and nobody has shown yet that the card
-  never counts as added before the buyer has finished there. While the purchase goes on, that window is neither closed nor used
-  for the next page until the buyer presses the next step here;
+  never counts as added before the buyer has finished there. While the purchase goes on, that window is not closed until
+  the buyer presses the next step here;
 - mobile and in-app webviews: a plain `target="_blank" rel="noopener noreferrer"` link (a webview that ignores
   `_blank` navigates in place; coming back reloads the page, which resumes from the purchase's current state).
 

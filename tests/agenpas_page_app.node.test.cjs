@@ -1787,6 +1787,9 @@ function approvalView(over = {}) {
 // As a browser does: window.open('', name) hands back the window of that name while it is open, without loading
 // anything in it. `opened`: the new windows only; `calls`: every call. Each window records EVERY load (`replaces`; `replaced`
 // is the last) and each focus.
+// AS CHROME DOES IT (measured 2026-12-24, two local origins): the page cuts `opener`. From then on a window that shows another
+// origin's page is not ours to steer: loading it anew throws, whichever way, `close()` does nothing, and its name finds it no
+// more (a new window opens). While it is still the empty one we opened, all of that works.
 function popupRecorder() {
   const opened = [];
   const calls = [];
@@ -1794,11 +1797,17 @@ function popupRecorder() {
   const open = (url, name, features) => {
     calls.push({ url, name, features });
     const live = name ? named.get(name) : null;
-    if (live && !live.closed) return live;
+    if (live && !live.closed && live.ours()) return live;
+    const load = (u) => {
+      if (!w.ours()) throw Object.assign(new Error('The current window does not have permission to navigate the target frame'), { name: 'SecurityError' });
+      w.location.replaced = u;
+      w.location.replaces.push(u);
+    };
     const w = {
-      closed: false, opener: { page: true }, document: { title: '', body: { textContent: '' } }, focused: 0,
-      location: { replaced: null, replaces: [], replace(u) { this.replaced = u; this.replaces.push(u); } },
-      close() { w.closed = true; },
+      closed: false, closeAsked: false, opener: { page: true }, document: { title: '', body: { textContent: '' } }, focused: 0,
+      location: { replaced: null, replaces: [], replace: load, set href(u) { load(u); } },
+      ours: () => w.location.replaced === null || w.opener !== null,
+      close() { w.closeAsked = true; if (w.ours()) w.closed = true; },
       focus() { w.focused += 1; },
     };
     if (name) named.set(name, w);
@@ -1832,10 +1841,10 @@ test('approval popup: Approve opens it in the tap, the approval page fills it wi
   assert.equal(pop.opened[0].w.location.replaced, APPROVE_URL, 'loaded into the same popup, no second tap');
   assert.equal(pop.opened.length, 1, 'never a second window');
   assert.match(h.text(), /Waiting for your approval/);
-  assert.equal(pop.opened[0].w.closed, false);
+  assert.equal(pop.opened[0].w.closeAsked, false);
   h.runNext();  // the order is being placed: the approval step is over
   await settle();
-  assert.equal(pop.opened[0].w.closed, true, 'the partner page is closed for the buyer');
+  assert.equal(pop.opened[0].w.closeAsked, true, 'the partner page is closed for the buyer');
 });
 
 test('approval popup: a refused card choice, an ended purchase, or the wait running out closes the one opened in the tap', async () => {
@@ -1852,7 +1861,7 @@ test('approval popup: a refused card choice, an ended purchase, or the wait runn
     click(buttons(h, 'Approve $23.49')[0]);
     await settle();
     if (c.name !== 'refused') { h.runNext(); await settle(); }
-    assert.equal(pop.opened[0].w.closed, true, c.name);
+    assert.equal(pop.opened[0].w.closeAsked, true, c.name);
     assert.equal(pop.opened[0].w.location.replaced, null, c.name);
   }
   // The wait runs out (3 minutes) while the total is still being confirmed: closed, and a later approval page is
@@ -1867,7 +1876,7 @@ test('approval popup: a refused card choice, an ended purchase, or the wait runn
   h.clock.t += 181000;
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.closeAsked, true);
   h.runNext();
   await settle();
   assert.equal(pop.opened[0].w.location.replaced, null);
@@ -1917,7 +1926,7 @@ test('approval popup: mobile, a blocked popup, a new card, or embed mode keep th
   await settle();
   e.runNext();
   await settle();
-  assert.equal(em.opened[0].w.closed, true);
+  assert.equal(em.opened[0].w.closeAsked, true);
   assert.equal(em.opened[0].w.location.replaced, null);
 });
 
@@ -1935,10 +1944,10 @@ test('hosted popups: the card page closes once the card is in; never on "not ava
   assert.equal(pop.opened[0].w.location.replaced, 'https://pay.partner.example/bind?s=1');
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, false, 'kept: "not available" does not say the step moved on');
+  assert.equal(pop.opened[0].w.closeAsked, false, 'kept: "not available" does not say the step moved on');
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, true, 'closed: the card is in, the choice is on screen');
+  assert.equal(pop.opened[0].w.closeAsked, true, 'closed: the card is in, the choice is on screen');
 });
 
 // ---- the card page after its terms (Peng 12-07) ---------------------------------------------------------------------
@@ -1977,7 +1986,7 @@ test('card terms: Agree and continue opens the popup in the tap, the card page f
   assert.equal(buttons(h, 'Add card').length + hostedLinks(h).filter((a) => a.textContent === 'Add card').length, 0);
   h.runNext();  // the card is in: the choice is on screen
   await settle();
-  assert.equal(pop.opened[0].w.closed, true, 'the card page is closed for the buyer');
+  assert.equal(pop.opened[0].w.closeAsked, true, 'the card page is closed for the buyer');
 });
 
 test('card terms: "Open the secure page again" while the card page is open brings it forward and never loads it again', async () => {
@@ -2020,7 +2029,7 @@ test('card asked again: the finished card page closes, the page says why, and on
   assert.match(h.text(), /Waiting for your card/);
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, true, 'the first page is over');
+  assert.equal(pop.opened[0].w.closeAsked, true, 'the first page is over');
   assert.match(h.text(), /Add your Mastercard once more/);
   assert.match(h.text(), /one-time setup/);
   assert.match(h.text(), /You haven't been charged/);
@@ -2031,10 +2040,10 @@ test('card asked again: the finished card page closes, the page says why, and on
   h.runNext();  // a later read of the same request leaves the wait and the open page alone
   await settle();
   assert.match(h.text(), /Waiting for your card/);
-  assert.equal(pop.opened[1].w.closed, false);
+  assert.equal(pop.opened[1].w.closeAsked, false);
   h.runNext();
   await settle();
-  assert.equal(pop.opened[1].w.closed, true, 'closed once the card is in');
+  assert.equal(pop.opened[1].w.closeAsked, true, 'closed once the card is in');
 });
 
 test('card not added: the failed card page closes, the page says so, and each new page is offered by its own button', async () => {
@@ -2048,7 +2057,7 @@ test('card not added: the failed card page closes, the page says so, and each ne
   for (const n of [2, 3]) {
     h.runNext();
     await settle();
-    assert.equal(pop.opened[n - 2].w.closed, true, 'the failed page is over');
+    assert.equal(pop.opened[n - 2].w.closeAsked, true, 'the failed page is over');
     assert.match(h.text(), /Your card wasn't added/);
     assert.match(h.text(), /Try again and create a passkey when you're asked\. If you weren't asked, use a different card\./);
     assert.match(h.text(), /You haven't been charged/);
@@ -2101,7 +2110,7 @@ test('card asked again on a phone: the wait on the first page gives way to the n
   assert.equal(link && link.href, AGAIN_URL, h.text());
 });
 
-test('a re-issued session (same kind, new URL) is loaded into the open window by its button; the same URL only brought forward', async () => {
+test('a re-issued session (same kind, new URL) gets a window of its own by its button; the same URL only brought forward', async () => {
   const pop = popupRecorder();
   const BIND_B = 'https://pay.partner.example/bind?s=2';
   const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: view() },
@@ -2116,10 +2125,10 @@ test('a re-issued session (same kind, new URL) is loaded into the open window by
   const again = () => hostedLinks(h).filter((a) => a.href === BIND_B)[0];
   assert.ok(again(), h.text());
   click(again());
-  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'the new session is loaded');
-  assert.equal(pop.opened.length, 1, 'into the same window');
+  assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[BIND_URL], [BIND_B]], 'the new session is loaded, once');
+  assert.deepEqual([w.closeAsked, new Set(pop.opened.map((o) => o.name)).size], [true, 2]);
   click(again());
-  assert.deepEqual(w.location.replaces, [BIND_URL, BIND_B], 'and then only brought forward');
+  assert.deepEqual([pop.opened.length, pop.opened[1].w.focused], [2, 2], 'and then only brought forward');
 });
 
 test('card terms shown again over a live card page: the tap opens nothing, and a refusal leaves the buyer\'s page open', async () => {
@@ -2136,7 +2145,7 @@ test('card terms shown again over a live card page: the tap opens nothing, and a
   agreeToCardTerms(h);
   await settle();
   assert.equal(pop.calls.length, 1, 'no window.open in the tap');
-  assert.equal(w.closed, false, "the buyer's card page is not closed");
+  assert.equal(w.closeAsked, false, "the buyer's card page is not closed");
   assert.deepEqual(w.location.replaces, [BIND_URL]);
 });
 
@@ -2150,7 +2159,7 @@ test('approval popup: the 3-minute cutoff wins over an approval page that arrive
   h.clock.t += 181000;
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.closeAsked, true);
   assert.deepEqual(pop.opened[0].w.location.replaces, [], 'never loaded on its own after the cutoff');
   assert.ok(h.app.all((n) => n.tagName === 'A' && n.href === APPROVE_URL).length === 1, 'the button is the way there');
 });
@@ -2163,7 +2172,7 @@ test('card terms: the popup waits through a read with no card page yet, and is f
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: view({ action: null }) }, { status: 200, body: view() });
   agreeToCardTerms(h);
   await settle();
-  assert.equal(pop.opened[0].w.closed, false);
+  assert.equal(pop.opened[0].w.closeAsked, false);
   assert.equal(pop.opened[0].w.location.replaced, null);
   h.runNext();
   await settle();
@@ -2185,7 +2194,7 @@ test('card terms: not recorded, an ended purchase, embed mode or the wait runnin
     agreeToCardTerms(h);
     await settle();
     assert.equal(pop.opened.length, 1, c.name);
-    assert.equal(pop.opened[0].w.closed, true, c.name);
+    assert.equal(pop.opened[0].w.closeAsked, true, c.name);
     assert.equal(pop.opened[0].w.location.replaced, null, c.name);
   }
   // 3 minutes with no card page: closed, and a later card page is offered by its button, never loaded on its own.
@@ -2199,7 +2208,7 @@ test('card terms: not recorded, an ended purchase, embed mode or the wait runnin
   h.clock.t += 181000;
   h.runNext();
   await settle();
-  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.closeAsked, true);
   assert.equal(pop.opened[0].w.location.replaced, null);
   assert.equal(hostedLinks(h).length, 1, 'the button is the way there again');
   assert.equal(hostedLinks(h)[0].href, BIND_URL);
@@ -2307,7 +2316,7 @@ test('one tap: terms not recorded means no card is sent and the popup opened in 
     click(onetap(h));
     await settle();
     assert.equal(cardPosts(h).length, 0, JSON.stringify(answer));
-    assert.equal(pop.opened[0].w.closed, true, JSON.stringify(answer));
+    assert.equal(pop.opened[0].w.closeAsked, true, JSON.stringify(answer));
   }
 });
 
@@ -2429,25 +2438,25 @@ async function desktopNewCard(...answers) {
 test('one agreement for a new card (desktop): its window opens on the tap, waits, and takes the card page', async () => {
   const { h, w } = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() },
     { status: 200, body: view({ state: 'locking', screen: 'confirming_total', action: null }) }, { status: 200, body: cardPage() });
-  assert.deepEqual([w.closed, w.location.replaced], [false, null]);
+  assert.deepEqual([w.closeAsked, w.location.replaced], [false, null]);
   await readAgain(h);
-  assert.deepEqual([w.closed, w.location.replaced], [false, null], 'still on the way');
+  assert.deepEqual([w.closeAsked, w.location.replaced], [false, null], 'still on the way');
   await readAgain(h);
   assert.equal(w.location.replaced, 'https://pay.partner.example/bind?s=1');
 });
 
 test('one agreement for a new card (desktop): the window goes when the terms or the card are not taken, or the step is passed', async () => {
   const stale = await desktopNewCard({ status: 409, body: { error: 'consent_stale' } }, { status: 200, body: bothTerms() });
-  assert.equal(stale.w.closed, true);
+  assert.equal(stale.w.closeAsked, true);
   const refused = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 503, body: { error: 'unavailable' } });
-  assert.equal(refused.w.closed, true);
+  assert.equal(refused.w.closeAsked, true);
   const passed = await desktopNewCard({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() },
     { status: 200, body: view({ state: 'needs_payment_method', screen: 'add_card', action: null }) },
     { status: 200, body: view({ state: 'locking', screen: 'confirming_total', action: null }) });
   await readAgain(passed.h);
-  assert.equal(passed.w.closed, false);
+  assert.equal(passed.w.closeAsked, false);
   await readAgain(passed.h);
-  assert.equal(passed.w.closed, true, 'past the card step without its page');
+  assert.equal(passed.w.closeAsked, true, 'past the card step without its page');
 });
 
 test('a new card from the list: a failed request is said beside the button, which stays', async () => {
@@ -3044,7 +3053,7 @@ test('one tap: the terms and the card both name the address drawn at that tap, e
 test('the terms refused because the address is another: nothing more goes, the popup is closed, the page reads again and draws it', async () => {
   const { h, win } = await pressed(pendingChoiceView(), { status: 409, body: { error: 'address_changed' } }, ok(sealed(pendingChoiceView())));
   assert.deepEqual(posted(h), [['consent', undefined]]);
-  assert.deepEqual([win.closed, win.location.replaced], [true, null]);
+  assert.deepEqual([win.closeAsked, win.location.replaced], [true, null]);
   if (!byClass(h, 'ship-to').length) await readsAgain(h);
   assert.deepEqual(shipParts(h), SHIP_LINES);
   assert.equal(Boolean(checkbox(h).checked), false, 'to be agreed again, beside it');
@@ -3053,7 +3062,7 @@ test('the terms refused because the address is another: nothing more goes, the p
 
 test('the card refused because the address is another: the popup is closed, the page says so, reads again and draws it', async () => {
   const { h, win } = await pressed(choiceView(), { status: 409, body: { error: 'address_changed' } }, ok(sealed(choiceView())));
-  assert.deepEqual([win.closed, win.location.replaced], [true, null]);
+  assert.deepEqual([win.closeAsked, win.location.replaced], [true, null]);
   if (!byClass(h, 'ship-to').length) {
     assert.deepEqual(notes(h), [], 'not while no address is on the page');
     await readsAgain(h);
@@ -3105,7 +3114,7 @@ test('one tap: the popup opened with the terms loads the passkey page only besid
     [pendingChoiceView(), sealed(approvalView()), false], [pendingChoiceView(), approvalView(), true]]) {
     const { h, win } = await pressed(first, ok({ recorded: true }), ok(confirmedChoice()), ok(last));
     if (win.location.replaced === null) await readsAgain(h);
-    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closed], [loads, !loads]);
+    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closeAsked], [loads, !loads]);
   }
 });
 
@@ -3250,9 +3259,9 @@ test('the popup opened beside an address loads nothing by itself when the approv
   for (const first of [sealed(choiceView()), sealed(pendingChoiceView())]) {
     const after = first.consent ? [ok({ recorded: true })] : [];
     const { h, win } = await pressed(first, ...after, ok(confirmedChoice()), ok(approvalView()));
-    assert.equal(win.closed, false, 'the confirmed choice carries no address: the popup waits');
+    assert.equal(win.closeAsked, false, 'the confirmed choice carries no address: the popup waits');
     await readsAgain(h);
-    assert.deepEqual([win.location.replaced, win.closed], [null, true]);
+    assert.deepEqual([win.location.replaced, win.closeAsked], [null, true]);
     assert.ok(h.app.all((n) => /btn-primary/.test(n.className)).length >= 1, 'with its own button');
   }
 });
@@ -3295,9 +3304,9 @@ test('the popup opened by the press loads the passkey page by itself only beside
     ['the flag off throughout', choiceView(), approvalView(), true],
   ]) {
     const { h, win } = await pressed(first, ok(confirmedChoice()), ok(last));
-    assert.equal(win.closed, false, `${name}: kept while the choice is confirmed`);
+    assert.equal(win.closeAsked, false, `${name}: kept while the choice is confirmed`);
     if (win.location.replaced === null) await readsAgain(h);
-    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closed], [loads, !loads], name);
+    assert.deepEqual([win.location.replaced === APPROVE_URL, win.closeAsked], [loads, !loads], name);
     if (!loads) {
       assert.equal(byClass(h, 'ship-to').length, 1, `${name}: drawn`);
       assert.ok(h.app.all((n) => /btn-primary/.test(n.className)).length >= 1, `${name}: with its own button`);
@@ -3308,7 +3317,7 @@ test('the popup opened by the press loads the passkey page by itself only beside
 test('the popup waits through an answer that carries the same address on the way, and not through one that carries another', async () => {
   for (const [mid, kept] of [[sealed(confirmedChoice()), true], [sealed(confirmedChoice(), SEAL2, SHIP2), false]]) {
     const { h, win } = await pressed(sealed(choiceView()), ok(mid), ok(sealed(approvalView())));
-    assert.equal(win.closed, !kept);
+    assert.equal(win.closeAsked, !kept);
     await readsAgain(h);
     assert.equal(win.location.replaced === APPROVE_URL, kept);
   }
@@ -4669,9 +4678,9 @@ test('saved cards: the card page\'s window closes once the buyer is back, not be
   h.answer(no('purchase_busy'), ok(relocking()), ok(reopened()));
   click(buttons(h, USE_SAVED)[0]);
   await settle();
-  assert.equal(w.closed, false, 'the buyer may still finish there');
+  assert.equal(w.closeAsked, false, 'the buyer may still finish there');
   await repeats(h);
-  assert.equal(w.closed, true);
+  assert.equal(w.closeAsked, true);
   await readsAgain(h);
   assert.match(h.text(), /Choose a card/);
   assert.equal(pop.opened.length, 1);
@@ -4689,11 +4698,11 @@ test('saved cards: the card page\'s window closes once the buyer is back, not be
 
 test('saved cards: the window opened ahead for a card page is closed too', async () => {
   const { h, w } = await desktopNewCard({ status: 200, body: { recorded: true } }, ok({ ...newCardAsked(), can_use_saved_card: true, poll_after_seconds: 15 }));
-  assert.equal(w.closed, false);
+  assert.equal(w.closeAsked, false);
   h.answer(ok(relocking()), ok(reopened()));
   click(buttons(h, USE_SAVED)[0]);
   await settle();
-  assert.equal(w.closed, true);
+  assert.equal(w.closeAsked, true);
   assert.equal(w.location.replaced, null);
   await readsAgain(h);
   assert.equal(radio(h, 'new').checked, false, 'the pick before is over');
@@ -4737,7 +4746,7 @@ test('saved cards: another tab went back: this one leaves the card step and clos
   await settle();
   click(hostedLinks(h)[0]);
   await readsAgain(h);
-  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.closeAsked, true);
   assert.deepEqual(inBar(h), ['Approve $23.49']);
   assert.equal(cardPosts(h).length, 0);
 });
@@ -5226,10 +5235,10 @@ test('approval popup: closed when the link ends, or the purchase is not found, w
     await settle();
     click(buttons(h, 'Approve $23.49')[0]);
     await settle();
-    assert.equal(pop.opened[0].w.closed, false);
+    assert.equal(pop.opened[0].w.closeAsked, false);
     h.runNamed('poll');
     await settle();
-    assert.equal(pop.opened[0].w.closed, true, JSON.stringify(ends));
+    assert.equal(pop.opened[0].w.closeAsked, true, JSON.stringify(ends));
   }
 });
 
@@ -5398,69 +5407,98 @@ test('first card: before a page that takes only a Mastercard, the step says so',
   assert.doesNotMatch((await page(view())).text(), /takes only/);
 });
 
-// ---- the approval page follows the new card's, in its window ------------------------------------------------------
+// ---- after a new card: the approval page by a press, in a window of its own ---------------------------------------
+//
+// Seen on staging, 2026-12-24: the approval page was loaded into the card page's window. Chrome refuses that, the page threw while it
+// was being drawn, and stayed at "Getting your approval ready" for good. popupRecorder refuses it as Chrome does.
 
 const mcPage = () => ({ ...cardPage(), card_page_network: KINDS[1] });
-async function approvedWithNewCard(next, { leftOpen = true, kind = 'visa', opens = cardPage() } = {}) {
+const bothPages = [['visa', cardPage()], ['mastercard', mcPage()]];
+async function cardPageOpen(kind, opens, { first = false } = {}) {
   const pop = popupRecorder();
-  const h = await list({ ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
+  const h = await list(first ? consentView({ card_networks: KINDS }) : { ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
   pick(h, `new:${kind}`);
   tick(h, termsBox(h));
   advance(h, 4100);
-  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: opens });
-  click(onetap(h, 'Agree and approve $23.49'));
+  h.answer(...[{ recorded: true }, ...(first ? [] : [newCardAsked()]), opens].map((body) => ({ status: 200, body })));
+  click(mains(h)[0]);
   await settle();
   await nextRead(h);
-  assert.equal(pop.opened[0].w.location.replaced, cardPage().action.url);
-  if (!leftOpen) pop.opened[0].w.closed = true;
-  h.answer({ status: 200, body: next });
-  await nextRead(h);
-  return { h, w: pop.opened[0].w, opened: pop.opened.length };
+  assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[cardPage().action.url]]);
+  return { h, pop, w: pop.opened[0].w };
 }
+const readNext = async (h, body) => { h.answer({ status: 200, body }); await nextRead(h); };
 
-test('approved with a new card: the approval page follows in the same window, with no tap', async () => {
-  const { h, w, opened } = await approvedWithNewCard(approvalView());
-  assert.deepEqual([w.location.replaced, w.closed === true, opened], [APPROVE_URL, false, 1]);
-  // The buyer is on the approval page now, as if they had opened it here: this tab says so when it is loaded afresh.
-  assert.match(h.text(), /Waiting for/);
-  assert.doesNotMatch(h.text(), /[Cc]hecking/);
-  assert.match([...h.storage.entries()].find(([k]) => k.startsWith('agenpas:o:'))[1], /^approval /);
+test('approved with a new card: once it is in, the page says so and offers the approval; the press opens it in a window of its own', async () => {
+  for (const [kind, opens] of bothPages) {
+    const { h, pop, w } = await cardPageOpen(kind, opens);
+    await readNext(h, relocking());
+    await readNext(h, approvalView());
+    assert.match(h.text(), /Approve your purchase/, kind);
+    assert.match(h.text(), /Your new card was added\./, kind);
+    assert.deepEqual([pop.opened.length, w.location.replaces.length, w.closeAsked], [1, 1, kind === 'visa'], `${kind}: nothing by itself`);
+    const button = hostedLinks(h).find((a) => a.href === APPROVE_URL);
+    assert.equal(button.textContent, 'Approve $23.49');
+    click(button);
+    assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[cardPage().action.url], [APPROVE_URL]], kind);
+    assert.match(h.text(), /Waiting for your approval/, kind);
+    assert.match([...h.storage.entries()].find(([k]) => k.startsWith('agenpas:o:'))[1], /^approval /);
+    // The window it waits for is the new one: the old one, still open or not, is forgotten.
+    pop.opened[1].w.closed = true;
+    for (const t of h.timers.filter((x) => x.repeat && x.ms === 500)) t.fn();
+    assert.match(h.text(), /Checking your approval/, kind);
+  }
 });
 
-test('the page for a Mastercard alone: its window is the buyer\'s until they press here, whatever the purchase says meanwhile', async () => {
-  const { h, w, opened } = await approvedWithNewCard(relocking(), { kind: 'mastercard', opens: mcPage() });
-  const untouched = () => assert.deepEqual([w.location.replaces, w.closed, opened], [[cardPage().action.url], false, 1]);
-  untouched(); // the card counts as added: the total is confirmed again
-  h.answer({ status: 200, body: approvalView() });
-  await nextRead(h);
-  untouched(); // the approval page is ready: it has its button, and is not loaded over the card page
-  click(hostedLinks(h).find((a) => a.href === APPROVE_URL));
-  assert.deepEqual([w.location.replaced, w.closed], [APPROVE_URL, false], 'their press loads it');
-});
-
-test('the page for a Mastercard alone: a first card is approved by a press here, which takes the window; an ended purchase closes it', async () => {
-  for (const [next, kept] of [[choiceView(), true], [view({ state: 'failed', screen: 'failed', terminal: true, action: null }), false]]) {
-    const pop = popupRecorder();
-    const h = await list(consentView({ card_networks: KINDS }), { desktop: true, open: pop.open });
-    pick(h, 'new:mastercard');
-    tick(h, termsBox(h));
-    advance(h, 4100);
-    h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: mcPage() });
-    click(mains(h)[0]);
-    await settle();
-    await nextRead(h);
-    const { w } = pop.opened[0];
-    assert.equal(w.location.replaced, cardPage().action.url);
-    h.answer({ status: 200, body: next });
-    await nextRead(h);
-    assert.deepEqual([w.closed, w.location.replaces.length], [!kept, 1]);
-    if (!kept) continue;
+test('a first card: "Agree and approve" opens a fresh window in the press, over a card page still open, and the approval page fills it', async () => {
+  for (const [kind, opens] of bothPages) {
+    const { h, pop } = await cardPageOpen(kind, opens, { first: true });
+    await readNext(h, choiceView());
+    assert.equal(pop.opened.length, 1);
     h.answer({ status: 200, body: confirmedChoice() }, { status: 200, body: approvalView() });
     click(mains(h)[0]);
+    assert.deepEqual(pop.opened.map((o) => o.w.location.replaces.length), [1, 0], `${kind}: opened in the press itself, still empty`);
     await settle();
     await nextRead(h);
-    assert.deepEqual([w.location.replaced, pop.opened.length], [APPROVE_URL, 1]);
+    assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[cardPage().action.url], [APPROVE_URL]], kind);
+    assert.match(h.text(), /Waiting for your approval/);
+    await readNext(h, view({ state: 'done', screen: 'done', terminal: true, action: null }));
+    assert.equal(pop.opened[1].w.closeAsked, true);
   }
+});
+
+test('a window that takes no page: it goes, the step has its button, and the page is drawn', async () => {
+  const pop = popupRecorder();
+  const refusing = (...args) => { const w = pop.open(...args); w.ours = () => false; return w; };
+  const h = harness({ desktop: true, open: refusing, answers: [{ status: 200, body: pendingChoiceView() }] });
+  h.start();
+  await settle();
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: confirmedChoice() }, { status: 200, body: approvalView() });
+  click(onetap(h));
+  await settle();
+  await nextRead(h);
+  assert.equal(pop.opened[0].w.closeAsked, true);
+  assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL), h.text());
+  assert.doesNotMatch(h.text(), /Waiting for your approval/);
+  // Pressed there, and refused again: this tab goes to the page, as when a window is blocked.
+  click(hostedLinks(h).find((a) => a.href === APPROVE_URL));
+  assert.equal(h.location.assigned || h.replaced[0] || null, APPROVE_URL);
+});
+
+test('a fault while the page is drawn: the next read draws it again, though it says the same', async () => {
+  const h = harness({ answers: [{ status: 200, body: choiceView() }] });
+  h.start();
+  await settle();
+  const create = h.document.createElement;
+  let broken = true;
+  h.document.createElement = (tag) => { if (broken) throw new Error('broken'); return create(tag); };
+  await readNext(h, approvalView());
+  broken = false;
+  await readNext(h, approvalView());
+  assert.match(h.text(), /Approve your purchase/);
+  assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL));
 });
 
 test('a card page window, screen by screen: a Mastercard\'s stays open on every one the purchase goes on with; the ordinary one closes', async () => {
@@ -5478,7 +5516,7 @@ test('a card page window, screen by screen: a Mastercard\'s stays open on every 
       assert.equal(w.location.replaced, opens.action.url);
       h.answer({ status: 200, body: on[screen] ? on[screen]() : view({ state: ended[screen], screen, terminal: true, action: null }) });
       await nextRead(h);
-      assert.deepEqual([w.closed, w.location.replaces.length], [!(kept && on[screen]), 1], `${name} ${screen}`);
+      assert.deepEqual([w.closeAsked, w.location.replaces.length], [!(kept && on[screen]), 1], `${name} ${screen}`);
     }
   }
 });
@@ -5495,20 +5533,10 @@ test('the ordinary card page: its window is closed once the card is in, and a fi
   await nextRead(h);
   h.answer({ status: 200, body: relocking() });
   await nextRead(h);
-  assert.equal(pop.opened[0].w.closed, true);
+  assert.equal(pop.opened[0].w.closeAsked, true);
   h.answer({ status: 200, body: approvalView() });
   await nextRead(h);
   assert.deepEqual([pop.opened.length, pop.opened[0].w.location.replaced], [1, cardPage().action.url]);
-});
-
-test('approved with a new card: another total, another address or a closed window is left to the button', async () => {
-  const other = approvalView();
-  const dearer = { ...other, amounts: { ...other.amounts, quoted_total_minor: 2350 } };
-  for (const [name, next, options] of [['total', dearer], ['address', sealed(approvalView())], ['closed', approvalView(), { leftOpen: false }]]) {
-    const { h, w } = await approvedWithNewCard(next, options);
-    assert.notEqual(w.location.replaced, APPROVE_URL, name);
-    assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL), name);
-  }
 });
 
 // ---- a buyer with no card yet approves while adding one ----------------------------------------------------------
@@ -5540,7 +5568,10 @@ test('first purchase: the address, the most they pay and one button; it approves
   await nextRead(h);
   assert.equal(pop.opened[0].w.location.replaced, cardPage().action.url);
   await nextRead(h);
-  assert.equal(pop.opened[0].w.location.replaced, APPROVE_URL, 'the approval page follows in the same window');
+  assert.match(h.text(), /Your new card was added\./);
+  assert.equal(pop.opened.length, 1, 'the approval page waits for a press');
+  click(hostedLinks(h).find((a) => a.href === APPROVE_URL));
+  assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[cardPage().action.url], [APPROVE_URL]], 'in a window of its own');
 });
 
 test('first purchase: once one page takes every card there is no list, and the button still approves', async () => {
