@@ -466,6 +466,16 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // A2A, after the confirm: the store did not take the payment, and the provider says that no order went through
+    // (pivota-backend a2a_rail_worker.py `_ends_as_declined`: the system ended it, no person checked it). It says that no
+    // order was placed, and nothing about charges: a bank may show a pending amount for some days.
+    kind: 'payment_not_accepted',
+    codes: ['checkout_payment_declined'],
+    title: "Your payment didn't go through",
+    message: "The store didn't accept the payment, so no order was placed. You can start again from the chat, with this card or another one.",
+    retry_hint: true,
+  },
+  {
     kind: 'approval_timed_out',
     // `buyer_action_expired`: the approval page lapsed before the buyer approved (the paid step mints a token; nothing
     // is charged), e.g. `paid_sent:2:<variant>:buyer_action_expired`.

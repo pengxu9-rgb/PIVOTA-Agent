@@ -811,7 +811,7 @@ test('operator_confirmed_not_charged: HELD still wins when a hold code is also o
 });
 
 test('"weren\'t charged" is said for the two operator codes (not_charged, declined) and NO other code', () => {
-  const every = [...HELD_CODES, ...FAILED_CODES, 'vic_authorization_declined', 'binding_refused', 'price_changed',
+  const every = [...HELD_CODES, ...FAILED_CODES, 'vic_authorization_declined', 'checkout_payment_declined', 'binding_refused', 'price_changed',
     'checkout_currency_unsupported', 'merchant_not_purchasable', 'invalid_address', 'zz_unknown', 'checkout_step_disabled'];
   for (const code of every) {
     for (const state of ['failed', 'refused', 'expired', 'placing', 'awaiting_buyer_authorization']) {
@@ -1078,6 +1078,26 @@ test('FAILED operator_confirmed_declined: "your payment was declined … you wer
   assert.equal(isOutcomeUnknownCode('operator_confirmed_declined'), false);
   // In either field.
   assert.equal(project(unified('failed', {}, { refusal_reason: 'operator_confirmed_declined' })).outcome.kind, 'payment_declined');
+});
+
+test('checkout_payment_declined (ended by the system): no order was placed, start again; not a word about charges', () => {
+  const view = project(unified('failed', { poll_after_seconds: null }, { last_error_code: 'checkout_payment_declined' }));
+  assert.deepEqual([view.screen, view.terminal, view.action], ['failed', true, null]);
+  assert.deepEqual(view.outcome, {
+    kind: 'payment_not_accepted', title: "Your payment didn't go through",
+    message: "The store didn't accept the payment, so no order was placed. You can start again from the chat, with this card or another one.",
+    retry_hint: true, outcome_unknown: false,
+  });
+  assert.equal(JSON.stringify(view).includes('checkout_payment_declined'), false); // a code is never shown
+  assert.equal(isOutcomeUnknownCode('checkout_payment_declined'), false);
+  // A hold beside it wins, in either field.
+  for (const held of ['checkout_payment_reached_declined', 'checkout_total_unverified', 'money_result_seen']) {
+    for (const [rr, le] of [[held, 'checkout_payment_declined'], ['checkout_payment_declined', held]]) {
+      const mixed = project(unified('failed', { poll_after_seconds: null }, { refusal_reason: rr, last_error_code: le }));
+      assert.deepEqual([mixed.screen, mixed.outcome.retry_hint], ['outcome_unknown', false], `${rr} + ${le}`);
+      assert.doesNotMatch(`${mixed.outcome.title} ${mixed.outcome.message}`, /no order|didn't accept/i);
+    }
+  }
 });
 
 test('operator_confirmed_declined: HELD wins beside any hold code; a hold-SHAPED code gives the checking wording; never "declined" then', () => {
