@@ -5274,6 +5274,7 @@ function pick(h, value) {
 const radios = (h) => h.app.all((n) => n.type === 'radio').map((n) => n.value);
 async function list(body, options = {}) {
   const h = harness({ ...options, answers: [{ status: 200, body }] });
+  countFocus(h);
   h.start();
   await settle();
   if (buttons(h, 'Change').length) click(buttons(h, 'Change')[0]);

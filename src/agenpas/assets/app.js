@@ -1214,7 +1214,10 @@
       var fresh = isNewCard(draft);
       var picked = fresh ? newCardRequest(draft) : { handle: draft };
       if (choice.consent_pending) {
-        return append(box, fine, fresh ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve' }) : consentBlock(view, {
+        // With no saved card on the list every pick is a new card: the same terms before the pick as after it, so a tick given
+        // first is kept.
+        return append(box, fine, fresh || !choice.cards.length ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve',
+          needsPick: draft === null }) : consentBlock(view, {
           says: note, label: 'Agree and approve', sending: 'Approving…', needsPick: draft === null,
           onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
