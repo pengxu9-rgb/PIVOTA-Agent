@@ -115,6 +115,8 @@
     popupKind: null,
     // The URL loaded into that popup: a re-issued session (same kind, new URL) is loaded, the same one only focused.
     popupUrl: null,
+    // The card page open in it is one that takes only one kind of card: it is the buyer's until they press here (popupIsTheirs).
+    popupKept: false,
     // A popup this page opened on the buyer's own Approve tap in the card choice, before the approval page exists:
     // { win, until }. The approval page is loaded into it as soon as a read carries it (no second tap), once.
     pendingPopup: null,
@@ -2886,7 +2888,11 @@
     if (!isDesktop()) return;
     // A partner page is open in our window already (the terms shown again over a live card page): the named open would
     // hand back that window, and a refusal would then close the buyer's page. Leave it; the step's button stays the way.
-    if (ui.popup && !windowClosed(ui.popup)) return;
+    // Not the kept window of a card page: this press, for the approval, says that they are done with it.
+    if (ui.popup && !windowClosed(ui.popup)) {
+      if (kind === 'approval' && ui.popupKept) ui.pendingPopup = { kind: kind, win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: shown || null, ahead: ahead === true };
+      return;
+    }
     closePendingPopup();
     var w = null;
     try {
@@ -2922,6 +2928,7 @@
     ui.popupAt = Date.now();
     ui.popupKind = action.kind;
     ui.popupUrl = action.url;
+    ui.popupKept = action.kind === 'card_binding' && Boolean(ui.view && ui.view.card_page_network);
     try { w.focus(); } catch (e) { /* ignore */ }
     watchPopup();
   }
@@ -2951,21 +2958,38 @@
     }
   }
 
+  /** The window of the step before, for the next step's page: nothing here waits for the old one any more. */
+  function takeOverPopup() {
+    var w = ui.popup;
+    if (ui.popupTimer) clearInterval(ui.popupTimer);
+    ui.popup = ui.popupKind = ui.popupUrl = ui.popupTimer = null;
+    ui.popupKept = false;
+    ui.waitingKind = null;
+    ui.backAt = 0;
+    return w;
+  }
+
   /** The buyer approved the purchase as they added the card: the approval page follows in the window the card page was in, with no
    * tap here. Only a window they left open, and only for the address and the total they approved: else its button, as ever. */
   function approvalFollowsCard(view) {
     var next = ui.approveNext;
-    if (!next || !ui.popup || ui.popupKind !== 'card_binding' || windowClosed(ui.popup) || view.terminal
+    if (!next || ui.popupKept || !ui.popup || ui.popupKind !== 'card_binding' || windowClosed(ui.popup) || view.terminal
       || !PENDING_POPUP_SCREENS.approval[view.screen]) return;
-    var w = ui.popup;
-    if (ui.popupTimer) clearInterval(ui.popupTimer);
-    ui.popup = ui.popupKind = ui.popupUrl = ui.popupTimer = null;
-    ui.waitingKind = null;
     ui.approveNext = null;
-    ui.pendingPopup = { kind: 'approval', win: w, until: Date.now() + PENDING_POPUP_MS, shown: next.shown, ahead: false, total: next.total };
+    ui.pendingPopup = { kind: 'approval', win: takeOverPopup(), until: Date.now() + PENDING_POPUP_MS, shown: next.shown, ahead: false, total: next.total };
+  }
+
+  /**
+   * The partner's page for ONE kind of card also sets up the card's passkey, in that window. The purchase goes on as soon as the
+   * card counts as added, and nobody has shown yet that this is never before the buyer has finished there. So that window is
+   * not closed and not used for the next page while the purchase goes on: the next step waits for a press here.
+   */
+  function popupIsTheirs(view) {
+    return ui.popupKept && ui.popupKind === 'card_binding' && Boolean(PENDING_POPUP_SCREENS.approval[view.screen]);
   }
 
   function reconcilePopups(view) {
+    if (ui.popupKind === 'card_binding' && view.card_page_network) ui.popupKept = true; // said by any read while it is open
     approvalFollowsCard(view);
     var p = ui.pendingPopup;
     if (p) {
@@ -2992,7 +3016,7 @@
       }
     }
     var over = ui.popupKind && STEP_OVER[ui.popupKind];
-    if (ui.popup && over && over[view.screen]) closeHostedPopup();
+    if (ui.popup && over && over[view.screen] && !popupIsTheirs(view)) closeHostedPopup();
   }
 
   function openHosted(action, ev) {

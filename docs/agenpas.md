@@ -743,7 +743,10 @@ So they open:
   can notice it close; if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
   closes a popup it opened once that step is over (the partner's page may stay on "safe to close now"): the approval
   once the order is being placed or ended, the card page once the card is in, the bank's page once the order ended;
-  never on a screen that does not say the step moved on ("not available right now");
+  never on a screen that does not say the step moved on ("not available right now"). Not the card page
+  that takes only one kind of card (`card_page_network`): it sets up the card's passkey too, and nobody has shown yet that the card
+  never counts as added before the buyer has finished there. While the purchase goes on, that window is neither closed nor used
+  for the next page until the buyer presses the next step here;
 - mobile and in-app webviews: a plain `target="_blank" rel="noopener noreferrer"` link (a webview that ignores
   `_blank` navigates in place; coming back reloads the page, which resumes from the purchase's current state).
 

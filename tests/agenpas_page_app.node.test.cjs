@@ -5400,13 +5400,14 @@ test('first card: before a page that takes only a Mastercard, the step says so',
 
 // ---- the approval page follows the new card's, in its window ------------------------------------------------------
 
-async function approvedWithNewCard(next, { leftOpen = true } = {}) {
+const mcPage = () => ({ ...cardPage(), card_page_network: KINDS[1] });
+async function approvedWithNewCard(next, { leftOpen = true, kind = 'visa', opens = cardPage() } = {}) {
   const pop = popupRecorder();
   const h = await list({ ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
-  pick(h, 'new:mastercard');
+  pick(h, `new:${kind}`);
   tick(h, termsBox(h));
   advance(h, 4100);
-  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: cardPage() });
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: opens });
   click(onetap(h, 'Agree and approve $23.49'));
   await settle();
   await nextRead(h);
@@ -5418,8 +5419,86 @@ async function approvedWithNewCard(next, { leftOpen = true } = {}) {
 }
 
 test('approved with a new card: the approval page follows in the same window, with no tap', async () => {
-  const { w, opened } = await approvedWithNewCard(approvalView());
+  const { h, w, opened } = await approvedWithNewCard(approvalView());
   assert.deepEqual([w.location.replaced, w.closed === true, opened], [APPROVE_URL, false, 1]);
+  // The buyer is on the approval page now, as if they had opened it here: this tab says so when it is loaded afresh.
+  assert.match(h.text(), /Waiting for/);
+  assert.doesNotMatch(h.text(), /[Cc]hecking/);
+  assert.match([...h.storage.entries()].find(([k]) => k.startsWith('agenpas:o:'))[1], /^approval /);
+});
+
+test('the page for a Mastercard alone: its window is the buyer\'s until they press here, whatever the purchase says meanwhile', async () => {
+  const { h, w, opened } = await approvedWithNewCard(relocking(), { kind: 'mastercard', opens: mcPage() });
+  const untouched = () => assert.deepEqual([w.location.replaces, w.closed, opened], [[cardPage().action.url], false, 1]);
+  untouched(); // the card counts as added: the total is confirmed again
+  h.answer({ status: 200, body: approvalView() });
+  await nextRead(h);
+  untouched(); // the approval page is ready: it has its button, and is not loaded over the card page
+  click(hostedLinks(h).find((a) => a.href === APPROVE_URL));
+  assert.deepEqual([w.location.replaced, w.closed], [APPROVE_URL, false], 'their press loads it');
+});
+
+test('the page for a Mastercard alone: a first card is approved by a press here, which takes the window; an ended purchase closes it', async () => {
+  for (const [next, kept] of [[choiceView(), true], [view({ state: 'failed', screen: 'failed', terminal: true, action: null }), false]]) {
+    const pop = popupRecorder();
+    const h = await list(consentView({ card_networks: KINDS }), { desktop: true, open: pop.open });
+    pick(h, 'new:mastercard');
+    tick(h, termsBox(h));
+    advance(h, 4100);
+    h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: mcPage() });
+    click(mains(h)[0]);
+    await settle();
+    await nextRead(h);
+    const { w } = pop.opened[0];
+    assert.equal(w.location.replaced, cardPage().action.url);
+    h.answer({ status: 200, body: next });
+    await nextRead(h);
+    assert.deepEqual([w.closed, w.location.replaces.length], [!kept, 1]);
+    if (!kept) continue;
+    h.answer({ status: 200, body: confirmedChoice() }, { status: 200, body: approvalView() });
+    click(mains(h)[0]);
+    await settle();
+    await nextRead(h);
+    assert.deepEqual([w.location.replaced, pop.opened.length], [APPROVE_URL, 1]);
+  }
+});
+
+test('a card page window, screen by screen: a Mastercard\'s stays open on every one the purchase goes on with; the ordinary one closes', async () => {
+  const on = { choose_card: () => choiceView(), confirming_total: () => relocking(), approve: () => approvalView() };
+  const ended = { failed: 'failed', refused: 'refused', expired: 'expired', outcome_unknown: 'outcome_unknown' };
+  for (const [name, opens, kept] of [['mastercard', mcPage(), true], ['visa', cardPage(), false]]) {
+    for (const screen of [...Object.keys(on), ...Object.keys(ended)]) {
+      const pop = popupRecorder();
+      const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: opens }] });
+      countFocus(h);
+      h.start();
+      await settle();
+      click(hostedLinks(h)[0]);
+      const { w } = pop.opened[0];
+      assert.equal(w.location.replaced, opens.action.url);
+      h.answer({ status: 200, body: on[screen] ? on[screen]() : view({ state: ended[screen], screen, terminal: true, action: null }) });
+      await nextRead(h);
+      assert.deepEqual([w.closed, w.location.replaces.length], [!(kept && on[screen]), 1], `${name} ${screen}`);
+    }
+  }
+});
+
+test('the ordinary card page: its window is closed once the card is in, and a first card never brings the approval page by itself', async () => {
+  const pop = popupRecorder();
+  const h = await list(consentView({ card_networks: KINDS }), { desktop: true, open: pop.open });
+  pick(h, 'new:visa');
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: cardPage() });
+  click(mains(h)[0]);
+  await settle();
+  await nextRead(h);
+  h.answer({ status: 200, body: relocking() });
+  await nextRead(h);
+  assert.equal(pop.opened[0].w.closed, true);
+  h.answer({ status: 200, body: approvalView() });
+  await nextRead(h);
+  assert.deepEqual([pop.opened.length, pop.opened[0].w.location.replaced], [1, cardPage().action.url]);
 });
 
 test('approved with a new card: another total, another address or a closed window is left to the button', async () => {
