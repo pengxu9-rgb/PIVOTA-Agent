@@ -5285,8 +5285,8 @@ test('card list: a line for each kind, the order still on the screen, and one bu
   const h = await list({ ...bothTerms(), card_networks: KINDS });
   assert.match(h.text(), /Choose a card.*Visa ending 4242.*Visa ending 1881.*Add a Visa.*Add a Mastercard/);
   assert.deepEqual(radios(h), [H_NEWEST, H_OLDER, 'new:visa', 'new:mastercard']);
-  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve']);
-  assert.equal(docks(h)[0].all((n) => n.className === 'dock-total')[0].textContent, "You'll approve up to $23.49", 'the amount is beside the button');
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve $23.49']);
+  assert.equal(docks(h)[0].textContent.split('$23.49').length, 2, 'the amount is said once in the bar: on the button');
   assert.equal(byClass(h, 'summary-picking').length, 0);
   assert.doesNotMatch(h.text(), /Use this card|Add a new card/);
 });
@@ -5295,11 +5295,11 @@ test('card list: "Agree and approve" with a new card records both agreements, th
   for (const kind of ['visa', 'mastercard']) {
     const h = await list({ ...bothTerms(), card_networks: KINDS });
     pick(h, `new:${kind}`);
-    assert.equal(onetap(h, 'Agree and approve').disabled, true, 'not before the terms are ticked');
+    assert.equal(onetap(h, 'Agree and approve $23.49').disabled, true, 'not before the terms are ticked');
     tick(h, termsBox(h));
     advance(h, 4100);
     h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() });
-    click(onetap(h, 'Agree and approve'));
+    click(onetap(h, 'Agree and approve $23.49'));
     await settle();
     assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at, also: 'card_binding' }]);
     assert.deepEqual(cardPosts(h).map((f) => JSON.parse(f.init.body)), [{ new_card: true, card_network: kind }]);
@@ -5314,7 +5314,7 @@ test('card list: "Agree and approve" with a saved card approves with that card, 
   tick(h, termsBox(h));
   advance(h, 4100);
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: confirmedChoice() });
-  click(onetap(h, 'Agree and approve'));
+  click(onetap(h, 'Agree and approve $23.49'));
   assert.equal(pop.opened.length, 1, 'the approval page\'s window opens in the tap');
   await settle();
   assert.deepEqual(consentPosts(h), [{ step: 'approval', offer_id: OFFER.id, issued_at: OFFER.issued_at }], 'the approval alone');
@@ -5325,7 +5325,7 @@ test('card list: with the terms accepted already the one button is "Approve", sa
   for (const [value, sent] of [[H_OLDER, { handle: H_OLDER }], ['new:mastercard', { new_card: true, card_network: 'mastercard' }]]) {
     const h = await list(choiceView({ card_networks: KINDS }));
     pick(h, value);
-    assert.deepEqual(mains(h).map((b) => b.textContent), ['Approve']);
+    assert.deepEqual(mains(h).map((b) => b.textContent), ['Approve $23.49']);
     h.answer({ status: 200, body: newCardAsked() });
     click(mains(h)[0]);
     await settle();
@@ -5407,7 +5407,7 @@ async function approvedWithNewCard(next, { leftOpen = true } = {}) {
   tick(h, termsBox(h));
   advance(h, 4100);
   h.answer({ status: 200, body: { recorded: true } }, { status: 200, body: newCardAsked() }, { status: 200, body: cardPage() });
-  click(onetap(h, 'Agree and approve'));
+  click(onetap(h, 'Agree and approve $23.49'));
   await settle();
   await nextRead(h);
   assert.equal(pop.opened[0].w.location.replaced, cardPage().action.url);

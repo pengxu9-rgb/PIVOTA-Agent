@@ -1208,22 +1208,23 @@
     if (view.card_networks && (view.consent || !choice.consent_pending)) {
       // One step (owner, 2026-12-24): the card picked here, saved or new, is approved with here too.
       if (ui.shipToSeen === null) append(box, shipToBlock(view));
-      // The amount beside the button that approves it: on a phone the order above is out of sight by then.
+      // The amount is on the button that approves it, as on the page without a list, and nowhere else in the bar.
       var upTo = money(view.amounts && view.amounts.quoted_total_minor, view.currency);
-      var note = [ui.cardMessage ? alertLine(ui.cardMessage) : null, upTo ? el('p', 'dock-total', "You'll approve up to " + upTo) : null];
+      var amount = upTo ? ' ' + upTo : '';
+      var note = [ui.cardMessage ? alertLine(ui.cardMessage) : null];
       var fresh = isNewCard(draft);
       var picked = fresh ? newCardRequest(draft) : { handle: draft };
       if (choice.consent_pending) {
         // With no saved card on the list every pick is a new card: the same terms before the pick as after it, so a tick given
         // first is kept.
-        return append(box, fine, fresh || !choice.cards.length ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve',
+        return append(box, fine, fresh || !choice.cards.length ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve' + amount,
           needsPick: draft === null }) : consentBlock(view, {
-          says: note, label: 'Agree and approve', sending: 'Approving…', needsPick: draft === null,
+          says: note, label: 'Agree and approve' + amount, sending: 'Approving…', needsPick: draft === null,
           onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
         }));
       }
-      var go = el('button', 'btn btn-primary', ui.cardBusy ? (fresh ? 'Adding…' : 'Approving…') : 'Approve');
+      var go = el('button', 'btn btn-primary', ui.cardBusy ? (fresh ? 'Adding…' : 'Approving…') : 'Approve' + amount);
       go.type = 'button';
       go.disabled = ui.cardBusy || draft === null;
       go.addEventListener('click', function () {

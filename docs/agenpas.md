@@ -423,7 +423,7 @@ now" before the card page; staging run-through 11-27).
 switch here). The partner may have a card page of its own for one kind of card, so the kind is needed before the page opens. The view
 then carries `card_networks: [{network, label}]` (only kinds with a name in the fixed list) while the buyer's next press can open the
 card page: beside the card step's terms, or an open choice. "Choose a card" lists the saved cards, "Add a Visa" and "Add a Mastercard",
-with the order and its total above it, and has ONE button, **"Agree and approve"** ("Approve" once the terms are accepted): the card
+with the order and its total above it, and has ONE button, **"Agree and approve $X"** ("Approve $X" once the terms are accepted): the card
 picked, saved or new, is approved with from there. A new one is sent as exactly `{"new_card": true, "card_network": "visa"}`. On
 desktop its approval page then follows in the window the card page was in, with no tap here, but only for the address and the total
 that were on the screen; else, and on a phone, by the step's button. A buyer with no saved card has the same list of the kinds alone,
