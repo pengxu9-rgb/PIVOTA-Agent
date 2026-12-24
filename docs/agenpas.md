@@ -51,18 +51,19 @@ The backend read also uses `PIVOTA_API_BASE`, through the private backend hop.
 
 Process-local, like the public read tier's limiter:
 
-- a token bucket per client IP (30, refilling 5/s; looser because buyers share carrier NAT addresses), checked
-  before any token work, and one per link token (10, refilling 2/s; a page polls every 2..15 s). Over either: 429
-  `rate_limited` with `Retry-After`;
+- a token bucket per client IP (120, refilling 30/s: some fifty buyers at once behind one carrier NAT address, each page
+  reading about every two seconds during a purchase), checked before any token work, and one per link token (10, refilling
+  2/s; a page polls every 1..15 s). Over either: 429 `rate_limited` with `Retry-After`;
+- the buyer's presses (the POSTs below) have buckets of their own, so what pages read never refuses one: per client IP 30,
+  refilling 5/s, and one per link token for each kind of press (the terms: 10, refilling 10 a minute);
 - the image route has its own bucket per link token (5, refilling one per 5 s; a page asks once per load), after the
   same IP bucket, and caches each store image per URL;
-- a single-flight read with a 2 s cache per (agent id, purchase id): however many pages poll one purchase, the
-  backend sees at most one read per 2 s (unavailable answers are cached too, so an outage is not amplified), and each
-  answer is dropped from memory when its 2 s are up. The buyer's name and address (`ship_to`) are never kept, not for 2 s:
-  while the page shows them, a poll is its own backend read, at most one per buyer and purchase per 2 s on an instance (a
-  faster ask, a second tab say, gets 429: a page that has an answer shows "Reconnecting…", one that has none yet goes on loading
-  and asks again when `Retry-After` says, three times, and then says it can't load the purchase; the page itself waits 2 s after each answer). Whoever holds the link shares that
-  bound: a script that asks every 2 s keeps the buyer's own page waiting. A page that draws no address, and a purchase whose
+- a single-flight read with a 1 s cache per (agent id, purchase id): however many pages poll one purchase, the
+  backend sees at most one read per second (unavailable answers are cached too, so an outage is not amplified), and each
+  answer is dropped from memory when its second is up. The buyer's name and address (`ship_to`) are never kept, not for a second:
+  while the page shows them, a poll is its own backend read, at most one per buyer and purchase per second on an instance. A
+  faster ask (a second tab, say; one page waits a second after each answer) is kept until that second is up and is then
+  answered by the next read, which all that wait for it share. One that is still too soon then gets 429. A page that draws no address, and a purchase whose
   address is null, do not spend it;
 - refusal logs are sampled: the first 5 per reason per minute, then one line with the count not logged.
 
@@ -73,10 +74,10 @@ Process-local, like the public read tier's limiter:
 | `GET /agenpaz/p/:purchaseId?preview=<preview>#t=<token>` | The checkout page. Links minted before 12-15 say `/agenpas/p/`; that path serves the same page, permanently, because a link sent in a chat outlives any deploy. Buyer-facing paths say "agenpaz". The optional preview supplies a limited summary in the initial HTML for chat apps. The buyer token stays in the fragment. The page shows the expired / invalid screen from the authenticated API's 410 / 404. A malformed id: friendly 404 page. No secret configured: friendly 503 page. With `in_app=1` in the query (the agent opened the page in its own in-app browser or WebView), the card, approval, passkey and Shop sign-in steps show a small "Trouble paying in this app? Open in your browser": a sheet with this page's own link (the same token, until it expires; never `in_app` or the preview) to copy or open in Safari or Chrome. A fallback only, display only. |
 | `GET /agenpas/api/p/:purchaseId` | JSON for the page. Token ONLY in the `X-Agenpas-Link` header (a `?t=` query is ignored). 200 view, 404 `link_invalid` / `not_found`, 410 `link_expired`, 503 `unavailable` with `Retry-After`. |
 | `GET /agenpas/api/p/:purchaseId/image` | The purchase's product image (see "The product image" under "Backend contract"). Token ONLY in `X-Agenpas-Link`. 200 the image bytes (JPEG, PNG or WebP), 404 `no_image` / `link_invalid`, 410 `link_expired`, 429, 503. |
-| `GET /agenpas/assets/:name` | Exact filenames from the asset registry. The checkout script, style, logo variants and font are same-origin. The public preview PNG permits cross-origin display. |
+| `GET /agenpas/assets/:name` | Exact filenames from the asset registry. The checkout script, style, logo variants and font are same-origin. The public preview PNG permits cross-origin display. Scripts, styles and logos are sent compressed (brotli or gzip, as the browser asks; `src/agenpas/packedAsset.js`), here and for the item and basket pages. |
 | `GET /agenpas/dev/start?scenario=<name>` | Dev fixtures only: mints a fixture link and redirects to it. |
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
-| `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, `{"new_card": true}` or `{"saved_card": true}` (back from a new card, below), JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 3 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, twice at most), 409 `card_choice_closed`, for `saved_card` also 409 `purchase_busy` (send it again in a moment) and 409 `new_card_added` (it has 15 a minute of its own: one press is up to 6 POSTs), 429, 404, 410, 503. |
+| `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, `{"new_card": true}` (with `card_network` where the page asked which kind) or `{"saved_card": true}` (back from a new card, below), JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 4 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, three times at most), 409 `card_choice_closed`, for `saved_card` also 409 `purchase_busy` (send it again in a moment) and 409 `new_card_added` (it has 15 a minute of its own: one press is up to 7 POSTs), 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/ship-to` | `AGENPAS_DELIVERY_CHANGE_ENABLED` only. The buyer's corrected email and address, before the approval: the shipping-address write's JSON, whole; only `phone`, `region`, `postalCode` and `addressLine2` may be left out. The card choice's checks (token in `X-Agenpas-Link` only, the exact public Origin, Sec-Fetch-Site same-origin when sent, or 403) and its pace, 10 a minute per link. 200 next view, 422 `{field_errors}`, 409 `address_changed` (the page had drawn other details than the purchase holds now), 409 `ship_to_closed` (approved, or not waiting any more), 409 `purchase_busy` (send it again in a moment), 415, 413, 400, 429, 404, 410, 503. Nothing of it is logged. |
 | `POST /agenpas/api/p/:purchaseId/consent` | Only while `AGENPAS_CONSENT_ENABLED` is on (off: the front guard's 404, as before). The buyer accepted the terms for the current step. See "Terms and privacy consent" for its checks and answers. |
 
@@ -96,9 +97,8 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
    saying so; otherwise they are byte-identical to before.
 2. The buyer opens it. The page reads the token from `location.hash`, keeps it in memory (and in this tab's
    `sessionStorage`, so returning from a hosted page that replaced the tab still works), clears the fragment with
-   `history.replaceState`, and sends the token only in the `X-Agenpas-Link` header. It polls `/agenpas/api/p/:id` at the backend's `poll_after_seconds` (clamped to
-   2..15 s), backs off on errors (2, 4, 8, 15 s), and stops when the purchase is final or the link has expired. It
-   polls at once when the buyer comes back to the tab or closes the popup.
+   `history.replaceState`, and sends the token only in the `X-Agenpas-Link` header. It polls `/agenpas/api/p/:id` (see "How soon
+   the page reads again" below), backs off on errors (2, 4, 8, 15 s), and stops when the purchase is final or the link has expired.
 3. Screens, from the unified state:
 
 | State | Screen |
@@ -305,6 +305,38 @@ pivota-backend `services/reap_agentic_purchase.py`), so it reports a difference 
 
 The checkout header uses same-origin light and dark logo artwork and the bundled Hanken Grotesk font.
 
+### How soon the page reads again
+
+A buyer who is looking at the page waits out every second between two reads. Each wait counts from the answer before it:
+
+| When | Wait |
+|---|---|
+| The first 20 s after something happened: the page was opened or come back to, the buyer pressed something, the secure window closed, the purchase moved to another step | 1 s |
+| Until 3 minutes after it, and while a secure window this page opened is open (10 minutes at most) | 2 s |
+| Then, and always in a tab that nobody sees (unless it is behind a window it opened) | the backend's `poll_after_seconds`, 2..15 s |
+
+It reads at once when the buyer comes back to the tab, closes the secure window or agrees to the terms, or as soon as a
+second has passed since the last answer. A read that gets no answer in 10 s is given up and asked again; one that was still
+out when the buyer comes back, after 3 s. One lost read says nothing; the second in a row shows "Reconnecting…" (before the first
+answer: "We can't load your purchase right now"), and coming back to the page starts that count again. Rules that count reads
+which contradict what the buyer just did (the terms offered again, the address form shown again) also need 15 s of them.
+
+No read overlaps a press (the terms, a card, the address). One that was under way when the buyer pressed is given up, because it may
+have seen the purchase from before and would undo on the page what the press's own answer says; the next one goes when the
+press is answered. A press that gets no answer in 20 s is given up too: the page says that it did not work, the buyer can press
+again, and the reads go on and show whether it counted after all.
+
+**Back from the secure page.** The purchase hears of the new card or the approval a few seconds after the buyer has finished
+there. For 15 s after they come back, close the window or press "I've finished — check now", the page says "Checking your
+approval…" ("Checking your card…", "Checking with your bank…"); then "Waiting for your approval…" again, for a buyer who came
+back without finishing. "Open the secure page again" is there all the while. On a phone the secure page often takes this page's
+place, and coming back loads it afresh: the tab's `sessionStorage` then says which secure page the buyer was sent to (its step
+and a check number, never its address), and the page waits for that one instead of offering its button as if nothing had been
+done. Another secure page than that one is offered by its button, as ever.
+
+These are reads of our own backend only: they never make the backend ask the payment partner sooner. How soon the purchase
+itself moves is the backend's pace (pivota-backend docs/agent_purchases_routes.md, "How soon an A2A purchase moves").
+
 ## Card choice
 
 The rule (11-26): the buyer confirms the card on OUR page before any token is asked for, because the payment
@@ -338,8 +370,8 @@ run-through 11-27). Only from the buyer's own tap on this page (memory only), on
 as the purchase goes anywhere but towards its approval (a refused choice, "not available", an ended purchase, embed mode:
 the popup is closed). On mobile and in webviews, or when the popup is blocked, the approval screen's button reads
 "Continue to the secure page" (the card is already confirmed; the button only opens the partner's page). A
-`card_choice_stale` answer is retried with the same card, twice, 1.5 s apart (most often the backend's worker held the
-purchase for a moment); then "Your saved cards changed. Check the card, then approve again."
+`card_choice_stale` answer is retried with the same card, three times, after 0.7, 1 and 1.5 s (most often the backend's worker
+held the purchase for a moment); then "Your saved cards changed. Check the card, then approve again."
 
 **The button is on the first screen.** On a phone every step's one main button (the address form's Continue, the card list's
 Use this card, Shop Pay's sign-in and Pay too), with the terms agreed to by pressing it, is held
@@ -388,6 +420,19 @@ ready…"). A choice that says `new_card` is never checked for the approval term
 after them, and the write's own answer carries no consent block (checked again, the page flashed "not available right
 now" before the card page; staging run-through 11-27).
 
+**One card list, approved from it** (owner, 2026-12-24; the backend's `card_networks`, behind its `AGENPAS_CARD_KIND_ENABLED`; no
+switch here). The partner may have a card page of its own for one kind of card, so the kind is needed before the page opens. The view
+then carries `card_networks: [{network, label}]` (only kinds with a name in the fixed list) while the buyer's next press can open the
+card page: beside the card step's terms, or an open choice. "Choose a card" lists the saved cards, "Add a Visa" and "Add a Mastercard",
+with the order and its total above it, and has ONE button, **"Agree and approve $X"** ("Approve $X" once the terms are accepted): the card
+picked, saved or new, is approved with from there. A new one is sent as exactly `{"new_card": true, "card_network": "visa"}`. Once
+it is in, the approval is a step of its own: it says "Your new card was added." and its button opens the approval page. A buyer with no saved card has the same list of the kinds alone,
+with "Agree and add card" (the most they would pay is not known yet, so nothing is approved there), and the kind goes with the card
+step's consent (`card_network`). Only a kind this gateway's own read offers is sent on; else 409 `consent_stale` /
+`card_choice_not_offered`. While the page to open takes one kind only (the backend's `card_page_network`), the step before it says "The
+next page takes only a Mastercard." A browser that remembers a card is not asked. When the partner's one page takes every card the
+backend sends no `card_networks`: the list has its one "Add a new card" again, and the page and both requests are what they were.
+
 **Back to the saved cards.** The step that waits for the new card ("Add a card", in every form, and the moment before its page
 is ready) ends with one small text link, **"Use a saved card"**, below its button. The view carries `can_use_saved_card: true`
 only for the backend's exact `true`, on the A2A rail, on that step, never on a held purchase and never where the saved cards are
@@ -397,7 +442,7 @@ gateway's read says (a second tab's repeat is answered as the first), except whe
 - **200**: "Getting your saved cards" while the backend locks the price again, then the card list on the same purchase, with a card
   the buyer had before ticked. The card page's window is closed and an earlier pick forgotten. The total on the approval is the new one.
 - **409 `purchase_busy`** (the backend's worker holds the purchase), a lost answer or a 503: the page sends the same again by
-  itself, 5 times, 2 s apart; then "We couldn't do that just now. Try again.", with the link back.
+  itself, 6 times over 9 s, the first after 0.7 s; then "We couldn't do that just now. Try again.", with the link back.
 - **409 `new_card_added`** (the new card was confirmed first): the step gives way to "Your new card was added", which is said beside
   the approval's button too, until the order is being placed. The usual approval step, never an error.
 - **409 `card_choice_closed`**: the purchase moved on another way; the page reads it again and shows where it is.
@@ -564,13 +609,13 @@ page the form is never drawn (a waiting card instead, even if a read shows the f
 memory and fills the form again after they agree. A second `consent_required` after a fresh acceptance, any other 409
 (`address_not_taken`), or a second `address_not_requested` closes the step: "We can't take your address here any more.
 Go back to the chat." (the page reads the purchase again; no retry, no generic error). Sent back to the terms but
-three reads in a row still show the form without them (the backend's read and write disagree): closed the same way,
+three reads in a row and 15 s still show the form without them (the backend's read and write disagree): closed the same way,
 never an endless wait. A read that shows a new form (after one without it) starts the `address_not_requested` count
 again. The address POST always reads
-the purchase FRESH (never the 2 s cache), and forwards the address only when that read shows the form (the `rp_` rail
+the purchase FRESH (never the 1 s cache), and forwards the address only when that read shows the form (the `rp_` rail
 never shows one, whatever a body carries). A consent recorded on one instance drops that instance's cache; a read
-another instance cached up to 2 s earlier can still show the terms once, and the page then shows "Thanks. Getting the
-address form ready…" for an accepted offer (it re-offers only after three such reads); typed values survive either
+another instance cached up to 1 s earlier can still show the terms once, and the page then shows "Thanks. Getting the
+address form ready…" for an accepted offer (it re-offers only after three such reads and 15 s); typed values survive either
 way. With the backend's gate off, the form
 comes at once, exactly as before. Agent surfaces: a gated `shipping_address` `next_action` is treated like the other
 gated steps (`agenpas_url`, also as `next_action.action_url` while consent is on).
@@ -619,7 +664,7 @@ it; a page that comes later is offered by its button. Mobile, webviews and a blo
 The filled popup is brought to the front. "Open the secure page again" (and any hosted button) only brings forward a
 popup of the same step that is still open: the partner's card session is single-use per buyer (a second load answers
 "session already used"), so the same page is loaded only into a new or closed window; a session re-issued with a
-new URL (an expired one) is loaded into the open window. If the terms are shown again while a
+new URL (an expired one) gets a window of its own. If the terms are shown again while a
 partner page is open, the tap opens nothing, so a refusal never closes the buyer's page.
 
 **The POST.** `POST /agenpas/api/p/:id/consent`, link token in `X-Agenpas-Link`, body exactly
@@ -630,8 +675,8 @@ carries a malformed `application/json` body is served normally there, where befo
 answered 400 `Invalid JSON`; nothing else on the host changes). Checked in this order: the per-IP bucket; the exact `Origin` (= `AGENPAS_PUBLIC_BASE_URL`) and
 `Sec-Fetch-Site`, which refuses only when it is SENT and is not `same-origin` (older Safari / iOS 15 send none; the
 exact Origin, the JSON content type, the link header and the refused preflight remain) (else 403 `forbidden`); `Content-Type: application/json` (else 415); the link (404 /
-410 / 503 as for the read); the per-link bucket (429); the body (400, or 413 over 1 kB). Then the gateway's OWN latest
-read (the same 2 s single-flight cache the page's poll fills): the step must be the one that read offers now, or 409
+410 / 503 as for the read); its own per-link bucket (429); the body (400, or 413 over 1 kB). Then the gateway's OWN latest
+read (the same 1 s single-flight cache the page's poll fills): the step must be the one that read offers now, or 409
 `consent_stale`; the versions sent to the backend are that read's, never the browser's. Answers: 200
 `{recorded: true}` (the read cache entry is dropped, so the next poll sees the hosted page), 409 `consent_stale` and
 400 `consent_refused` (the page takes the newest offer, clears the tick, restarts the dwell and asks to read again), 409
@@ -695,10 +740,14 @@ The payment partner's card page and approval page send `frame-ancestors 'none'` 
 So they open:
 
 - desktop (fine pointer, wide window): a popup, opened as `about:blank`, its opener cut, then navigated, so our page
-  can notice it close; if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
-  closes a popup it opened once that step is over (the partner's page may stay on "safe to close now"): the approval
+  can notice it close. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN: with the opener cut the page in it can never steer ours, and the
+  browser no longer lets ours steer it (Chrome, measured 2026-12-24: loading another page into it throws, `close()` does nothing); if the popup is blocked, this tab navigates there and the buyer comes back to the link. Our page
+  closes a popup it opened once that step is over, where the browser allows it (the partner's page may stay on "safe to close now"): the approval
   once the order is being placed or ended, the card page once the card is in, the bank's page once the order ended;
-  never on a screen that does not say the step moved on ("not available right now");
+  never on a screen that does not say the step moved on ("not available right now"). Not the card page
+  that takes only one kind of card (`card_page_network`): it sets up the card's passkey too, and nobody has shown yet that the card
+  never counts as added before the buyer has finished there. While the purchase goes on, that window is not closed until
+  the buyer presses the next step here;
 - mobile and in-app webviews: a plain `target="_blank" rel="noopener noreferrer"` link (a webview that ignores
   `_blank` navigates in place; coming back reloads the page, which resumes from the purchase's current state).
 
@@ -718,7 +767,7 @@ kind for the state and unexpired. The page itself opens only `https:` URLs.
   decodes to the same bytes is refused, so no altered token verifies). Then `aud` must be this deployment's
   `AGENPAS_PUBLIC_BASE_URL`, the purchase id must equal the route's, `iat` must not be in the future (60 s skew), the
   lifetime must be at most 30 min, and it must not be expired.
-- The page forgets the token (memory and its tab's `sessionStorage` copy) once the purchase is final or the link is
+- The page forgets the token (memory and its tab's `sessionStorage` copy, with the note of the last secure page) once the purchase is final or the link is
   refused. Buyer- and agent-facing copy about the lifetime is derived from the configured TTL.
 - It is a bearer grant to SEE one purchase's status and open its hosted pages, which themselves require the buyer's
   card or passkey, and (only while `AGENPAS_CONSENT_ENABLED` is on) to record the acceptance of the terms for that
@@ -822,7 +871,8 @@ approves, then the approval page and the order on that card; or picks "Add a new
 approval on the new card ending 7777), `needs_address` (with `AGENPAS_COLLECT_SHIPPING=1`: the address form, then the card step), `address_consent` (with
 `AGENPAS_COLLECT_SHIPPING=1` and `AGENPAS_CONSENT_ENABLED=1`: the terms on the address screen, then the form, then the card
 step), `happy` (about a minute from routing to completed), `outcome_unknown`, `refused`, `declined`,
-`unknown_state`, `expired`, and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
+`unknown_state`, `expired`, `card_kind` and `card_kind_saved` (with `AGENPAS_CONSENT_ENABLED=1` and `AGENPAS_CARD_PICKER_ENABLED=1`:
+"Visa" or "Mastercard" before the card page, with no card yet and beside two saved ones), and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
 the approval page appear only after the terms are accepted on the page; the fixture links point at `pivota.cc`). Hosted page buttons point at `hosted.example`, which resolves nowhere; the purchase
 advances on its own timeline either way.
 

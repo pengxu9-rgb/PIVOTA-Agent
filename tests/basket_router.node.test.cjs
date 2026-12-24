@@ -6,11 +6,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const express = require('express');
 const request = require('supertest');
 
 const { createBasketRouter, SESSION_HEADER } = require('../src/basket/router');
 const { KIND, mintBasketToken, verifyBasketToken } = require('../src/basket/token');
+const { assertPacked } = require('./_support/packedAssets.cjs');
 
 const ORIGIN = 'https://buyer.example';
 const SECRET = 'selection-link-secret-for-tests-0123456789';
@@ -239,6 +242,7 @@ test('dark unless configured, on the AgenPas host only; exact Origin; JSON only;
   assert.doesNotMatch(page.text, /agenpas\b(?!\/assets)/i, 'buyers see agenpaz');
   for (const asset of ['basket.js', 'basket.css']) {
     assert.equal((await request(f.a).get(`/agenpas/assets/${asset}`).set('Host', 'buyer.example')).status, 200, asset);
+    await assertPacked(f.a, { host: 'buyer.example', path: `/agenpas/assets/${asset}`, file: fs.readFileSync(path.join(__dirname, '..', 'src', 'basket', 'assets', asset)) });
   }
 });
 

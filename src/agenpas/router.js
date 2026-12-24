@@ -31,7 +31,7 @@
  *                                                  409 address_not_requested when the gateway's read shows no form;
  *                                                  409 address_not_taken for the backend's other 409s.
  *   POST /agenpas/api/p/:purchaseId/card-choice   ONLY while AGENPAS_CARD_PICKER_ENABLED is on: the card the buyer
- *                                                  approves with, {handle}, or {new_card: true} for "Add a new card",
+ *                                                  approves with, {handle}, or {new_card: true} (with card_network) for "Add a new card",
  *                                                  or {saved_card: true} for the way back from it
  *                                                  (JSON, token in `X-Agenpas-Link`, exact
  *                                                  Origin, Sec-Fetch-Site same-origin when sent, or 403). 409
@@ -50,8 +50,9 @@
  * AGENPAS_PUBLIC_BASE_URL is unset, on any host other than its host, and for any /agenpas path not listed above.
  *
  * ABUSE VALVES on the API (process-local, like src/services/publicReadRateLimit.js): a token bucket per client IP
- * (checked first) and one per link token, each answering 429 with Retry-After; and a single-flight read with a ~2 s
- * cache per (agent id, purchase id), so any number of pollers of one purchase cost the backend one read per 2 s.
+ * (checked first) and one per link token, each answering 429 with Retry-After, the buyer's presses apart from the reads: a
+ * press is never refused because of what other pages read; and a single-flight read with a ~1 s cache per (agent id,
+ * purchase id), so any number of pollers of one purchase cost the backend one read a second.
  *
  * LOGS. AgenPas's own lines carry an event, an outcome and a reason code: never the token, a header or a body, and
  * not the purchase id. Refusals are SAMPLED (the first few per reason per minute, then a count). The app's request
@@ -102,6 +103,7 @@ function shownAnother(req, seal) {
   return shown.length !== now.length || !crypto.timingSafeEqual(shown, now);
 }
 const { productImageUrlFor } = require('./productImage');
+const { pack, sendPacked } = require('./packedAsset');
 
 const ASSET_DIR = path.join(__dirname, 'assets');
 const ASSETS = Object.freeze({
@@ -120,7 +122,8 @@ const ASSETS = Object.freeze({
 const ASSET_PATHS = new Set(Object.keys(ASSETS).map((name) => `/agenpas/assets/${name}`));
 const LINK_HEADER = 'x-agenpas-link';
 const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
-const READ_CACHE_MS = 2000;
+// As long as the page waits between two reads at its quickest (assets/app.js, SOON): each of its reads is a fresh one.
+const READ_CACHE_MS = 1000;
 const READ_CACHE_MAX_KEYS = 5000;
 
 /** What the read cache keeps of an answer: all of it but the buyer's name, address and email (the top-level `ship_to`,
@@ -142,8 +145,10 @@ function hasAddress(answer) {
   const purchase = answer && answer.purchase;
   return Boolean(purchase) && typeof purchase === 'object' && purchase.ship_to !== undefined && purchase.ship_to !== null;
 }
-// Per link token: a page polls every 2..15 s, so 2/s with a burst of 10 only ever stops a script.
+// Per link token: a page polls every 1..15 s, so 2/s with a burst of 10 only ever stops a script.
 const TOKEN_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 2 });
+// The terms, per link token: at most four steps have some, and a buyer may have to agree again when they changed.
+const CONSENT_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
 // The address write, per link token: 5 a minute.
 const ADDRESS_LIMIT = Object.freeze({ capacity: 5, refillPerSecond: 5 / 60 });
 const ADDRESS_BODY_MAX_BYTES = 4096;
@@ -203,12 +208,12 @@ const SHOP_CALLBACK_LIMIT = Object.freeze({ capacity: 4, refillPerSecond: 4 / 60
 // _DESTINATION_KEYS). Shown to the link's holder on this page only; never logged, never kept here.
 const SHOP_SHIP_TO_KEYS = Object.freeze(['first_name', 'last_name', 'street_address', 'extended_address',
   'address_locality', 'address_region', 'postal_code', 'address_country']);
-// The card choice, per link token: one Approve is up to 3 POSTs (the page retries a stale answer twice), and a buyer may
-// press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
+// The card choice, per link token: one Approve is up to 4 POSTs (the page retries a stale answer three times), and a buyer
+// may press again after "Your saved cards changed": 10, refilling 10 a minute, only ever stops a script.
 const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60 });
-/** "Use a saved card": one press is up to 6 POSTs (the page asks again while the backend is busy), and none of the card choice's own. */
+/** "Use a saved card": one press is up to 7 POSTs (the page asks again while the backend is busy), and none of the card choice's own. */
 const SAVED_CARD_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
-/** The change of the email and address: a press is up to 3 POSTs, as the card choice's. */
+/** The change of the email and address: a press is up to 4 POSTs, as the card choice's. */
 const SHIP_TO_LIMIT = CARD_CHOICE_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
@@ -458,8 +463,11 @@ function readSmallJsonBody(req) {
     req.on('error', () => finish({ ok: false, status: 400, error: 'invalid_body' }));
   });
 }
-// Per client IP: looser, because many buyers can share one carrier NAT address.
-const IP_LIMIT = Object.freeze({ capacity: 30, refillPerSecond: 5 });
+// Per client IP: looser, because many buyers can share one carrier NAT address. A page reads about every two seconds on average
+// during a purchase, at its quickest every second: some fifty buyers at once behind one address, on each instance.
+const IP_LIMIT = Object.freeze({ capacity: 120, refillPerSecond: 30 });
+// Their presses, apart from what their pages read: a press is up to 7 POSTs, and there are a handful in a purchase.
+const IP_PRESS_LIMIT = Object.freeze({ capacity: 30, refillPerSecond: 5 });
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 2;
 const LOG_SAMPLE_PER_MINUTE = 5;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -499,6 +507,7 @@ function loadAssets() {
   for (const name of Object.keys(ASSETS)) out[name] = fs.readFileSync(path.join(ASSET_DIR, name));
   // Keep the formatter and its caller in one cached script, including for already-open checkout pages.
   out['app.js'] = Buffer.concat([fs.readFileSync(path.join(ASSET_DIR, 'money.js')), Buffer.from('\n'), out['app.js']]);
+  for (const name of Object.keys(out)) if (/\.(?:js|css|svg)$/.test(name)) out[name] = pack(out[name]);
   return out;
 }
 
@@ -675,12 +684,13 @@ const BROWSER_BUSY_WAIT_MS = 600;
 
 /** The browser's consent body: exactly {step, offer_id, issued_at}, each well formed; else null. On the card step also
  * `remember` (true / false), what the buyer left the notice on. On the approval also `also: 'card_binding'`: the page
- * worded its one agreement for a new card too. */
+ * worded its one agreement for a new card too. On the card step also `card_network`: the kind of card they pressed. */
 function consentBodyOf(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also');
+  const keys = Object.keys(body).filter((k) => k !== 'remember' && k !== 'also' && k !== 'card_network');
   if ('also' in body && (body.also !== 'card_binding' || body.step !== 'approval')) return null;
   if ('remember' in body && (typeof body.remember !== 'boolean' || body.step !== 'card_binding')) return null;
+  if ('card_network' in body && (!isCardNetwork(body.card_network) || body.step !== 'card_binding')) return null;
   if (keys.length !== CONSENT_BODY_KEYS.length || !CONSENT_BODY_KEYS.every((k) => keys.includes(k))) return null;
   const { step, offer_id: offerId, issued_at: issuedAt } = body;
   if (!CONSENT_STEPS.has(step)) return null;
@@ -689,7 +699,16 @@ function consentBodyOf(body) {
   return {
     step, offer_id: offerId, issued_at: issuedAt,
     ...('remember' in body ? { remember: body.remember } : {}), ...('also' in body ? { also: body.also } : {}),
+    ...('card_network' in body ? { card_network: body.card_network } : {}),
   };
+}
+
+function isCardNetwork(value) {
+  return typeof value === 'string' && /^[a-z]{2,24}$/.test(value);
+}
+/** The view this page shows offers a button for this kind of card. */
+function offersNetwork(view, network) {
+  return Array.isArray(view.card_networks) && view.card_networks.some((n) => n.network === network);
 }
 
 /**
@@ -701,11 +720,11 @@ function consentBodyOf(body) {
  *   dropLater?: (fn, ms) => void,                     tests only: the timer that empties the read cache
  *   readCache?: Map,                                  tests only: the read cache itself
  *   consentWriter?: { record: (claims, consent) => Promise<object> },  the backend consent write (purchaseReader.js)
- *   busyWait?: (ms) => Promise<void>,                 tests only: the pause before an acceptance is sent again
+ *   busyWait?: (ms) => Promise<void>,                 tests only: the pause before an acceptance is sent again, or a poll that came too soon
  *   fixtureReader?: { read: Function },               tests only
  *   fixtureConsentWriter?: { record: Function },      tests only
  *   imageFetcher?: { get: (url) => Promise<object> },  the product image fetch (productImage.js; src/server.js wires it)
- *   limits?: { token?: object, ip?: object },         tests only: token bucket options
+ *   limits?: { token?: object, ip?: object },         tests only: token bucket options (`ip`: of the reads' and the presses' bucket)
  * }} deps
  */
 function createAgenpasRouter(deps = {}) {
@@ -740,6 +759,7 @@ function createAgenpasRouter(deps = {}) {
 
   const limits = deps.limits || {};
   const tokenBuckets = createTokenBucketLimiter({ ...TOKEN_LIMIT, ...(limits.token || {}), now });
+  const consentBuckets = createTokenBucketLimiter({ ...CONSENT_LIMIT, ...(limits.consent || {}), now });
   const addressBuckets = createTokenBucketLimiter({ ...ADDRESS_LIMIT, ...(limits.address || {}), now });
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
   const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
@@ -749,6 +769,7 @@ function createAgenpasRouter(deps = {}) {
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
   const shopPayClient = deps.shopPay && typeof deps.shopPay.pay === 'function' ? deps.shopPay : null;
   const ipBuckets = createTokenBucketLimiter({ ...IP_LIMIT, ...(limits.ip || {}), now });
+  const ipPressBuckets = createTokenBucketLimiter({ ...IP_PRESS_LIMIT, ...(limits.ip || {}), now });
   const imageBuckets = createTokenBucketLimiter({ ...IMAGE_LIMIT, ...(limits.image || {}), now });
   const imageFetcher = deps.imageFetcher && typeof deps.imageFetcher.get === 'function' ? deps.imageFetcher : null;
 
@@ -782,8 +803,9 @@ function createAgenpasRouter(deps = {}) {
   }
   // `wantsAddress`: the caller shows or requires the buyer's address. It is NEVER in this map: the answer is kept without it
   // (`keptAnswer`), and a kept answer that had one is no hit for such a caller, who reads afresh (or joins a read under way).
-  // A POLL that wants it gets at most one such read per purchase per READ_CACHE_MS, counted from that read's start; a faster ask is
-  // `throttled` (429). The page never asks faster: it waits POLL_MIN after the answer. A POST's own read is not a poll (each
+  // Polls that want it get one such read per purchase per READ_CACHE_MS between them, counted from that read's start; a faster
+  // ask is `throttled`: `wait` until the next (the route waits, once). One page never asks faster: it waits a second after the
+  // answer. Two open pages of one link do, and then share each read. A POST's own read is not a poll (each
   // has its own bucket) and never delays the poll that follows it. Nor does the poll of a page that draws no address (it does
   // not want it), or of a purchase whose address is null. `fresh`: never a kept answer, never one under way (a write judges
   // what the buyer saw against the purchase as it is now).
@@ -795,7 +817,9 @@ function createAgenpasRouter(deps = {}) {
       if (onShared) onShared(Math.max(0, t - hit.startedAt));
       return hit.promise;
     }
-    if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) return Promise.resolve({ kind: 'throttled' });
+    if (poll && wantsAddress && hit && hit.hadAddress && t - hit.polledAt < READ_CACHE_MS) {
+      return Promise.resolve({ kind: 'throttled', wait: hit.polledAt + READ_CACHE_MS - t });
+    }
     if (reads.size >= READ_CACHE_MAX_KEYS) {
       for (const [k, v] of reads) if (!v.pending && t - v.at >= READ_CACHE_MS) reads.delete(k);
       if (reads.size >= READ_CACHE_MAX_KEYS) reads.clear();
@@ -867,7 +891,8 @@ function createAgenpasRouter(deps = {}) {
     }
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('Content-Type', type);
-    return res.status(200).send(assets[req.params.name]);
+    const file = assets[req.params.name];
+    return Buffer.isBuffer(file) ? res.status(200).send(file) : sendPacked(req, res, file);
   });
 
   router.get(['/agenpaz/p/:purchaseId', '/agenpas/p/:purchaseId'], (req, res) => {
@@ -943,9 +968,14 @@ function createAgenpasRouter(deps = {}) {
     if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'api', 'rate_limited_token');
     const fixture = fixturesFor(req, env);
     let sharedAgeMs = null;
-    const answer = await readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, {
+    const poll = () => readOnce(fixture ? fixtureReader : backendReader, verdict.claims, fixture, {
       wantsAddress: config.shipTo(env) && drawsShipTo(req), poll: true, onShared(age) { sharedAgeMs = age; },
     });
+    let answer = await poll();
+    if (answer && answer.kind === 'throttled') {
+      await busyWait(answer.wait + 5); // a timer may end a moment early
+      answer = await poll();
+    }
     if (answer && answer.kind === 'throttled') return tooMany(res, 'api', 'rate_limited_address');
     if (answer && answer.kind === 'accepted') {
       // Authorize only this GET, after any shared read resolves. A cookie
@@ -1030,7 +1060,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'address', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'address', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
     if (!req._body && !isJsonContentType(req)) {
       logRefusal({ surface: 'address', reason: 'unsupported_media_type' });
@@ -1052,7 +1082,7 @@ function createAgenpasRouter(deps = {}) {
     }
     const fixture = fixturesFor(req, env);
     const reader = fixture ? fixtureReader : backendReader;
-    // A FRESH read (never the 2 s cache: a read cached on this instance before a consent recorded elsewhere must not
+    // A FRESH read (never the read cache: a read cached on this instance before a consent recorded elsewhere must not
     // send the buyer back to the terms), and what it shows decides: the address goes on ONLY when the page would show
     // the form (A2A, the shipping step, its consent satisfied or not gated, not held, not placing).
     forgetRead(verdict.claims, fixture);
@@ -1134,7 +1164,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'card_choice', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'card_choice', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return res.status(404).json({ error: 'link_invalid' });
     // The consent POST's cross-site defence (the card cannot be changed once its token exists): the exact public Origin,
     // and Sec-Fetch-Site same-origin when sent. A holder of the link with a script of its own can still send it, as for
@@ -1171,14 +1201,17 @@ function createAgenpasRouter(deps = {}) {
     }
     const handle = single && typeof sent.handle === 'string' && CARD_HANDLE_RE.test(sent.handle) ? sent.handle : null;
     // Or exactly {new_card: true}: the buyer chose "Add a new card" (the backend then opens the card page).
-    const newCard = single && sent.new_card === true;
+    // With the kind of card beside it where the page asked which: {new_card: true, card_network: "visa"}.
+    const kindSent = Boolean(sent && typeof sent === 'object' && !Array.isArray(sent) && Object.keys(sent).length === 2
+      && sent.new_card === true && isCardNetwork(sent.card_network));
+    const newCard = (single && sent.new_card === true) || kindSent;
     if (!handle && !newCard && !savedCard) {
       logRefusal({ surface: 'card_choice', reason: 'invalid_card_choice' });
       return res.status(400).json({ error: 'invalid_card_choice' });
     }
     const fixture = fixturesFor(req, env);
     const reader = fixture ? fixtureReader : backendReader;
-    // A FRESH read (never the 2 s cache), and what it shows decides: the card goes on ONLY when the page would show the
+    // A FRESH read (never the read cache), and what it shows decides: the card goes on ONLY when the page would show the
     // choice with that card on it (the flag on, A2A, locking, not held, not confirmed by another card).
     forgetRead(verdict.claims, fixture);
     const current = await readOnce(reader, verdict.claims, fixture, { wantsAddress: config.shipTo(env), fresh: config.shipTo(env) });
@@ -1196,7 +1229,8 @@ function createAgenpasRouter(deps = {}) {
     // Back to the saved cards: unless the read offers it and the page may not show it (the cards are another browser's).
     const offered = savedCard ? projected.can_use_saved_card === true || current.purchase.can_use_saved_card !== true
       : newCard
-      ? Boolean(choice && !choice.confirmed && !choice.new_card_spent)
+      ? Boolean(choice && !choice.confirmed && !choice.new_card_spent
+        && (!kindSent || choice.new_card || offersNetwork(projected, sent.card_network)))
       : Boolean(card && !choice.new_card && (!choice.confirmed || card.selected));
     if (!offered) {
       logRefusal({ surface: 'card_choice', reason: 'not_offered' });
@@ -1215,7 +1249,7 @@ function createAgenpasRouter(deps = {}) {
     let answer;
     try {
       answer = reader && typeof reader.submitCardChoice === 'function'
-        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true } : handle,
+        ? await reader.submitCardChoice(verdict.claims, savedCard ? { savedCard: true } : newCard ? { newCard: true, ...(kindSent ? { cardNetwork: sent.card_network } : {}) } : handle,
           savedCard ? null : shipToRefOf(current.purchase))
         : { kind: 'unavailable', code: 'no_writer' };
     } catch {
@@ -1339,7 +1373,7 @@ function createAgenpasRouter(deps = {}) {
     const env = envOf();
     setCommonHeaders(res);
     const purchaseId = req.params.purchaseId;
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) {
+    if (!(write ? ipPressBuckets : ipBuckets).allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) {
       tooMany(res, surface, 'rate_limited_ip');
       return null;
     }
@@ -1402,7 +1436,7 @@ function createAgenpasRouter(deps = {}) {
     return fixturesFor(req, envOf()) ? fixtureShopPay : shopPayClient;
   }
 
-  /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the 2 s cache. */
+  /** The page's own fresh read, projected: the view, or null when it answered (404 / 503). Never the read cache. */
   async function shopFreshView(req, res, claims, surface) {
     const env = envOf();
     const fixture = fixturesFor(req, env);
@@ -1497,7 +1531,7 @@ function createAgenpasRouter(deps = {}) {
     if (!config.shopPay(env)) return next('router');
     const surface = 'shop_callback';
     setCommonHeaders(res);
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, surface, 'rate_limited_ip');
     if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) {
       logRefusal({ surface, reason: 'origin' });
       return res.status(403).json({ error: 'forbidden' });
@@ -1668,7 +1702,7 @@ function createAgenpasRouter(deps = {}) {
       logRefusal({ surface: 'consent', reason });
       return res.status(status).json({ error });
     };
-    if (!ipBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'consent', 'rate_limited_ip');
+    if (!ipPressBuckets.allow(`ip:${digest(clientIpFromRequest(req) || 'unknown')}`)) return tooMany(res, 'consent', 'rate_limited_ip');
     if (!PURCHASE_ID_RE.test(purchaseId)) return refuse(404, 'link_invalid', 'bad_purchase_id');
     if (firstString(req.headers.origin) !== config.publicBaseUrl(env)) return refuse(403, 'forbidden', 'origin');
     // Sec-Fetch-Site refuses only when it is SENT and says anything but same-origin: older browsers (Safari before
@@ -1687,7 +1721,7 @@ function createAgenpasRouter(deps = {}) {
       }
       return res.status(404).json({ error: 'link_invalid' });
     }
-    if (!tokenBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'consent', 'rate_limited_token');
+    if (!consentBuckets.allow(`t:${digest(token)}`)) return tooMany(res, 'consent', 'rate_limited_token');
     const parsed = await parseConsentJson(req, res);
     if (parsed.error) {
       const tooLarge = parsed.error && (parsed.error.type === 'entity.too.large' || parsed.error.status === 413);
@@ -1711,6 +1745,9 @@ function createAgenpasRouter(deps = {}) {
     const toRecord = consentToRecord(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req));
     if (!toRecord || toRecord.step !== consent.step) return refuse(409, 'consent_stale', 'not_offered');
     if (consent.also && toRecord.also !== consent.also) return refuse(409, 'consent_stale', 'also_not_offered');
+    if (consent.card_network && !offersNetwork(projectPurchaseView(answer.purchase, viewOptions(env, purchaseId, verdict.claims, req)), consent.card_network)) {
+      return refuse(409, 'consent_stale', 'card_network_not_offered');
+    }
     // The approval's terms are accepted beside an address: it must be the one this page had drawn when the buyer pressed.
     if (shownAnother(req, toRecord.ship_to_seal)) return refuse(409, 'address_changed', 'address_changed');
 

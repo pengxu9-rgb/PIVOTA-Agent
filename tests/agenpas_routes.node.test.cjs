@@ -20,6 +20,7 @@ const { mintAgenpasLink } = require('../src/agenpas/link');
 const { CARD_FILES, LEGACY_FILES, SERVED_FILES } = require('../src/agenpas/cards');
 const config = require('../src/agenpas/config');
 const { SCENARIOS } = require('../src/agenpas/devFixtures');
+const { assertPacked, fetchRaw } = require('./_support/packedAssets.cjs');
 
 // Each app listens on 127.0.0.1 itself, on a port the OS picks for IPv4. supertest's own `listen(0)` binds the IPv6
 // wildcard and then connects to 127.0.0.1, which on a busy machine can reach ANOTHER process that holds the same port
@@ -463,6 +464,21 @@ test('assets: the served app.js is the shared money formatter, then the page scr
   assert.match(expected.toString('utf8'), /window\.agenpazFormatMoney = formatPurchaseMoney[\s\S]*var money = window\.agenpazFormatMoney;/);
 });
 
+test('assets: the script, the style and the logos are sent compressed, as the browser asks; the font and the pictures are as they are', async () => {
+  const dir = path.join(__dirname, '..', 'src', 'agenpas', 'assets');
+  const file = (name) => fs.readFileSync(path.join(dir, name));
+  const a = app();
+  await assertPacked(a, { host: PUBLIC_HOST, path: '/agenpas/assets/app.js', file: Buffer.concat([file('money.js'), Buffer.from('\n'), file('app.js')]) });
+  for (const name of ['app.css', 'agenpaz-lockup-light.svg', 'agenpaz-mark-dark.svg']) {
+    await assertPacked(a, { host: PUBLIC_HOST, path: `/agenpas/assets/${name}`, file: file(name) });
+  }
+  for (const name of ['HankenGrotesk-Variable.woff2', SERVED_FILES[0]]) {
+    const res = await fetchRaw(a, { host: PUBLIC_HOST, path: `/agenpas/assets/${name}`, accept: 'gzip, deflate, br' });
+    assert.deepEqual([res.status, res.headers['content-encoding']], [200, undefined], name);
+    assert.ok(res.bytes.equals(file(name)), name);
+  }
+});
+
 test('checkout artwork uses its registered MIME type; only the share image allows cross-origin display', async () => {
   const a = app();
   for (const [name, mime] of [
@@ -648,7 +664,19 @@ test('api: one client IP over its bucket gets 429 before any token is checked', 
   assert.equal(other.status, 200);
 });
 
-test('api: a read is dropped from memory when its 2 s are up, not only called stale (a body can hold an address)', async () => {
+test('api: fifty buyers behind one address read at the pace of a purchase, and none is refused', async () => {
+  let clock = NOW;
+  const a = app({ now: () => clock });
+  const links = Array.from({ length: 50 }, () => token());
+  for (let t = 0; t < 20; t += 1) { // each page every two seconds
+    const from = (t % 2) * 25;
+    const codes = await Promise.all(links.slice(from, from + 25).map(async (l) => (await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', l)).status));
+    assert.deepEqual([...new Set(codes)], [200], `second ${t}`);
+    clock += 1000;
+  }
+});
+
+test('api: a read is dropped from memory when its second is up, not only called stale (a body can hold an address)', async () => {
   const drops = [];
   const calls = [];
   const reader = { async read(claims) { calls.push(claims); return { kind: 'accepted', purchase: body() }; } };
@@ -657,7 +685,7 @@ test('api: a read is dropped from memory when its 2 s are up, not only called st
   await get();
   await get();
   assert.equal(calls.length, 1);
-  assert.deepEqual(drops.map((d) => d[1]), [2000], 'one timer per read');
+  assert.deepEqual(drops.map((d) => d[1]), [1000], 'one timer per read');
   drops[0][0]();
   await get(); // the clock did not move: only the drop makes this a new read
   assert.equal(calls.length, 2);
@@ -668,10 +696,10 @@ test('api: a read is dropped from memory when its 2 s are up, not only called st
   const failed = [];
   const b = app({ reader: { async read() { throw new Error('x'); } }, now: () => NOW, dropLater: (fn, ms) => failed.push(ms) });
   await request(b).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
-  assert.deepEqual(failed, [2000]);
+  assert.deepEqual(failed, [1000]);
 });
 
-test('api: concurrent and repeated reads of one purchase share ONE backend read for ~2 s', async () => {
+test('api: concurrent and repeated reads of one purchase share ONE backend read for ~1 s', async () => {
   let clock = NOW;
   let release;
   const gate = new Promise((r) => { release = r; });
@@ -684,12 +712,12 @@ test('api: concurrent and repeated reads of one purchase share ONE backend read 
   const answers = await Promise.all(pending);
   assert.deepEqual(answers.map((r) => r.status), [200, 200, 200, 200]);
   assert.equal(calls.length, 1, 'single-flight');
-  clock += 1500;
+  clock += 750;
   await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
-  assert.equal(calls.length, 1, 'cached within 2 s');
-  clock += 1000;
+  assert.equal(calls.length, 1, 'cached within 1 s');
+  clock += 500;
   await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token());
-  assert.equal(calls.length, 2, 'read again after 2 s');
+  assert.equal(calls.length, 2, 'read again after 1 s');
   // Another agent's link for the same purchase is its own read.
   await request(a).get(`/agenpas/api/p/${PID}`).set('X-Agenpas-Link', token({ agentId: 'agent_fixture_2' }));
   assert.equal(calls.length, 3);

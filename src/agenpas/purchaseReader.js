@@ -287,7 +287,7 @@ function createBackendPurchaseReader(deps = {}) {
         },
         body: JSON.stringify({
           ...(handle && typeof handle === 'object'
-            ? { ...(handle.newCard === true ? { new_card: true } : {}), ...(handle.savedCard === true ? { saved_card: true } : {}) }
+            ? { ...(handle.newCard === true ? { new_card: true, ...(handle.cardNetwork ? { card_network: handle.cardNetwork } : {}) } : {}), ...(handle.savedCard === true ? { saved_card: true } : {}) }
             : { handle }),
           ...(shipToRef ? { ship_to_ref: shipToRef } : {}),
         }),
@@ -477,6 +477,7 @@ function createBackendConsentWriter(deps = {}) {
       privacy_version: consent.privacy_version,
       ...(consent.browser_buyer ? { browser_buyer: consent.browser_buyer } : {}),
       ...(consent.also ? { also: consent.also } : {}),
+      ...(consent.card_network ? { card_network: consent.card_network } : {}),
     });
     const controller = new AbortController();
     // NOT unref()'d (see read above).
