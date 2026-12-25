@@ -305,6 +305,39 @@ test('recall on /ucp/mcp: only a listed agent gets lean results, with one own se
   }
 });
 
+test('instead of our list: a named agent gets the catalog items alone on both doors, and says so in words that are true', async () => {
+  const { OWN_PAGE_EMPTY } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const third = { id: 'gid://shopify/p/three', title: 'Catalog three', variants: [variant(33, 'shop-z.example.com')] };
+  const names = (value) => catalogItems(value).map((item) => item.title);
+  try {
+    for (const [door, search] of [['mcp', mcpSearch(AUTH)], ['ucp', ucpSearch(AUTH)]]) {
+      const usual = toolValue((await send(search, { listed: LISTED })).text);
+      assert.ok(usual.products.length > 0, door);
+      process.env.SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS = LISTED;
+      const two = toolValue((await send(search, { listed: LISTED })).text);
+      assert.equal(maskIds(JSON.stringify(two.products)), maskIds(JSON.stringify(usual.products)), `${door}: two items are too few`);
+      CATALOG_PRODUCTS.push(third);
+      const out = await send(search, { listed: LISTED });
+      const value = toolValue(out.text);
+      assert.deepEqual([value.products, names(value)], [[], ['Catalog one', 'Catalog two', 'Catalog three']], door);
+      if (door === 'ucp') {
+        assertStrictUcpProducts(value);
+        const codes = (answer) => (answer.messages || []).map((m) => m.code);
+        assert.deepEqual([codes(usual).includes('products.omitted_no_price'), codes(value)], [true, ['market_assumed']]);
+      }
+      assert.equal(out.serveLines[0].own_left_out, usual.products.length);
+      if (door === 'mcp') assert.deepEqual([value.total, value.reply === undefined || value.reply === OWN_PAGE_EMPTY, value.has_good_match, 'match_tier' in value], [0, true, undefined, false]);
+      // On the replacing list alone, an agent is not served at all.
+      assert.equal(maskIds(textContent((await send(search, { listed: OTHER })).text)), maskIds(textContent((await send(search)).text)), `${door}: not a served agent`);
+      CATALOG_PRODUCTS.pop();
+      delete process.env.SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS;
+    }
+  } finally {
+    delete process.env.SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS;
+    if (CATALOG_PRODUCTS.length > 2) CATALOG_PRODUCTS.length = 2;
+  }
+});
+
 test('listed, and our own page is empty: no door says nothing was found beside the items', async () => {
   const { OWN_PAGE_EMPTY } = await import('../mcp-server/src/globalCatalogServeDoor.js');
   const search = (path, args) => () => requestTo(doors.server).post(path).set('X-Agent-API-Key', KEY).send(rpc('search_catalog', args));
