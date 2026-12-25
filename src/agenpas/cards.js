@@ -58,7 +58,8 @@ function cardStepForPurchase(purchase, { purchaseId, env = process.env, hostedSt
   try {
     const { projectPurchaseView } = require('./view');
     const { viewFlags } = require('./config');
-    const { screen } = projectPurchaseView(purchase, { purchaseId, ...viewFlags(env) });
+    const { screen, approval_closed: closed } = projectPurchaseView(purchase, { purchaseId, ...viewFlags(env) });
+    if (closed) return DEFAULT_STEP; // nothing to approve there any more
     // On a hosted ChatGPT start the worker may still be preparing checkout. Name the purpose
     // of this first link only. A buyer step or a later read always keeps its own artwork.
     if (hostedStart && purchase.rail === 'a2a' && purchase.rail_state === 'opened'

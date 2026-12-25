@@ -416,6 +416,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
         const verification = readVerificationReason(parsed);
         if (verification) refused.verification_reason = verification;
       }
+      // The shop answered and named its own main address on the link's site (backend: shopify_link_evidence.py AtAnotherAddress).
+      if (reason === 'seller_identity_unverified') {
+        const { main_host } = isPlainObject(parsed.detail) ? parsed.detail : parsed;
+        if (typeof main_host === 'string') refused.main_host = main_host;
+      }
       // A 409 idempotency_conflict names the purchase the key opened, and a 409 purchase_in_progress the one already
       // open for this item (backend: owner-scoped, so the caller's own). Read from the documented places only, and only
       // a well-formed rail id.
