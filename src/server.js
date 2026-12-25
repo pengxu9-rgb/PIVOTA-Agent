@@ -490,6 +490,7 @@ const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
+const beautyFewerLimits = require('./services/beautyFewerLimits');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -21544,8 +21545,10 @@ function inferBeautyMainlineIntent(queryText = '') {
   ) {
     families.add('cleanser');
   }
+  // "Repair shampoo" names a shampoo.
+  const namesOtherKind = beautyFewerLimits.fewerLimits() && !/\bmoisturi[sz]er\b/i.test(raw) && beautyQueryNamesOtherFamilyThan(raw, BEAUTY_MOISTURIZE_CATEGORY_PATH_PREFIX);
   const moisturizerNamed =
-    /\b(moisturi[sz]er|barrier|repair|cica|ceramide|panthenol|b5)\b/i.test(raw) ||
+    (!namesOtherKind && /\b(moisturi[sz]er|barrier|repair|cica|ceramide|panthenol|b5)\b/i.test(raw)) ||
     /保湿|保濕|面霜|乳液|屏障|修护|修護|舒缓|舒緩|神经酰胺|神經醯胺|泛醇/.test(raw);
   // "cream" / "lotion" are textures in the same way: "MineTan self tan lotion"
   // resolved beauty/body/tanning/ and this gate kept 4 of the 16 MineTan rows;
@@ -22180,6 +22183,11 @@ function beautyProductIsLipCareSurface(product) {
   );
 }
 
+function isCalmFaceSkincareQuery(normalizedQuery, families, acneOilControlIntent) {
+  return (families.size > 0 || acneOilControlIntent) &&
+    /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|dry|oily|acne|blemish|breakout|pore|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|moisturi[sz]er|cream|cleanser|serum|sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|干皮|乾皮|油皮|痘|粉刺|毛孔|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|保湿|保濕|洁面|潔面|精华|精華|防晒|防曬/i.test(normalizedQuery);
+}
+
 function isBeautyProductContraindicatedForQuery(product, queryText = '', intent = null, options = {}) {
   // Two kinds of rule live here. AVOID rules act on what the query itself says to avoid
   // (retinoids, fragrance) and always apply. A skin need (sensitive, dry, acne) hides nothing.
@@ -22213,9 +22221,7 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   const safetyText = buildBeautyProductSafetyText(product, text);
   const normalizedQuery = normalizeSearchTextForMatch(queryText);
   const acneOilControlIntent = beautyQueryHasAcneOilControlIntent(queryText);
-  const calmFaceSkincareQuery =
-    (families.size > 0 || acneOilControlIntent) &&
-    /\b(face|facial|skin|skincare|sensitive|sensiti[sz]ed|redness|rosacea|dry|oily|acne|blemish|breakout|pore|barrier|repair|gentle|fragrance[-\s]?free|travel|flight|moisturi[sz]er|cream|cleanser|serum|sunscreen)\b|面部|脸|臉|护肤|護膚|敏感|泛红|泛紅|干皮|乾皮|油皮|痘|粉刺|毛孔|屏障|修护|修護|温和|溫和|无香精|無香精|旅行|飞行|飛行|保湿|保濕|洁面|潔面|精华|精華|防晒|防曬/i.test(normalizedQuery);
+  const calmFaceSkincareQuery = isCalmFaceSkincareQuery(normalizedQuery, families, acneOilControlIntent);
   const fragranceFreeAsk = /\bfragrance[-\s]?free\b|无香精|無香精/i.test(normalizedQuery);
   const queryRequestsEye = /\b(eye|eyes|undereye|under[-\s]?eye)\b|眼霜|眼部/i.test(normalizedQuery);
   const queryRequestsBody = /\b(body|hand|hands|hair|scalp|lip|lips)\b|身体|身體|护手|護手|头发|頭髮|头皮|頭皮|唇/i.test(normalizedQuery);
@@ -22249,13 +22255,15 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
   if (applySurfaceRules && calmFaceSkincareQuery && families.has('moisturizer') && productLooksLikeOilSurface && !queryRequestsOil) {
     return true;
   }
-  if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeRoutineSet && !queryRequestsRoutineSet) {
+  const fewerLimits = beautyFewerLimits.fewerLimits();
+  // Sets have their place on the page (beautyFewerLimits.js).
+  if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeRoutineSet && !queryRequestsRoutineSet && !fewerLimits) {
     return true;
   }
   if (brighteningSerumQuery && productLooksLikeVolumePlumpingSerum) {
     return true;
   }
-  if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeMaskPack && !queryRequestsMask) {
+  if (applySurfaceRules && calmFaceSkincareQuery && productLooksLikeMaskPack && !queryRequestsMask && !(fewerLimits && families.size === 0)) {
     return true;
   }
   if (applySurfaceRules && calmFaceSkincareQuery && families.has('cleanser') && productLooksLikeBrushTool && !queryRequestsBrushTool) {
@@ -22267,7 +22275,8 @@ function isBeautyProductContraindicatedForQuery(product, queryText = '', intent 
     (families.has('cleanser') || families.has('moisturizer') || families.has('sunscreen')) &&
     productLooksLikeTreatmentSerum &&
     !queryRequestsTreatmentSerum &&
-    !(families.has('cleanser') && productLooksLikeCleanserSurface)
+    !(families.has('cleanser') && productLooksLikeCleanserSurface) &&
+    !(fewerLimits && beautyFewerLimits.namesFamily(product, [...families]))
   ) {
     return true;
   }
@@ -22769,7 +22778,10 @@ function polishBeautyProductRankingForDisplay(products = [], queryText = '', saf
   const namedSets = new Set(named.some(fits) ? [] : named);
   // "Gift set" and "travel kit" ask for sets too (searchNamedKind.js).
   const setAsked = searchNameEvidence.queryNamesMultiProduct(queryText);
-  const polished = list.filter((product) => fits(product) || namedSets.has(product) || (setAsked && product[searchNamedKind.NAMED_KIND] === true));
+  // Nothing is left out for its size or for being a set, it only has its place (beautyFewerLimits.js).
+  const polished = beautyFewerLimits.fewerLimits()
+    ? beautyFewerLimits.packsInPlace(list, queryText, isCalmFaceSkincareQuery(normalizeSearchTextForMatch(queryText), new Set(inferBeautyMainlineIntent(queryText).families), beautyQueryHasAcneOilControlIntent(queryText)))
+    : list.filter((product) => fits(product) || namedSets.has(product) || (setAsked && product[searchNamedKind.NAMED_KIND] === true));
   const minUsefulCount = Math.min(4, limit);
   if (hasKBeautyLocalIntent(queryText)) {
     const localPolished = filterWeakBeautyQualityDisplayCandidates(
@@ -22795,7 +22807,7 @@ function polishBeautyProductRankingForDisplay(products = [], queryText = '', saf
       return diversifyBeautyProductDisplayList(localList, queryText, limit);
     }
   }
-  return diversifyBeautyProductDisplayList(list, queryText, limit);
+  return diversifyBeautyProductDisplayList(beautyFewerLimits.fewerLimits() ? polished : list, queryText, limit);
 }
 
 function balanceBeautyMainlineFamilyCoverage(products = [], intent = null, safeLimit = 20) {
@@ -23200,14 +23212,14 @@ function beautyProductMatchesStrictShaveIntent(product = {}) {
 }
 
 function beautyQueryHasAcneOilControlIntent(queryText = '') {
-  const query = String(queryText || '');
+  const query = beautyFewerLimits.fewerLimits() ? beautyFewerLimits.withoutToneSpots(queryText) : String(queryText || '');
   // Oily hair/scalp is not an inferred acne or oily-skin request. Preserve
   // explicit skin/acne concerns even when the query also mentions hair.
   const hairContext = /\b(hair|scalp)\b/i.test(query);
   const explicitSkinConcern = /\b(acne|blemish(?:es)?|breakouts?|pimples?|spots?|clog(?:ged)?\s*pores?|comedones?|skin|facial|face|t[-\s]?zone|complexion|pores?)\b|痘|粉刺|闭口|閉口|油皮/i.test(query);
   if (hairContext && !explicitSkinConcern) return false;
   return /\b(acne|blemish(?:es)?|breakouts?|pimples?|spots?|clog(?:ged)?\s*pores?|comedones?|oily|oil[-\s]?control|oilier|sebum|shine[-\s]?control|acne[-\s]?prone|breakout[-\s]?prone)\b|痘|粉刺|闭口|閉口|油皮|控油/i.test(
-    String(queryText || ''),
+    query,
   );
 }
 
@@ -23921,9 +23933,13 @@ function scoreBeautyExternalSeedProduct({
   const queryHasTravelSizeNeed =
     /\b(travel|portable|carry\s*on|carryon|flight|mini|travel\s*size)\b|旅行|便携|便攜|小样|小樣/.test(String(queryText || ''));
   const packVariant = detectBeautyProductPackVariant(product);
-  if (packVariant.travel_size) score += queryHasTravelSizeNeed ? 12 : -7;
-  if (packVariant.jumbo_or_value) score += queryHasTravelSizeNeed ? -12 : -8;
-  if (packVariant.multi_pack) score += -8;
+  if (beautyFewerLimits.fewerLimits()) {
+    score += beautyFewerLimits.packScore(product, queryText);
+  } else {
+    if (packVariant.travel_size) score += queryHasTravelSizeNeed ? 12 : -7;
+    if (packVariant.jumbo_or_value) score += queryHasTravelSizeNeed ? -12 : -8;
+    if (packVariant.multi_pack) score += -8;
+  }
   if (
     /\b(sensitive|sensiti[sz]ed|fragrance\s*free|gentle)\b|敏感|温和|溫和|无香精|無香精/i.test(String(queryText || '')) &&
     /\b(fragrance|parfum|perfume|essential\s*oil|alcohol\s*denat|denatured\s*alcohol)\b|香精|香料|酒精/.test(candidateText) &&
