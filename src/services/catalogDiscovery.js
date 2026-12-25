@@ -687,7 +687,8 @@ function specificProductText(query, brands = []) {
 // clarification, and before a hosted caller considers another source. Never
 // reinterpret an earlier decision or a constraint as a successful empty page.
 // Callers check seedStatus separately as timeout recovery is source-specific.
-const ordinaryDecisions = new Set(['products_returned', 'empty', 'no_candidates']);
+// no_match: plainEmptyPage.js, a page that says that nothing was found
+const ordinaryDecisions = new Set(['products_returned', 'empty', 'no_candidates', 'no_match']);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function eligibleCatalogResponse(value) {
