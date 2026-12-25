@@ -97,6 +97,39 @@ function catalogAgentId() {
 // Never attach keys to the session, shared invoke context, trace, tool
 // arguments or ordinary checkout. An empty headers object, unlike null,
 // prohibits fallback to the direct partner channel.
+// Never switch enforcement on for other callers here. A new pilot remains
+// receipt-only until its actual, non-exempt limiter bucket has both bounds.
+function pilotLimits(req, profile, outcome, env) {
+  const { readCallerLimitsConfig } = require('../guardrails/mcpCallerLimitsConfig');
+  const { resolveDoorCaller } = require('../guardrails/mcpCallerLimits');
+  const config = readCallerLimitsConfig(env);
+  if (config.mode !== 'enforce' || config.overridesError) return false;
+  const caller = resolveDoorCaller(req, { config });
+  const id = outcome.mode === 'oauth' ? `oauth:${outcome.claims.iss}#${outcome.claims.client_id}` : `agent:${profile.agent}`;
+  const limit = config.overrides.get(id);
+  return caller.tier === 'partner' && caller.id === id && limit?.rpm >= 1 && limit.concurrency >= 1;
+}
+
+function pilotChannel(profile, context, env = process.env) {
+  if (!profile?.urlPilot) return profile;
+  const { req, outcome, door } = context;
+  const headers = credentialHeaders(req);
+  const auth = req.invokeAuth;
+  const valid = ['1', 'true', 'yes', 'on'].includes(String(env.AGENT_PURCHASE_ORDER_READ_ENABLED).trim().toLowerCase()) &&
+    headers && door === 'mcp' && !req.syntheticCaller && !isSandbox(env) && profile.checkout &&
+    (outcome.mode === 'oauth'
+      ? headers.size === 1 && headers.has('authorization') && purchaseGrant(context, env)?.agentId === profile.agent
+      : headers.size === 2 && headers.has('x-agent-api-key') && headers.has('x-agent-user-jwt') &&
+        auth?.agent_id === profile.agent && auth.auth_mode === 'api_key' && !!auth.raw_token && !auth.auth_degraded &&
+        !['configured_service_key', 'emergency_fallback', 'internal_trusted_key'].includes(auth.introspect_auth_source));
+  if (!valid) return { ...profile, pilot: false, checkout: false };
+  return profile.pilot && !pilotLimits(req, profile, outcome, env) ? { ...profile, pilot: false } : profile;
+}
+
+function urlPilotMode() {
+  return credentials.getStore()?.urlMode;
+}
+
 function withPurchaseIdentity(context, run, env = process.env) {
   const { req, outcome, session } = context;
   const ordinary = (historyGranted = false) => credentials.run(
@@ -112,6 +145,9 @@ function withPurchaseIdentity(context, run, env = process.env) {
     const catalogAgentId = hostedSearchAgent(context, env);
     return credentials.run({ headers: {}, catalogAgentId }, () => run(session));
   }
+  const urlMode = context.profile?.urlPilot ? context.profile.mode : undefined;
+  const pilotSession = urlMode ? { ...session, url_purchase_pilot: true, hosted_purchase: true } : session;
+  if (urlMode === 'url_partner') return credentials.run({ headers: null, urlMode }, () => run(pilotSession));
   const history = name === 'list_recent_orders';
   if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'add_delivery_details', 'get_order'].includes(name)) ||
       (['get_order', 'add_delivery_details'].includes(name) && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
@@ -126,8 +162,8 @@ function withPurchaseIdentity(context, run, env = process.env) {
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
   const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
-  return credentials.run({ headers, historyGranted },
-    () => run({ ...session, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
+  return credentials.run({ headers, historyGranted, urlMode },
+    () => run({ ...pilotSession, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }
 
 function purchaseHeaders(fallback) {
@@ -273,4 +309,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
