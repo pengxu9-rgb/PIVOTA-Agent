@@ -148,6 +148,9 @@ test("empty_reason: the closed set, from the lane's own markers, and only when n
     [undefined, { metadata: { search_decision: { final_decision: "clarify" } } }],
     [undefined, { metadata: { query_source: "search_quality_contract_v1_safe_empty" } }],
     ["no_match", { metadata: { search_decision: { clarify_triggered: false } } }],
+    // SEARCH_PLAIN_EMPTY_PAGE: the search named something and there is none, whichever lane said so.
+    ["no_match", { metadata: { search_decision: { final_decision: "no_match" }, query_source: "search_quality_contract_v1_safe_empty" } }],
+    ["upstream_degraded", { metadata: { search_decision: { final_decision: "no_match" }, partial: true } }],
     ["upstream_degraded", { clarification: { question: "Which?" }, metadata: { strict_empty_reason: "upstream_timeout" } }],
     ["upstream_degraded", { metadata: { query_source: "search_quality_contract_v1_safe_empty", partial: true } }],
     [undefined, { products: [{ id: 1 }] }],

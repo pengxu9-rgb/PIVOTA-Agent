@@ -87,7 +87,8 @@ function partnerEmptyReason(value) {
     (ordinaryMiss ? Boolean(discovery.seedStatus(metadata)) : isDegradedSearch(value)) ||
     metadata.primary_recall_degraded === true || metadata.partial === true || Boolean(metadata.degraded_reason) ||
     zeroResult.classifyEmptyReason(cause) === EMPTY_CLASSES.DEGRADED);
-  if (!degraded && (value.clarification || metadata.search_decision?.clarify_triggered === true ||
+  // `no_match` is said by plainEmptyPage.js: the search named something and there is none.
+  if (!degraded && metadata.search_decision?.final_decision !== "no_match" && (value.clarification || metadata.search_decision?.clarify_triggered === true ||
       [EMPTY_REASONS.CLARIFY, EMPTY_REASONS.POLICY_SAFE_EMPTY].includes(cause))) return undefined;
   const withheld = metadata.rows_withheld === true || metadata.serving_currency_guard?.dropped_count > 0 ||
     [EMPTY_REASONS.MARKET_UNPRICED, EMPTY_REASONS.SAFETY_FILTERED, EMPTY_REASONS.SERVING_REJECTED].includes(cause);
