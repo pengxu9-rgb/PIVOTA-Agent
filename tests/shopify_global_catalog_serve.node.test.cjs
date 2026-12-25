@@ -1166,3 +1166,31 @@ test('both lists: the note says how to choose between them, only when both have 
   const none = buildView({ env: withEnv({ SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1' }), search: async () => [] });
   assert.equal('shopify_catalog_note' in await none.view.callTool('search_catalog', nativeSearch), false);
 });
+
+// --- the same wait for a page with products (SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS) -----------------------------------
+
+test('page wait: a page with products waits up to the setting, and an empty one no shorter than that', async (t) => {
+  const failed = deepFreeze({ status: 'error', products: [] });
+  const cases = [
+    // [name, page wait, empty-page wait, options, answered after ms, catalog items]
+    ['a page with products waits past 1.5 s', '2500', '4000', { own: 300, catalog: 2000 }, 2000, 1],
+    ['and no longer than it takes', '2500', '4000', { own: 300, catalog: 1000 }, 1000, 1],
+    ['the setting is the limit, own search time included', '2500', '4000', { own: 1000, catalog: 3000 }, 2500, 0],
+    ['a slow search of ours adds nothing', '2500', '4000', { own: 3200, catalog: 3500 }, 3200, 0],
+    ['an answer that came meanwhile is used', '2500', '4000', { own: 3200, catalog: 3000 }, 3200, 1],
+    ['on the UCP door too', '2500', '4000', { own: 300, catalog: 2000, answer: ucpAnswer(), dialect: 'ucp' }, 2000, 1],
+    ['an empty page keeps its own, longer wait', '2500', '4000', { own: 300, catalog: 3000, answer: emptyAnswer() }, 3000, 1],
+    ['without one of its own it waits as long', '2500', undefined, { own: 300, catalog: 2000, answer: emptyAnswer() }, 2000, 1],
+    ['so does it when its own is shorter', '3000', '2000', { own: 300, catalog: 2800, answer: emptyAnswer() }, 2800, 1],
+    ['a failed answer of ours, which takes no items, waits no longer than before', '2500', '4000', { own: 300, catalog: 2000, answer: failed }, 1500, 0],
+    ['nor without the empty-page wait', '2500', undefined, { own: 300, catalog: 2000, answer: failed }, 1500, 0],
+    ['alone it is the limit as well', '2500', undefined, { own: 300, catalog: null }, 2500, 0],
+    ...[undefined, '', '1500', '4001', '2.5', 'on'].map((value) => [`"${value}" is no wait`, value, '4000', { own: 300, catalog: 2000 }, 1500, 0]),
+  ];
+  for (const [name, page, empty, options, ms, items] of cases) {
+    await t.test(name, async (tt) => {
+      const got = await timed(tt, { ...options, env: withEnv({ SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS: page, [WAIT_FLAG]: empty }) });
+      assert.deepEqual([got.ms, got.items], [ms, items]);
+    });
+  }
+});

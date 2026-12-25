@@ -27,7 +27,8 @@
 //   - with SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS set (default unset: the line above is the whole rule), the search
 //     may run up to that long, and how long the buyer waits depends on our own page. Empty: up to the setting, from the
 //     call's start. With products: SERVE_DEADLINE_MS as before, except that a catalog answer already in when our own
-//     search ends is used, however late it came;
+//     search ends is used, however late it came. SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS (default unset) is the same for a
+//     page with products: every such page may then wait that long for the catalog;
 //   - a search that names a price limit or "in stock only" is not sent (reason `scoped_search`), unless
 //     SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS=1 (default unset). Then the price limit goes to the catalog as its own price
 //     filter, and both limits are checked again on every option of its answer. An option outside them, or without a price to
@@ -88,6 +89,7 @@ export const SERVE_SOURCE = "shopify_global_catalog";
 export const SERVED_TOOL = "search_catalog";
 export const SERVE_DEADLINE_MS = 1500;
 export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
+export const PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS";
 // Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
 export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
@@ -650,11 +652,14 @@ const BREAKER_REASONS = Object.freeze(new Set(["timeout", "rate_limited", "unaut
  * How long a page of ours without products may wait for the catalog, in ms from the call's start. 0 (unset, not a whole
  * number, not longer than the usual deadline, or past EMPTY_PAGE_WAIT_MAX_MS): every page keeps the usual deadline.
  */
-export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS) {
-  const raw = String(env?.[EMPTY_PAGE_WAIT_FLAG] ?? "").trim();
+export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS, flag = EMPTY_PAGE_WAIT_FLAG) {
+  const raw = String(env?.[flag] ?? "").trim();
   const ms = /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
   return ms > deadlineMs && ms <= EMPTY_PAGE_WAIT_MAX_MS ? ms : 0;
 }
+
+/** The same for a page of ours with products (PAGE_WAIT_FLAG). An empty page waits as long at least. */
+const pageWaitMs = (env, deadlineMs) => emptyPageWaitMs(env, deadlineMs, PAGE_WAIT_FLAG);
 
 /** How many catalog products one answer asks for and carries. SERVE_MAX_ITEMS unless the setting is a whole number from 1 to 20. */
 export function maxItemsOf(env) {
@@ -729,7 +734,8 @@ export function createGlobalCatalogServe({
     return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
-      max: maxItemsOf(envOf()), waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
+      max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
+      pageMs: pageWaitMs(envOf(), deadlineMs) || deadlineMs, startedAtMs: now() };
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
@@ -768,12 +774,14 @@ export function createGlobalCatalogServe({
 
   /** The catalog's outcome, as long as THIS page may wait for it. Our own search has ended when this is asked. */
   function outcomeFor(value, p, pending) {
-    if (!p.waitMs || (takesCatalogItems(value) && value.products.length === 0)) return pending;
+    // An empty page waits as long as the search may run. An answer that takes no items waits no longer than ever.
+    const mayWaitMs = !takesCatalogItems(value) ? deadlineMs : value.products.length ? p.pageMs : p.waitMs;
+    if (!p.waitMs || mayWaitMs >= p.waitMs) return pending;
     let timer;
     // An outcome already in wins over a timer of 0 ms. The search itself runs on (see BOUNDS).
     const late = new Promise((resolve) => {
       timer = setTimeout(() => resolve({ reason: "timeout", latencyMs: Math.max(0, now() - p.startedAtMs) }),
-        Math.max(0, deadlineMs - (now() - p.startedAtMs)));
+        Math.max(0, mayWaitMs - (now() - p.startedAtMs)));
     });
     return Promise.race([pending, late]).finally(() => clearTimeout(timer));
   }
