@@ -47,13 +47,21 @@ function createPublicOnlyConnectProxy({
   host = '127.0.0.1',
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
 } = {}) {
+  // Both ends of every open tunnel. Node hands a CONNECT socket over to us, so server.close() waits for it but
+  // cannot close it: close() has to.
+  const sockets = new Set();
+  const track = (socket) => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); };
   const server = http.createServer((_req, response) => {
     response.writeHead(405, { connection: 'close' });
     response.end();
   });
 
   server.on('connect', async (request, clientSocket, head) => {
+    // First, before anything waits: a client that resets while its name is looked up must not end the process.
+    clientSocket.on('error', () => {});
+    track(clientSocket);
     const target = await resolvePublicConnectTarget(request.url, { lookup });
+    if (clientSocket.destroyed) return; // closed while the name was looked up
     if (!target) {
       clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
@@ -71,6 +79,7 @@ function createPublicOnlyConnectProxy({
       // TLS through this tunnel, preserving SNI while preventing a second DNS
       // lookup from changing the destination (DNS rebinding).
       upstream = connect({ host: target.address, port: target.port });
+      track(upstream);
       upstream.setTimeout(connectTimeoutMs, deny);
       upstream.once('error', deny);
       clientSocket.once('error', () => upstream?.destroy());
@@ -82,6 +91,8 @@ function createPublicOnlyConnectProxy({
         if (head?.length) upstream.write(head);
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
+        // A reset by the far side is NOT passed on: the browser would send the request again by itself, a POST
+        // included. The tunnel then stays open and silent until the browser gives up or close() ends it.
       });
     } catch {
       deny();
@@ -100,7 +111,10 @@ function createPublicOnlyConnectProxy({
 
   async function close() {
     if (!server.listening) return;
-    await new Promise((resolve) => server.close(() => resolve()));
+    const closed = new Promise((resolve) => server.close(() => resolve()));
+    for (const socket of sockets) socket.destroy();
+    server.closeAllConnections();
+    await closed;
   }
 
   return { start, close, server };
