@@ -126,8 +126,15 @@
     // The name of the window opened last, and of the popup: by it a window is found again (bringForward). '' for one that can't be.
     freshName: '',
     popupName: '',
+    // The card page's window, once its card is in (cardIsIn): the wait before it is touched, and that this wait is over.
+    cardInTimer: null,
+    cardInDue: false,
+    // The buyer went back to their saved cards: the card of the page in that window is not in, and it is left as it always was.
+    popupLeft: false,
     // This page asked for a new card, and no choice has been offered since.
     cardAsked: false,
+    // What the buyer approved with the press that asked for it: { shown, total, currency }. Null when that press named no amount.
+    approvedWith: null,
     // The seal of the address now DRAWN on the page (the API's `ship_to_seal`), or null: what a press was made beside.
     shipToDrawn: null,
     // The one drawn when the card list opened: the list has no address on it, and a new card can be asked for from there.
@@ -1211,7 +1218,7 @@
     opts.sending = 'Adding…';
     opts.thanks = CARD_PAGE_SOON;
     var pick = opts.pick;
-    opts.then = function (shown) { submitCardChoice(newCardRequest(pick), shown); };
+    opts.then = function (shown) { submitCardChoice(newCardRequest(pick), shown, opts.approves); };
     if (view.consent.also === 'card_binding') {
       opts.also = view.consent.also;
       opts.onTap = function () { if (!ui.cardBusy) preOpenHosted('card_binding', null, true); };
@@ -1263,7 +1270,7 @@
         // With no saved card on the list every pick is a new card: the same terms before the pick as after it, so a tick given
         // first is kept.
         return append(box, fine, fresh || !choice.cards.length ? newCardTerms(view, { says: note, pick: draft, label: 'Agree and approve' + amount,
-          needsPick: draft === null }) : consentBlock(view, {
+          needsPick: draft === null, approves: approvalOf(view) }) : consentBlock(view, {
           says: note, label: 'Agree and approve' + amount, sending: 'Approving…', needsPick: draft === null,
           onTap: function (shown) { if (!ui.cardBusy) preOpenHosted('approval', shown); },
           then: function (shown) { submitCardChoice(picked, shown); },
@@ -1274,7 +1281,7 @@
       go.disabled = ui.cardBusy || draft === null;
       go.addEventListener('click', function () {
         if (!fresh && !ui.cardBusy) preOpenHosted('approval', ui.shipToDrawn);
-        submitCardChoice(picked, ui.shipToDrawn);
+        submitCardChoice(picked, ui.shipToDrawn, fresh ? approvalOf(view) : null);
       });
       return append(box, dock(busy(go, ui.cardBusy), null, note), fine);
     }
@@ -1445,8 +1452,15 @@
     return card;
   }
 
-  // `choice` is exactly what is sent: {handle} or {new_card: true}; a stale retry sends the same again.
-  function submitCardChoice(choice, shown) {
+  /** What a press on "Agree and approve $X" approves: null when no amount could be named on it. */
+  function approvalOf(view) {
+    var total = view.amounts && view.amounts.quoted_total_minor;
+    return Number.isSafeInteger(total) && view.currency ? { total: total, currency: view.currency } : null;
+  }
+
+  // `choice` is exactly what is sent: {handle} or {new_card: true}; a stale retry sends the same again. `approves`: the amount that
+  // was on the button beside a new card (approvalOf), else nothing.
+  function submitCardChoice(choice, shown, approves) {
     if (ui.cardBusy) return;
     ui.cardBusy = true;
     ui.cardMessage = null;
@@ -1463,6 +1477,7 @@
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         ui.cardConfirmed = true;
         ui.cardAsked = choice.new_card === true;
+        ui.approvedWith = ui.cardAsked && approves ? { shown: shown || null, total: approves.total, currency: approves.currency } : null;
         ui.cardRetries = 0;
         ui.cardPickerOpen = false;
         ui.view = r.body;
@@ -1489,7 +1504,7 @@
         setTimeout(function () {
           if (ui.stopped) return; // a read showed that the purchase, or its link, ended meanwhile
           ui.cardBusy = false;
-          submitCardChoice(choice, shown);
+          submitCardChoice(choice, shown, approves);
         }, BUSY_WAITS_MS[ui.cardRetries]);
         ui.cardRetries += 1;
         return;
@@ -1565,8 +1580,12 @@
     var onTheWay = view.screen === 'add_card' || view.screen === 'confirming_total';
     if (choosing || !(onTheWay || view.screen === 'choose_card' || view.screen === 'approve')
       || (view.screen === 'add_card' && cardPageOf(view) !== ui.cardAddedOn)) ui.cardAdded = false;
-    // The new card this page asked for is in: said beside the approval, whose page needs a press of its own.
-    if (choosing || view.terminal) ui.cardAsked = false;
+    // The new card this page asked for is in: said beside the approval, whose page needs a press of its own (or follows by itself:
+    // keepForApproval).
+    if (choosing || view.terminal) {
+      ui.cardAsked = false;
+      ui.approvedWith = null;
+    }
     if (ui.cardAsked && view.screen === 'approve') ui.cardAdded = true;
     if (!onTheWay || view.can_use_saved_card === true) ui.backToCards = false;
     if (choosing || view.screen === 'approve' || view.terminal) ui.savedMessage = null;
@@ -1600,8 +1619,11 @@
       if (ui.stopped) return; // a read showed the purchase had ended meanwhile
       if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
         ui.savedBusy = false;
-        // The list, with nothing left over from the pick before, and no window waiting for a card page that is not coming (one
-        // that shows it is closed as the step is over, as always).
+        // The list, with nothing left over from the pick before, and no window waiting for a card page that is not coming. One
+        // that shows it is closed as the step is over; not one that takes only one kind of card (popupIsTheirs).
+        ui.cardAsked = false;
+        ui.approvedWith = null;
+        ui.popupLeft = Boolean(ui.popup);
         ui.cardDraft = null;
         ui.cardPickerDraft = null;
         ui.cardPickerOpen = true;
@@ -2701,13 +2723,7 @@
     cardAskedAgain(view);
     backFromBefore(view);
     followSavedCard(view);
-    try {
-      reconcilePopups(view);
-    } catch (e) {
-      // The windows are a comfort: without them every step has its button. They are forgotten, and the page is drawn.
-      ui.pendingPopup = ui.popup = ui.popupKind = ui.popupUrl = null;
-      if (window.console && window.console.error) window.console.error(e);
-    }
+    settleWindows(view);
     setCheckoutAssistant(view.agent_display_name);
     clear(app);
     ui.waitingLine = null;
@@ -3014,8 +3030,9 @@
   }
 
   /**
-   * A new window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN, and no two of them are ever loaded into
-   * the same one: a browser may refuse it. It opens with a small page of ours that says to wait, not empty: filled later, a window
+   * A new window, or null when the browser refuses. EVERY PARTNER PAGE GETS ONE OF ITS OWN, but for the approval that follows a
+   * card page (keepForApproval), and that one only in a window opened from our frame: into another the browser lets us load nothing
+   * more. It opens with a small page of ours that says to wait, not empty: filled later, a window
    * opened empty is cut off from this page by Safari's engine, says `closed` while the buyer is in it, and the button then loads
    * their card page a second time (measured 2026-12-24; router.js, OPENING_HTML). A name nobody can guess or meet again: by the name
    * of an earlier window (before this page was loaded afresh) a browser could hand that one back.
@@ -3063,6 +3080,8 @@
       return false;
     }
     ui.popup = w;
+    ui.popupLeft = false;
+    forgetCardIn();
     ui.popupName = ui.freshName;
     ui.popupAt = Date.now();
     ui.popupKind = action.kind;
@@ -3087,17 +3106,81 @@
   }
 
   function closeHostedPopup() {
+    var w = forgetHostedPopup();
+    if (!windowClosed(w)) {
+      try { w.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function forgetHostedPopup() {
     var w = ui.popup;
     ui.popup = null;
+    ui.popupLeft = false;
+    forgetCardIn();
     ui.popupName = '';
     ui.popupKind = null;
     ui.popupUrl = null;
     ui.popupKept = false;
     if (ui.popupTimer) clearInterval(ui.popupTimer);
     ui.popupTimer = null;
-    if (!windowClosed(w)) {
-      try { w.close(); } catch (e) { /* ignore */ }
+    return w;
+  }
+
+  // ---- one window for the card and its approval (AGENPAS_ONE_WINDOW_ENABLED: `view.one_window`) ---------------------------
+  //
+  // THE CARD IS IN: the partner counts it as added, which is after its code and its passkey (two real Mastercards, 2026-12-25; a
+  // skipped passkey fails the card instead). The buyer is still looking at that page's last words, over this page. So:
+  // - approved already, with the press that asked for this card: the same window takes the approval page, with no press here;
+  // - else that approval is still to be given, here: the window goes, and this page is in front with its button.
+  // A page that also sets up the card's passkey (popupKept) is left alone for CARD_IN_MS more. Nothing here touches a window
+  // before the purchase has moved on from the card step, and no card page is ever loaded again.
+  var CARD_IN_MS = 3000;
+
+  function forgetCardIn() {
+    if (ui.cardInTimer) clearTimeout(ui.cardInTimer);
+    ui.cardInTimer = null;
+    ui.cardInDue = false;
+  }
+
+  function cardIsIn(view) {
+    if (ui.popupKept && PENDING_POPUP_SCREENS.approval[view.screen] && !ui.cardInDue) {
+      if (!ui.cardInTimer) ui.cardInTimer = setTimeout(cardWindowIsDue, CARD_IN_MS);
+      return;
     }
+    if (!keepForApproval(view)) closeHostedPopup();
+  }
+
+  function cardWindowIsDue() {
+    ui.cardInTimer = null;
+    ui.cardInDue = true;
+    if (ui.stopped || !ui.view) return;
+    var waiting = ui.waitingKind;
+    settleWindows(ui.view);
+    // Drawn again only when the approval page went into the window: the buyer may be at the terms here.
+    if (ui.waitingKind !== waiting) render();
+  }
+
+  /** Nothing the buyer has not approved with that press: the address they saw, at most the amount on the button, no terms left. */
+  function stillApproved(view, by) {
+    var choice = view.card_choice;
+    var total = view.amounts && view.amounts.quoted_total_minor;
+    if (!by || view.consent || (choice && !choice.confirmed && !choice.new_card)) return false;
+    if (view.ship_to && view.ship_to_seal !== by.shown) return false;
+    if (view.screen !== 'approve') return true;
+    return view.currency === by.currency && Number.isSafeInteger(total) && total <= by.total && (Boolean(view.ship_to) || !by.shown);
+  }
+
+  function keepForApproval(view) {
+    var by = ui.approvedWith;
+    if (!ui.popupName || !PENDING_POPUP_SCREENS.approval[view.screen] || windowClosed(ui.popup) || !stillApproved(view, by)) return false;
+    try {
+      ui.popup.location.replace(window.location.origin + '/agenpaz/opening/approval');
+    } catch (e) {
+      return false;
+    }
+    ui.freshName = ui.popupName;
+    ui.pendingPopup = { kind: 'approval', win: forgetHostedPopup(), until: Date.now() + PENDING_POPUP_MS, shown: by.shown, ahead: false, by: by };
+    return true;
   }
 
   /**
@@ -3109,15 +3192,30 @@
     return ui.popupKept && ui.popupKind === 'card_binding' && Boolean(PENDING_POPUP_SCREENS.approval[view.screen]);
   }
 
+  function settleWindows(view) {
+    try {
+      reconcilePopups(view);
+    } catch (e) {
+      // The windows are a comfort: without them every step has its button. They are forgotten, and the page is drawn.
+      ui.pendingPopup = ui.popup = ui.popupKind = ui.popupUrl = null;
+      if (window.console && window.console.error) window.console.error(e);
+    }
+  }
+
   function reconcilePopups(view) {
     if (ui.popupKind === 'card_binding' && view.card_page_network) ui.popupKept = true; // said by any read while it is open
+    var over = ui.popupKind && STEP_OVER[ui.popupKind];
+    if (view.one_window && ui.popup && ui.popupKind === 'card_binding' && !ui.popupLeft) {
+      if (over[view.screen]) cardIsIn(view);
+      else if (view.screen === 'add_card') forgetCardIn(); // a read from before said otherwise: the card is not in
+    }
     var p = ui.pendingPopup;
     if (p) {
       var a = view.action;
       if (view.screen === PENDING_POPUP_FILLS[p.kind]) p.ahead = false;
       if (windowClosed(p.win)) {
         ui.pendingPopup = null;
-      } else if (Date.now() > p.until) {
+      } else if (Date.now() > p.until || (p.by && !stillApproved(view, p.by))) {
         // Given up: a page that comes later is offered by its button, never loaded on its own.
         closePendingPopup();
       } else if (p.kind === 'approval' && (view.ship_to ? p.shown !== view.ship_to_seal : p.shown && view.screen === 'approve')) {
@@ -3134,7 +3232,7 @@
         closePendingPopup();
       }
     }
-    var over = ui.popupKind && STEP_OVER[ui.popupKind];
+    over = ui.popupKind && STEP_OVER[ui.popupKind];
     if (ui.popup && over && over[view.screen] && !popupIsTheirs(view)) closeHostedPopup();
   }
 

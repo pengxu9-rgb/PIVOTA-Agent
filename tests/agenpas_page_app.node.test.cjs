@@ -5745,9 +5745,9 @@ test('first card: before a page that takes only a Mastercard, the step says so',
 
 const mcPage = () => ({ ...cardPage(), card_page_network: KINDS[1] });
 const bothPages = [['visa', cardPage()], ['mastercard', mcPage()]];
-async function cardPageOpen(kind, opens, { first = false } = {}) {
-  const pop = popupRecorder();
-  const h = await list(first ? consentView({ card_networks: KINDS }) : { ...bothTerms(), card_networks: KINDS }, { desktop: true, open: pop.open });
+async function cardPageOpen(kind, opens, { first = false, windows = {}, choice = bothTerms() } = {}) {
+  const pop = popupRecorder(windows);
+  const h = await list(first ? consentView({ card_networks: KINDS }) : { ...choice, card_networks: KINDS }, { desktop: true, open: pop.open });
   pick(h, `new:${kind}`);
   tick(h, termsBox(h));
   advance(h, 4100);
@@ -5868,4 +5868,210 @@ test('the ordinary card page: its window is closed once the card is in, and a fi
   h.answer({ status: 200, body: approvalView() });
   await nextRead(h);
   assert.deepEqual([pop.opened.length, pop.opened[0].w.location.replaced], [1, cardPage().action.url]);
+});
+
+// ---- one window for the card and its approval (AGENPAS_ONE_WINDOW_ENABLED) ------------------------------------------------
+
+const NEXT_URL = 'https://agenpas.example/agenpaz/opening/approval';
+const CARD_URL = cardPage().action.url;
+const one = (body) => ({ ...body, one_window: true });
+/** The seconds the page leaves a card page alone that also sets up the passkey. */
+async function cardWindowTime(h) { const ms = h.runNamed('cardWindowIsDue'); await settle(); return ms; }
+/** A saved-card buyer approved $23.49 with a new card of this kind; its page is open. */
+const approvedWithNew = async (kind, over = {}) => {
+  const { page: extra, ...options } = over;
+  const opened = await cardPageOpen(kind, one({ ...(kind === 'mastercard' ? mcPage() : cardPage()), ...extra }), options);
+  return { ...opened, read: (body) => readNext(opened.h, one(body)) };
+};
+
+test('one window: approved with a new card, the approval page follows the card page in the same window, with no press, and it closes when over', async () => {
+  for (const kind of ['visa', 'mastercard']) {
+    const { h, pop, w, read } = await approvedWithNew(kind);
+    await read(relocking());
+    if (kind === 'mastercard') {
+      assert.deepEqual(w.location.replaces, [CARD_URL], 'left alone at first: the passkey is set up in it');
+      assert.equal(await cardWindowTime(h), 3000);
+    }
+    assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL], kind);
+    await read(approvalView());
+    assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL, APPROVE_URL], kind);
+    assert.deepEqual([pop.opened.length, w.closeAsked], [1, false]);
+    assert.match(h.text(), /Waiting for your approval/);
+    await read(view({ state: 'paying', screen: 'placing', action: null }));
+    assert.deepEqual([pop.opened.length, w.closed], [1, true], kind);
+  }
+});
+
+test('one window: the approval page is there before the wait is over: it is loaded once, after it', async () => {
+  const { h, w, read } = await approvedWithNew('mastercard');
+  await read(approvalView());
+  assert.deepEqual(w.location.replaces, [CARD_URL]);
+  await cardWindowTime(h);
+  assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL, APPROVE_URL]);
+  await read(approvalView({ poll_after_seconds: 6 }));
+  assert.deepEqual(w.location.replaces.length, 3);
+});
+
+test('one window: a first card, whose amount is approved afterwards: the window goes by itself, and the press opens the next', async () => {
+  for (const [kind, opens] of bothPages) {
+    const { h, pop, w } = await cardPageOpen(kind, one(opens), { first: true });
+    await readNext(h, one(choiceView()));
+    if (kind === 'mastercard') {
+      assert.equal(w.closeAsked, false);
+      await cardWindowTime(h);
+    }
+    assert.deepEqual([w.closed, w.location.replaces], [true, [CARD_URL]], kind);
+    h.answer({ status: 200, body: one(confirmedChoice()) }, { status: 200, body: one(approvalView()) });
+    click(mains(h)[0]);
+    await settle();
+    await nextRead(h);
+    assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[CARD_URL], [APPROVE_URL]], kind);
+  }
+});
+
+test('one window: to the address that was beside the press the approval follows; to another it does not', async () => {
+  for (const [seal, follows] of [[SEAL, true], [SEAL2, false], [null, false]]) {
+    const { w, read } = await approvedWithNew('visa', { choice: sealed(bothTerms()) });
+    await read(relocking());
+    assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL]);
+    await read(seal ? sealed(approvalView(), seal) : approvalView());
+    assert.deepEqual([w.location.replaces.includes(APPROVE_URL), w.closed], [follows, !follows], String(seal));
+  }
+});
+
+test('one window: approved by a plain "Approve $X" (terms accepted before), also when the first try is refused as stale', async () => {
+  for (const stale of [false, true]) {
+    const pop = popupRecorder();
+    const h = await list(one({ ...choiceView(), card_networks: KINDS }), { desktop: true, open: pop.open });
+    pick(h, 'new:visa');
+    h.answer(...(stale ? [no('card_choice_stale')] : []), ok(one(newCardAsked())));
+    click(mains(h)[0]);
+    await settle();
+    for (let i = 0; i < 5 && cardPosts(h).length < (stale ? 2 : 1); i += 1) { h.runNext(); await settle(); }
+    await readNext(h, one(cardPage()));
+    click(hostedLinks(h)[0]);
+    const { w } = pop.opened[pop.opened.length - 1];
+    assert.deepEqual(w.location.replaces, [CARD_URL]);
+    await readNext(h, one(relocking()));
+    await readNext(h, one(approvalView()));
+    assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL, APPROVE_URL], `stale: ${stale}`);
+  }
+});
+
+test('one window: back to the saved cards, the card is not in: the window is treated as with the switch off, and never says it was added', async () => {
+  for (const kind of ['visa', 'mastercard']) {
+    const { h, w } = await approvedWithNew(kind, { page: { can_use_saved_card: true } });
+    h.answer(ok(one(relocking())));
+    click(buttons(h, USE_SAVED)[0]);
+    await settle();
+    assert.equal(await cardWindowTime(h), null, kind);
+    await readNext(h, one(choiceView()));
+    assert.equal(await cardWindowTime(h), null);
+    assert.deepEqual([w.closed, w.location.replaces], [kind === 'visa', [CARD_URL]], kind);
+  }
+});
+
+test('one window: a read that said "moved on" too early does not shorten the wait; the wait ends however the clock runs', async () => {
+  const { h, w, read } = await approvedWithNew('mastercard');
+  await read(relocking());
+  await read(mcPage());
+  assert.equal(h.runNamed('cardWindowIsDue'), null, 'back on the card step: no wait is running');
+  await read(relocking({ poll_after_seconds: 7 }));
+  assert.deepEqual(w.location.replaces, [CARD_URL]);
+  const due = h.timers.find((x) => x.fn.name === 'cardWindowIsDue');
+  h.timers.splice(h.timers.indexOf(due), 1);
+  h.clock.t -= 60 * 1000;
+  due.fn();
+  assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL]);
+});
+
+test('one window: the wait ends without drawing the page again, unless the approval page went into the window', async () => {
+  const { h, w } = await cardPageOpen('mastercard', one(mcPage()), { first: true });
+  await readNext(h, one(choiceView()));
+  const drawn = mains(h)[0];
+  await cardWindowTime(h);
+  assert.equal(w.closed, true);
+  assert.equal(mains(h)[0], drawn, 'the very same button');
+});
+
+test('one window: a window the browser did not open from our frame is only closed, and the next one is opened by the press', async () => {
+  const { h, w, read } = await approvedWithNew('visa', { windows: { frame: false } });
+  await read(approvalView());
+  assert.deepEqual([w.closeAsked, w.location.replaces], [true, [CARD_URL]]);
+  assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL));
+});
+
+test('one window: a double press on the step\'s button, just after the approval page went in, brings that window forward', async () => {
+  const { h, pop, w, read } = await approvedWithNew('visa');
+  await read(approvalView());
+  h.answer(ok(one(approvalView())));
+  click(openAgain(h));
+  assert.deepEqual([pop.opened.length, w.inFront], [1, 1]);
+});
+
+test('one window: a new card asked for with a button that named no amount: nothing follows by itself', async () => {
+  const pop = popupRecorder();
+  const h = harness({ desktop: true, open: pop.open, answers: [{ status: 200, body: one(bothTerms()) }] });
+  countFocus(h);
+  h.start();
+  await settle();
+  asksNew(h);
+  tick(h, termsBox(h));
+  advance(h, 4100);
+  assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and add card']);
+  h.answer(...[{ recorded: true }, one(newCardAsked()), one(cardPage())].map((body) => ({ status: 200, body })));
+  click(mains(h)[0]);
+  await settle();
+  await nextRead(h);
+  const { w } = pop.opened[0];
+  assert.deepEqual(w.location.replaces, [CARD_URL]);
+  await readNext(h, one(relocking()));
+  assert.deepEqual([w.closed, w.location.replaces], [true, [CARD_URL]]);
+  await readNext(h, one(approvalView()));
+  assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL));
+});
+
+test('one window: anything the buyer has not approved with that press closes it, and the page asks here', async () => {
+  const dearer = approvalView({ amounts: { ...approvalView().amounts, quoted_total_minor: 2350 } });
+  for (const [name, body] of [
+    ['a higher total', dearer],
+    ['no total', approvalView({ amounts: {} })],
+    ['another currency', approvalView({ currency: 'CAD' })],
+    ['an address they had not seen', sealed(approvalView())],
+    ['terms to accept', approvalView({ action: null, consent: bothTerms().consent })],
+    ['a card to choose', choiceView()],
+    ['an end', view({ state: 'failed', screen: 'failed', terminal: true, action: null })],
+    ['not available', view({ state: 'locking', screen: 'unavailable', action: null })],
+  ]) {
+    const { pop, w, read } = await approvedWithNew('visa');
+    await read(relocking());
+    assert.deepEqual(w.location.replaces, [CARD_URL, NEXT_URL]);
+    await read(body);
+    assert.deepEqual([w.closed, w.location.replaces.includes(APPROVE_URL), pop.opened.length], [true, false, 1], name);
+  }
+  const same = await approvedWithNew('visa');
+  await same.read(approvalView({ amounts: { ...approvalView().amounts, quoted_total_minor: 2300 } }));
+  assert.equal(same.w.location.replaced, APPROVE_URL, 'a lower total is within what they approved');
+});
+
+test('one window: nothing touches a card page while its card is not in, nor one the buyer closed', async () => {
+  const { h, pop, w, read } = await approvedWithNew('mastercard');
+  await read(mcPage());
+  await read(view({ state: 'needs_payment_method', screen: 'unavailable', action: null }));
+  assert.equal(h.runNamed('cardWindowIsDue'), null);
+  assert.deepEqual([w.closeAsked, w.location.replaces], [false, [CARD_URL]]);
+  const gone = await approvedWithNew('visa');
+  gone.w.closed = true;
+  await gone.read(approvalView());
+  assert.deepEqual([gone.pop.opened.length, gone.w.location.replaces], [1, [CARD_URL]]);
+  assert.ok(hostedLinks(gone.h).some((a) => a.href === APPROVE_URL), 'the button is the way');
+  assert.equal(pop.opened.length, 1);
+});
+
+test('one window: a browser that lets the page load nothing into it: closed as far as it can be, and the button is there', async () => {
+  const { h, w, read } = await approvedWithNew('visa');
+  w.ours = () => false;
+  await read(approvalView());
+  assert.deepEqual([w.closeAsked, w.location.replaces], [true, [CARD_URL]]);
+  assert.ok(hostedLinks(h).some((a) => a.href === APPROVE_URL));
 });

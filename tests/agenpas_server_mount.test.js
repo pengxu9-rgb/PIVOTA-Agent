@@ -131,6 +131,7 @@ describe('AgenPas routes in the gateway app', () => {
     expect(page.text).toContain('Getting the secure page ready…');
     expect(page.headers['cross-origin-opener-policy']).toBeUndefined();
     expect((await request(app).get('/agenpaz/opening').set('Host', 'other.example')).status).toBe(404);
+    expect((await request(app).get('/agenpaz/opening/approval').set('Host', 'agenpas.example')).status).toBe(200);
     for (const p of ['/agenpaz/opening/', '/agenpaz/openin%67', '/agenpaz/opening/..%2findex.html', '/AGENPAZ/opening']) {
       const r = await rawGet(app, p, 'agenpas.example');
       expect([p, r.status]).toEqual([p, 404]);
