@@ -16,6 +16,8 @@
  *                                                  side, never a URL from the browser. Token in `X-Agenpas-Link` only;
  *                                                  404 no_image when there is none or it cannot be fetched as a JPEG,
  *                                                  PNG or WebP. app.js turns the bytes into a data: URL.
+ *   GET /agenpaz/opening                          what a window shows until the payment partner's page is in it: static,
+ *                                                  no script, and the one page without a Cross-Origin-Opener-Policy.
  *   GET /agenpas/assets/:name                     exact ASSETS entries: script, style, header and preview art, font
  *   GET /agenpas/dev/start?scenario=<name>         LOCAL DEVELOPMENT ONLY (devFixtures.js): mints a fixture link
  *   POST /agenpas/api/p/:purchaseId/consent        ONLY while AGENPAS_CONSENT_ENABLED is on (off: not ours, and the
@@ -552,8 +554,9 @@ function setPageHeaders(res, env) {
   const policy = { embed: config.embedHostedPages(env), hosts: config.hostedHosts(env) };
   res.setHeader('Content-Security-Policy', contentSecurityPolicy(policy));
   res.setHeader('Permissions-Policy', permissionsPolicy(policy));
-  // `same-origin-allow-popups`: the hosted page we open must not get a handle on this window; ours keeps its
-  // handle on the popup (to notice it closing).
+  // `same-origin-allow-popups`: whoever opened this window gets no handle on it; ours keeps its handle on the popup (to notice it
+  // closing). The hosted page in the popup has our empty frame as its opener (assets/app.js, addOpenerFrame), and browsers
+  // refuse it to move or close this window.
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 }
 
@@ -651,6 +654,25 @@ ${checkoutHeader}
 <main id="app" aria-live="polite"><section class="card"><p class="muted">Finishing your Shop sign-in…</p></section></main>
 </div>
 </body>
+</html>
+`;
+
+/*
+ * What a window of the checkout page shows until the payment partner's page is in it. It must not send a Cross-Origin-Opener-Policy,
+ * and the window must be opened with it, not empty: from an empty window opened by a page that sends one (ours does), Safari's engine cuts
+ * the window off as soon as the partner's page arrives. `closed` is then true while the buyer is still in it, and our button
+ * loads a card page a second time (WebKit, measured 2026-12-24). It holds nothing: no script, no link, no id of a purchase.
+ */
+const OPENING_PATH = '/agenpaz/opening';
+const OPENING_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Secure page</title>
+</head>
+<body>Getting the secure page ready…</body>
 </html>
 `;
 
@@ -858,9 +880,9 @@ function createAgenpasRouter(deps = {}) {
   // is the consent POST, and only while AGENPAS_CONSENT_ENABLED is on (isConsentPost).
   router.use((req, res, next) => {
     // `/agenpaz/p/` is the buyer's page under its buyer-facing spelling; only that: the picker's /agenpaz/ routes
-    // (src/selection/router.js) are not this router's.
+    // (src/selection/router.js) are not this router's. And OPENING_PATH.
     const p = String(req.path || '');
-    if (!p.startsWith('/agenpas/') && !p.startsWith('/agenpaz/p/')) return next('router');
+    if (!p.startsWith('/agenpas/') && !p.startsWith('/agenpaz/p/') && p !== OPENING_PATH) return next('router');
     const env = envOf();
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
@@ -893,6 +915,13 @@ function createAgenpasRouter(deps = {}) {
     res.setHeader('Content-Type', type);
     const file = assets[req.params.name];
     return Buffer.isBuffer(file) ? res.status(200).send(file) : sendPacked(req, res, file);
+  });
+
+  router.get(OPENING_PATH, (req, res) => {
+    setCommonHeaders(res);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Content-Security-Policy', HOST_REFUSAL_CSP);
+    return res.status(200).type('html').send(OPENING_HTML);
   });
 
   router.get(['/agenpaz/p/:purchaseId', '/agenpas/p/:purchaseId'], (req, res) => {
@@ -1889,6 +1918,7 @@ const ADMITTED_PATHS = [
   // Any id of plain characters: a well-formed one is the page, anything else the router's friendly "isn't valid" page.
   /^\/agenpaz\/p\/[A-Za-z0-9_-]{1,64}$/,
   /^\/agenpas\/p\/[A-Za-z0-9_-]{1,64}$/,
+  /^\/agenpaz\/opening$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/image$/,
 ];
