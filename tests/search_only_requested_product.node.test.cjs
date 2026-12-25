@@ -265,6 +265,25 @@ test('strict: pet searches and gift sets of a named thing are judged, beauty, mi
   }
 });
 
+test('strict: a search that names no thing gets the check of "1", and a search that names one does not', async () => {
+  const kids = page(['Berry Vitamin Chews for Kids', 'Five Minute Journal for Kids', 'Growing Mind Bundle for Kids', 'Protein Shake for Kids',
+    'Grape Vitamin Chews for Kids', 'Vegan Gummies for Kids', 'Story Cards for Kids']);
+  const gifts = page(['Sea Salt Scrub', 'Travel Mini Set', 'Lip Liner No. 23', 'Relief Toner 200ml', 'Perfume Spray Mini', 'Tangled Hair Cream', 'BB Cream 50ml']);
+  for (const [query, rows] of [['presents for kids', kids], ['under $20', gifts]]) {
+    const before = titles((await decide(query, rows, '1')).out);
+    assert.deepEqual(before, titles({ products: rows }), query);
+    assert.deepEqual(titles((await decide(query, rows, 'strict')).out), before, query);
+  }
+  // A word that is only in a name by chance is still no answer.
+  assert.deepEqual(titles((await decide('surprise me', page(['Surprise Keychain Charm']), 'strict')).out), []);
+  // One named thing, and the strict check is back.
+  assert.deepEqual(titles((await decide('sneakers under $20', gifts, 'strict')).out), []);
+  inMode('strict', () => {
+    for (const query of ['under $20', 'presents for kids', 'best sellers', 'something nice', 'gold']) assert.equal(isStrictSearch(query, []), false, query);
+    for (const query of ['gold necklace', 'phone case under $20', 'mug as a gift', 'board games for kids', 'ring', 'desk lamp']) assert.equal(isStrictSearch(query, []), true, query);
+  });
+});
+
 test('strict never keeps a listing that "1" removes', () => {
   const list = [...SOAP, 'Clear Phone Case', 'Door Mat', 'Red Dog Bowl', 'Hand Cream', 'Queen Fitted Sheet', 'Wall Mirror'];
   for (const query of ['phone case', 'yoga mat', 'dog bowl', 'hand cream', 'fitted sheet', 'wall mirror', 'primer for walls', 'desk lamp']) for (const title of list) {
