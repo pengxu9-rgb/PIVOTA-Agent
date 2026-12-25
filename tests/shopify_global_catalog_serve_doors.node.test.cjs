@@ -325,3 +325,29 @@ test('listed, and our own page is empty: no door says nothing was found beside t
   assert.equal(catalogItems(ucp).length, 2);
   assert.equal('reply' in ucp, false);
 });
+
+test('the check on our own listings never touches the catalog items: same items, same order, same number', async () => {
+  // None of the catalog items is what is asked for. Our own hub is none either under "strict".
+  const { REAL_LOOPBACK_QUERY, OVERLAID_ELSEWHERE_QUERY } = require('./_support/priceLogDoors.cjs');
+  const search = (path, query) => () => requestTo(doors.server).post(path).set('X-Agent-API-Key', KEY).send(rpc('search_catalog', path === '/mcp'
+    ? { query, market: 'US' } : { meta: AGENT_META, catalog: { query } }));
+  try {
+    for (const path of ['/mcp', '/ucp/mcp']) for (const query of [QUERY, REAL_LOOPBACK_QUERY, OVERLAID_ELSEWHERE_QUERY]) {
+      const seen = {};
+      for (const mode of ['', '1', 'strict']) {
+        process.env.SEARCH_ONLY_REQUESTED_PRODUCT = mode;
+        const out = await send(search(path, query), { listed: LISTED });
+        assert.equal(out.status, 200, out.text);
+        assert.equal(out.catalog.length, 1, `${path} ${query} ${mode}: one catalog call`);
+        seen[mode] = { items: catalogItems(toolValue(out.text)), asked: out.catalog[0].params };
+      }
+      assert.equal(seen[''].items.length, CATALOG_PRODUCTS.length, `${path} ${query}`);
+      for (const mode of ['1', 'strict']) assert.deepEqual(seen[mode], seen[''], `${path} ${query} ${mode}`);
+    }
+    // A search with nothing of ours left, whose beauty word has another meaning.
+    process.env.SEARCH_ONLY_REQUESTED_PRODUCT = 'strict';
+    const value = toolValue((await send(search('/mcp', 'primer for dark walls'), { listed: LISTED })).text);
+    assert.deepEqual(value.products, []);
+    assert.deepEqual(catalogItems(value).map((item) => item.title), CATALOG_PRODUCTS.map((product) => product.title));
+  } finally { delete process.env.SEARCH_ONLY_REQUESTED_PRODUCT; }
+});

@@ -491,6 +491,7 @@ const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
+const { hasOtherMeaning, isRequestedProduct, isStrictSearch } = require('./services/requestedProduct');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -20395,9 +20396,14 @@ async function fetchCanonicalChainRecallForFindProductsMulti({ search = {} } = {
       searchQualityContract: searchQualityContractApplied ? searchQualityContract : null,
       deps: { query },
     });
-    const products = (Array.isArray(rows) ? rows : [])
+    const foundProducts = (Array.isArray(rows) ? rows : [])
       .map((row) => buildCanonicalChainMainlineProduct(row))
       .filter(Boolean);
+    // Outside beauty these rows are found by category, "LED Vanity Mirror" for "wireless earbuds", and both pages that show them skip
+    // the policy, which has this check for all others.
+    const products = hasNonBeautyCanonicalPrefixForRecall && !canonicalBrandFilter && isStrictSearch(queryText, foundProducts)
+      ? foundProducts.filter((product) => isRequestedProduct(queryText, product))
+      : foundProducts;
     return {
       products,
       telemetry: {
@@ -21617,14 +21623,18 @@ function inferBeautyMainlineIntent(queryText = '') {
     safety.add('avoid_retinoids');
   }
 
+  // "Primer for dark walls" is not about beauty (SEARCH_ONLY_REQUESTED_PRODUCT=strict).
+  const aboutBeauty = beautyBrandBrowse.matched || !hasOtherMeaning(raw);
+  if (!aboutBeauty) families.clear();
+
   return {
     raw,
     normalized,
-    beautyLike:
+    beautyLike: aboutBeauty && (
       beautyBrandBrowse.matched ||
       hasBeautyMakeupSearchSignal(raw) ||
       detectBeautyQueryBucket(raw) != null ||
-      families.size > 0,
+      families.size > 0),
     brandBrowse: beautyBrandBrowse.matched
       ? {
           contract: beautyBrandBrowse.contract,
@@ -46231,7 +46241,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
         earlyPivotBeautyContractRequest &&
         shouldPreserveIngredientDirectForPivotBeautyContract(earlyQueryText, earlyIngredientIntentIds);
       // A kind this door does not take for beauty ("hand wash", "eye patches"), but the catalog files under beauty. searchNamedKind.js.
-      const earlyNamedKind = searchNamedKind.namedKindEnabled() && PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED && process.env.DATABASE_URL
+      const earlyNamedKind = searchNamedKind.namedKindEnabled() && !hasOtherMeaning(earlyQueryText) && PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED && process.env.DATABASE_URL
         && SEARCH_QUALITY_CONTRACT_V1_ENABLED && SEARCH_QUALITY_CONTRACT_V1_MODE === 'enforce' && !canonicalSigEntityMode && !generalCatalogHop
         && !(earlyBeautyIntent.beautyLike && earlyPivotBeautyContractRequest) && !earlyHasMerchantScope && !earlyStrictDecision.enabled && !earlyIngredientIntentIds.length
         ? await findNamedKindInTime({

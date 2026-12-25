@@ -2,6 +2,7 @@ const {
   detectBrandEntities,
   resolveBeautyBrandBrowseQuery,
 } = require('./brandLexicon');
+const { hasOtherMeaning } = require('../services/requestedProduct');
 
 const QUERY_UNDERSTANDING_VERSION = 'query_understanding_v1';
 const SEARCH_QUALITY_CONTRACT_VERSION = 'search_quality_contract_v1';
@@ -737,7 +738,8 @@ function buildSearchQualityContract({
   const explicitApparelRequest = hasKnownBeautyBrand
     && /\b(?:bras?|bralettes?|lingerie|underwear|panties|sleepwear|loungewear|pajamas?|pyjamas?|nightgowns?|robes?|handbags?|purses?|dresses?|shirts?|skirts?|jeans|trousers?|leggings?|sneakers?|shoes?|boots?|coats?|jackets?)\b|内衣|內衣|文胸|睡衣|手提包/.test(merchandiseRemainder)
     && !hasBeautySearchSignal(merchandiseRemainder);
-  const outsideBeauty = hasNonMerchandiseSignal || explicitApparelRequest;
+  // "Primer for dark walls" too (SEARCH_ONLY_REQUESTED_PRODUCT=strict).
+  const outsideBeauty = (hasNonMerchandiseSignal || explicitApparelRequest) || (!hasKnownBeautyBrand && hasOtherMeaning(effectiveQuery));
   const effectiveBrand = outsideBeauty ? null : brand;
   const effectiveExactProductAnchor = outsideBeauty ? null : exactProductAnchor;
   const effectiveCategoryPathPrefix = outsideBeauty ? null : categoryPathPrefix;

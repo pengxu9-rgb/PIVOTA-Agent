@@ -10,7 +10,7 @@ const {
   generalCatalogEnabled, firstCatalogPage, completeCatalogPage, productSearchText, seedStatus,
   specificProductText, catalogDecision: decideCatalogRow, strongCatalogMatch, eligibleCatalogResponse, eligibleCatalogRow, relatedFormatCandidate,
 } = require('../services/catalogDiscovery');
-const { namesRequestedProduct, couldBeRequestedProduct } = require('../services/requestedProduct');
+const { hasOtherMeaning, giftOf, namesRequestedProduct, couldBeRequestedProduct, isRequestedProduct, isStrictSearch, requestedProductMode } = require('../services/requestedProduct');
 const logger = require('../logger');
 const { parseBudgetToPriceConstraint } = require('./intent');
 const { recommendToolKits } = require('./toolRecommender');
@@ -224,8 +224,6 @@ const FPM_CLARIFY_NEVER_EMPTY =
 // turning that off to undo this one rule would undo theirs. Read per call.
 const clarifyKeepsMatches = () => FPM_CLARIFY_NEVER_EMPTY &&
   String(process.env.FPM_CLARIFY_KEEPS_MATCHES || 'true').toLowerCase() !== 'false';
-// A page of six or more rows from one area passes the quality gate whatever those rows are. Read per call.
-const onlyRequestedProduct = () => String(process.env.SEARCH_ONLY_REQUESTED_PRODUCT || '').trim() === '1';
 // Neither the answer nor any other log names the rows removed, so an empty page could not be explained. Listing titles
 // only: never the search.
 function logRejectedRows(rows, kept, event = 'clarify_rows_rejected') {
@@ -6064,13 +6062,17 @@ function applyFindProductsMultiPolicy({
     action: !literalPage ? 'not_applied' : canNarrow && namedMatch ? 'named_only' : specificMiss ? 'miss' : 'kept',
   } : null);
   if (canNarrow && (namedMatch || specificMiss)) filtered = matches;
-  // Rows that cannot be the product asked for. Beauty and pets have their own rules, and a mission or a gift names no product.
-  const judgedRequest = onlyRequestedProduct() && !beautyDiscoveryMainline && !protectedDecision && !namedMatch && !specificMiss &&
-    intent?.language === 'en' && intent?.primary_domain !== 'beauty' && intent?.target_object?.type !== 'pet' &&
-    !['mission', 'gift', 'non_shopping'].includes(queryClass);
+  // Rows that cannot be the product asked for: a page of six or more rows from one area passes the quality gate whatever they are.
+  // Beauty has its own rules, and a mission or a gift names no product. Pets too, but for the strict check.
+  const strictRequest = isStrictSearch(rawQuery, filtered, brandEntities);
+  // "Primer for dark walls" looks like beauty by one word, and is not.
+  const notBeauty = strictRequest && hasOtherMeaning(rawQuery);
+  const judgedRequest = requestedProductMode() && (!beautyDiscoveryMainline || notBeauty) && !protectedDecision && !namedMatch && !specificMiss &&
+    intent?.language === 'en' && (intent?.primary_domain !== 'beauty' || notBeauty) && (strictRequest || intent?.target_object?.type !== 'pet') &&
+    (!['mission', 'gift', 'non_shopping'].includes(queryClass) || (strictRequest && queryClass === 'gift' && Boolean(giftOf(rawQuery))));
   const judged = new Map();
   const isOther = row => {
-    if (!judged.has(row)) judged.set(row, !couldBeRequestedProduct(rawQuery, row, brandEntities));
+    if (!judged.has(row)) judged.set(row, !(strictRequest ? isRequestedProduct : couldBeRequestedProduct)(rawQuery, row, brandEntities));
     return judged.get(row);
   };
   // With nothing left the page is a miss, and takes the same path as an empty one. Otherwise the gate below still judges
