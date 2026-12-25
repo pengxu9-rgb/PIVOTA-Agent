@@ -725,6 +725,8 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
         const text = String(sql || '');
         observedSql.push(text);
         observedParams.push(params);
+        // The page's one question about catalog ids (src/services/legacySeedIdServability.js) is no recall read.
+        if (text.includes('AS req(id)')) return { rows: [] };
         if (text.includes('FROM external_product_seeds') && !text.includes('FROM external_product_seeds eps')) {
           externalQueryCount += 1;
           activeExternalQueries += 1;
@@ -822,6 +824,8 @@ describe('/agent/shop/v1/invoke find_products_multi cache-first search', () => {
         const text = String(sql || '');
         observedSql.push(text);
         observedParams.push(params);
+        // The page's one question about catalog ids (src/services/legacySeedIdServability.js) is no recall read.
+        if (text.includes('AS req(id)')) return { rows: [] };
         if (text.includes('FROM external_product_seeds') && !text.includes('FROM external_product_seeds eps')) {
           externalQueryCount += 1;
           const tool = String(params[1] || '');

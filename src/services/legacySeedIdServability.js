@@ -33,7 +33,12 @@
 //        page opens it. The row then carries the catalog product's `sig_` id. Dropping it lost the product: a search
 //        outside beauty has no second row for it, and the page came back empty.
 //
-// Everything else (`ext_…`/`ext:…`, `sig_`, observed sellers, connected merchants) is not touched.
+// EVERY OTHER ID UNDER THE SHARED SELLER (`ext_…` and the like) is asked about too, but only ever RENAMED, never dropped.
+// The public search keeps catalog ids only, so a listing that has a page was missing there. And get_product with the seller
+// the row names goes to the backend, whose by-id read refuses a listing that belongs to a catalog product, so at /mcp the
+// row could not be opened. Without an answer the row stays as it is.
+//
+// Everything else (`sig_`, observed sellers, connected merchants, a row that already carries its signature) is not touched.
 //
 // REVIEW GD-2: the drop asks the database ONCE per page (confirmNoOpenableLegacySeeds), under one TOTAL deadline
 // that fails open (the page is sent as it would be with no check), remembers each answer for a few seconds
@@ -103,11 +108,16 @@ function rowSignature(row) {
   return [row.pivota_signature_id, row.signature_id].map(text).find((v) => v.startsWith('sig_')) || '';
 }
 
-/** null when the row is not a legacy shared-seller row; else 'rekey' (it carries a signature) or 'probe'. */
+/**
+ * null: not our row to judge. A legacy id: 'rekey' (the row carries a signature) or 'probe' (ask; may be dropped).
+ * Any other id under the shared seller without a signature: 'name' (ask for its catalog id; never dropped).
+ */
 function legacyRowDecision(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  if (!isSharedSeedSeller(rowMerchantId(row)) || !isLegacySeedProductId(rowProductId(row))) return null;
-  return rowSignature(row) ? 'rekey' : 'probe';
+  const pid = rowProductId(row);
+  if (!isSharedSeedSeller(rowMerchantId(row)) || !pid) return null;
+  if (isLegacySeedProductId(pid)) return rowSignature(row) ? 'rekey' : 'probe';
+  return rowSignature(row) || pid.startsWith('sig_') ? null : 'name';
 }
 
 function isLegacySeedIdFilterEnabled(env = process.env) {
@@ -167,6 +177,7 @@ function projectLegacySeedRows(body) {
       if (out !== row) linkedCount += 1;
       return out;
     }
+    if (decision === 'name') probeIds.push(rowProductId(row));
     return row;
   });
   if (!rekeyedCount && !linkedCount) return { ...none, probeIds };
@@ -335,7 +346,7 @@ function batchFromPerId(noActiveSeed) {
  *
  * `noActiveSeeds(ids)` asks about the whole page at once and resolves a Map id -> true (no active seed
  * matches) | false | the catalog product's `sig_` id; an id missing from it is unknown, and a throw means it could not
- * ask. Only a literal `true` drops a row. (`noActiveSeed(id)`, the per-id form, is still accepted.)
+ * ask. Only a literal `true` drops a row, and only one with a legacy id. (`noActiveSeed(id)`, the per-id form, is still accepted.)
  *
  * GD-2: ONE call per page, under ONE total deadline (`deadlineMs`); past it, or on any failure, every
  * unanswered row is kept, so the page is exactly the fail-open page. Answers are remembered for `cacheTtlMs`.
@@ -365,7 +376,8 @@ async function dropUnopenableLegacySeedRows(
   if (!holder || !isLegacySeedIdFilterEnabled(env) || !ask) return none;
   const candidates = [];
   holder.products.forEach((row, index) => {
-    if (legacyRowDecision(row) === 'probe') candidates.push({ index, pid: rowProductId(row) });
+    const decision = legacyRowDecision(row);
+    if (decision === 'probe' || decision === 'name') candidates.push({ index, pid: rowProductId(row), mayDrop: decision === 'probe' });
   });
   if (!candidates.length) return none;
 
@@ -404,10 +416,11 @@ async function dropUnopenableLegacySeedRows(
   let failedOpenCount = 0;
   const dead = new Set();
   const renamed = new Map(); // row index -> the catalog product's id
-  for (const { index, pid } of candidates) {
+  for (const { index, pid, mayDrop } of candidates) {
     const value = answers.get(pid);
-    if (value === true) dead.add(index);
-    else if (typeof value === 'string') renamed.set(index, value);
+    if (value === true) {
+      if (mayDrop) dead.add(index); // about any other id the statement knows its catalog product, not that it is dead
+    } else if (typeof value === 'string') renamed.set(index, value);
     else if (value !== false) failedOpenCount += 1;
   }
   if (!dead.size && !renamed.size) return { ...none, failedOpenCount, cachedCount, backedOff };
@@ -487,17 +500,17 @@ const LEGACY_SEED_CATALOG_CLAUSE = legacySeedGateClause('req.id', LEGACY_SEED_SE
 
 // The drop's statement: one row per requested id, `openable` = the route opens it for some buyer, `catalog_id` = the page id
 // of the catalog product it is attached to: live, its page known to open (backend pdp_renderability_store.py names this
-// predicate for every reader), and the only one (two seeds with this id can name two).
+// predicate for every reader), and the only one (two seeds with this id can name two). A subquery, not a join: a join let
+// PostgreSQL start from every product whose page opens, once per id.
 const LEGACY_SEED_OPENABLE_BATCH_SQL = `
   SELECT
     req.id AS product_id,
     EXISTS (SELECT 1 FROM ${SEED_TABLE} WHERE status = 'active' AND ${LEGACY_SEED_OPENABLE_CLAUSE}) AS openable,
-    (SELECT CASE WHEN count(DISTINCT page.id) = 1 THEN min(page.id) END
-       FROM ${SEED_TABLE} CROSS JOIN LATERAL (
-         SELECT cp.pivota_signature_id AS id FROM catalog_products cp
-          WHERE cp.product_key = ${SEED_TABLE}.attached_product_key AND cp.suppressed_at IS NULL
-            AND cp.pdp_will_render IS TRUE) page
-      WHERE status = 'active' AND ${LEGACY_SEED_CATALOG_CLAUSE}) AS catalog_id
+    (SELECT CASE WHEN count(DISTINCT page) = 1 THEN min(page) END
+       FROM (SELECT (SELECT cp.pivota_signature_id FROM catalog_products cp
+                      WHERE cp.product_key = ${SEED_TABLE}.attached_product_key AND cp.suppressed_at IS NULL
+                        AND cp.pdp_will_render IS TRUE) AS page
+               FROM ${SEED_TABLE} WHERE status = 'active' AND ${LEGACY_SEED_CATALOG_CLAUSE}) listing) AS catalog_id
   FROM unnest($1::text[]) AS req(id)
 `;
 
