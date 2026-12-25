@@ -316,6 +316,9 @@ function subjects(text) {
   }).filter(list => list.length);
 }
 
+const kindsOf = row => [row.product_type, row.category, row.canonical_category, row.category_path, row.tags].flat()
+  .filter(text => typeof text === 'string').slice(0, MAX_KINDS);
+
 function couldBeRequestedProduct(query, row, brands = []) {
   if (namesRequestedProduct(query, row)) return true;
   const request = requestedProduct(query);
@@ -329,8 +332,7 @@ function couldBeRequestedProduct(query, row, brands = []) {
   const members = MEMBERS.find(([kind]) => kind.test(product || ''))?.[1];
   if (!product || CLASS.has(product) || (members && named.length === 1)) return true;
 
-  const kinds = [row.product_type, row.category, row.canonical_category, row.category_path, row.tags].flat()
-    .filter(text => typeof text === 'string').slice(0, MAX_KINDS);
+  const kinds = kindsOf(row);
   const titled = words(title).map(plain);
   const said = [...titled, ...[row.brand || row.vendor, ...kinds].filter(text => typeof text === 'string').flatMap(words).map(plain)];
   // Every word of it is there, in any order. "Ear buds" and "earbuds" are one name, and no half of it is an accessory.
@@ -357,4 +359,166 @@ function couldBeRequestedProduct(query, row, brands = []) {
   });
 }
 
-module.exports = { namesRequestedProduct, couldBeRequestedProduct };
+// The same question the other way round, for a catalog that holds mostly beauty: is this listing the thing asked for? Here a doubt is a
+// no, because an empty page is filled by stores that sell the thing. For a search that is not about beauty and names no brand.
+//
+// "White Shirt" is a name for false eyelashes and "Cat Eyes" one for a mascara, so the product word alone proves nothing.
+//
+// Words no other product has in its name, and words that say it only where the product stands ("Face Cream", not "Cream Wool Scarf").
+const BEAUTY_WORD = new RegExp('^(?:mascara|(?:eye|false)?lash(?:es)?|eyeliner|eyeshadow|eyebrow|brow|lipstick|lipgloss|blusher|bronzer|highlighter|luminizer|' +
+  'concealer|makeup|cosmetics?|pomade|serum|toner|ampoule|emulsion|cleanser|cleansing|moisturi[sz](?:er|ing)|exfoliat\\p{L}+|peeling|sunscreen|sunblock|spf\\d*|' +
+  'micellar|skincare|facial|pore|acne|pimple|wrinkle|hyaluronic|retin(?:ol|al)|niacinamide|ceramide|shampoo|haircare|hairspray|deodorant|perfume|parfum|cologne|' +
+  'toilette|manicure|pedicure|toothpaste|mouthwash|lip|hair|nail|scalp|beard|skin|mask|essence|lotion|foundation|primer|palette|fragrance|conditioner|collagen|' +
+  'squalane|argan|jojoba|rosehip|marula|shea|bakuchiol|tretinoin|peptide|panthenol|glycerin|centella|cica|mucin|(?:salicyl|glycol|lact|azela|mandel|tranexam|koj)ic|[abp]ha)s?$', 'u');
+const BEAUTY_NOUN = new RegExp('^(?:liner|shadow|gloss|balm|blush|tint|cream|creme|gel|mist|peel|patch|pad|face|scent|soap|wash|scrub|teeth|body|gummie|gummy|capsule|' +
+  'supplement|vitamin)(?:e?s)?$', 'u');
+const COLOR_TOO = /^(?:blush|cream|creme)$/;
+// What a beauty shop sells beside beauty. Our own listings are good there, and the check above is enough.
+const BEAUTY_SHOP = new RegExp('^(?:mirror|comb|brush|hairbrush|toothbrush|floss|curler|straightener|dryer|razor|shaver|trimmer|tweezer|clipper|file|sponge|puff|applicator|' +
+  'massager|roller|gua|spa|salon|barber|scrunchie|headband|barrette|claw|clip|candle|diffuser|incense|atomizer|sachet|loofah|pouf|cap|bonnet|towel|washcloth|bathrobe)(?:e?s)?$', 'u');
+// "Rosemary oil" is ours. Oil to cook with or for a machine is not.
+const OTHER_OIL = /^(?:olive|cooking|canola|vegetable|sesame|sunflower|peanut|avocado|truffle|chili|chilli|frying|motor|engine|gear|chain|bike|machine|lamp|fish|paint|painting)$/;
+const oilOfOurs = list => list.some((w, i) => /^oils?$/.test(w) && (i === list.length - 1 || LINK.test(list[i + 1]) || /^\d/.test(list[i + 1]))) && !list.some(w => OTHER_OIL.test(w));
+const BEAUTY_ASKED = new RegExp('(?:^| )(?:beauty|tann(?:ing|er)|exfoliant|bodycare|oral care|aromatherapy|cheek|eye|aloe|witch hazel|toiletr(?:y|ie)|setting (?:powder|spray)|' +
+  '(?:loose|pressed|face|finishing|translucent) powder|bath (?:bomb|salt|soak|milk)|cotton (?:round|swab|ball|bud))s?(?: |$)', 'u');
+// These words have a second meaning: a toner is for a face or a printer, a primer for a face or a wall.
+const TWO_MEANINGS = new RegExp('^(?:toner|primer|foundation|palette|conditioner|nail|mask|essence|liner|shadow|gloss|balm|blush|tint|cream|creme|gel|mist|peel|patch|pad|face|' +
+  'soap|wash|scrub|body|capsule|eye|cheek|mirror|comb|brush|dryer|file|sponge|puff|applicator|roller|claw|clip|clipper|trimmer|cap|bonnet|headband|razor|towel)(?:e?s)?$', 'u');
+// With a word of another trade beside them, they have the other one.
+const TRADE = set('printer laser inkjet copier ink printing computer keyboard camera lens drywall ceiling furniture metal concrete brick tile grout roof plumbing pipe ' +
+  'hose drill saw sander sandpaper wallpaper paint painting stain car auto automotive truck motorcycle boat tire engine bike bicycle wheel windshield shoe shoes boot boots sneaker suede ' +
+  'tie shirt dress jacket yarn knit knitting crochet sewing fabric quilt curtain blanket throw sofa couch mattress rug carpet baking cooking peanut cashew cheese soda soup sauce ' +
+  'pasta pizza bread cookie sandwich frosting whipped sour ice garlic grill grilling bbq garden lawn grass hedge plant camping fishing golf tennis gym guitar piano drum lego puzzle ' +
+  'baseball bottle soccer football hockey ski skiing snowboard boxing welding gas halloween costume paper binder document office folder cabinet window door house garage swim swimming pool trash knee elbow');
+const FOOD = /(?:^| )(?:(?:peanut|almond|cashew|nut|apple|cookie) butter|(?:baking|cocoa|curry|chili|chilli|garlic|onion|milk|washing|laundry) powder)$/;
+const TRADED = /^(?:walls?|floors?|deck|leather|wood|wooden|desk|laptop|phone|chairs?|seats?|tables?)$/;
+const isBeautyWord = w => BEAUTY_WORD.test(w) || BEAUTY_NOUN.test(w) || BEAUTY_SHOP.test(w);
+// "Dog shampoo" is for the dog, "cat eye liner" is not for the cat.
+const FOR_PET = /(?:^| )(?:pet|dog|puppy|puppie|kitten|cat(?!s? eyes?(?: |$)))s?(?: |$)/;
+function otherMeaning(list) {
+  const text = list.join(' '), beauty = list.filter(isBeautyWord);
+  if (FOOD.test(text) || FOR_PET.test(text)) return true;
+  if (!beauty.length || !beauty.every(w => TWO_MEANINGS.test(w)) || /(?:^| )(?:hand|foot|body|bath) (?:cream|soap|wash|butter|scrub)/.test(text)) return false;
+  const shop = beauty.some(w => BEAUTY_SHOP.test(w));
+  return list.some(w => !beauty.includes(w) && (TRADE.has(w) || (!shop && TRADED.test(w))));
+}
+const saysBeauty = list => !otherMeaning(list) && (list.some(isBeautyWord) || oilOfOurs(list) || BEAUTY_ASKED.test(list.join(' ')));
+// A listing that does not mention these can still be the thing: a color, a size, for whom, how it is made or looks.
+const DETAIL = set('men women unisex adult adults wireless cordless waterproof washable reusable portable lightweight compact big tall short long wide slim ' +
+  'skinny extra thick thin soft quiet heavy light duty noise cancelling canceling waffle weave knit chunky fluffy cozy comfy striped floral plaid quilted ribbed ' +
+  'vintage retro modern rustic classic simple cool daily weekly monthly yearly annual sage tan maroon ergonomic electric ' +
+  'automatic manual digital smart hanging folding');
+const isDetail = (w, i, list) => DETAIL.has(w) || isOption(w) || optional(w, i, list) || OCCASION.has(w) || ADJECTIVE.test(w);
+// The word beside the product mostly names the kind, and must be said: "poker chips", "yoga mat". Not for things that are what they are
+// with any word beside them.
+const SELF_NAMED = /^(?:planner|notebook|journal|diary|calendar|hoodie|sweatshirt|sweater|sweatpant|legging|jean|tote|handbag|wallet|headphone|earphone|earbud|mug|umbrella|drone)s?$/;
+// In a name, not asked for: another place, or only a file or a sample of the thing.
+const ELSEWHERE = /^(?:bathroom|shower|vanity|salon|spa|downloadable|printable|ebook|sample|samples)$/;
+const BED_SIZE = /^(?:king|queen|twin|full)$/;
+// Words of a beauty listing that a listing of anything else has only when they were asked for.
+const BEAUTY_TOO = /^(?:eyes?|tinted|powder|advent)$/;
+const ANIMAL = /^(?:pet|dog|puppy|puppie|cat|kitten|kitty|bird|parrot|parakeet|budgie|chicken|fish|aquarium|hamster|gerbil|rabbit|bunny|ferret|guinea|pig|reptile|turtle|tortoise|lizard|horse|flea|tick|litter)s?$/;
+const SYNONYMS = [set('notebook journal diary'), set('rug carpet'), set('scarf shawl'), set('mug cup')];
+const synonym = (a, b) => SYNONYMS.some(group => [a, b].every(w => group.has(single(w))));
+// "Earbuds II", "Notebook A5": the last word is a model or a paper size.
+const CODE = /^(?:i{1,3}|iv|v|vi|\p{L}?\d\w*)$/u;
+const uncoded = list => { let end = list.length; while (end > 1 && CODE.test(list[end - 1])) end--; return list.slice(0, end); };
+const BAG = /^(?:bag|shoe)s?$/;
+const joinedAt = (list, i) => (i < 0 ? ' ' : list[i] + (list[i + 1] || ' '));
+
+// "Dotted notebook a5" asks for a notebook, and "hot sauce gift set" for hot sauce.
+const GIFT_SET = /^(\S.*?)\s+gift\s+(?:sets?|box(?:es)?|baskets?|packs?|bundles?|kits?|hampers?)$/i;
+const NO_PRODUCT = set('luxury unique cute fun funny corporate family couple couples small little perfect premium deluxe thank you new mom dad him her wife ' +
+  'husband teacher self care valentine valentines mothers fathers day');
+function giftOf(query) {
+  const of = String(query).trim().match(GIFT_SET)?.[1];
+  const named = of && words(of).filter((w, i, list) => !isDetail(w, i, list) && !GENERIC.has(w) && !NO_PRODUCT.has(w) && !SENTENCE.test(w));
+  return named?.length && !saysBeauty(named.map(plain)) ? of : null;
+}
+const productText = query => {
+  const text = String(query).slice(0, MAX_TEXT).trim();
+  return (giftOf(text) || text).replace(/(?<=\S\s)[ab]\d$/i, '').trim();
+};
+
+function isRequestedProduct(query, row, brands = []) {
+  const title = row?.title || row?.name || row?.canonical_title;
+  if (typeof title !== 'string') return false;
+  const text = productText(query);
+  if (!couldBeRequestedProduct(text, row, brands)) return false;
+  const request = requestedProduct(text);
+  const asked = words(text).map(plain);
+  const animals = asked.filter(w => ANIMAL.test(w));
+  if ((saysBeauty(asked) && !animals.length) || asked.some(w => OTHER_LANGUAGE.has(w))) return true;
+  const titled = words(title).map(plain);
+  const heads = subjects(title).map(uncoded);
+  // For an animal the listing must say so, and then it may be a shampoo.
+  if (animals.length) {
+    const said = [...titled, ...kindsOf(row).flatMap(words).map(plain)];
+    if (!said.some((w, i) => ANIMAL.test(w) && !/^eyes?$/.test(said[i + 1] || '') && (animals.some(a => same(a, w)) || /^pets?$/.test(w)))) return false;
+    if (asked.some(isBeautyWord)) return true;
+  }
+  // "Journal - Blush Pink" is a color.
+  if (titled.some(w => BEAUTY_WORD.test(w)) || heads.some((list, i) => BEAUTY_NOUN.test(list.at(-1)) && !(i && list.length === 1 && COLOR_TOO.test(list[0])))) return false;
+  if (!asked.some(w => ELSEWHERE.test(w)) && titled.some(w => ELSEWHERE.test(w))) return false;
+  // Tiger eye is a stone.
+  if (titled.some((w, i) => BEAUTY_TOO.test(w) && !asked.includes(w) && !/^(?:tiger|cat|evil)$/.test(titled[i - 1] || ''))) return false;
+  if (!request || !request.positions.every(p => placedAs(titled.filter(w => !ARTICLE.test(w)), p))) return false;
+  const all = uncoded(request.name.map(plain));
+  const name = all.length > 2 && BED_SIZE.test(all.at(-1)) ? all.slice(0, -1) : all;
+  const product = name.at(-1);
+  const isProduct = w => nearly(w, product) || synonym(w, product);
+  const length = list => {
+    const last = list.length - 1;
+    if (isProduct(list[last])) return name.length > 1 && last > 0 && same(list[last - 1], name.at(-2)) ? 2 : 1;
+    if (nearly(joinedAt(list, last - 1), product)) return 1;
+    if (name.length > 1 && nearly(list[last], joinedAt(name, name.length - 2))) return 2;
+    if (BAG.test(list[last]) && last > 0 && isProduct(list[last - 1])) return 1;
+    return sharedProductLength(name, list);
+  };
+  // A bare model name says only by its category that it is a pair of earbuds.
+  const kinds = kindsOf(row);
+  const shelved = kinds.flatMap(subjects);
+  const found = Math.max(0, ...[...heads, ...shelved].map(length));
+  if (!found) return false;
+  // A T-shirt is no linen shirt.
+  if (/^shirts?$/.test(product) && !asked.includes('t') && titled.some((w, i) => /^(?:tee|tees|tshirts?)$/.test(w) || (w === 't' && /^shirts?$/.test(titled[i + 1])))) return false;
+  const said = [...titled, ...kinds.flatMap(words).map(plain)];
+  // No slips here: "space" is not "spice".
+  const has = word => said.some((w, i) => same(w, word) || same(joinedAt(said, i).trim(), word) || synonym(w, word) || same(w, joinedAt(asked, asked.indexOf(word)).trim()));
+  const material = EITHER_OR[0];
+  const beside = name.slice(0, -found).filter((w, i) => !synonym(w, product) && !BAG.test(w) && !isDetail(w, i, name));
+  if (beside.some(w => material.all.has(w) && !has(w)) && titled.some(w => material.all.has(w) && !asked.includes(w))) return false;
+  const kind = beside.filter(w => !material.all.has(w)).at(-1) || beside.at(-1);
+  // "Fitted Sheet" is all that "deep pocket fitted sheet" needs.
+  return !kind || found > 1 || has(kind) || SELF_NAMED.test(product);
+}
+
+// SEARCH_ONLY_REQUESTED_PRODUCT, read per call: "1" removes what cannot be the thing asked for, "strict" keeps only what is.
+const requestedProductMode = () => {
+  const value = String(process.env.SEARCH_ONLY_REQUESTED_PRODUCT || '').trim();
+  return value === '1' || value === 'strict' ? value : '';
+};
+// A search that says the seller's or maker's name asks for that listing, or for its other products. So the strict check is not for it.
+const namesBrandOf = (query, rows) => {
+  const asked = words(String(query).slice(0, MAX_TEXT));
+  return rows.some(row => {
+    const brand = [row?.brand, row?.vendor].filter(text => typeof text === 'string').map(words).filter(list => list.join('').length > 2);
+    return brand.some(list => list.every(w => asked.includes(w)));
+  });
+};
+// The whole name of a listing: it is the search for that one product.
+const namesOneOf = (query, rows) => {
+  const asked = words(String(query).slice(0, MAX_TEXT));
+  return rows.some(row => {
+    const title = words(String(row?.title || row?.name || row?.canonical_title || ''));
+    return title.length > 2 && title.every(w => asked.includes(w));
+  });
+};
+// "Brown" is a brand's name to the search, and a color to the buyer.
+const isColor = brand => { const list = words(String(brand)); return list.length > 0 && list.every(isOption); };
+const isStrictSearch = (query, rows, brands = []) => requestedProductMode() === 'strict' && brands.every(isColor) && !namesBrandOf(query, rows) && !namesOneOf(query, rows);
+
+// A beauty word that is not about beauty here: "toner for a laser printer". Only in strict mode.
+const hasOtherMeaning = query => requestedProductMode() === 'strict' && typeof query === 'string' && otherMeaning(words(query.slice(0, MAX_TEXT)).map(plain));
+
+module.exports = { giftOf, hasOtherMeaning, namesRequestedProduct, couldBeRequestedProduct, isRequestedProduct, isStrictSearch, requestedProductMode };
