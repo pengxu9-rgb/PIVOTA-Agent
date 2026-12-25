@@ -606,6 +606,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     const callStartedAtMs = Date.now();
     // dialect defaults to MCP, so every existing caller is unchanged.
     const dialect = normalizeDialect(options.dialect);
+    if (sessionContext?.url_purchase_pilot && toolName !== "get_order" &&
+        (!hostedShippingListed() || !readEnabled(orchestratedPurchase?.createClient))) {
+      throw new UnknownToolError(toolName);
+    }
     if (toolName === MERCHANT_QUOTE_TOOL && merchantCheckoutQuoteDoorOpen()) {
       const ctx = buildContext(sessionContext);
       if (!ctx.user_ref || !ctx.acp_session_id) throw new IdentityRequiredError();
@@ -1016,7 +1020,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       // native call; tests/agenpas_start_purchase.node.test.cjs fails if a UCP get_order ever appears.
       // A receipt URL is issued by our minter for this caller, never copied from the upstream.
       if (purchaseHandoff) delete sanitized.agenpas_url;
-      if (purchaseHandoff && heldForReconciliation(sanitized)) return partnerPurchaseAnswer(sanitized);
+      // The URL pilot keeps receipt access after new starts close. A pending
+      // provider response must still suppress stale payment actions then.
+      if (purchaseHandoff && (sessionContext?.url_purchase_pilot
+        ? reconciliationHold(sanitized) : heldForReconciliation(sanitized))) return partnerPurchaseAnswer(sanitized);
       if (purchaseHandoff && isAgenpasServedAnswer(sanitized)) {
         sanitized = withAgenpasUrl(sanitized, orchestratedPurchase && orchestratedPurchase.agenpasLink, ctx);
       }

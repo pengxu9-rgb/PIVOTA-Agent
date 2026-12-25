@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
+const nock = require('nock');
 const { verifyLinkToken } = require('../../src/agenpas/linkToken');
 const bridge = require('../../src/services/mcpPurchaseIdentity');
 
@@ -13,6 +14,7 @@ const resource = 'https://commerce.example/mcp';
 const base = 'https://backend.example';
 const directKey = 'ak_' + 'a'.repeat(64);
 const directIssuer = 'https://idp.example';
+const partnerIssuer = 'https://partner.fixture.example';
 const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'claude', 'chance', 'future'];
 const registry = JSON.stringify(clients.slice(1).map(id => ['mcpc_' + id, 'agent_' + id, id.toUpperCase()]));
 const config = {
@@ -79,6 +81,10 @@ test.before(async () => {
   });
   const purchases = base + '/agent/v2/commerce/purchases';
   test.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).endsWith('/agent/internal/identity-issuers')) return Response.json({ issuers: [
+      { agent_id: 'agent_fed', iss: partnerIssuer, jwksUri: partnerIssuer + '/keys', aud: 'partner', algs: ['RS256'] },
+    ] });
+    if (String(url) === partnerIssuer + '/keys') return Response.json({ keys: [pub] });
     calls.push({ url, ...init });
     if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
       const { merchant_domain, product_url, variant_id } = JSON.parse(init.body);
@@ -105,7 +111,7 @@ test.before(async () => {
         product_key: 'private-product-key', variant_key: 'private-variant-key', variant_id: item.variant_id,
         product_name: 'Sample', variant_title: 'Small', item_source: 'cart_link',
       },
-      execution_rail: 'a2a', ...(init.headers['X-Pivota-Purchase-OAuth'] ? {
+      execution_rail: 'a2a', ...(init.headers['X-Pivota-Purchase-OAuth'] || JSON.parse(init.body).item_source === 'url_partner' ? {
         consent_mode: 'hosted', consent_required: true, consent_version: start.consent_version,
       } : {}),
     });
@@ -1095,4 +1101,154 @@ test('only an authenticated, registered direct partner and verified buyer may li
   assert.equal(calls[0].headers['X-Agent-User-JWT'], jwt);
   assert.equal(calls[0].headers['X-Pivota-Purchase-OAuth'], undefined);
   assert.equal(calls[0].headers.Authorization, undefined);
+});
+
+function urlSetup(t) {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  const now = Math.floor(Date.now() / 1000);
+  const grants = clients.map(id => [
+    require('node:crypto').createHash('sha256').update(JSON.stringify(['url-buyer-v1', 'agent_' + id,
+      issuer, 'mcpc_' + id, 'same-buyer'])).digest('hex'), now - 30, now + 3600, true]);
+  Object.assign(process.env, chatOn, {
+    AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1', AGENPAZ_PRODUCT_READ_ENABLED: '1',
+    MCP_CALLER_LIMITS_MODE: 'enforce',
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify(Object.fromEntries(clients.map(id =>
+      ['oauth:' + issuer + '#mcpc_' + id, { rpm: 600, concurrency: 8 }]))),
+    AGENPAZ_ORDER_HISTORY_ENABLED: '1', MCP_URL_PILOT_BUYERS_JSON: JSON.stringify(grants),
+    MCP_AGENT_ROLLOUT_JSON: config.MCP_AGENT_ROLLOUT_JSON.replaceAll('"pilot"', '"url_pilot"'),
+  });
+  return grants;
+}
+
+async function pilotRpc(token, name, args) {
+  const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
+    .send({ jsonrpc: '2.0', id: 4, method: name ? 'tools/call' : 'tools/list',
+      params: name ? { name, arguments: args } : {} }).expect(200);
+  assert.ok(!res.text.includes(token));
+  return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools;
+}
+
+test('URL pilots use four tools, separate credentials, hosted contact and terms on every client', async t => {
+  urlSetup(t);
+  await Promise.all(clients.map(async id => {
+    const token = await sign(id);
+    const tools = await pilotRpc(token);
+    assert.deepEqual(tools.map(x => x.name), ['read_storefront_product','prepare_purchase','start_purchase','get_order']);
+    assert.deepEqual(Object.keys(tools[2].inputSchema.properties).sort(), Object.keys(formStart).sort());
+    assert.deepEqual(tools[2].inputSchema.required.slice().sort(), Object.keys(formStart).sort());
+    assert.ok(tools.every(tool => !tool.inputSchema.oneOf && tool.description.length <= 1024));
+    assert.ok(!tools[1].inputSchema.required.includes('variant_id'));
+    const read = await pilotRpc(token, 'read_storefront_product', { product_url: item.product_url, variant_id: '111' });
+    assert.equal(read.product.observed_price_minor, 1234);
+    const preview = await pilotRpc(token, 'prepare_purchase', prepare);
+    assert.equal(preview.consent_mode, 'hosted');
+    assert.equal(preview.selection.unit_price_minor, formStart.expected_unit_price_minor);
+    const opened = await pilotRpc(token, 'start_purchase', { ...formStart, consent_version: preview.consent_version });
+    assert.equal(opened.order_id, pp);
+    const url = new URL(opened.agenpas_url);
+    assert.equal(verifyLinkToken(url.hash.slice(3), { aud: url.origin, secret: process.env.AGENPAS_LINK_SECRET,
+      purchaseId: pp }).claims.agentId, 'agent_' + id);
+    const own = calls.filter(c => c.headers['X-Pivota-Purchase-OAuth'] === token);
+    assert.deepEqual(own.map(c => c.method), ['POST','POST','POST','GET']);
+    assert.ok(own.every(c => c.headers['X-API-Key'] === 'fixture-' + id));
+    assert.ok(own.slice(0,3).every(c => JSON.parse(c.body).item_source === 'url_pilot'));
+    assert.deepEqual(JSON.parse(own[2].body).buyer, { consent_version: start.consent_version });
+  }));
+});
+
+test('URL pilot refuses stale calls, mixed channels, broader grants and wrong buyer even with chat enabled', async t => {
+  const grants = urlSetup(t);
+  const token = await sign('chatgpt');
+  process.env.MCP_CALLER_LIMITS_MODE = 'observe';
+  assert.deepEqual((await pilotRpc(token)).map(x => x.name), ['get_order']);
+  assert.ok((await pilotRpc(token, 'start_purchase', formStart)).error);
+  process.env.MCP_CALLER_LIMITS_MODE = 'enforce';
+  assert.deepEqual(await rpc(token), []); // includes a second identity header
+  assert.ok((await rpc(token, 'start_purchase', formStart)).error);
+  for (const args of [start, ...[{ quantity: 2 }, { expected_currency: 'CAD' }, { expected_unit_price_minor: 0 },
+    { collect_shipping: false }, { customer_email: 'x' }, { payment_method: 'card' }, { payment_preference: {} },
+    { variant_id: '' }, { consent_version: '' }, { idempotency_key: '' }, { agent_id: 'x' }].map(a => ({ ...formStart, ...a }))]) {
+    assert.ok((await pilotRpc(token, 'start_purchase', args)).error);
+  }
+  for (const tool of ['search_catalog','list_recent_orders','add_delivery_details','create_checkout_session','create_basket']) {
+    assert.ok((await pilotRpc(token, tool, {})).error);
+  }
+  assert.ok((await pilotRpc(token, 'prepare_purchase', { ...prepare, market_country: 'CA' })).error);
+  assert.deepEqual(await pilotRpc(await sign('chatgpt', { scope: 'pivota.discovery' })), []);
+  assert.deepEqual((await pilotRpc(await sign('chatgpt', { sub: 'buyer' }))).map(x => x.name), ['get_order']);
+  process.env.AGENPAS_COLLECT_SHIPPING = '0';
+  assert.deepEqual((await pilotRpc(token)).map(x => x.name), ['get_order']);
+  assert.ok((await pilotRpc(token, 'start_purchase', formStart)).error);
+  process.env.AGENPAS_COLLECT_SHIPPING = '1';
+  for (const rows of [[], [grants[0],grants[0]], [[...grants[0].slice(0,3),false]], [[grants[0][0],1,2,true]]]) {
+    process.env.MCP_URL_PILOT_BUYERS_JSON = JSON.stringify(rows);
+    assert.deepEqual((await pilotRpc(token)).map(x => x.name), ['get_order']);
+    assert.ok((await pilotRpc(token, 'start_purchase', formStart)).error);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await pilotRpc(token, 'get_order', {order_id: pp})).order_id, pp);
+  assert.deepEqual(calls.map(c => c.method), ['GET']);
+});
+
+test('federated URL partner uses only its own key and signed subject, with hosted terms', async t => {
+  urlSetup(t);
+  const key = 'ak_live_' + 'c'.repeat(64);
+  const agent = 'agent_fed';
+  const now = Math.floor(Date.now() / 1000);
+  const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(
+    ['url-buyer-v1', agent, partnerIssuer, 'direct', 'same-buyer'])).digest('hex');
+  Object.assign(process.env, {
+    MCP_AGENT_ROLLOUT_JSON: JSON.stringify([[agent, 'chance', 'url_partner', 60]]),
+    MCP_URL_PILOT_BUYERS_JSON: JSON.stringify([[digest, now - 1, now + 60, true]]),
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({ ['agent:' + agent]: { rpm: 600, concurrency: 8 } }),
+  });
+  nock(base).persist().post('/agent/internal/auth/introspect', b => b.api_key === key)
+    .reply(200, { valid: true, is_active: true, auth_source: 'api_keys', agent_id: agent });
+  t.after(() => nock.cleanAll());
+  const signFor = iss => sign('chance', { iss, aud: 'partner', acp_session_id: 'session' });
+  const fed = await signFor(partnerIssuer);
+  const call = async (jwt, name, args) => {
+    const res = await request(app).post('/mcp').set('Host', 'commerce.example')
+      .set('X-Agent-API-Key', key).set('X-Agent-User-JWT', jwt)
+      .send({ jsonrpc: '2.0', id: 5, method: name ? 'tools/call' : 'tools/list',
+        params: name ? {name, arguments: args} : {} }).expect(200);
+    return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools.map(tool => tool.name);
+  };
+  assert.deepEqual(await call(await signFor(directIssuer)), []);
+  assert.deepEqual(await call(fed), ['read_storefront_product','prepare_purchase','start_purchase','get_order']);
+  assert.equal((await call(fed, 'prepare_purchase', prepare)).consent_mode, 'hosted');
+  assert.equal((await call(fed, 'start_purchase', formStart)).order_id, pp);
+  assert.deepEqual(calls.map(c => c.method), ['POST','POST','GET']);
+  assert.ok(calls.every(c => c.headers['X-API-Key'] === key && c.headers['X-Agent-User-JWT'] === fed &&
+    !c.headers['X-Pivota-Purchase-OAuth']));
+  assert.ok(calls.slice(0,2).every(c => JSON.parse(c.body).item_source === 'url_partner'));
+  process.env.MCP_CALLER_LIMITS_FIRST_PARTY_AGENT_IDS = agent;
+  assert.deepEqual(await call(fed), ['get_order']);
+});
+
+test('URL pilot loses a create response, reuses one key and never offers payment during reconciliation', async t => {
+  urlSetup(t);
+  const token = await sign('gemini');
+  refusal = { status: 503, body: { error: 'checkout_outcome_unknown' } };
+  const lost = await pilotRpc(token, 'start_purchase', formStart);
+  assert.equal(lost.error.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  assert.match(lost.error.recovery, /same idempotency_key/);
+  assert.equal(calls.length, 1);
+  refusal = null;
+  purchaseView = { purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'routing', rail_state: 'opened',
+    reconciliation_required: true, next_action: { kind: 'card_binding' }, detail: { id: ap }, poll_after_seconds: 5 };
+  const replay = await pilotRpc(token, 'start_purchase', formStart);
+  assert.equal(calls[0].body, calls[1].body);
+  process.env.MCP_URL_PILOT_BUYERS_JSON = '[]';
+  process.env.AGENT_PURCHASE_LINK_ENABLED = '0';
+  const pending = await pilotRpc(token, 'get_order', { order_id: pp });
+  for (const result of [replay, pending]) {
+    assert.equal(result.order_id, pp);
+    assert.equal(result.retry_allowed, false);
+    assert.equal(result.reconciliation_required, true);
+    assert.equal(result.next_action, undefined);
+    assert.equal(result.agenpas_url, undefined);
+  }
+  assert.deepEqual(calls.map(c => c.method), ['POST','POST','GET','GET']);
 });

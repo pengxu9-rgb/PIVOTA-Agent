@@ -32572,6 +32572,7 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: purchaseAuthHeaders,
+    urlPilotMode: mcpPurchaseIdentity.urlPilotMode,
     // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
@@ -36038,8 +36039,11 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           return res.status(503).json({ error: 'identity_unavailable' });
         }
       }
-      const profile = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
+      const candidate = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
         : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
+      const profile = candidate?.urlPilot ? mcpPurchaseIdentity.pilotChannel(candidate, {
+        req, outcome: mcpOAuthOutcome, door, session: partnerSession || buildOAuthCommerceCtx(req, mcpOAuthOutcome),
+      }) : candidate;
       const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
       if (refusal) {
         // ChatGPT probes server/discover before initialize. Match the native
@@ -36155,7 +36159,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
               ? buildOAuthCommerceCtx(req, mcpOAuthOutcome)
               : partnerSession || await deriveStrictCommerceCtxAsync(req);
             let out = await mcpPurchaseIdentity.withPurchaseIdentity(
-              { req, outcome: mcpOAuthOutcome, door, session: sessionContext },
+              { req, outcome: mcpOAuthOutcome, door, session: sessionContext, profile },
               verified => adapter.handleJsonRpc(withMcpToolCallObserver({
                 headers: req.headers || {},
                 body: req.body,
@@ -36167,7 +36171,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
             if (req.body?.method === 'tools/list') {
-              if (mcpOAuthOutcome.mode !== 'oauth') out = mcpPlatformPolicy.filter(out, profile);
+              if (profile?.urlPilot || mcpOAuthOutcome.mode !== 'oauth') out = mcpPlatformPolicy.filter(out, profile);
               else out = mcpPurchaseIdentity.purchaseToolsForSession(out,
                 { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
             }
