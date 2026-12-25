@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const urlPilot = require('./urlPurchasePilot');
 const { isProduction } = require('../config/platform');
 const { purchaseBindings } = require('./mcpPurchaseClients');
 
@@ -55,7 +56,7 @@ function profile(agentId, env, binding) {
     // Invalid or duplicate rows disable only the named registration.
     if (match || entry.length !== 4 || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
         typeof platform !== 'string' || !Object.hasOwn(titles, platform) ||
-        !['off', 'review', 'discovery', 'pilot', 'pilot_open'].includes(mode) ||
+        !['off', 'review', 'discovery', 'pilot', 'pilot_open', ...urlPilot.modes].includes(mode) ||
         !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600) return off;
     match = { platform, mode, rpm };
   }
@@ -109,6 +110,7 @@ function digestCounts(grants, slot) {
 
 // Each list has its own setting and hash prefix, so a row copied into another list grants nothing there.
 const GRANTS = {
+  url: { setting: 'MCP_URL_PILOT_BUYERS_JSON', prefix: 'url-buyer-v1', name: 'URL buyer', days: 30 },
   buyer: { setting: 'MCP_PILOT_BUYERS_JSON', prefix: 'buyer-v1', name: 'pilot', days: 30 },
   reviewer: { setting: 'MCP_REVIEWERS_JSON', prefix: 'review-v1', name: 'reviewer', days: 7 },
   // Named testers of the hosted catalog search. Never a permission to buy or review.
@@ -148,6 +150,13 @@ function pilotBuyer(mode, agent, claims, env, now) {
   return mode === 'pilot_open' || (mode === 'pilot' && approved(agent, claims, env, now));
 }
 
+function limited(config, agent, claims, eligible, env, now) {
+  const checkout = !!eligible && typeof claims.sub === 'string' && !!claims.sub &&
+    claims.sub === claims.sub.trim() && !claims.sub.startsWith('mcpguest_');
+  return { ...config, agent, urlPilot: true, discovery: false, checkout,
+    pilot: checkout && approved(agent, claims, env, now, 'url'), bucket: bucketKey(agent, claims) };
+}
+
 // Only verified OAuth outcomes enter this policy. Restrict the native OAuth
 // surface for dedicated clients and explicit read-only grants only.
 function access(outcome, env = process.env, now = Date.now()) {
@@ -160,6 +169,9 @@ function access(outcome, env = process.env, now = Date.now()) {
   const agent = binding?.agentId;
   const config = agent ? profile(agent, env, binding) : { platform: 'custom', mode: 'discovery', rpm: 0 };
   const checkout = !discovery && scopes.includes('pivota.checkout');
+  if (urlPilot.modes.includes(config.mode)) {
+    return limited(config, agent, c, config.mode === 'url_pilot' && c.scope === 'pivota.checkout', env, now);
+  }
   config.bucket = bucketKey(agent, c);
   if (config.mode === 'review') {
     // Hosts can take the advertised checkout scope. A review grant still
@@ -195,6 +207,10 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
   const c = diagnostics?.verified === true && (!session.agent_id || session.agent_id === agent) &&
     (!binding || (binding.agent_id === agent && binding.iss === session.claims?.iss)) ? session.claims : null;
   const claims = { iss: c?.iss, client_id: 'direct', sub: c?.sub };
+  if (urlPilot.modes.includes(config.mode)) {
+    return limited(config, agent, claims, config.mode === 'url_partner' && binding && c &&
+      session.agent_id === agent && !!session.user_ref && !!session.acp_session_id, env, now);
+  }
   const pilot = pilotBuyer(config.mode, agent, claims, env, now);
   const review = config.mode === 'review';
   if (config.mode === 'review' && !approved(agent, claims, env, now, 'reviewer')) config.mode = 'off';
@@ -203,6 +219,7 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
 
 function allows(p, name) {
   if (name === 'get_order') return p.checkout;
+  if (p.urlPilot) return p.pilot && urlPilot.names.includes(name);
   if (p.mode === 'off') return false;
   if (purchases.has(name)) return p.pilot;
   return reads.has(name);
@@ -235,7 +252,7 @@ function allowedTools(out, p) {
     return { ...t, title, description: title + '. Observed prices do not authorize checkout. ' + t.description,
       annotations: { ...t.annotations, readOnlyHint: true, destructiveHint: false } };
   });
-  return { ...out, body: { ...out.body, result: { ...result, tools } } };
+  return { ...out, body: { ...out.body, result: { ...result, tools: p.urlPilot ? urlPilot.project(tools) : tools } } };
 }
 
 function admit(p, rpc, door, log, now = Date.now()) {
@@ -251,7 +268,8 @@ function admit(p, rpc, door, log, now = Date.now()) {
   // A client may negotiate another dialect, but native permissions never
   // authorize its inventory or actions on that other resource.
   const allowed = handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
-    : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner);
+    : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner)
+      && (!p.urlPilot || urlPilot.valid(name, rpc.params.arguments));
   let decision = allowed ? 'allow' : 'deny';
   // Independent of the shared caller limits. Never throttle owner recovery here.
   if (allowed && p.agent && p.rpm > 0 && rpc.method === 'tools/call' && !owner &&

@@ -304,6 +304,14 @@ function createAgentPurchaseCreateClient(deps = {}) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
     }
+    // A previous backend rejects these item sources. Never downgrade a pilot to partner consent.
+    const mode = deps.urlPilotMode?.();
+    if (mode) {
+      if (!['url_partner', 'url_pilot'].includes(mode) || sent.item_source !== 'cart_link' ||
+          (mode === 'url_pilot') !== !!headers['X-Pivota-Purchase-OAuth']) return { kind: KIND.unauthenticated };
+      sent = { ...sent, item_source: mode };
+    }
+    const hosted = !!mode || !!headers['X-Pivota-Purchase-OAuth'];
     let payload;
     try {
       payload = JSON.stringify(sent);
@@ -363,12 +371,12 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     if (prepare && status === 200 && isPlainObject(parsed)
       && (!(extra || cartCheck) || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
-      && Object.keys(parsed).length === (headers['X-Pivota-Purchase-OAuth'] ? 5 : 2) + extra + cartCheck
+      && Object.keys(parsed).length === (hosted ? 5 : 2) + extra + cartCheck
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
       return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,
         ...promotionFields(parsed.promotion, parsed.selection.currency),
         ...cartCheckFields(parsed, parsed.selection),
-        ...(headers['X-Pivota-Purchase-OAuth'] ? {
+        ...(hosted ? {
           consent_mode: parsed.consent_mode, consent_required: parsed.consent_required, consent_version: parsed.consent_version,
         } : {}) };
     }

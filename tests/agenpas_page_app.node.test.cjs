@@ -158,6 +158,8 @@ function harness({ hash = `#t=${TOKEN}`, answers = [], imageAnswers = [], deskto
     app, window, assistant, assistantName, clock, timers, listeners, storage, fetches, imageFetches, replaced, location, document,
     start() { vm.runInContext(SRC, context, { filename: 'app.js' }); },
     answer(...more) { queue.push(...more); },
+    /** From here on only these answers: the ones a test left over are gone. */
+    onlyAnswer(...more) { queue.length = 0; queue.push(...more); },
     pollTimers() { return timers.filter((x) => !x.repeat); },
     /** Run the one-shot timer that calls the page's own function of this name; its delay in ms, or null when none is set. */
     runNamed(name) {
@@ -1257,7 +1259,9 @@ test('panel: before the store prices the cart the number is LABELLED the item pr
   assert.deepEqual(byClass(h, 'hero-sub').map((n) => n.textContent), ['Shipping and tax are not in this price.']);
   // The item price is not a ceiling: the ceiling line waits for the quoted total.
   assert.doesNotMatch(h.text(), CEILING_RE);
-  assert.deepEqual(byClass(h, 'assure').map((n) => n.textContent), [TOTAL_FIRST]);
+  // And the card step says one thing under its title: where the card goes.
+  assert.equal(byClass(h, 'assure').length, 0);
+  assert.equal(h.text().split("payment partner's").length, 2);
 });
 
 test('panel: before a quote, every buyer step that shows a line shows the pre-quote one; an approval with no quote shows none', async () => {
@@ -2622,7 +2626,7 @@ for (const screen of Object.keys(WORDING_SCREENS)) {
         screen === 'done' ? ['Total charged'] : ['failed', 'outcome_unknown'].includes(screen) ? [w.label]
           : [screen === 'placing' ? 'You approved up to' : "You'll approve up to"]);
       const plain = await drawn(screen, ceiling, PLAIN_AMOUNTS);
-      assert.deepEqual(textsOf(plain, 'assure'), ASSURED.includes(screen) && screen !== 'approve' ? [w.first] : []);
+      assert.deepEqual(textsOf(plain, 'assure'), ASSURED.includes(screen) && !['approve', 'add_card'].includes(screen) ? [w.first] : []);
       const open = !['done', 'failed', 'outcome_unknown'].includes(screen);
       assert.deepEqual(textsOf(plain, 'hero-sub'), !open ? [] : [screen === 'approve' ? 'Shipping and tax are not included.' : w.sub]);
       if (words !== 'quote') {
@@ -4219,7 +4223,9 @@ test('footer: the sentence about entering a card is on the steps, never on a res
   };
   const ended = (screen, over = {}) => ({ status: 200, body: view({ state: 'failed', screen, terminal: true, action: null, poll_after_seconds: null,
     outcome: { kind: 'x', title: 'T', message: 'M' }, ...over }) });
-  assert.equal(await footOf({ status: 200, body: view() }), LINE);
+  // Said once on a screen: not again under a step that says it.
+  assert.equal(await footOf({ status: 200, body: view() }), '');
+  assert.equal(await footOf({ status: 200, body: view({ card_retry: true }) }), LINE);
   assert.match(await footOf({ status: 200, body: view({ screen: 'shop_sign_in', wallet: 'shop_pay', action: null }) }), /Shop Pay wallet/);
   assert.equal(await footOf(ended('failed')), '');
   assert.equal(await footOf(ended('expired')), '');
@@ -6151,4 +6157,286 @@ test('one window, first purchase: approved while adding the first card, both pag
     await readNext(h, one(view({ state: 'paying', screen: 'placing', action: null })));
     assert.equal(w.closed, true);
   }
+});
+
+// ---- "Add card again": the partner said that the card was not added, and nobody told the purchase --------------------------
+
+const stuck = (over = {}, n = 0) => view({ card_page_again: { number: n, again: 'yes' }, ...(n ? { card_retry: true } : {}),
+  action: { ...view().action, ...(n ? { url: `${AGAIN_URL}${n}` } : {}) }, ...over });
+const askedFor = (over = {}, n = 0) => stuck({ action: null, card_page_again: { number: n, again: 'asked' }, card_retry: undefined, ...over });
+const LATE = "Your card hasn't come through yet. If it wasn't added, add it again.";
+const cardPagePosts = (h) => h.fetches.filter((f) => /\/card-page$/.test(f.url));
+const oneWindow = [{}, { one_window: true }];
+/** On the partner's page: the first press, with the window it opens. */
+async function onCardPage(body, { desktop = true, pop = popupRecorder() } = {}) {
+  const h = harness({ desktop, open: pop.open, answers: [ok(body)] });
+  h.start();
+  await settle();
+  h.answer(ok(body));
+  click(hostedLinks(h)[0]);
+  await settle();
+  return { h, pop };
+}
+/** The buyer says that they are done there; the card has its time to come through; it does not. */
+async function lateCard(h, body) {
+  h.answer(ok(body));
+  click(buttons(h, "I've finished — check now")[0]);
+  await settle();
+  await waits(h, body, 31 * 1000);
+  h.onlyAnswer();
+}
+
+test('card again: only once the card had 30 s to come through, in place of "Open the secure page again", as the one button', async () => {
+  for (const desktop of [true, false]) {
+    const body = stuck();
+    const { h, pop } = await onCardPage(body, { desktop });
+    assert.match(h.text(), /If the secure page said your card wasn't added, close it\. You can try again here in a moment\./);
+    await waits(h, body, 3 * 60 * 1000);
+    assert.equal(waitingSays(h), 'Waiting for your card…', 'they are still there: nothing is said of a card that is late');
+    if (desktop) { pop.opened[0].w.closed = true; h.answer(ok(body)); windowIsLookedAt(h); } else { looksAway(h); await looksIn(h, body); }
+    assert.equal(waitingSays(h), 'Checking your card…');
+    await waits(h, body, 27 * 1000);
+    assert.equal(waitingSays(h), 'Checking your card…');
+    assert.equal(buttons(h, 'Add card again').length, 0);
+    await waits(h, body, 4 * 1000);
+    assert.equal(waitingSays(h), LATE);
+    const [bar] = byClass(h, 'dock');
+    assert.deepEqual(bar.all((n) => /\bbtn\b/.test(n.className)).map((n) => [n.textContent, n.disabled]), [['Add card again', false]]);
+    assert.equal(byClass(h, 'waiting-help').length, 0);
+    assert.equal(cardPagePosts(h).length, 0, 'nothing is asked for by itself');
+  }
+});
+
+test('card again: looking away and coming back does not start the 30 s anew; each return is a check first, without the button', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  for (let i = 0; i < 3; i += 1) { looksAway(h); h.clock.t += 5000; await looksIn(h, body); }
+  await waits(h, body, 21 * 1000);
+  assert.equal(buttons(h, 'Add card again').length, 1);
+  looksAway(h);
+  await looksIn(h, body);
+  assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], ['Checking your card…', 0]);
+  await waits(h, body, 16 * 1000);
+  assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], [LATE, 1]);
+});
+
+test('card again: loaded afresh on the way back (a phone): the same, counted from there', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  const again = harness({ answers: [ok(body)] });
+  for (const [k, v] of h.storage) again.storage.set(k, v);
+  again.start();
+  await settle();
+  assert.equal(waitingSays(again), 'Checking your card…');
+  await waits(again, body, 31 * 1000);
+  assert.equal(buttons(again, 'Add card again').length, 1);
+});
+
+test('card again: one press closes the page that is over, asks once, and the window it opened takes the next page', async () => {
+  for (const over of oneWindow) {
+    for (const state of ['open', 'closed by hand', 'hidden behind']) {
+      const body = stuck(over);
+      const { h, pop } = await onCardPage(body);
+      const first = pop.opened[0].w;
+      if (state === 'closed by hand') { first.closed = true; h.answer(ok(body)); windowIsLookedAt(h); await settle(); await waits(h, body, 31 * 1000); h.onlyAnswer(); } else await lateCard(h, body);
+      h.answer(ok(askedFor(over)), ok(askedFor(over)), ok(stuck(over, 1)));
+      const button = buttons(h, 'Add card again')[0];
+      click(button);
+      click(button); // the second press of a double one
+      assert.equal(first.closed, true, state);
+      assert.equal(pop.opened.length, 2, 'the window is opened by the press, before any answer');
+      assert.deepEqual(buttons(h, 'Getting the secure page ready').map((b) => b.disabled), [true]);
+      await settle();
+      assert.deepEqual(cardPagePosts(h).map((f) => [f.init.method, JSON.parse(f.init.body)]), [['POST', { number: 0 }]]);
+      const next = pop.opened[1].w;
+      assert.deepEqual([next.closed, next.location.replaced], [false, null]);
+      assert.match(h.text(), /Getting the secure page ready/);
+      assert.equal(hostedLinks(h).length, 0, 'the page that is over is not offered');
+      await readsAgain(h);
+      assert.deepEqual([next.closed, next.location.replaced], [false, null], 'it waits as long as the next page is on its way');
+      await readsAgain(h);
+      assert.deepEqual([next.location.replaces, next.closed, pop.opened.length], [[`${AGAIN_URL}1`], false, 2]);
+      assert.equal(waitingSays(h), 'Waiting for your card…', 'the wait begins anew');
+      assert.match(h.text(), /Your card wasn't added/);
+      assert.equal(buttons(h, 'Add card again').length, 0);
+    }
+  }
+});
+
+test('card again: a read that still shows the page that is over does not put it into the new window', async () => {
+  for (const over of oneWindow) {
+    const body = stuck(over);
+    const { h, pop } = await onCardPage(body);
+    await lateCard(h, body);
+    h.onlyAnswer(no('purchase_busy'), ok(body), ok({ ...body, poll_after_seconds: 7 }), ok(askedFor(over)), ok(stuck(over, 1)));
+    click(buttons(h, 'Add card again')[0]);
+    await settle();
+    const next = pop.opened[1].w;
+    for (let i = 0; i < 2; i += 1) {
+      h.runNamed('poll');
+      await settle();
+      assert.deepEqual([next.closed, next.location.replaced, buttons(h, 'Getting the secure page ready').length], [false, null, 1]);
+    }
+    while (cardPagePosts(h).length < 2) { h.runNext(); await settle(); }
+    await readsAgain(h);
+    assert.deepEqual([next.closed, next.location.replaces], [false, [`${AGAIN_URL}1`]]);
+  }
+});
+
+test('card again: on a phone no window is opened ahead: the next page has its own button', async () => {
+  const body = stuck();
+  const { h, pop } = await onCardPage(body, { desktop: false });
+  await lateCard(h, body);
+  h.answer(ok(askedFor()), ok(stuck({}, 1)));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  assert.equal(pop.calls.length, 0);
+  await readsAgain(h);
+  assert.deepEqual(hostedLinks(h).map((a) => [a.textContent, a.href]), [['Add card', `${AGAIN_URL}1`]]);
+  assert.match(h.text(), /Your card wasn't added/);
+});
+
+test('card again: while the purchase is busy the press goes again by itself; refused for good, the empty window goes and the button is back', async () => {
+  const body = stuck({ poll_after_seconds: 15 });
+  const { h, pop } = await onCardPage(body);
+  await lateCard(h, body);
+  h.answer(...Array(7).fill(no('purchase_busy')), ok(body));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  const paces = [];
+  for (let i = 0; i < 6; i += 1) {
+    const due = h.timers.filter((t) => !t.repeat && [700, 1000, 1500, 2000].includes(t.ms) && /sendCardAgain/.test(String(t.fn)))[0];
+    assert.ok(due, `repeat ${i + 1}`);
+    h.timers.splice(h.timers.indexOf(due), 1);
+    paces.push(due.ms);
+    due.fn();
+    await settle();
+  }
+  assert.deepEqual([paces, cardPagePosts(h).length], [[700, 1000, 1500, 2000, 2000, 2000], 7]);
+  assert.deepEqual([pop.opened[1].w.closed, notes(h)], [true, ["We couldn't do that just now. Try again."]]);
+  assert.deepEqual(buttons(h, 'Add card again').map((b) => b.disabled), [false]);
+  // And it can be pressed again, with a window of its own.
+  h.answer(ok(askedFor()));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  assert.deepEqual([cardPagePosts(h).length, pop.opened.length, pop.opened[2].w.closed, notes(h)], [8, 3, false, []]);
+});
+
+test('card again: other answers: too many tries, an expired link, and a purchase that has moved on', async () => {
+  const press = async (...answers) => {
+    const body = stuck({ poll_after_seconds: 15 });
+    const { h, pop } = await onCardPage(body);
+    await lateCard(h, body);
+    h.answer(...answers);
+    click(buttons(h, 'Add card again')[0]);
+    await settle();
+    return { h, w: pop.opened[1].w };
+  };
+  const many = await press(no('rate_limited', 429), ok(stuck()));
+  assert.deepEqual([notes(many.h), many.w.closed], [['Too many tries. Wait a minute, then try again.'], true]);
+  const expired = await press({ status: 410, body: { error: 'link_expired', link_ttl_minutes: 30 } });
+  assert.match(expired.h.text(), /This link has expired/);
+  assert.equal(expired.w.closed, true);
+  expired.h.clock.t += 60 * 1000;
+  while (expired.h.runNext() !== null) await settle();
+  assert.match(expired.h.text(), /This link has expired/, 'nothing is drawn over it');
+  // The card came through after all: no error, and the page goes on.
+  for (const answers of [[no('card_page_closed'), ok(relocking())], [ok(relocking())]]) {
+    const { h, w } = await press(...answers);
+    if (answers.length > 1) await readsAgain(h);
+    assert.deepEqual([notes(h), w.closed], [[], true]);
+    assert.match(h.text(), /Getting your approval ready/);
+  }
+});
+
+test('card again: the first card comes in while the next page is open: that window goes, and the purchase goes on', async () => {
+  for (const over of oneWindow) {
+    const body = stuck(over);
+    const { h, pop } = await onCardPage(body);
+    await lateCard(h, body);
+    h.answer(ok(askedFor(over)), ok(stuck(over, 1)), ok(relocking(over)), ok(approvalView(over)));
+    click(buttons(h, 'Add card again')[0]);
+    await settle();
+    await readsAgain(h);
+    assert.equal(pop.opened[1].w.location.replaced, `${AGAIN_URL}1`);
+    await readsAgain(h);
+    assert.equal(pop.opened[1].w.closed, true, 'nothing is left to do there');
+    await readsAgain(h);
+    assert.match(h.text(), /Approve your purchase/);
+    assert.equal(pop.opened.length, 2, 'the approval waits for its own press');
+  }
+});
+
+test('card again: no more pages: the buyer is told how to go on, and that nothing was charged', async () => {
+  const body = stuck({ card_page_again: { number: 2, again: 'no' } }, 2);
+  const { h } = await onCardPage(body);
+  assert.doesNotMatch(h.text(), /try again here/i);
+  await lateCard(h, body);
+  assert.equal(waitingSays(h), "Your card hasn't come through, and you haven't been charged. Go back to the chat to start again.");
+  assert.equal(buttons(h, 'Add card again').length, 0);
+  assert.equal(hostedLinks(h).length, 0, 'the page that is over is not offered');
+  assert.equal(buttons(h, "I've finished — check now").length, 1);
+});
+
+test('card again: finished only on a later visit (a phone): no word of adding it again before the card is heard of', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  h.clock.t += 5000;
+  looksAway(h);
+  await looksIn(h, body); // a look back, unfinished
+  looksAway(h);
+  h.clock.t += 60 * 1000;
+  await looksIn(h, body);
+  for (let i = 0; i < 6; i += 1) {
+    assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], ['Checking your card…', 0]);
+    await waits(h, body, 2000);
+  }
+  h.onlyAnswer(ok(relocking()));
+  await readsAgain(h);
+  assert.match(h.text(), /Getting your approval ready/);
+});
+
+test('card again: the button stays while the press is on its way, whatever the buyer looks at', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  await lateCard(h, body);
+  h.onlyAnswer(no('purchase_busy'), ok(body), ok(body));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  looksAway(h);
+  await looksIn(h, body);
+  assert.deepEqual(buttons(h, 'Getting the secure page ready').map((b) => b.disabled), [true]);
+});
+
+test('card again: without the offer the step is what it was, however late the card is', async () => {
+  for (const over of [{}, { card_retry: true }, { card_again: true }]) {
+    const body = view(over);
+    const { h } = await onCardPage(body);
+    const bar = byClass(h, 'dock')[0].children.map((n) => n.textContent);
+    await lateCard(h, body);
+    assert.deepEqual(byClass(h, 'dock')[0].children.map((n) => n.textContent), bar);
+    assert.equal(waitingSays(h), 'Waiting for your card…');
+  }
+  // Nor on another step that has a secure page.
+  const { h } = await onCardPage(view({ ...WORDING_SCREENS.approve, card_page_again: { number: 0, again: 'yes' } }));
+  await lateCard(h, view({ ...WORDING_SCREENS.approve, card_page_again: { number: 0, again: 'yes' } }));
+  assert.equal(buttons(h, 'Add card again').length, 0);
+});
+
+test('card again: approved with a new card, added only on the second page: the approval follows in that window, with no further press', async () => {
+  const extra = { card_page_again: { number: 0, again: 'yes' } };
+  const { h, pop, w, read } = await approvedWithNew('visa', { page: extra });
+  const body = one({ ...cardPage(), ...extra });
+  await lateCard(h, body);
+  h.onlyAnswer(ok(one({ ...cardPage(), action: null, card_page_again: { number: 0, again: 'asked' } })));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  assert.equal(w.closed, true);
+  await read({ ...cardPage(), card_retry: true, card_page_again: { number: 1, again: 'yes' }, action: { ...cardPage().action, url: `${AGAIN_URL}1` } });
+  const second = pop.opened[pop.opened.length - 1].w;
+  assert.deepEqual(second.location.replaces, [`${AGAIN_URL}1`]);
+  await read(relocking());
+  await read(approvalView());
+  assert.deepEqual([second.location.replaces, second.closed], [[`${AGAIN_URL}1`, NEXT_URL, APPROVE_URL], false]);
+  assert.match(h.text(), /Waiting for your approval/);
 });

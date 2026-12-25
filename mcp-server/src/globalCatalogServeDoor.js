@@ -48,6 +48,11 @@
 //     nothing new. A product page our own rows already name is dropped (host and path, see pageKeyOf); at most
 //     SERVE_MAX_ITEMS, or SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS (default unset); an answer that is not a successful
 //     product list gets nothing;
+//   - SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS (default unset) names served agents whose app shows
+//     `shopify_catalog_results`. For them our own list is only the fallback: once REPLACES_MIN_ITEMS catalog items are
+//     in, `products` keeps nothing but a listing whose whole name the buyer typed, and nothing our search said about
+//     its own list stays: no question, reason, safety note or lead (ownListLeftOut). With fewer items, or none in time,
+//     the answer is as above;
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -95,6 +100,8 @@ export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
 export const CATEGORY_WORDS_FLAG = "SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS";
 export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
+export const REPLACES_OWN_FLAG = "SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS";
+export const REPLACES_MIN_ITEMS = 3;
 export const SERVE_MAX_ITEMS = 10;
 export const MAX_ITEMS_FLAG = "SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS";
 // Two pages of ours. Each item can carry SERVE_MAX_VARIANTS options, so an answer grows with it.
@@ -568,9 +575,11 @@ function takesCatalogItems(value) {
 /** What an empty page of ours says once catalog items stand beside it. A page with products keeps its own words. */
 function besideItems(value) {
   if (value.products.length) return {};
-  const said = ["reply", "assistant_text", "assistant_message"].filter((k) => text(value[k]));
+  const said = REPLIES.filter((k) => text(value[k]));
+  const message = isObj(value.assistant_message) && text(value.assistant_message.content); // { role, content }
   return { ...(isOrdinaryMiss(value) ? { status: "success", success: true } : {}),
-    ...Object.fromEntries(said.map((k) => [k, OWN_PAGE_EMPTY])) };
+    ...Object.fromEntries(said.map((k) => [k, OWN_PAGE_EMPTY])),
+    ...(message ? { assistant_message: { ...value.assistant_message, content: OWN_PAGE_EMPTY } } : {}) };
 }
 
 /**
@@ -607,6 +616,41 @@ export function withCatalogItems(value, items, { deferDedupe = false, max = SERV
     .filter(Boolean).join(" ");
   return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: note },
     appended: kept.length, duplicates, listed };
+}
+
+// --- the catalog instead of our own list ---------------------------------------------------------------------------
+
+const nameWords = (v) => String(v ?? "").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+
+/** Did the buyer type the whole name of this listing, with or without its brand, and nothing else? */
+function isNamedBy(query, row) {
+  const asked = nameWords(query);
+  const brand = nameWords(row?.brand ?? row?.vendor);
+  const title = nameWords(row?.title ?? row?.name);
+  return title.length > 1 && title.every((w) => asked.includes(w) || brand.includes(w))
+    && asked.every((w) => title.includes(w) || brand.includes(w)) && title.some((w) => asked.includes(w) && !brand.includes(w));
+}
+
+// All that stays of an answer whose list is left out: who answered, for which market, which page. An allowlist, because
+// every other member (a question, a reason, a safety note, "X is the current lead") is about that list.
+const WITHOUT_OWN_LIST = ["contract", "trace_id", "market", "market_assumed", "request_context", "page", "page_size", "ucp"];
+const METADATA_WITHOUT_OWN_LIST = ["market", "request_id"];
+const REPLIES = ["reply", "assistant_text", "assistant_message"];
+const only = (value, keys) => Object.fromEntries(keys.filter((k) => k in value).map((k) => [k, value[k]]));
+
+/** Our answer without its own list and what was said about it, but for a listing the buyer named. A new object. */
+export function ownListLeftOut(value, query) {
+  const products = value.products.filter((row) => isNamedBy(query, row));
+  return {
+    ...only(value, WITHOUT_OWN_LIST), products,
+    ...("status" in value ? { status: "success" } : {}), ...("success" in value ? { success: true } : {}),
+    ...(Array.isArray(value.results) ? { results: products } : {}),
+    ...("total" in value ? { total: products.length } : {}), ...("has_more" in value ? { has_more: false } : {}),
+    // An empty page says where the products are (besideItems).
+    ...(products.length ? {} : only(value, REPLIES)),
+    ...(Array.isArray(value.messages) ? { messages: value.messages.filter((m) => !String(m?.path || "").startsWith("$.products")) } : {}),
+    ...(isObj(value.metadata) ? { metadata: only(value.metadata, METADATA_WITHOUT_OWN_LIST) } : {}),
+  };
 }
 
 // --- our own search did not finish -----------------------------------------------------------------------------------
@@ -731,7 +775,7 @@ export function createGlobalCatalogServe({
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
     // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
     const own = category ? scrubQuery(request.query) : prepared;
-    return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
+    return { agentId: id, dialect: door, query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
       max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
@@ -789,6 +833,7 @@ export function createGlobalCatalogServe({
   const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
   const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
+  const replacesOwn = (p) => String(envOf()[REPLACES_OWN_FLAG] || "").split(",").some((id) => id.trim() === p.agentId);
   const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
 
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
@@ -821,11 +866,18 @@ export function createGlobalCatalogServe({
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
-      const merged = withCatalogItems(value, items, { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" });
+      const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" };
+      let merged = null;
+      if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
+        merged = withCatalogItems(ownListLeftOut(value, p.asked), items, beside);
+        if (merged.appended < REPLACES_MIN_ITEMS) merged = null;
+      }
+      const ownLeftOut = merged ? value.products.length - merged.value.products.length : 0;
+      merged ??= withCatalogItems(value, items, beside);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
-        bound_leads: appended.filter(item => item[optionProof]).length,
+        ...(ownLeftOut ? { own_left_out: ownLeftOut } : {}), bound_leads: appended.filter(item => item[optionProof]).length,
         observed_leads: appended.filter(item => item.observed_shopify_variant_id && item.variant_coverage === "unknown").length,
         incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
       return merged.value;

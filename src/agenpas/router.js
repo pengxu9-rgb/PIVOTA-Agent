@@ -46,6 +46,10 @@
  *                                                  email and address before the approval (the address write's body, the card
  *                                                  choice's checks). 409 address_changed (the page had drawn another one),
  *                                                  ship_to_closed, or purchase_busy (send it again in a moment).
+ *   POST /agenpas/api/p/:purchaseId/card-page     the buyer says that their card was not added: {number}, the page's own
+ *                                                  `card_page_again.number` (the card choice's checks). Goes on only while
+ *                                                  the gateway's own read offers it (the backend's switch): 409
+ *                                                  card_page_closed otherwise, or purchase_busy (send it again in a moment).
  *
  * DARK BY DEFAULT. While AGENPAS_ENABLED is off every request is handed straight to `next()`, so an /agenpas path
  * answers exactly what it answered before this module existed (the app's normal not-found). The same happens while
@@ -74,7 +78,7 @@ const { PURCHASE_ID_RE, REASON, mintLinkToken, verifyLinkToken } = require('./li
 const { readPreviewCard } = require('./preview');
 const cards = require('./cards');
 const { hostedOrigins } = require('./hostedUrl');
-const { SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
+const { CARD_PAGES_AGAIN_MAX, SHIP_TO_FIELDS, consentToRecord, projectPurchaseView, shippingConsentPending } = require('./view');
 const { sanitizeFieldErrors, validateAddress } = require('./shippingAddress');
 const { createTokenBucketLimiter } = require('../services/publicReadRateLimit');
 const { clientIpFromRequest } = require('../guardrails/gatewayGuardrails');
@@ -163,6 +167,7 @@ const IMAGE_CSP = "default-src 'none'; sandbox";
 const SHIPPING_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/shipping-address$/;
 const CARD_CHOICE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/card-choice$/;
 const SHIP_TO_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/ship-to$/;
+const CARD_PAGE_PATH_RE = /^\/agenpas\/api\/p\/(?:pp|ap)_[0-9a-f]{24}\/card-page$/;
 const SELECTION_API_PATH_RE = /^\/agenpaz\/api\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_PAGE_PATH_RE = /^\/agenpaz\/s\/sel_[0-9a-f]{24}$/;
 const SELECTION_ASSET_PATHS = new Set(['/agenpas/assets/select.js', '/agenpas/assets/select.css']);
@@ -217,6 +222,8 @@ const CARD_CHOICE_LIMIT = Object.freeze({ capacity: 10, refillPerSecond: 10 / 60
 const SAVED_CARD_LIMIT = Object.freeze({ capacity: 15, refillPerSecond: 15 / 60 });
 /** The change of the email and address: a press is up to 4 POSTs, as the card choice's. */
 const SHIP_TO_LIMIT = CARD_CHOICE_LIMIT;
+/** "Add card again" is sent again while the backend's worker holds the purchase, as the way back to the saved cards is. */
+const CARD_PAGE_LIMIT = SAVED_CARD_LIMIT;
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 
 /** The authorize URL the backend minted: https, default port, no credentials, Shop's accounts host only. */
@@ -791,6 +798,7 @@ function createAgenpasRouter(deps = {}) {
   const cardChoiceBuckets = createTokenBucketLimiter({ ...CARD_CHOICE_LIMIT, ...(limits.cardChoice || {}), now });
   const savedCardBuckets = createTokenBucketLimiter({ ...SAVED_CARD_LIMIT, ...(limits.savedCard || {}), now });
   const shipToBuckets = createTokenBucketLimiter({ ...SHIP_TO_LIMIT, ...(limits.shipTo || {}), now });
+  const cardPageBuckets = createTokenBucketLimiter({ ...CARD_PAGE_LIMIT, ...(limits.cardPage || {}), now });
   const shopPayBuckets = createTokenBucketLimiter({ ...SHOP_PAY_LIMIT, ...(limits.shopPay || {}), now });
   const shopCallbackBuckets = createTokenBucketLimiter({ ...SHOP_CALLBACK_LIMIT, ...(limits.shopCallback || {}), now });
   // The Shop Pay rail's backend calls (shopPay.js). None, and every Shop Pay route answers 503 unavailable.
@@ -893,7 +901,8 @@ function createAgenpasRouter(deps = {}) {
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
     const cardChoicePost = req.method === 'POST' && CARD_CHOICE_PATH_RE.test(req.path) && config.cardPicker(env);
     const shipToPost = req.method === 'POST' && SHIP_TO_PATH_RE.test(req.path) && config.deliveryChange(env);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !shipToPost && !isConsentPost(req, env)
+    const cardPagePost = req.method === 'POST' && CARD_PAGE_PATH_RE.test(req.path);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !addressPost && !cardChoicePost && !shipToPost && !cardPagePost && !isConsentPost(req, env)
       && !isShopPayPost(req, req.path, env)) {
       return next('router');
     }
@@ -1387,6 +1396,71 @@ function createAgenpasRouter(deps = {}) {
       case 'ship_to_changed': return refuse('address_changed', 'backend_ship_to_changed');
       case 'busy': return refuse('purchase_busy');
       case 'closed': return refuse('ship_to_closed');
+      case 'not_found': return res.status(404).json({ error: 'not_found' });
+      default: return unavailable(answer && answer.code);
+    }
+  });
+
+  /*
+   * ANOTHER CARD PAGE (docs/agenpas.md, "Add card again"). The provider's page may tell the buyer that their card was not added
+   * while the purchase goes on hearing "not yet". The buyer says so here. It goes on ONLY when our own fresh read offers it for
+   * the page this one shows; for a page that has a later one already, the answer is what is there now.
+   */
+  router.post('/agenpas/api/p/:purchaseId/card-page', async (req, res) => {
+    const surface = 'card_page';
+    const claims = linkGate(req, res, surface, { write: true, buckets: cardPageBuckets });
+    if (!claims) return undefined;
+    const env = envOf();
+    const purchaseId = req.params.purchaseId;
+    const refuse = (error, reason = error) => {
+      logRefusal({ surface, reason });
+      return res.status(409).json({ error });
+    };
+    const unavailable = (code) => {
+      log('warn', { surface, outcome: 'unavailable', reason: typeof code === 'string' ? code : 'unknown' });
+      res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+      return res.status(503).json({ error: 'unavailable', retry_after_seconds: UNAVAILABLE_RETRY_AFTER_SECONDS });
+    };
+    const viewOf = (purchase) => forBrowser(projectPurchaseView(purchase, viewOptions(env, purchaseId, claims, req)), purchase, env, claims, req);
+    const parsed = await readSmallJsonBody(req);
+    if (!parsed.ok) {
+      logRefusal({ surface, reason: parsed.error });
+      return res.status(parsed.status).json({ error: parsed.error });
+    }
+    const sent = parsed.body;
+    const number = sent && typeof sent === 'object' && !Array.isArray(sent) && Object.keys(sent).length === 1 ? sent.number : null;
+    if (!Number.isInteger(number) || number < 0 || number > CARD_PAGES_AGAIN_MAX) {
+      logRefusal({ surface, reason: 'invalid_card_page' });
+      return res.status(400).json({ error: 'invalid_card_page' });
+    }
+    const fixture = fixturesFor(req, env);
+    const reader = fixture ? fixtureReader : backendReader;
+    forgetRead(claims, fixture);
+    const current = await readOnce(reader, claims, fixture, { wantsAddress: config.shipTo(env), fresh: config.shipTo(env) });
+    if (current && current.kind === 'not_found') return res.status(404).json({ error: 'not_found' });
+    if (!current || current.kind !== 'accepted') return unavailable(current && current.code);
+    const shown = viewOf(current.purchase);
+    const offer = shown.card_page_again;
+    if (!offer || number > offer.number || (number === offer.number && offer.again === 'no')) return refuse('card_page_closed', 'not_offered');
+    if (number < offer.number || offer.again === 'asked') return res.status(200).json(shown);
+    let answer;
+    try {
+      answer = reader && typeof reader.askCardPage === 'function'
+        ? await reader.askCardPage(claims, number)
+        : { kind: 'unavailable', code: 'no_writer' };
+    } catch {
+      answer = { kind: 'unavailable', code: 'threw' };
+    }
+    // Whatever happened, the next poll reads afresh.
+    forgetRead(claims, fixture);
+    switch (answer && answer.kind) {
+      case 'accepted': {
+        const view = viewOf(answer.purchase);
+        log('info', { surface, outcome: 'accepted', state: view.state, screen: view.screen });
+        return res.status(200).json(view);
+      }
+      case 'busy': return refuse('purchase_busy');
+      case 'closed': return refuse('card_page_closed');
       case 'not_found': return res.status(404).json({ error: 'not_found' });
       default: return unavailable(answer && answer.code);
     }
@@ -1943,6 +2017,7 @@ function admitted(req, env) {
   if (req.method === 'POST') {
     return (config.collectShipping(env) && SHIPPING_PATH_RE.test(raw)) || (config.cardPicker(env) && CARD_CHOICE_PATH_RE.test(raw))
       || (config.deliveryChange(env) && SHIP_TO_PATH_RE.test(raw))
+      || CARD_PAGE_PATH_RE.test(raw)
       || isShopPayPost(req, raw, env)
       // The product picker's API (src/selection/router.js), only while the picker is configured.
       || (selectionConfig.available(env) && SELECTION_API_PATH_RE.test(raw))

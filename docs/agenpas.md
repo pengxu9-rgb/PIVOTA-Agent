@@ -80,6 +80,7 @@ Process-local, like the public read tier's limiter:
 | `POST /agenpas/api/p/:purchaseId/shipping-address` | `AGENPAS_COLLECT_SHIPPING` only. The buyer's shipping address and email, JSON, token in `X-Agenpas-Link` only. 200 next view, 415 not JSON, 413 over 4 KB, 400 bad JSON, 422 `{field_errors}`, 409 `address_already_set`, 409 `consent_required` (the step's terms are not accepted yet), 409 `address_not_requested` (the gateway's own fresh read shows no form: held, placing or later, the `rp_` rail, an unsatisfied shipping block, the address already given), 409 `address_not_taken` (any other backend 409, e.g. collection turned off while the page was open); in every 409 nothing is sent on, 429, 404, 503. |
 | `POST /agenpas/api/p/:purchaseId/card-choice` | `AGENPAS_CARD_PICKER_ENABLED` only. The card the buyer approves with: exactly `{"handle": "<24 hex>"}`, `{"new_card": true}` (with `card_network` where the page asked which kind) or `{"saved_card": true}` (back from a new card, below), JSON, token in `X-Agenpas-Link` only, the exact public Origin (and Sec-Fetch-Site same-origin when sent) or 403, 10 a minute per link (one Approve is up to 4 POSTs). 200 next view, 400 `invalid_card_choice`, 415, 413, 409 `card_choice_not_offered` (the gateway's own fresh read shows no choice with that card; nothing sent on), 409 `card_choice_stale` (the backend's cards changed, or its worker holds the purchase this moment: the page sends the same card again, three times at most), 409 `card_choice_closed`, for `saved_card` also 409 `purchase_busy` (send it again in a moment) and 409 `new_card_added` (it has 15 a minute of its own: one press is up to 7 POSTs), 429, 404, 410, 503. |
 | `POST /agenpas/api/p/:purchaseId/ship-to` | `AGENPAS_DELIVERY_CHANGE_ENABLED` only. The buyer's corrected email and address, before the approval: the shipping-address write's JSON, whole; only `phone`, `region`, `postalCode` and `addressLine2` may be left out. The card choice's checks (token in `X-Agenpas-Link` only, the exact public Origin, Sec-Fetch-Site same-origin when sent, or 403) and its pace, 10 a minute per link. 200 next view, 422 `{field_errors}`, 409 `address_changed` (the page had drawn other details than the purchase holds now), 409 `ship_to_closed` (approved, or not waiting any more), 409 `purchase_busy` (send it again in a moment), 415, 413, 400, 429, 404, 410, 503. Nothing of it is logged. |
+| `POST /agenpas/api/p/:purchaseId/card-page` | The buyer says that their card was not added ("Add card again"): exactly `{number}`, the `card_page_again.number` the page shows. The card choice's checks (token in `X-Agenpas-Link`, exact Origin, JSON), 15 a minute per link. Goes on only while the gateway's own fresh read offers it, which only the backend's switch does. 200 the next view (a repeat, or a page that has a later one already, too); 409 `card_page_closed`, or `purchase_busy` (send it again in a moment); 400 `invalid_card_page` |
 | `POST /agenpas/api/p/:purchaseId/consent` | Only while `AGENPAS_CONSENT_ENABLED` is on (off: the front guard's 404, as before). The buyer accepted the terms for the current step. See "Terms and privacy consent" for its checks and answers. |
 
 The page: `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, no inline script or style, no external
@@ -105,7 +106,7 @@ CDN or third-party script, `frame-ancestors 'none'`, `frame-src 'none'` (or the 
 | State | Screen |
 |---|---|
 | `routing` | Getting your order ready (the Reap rail: "Checking the price and availability at <store>…"; else "This page updates on its own.") |
-| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (The footer says once: "You enter your card on our payment partner's page. We do not ask for or keep your card number.") Then "Waiting for your card…" |
+| `needs_payment_method` (+ `card_binding` page) | Add a card: "You'll enter it on our payment partner's secure page." (One sentence: the footer, "You enter your card on our payment partner's page. We do not ask for or keep your card number.", is only on the steps that do not say it themselves.) Then "Waiting for your card…" |
 | `needs_payment_method` with `detail.card_step_reason: "add_mastercard_again"` (+ `card_binding` page) | "Add your Mastercard once more": "Mastercard needs a one-time setup to pay online here. Enter your card again on the secure page.", "You haven't been charged.", the button "Set up my Mastercard". A first card page still open in our window is closed, and the new page opens only from the button |
 | `needs_payment_method` with `detail.card_step_reason: "card_not_added"` (+ `card_binding` page) | "Your card wasn't added": "Try again and create a passkey when you're asked, or press "Link passkey" if you see it. If you weren't asked, use a different card.", "You haven't been charged.", the buttons "Add card" and "Open in another browser" (a sheet with this page's link to copy). The partner answers the same for a skipped passkey, for a card that does not support passkeys and for a card whose passkey this browser holds from another assistant's purchase, so the page goes by whether the buyer was asked for a passkey. The failed page is closed the same way. The backend offers this at most twice, then the purchase ends |
 | `locking` | The Reap rail: Confirming your total (the merchant prices the exact cart; nothing is approved yet). Else: Getting your approval ready (no store total is asked for; the maximum is ours) |
@@ -262,7 +263,7 @@ POST's 409: "We can't take the shipping address here any more, so nothing was or
 (a token minted with no buyer approval step: "Our payment partner couldn't take this purchase"), `attempts_exhausted`,
 `approval_consent_missing` (the approval's terms were never accepted; no token was asked for), the pre-store failures `binding_page_invalid`, `approval_page_invalid`, `vic_page_missing`, `vic_page_invalid`,
 `vic_amount_invalid`, `vic_quote_invalid`, `vic_order_refused:*`, `vic_quote_refused:*`, `reconcile_exhausted`, `binding_not_started` ("no order
-was sent"), `card_binding_failed` ("Your card wasn't added": a different card, or another browser), the dead-card statuses `card_binding_disabled|expired` ("Your card couldn't be used"), and
+was sent"), `card_binding_failed` ("Your card wasn't added": a different card, or another browser), `card_page_expired` ("Your card wasn't added": the card page's time ran out), the dead-card statuses `card_binding_disabled|expired` ("Your card couldn't be used"), and
 `vic_checkout_failed` (the rail answered "failed" in `paying`: the generic wording, never "no order was sent").
 On the `rp_` rail: `pilot_scope_invalid` / `pilot_scope_refused` (a `_row_scope` refusal before the checkout create:
 "This item can't be bought here right now"), `resolve_failed`, `cart_link_quote_unbuildable`, and, read only on a
@@ -289,7 +290,7 @@ always says what it is:
   with no "you'll approve" line and no added claim. An amount there is labelled "Maximum" (one we built from
   allowances) or "Amount" (one we can't name): the buyer may never have approved it, and nothing says it was charged.
 
-Under a buyer step (the card step, the address terms and form, confirming the total, the approval step) one line:
+Under a buyer step (the card step once there is a maximum, the address terms and form, confirming the total, the approval step) one line:
 "This is the most you're approving, including an allowance for shipping and tax. The store's final total may be lower."
 once there is a maximum (no line when the amount can't be named); before that, "You'll see the most you're approving
 before you approve." (the page then shows the item price only, so it promises no ceiling); an approval
@@ -352,6 +353,22 @@ On a wide screen "Open the secure page again" opens an approval page again at th
 one may show the decline. The old window is closed. A double press is one press,
 and a page that is still loading is left to load, for 10 s. Nobody approves twice that way: once approved, the partner's link is
 spent. The card can't be changed on this step (an approval is asked for with one card), so the page does not offer it.
+
+**Add card again.** The card page may tell the buyer that their card was not added while the purchase goes on hearing "not yet",
+for good: a Visa whose passkey check fails stays PENDING at the payment partner (staging, 2026-12-25: 28 minutes, until the
+purchase's own time was over). While the backend allows it, the view of the card step carries
+`card_page_again: {number, again: "yes" | "asked" | "no"}` (how many more pages were opened, and whether the buyer may ask for the
+next; pivota-backend docs/agent_purchases_routes.md). The bar then also says "If the secure page said your card wasn't added,
+close it. You can try again here in a moment." For 30 s after the buyer's first return the page says "Checking your card…"
+(an added card is heard of within about 10 s, and nobody who finished is to do it twice). Then the bar has one button, "Add card
+again", and says "Your card hasn't come through yet. If it wasn't added, add it again." A further return is a check of 15 s first, without the button: they may
+have finished only now. The press closes the page that is over,
+opens an empty window ahead (a computer) and sends the POST above; the window takes the next page as soon as a read brings
+it, never the one that is over. While the next page is asked for, the view has no address at all. The step is then "Your card
+wasn't added", as after a card the partner did report. A card that comes in after all is used, whichever page is open; only a
+buyer who approved with a card still to be added pays with the open page's own. After two more pages (`"no"`): "Your card hasn't come through, and you
+haven't been charged. Go back to the chat to start again." A purchase whose time ends there is `card_page_expired`: "Your card
+wasn't added", never "The approval timed out".
 
 **Too late to start the approval.** A Mastercard's approval has to be started within 9 minutes, and the purchase waits 15, for a
 buyer who started in time; any purchase ends up to a minute after its time. Until then the backend sends no page and says so
@@ -918,7 +935,7 @@ approves, then the approval page and the order on that card; or picks "Add a new
 approval on the new card ending 7777), `needs_address` (with `AGENPAS_COLLECT_SHIPPING=1`: the address form, then the card step), `address_consent` (with
 `AGENPAS_COLLECT_SHIPPING=1` and `AGENPAS_CONSENT_ENABLED=1`: the terms on the address screen, then the form, then the card
 step), `happy` (about a minute from routing to completed), `outcome_unknown`, `refused`, `declined`,
-`unknown_state`, `expired`, `card_kind` and `card_kind_saved` (with `AGENPAS_CONSENT_ENABLED=1` and `AGENPAS_CARD_PICKER_ENABLED=1`:
+`unknown_state`, `expired`, `card_stuck` (a card that is never added: "Add card again" 30 s after coming back, twice), `card_kind` and `card_kind_saved` (with `AGENPAS_CONSENT_ENABLED=1` and `AGENPAS_CARD_PICKER_ENABLED=1`:
 "Visa" or "Mastercard" before the card page, with no card yet and beside two saved ones), `first_card` and `first_card_one_page` (the
 same switches: approving while adding a first card, with the kinds and with one card page for all), and `consent` (a Reap-rail purchase: add `AGENPAS_CONSENT_ENABLED=1`; the card page and then
 the approval page appear only after the terms are accepted on the page; the fixture links point at `pivota.cc`). Hosted page buttons point at `hosted.example`, which resolves nowhere; the purchase
