@@ -33,6 +33,9 @@
 //     filter, and both limits are checked again on every option of its answer. An option outside them, or without a price to
 //     compare, is not offered: the item names it with the reason (`options_outside_limits`), and an item with none left
 //     is dropped. A store, a category, another currency or a price written in the query still keeps the search here;
+//   - SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS=1 (default unset): a search in ONE category is sent with the category's own
+//     words beside the buyer's ("hydrating" in "Skincare > Serums" asks for "hydrating Serums"). It is a wish, not a
+//     filter: nothing checks the answer against it. An option is still chosen by the buyer's words alone;
 //   - a search of ours that ends in an error gives that error, and the catalog's answer is dropped, unless
 //     SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1 (default unset). Then, when our search ran out of time
 //     (timedOut) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
@@ -87,6 +90,7 @@ export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
 // Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
 export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
+export const CATEGORY_WORDS_FLAG = "SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS";
 export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
 export const SERVE_MAX_ITEMS = 10;
 export const MAX_ITEMS_FLAG = "SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS";
@@ -234,6 +238,32 @@ export function searchLimitsOf(args, dialect) {
   if (blank(currency)) currency = undefined;
   else if (typeof currency !== "string") return null;
   return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
+}
+
+const CATEGORY_MAX_WORDS = 5;
+const sameWord = (word) => word.toLowerCase().replace(/s$/u, "");
+
+/**
+ * The same call without its category, and its query with the category's words that it does not have yet:
+ * { args, query }. Null when it names no category, several, or one that is no few words (a code, a link).
+ */
+export function categoryAsWords(args, dialect) {
+  const [from, name] = dialect === "ucp" ? [args?.catalog?.filters, "categories"] : [args, "category"];
+  if (!isObj(from) || !(name in from)) return null;
+  const { [name]: sent, ...others } = from;
+  const named = [sent].flat().filter(v => !blank(v));
+  if (named.length > 1 || named.some(v => typeof v !== "string" || /\p{Nd}|:/u.test(v))) return null;
+  // The last step of a path: "Beauty > Skincare > Serums", "beauty/skincare/serum".
+  const words = (named[0] || "").split(/[>/|]/u).filter(step => step.trim()).at(-1)?.split(/[\s_&,]+/u).filter(Boolean) || [];
+  if (words.length > CATEGORY_MAX_WORDS) return null;
+  let rest = others;
+  if (dialect === "ucp") {
+    const { filters: _, ...catalog } = args.catalog;
+    rest = { ...args, catalog: { ...catalog, ...(Object.keys(others).length ? { filters: others } : {}) } };
+  }
+  const { query } = searchRequestOf(rest, dialect);
+  const has = new Set(query.split(/[\s,]+/u).map(sameWord));
+  return { args: rest, query: [query, ...words.filter(word => !has.has(sameWord(word)))].join(" ").trim() };
 }
 
 /**
@@ -672,14 +702,16 @@ export function createGlobalCatalogServe({
     if (typeof synthetic === "function" && synthetic() === true) return null;
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
-    const request = searchRequestOf(toolArgs, door);
+    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door) : null;
+    const args = category ? category.args : toolArgs;
+    const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
-    const prepared = scrubQuery(request.query);
+    const prepared = scrubQuery(category ? category.query : request.query);
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
-    if (!queryOnlySourcesAllowed(toolArgs, door)) {
-      limits = envOf()[SEARCH_LIMITS_FLAG] === "1" ? searchLimitsOf(toolArgs, door) : null;
+    if (!queryOnlySourcesAllowed(args, door)) {
+      limits = envOf()[SEARCH_LIMITS_FLAG] === "1" ? searchLimitsOf(args, door) : null;
       if (!limits) return scoped();
     }
     const asked = String(request.market || "").trim().toUpperCase();
@@ -687,9 +719,11 @@ export function createGlobalCatalogServe({
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
     if (!currency) return skip("market_unpriced");
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
+    // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
+    const own = category ? scrubQuery(request.query) : prepared;
     return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
-      ...(limits ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
-      allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
+      ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
+      choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
       max: maxItemsOf(envOf()), waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
   }
 
@@ -739,7 +773,7 @@ export function createGlobalCatalogServe({
     return Promise.race([pending, late]).finally(() => clearTimeout(timer));
   }
 
-  const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market,
+  const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
   const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
   const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);

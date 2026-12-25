@@ -1058,3 +1058,89 @@ test('how many: the same number stands in for a search of ours that ran out of t
     assert.equal(catalogItems(await view.callTool('search_catalog', nativeSearch)).length, count);
   }
 });
+
+// --- the category as words (SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS) --------------------------------------------------
+
+const inCategory = (category, { query = QUERY, ...more } = {}) => ({ query, market: 'US', category, ...more });
+const inCategories = (categories, { query = QUERY, filters = {}, ...more } = {}) => ({ catalog: { query, context: { address_country: 'US' }, filters: { categories, ...filters }, ...more } });
+const categoryEnv = (more) => withEnv({ SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1', ...more });
+
+test('category: unset, or any value but 1, a search in a category is not sent, as before', async () => {
+  for (const value of [undefined, '', '0', 'true', 'on', ' 1']) {
+    for (const [dialect, args, name] of [['mcp', inCategory('shoes'), 'category'], ['ucp', inCategories(['shoes']), 'categories']]) {
+      const answer = dialect === 'ucp' ? ucpAnswer() : nativeAnswer();
+      const { view, searchCalls, cap } = buildView({ dialect, env: withEnv({ SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS: '1', SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: value }), inner: innerSurface({ search_catalog: answer }) });
+      assert.equal(await view.callTool('search_catalog', args), answer);
+      assert.deepEqual([searchCalls.length, cap.info[0].reason, cap.info[0].narrowed_by], [0, 'scoped_search', name]);
+    }
+  }
+});
+
+test('category: its words go beside the buyer\'s, once, and our own search is asked exactly what the buyer asked', async () => {
+  for (const [category, query, sent] of [
+    ['Serums', 'hydrating', 'hydrating Serums'],
+    ['Beauty > Skincare > Serums', 'hydrating', 'hydrating Serums'], ['beauty/skincare/face_serum/', 'hydrating', 'hydrating face serum'],
+    // What the buyer said already is not said again, however it is written.
+    ['Serums', 'hydrating serum', 'hydrating serum'], ['serum', 'Hydrating SERUMS, light', 'Hydrating SERUMS, light'], ['Face Serum', 'serum for the face', 'serum for the face'],
+    ['Hair & Body', 'mild soap', 'mild soap Hair Body'], ['Gas', 'gas lamp', 'gas lamp'], ['精华', '保湿', '保湿 精华'],
+    // The category alone is something to look for.
+    ['lipstick', '', 'lipstick'],
+    ['', 'hydrating', 'hydrating'], [null, 'hydrating', 'hydrating'],
+  ]) {
+    for (const [dialect, args] of [['mcp', inCategory(category, { query })], ['ucp', inCategories([category], { query })], ['ucp', inCategories(category === '' ? [] : [category, ''], { query })]]) {
+      const frozen = deepFreeze(args);
+      const { view, surface, searchCalls, cap } = buildView({ dialect, env: categoryEnv() });
+      const out = await view.callTool('search_catalog', frozen);
+      assert.deepEqual(searchCalls.map((c) => c.query), [sent], JSON.stringify(args));
+      assert.equal(surface.seen[0].args, frozen);
+      assert.equal(catalogItems(out).length, 10);
+      assert.deepEqual([cap.info[0].reason, cap.info[0].narrowed_by], ['ok', dialect === 'ucp' ? 'categories' : 'category']);
+      assert.equal(/serum|lipstick|hydrating/i.test(JSON.stringify(cap.info)), false, 'the line names the input, never its value');
+    }
+  }
+});
+
+test('category: several, a code, a link, a sentence or no text keep the search here', async () => {
+  for (const [dialect, args] of [
+    ['ucp', inCategories(['shoes', 'boots'])], ['ucp', inCategories([{ id: 'shoes' }])], ['ucp', inCategories('hb-3-2')], ['mcp', inCategory('10042')], ['mcp', inCategory('gid://catalog/TaxonomyCategory/shoes')],
+    ['mcp', inCategory('things for a long walk outside')], ['mcp', inCategory(7)], ['mcp', inCategory({ name: 'shoes' })], ['mcp', inCategory(['shoes', 'boots'])],
+    // Everything else that keeps a search here still does.
+    ['mcp', inCategory('shoes', { merchant_id: 'm_1' })], ['mcp', inCategory('shoes', { query: `${QUERY} under $50` })], ['mcp', inCategory('shoes', { price_max: 60 })],
+    ['ucp', inCategories(['shoes'], { filters: { material: 'mesh' } })], ['ucp', inCategories(['shoes'], { signals: {} })],
+  ]) {
+    const { view, searchCalls, cap } = buildView({ dialect, env: categoryEnv() });
+    assert.equal(catalogItems(await view.callTool('search_catalog', args)).length, 0);
+    assert.deepEqual([searchCalls.length, cap.info[0].reason], [0, 'scoped_search'], JSON.stringify(args));
+  }
+  const { view, searchCalls } = buildView({ env: categoryEnv() });
+  await view.callTool('search_catalog', inCategory('shoes', { page: 2 }));
+  assert.equal(searchCalls.length, 0);
+});
+
+test('category: with a price limit both hold, and what must not leave is taken out of a category too', async () => {
+  const env = categoryEnv({ SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS: '1' });
+  for (const [dialect, args, names] of [['mcp', inCategory('Sneakers', { price_max: 61 }), 'category+price_max'], ['ucp', inCategories(['Sneakers'], { filters: { price: { max: 6100 } } }), 'categories+price']]) {
+    const { view, searchCalls, cap } = buildView({ dialect, env, search: realClient(limitProducts()).search });
+    const out = await view.callTool('search_catalog', args);
+    assert.deepEqual([searchCalls[0].query, searchCalls[0].price, cap.info[0].narrowed_by], [`${QUERY} Sneakers`, { max: 6100 }, names]);
+    assert.deepEqual(catalogItems(out).map((i) => i.title), ['Shoe one']);
+  }
+  const { view, searchCalls } = buildView({ env });
+  await view.callTool('search_catalog', inCategory('jane@example.com'));
+  assert.deepEqual(searchCalls.map((c) => c.query), [QUERY]);
+});
+
+test('category: the option is chosen by the buyer\'s words, as without a category', async () => {
+  const served = async (args, env) => {
+    const { view, searchCalls } = buildView({ env, search: realClient(tint({ Plum: 1500, Rose: 2500 }, { count: 2 })).search });
+    const items = catalogItems(await view.callTool('search_catalog', args)).map(({ observed_at: _, ...item }) => item);
+    return { items, sent: searchCalls[0].query };
+  };
+  // "Rose" as a category is no choice of the shade. An email address is taken out, and then no shade is chosen either way.
+  for (const [query, chosen, said] of [['Lip Tint Plum', true, 'Lip Tint Plum Rose'], ['Lip Tint', false, 'Lip Tint Rose'], ['Lip Tint Plum jane@example.com', false, 'Lip Tint Plum Rose']]) {
+    const plain = await served({ query, market: 'US' }, withEnv());
+    assert.equal(plain.items.length, 1);
+    assert.equal(/ProductVariant\/100\b/.test(plain.items[0].matched_shopify_variant_id), chosen, query);
+    assert.deepEqual(await served(inCategory('Rose', { query }), categoryEnv()), { items: plain.items, sent: said }, query);
+  }
+});
