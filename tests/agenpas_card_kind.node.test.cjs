@@ -200,3 +200,13 @@ test('card choice: with no saved card a new one can be asked for, and nothing el
   const unread = await send('card-choice', { new_card: true }, firstCard({}, { consent: consent('approval') }));
   assert.deepEqual([unread.status, unread.error, unread.calls], [409, 'consent_required', []]);
 });
+
+test('one window (AGENPAS_ONE_WINDOW_ENABLED): off by default and no member then; on, the page is told', () => {
+  const config = require('../src/agenpas/config');
+  assert.equal('oneWindow' in config.viewFlags(ENV), false);
+  assert.equal(config.viewFlags({ ...ENV, AGENPAS_ONE_WINDOW_ENABLED: '1' }).oneWindow, true);
+  assert.equal(config.oneWindow({ AGENPAS_ONE_WINDOW_ENABLED: '1' }), false, 'not without the page itself');
+  assert.equal('one_window' in view(first()), false);
+  const { one_window: told, ...rest } = view(first(), { oneWindow: true });
+  assert.deepEqual([told, rest], [true, view(first())]);
+});

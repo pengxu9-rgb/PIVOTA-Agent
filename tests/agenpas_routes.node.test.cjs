@@ -117,7 +117,10 @@ test('/agenpaz/opening: words only, and no Cross-Origin-Opener-Policy, which the
   assert.equal(r.headers['content-security-policy'], "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   assert.equal(r.headers['x-frame-options'], 'DENY');
   assert.equal((await request(app()).get(`/agenpas/p/${PID}`)).headers['cross-origin-opener-policy'], 'same-origin-allow-popups');
-  for (const p of ['/agenpaz/opening/x', '/agenpaz/opening.html', '/agenpas/opening']) assert.equal((await request(app()).get(p)).status, 404, p);
+  const second = await request(app()).get('/agenpaz/opening/approval');
+  assert.deepEqual([second.status, second.headers['cross-origin-opener-policy']], [200, undefined]);
+  assert.match(second.text, /Your card was added\. Getting your approval ready…/);
+  for (const p of ['/agenpaz/opening/x', '/agenpaz/opening/', '/agenpaz/opening/approval/', '/agenpaz/opening.html', '/agenpas/opening']) assert.equal((await request(app()).get(p)).status, 404, p);
   assert.equal((await request(app()).post('/agenpaz/opening')).status, 404);
 });
 

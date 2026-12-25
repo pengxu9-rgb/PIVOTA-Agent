@@ -29,6 +29,7 @@ All read per request; no restart needed.
 | `AGENPAS_EMBED_HOSTED_PAGES` | off | Off: hosted pages open in a popup or a new tab. On: the page frames them (see below). |
 | `AGENPAS_COLLECT_SHIPPING` | off | Inside `AGENPAS_ENABLED`. On: when the purchase lacks a shipping address or email, the page asks for it (see "Shipping address"). Off: the page says "Go back to the chat to add your address", and the write route does not exist. |
 | `AGENPAS_CARD_PICKER_ENABLED` | off | Inside `AGENPAS_ENABLED`, and only while `AGENPAS_CONSENT_ENABLED` is on too (the approval terms come first; without them every waiting order would read "not available"). On: while the backend says an A2A purchase waits for the buyer's card (its `card_choice`, behind the backend's flag of the same name), the page shows the card it will pay with, lets the buyer pick another saved card and confirms it on Approve (see "Card choice"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. Turn it on together with the backend's flag on `web`, before the backend's worker. |
+| `AGENPAS_ONE_WINDOW_ENABLED` | off | On a computer, on: the card page's window goes by itself once the card is in, or takes the approval page that follows it (see "Hosted pages cannot be framed"). Off: as before, and the view has exactly its old members. Phones are the same either way. No order with any other switch. |
 | `AGENPAS_BROWSER_MEMORY_ENABLED` | off | Only while `AGENPAS_CARD_PICKER_ENABLED` is in effect, and only where the backend offers it (its flag of the same name; turn that one on first). On: the card step can remember the buyer's browser, so a card added through one assistant is there for the next (see "The remembered browser"). Off: no notice, no cookie, the consent body is as before; saved cards of a purchase already made for a browser still show only there. |
 | `AGENPAS_SHIP_TO_ENABLED` | off | Inside `AGENPAS_ENABLED`. On: an A2A purchase's name and shipping address (the backend's `ship_to`, behind its flag of the same name) are shown wherever the buyer accepts the approval's terms or approves, and without them that step offers nothing (see "Ship to"). Off: the view has exactly its old members, whatever the backend sends. Turn the backend's flag on FIRST and this one off first: on alone, every A2A approval is blocked. |
 | `AGENPAS_DELIVERY_CHANGE_ENABLED` | off | Only while `AGENPAS_SHIP_TO_ENABLED` and `AGENPAS_CARD_PICKER_ENABLED` are in effect. On: the buyer's email is shown with the address, and while the backend says they may still be corrected (its `can_change_ship_to`, behind its flag of the same name) the card choice has "Change" beside them (see "Ship to"). Off: the write route does not exist (the host guard refuses it) and the view has exactly its old members. **Turn the backend's on only while every gateway instance is one that has this flag**: from then on it refuses an approval that does not name the details the buyer saw, and an older gateway names none. Turn it off there before the gateway is rolled back to an older version. |
@@ -770,8 +771,8 @@ The payment partner's card page and approval page send `frame-ancestors 'none'` 
 So they open:
 
 - desktop (fine pointer, wide window): a popup, opened with a small page of ours (`GET /agenpaz/opening`, "Getting the secure page
-  ready…"), then navigated, so our page can notice it close. If the popup is blocked, this tab navigates there and the buyer comes back to the link. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN;
-  nothing is loaded into one twice. It is opened FROM AN EMPTY, HIDDEN FRAME of our page, which is then its `opener`: the page in it
+  ready…"), then navigated, so our page can notice it close. If the popup is blocked, this tab navigates there and the buyer comes back to the link. EVERY PARTNER PAGE GETS A WINDOW OF ITS OWN
+  (but for "One window" below). It is opened FROM AN EMPTY, HIDDEN FRAME of our page, which is then its `opener`: the page in it
   can move or close neither our tab nor the frame (Chrome and Safari's engine refuse it), while ours can find the window by its name, bring
   it forward and close it. With the opener cut instead, ours can do none of that (loading another page into it throws, `close()` and
   `focus()` do nothing); that is still what happens where a browser opens nothing from the frame. All measured 2026-12-24, not in Firefox. The small page is the one page of ours without a `Cross-Origin-Opener-Policy`, on purpose:
@@ -783,7 +784,17 @@ So they open:
   never on a screen that does not say the step moved on ("not available right now"). Not the card page
   that takes only one kind of card (`card_page_network`): it sets up the card's passkey too, and nobody has shown yet that the card
   never counts as added before the buyer has finished there. While the purchase goes on, that window is not closed until
-  the buyer presses the next step here;
+  the buyer presses the next step here (with the switch below off).
+  **One window (`AGENPAS_ONE_WINDOW_ENABLED`; the view's `one_window`).** A real buyer had to close two windows by hand (2026-12-25): the
+  card page's lay over our page after the card was added. On, once the purchase has moved on from the card step (the partner counts
+  the card as added, after its code and passkey: two real Mastercards that day), and 3 s later for a page that sets up the passkey:
+  - a buyer who approved with the press that asked for the new card ("Agree and approve $X") sees the approval page follow in the SAME
+    window, over `GET /agenpaz/opening/approval`, with no press. Only what that press approved: at most its amount, in its currency, to
+    the address it was beside, and no terms left to accept. Anything else closes the window, and our page asks with its button;
+  - a buyer who still has to approve (a first purchase whose price was not known yet) finds the window gone and our page in front.
+  The approval's window closes when the order is being placed, as ever. A window is never touched while its card is not in, and no
+  card page is loaded twice. A buyer who goes back to their saved cards meanwhile has not added it: that window is treated as with the
+  switch off;
 - mobile and in-app webviews: a plain `target="_blank" rel="noopener noreferrer"` link (a webview that ignores
   `_blank` navigates in place; coming back reloads the page, which resumes from the purchase's current state).
 
