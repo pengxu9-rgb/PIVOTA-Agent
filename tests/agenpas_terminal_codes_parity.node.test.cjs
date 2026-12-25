@@ -56,6 +56,7 @@ const COPY = Object.freeze({
   not_asked: { kind: 'not_submitted', title: "This purchase didn't go through", message: "The store's checkout couldn't be completed, so we did not ask for the order to be placed.", retry_hint: false, outcome_unknown: false },
   post_checkout_failed: { kind: 'failed', title: "This purchase didn't complete", message: 'Go back to the chat for the latest on this purchase.', retry_hint: false, outcome_unknown: false },
   payment_declined: { kind: 'payment_declined', title: 'Your payment was declined', message: "The payment was declined, so the order wasn't placed and you weren't charged. You can start again from the chat.", retry_hint: true, outcome_unknown: false },
+  payment_not_accepted: { kind: 'payment_not_accepted', title: "Your payment didn't go through", message: "The store didn't accept the payment, so no order was placed. You can start again from the chat, with this card or another one.", retry_hint: true, outcome_unknown: false },
   order_refunded: { kind: 'order_refunded', title: 'The store cancelled or refunded this order', message: 'The store confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go back to the chat for other options.', retry_hint: false, outcome_unknown: false },
   market_closed: { kind: 'market_closed', title: "This purchase can't be completed", message: "We can't deliver this order to your country right now, so it has ended. Nothing was ordered and nothing was charged.", retry_hint: false, outcome_unknown: false },
   duplicate: { kind: 'not_submitted', title: 'You may already have an order for this item', message: 'Another purchase of this item may already have gone through, so this one was closed and nothing was sent to the store for it. See the chat for the other one.', retry_hint: false, outcome_unknown: false },
@@ -107,6 +108,8 @@ const PINNED = [
   ['a2a', 'failed', 'vic_checkout_failed', 'post_checkout_failed'],
   // The operator's close-declined (a literal in db/a2a_rail_ledger.py's fenced write, not a worker code).
   ['a2a', 'failed', 'operator_confirmed_declined', 'payment_declined'],
+  // The same decline ended by the worker itself. Listed before the backend change that writes it is merged: not in the mirror yet.
+  ['a2a', 'failed', 'checkout_payment_declined', 'payment_not_accepted'],
   // ... and its finish-refunded. Listed before the backend change that writes it is merged: not in the mirror yet.
   ['a2a', 'failed', 'operator_confirmed_refunded', 'order_refunded'],
   ['reap', 'failed', 'attempts_exhausted', 'not_started'],

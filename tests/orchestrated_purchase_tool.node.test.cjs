@@ -574,6 +574,19 @@ test('a catalog item: a reason we do not know, or none, is the plain refusal as 
   }
 });
 
+test('a catalog item whose shop names another main address: the plain refusal, since the agent sent no link', async () => {
+  const refusal = async (main_host) => {
+    const backend = fakeBackend();
+    const body = houseError('seller_identity_unverified', 409);
+    if (main_host) body.detail.main_host = body.error.details.main_host = main_host;
+    backend.state.post = { status: 409, body };
+    return (await withEnv(ON, async () => call(await build({ backend }), args()))).err;
+  };
+  const plain = await refusal();
+  assert.equal(plain.detail.refusal_code, 'seller_identity_unverified');
+  assert.deepEqual(await refusal('checkout.shop.example'), plain);
+});
+
 test('a catalog item: our own limit on store checks says how long to wait, and is no unknown outcome', async () => {
   const backend = fakeBackend();
   backend.state.post = { status: 429, body: { error: 'store_check_rate_limited', retry_after_seconds: 20 } };

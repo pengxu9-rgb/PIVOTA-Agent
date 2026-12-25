@@ -247,12 +247,13 @@ test('get_product routes a legacy id to the seed lane only with the shared selle
   assert.equal(routesToLegacySeedLane(SHARED, 'sig_00000000000000000000000000000001'), false);
 });
 
-test('each served row gets a decision: rekey (carries a sig), probe (ask the seed lane), or untouched', () => {
+test('each served row gets a decision: rekey (carries a sig), probe (ask the seed lane), name (ask for its catalog id), or untouched', () => {
   assert.equal(legacyRowDecision(WITH_SIG), 'rekey');
   assert.equal(legacyRowDecision(ROUTED), 'probe');
   assert.equal(legacyRowDecision(DEAD), 'probe');
   assert.equal(legacyRowDecision({ merchantId: SHARED, productId: DEAD.product_id }), 'probe', 'camelCase aliases');
-  for (const row of [SIG_ROW, OBSERVED_LEGACY, EXT_ID, EXT_COLON, CONNECTED, null, [ROUTED]]) {
+  assert.deepEqual([EXT_ID, EXT_COLON].map(legacyRowDecision), ['name', 'name']);
+  for (const row of [SIG_ROW, OBSERVED_LEGACY, CONNECTED, null, [ROUTED]]) {
     assert.equal(legacyRowDecision(row), null, JSON.stringify(row));
   }
 });
@@ -264,7 +265,7 @@ test('sync projection: the sig is advertised, a kept legacy row gains a link, no
   assert.equal(JSON.stringify(body), before, 'the input is not mutated');
   assert.equal(r.rekeyedCount, 1);
   assert.equal(r.linkedCount, 1);
-  assert.deepEqual(r.probeIds, [LEGACY_OPEN, DEAD.product_id]);
+  assert.deepEqual(r.probeIds, [LEGACY_OPEN, DEAD.product_id, EXT_ID.product_id]);
   const ids = r.body.products.map((p) => p.product_id);
   assert.deepEqual(ids, [SIG_ROW.product_id, LEGACY_OPEN, WITH_SIG.pivota_signature_id, DEAD.product_id, OBSERVED_LEGACY.product_id, EXT_ID.product_id, CONNECTED.product_id]);
   const rekeyed = r.body.products[2];
@@ -324,6 +325,29 @@ test('a row whose seed belongs to a catalog product is served under that product
   }
 });
 
+test('any other id under the shared seller is asked about too: renamed to its catalog product, never dropped', async () => {
+  const row = (id, extra = {}) => ({ id, product_id: id, merchant_id: SHARED, title: `row ${id}`, ...extra });
+  const named = row('ext_aaaa0001');
+  const twin = row('shop_us_0123456789abcdef');
+  const alone = row('ext_aaaa0002');
+  const unknown = row('ext_aaaa0003');
+  const untouched = [row('ext_aaaa0001', { merchant_id: 'merch_obs_brand' }), row('sig_own'), row('ext_aaaa0004', { pivota_signature_id: 'sig_carried' }), row('')];
+  assert.deepEqual([named, twin, alone, unknown, ...untouched].map(legacyRowDecision), ['name', 'name', 'name', 'name', null, null, null, null]);
+
+  const asked = [];
+  const noActiveSeeds = async (ids) => {
+    asked.push(ids);
+    return new Map([[named.id, 'sig_catalog1'], [twin.id, 'sig_catalog1'], [alone.id, true], [DEAD.product_id, true]]);
+  };
+  const body = { total: 9, products: [named, twin, alone, unknown, DEAD, ...untouched] };
+  assert.deepEqual(projectLegacySeedRows(body).probeIds, [named.id, twin.id, alone.id, unknown.id, DEAD.product_id]);
+  const r = await dropUnopenableLegacySeedRows(body, { noActiveSeeds, env: {}, cache: null, backoff: createLegacySeedProbeBackoff() });
+  assert.deepEqual(asked, [[named.id, twin.id, alone.id, unknown.id, DEAD.product_id]], 'one question for the whole page');
+  assert.deepEqual(r.body.products.map((p) => p.product_id), ['sig_catalog1', alone.id, unknown.id, ...untouched.map((p) => p.product_id)]);
+  assert.deepEqual([r.body.products[0].external_product_id, r.body.products[0].pivota_signature_id, r.body.products[0].merchant_id], [named.id, 'sig_catalog1', SHARED]);
+  assert.deepEqual([r.rekeyedCount, r.dedupedCount, r.droppedIds, r.failedOpenCount, r.body.total], [1, 1, [DEAD.product_id], 1, 7]);
+});
+
 test('async drop fails OPEN: a probe that throws, times out or is missing keeps the row', async () => {
   const body = { products: [DEAD] };
   const thrown = await dropUnopenableLegacySeedRows(body, { noActiveSeed: async () => { throw new Error('db down'); }, env: {} });
@@ -361,7 +385,7 @@ test('G-1: the invoke egress projects search ops only, and finalize is null unle
     assert.equal(projectInvokeResponse(body, { operation }), body, String(operation));
     assert.equal(finalizeInvokeSearchBody(body, { operation }, { noActiveSeed: answers([DEAD.product_id]) }), null, String(operation));
   }
-  assert.equal(finalizeInvokeSearchBody({ products: [EXT_ID, WITH_SIG] }, { operation: 'find_products_multi' }, { noActiveSeed: answers([]) }), null, 'no legacy row to ask about: sent synchronously');
+  assert.equal(finalizeInvokeSearchBody({ products: [SIG_ROW, CONNECTED, WITH_SIG] }, { operation: 'find_products_multi' }, { noActiveSeed: answers([]) }), null, 'no row to ask about: sent synchronously');
 });
 
 function fakeRes() {

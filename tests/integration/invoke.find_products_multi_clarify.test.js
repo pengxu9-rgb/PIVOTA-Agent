@@ -253,6 +253,8 @@ describe('/agent/shop/v1/invoke find_products_multi clarify', () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql, params = []) => {
         const text = String(sql || '');
+        // The page's one question about catalog ids (src/services/legacySeedIdServability.js) is no recall read.
+        if (text.includes('AS req(id)')) return { rows: [] };
         if (text.includes('FROM external_product_seeds') && !text.includes('FROM external_product_seeds eps')) {
           seedQueryParams.push(params);
           return {
@@ -512,6 +514,8 @@ describe('/agent/shop/v1/invoke find_products_multi clarify', () => {
     jest.doMock('../../src/db', () => ({
       query: async (sql, params = []) => {
         const text = String(sql || '');
+        // The page's one question about catalog ids (src/services/legacySeedIdServability.js) is no recall read.
+        if (text.includes('AS req(id)')) return { rows: [] };
         if (text.includes('FROM external_product_seeds') && !text.includes('FROM external_product_seeds eps')) {
           const base = {
             market: 'US',

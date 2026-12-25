@@ -102,7 +102,24 @@ const PATHS = [
   '/agenpas/assets/app.css',
   '/agenpas/dev/start',
   '/agenpas/anything',
+  '/agenpaz/opening',
 ];
+
+// ---- what a window shows before the partner's page ----------------------------------------------------------------
+
+test('/agenpaz/opening: words only, and no Cross-Origin-Opener-Policy, which the checkout page does send', async () => {
+  const r = await request(app()).get('/agenpaz/opening');
+  assert.equal(r.status, 200);
+  assert.match(r.headers['content-type'], /^text\/html/);
+  assert.match(r.text, /Getting the secure page ready…/);
+  assert.equal(/<script|<link|href=|src=|ap_/.test(r.text), false);
+  assert.equal(r.headers['cross-origin-opener-policy'], undefined, 'or Safari cuts the window off from the page that opened it');
+  assert.equal(r.headers['content-security-policy'], "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  assert.equal(r.headers['x-frame-options'], 'DENY');
+  assert.equal((await request(app()).get(`/agenpas/p/${PID}`)).headers['cross-origin-opener-policy'], 'same-origin-allow-popups');
+  for (const p of ['/agenpaz/opening/x', '/agenpaz/opening.html', '/agenpas/opening']) assert.equal((await request(app()).get(p)).status, 404, p);
+  assert.equal((await request(app()).post('/agenpaz/opening')).status, 404);
+});
 
 // ---- the gate --------------------------------------------------------------------------------------------------
 

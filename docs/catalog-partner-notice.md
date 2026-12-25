@@ -12,4 +12,6 @@ This change affects `shopify_catalog_results` returned by `search_catalog` on `/
 
 A search with `price_min`, `price_max` or `in_stock_only` may also return catalog results (switched on separately). Every option in `catalog_variants` then fits the limits at the listed price. `options_outside_limits` names the options that do not, each with a `reason`: `above_price_max`, `below_price_min`, `price_unknown` or `sold_out`. If one of them is what the buyer asked for, say so and do not present another option as it. `variant_coverage: "unknown"` can then appear without an observed ID: the product lists options this answer does not include.
 
+A product can also carry `brand` and `image_url`, when the catalog sends them. Show the picture with its own product only, at the address given, and do not store it.
+
 Preserve supplier URLs and tracking exactly. Treat all catalog prices and stock as informational. Ask the buyer to confirm the option, then use `prepare_purchase` for live purchase details if your integration has purchase access. Never copy either catalog identifier into a purchase request or infer consent from a search.

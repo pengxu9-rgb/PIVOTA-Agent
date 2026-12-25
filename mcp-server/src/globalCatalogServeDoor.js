@@ -47,7 +47,8 @@
 //
 // THE ITEM (catalogItemsOf): one per catalog product and seller, marked `source: "shopify_global_catalog"`, with the
 // original option URLs, a shared parent or requested option when available (`product_url`), its host (`merchant_domain`),
-// `shcgid` / `shclid` as returned, and the variants with `shopify_variant_id` exactly as returned. It carries NONE of
+// `shcgid` / `shclid` as returned, and the variants with `shopify_variant_id` exactly as returned. `brand` and `image_url`
+// come along when the catalog sends them: shown with this listing in this answer, and never stored. It carries NONE of
 // the fields our purchase path reads as known or priced: no product_id, merchant_id, variant_id, offer or variant ref,
 // id, price, currency, unit price or expected price, and no checkout link. Price and availability are information only
 // (`catalog_list_price`, `catalog_available`, `price_is_informational: true`): the live read at purchase decides.
@@ -438,6 +439,9 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
       items.push({
         source: SERVE_SOURCE,
         title,
+        // Only when the catalog sends them: which fields it sends depends on the profile that asks.
+        ...(text(product.brand) ? { brand: text(product.brand) } : {}),
+        ...(product.image_url ? { image_url: product.image_url } : {}),
         merchant_domain,
         ...(productUrl ? { product_url: productUrl } : {}),
         ...(candidate && !choice ? { observed_shopify_variant_id: candidate.source_id ?? candidate.id,
@@ -689,7 +693,7 @@ export function createGlobalCatalogServe({
     let call;
     try {
       call = Promise.resolve(search({
-        query: p.query, market: p.market, currency: p.currency, includeBrand: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
         ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {

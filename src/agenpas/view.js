@@ -466,6 +466,16 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // A2A, after the confirm: the store did not take the payment, and the provider says that no order went through
+    // (pivota-backend a2a_rail_worker.py `_ends_as_declined`: the system ended it, no person checked it). It says that no
+    // order was placed, and nothing about charges: a bank may show a pending amount for some days.
+    kind: 'payment_not_accepted',
+    codes: ['checkout_payment_declined'],
+    title: "Your payment didn't go through",
+    message: "The store didn't accept the payment, so no order was placed. You can start again from the chat, with this card or another one.",
+    retry_hint: true,
+  },
+  {
     kind: 'approval_timed_out',
     // `buyer_action_expired`: the approval page lapsed before the buyer approved (the paid step mints a token; nothing
     // is charged), e.g. `paid_sent:2:<variant>:buyer_action_expired`.
@@ -1544,6 +1554,11 @@ function buildView(body, {
   // The card page before this one ended without a card (a passkey not completed, say): the page says so and offers another.
   if (screen === 'add_card' && action && action.kind === 'card_binding' && detail.card_step_reason === 'card_not_added') {
     view.card_retry = true;
+  }
+  // Too late to start this approval, and the purchase has not ended (`approval_link_closed`, the same file): a Mastercard's waits
+  // on for one that was started in time, any purchase for a moment. The page says so, instead of getting a page ready that never comes.
+  if (screen === 'approve' && !action && rail === 'a2a' && isPlainObject(detail.approval_link_closed)) {
+    view.approval_closed = { ends_at: isoOrNull(detail.approval_link_closed.ends_at, nowMs).iso };
   }
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
   if (consentEnabled) view.consent = consent;
