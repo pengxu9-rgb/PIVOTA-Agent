@@ -22,6 +22,7 @@ const { storedFoldVerified } = require('./storedNameNormProbe');
 const { carriedWords, singular } = require('./searchNameWordsFirst');
 const { readLeftOut } = require('./searchLeftOut');
 const { createTtlCache } = require('./merchantPurchasabilityClient');
+const { requestedProductMode } = require('./requestedProduct');
 
 const FLAG = 'SEARCH_NAMED_KIND';
 const namedKindEnabled = (env = process.env) => String(env[FLAG] || '').trim() === '1';
@@ -173,6 +174,8 @@ async function findNamedKind({ queryText, contract, query, beautyWords = true } 
   const first = parts.map((part) => pairs.filter((found) => part.pairs.includes(found.phrase)).at(-1)).find(Boolean);
   if (!best && refused) best = first || (beautyWords && parts.length === 1 && parts[0].singles.length === 1 && alone?.[0]);
   if (!best) return null;
+  // Many names carry "green tea" and none ends with it: it says what is in them, not what they are.
+  if (!known && requestedProductMode() === 'strict' && best.n >= 5 && best.ends < 0.1 && !isKind(best)) return null;
   const sure = isKind(best) && best.known >= best.n * 0.3;
   const filed = sure ? best.path : null;
   // "Cuticle oil" has no word of beauty either, but it is the whole search, and what is named so is filed under beauty if anywhere.

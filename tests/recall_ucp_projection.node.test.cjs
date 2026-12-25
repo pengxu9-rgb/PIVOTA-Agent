@@ -126,6 +126,14 @@ test('only the authenticated loopback can claim or defer a listed search, once',
     await doors.app._debug.__agentCheckoutStrict.runInInvokeAuthContextForTest(ctx, async () => {
       const page = { products: [fixture] };
       assert.strictEqual(await doors.app._debug.maybeOverlayLiveSearchPrice(page, { market: 'US' }), page);
+      // Not read yet, so not withheld either: the read of the shortlist needs each card's currency.
+      const stored = { products: [{ ...fixture, price_source: 'catalog_offer', [Symbol.for('pivota.search.priceReadAt')]: null }] };
+      process.env.SEARCH_OLD_PRICE_WITHHOLD = 'on';
+      try {
+        assert.strictEqual(await doors.app._debug.maybeOverlayLiveSearchPrice(stored, { market: 'US' }), stored);
+      } finally {
+        delete process.env.SEARCH_OLD_PRICE_WITHHOLD;
+      }
       const constrained = await doors.app._debug.maybeOverlayLiveSearchPrice(page, { market: 'US', price_max: 12 });
       assert.equal(constrained.metadata.live_merchant_price.skipped_reason, 'budget_constraint');
     });
