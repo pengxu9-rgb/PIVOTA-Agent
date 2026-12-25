@@ -41,7 +41,8 @@
 //     (timedOut) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
 //     No item, or not in yet: the original error, at the same moment. Every other error is untouched;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
-//     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
+//     top-level `shopify_catalog_note` (HOW_TO_BUY; with SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE=1, default unset, and
+//     products of ours beside them, BOTH_LISTS stands before it). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
 //     nothing new. A product page our own rows already name is dropped (host and path, see pageKeyOf); at most
 //     SERVE_MAX_ITEMS, or SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS (default unset); an answer that is not a successful
@@ -111,6 +112,9 @@ export const HOW_TO_BUY = "Shopify Global Catalog results are informational. Thi
   + OPTION_FIELDS;
 export const LEFT_OUT = "options_outside_limits names options that do not fit the price or stock asked for, with the reason. "
   + "Tell the buyer when one of them is what they asked for. Do not present another option as it.";
+export const BOTH_LISTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE";
+export const BOTH_LISTS = `products and ${CATALOG_RESULTS_FIELD} answer the same search. Choose by how well a product fits the buyer's words, `
+  + "not by the list it comes from.";
 export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 export const OWN_SEARCH_UNFINISHED = `Our own catalog could not finish this search, so its products are missing here. That does not mean it has none. `
   + `Try the same search again shortly. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
@@ -576,7 +580,7 @@ function besideItems(value) {
  * they are instead, and our beauty search's plain miss is no longer marked failed. Its question to the buyer stays.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
-export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS } = {}) {
+export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS, bothLists = false } = {}) {
   const listed = takesCatalogItems(value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
@@ -597,7 +601,8 @@ export function withCatalogItems(value, items, { deferDedupe = false, max = SERV
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  const note = kept.some(item => item?.options_outside_limits) ? `${HOW_TO_BUY} ${LEFT_OUT}` : HOW_TO_BUY;
+  const note = [bothLists && value.products.length ? BOTH_LISTS : "", HOW_TO_BUY, kept.some(item => item?.options_outside_limits) ? LEFT_OUT : ""]
+    .filter(Boolean).join(" ");
   return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: note },
     appended: kept.length, duplicates, listed };
 }
@@ -808,7 +813,7 @@ export function createGlobalCatalogServe({
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
-      const merged = withCatalogItems(value, items, { ...options, max: p.max });
+      const merged = withCatalogItems(value, items, { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" });
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,

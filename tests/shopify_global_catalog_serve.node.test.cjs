@@ -1144,3 +1144,25 @@ test('category: the option is chosen by the buyer\'s words, as without a categor
     assert.deepEqual(await served(inCategory('Rose', { query }), categoryEnv()), { items: plain.items, sent: said }, query);
   }
 });
+
+// --- the word about both lists (SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE) ----------------------------------------------
+
+test('both lists: the note says how to choose between them, only when both have products and the setting is 1', async () => {
+  const said = 'products and shopify_catalog_results answer the same search. Choose by how well a product fits the buyer\'s words, not by the list it comes from.';
+  const empty = deepFreeze({ status: 'success', products: [], total: 0 });
+  for (const value of [undefined, '', '0', 'true', '1']) {
+    for (const [dialect, args, inner, products] of [['mcp', nativeSearch, nativeAnswer(), 1], ['ucp', ucpSearch, ucpAnswer(), 1], ['mcp', nativeSearch, empty, 0]]) {
+      const { view } = buildView({ dialect, env: withEnv({ SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: value }), inner: innerSurface({ search_catalog: inner }) });
+      const out = await view.callTool('search_catalog', args);
+      assert.equal(out.products.length, products);
+      assert.equal(out.shopify_catalog_note, value === '1' && products ? `${said} ${serveMod.HOW_TO_BUY}` : serveMod.HOW_TO_BUY, `${value} ${dialect} ${products}`);
+    }
+  }
+  // What the note says about options left out stays at its end.
+  const { view } = buildView({ env: withEnv({ SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1', SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS: '1' }), search: realClient(limitProducts()).search });
+  const out = await view.callTool('search_catalog', { ...nativeSearch, price_max: 61 });
+  assert.equal(out.shopify_catalog_note, `${said} ${serveMod.HOW_TO_BUY} ${serveMod.LEFT_OUT}`);
+  // Nothing from Shopify: no note.
+  const none = buildView({ env: withEnv({ SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1' }), search: async () => [] });
+  assert.equal('shopify_catalog_note' in await none.view.callTool('search_catalog', nativeSearch), false);
+});
