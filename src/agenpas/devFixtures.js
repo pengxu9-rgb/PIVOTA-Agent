@@ -46,6 +46,9 @@ const SCENARIOS = Object.freeze({
   // A buyer with no card yet who approves while adding one (the backend's `first_card`): with the kinds, and with one page for all.
   first_card: { id: 'ap_000000000000000000000016' },
   first_card_one_page: { id: 'ap_000000000000000000000017' },
+  // A card that is never added, whatever the partner's page said: the buyer asks for another page (the backend's `card_page_again`).
+  // The card comes in 20 s after the second of those pages is there.
+  card_stuck: { id: 'ap_000000000000000000000018' },
 });
 
 // shop_pay: when each link tapped Pay (dev memory only).
@@ -70,6 +73,9 @@ const FIXTURE_CARDS = Object.freeze([
   Object.freeze({ id: 'fixture_card_newest', network: 'visa', last4: '4242', added_at: '2026-11-20T00:00:00Z' }),
   Object.freeze({ id: 'fixture_card_older', network: 'visa', last4: '1881', added_at: '2026-10-02T00:00:00Z' }),
 ]);
+// card_stuck: when each link asked for another card page (dev memory only), and how long that page takes to be there.
+const cardPagesAsked = new Map();
+const FIXTURE_CARD_PAGE_SECONDS = 4;
 // card_choice: how often each link went back from "Add a new card" to the saved cards, and when last (dev memory only).
 const wentBack = new Map();
 const FIXTURE_NEW_CARDS_MAX = 3;
@@ -250,6 +256,18 @@ function fixturePurchase(claims, { now, accepted } = {}) {
         return body;
       }
       return base(id, state);
+    }
+    case 'card_stuck': {
+      const asked = cardPagesAsked.get(addressKey(claims)) || [];
+      const since = asked.length ? nowMs / 1000 - asked[asked.length - 1] : Infinity;
+      if (asked.length === 2 && since >= FIXTURE_CARD_PAGE_SECONDS + 20) return base(id, 'locking');
+      const waits = since < FIXTURE_CARD_PAGE_SECONDS;
+      const number = waits ? asked.length - 1 : asked.length;
+      const body = base(id, 'needs_payment_method', { next_action: action('card_binding', claims.iat),
+        card_page_again: { number, again: waits ? 'asked' : number < 2 ? 'yes' : 'no' } });
+      if (number) body.next_action = { ...body.next_action, url: `${body.next_action.url}${body.next_action.url.includes('?') ? '&' : '?'}again=${number}` };
+      if (number && !waits) body.detail.card_step_reason = 'card_not_added';
+      return body;
     }
     case 'card_retry':
     case 'card_again': {
@@ -439,6 +457,18 @@ function createFixtures({ now } = {}) {
           ...(address.region ? { region: address.region } : {}), ...(address.postalCode ? { postal_code: address.postalCode } : {}), country: address.country,
         } });
         return { kind: 'accepted', purchase: withShipTo(claims, purchase) };
+      },
+      // Same answers as the backend's: a page that has a later one already gets what is there now.
+      async askCardPage(claims, number) {
+        const read = () => fixturePurchase(claims, { now: clock(), accepted: acceptedFor(claims) });
+        const purchase = read();
+        const offer = purchase && purchase.card_page_again;
+        if (!offer || number > offer.number || (number === offer.number && offer.again === 'no')) return { kind: 'closed', code: 'card_page_closed' };
+        if (number === offer.number && offer.again === 'yes') {
+          const key = addressKey(claims);
+          cardPagesAsked.set(key, [...(cardPagesAsked.get(key) || []), clock() / 1000]);
+        }
+        return { kind: 'accepted', purchase: read() };
       },
       // Same answers as the backend's address write: the same address again is fine, another one is a 409.
       async submitShippingAddress(claims, address) {

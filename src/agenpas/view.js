@@ -511,6 +511,15 @@ const REASON_GROUPS = [
     retry_hint: true,
   },
   {
+    // The time on the provider's card page ran out without a card (pivota-backend db/a2a_rail_ledger.py, the sweep). It may have
+    // told the buyer why; nothing told us.
+    kind: 'card_not_added',
+    codes: ['card_page_expired'],
+    title: "Your card wasn't added",
+    message: "No order was placed and you weren't charged. Start again from the chat, with this card or another one.",
+    retry_hint: true,
+  },
+  {
     kind: 'price_changed',
     codes: ['price_changed', 'vic_quote_price_changed', 'vic_quote_mismatch', 'row_price_stale'],
     title: 'The price changed',
@@ -957,6 +966,15 @@ function paymentCardFor(raw, screen) {
 const CARD_HANDLE_RE = /^[0-9a-f]{24}$/;
 const CARD_CHOICE_MAX = 10;
 const CARD_ADDED_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T ]|$)/;
+
+/** How many more card pages one purchase opens at most (pivota-backend a2a_rail_worker.py CARD_PAGE_RETRIES). */
+const CARD_PAGES_AGAIN_MAX = 2;
+
+/** `card_page_again`: whether the buyer may ask for another card page than the one they are on, and which one that is. Or null. */
+function cardPageAgainFor(raw) {
+  if (!isPlainObject(raw) || !Number.isInteger(raw.number) || raw.number < 0 || raw.number > CARD_PAGES_AGAIN_MAX) return null;
+  return ['yes', 'asked', 'no'].includes(raw.again) ? { number: raw.number, again: raw.again } : null;
+}
 
 function cardChoiceFor(raw, nowMs) {
   if (!isPlainObject(raw) || !Array.isArray(raw.cards)) return null;
@@ -1561,6 +1579,14 @@ function buildView(body, {
   if (screen === 'approve' && !action && rail === 'a2a' && isPlainObject(detail.approval_link_closed)) {
     view.approval_closed = { ends_at: isoOrNull(detail.approval_link_closed.ends_at, nowMs).iso };
   }
+  // The buyer may say that their card was not added (`card_page_again`, beside the backend's view while its switch is on): only on
+  // the step that waits on the card page. Once they have said it, that page is over: its address goes, until the next one is there.
+  const pageAgain = screen === 'add_card' && action && action.kind === 'card_binding' && rail === 'a2a'
+    ? cardPageAgainFor(src.card_page_again) : null;
+  if (pageAgain) {
+    view.card_page_again = pageAgain;
+    if (pageAgain.again === 'asked') view.action = null;
+  }
   // How the page treats the partner's window (config.js, AGENPAS_ONE_WINDOW_ENABLED). Otherwise no member at all.
   if (oneWindow) view.one_window = true;
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
@@ -1645,6 +1671,7 @@ function shippingConsentPending(body, opts = {}) {
 
 module.exports = {
   SHIP_TO_FIELDS,
+  CARD_PAGES_AGAIN_MAX,
   ACTION_KIND_FOR_STATE,
   CONSENT_STEP_FOR_STATE,
   KNOWN_STATES,

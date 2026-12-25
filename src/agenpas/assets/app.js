@@ -107,6 +107,11 @@
     windowGone: false,
     backAt: 0,
     waitingLine: null,
+    // "Add card again" (below): when the buyer first came back from the card page they were sent to; the press on its way.
+    cardBackAt: 0,
+    againBusy: false,
+    againRetries: 0,
+    againMessage: null,
     openedBefore: readOpened(),
     // The kind of card picked on the card step (no saved card), as in the list: 'new:<network>'.
     kindDraft: null,
@@ -479,7 +484,7 @@
         append(card, el('p', 'assure', "This is the most you're approving, including an allowance for shipping and tax. "
           + "The store's final total may be lower."));
       }
-    } else if (view.screen !== 'approve') {
+    } else if (view.screen !== 'approve' && view.screen !== 'add_card') { // the card step says one thing: where the card goes
       append(card, el('p', 'assure', storeQuoted(view)
         ? "You'll see the full total before you approve." : "You'll see the most you're approving before you approve."));
     }
@@ -614,6 +619,8 @@
     ui.openedAt = Date.now();
     ui.windowGone = false;
     ui.backAt = 0;
+    ui.cardBackAt = 0;
+    ui.againMessage = null;
     try { window.sessionStorage.setItem(OPENED_KEY, pageMark(action) + ' ' + ui.openedAt); } catch (e) { /* storage blocked: this page's life only */ }
   }
 
@@ -627,6 +634,7 @@
     if (!ui.waitingKind || (how !== 'said' && ui.popup && !windowClosed(ui.popup)) || (!how && ui.windowGone)) return;
     if (how === 'closed' && document.visibilityState === 'visible') ui.windowGone = true;
     ui.backAt = Date.now();
+    backFromCard();
     tellWaiting();
   }
 
@@ -638,6 +646,7 @@
       ui.waitingKind = view.action.kind;
       ui.openedAt = Number(kept[2] || 0);
       ui.backAt = Date.now();
+      backFromCard();
     }
     ui.openedBefore = '';
   }
@@ -649,19 +658,28 @@
   /** The secure page is open, or was: `opts.waiting`, or `opts.checking` while the buyer has just come back from it. And `opts.help`. */
   function secureBlock(view, opts) {
     var ends = [view.action.expires_at, view.link_expires_at].map(Date.parse).filter(isFinite);
+    var late = cardIsLate(view);
+    if (view.card_page_again && view.card_page_again.again === 'yes' && !late) opts = cardHelp(opts);
     var line = ui.waitingLine = { node: el('p', 'waiting-text'), help: opts.help ? el('p', 'fine waiting-help') : null, says: opts,
-      until: Math.min.apply(null, ends) };
+      until: Math.min.apply(null, ends), late: late };
     line.node.setAttribute('role', 'status');
-    tellWaiting();
+    tellWaiting(true);
     return [append(el('div', 'waiting'), spinner(), line.node), line.help];
   }
 
-  function tellWaiting() {
+  function tellWaiting(drawing) {
     var line = ui.waitingLine;
     if (!line) return;
-    var checks = within(CHECKING_FOR_MS, ui.backAt)
+    if (drawing !== true && !ui.stopped && line.late !== cardIsLate(ui.view)) { // the bar has another button from now on
+      render();
+      return;
+    }
+    var again = ui.view && ui.waitingKind === 'card_binding' ? ui.view.card_page_again : null;
+    var checks = within(CHECKING_FOR_MS, ui.backAt) || (again && within(CARD_HEARD_MS, ui.cardBackAt))
       || (ui.backAt > 0 && ui.waitingKind === 'approval' && within(APPROVAL_HEARD_MS, ui.openedAt));
-    setText(line.node, checks ? line.says.checking : line.says.waiting);
+    setText(line.node, checks ? line.says.checking : !line.late ? line.says.waiting
+      : again.again === 'no' ? "Your card hasn't come through, and you haven't been charged. Go back to the chat to start again."
+        : "Your card hasn't come through yet. If it wasn't added, add it again.");
     if (line.help) setText(line.help, line.until - Date.now() < LATE_MS ? line.says.helpLate : line.says.help);
   }
 
@@ -672,6 +690,8 @@
   // While the secure page is open, what this page says of it and what the buyer can do here is in the bar like every step's button.
   function waitingBar(view, opts) {
     var says = secureBlock(view, opts);
+    if (ui.againMessage) says.push(alertLine(ui.againMessage));
+    if (ui.waitingLine.late && view.card_page_again.again === 'yes') return dock(cardAgainButton(), null, says);
     var again = hostedButton(view, 'Open the secure page again');
     if (again) again.className = 'btn btn-secondary';
     if (again && says[1]) {
@@ -684,6 +704,101 @@
     check.type = 'button';
     check.addEventListener('click', function () { checking('said'); pollNow(); });
     return again ? append(dock(again, null, says), check) : dock(check, null, says);
+  }
+
+  // ---- "Add card again" ----------------------------------------------------------------------------------------
+  //
+  // THE PARTNER'S PAGE MAY SAY THAT THE CARD WAS NOT ADDED, AND NOBODY TELLS THE PURCHASE (a Visa's failed check: staging,
+  // 2026-12-25, "not yet" for 28 minutes). So once the buyer is back and the card has had time to come through, the bar has one
+  // button: another card page. Only while the API offers it (`view.card_page_again`); without it the bar stays as it is.
+  // A card that comes through after all is used, whatever was pressed: the backend looks first.
+
+  // The purchase hears of an added card within about 10 seconds of the buyer's last step there. Nobody who did finish is to be
+  // asked to do it again.
+  var CARD_HEARD_MS = 30 * 1000;
+
+  /** The first time the buyer is back from the card page they were sent to. Looking away and coming back does not start it anew. */
+  function backFromCard() {
+    if (ui.waitingKind !== 'card_binding' || ui.cardBackAt) return;
+    ui.cardBackAt = Date.now();
+    setTimeout(tellWaiting, CARD_HEARD_MS + 50);
+  }
+
+  function cardIsLate(view) {
+    return Boolean(view && view.card_page_again && ui.waitingKind === 'card_binding' && ui.cardBackAt && !within(CARD_HEARD_MS, ui.cardBackAt));
+  }
+
+  /** The buyer may be looking at this page beside that one: how they get to the button. */
+  function cardHelp(opts) {
+    var text = "If the secure page said your card wasn't added, close it. You can try again here in a moment.";
+    return { waiting: opts.waiting, checking: opts.checking, help: text, helpLate: text };
+  }
+
+  function cardAgainButton() {
+    var button = el('button', 'btn btn-primary', ui.againBusy ? 'Getting the secure page ready…' : 'Add card again');
+    button.type = 'button';
+    button.disabled = ui.againBusy;
+    button.addEventListener('click', askCardAgain);
+    return button;
+  }
+
+  function askCardAgain() {
+    var again = ui.view && ui.view.card_page_again;
+    if (ui.againBusy || !again || again.again !== 'yes') return;
+    ui.againBusy = true;
+    ui.againRetries = 0;
+    ui.againMessage = null;
+    // The page that is over goes first: beside an open one no window is opened ahead, and only this press can open one.
+    closeHostedPopup();
+    preOpenHosted('card_binding', null);
+    if (ui.pendingPopup) ui.pendingPopup.over = ui.view.action && ui.view.action.url;
+    render();
+    sendCardAgain(again.number);
+  }
+
+  function cardAgainFailed(text) {
+    ui.againBusy = false;
+    ui.againMessage = text;
+    closePendingPopup();
+    pollNow();
+    render();
+  }
+
+  function sendCardAgain(number) {
+    if (ui.stopped) return;
+    press('/card-page', {
+      method: 'POST',
+      headers: writeHeaders(null),
+      body: JSON.stringify({ number: number }),
+      cache: 'no-store',
+      credentials: cookieMode(),
+    }).catch(function () { return { status: 0, body: null }; }).then(function (r) {
+      if (ui.stopped) return; // a read showed the purchase had ended meanwhile
+      if (r.status === 200 && r.body && typeof r.body.screen === 'string') {
+        ui.againBusy = false;
+        // The wait on the page before is over. The window waits for the next one, which a read brings with its address.
+        ui.waitingKind = null;
+        ui.backAt = 0;
+        ui.cardBackAt = 0;
+        ui.view = r.body;
+        ui.lastJson = viewKey(r.body);
+        render();
+        if (r.body.terminal) { stop(); forgetToken(); return; }
+        schedule(r.body.card_page_again ? POLL_MIN : r.body.poll_after_seconds);
+        return;
+      }
+      if (r.status === 410) { showExpired(r.body && r.body.link_ttl_minutes); return; }
+      var refusal = r.body && typeof r.body.error === 'string' ? r.body.error : null;
+      var retry = r.status === 0 || r.status === 503 || (r.status === 409 && refusal === 'purchase_busy');
+      if (retry && ui.againRetries < BUSY_WAITS_MS.length) {
+        setTimeout(function () { sendCardAgain(number); }, BUSY_WAITS_MS[ui.againRetries]);
+        ui.againRetries += 1;
+        return;
+      }
+      if (r.status === 409 && refusal !== 'purchase_busy') cardAgainFailed(null); // the purchase moved on: the next read says where to
+      else if (r.status === 429) cardAgainFailed('Too many tries. Wait a minute, then try again.');
+      else cardAgainFailed("We couldn't do that just now. Try again.");
+    });
   }
 
   // ---- consent -------------------------------------------------------------------------------------------------
@@ -1375,13 +1490,13 @@
     if (choice.new_card === true && !choice.confirmed && ui.cardAdded) return progressCard('Your new card was added', 'This page updates on its own.');
     if (choice.new_card === true && !choice.confirmed) {
       // A new card is asked for: this is the card step already, a moment before its page is ready.
-      append(card, el('h1', null, 'Add a card'), el('p', 'muted', "You'll enter it on our payment partner's secure page."),
+      append(card, el('h1', null, 'Add a card'), el('p', 'muted', CARD_WHERE),
         append(el('div', 'waiting'), spinner(), el('p', 'waiting-text', CARD_PAGE_SOON)));
       return card;
     }
     append(card, el('h1', null, withheld ? 'Add a card' : 'Approve your purchase'));
     if (withheld) {
-      append(card, el('p', 'muted', "You'll enter it on our payment partner's secure page."));
+      append(card, el('p', 'muted', CARD_WHERE));
     }
     var gone = !withheld && choice.choose_another ? el('p', 'form-error', addOnly
       ? 'That card is unavailable. Add another card to continue.'
@@ -2619,7 +2734,7 @@
         }
         return assurance(view, actionCard(view, {
           title: view.consent && view.card_networks && view.card_networks.length > 1 ? 'Choose a card' : 'Add a card',
-          body: view.consent && view.card_networks && view.card_networks.length > 1 ? null : "You'll enter it on our payment partner's secure page.",
+          body: view.consent && view.card_networks && view.card_networks.length > 1 ? null : CARD_WHERE,
           button: 'Add card',
           waiting: 'Waiting for your card…',
           checking: 'Checking your card…',
@@ -2742,7 +2857,7 @@
     if (ui.picking && summary) summary.className += ' summary-picking';
     append(step, savedCardRow(view));
     append(app, summary, step, noticeEl(), inAppRow(view));
-    footFor(view);
+    footFor(view, step);
     fitDock();
     showChangedAddress();
   }
@@ -2877,11 +2992,15 @@
   // The page's card note, as true of the rail: on Shop Pay no card is entered anywhere, the wallet's is used. None on a result
   // or a message: nothing is entered there any more.
   var FOOT_SHOP_PAY = 'You pay with the card saved in your Shop Pay wallet. We never see or keep your card number.';
-  function footFor(view) {
+  // Where the card number is entered is said once on a screen: by the step, or else by the page's footer.
+  var CARD_WHERE = "You'll enter it on our payment partner's secure page.";
+
+  function footFor(view, step) {
     var foot = document.querySelector ? document.querySelector('.foot') : null;
     if (!foot) return;
     if (ui.footDefault === undefined) ui.footDefault = foot.textContent;
-    var text = !view || view.terminal || view.screen === 'outcome_unknown' ? ''
+    var said = step && step.textContent.indexOf(CARD_WHERE) >= 0;
+    var text = !view || said || view.terminal || view.screen === 'outcome_unknown' ? ''
       : view.wallet === 'shop_pay' ? FOOT_SHOP_PAY : ui.footDefault;
     if (foot.textContent !== text) foot.textContent = text;
   }
@@ -3228,6 +3347,8 @@
         // An address the buyer had not seen when they pressed: it is drawn now, with its own button. Or none any more, where
         // there was one: a button the buyer presses, not a page that opens by itself.
         closePendingPopup();
+      } else if (a && a.url === p.over) {
+        // Still the page that the buyer asked to replace ("Add card again"): the window waits for the next one.
       } else if (view.screen === PENDING_POPUP_FILLS[p.kind] && a && a.kind === p.kind && a.open_mode !== 'embed' && isHttps(a.url)) {
         ui.pendingPopup = null;
         if (showInPopup(p.win, a)) {
