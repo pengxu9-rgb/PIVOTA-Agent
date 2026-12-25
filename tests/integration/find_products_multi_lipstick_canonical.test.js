@@ -203,6 +203,47 @@ describe('find_products_multi canonical lipstick recall', () => {
     expect(observedSql.some((sql) => sql.includes('FROM catalog_products'))).toBe(true);
   });
 
+  // SEARCH_ONLY_REQUESTED_PRODUCT=strict: these rows come by category and skip the policy, which judges all others.
+  test.each([['', 7], ['1', 7], ['strict', 5]])('rows found by category for "bluetooth earbuds", setting "%s": %i stay', async (mode, count) => {
+    const names = ['Wireless Earbuds', 'Bluetooth Earbuds with Case', 'Sport Earbuds', 'Mini Earbuds', 'Earbuds for Running', 'Vanity Mirror with Bluetooth Speaker', 'Earbuds Cleaning Brush'];
+    const rows = canonicalElectronicsRows(names.length).map((row, index) => ({ ...row, brand: 'Quillora', merchant_name: 'Quillora',
+      product_title: names[index], product_description: '', product_type: '', category_path: 'electronics/audio/', merchant_effective_price: '20.00', currency: 'USD' }));
+    jest.doMock('../../src/db', () => ({
+      query: async (sql) => ({ rows: String(sql || '').includes('FROM catalog_products') ? rows : [] }),
+    }));
+    nock('http://pivota.test').post('/agent/v2/products/search').query(true).reply(200, { status: 'success', success: true, products: [], total: 0 });
+    process.env.SEARCH_ONLY_REQUESTED_PRODUCT = mode;
+    const resp = await request(require('../../src/server'))
+      .post('/agent/shop/v1/invoke')
+      .send({
+        operation: 'find_products_multi',
+        payload: { search: { query: 'bluetooth earbuds', page: 1, limit: 20, market: 'US' } },
+        metadata: { source: 'shopping_agent', market: 'US' },
+      });
+    expect(resp.status).toBe(200);
+    expect(resp.body.products.map((item) => item.title)).toEqual(names.slice(0, count));
+  });
+
+  // SEARCH_ONLY_REQUESTED_PRODUCT=strict: a beauty word that means something else here does not take the search down the beauty path,
+  // and the catalog is not asked which kind of beauty product it names.
+  test.each(['', '1', 'strict'])('"primer for dark walls" and the beauty path, setting "%s"', async (mode) => {
+    const asked = [];
+    jest.doMock('../../src/db', () => ({ query: async (sql) => { asked.push(String(sql || '')); return { rows: [] }; } }));
+    nock('http://pivota.test').persist().post('/agent/v2/products/search').query(true).reply(200, { status: 'success', success: true, products: [], total: 0 });
+    Object.assign(process.env, { SEARCH_ONLY_REQUESTED_PRODUCT: mode, SEARCH_NAMED_KIND: '1', CANONICAL_CATALOG_STORED_NAME_NORM: 'on' });
+    const sourceOf = async (query) => {
+      const { body } = await request(require('../../src/server'))
+        .post('/agent/shop/v1/invoke')
+        .send({ operation: 'find_products_multi', payload: { search: { query, page: 1, limit: 20, market: 'US' } }, metadata: { source: 'shopping_agent', market: 'US' } });
+      return body.metadata.query_source;
+    };
+    const beautyPath = 'agent_products_beauty_external_seed_mainline';
+    expect(await sourceOf('primer for dark walls')).toBe(mode === 'strict' ? 'agent_products_search' : beautyPath);
+    // The first question about a kind checks the stored names.
+    expect(asked.some((sql) => sql.includes('catalog_products_identity_fold'))).toBe(mode !== 'strict');
+    expect(await sourceOf('primer for oily skin')).toBe(beautyPath);
+  });
+
   test('shopping query keeps upstream result while exposing canonical telemetry', async () => {
     const observedSql = [];
     jest.doMock('../../src/db', () => ({
