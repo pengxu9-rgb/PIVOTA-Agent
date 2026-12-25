@@ -1205,6 +1205,34 @@ test('instead: what described our list goes with it, and what the page says is t
   }
 });
 
+test('instead: nothing our search said about its own list is left, on a page with products or without', async () => {
+  const about = { clarification: { question: 'Which type?', options: ['A'] }, follow_up_questions: ['For whom?'], reason_codes: ['NEEDS_CLARIFICATION'], safety: { risk_level: 'warn', rules_applied: ['x'] },
+    filters_applied: { category: 'serum' }, note: 'n', message: 'm', counts: { a: 1 }, pagination: { has_more: true }, a_later_field: 'Our row is the lead', assistant_text: 'Our row is the current lead.',
+    assistant_message: { role: 'assistant', content: 'Our row is the current lead.' }, metadata: { market: 'US', request_id: 'r1', partial: true, price_staleness: {}, failure_class: 'x', search_decision: { catalog_match: 'named', clarify_triggered: true } } };
+  for (const titles of [['Our row', 'Second row'], []]) {
+    const answer = ownPage(titles, { ...about, contract: 'c1', trace_id: 't1', page_size: 10 });
+    const { view, cap } = buildView({ env: replacing(), inner: innerSurface({ search_catalog: answer }), search: realClient(manyProducts(3)).search });
+    const { shopify_catalog_results: items, ...out } = await view.callTool('search_catalog', nativeSearch);
+    assert.equal(items.length, 3);
+    assert.deepEqual(out, { contract: 'c1', trace_id: 't1', page: 1, page_size: 10, products: [], status: 'success', success: true, total: 0, has_more: false, reply: serveMod.OWN_PAGE_EMPTY, assistant_text: serveMod.OWN_PAGE_EMPTY,
+      assistant_message: { role: 'assistant', content: serveMod.OWN_PAGE_EMPTY }, metadata: { market: 'US', request_id: 'r1' }, shopify_catalog_note: serveMod.HOW_TO_BUY });
+    assert.equal(cap.info[0].own_left_out, titles.length || undefined);
+  }
+  // A beauty miss is marked failed. Beside the catalog's products it is no failure, and the mark goes too.
+  const miss = deepFreeze({ status: 'failed', success: false, products: [], reply: 'None.', metadata: { failure_class: 'beauty_mainline_empty' } });
+  const { view } = buildView({ env: replacing(), inner: innerSurface({ search_catalog: miss }), search: realClient(manyProducts(3)).search });
+  const { shopify_catalog_results: _items, ...out } = await view.callTool('search_catalog', nativeSearch);
+  assert.deepEqual(out, { products: [], status: 'success', success: true, reply: serveMod.OWN_PAGE_EMPTY, metadata: {}, shopify_catalog_note: serveMod.HOW_TO_BUY });
+});
+
+test('beside catalog items, an assistant message that is an object gives way like the reply, and only on an empty page', async () => {
+  const assistant_message = { role: 'assistant', content: 'I need a bit more context.' };
+  for (const [products, content] of [[[], serveMod.OWN_PAGE_EMPTY], [[OWN_ROW], assistant_message.content]]) {
+    const { view } = buildView({ inner: innerSurface({ search_catalog: deepFreeze({ status: 'success', products, assistant_message }) }) });
+    assert.deepEqual((await view.callTool('search_catalog', nativeSearch)).assistant_message, { role: 'assistant', content });
+  }
+});
+
 test('instead: with fewer than three, none, an error or none in time, our list stays exactly as it was', async () => {
   const answer = ownPage(['Our row']);
   const error = Object.assign(new Error('x'), { code: 'SHOPIFY_CATALOG_UNAVAILABLE' });
@@ -1233,7 +1261,7 @@ test('instead: a listing of ours stays when the buyer typed its whole name, with
     const { view, cap } = buildView({ env: replacing(), inner: innerSurface({ search_catalog: ownPage(titles) }), search: realClient(manyProducts(3)).search });
     const out = await view.callTool('search_catalog', { ...nativeSearch, query });
     assert.equal(cap.info[0].own_left_out, titles.length - kept.length, query);
-    assert.deepEqual([out.products.map((p) => p.title), out.total, out.reply], [kept, kept.length, kept.length ? 'Here are some picks.' : serveMod.OWN_PAGE_EMPTY], query);
+    assert.deepEqual([out.products.map((p) => p.title), out.total, out.reply], [kept, kept.length, kept.length ? undefined : serveMod.OWN_PAGE_EMPTY], query);
   }
 });
 

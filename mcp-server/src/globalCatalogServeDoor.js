@@ -50,8 +50,9 @@
 //     product list gets nothing;
 //   - SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS (default unset) names served agents whose app shows
 //     `shopify_catalog_results`. For them our own list is only the fallback: once REPLACES_MIN_ITEMS catalog items are
-//     in, `products` keeps nothing but a listing whose whole name the buyer typed (ownListLeftOut). With fewer items,
-//     or none in time, `products` is the inner answer's as above;
+//     in, `products` keeps nothing but a listing whose whole name the buyer typed, and nothing our search said about
+//     its own list stays: no question, reason, safety note or lead (ownListLeftOut). With fewer items, or none in time,
+//     the answer is as above;
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -574,9 +575,11 @@ function takesCatalogItems(value) {
 /** What an empty page of ours says once catalog items stand beside it. A page with products keeps its own words. */
 function besideItems(value) {
   if (value.products.length) return {};
-  const said = ["reply", "assistant_text", "assistant_message"].filter((k) => text(value[k]));
+  const said = REPLIES.filter((k) => text(value[k]));
+  const message = isObj(value.assistant_message) && text(value.assistant_message.content); // { role, content }
   return { ...(isOrdinaryMiss(value) ? { status: "success", success: true } : {}),
-    ...Object.fromEntries(said.map((k) => [k, OWN_PAGE_EMPTY])) };
+    ...Object.fromEntries(said.map((k) => [k, OWN_PAGE_EMPTY])),
+    ...(message ? { assistant_message: { ...value.assistant_message, content: OWN_PAGE_EMPTY } } : {}) };
 }
 
 /**
@@ -628,15 +631,26 @@ function isNamedBy(query, row) {
     && asked.every((w) => title.includes(w) || brand.includes(w)) && title.some((w) => asked.includes(w) && !brand.includes(w));
 }
 
-/** Our answer without its own list, but for a listing the buyer named. A new object; what described the list goes too. */
+// All that stays of an answer whose list is left out: who answered, for which market, which page. An allowlist, because
+// every other member (a question, a reason, a safety note, "X is the current lead") is about that list.
+const WITHOUT_OWN_LIST = ["contract", "trace_id", "market", "market_assumed", "request_context", "page", "page_size", "ucp"];
+const METADATA_WITHOUT_OWN_LIST = ["market", "request_id"];
+const REPLIES = ["reply", "assistant_text", "assistant_message"];
+const only = (value, keys) => Object.fromEntries(keys.filter((k) => k in value).map((k) => [k, value[k]]));
+
+/** Our answer without its own list and what was said about it, but for a listing the buyer named. A new object. */
 export function ownListLeftOut(value, query) {
-  const { next_cursor: _cursor, pagination: _pages, counts: _counts, has_good_match: _good, match_tier: _tier,
-    match_confidence: _sure, reason_codes: _codes, ...rest } = value;
   const products = value.products.filter((row) => isNamedBy(query, row));
-  // "One product was omitted, retry later" is about the list that is gone.
-  const messages = Array.isArray(rest.messages) ? rest.messages.filter((m) => !String(m?.path || "").startsWith("$.products")) : null;
-  return { ...rest, products, ...(messages ? { messages } : {}), ...(Array.isArray(value.results) ? { results: products } : {}),
-    ...("total" in value ? { total: products.length } : {}), ...("has_more" in value ? { has_more: false } : {}) };
+  return {
+    ...only(value, WITHOUT_OWN_LIST), products,
+    ...("status" in value ? { status: "success" } : {}), ...("success" in value ? { success: true } : {}),
+    ...(Array.isArray(value.results) ? { results: products } : {}),
+    ...("total" in value ? { total: products.length } : {}), ...("has_more" in value ? { has_more: false } : {}),
+    // An empty page says where the products are (besideItems).
+    ...(products.length ? {} : only(value, REPLIES)),
+    ...(Array.isArray(value.messages) ? { messages: value.messages.filter((m) => !String(m?.path || "").startsWith("$.products")) } : {}),
+    ...(isObj(value.metadata) ? { metadata: only(value.metadata, METADATA_WITHOUT_OWN_LIST) } : {}),
+  };
 }
 
 // --- our own search did not finish -----------------------------------------------------------------------------------
@@ -854,7 +868,7 @@ export function createGlobalCatalogServe({
       const items = itemsOf(r, p);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" };
       let merged = null;
-      if (takesCatalogItems(value) && value.products.length && !beside.deferDedupe && replacesOwn(p)) {
+      if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
         merged = withCatalogItems(ownListLeftOut(value, p.asked), items, beside);
         if (merged.appended < REPLACES_MIN_ITEMS) merged = null;
       }
