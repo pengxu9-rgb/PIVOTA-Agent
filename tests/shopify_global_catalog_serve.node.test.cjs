@@ -1028,3 +1028,33 @@ test('limits: what Shopify cannot be held to still keeps the search here, and th
     assert.deepEqual(searchCalls.map((c) => [c.price, c.currency]), sent ? [[sent, 'SGD']] : [], JSON.stringify(args));
   }
 });
+
+// --- how many products (SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS) --------------------------------------------------------
+
+const withEnv = (more) => ({ SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED, ...more });
+const manyProducts = (count) => Array.from({ length: count }, (_, i) => catalogProduct(100 + i, [catalogVariant(9000 + i, `shop-m${i}.example.com`)]));
+
+test('how many: one to twenty by the setting, ten without it or with anything else, asked for and served', async () => {
+  const none = serveMod.SERVE_MAX_ITEMS;
+  assert.equal(none, 10);
+  for (const [value, count] of [[undefined, none], ['', none], ['20', 20], [' 15 ', 15], ['1', 1], ['0', none], ['21', none], ['99', none], ['-5', none], ['12.5', none], ['twenty', none], ['020', none]]) {
+    assert.equal(serveMod.maxItemsOf({ SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS: value }), count, String(value));
+    for (const [dialect, args] of [['mcp', nativeSearch], ['ucp', ucpSearch]]) {
+      const calls = [];
+      const { view, cap } = buildView({ dialect, env: withEnv(value === undefined ? {} : { SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS: value }), search: realClient(manyProducts(30), calls).search });
+      const out = await view.callTool('search_catalog', args);
+      assert.deepEqual([calls[0].body.params.arguments.catalog.pagination.limit, catalogItems(out).length, cap.info[0].appended], [count, count, count], `${value} ${dialect}`);
+      assert.deepEqual(catalogItems(out).map((i) => i.title), manyProducts(count).map((p) => p.title), 'in the order Shopify sent them');
+    }
+  }
+});
+
+test('how many: the same number stands in for a search of ours that ran out of time', async () => {
+  const { PivotaCommerceError } = await import('../safety-kernel/src/errors.js');
+  const late = new PivotaCommerceError('CATALOG_SEARCH_TIMEOUT', { operation: 'find_products_multi', upstream_timeout: true });
+  for (const [value, count] of [['20', 20], ['', 10]]) {
+    const inner = { ...innerSurface({}), callTool: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); throw late; } };
+    const { view } = buildView({ inner, env: withEnv({ SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH: '1', SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS: value }), search: realClient(manyProducts(30)).search });
+    assert.equal(catalogItems(await view.callTool('search_catalog', nativeSearch)).length, count);
+  }
+});

@@ -41,7 +41,8 @@
 //     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
 //     nothing new. A product page our own rows already name is dropped (host and path, see pageKeyOf); at most
-//     SERVE_MAX_ITEMS; an answer that is not a successful product list gets nothing;
+//     SERVE_MAX_ITEMS, or SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS (default unset); an answer that is not a successful
+//     product list gets nothing;
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -88,7 +89,9 @@ export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
 export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
 export const SERVE_MAX_ITEMS = 10;
-export const SERVE_SEARCH_LIMIT = 10;
+export const MAX_ITEMS_FLAG = "SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS";
+// Two pages of ours. Each item can carry SERVE_MAX_VARIANTS options, so an answer grows with it.
+export const MAX_ITEMS_CEILING = 20;
 export const SERVE_MAX_VARIANTS = 20;
 export const SERVE_MAX_IN_FLIGHT = 4;
 export const SERVE_BREAKER_FAILURES = 3;
@@ -538,17 +541,17 @@ function besideItems(value) {
  * The answer with the catalog items in their OWN top-level array (CATALOG_RESULTS_FIELD) and one note
  * (CATALOG_NOTE_FIELD), as a NEW object whose `products` (and every other member) is the inner answer's own: never
  * written, never copied. A page our rows already name, or one an earlier item named, is dropped; at most
- * SERVE_MAX_ITEMS are kept. An answer that is not a product list is returned as it is.
+ * `max` are kept. An answer that is not a product list is returned as it is.
  * When our own page is empty its message ("I couldn't find enough ...") would deny the items beside it, so it says where
  * they are instead, and our beauty search's plain miss is no longer marked failed. Its question to the buyer stays.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
-export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
+export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS } = {}) {
   const listed = takesCatalogItems(value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
   if (deferDedupe) {
-    const selected = items.slice(0, SERVE_MAX_ITEMS);
+    const selected = items.slice(0, max);
     return { value: { ...value, [CATALOG_RESULTS_FIELD]: selected, [CATALOG_NOTE_FIELD]: HOW_TO_BUY },
       appended: selected.length, duplicates: 0, listed };
   }
@@ -556,7 +559,7 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
   const kept = [];
   let duplicates = 0;
   for (const item of items) {
-    if (kept.length >= SERVE_MAX_ITEMS) break;
+    if (kept.length >= max) break;
     // A variant-only group still has a page identity for dedupe, never a default link.
     const key = pageKeyOf(item?.product_url ?? item?.catalog_variants?.[0]?.product_url);
     if (!key || seen.has(key)) { duplicates += 1; continue; }
@@ -616,6 +619,13 @@ export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS) {
   const raw = String(env?.[EMPTY_PAGE_WAIT_FLAG] ?? "").trim();
   const ms = /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
   return ms > deadlineMs && ms <= EMPTY_PAGE_WAIT_MAX_MS ? ms : 0;
+}
+
+/** How many catalog products one answer asks for and carries. SERVE_MAX_ITEMS unless the setting is a whole number from 1 to 20. */
+export function maxItemsOf(env) {
+  const raw = String(env?.[MAX_ITEMS_FLAG] ?? "").trim();
+  const max = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
+  return max >= 1 && max <= MAX_ITEMS_CEILING ? max : SERVE_MAX_ITEMS;
 }
 
 /**
@@ -680,7 +690,7 @@ export function createGlobalCatalogServe({
     return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
       ...(limits ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
-      waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
+      max: maxItemsOf(envOf()), waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
@@ -693,7 +703,7 @@ export function createGlobalCatalogServe({
     let call;
     try {
       call = Promise.resolve(search({
-        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
         ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {
@@ -737,7 +747,7 @@ export function createGlobalCatalogServe({
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
   function standIn(failure, r, p, options) {
     const items = r.reason === "ok" && mayServe(p) ? itemsOf(r, p) : [];
-    const merged = withCatalogItems(failedPage(p.dialect), items, options);
+    const merged = withCatalogItems(failedPage(p.dialect), items, { ...options, max: p.max });
     line(p, { reason: "own_search_failed", catalog_items: items.length, appended: merged.appended,
       duplicates: merged.duplicates, latency_ms: r.latencyMs });
     if (!merged.appended) return null;
@@ -764,7 +774,7 @@ export function createGlobalCatalogServe({
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
-      const merged = withCatalogItems(value, items, options);
+      const merged = withCatalogItems(value, items, { ...options, max: p.max });
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
