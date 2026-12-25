@@ -160,7 +160,11 @@ authorization approved or captured, no order at the merchant; the backend's `clo
 wording, "Your payment was declined" / "The payment was declined, so the order wasn't placed and you weren't charged.
 You can start again from the chat.", under the same rule as `operator_confirmed_not_charged`: only when no other code
 on the purchase is held or hold-shaped (otherwise the checking wording). These two operator codes are the only ones
-whose wording says the buyer was not charged. `operator_confirmed_refunded` (an operator ended an order that was paid,
+whose wording says the buyer was not charged. `checkout_payment_declined` (the same
+answer of the provider, ended by the system itself: the backend's `A2A_RAIL_DECLINED_ENDS_ENABLED`) reads "Your payment
+didn't go through" / "The store didn't accept the payment, so no order was placed. You can start again from the chat, with
+this card or another one.": no person checked it, so it does not say that the buyer was not charged. A gateway without this
+code shows the checking wording, so this one is released before the backend's switch goes on. `operator_confirmed_refunded` (an operator ended an order that was paid,
 then held on its item price, after the store confirmed IN WRITING that it was cancelled or refunded in full; the
 backend's `finish-refunded`) is FAILED with its own wording, "The store cancelled or refunded this order" / "The store
 confirmed that it cancelled this order or refunded it in full. A refund can take a few days to show on your card. Go
