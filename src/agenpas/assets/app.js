@@ -2588,8 +2588,9 @@
             title: "Your card wasn't added",
             // The partner answers the same for every cause, so the page goes by what the buyer saw. Asked for a passkey and not
             // done with it: the same card works on the next try. Never asked: the card does not support passkeys, or its
-            // passkey in this browser belongs to the buyer another assistant brought. The same card would fail again here.
-            body: "Try again and create a passkey when you're asked. If you weren't asked, use a different card.",
+            // passkey in this browser belongs to the buyer another assistant brought. The same card would fail again here, unless
+            // they link the passkey that is on the device: the partner's page can offer that, not seen on every card page.
+            body: "Try again and create a passkey when you're asked, or press \"Link passkey\" if you see it. If you weren't asked, use a different card.",
             note: "You haven't been charged.",
             button: 'Add card',
             otherBrowser: true,

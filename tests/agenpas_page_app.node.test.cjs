@@ -2090,7 +2090,7 @@ test('card not added: the failed card page closes, the page says so, and each ne
     await settle();
     assert.equal(pop.opened[n - 2].w.closeAsked, true, 'the failed page is over');
     assert.match(h.text(), /Your card wasn't added/);
-    assert.match(h.text(), /Try again and create a passkey when you're asked\. If you weren't asked, use a different card\./);
+    assert.match(h.text(), /Try again and create a passkey when you're asked, or press "Link passkey" if you see it\. If you weren't asked, use a different card\./);
     assert.match(h.text(), /You haven't been charged/);
     assert.doesNotMatch(h.text(), /Waiting for your card/);
     assert.equal(pop.opened.length, n - 1, 'nothing opens by itself');
