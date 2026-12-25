@@ -1167,6 +1167,76 @@ test('both lists: the note says how to choose between them, only when both have 
   assert.equal('shopify_catalog_note' in await none.view.callTool('search_catalog', nativeSearch), false);
 });
 
+// --- the catalog instead of our own list (SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS) ----------------------------
+
+const replacing = (ids = LISTED, more = {}) => withEnv({ SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS: ids, ...more });
+const ownPage = (titles, more = {}) => deepFreeze({ status: 'success', success: true, products: titles.map((title, i) => ({ ...OWN_ROW, product_id: `sig_${i}`, title, brand: 'Maker',
+  url: `https://own-${i}.example.com/products/p` })), total: titles.length, has_more: true, next_cursor: 'c2', page: 1, reply: 'Here are some picks.', has_good_match: true, match_tier: 'strong', match_confidence: 0.9,
+  reason_codes: ['X'], metadata: { market: 'US' }, ...more });
+
+test('instead: our own list goes for a named agent once three catalog products are in, on both doors', async () => {
+  const other = 'agent_ffffffffffffffff';
+  for (const [ids, gone] of [[undefined, false], ['', false], [other, false], ['1', false], [LISTED.slice(0, -1), false], [LISTED, true], [`${other}, ${LISTED}`, true]]) {
+    for (const [dialect, args, answer] of [['mcp', nativeSearch, ownPage(['Our row', 'Second row'])], ['ucp', ucpSearch, ucpAnswer()]]) {
+      const { view, cap } = buildView({ dialect, env: ids === undefined ? withEnv({}) : replacing(ids), inner: innerSurface({ search_catalog: answer }), search: realClient(manyProducts(3)).search });
+      const out = await view.callTool('search_catalog', args);
+      assert.equal(catalogItems(out).length, 3, `${ids} ${dialect}`);
+      if (gone) assert.deepEqual(out.products, []); else assert.equal(out.products, answer.products, 'the very same list');
+      assert.equal(cap.info[0].own_left_out, gone ? answer.products.length : undefined);
+    }
+  }
+});
+
+test('instead: what described our list goes with it, and what the page says is true', async () => {
+  const answer = ownPage(['Our row']);
+  const { view } = buildView({ env: replacing(LISTED, { SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1' }), inner: innerSurface({ search_catalog: { ...answer, results: answer.products } }), search: realClient(manyProducts(4)).search });
+  const { shopify_catalog_results: items, ...out } = await view.callTool('search_catalog', nativeSearch);
+  assert.equal(items.length, 4);
+  assert.deepEqual(out, { status: 'success', success: true, products: [], results: [], total: 0, has_more: false, page: 1, reply: serveMod.OWN_PAGE_EMPTY, metadata: { market: 'US' },
+    shopify_catalog_note: serveMod.HOW_TO_BUY });
+  const ucp = buildView({ dialect: 'ucp', env: replacing(), inner: innerSurface({ search_catalog: ucpAnswer() }), search: realClient(manyProducts(4)).search });
+  const said = await ucp.view.callTool('search_catalog', ucpSearch);
+  assert.deepEqual(Object.keys(said).sort(), ['products', 'shopify_catalog_note', 'shopify_catalog_results', 'ucp']);
+  // What was left out of our list is said only beside our list; what is said of the whole answer stays.
+  const [omitted, market] = [{ code: 'products.omitted_no_price', path: '$.products', content: 'x' }, { code: 'market_assumed', path: '$', content: 'y' }];
+  for (const [ids, messages] of [[LISTED, [market]], ['', [omitted, market]]]) {
+    const noted = buildView({ dialect: 'ucp', env: replacing(ids), inner: innerSurface({ search_catalog: { ...ucpAnswer(), messages: [omitted, market] } }), search: realClient(manyProducts(4)).search });
+    assert.deepEqual((await noted.view.callTool('search_catalog', ucpSearch)).messages, messages);
+  }
+});
+
+test('instead: with fewer than three, none, an error or none in time, our list stays exactly as it was', async () => {
+  const answer = ownPage(['Our row']);
+  const error = Object.assign(new Error('x'), { code: 'SHOPIFY_CATALOG_UNAVAILABLE' });
+  for (const [search, count] of [[realClient(manyProducts(2)).search, 2], [realClient([]).search, 0], [async () => { throw error; }, 0], [() => new Promise(() => {}), 0]]) {
+    const { view, cap } = buildView({ env: replacing(), deadlineMs: 30, inner: innerSurface({ search_catalog: answer }), search });
+    const out = await view.callTool('search_catalog', nativeSearch);
+    if (count) assert.deepEqual(out, { ...answer, shopify_catalog_results: out.shopify_catalog_results, shopify_catalog_note: serveMod.HOW_TO_BUY }); else assert.equal(out, answer);
+    assert.equal(catalogItems(out).length, count);
+    assert.equal('own_left_out' in cap.info[0], false);
+  }
+});
+
+test('instead: three are counted without our list, so a page of ours no longer hides the same page at Shopify', async () => {
+  const answer = deepFreeze({ status: 'success', products: manyProducts(2).map((p, i) => ({ ...OWN_ROW, product_id: `s${i}`, url: `https://shop-m${i}.example.com/products/${p.variants[0].url.split('/products/')[1].split('?')[0]}` })), total: 2 });
+  const search = realClient(manyProducts(3)).search;
+  const before = await buildView({ inner: innerSurface({ search_catalog: answer }), search }).view.callTool('search_catalog', nativeSearch);
+  assert.equal(catalogItems(before).length, 1, 'two of them are ours already');
+  const out = await buildView({ env: replacing(), inner: innerSurface({ search_catalog: answer }), search }).view.callTool('search_catalog', nativeSearch);
+  assert.deepEqual([out.products.length, catalogItems(out).length], [0, 3]);
+});
+
+test('instead: a listing of ours stays when the buyer typed its whole name, with or without the brand', async () => {
+  const titles = ['Rose Glow Mist', 'Glow Mist', 'Maker Rose Glow Mist', 'Rose Glow Mist Duo', 'Rosé Glow Mist', 'Mist', 'Maker'];
+  for (const [query, kept] of [['rose glow mist', ['Rose Glow Mist', 'Maker Rose Glow Mist']], ['Maker ROSE glow-mist', ['Rose Glow Mist', 'Maker Rose Glow Mist']], ['glow mist', ['Glow Mist']],
+    ['rose glow mist for my face', []], ['maker', []], ['mist', []], ['hydrating mist', []]]) {
+    const { view, cap } = buildView({ env: replacing(), inner: innerSurface({ search_catalog: ownPage(titles) }), search: realClient(manyProducts(3)).search });
+    const out = await view.callTool('search_catalog', { ...nativeSearch, query });
+    assert.equal(cap.info[0].own_left_out, titles.length - kept.length, query);
+    assert.deepEqual([out.products.map((p) => p.title), out.total, out.reply], [kept, kept.length, kept.length ? 'Here are some picks.' : serveMod.OWN_PAGE_EMPTY], query);
+  }
+});
+
 // --- the same wait for a page with products (SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS) -----------------------------------
 
 test('page wait: a page with products waits up to the setting, and an empty one no shorter than that', async (t) => {
