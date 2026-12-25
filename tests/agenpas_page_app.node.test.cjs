@@ -5905,10 +5905,11 @@ test('first purchase: the address, the most they pay and one button; it approves
   assert.deepEqual(pop.opened.map((o) => o.w.location.replaces), [[cardPage().action.url], [APPROVE_URL]], 'in a window of its own');
 });
 
-test('first purchase: once one page takes every card there is no list, and the button still approves', async () => {
-  const h = harness({ answers: [{ status: 200, body: firstCardView() }] });
+test('first purchase: once one page takes every card there is no list, and the button still approves, beside the address', async () => {
+  const h = harness({ answers: [{ status: 200, body: sealed(firstCardView()) }] });
   h.start();
   await settle();
+  assert.deepEqual(shipParts(h), SHIP_LINES);
   assert.deepEqual(radios(h), []);
   assert.deepEqual(mains(h).map((b) => b.textContent), ['Agree and approve $23.49']);
   tick(h, termsBox(h));
@@ -5917,4 +5918,5 @@ test('first purchase: once one page takes every card there is no list, and the b
   click(mains(h)[0]);
   await settle();
   assert.deepEqual(JSON.parse(cardPosts(h)[0].init.body), { new_card: true });
+  assert.deepEqual(posted(h), [['consent', SEAL], ['card-choice', SEAL]]);
 });

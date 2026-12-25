@@ -27,6 +27,8 @@ const OFFERED = Object.freeze({ required: true, available: true, satisfied: fals
 const RAW = Object.freeze({ first_name: 'Zqfirst', last_name: 'Zqlast', line1: '7731 Zqline One', line2: 'Zqline Two', city: 'Zqcity', region: 'ZQ', postal_code: '77319', country: 'US' });
 const SHOWN = Object.freeze({ ...RAW, country: 'United States' });
 const CHOICE = Object.freeze({ confirmed: false, expires_at: '2026-11-26T12:30:00Z', cards: [{ handle: H1, network: 'visa', last4: '4242', added_at: '2026-11-20', selected: true }] });
+// A buyer with no card yet: they approve while adding one, on the same step.
+const FIRST_CARD = Object.freeze({ confirmed: false, first_card: true, expires_at: CHOICE.expires_at, cards: [] });
 const APPROVE = Object.freeze({ kind: 'approval', url: 'https://pay.partner.example/approve?s=1', expires_at: '2026-11-26T12:10:00Z' });
 
 const body = (state, extra = {}) => ({
@@ -42,6 +44,8 @@ const view = (b, over = {}) => projectPurchaseView(b, opts({ shipTo: true, pageS
 const ASKS = Object.freeze({
   'choose card, terms accepted': body('locking', { card_choice: CHOICE, consent: ACCEPTED }),
   'choose card, terms first': body('locking', { card_choice: CHOICE, consent: OFFERED }),
+  'first card, terms accepted': body('locking', { card_choice: FIRST_CARD, consent: ACCEPTED }),
+  'first card, terms first': body('locking', { card_choice: FIRST_CARD, consent: { ...OFFERED, also: 'card_binding' } }),
   'the hosted approval': body('awaiting_buyer_authorization', { next_action: APPROVE, consent: ACCEPTED }),
   'the approval terms': body('awaiting_buyer_authorization', { next_action: { kind: 'approval', expires_at: APPROVE.expires_at, consent_required: true }, consent: OFFERED }),
   'the approval, no gate': body('awaiting_buyer_authorization', { next_action: APPROVE }),
