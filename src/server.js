@@ -490,6 +490,7 @@ const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
+const { plainMiss } = require('./services/plainEmptyPage');
 const retinoidSafetySignal = require('./services/retinoidSafetySignal');
 const retinoidFamily = require('./services/retinoidFamily');
 const marketTelemetry = require('./services/marketTelemetry');
@@ -45728,6 +45729,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
       if (finalOperation === 'find_products_multi') {
         finalBody = finalizeSearchListPriceTiers(finalBody, { req, res, startedAtMs: invokeStartedAtMs });
         finalBody = recallProjection.finish(finalBody);
+        finalBody = plainMiss(finalBody, String(debugRuntime.rawUserQuery || req?.body?.payload?.search?.query || req?.body?.payload?.query || ''));
       }
       // Last, so no step above can put a caller value back. Cannot throw on any body shape.
       if (callerEchoValues) {

@@ -357,4 +357,23 @@ function couldBeRequestedProduct(query, row, brands = []) {
   });
 }
 
-module.exports = { namesRequestedProduct, couldBeRequestedProduct };
+// Words that say nothing about what is wanted: "surprise me", "what should I buy", "help me choose a gift for my mom".
+const VAGUE = set('recommend recommendation recommendations suggest suggestion suggestions surprise inspire inspiration help advice what which who whom should could can would do does buy get give show choose pick ' +
+  'shop shopping browse search find see new trending trendy cool popular best top favorite favourites bestseller bestsellers me us i we you it ' +
+  'my our for to of in on with and or the a an some any please under below over around usd dollars today now nice good great cheap cheapest affordable ' +
+  'seller sellers arrival arrivals birthday anniversary christmas xmas valentine valentines holiday');
+const GIFT = /^(?:gifts?|presents?)$/;
+// Chinese is written without spaces, so these are cut out of the words ("随便推荐点商品").
+const VAGUE_HAN = /随便|隨便|随意|推荐|推薦|商品|产品|產品|东西|東西|好物|热门|熱門|爆款|什么|什麼|一些|看看|有没有|请|請|买|買|想|要|帮|幫|给|給|我|你|有|点|點|些|好|的|吗|嗎/g;
+
+/** Does the search say what is wanted: a thing ("tweezers"), or a need ("something for dry skin")? A gift for somebody does not. */
+function namesSomething(query) {
+  if (typeof query !== 'string') return false;
+  if (/礼物|禮物/.test(query)) return false;
+  const { main, after } = splitAtLink(words(withoutCount(query.slice(0, MAX_TEXT))).map(w => w.replace(VAGUE_HAN, '')).filter(Boolean));
+  const says = list => list.filter((w, i) => !VAGUE.has(w) && !GENERIC.has(w) && !NUMBER.test(w) && !optional(w, i, list) && !isOption(w) && !ATTRIBUTES.has(w));
+  if (says(main).length) return true;
+  return !main.some(w => GIFT.test(w)) && says(detailsOf(after)).length > 0;
+}
+
+module.exports = { namesRequestedProduct, couldBeRequestedProduct, namesSomething };
