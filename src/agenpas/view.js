@@ -960,6 +960,12 @@ const CARD_ADDED_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T ]|$)/
 
 function cardChoiceFor(raw, nowMs) {
   if (!isPlainObject(raw) || !Array.isArray(raw.cards)) return null;
+  // A buyer with no card yet (the backend's exact `first_card`): the same choice with nothing saved to show, only a card to add.
+  if (raw.first_card === true) {
+    const due = isoOrNull(raw.expires_at, nowMs);
+    if (raw.cards.length || raw.confirmed === true || !due.iso || due.past) return null;
+    return { confirmed: false, first_card: true, ...(raw.new_card === true ? { new_card: true } : {}), cards: [] };
+  }
   if (raw.cards.length < 1 || raw.cards.length > CARD_CHOICE_MAX) return null;
   const cards = [];
   const late = new Set();
@@ -1289,6 +1295,7 @@ function buildView(body, {
   purchaseId, hostedHosts = [], embed = false, now, linkExpiresAt, linkTtlMinutes, collectShipping = false,
   consentEnabled = false, legalHosts = [], cardPicker = false, shipTo = false, pageShowsShipTo = false, sealShipTo = null,
   shopPay = false, shopSessionPurchaseId = null, reconciliationHold = false, deliveryChange = false,
+  oneWindow = false,
 } = {}) {
   const nowMs = typeof now === 'number' ? now : Date.now();
   const src = isPlainObject(body) ? body : {};
@@ -1554,6 +1561,8 @@ function buildView(body, {
   if (screen === 'approve' && !action && rail === 'a2a' && isPlainObject(detail.approval_link_closed)) {
     view.approval_closed = { ends_at: isoOrNull(detail.approval_link_closed.ends_at, nowMs).iso };
   }
+  // How the page treats the partner's window (config.js, AGENPAS_ONE_WINDOW_ENABLED). Otherwise no member at all.
+  if (oneWindow) view.one_window = true;
   // Only while AGENPAS_CONSENT_ENABLED is on: off, the view has exactly the members it always had.
   if (consentEnabled) view.consent = consent;
   // Only while the buyer chooses the card: otherwise no member at all (and never with the flag off).

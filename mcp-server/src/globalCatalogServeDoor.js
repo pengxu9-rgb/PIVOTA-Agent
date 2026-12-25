@@ -27,21 +27,27 @@
 //   - with SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS set (default unset: the line above is the whole rule), the search
 //     may run up to that long, and how long the buyer waits depends on our own page. Empty: up to the setting, from the
 //     call's start. With products: SERVE_DEADLINE_MS as before, except that a catalog answer already in when our own
-//     search ends is used, however late it came;
+//     search ends is used, however late it came. SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS (default unset) is the same for a
+//     page with products: every such page may then wait that long for the catalog;
 //   - a search that names a price limit or "in stock only" is not sent (reason `scoped_search`), unless
 //     SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS=1 (default unset). Then the price limit goes to the catalog as its own price
 //     filter, and both limits are checked again on every option of its answer. An option outside them, or without a price to
 //     compare, is not offered: the item names it with the reason (`options_outside_limits`), and an item with none left
 //     is dropped. A store, a category, another currency or a price written in the query still keeps the search here;
+//   - SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS=1 (default unset): a search in ONE category is sent with the category's own
+//     words beside the buyer's ("hydrating" in "Skincare > Serums" asks for "hydrating Serums"). It is a wish, not a
+//     filter: nothing checks the answer against it. An option is still chosen by the buyer's words alone;
 //   - a search of ours that ends in an error gives that error, and the catalog's answer is dropped, unless
 //     SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH=1 (default unset). Then, when our search ran out of time
 //     (timedOut) and the catalog's answer is ALREADY in, its items are the answer, marked as incomplete (failedPage).
 //     No item, or not in yet: the original error, at the same moment. Every other error is untouched;
 //   - the catalog items go in a NEW top-level array, `shopify_catalog_results` (CATALOG_RESULTS_FIELD), with ONE
-//     top-level `shopify_catalog_note` (HOW_TO_BUY). `products` (and a `results` alias) stay EXACTLY the inner
+//     top-level `shopify_catalog_note` (HOW_TO_BUY; with SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE=1, default unset, and
+//     products of ours beside them, BOTH_LISTS stands before it). `products` (and a `results` alias) stay EXACTLY the inner
 //     answer's (the same array): a partner's product parser, and a strict UCP schema check of `products[]`, see
 //     nothing new. A product page our own rows already name is dropped (host and path, see pageKeyOf); at most
-//     SERVE_MAX_ITEMS; an answer that is not a successful product list gets nothing;
+//     SERVE_MAX_ITEMS, or SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS (default unset); an answer that is not a successful
+//     product list gets nothing;
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -83,12 +89,16 @@ export const SERVE_SOURCE = "shopify_global_catalog";
 export const SERVED_TOOL = "search_catalog";
 export const SERVE_DEADLINE_MS = 1500;
 export const EMPTY_PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_EMPTY_PAGE_WAIT_MS";
+export const PAGE_WAIT_FLAG = "SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS";
 // Under the merged search's 5 s budget (recallServeDoor.js BUDGET_MS), which waits for this view's answer.
 export const EMPTY_PAGE_WAIT_MAX_MS = 4000;
 export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
+export const CATEGORY_WORDS_FLAG = "SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS";
 export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
 export const SERVE_MAX_ITEMS = 10;
-export const SERVE_SEARCH_LIMIT = 10;
+export const MAX_ITEMS_FLAG = "SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS";
+// Two pages of ours. Each item can carry SERVE_MAX_VARIANTS options, so an answer grows with it.
+export const MAX_ITEMS_CEILING = 20;
 export const SERVE_MAX_VARIANTS = 20;
 export const SERVE_MAX_IN_FLIGHT = 4;
 export const SERVE_BREAKER_FAILURES = 3;
@@ -104,6 +114,9 @@ export const HOW_TO_BUY = "Shopify Global Catalog results are informational. Thi
   + OPTION_FIELDS;
 export const LEFT_OUT = "options_outside_limits names options that do not fit the price or stock asked for, with the reason. "
   + "Tell the buyer when one of them is what they asked for. Do not present another option as it.";
+export const BOTH_LISTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE";
+export const BOTH_LISTS = `products and ${CATALOG_RESULTS_FIELD} answer the same search. Choose by how well a product fits the buyer's words, `
+  + "not by the list it comes from.";
 export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 export const OWN_SEARCH_UNFINISHED = `Our own catalog could not finish this search, so its products are missing here. That does not mean it has none. `
   + `Try the same search again shortly. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
@@ -231,6 +244,32 @@ export function searchLimitsOf(args, dialect) {
   if (blank(currency)) currency = undefined;
   else if (typeof currency !== "string") return null;
   return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
+}
+
+const CATEGORY_MAX_WORDS = 5;
+const sameWord = (word) => word.toLowerCase().replace(/s$/u, "");
+
+/**
+ * The same call without its category, and its query with the category's words that it does not have yet:
+ * { args, query }. Null when it names no category, several, or one that is no few words (a code, a link).
+ */
+export function categoryAsWords(args, dialect) {
+  const [from, name] = dialect === "ucp" ? [args?.catalog?.filters, "categories"] : [args, "category"];
+  if (!isObj(from) || !(name in from)) return null;
+  const { [name]: sent, ...others } = from;
+  const named = [sent].flat().filter(v => !blank(v));
+  if (named.length > 1 || named.some(v => typeof v !== "string" || /\p{Nd}|:/u.test(v))) return null;
+  // The last step of a path: "Beauty > Skincare > Serums", "beauty/skincare/serum".
+  const words = (named[0] || "").split(/[>/|]/u).filter(step => step.trim()).at(-1)?.split(/[\s_&,]+/u).filter(Boolean) || [];
+  if (words.length > CATEGORY_MAX_WORDS) return null;
+  let rest = others;
+  if (dialect === "ucp") {
+    const { filters: _, ...catalog } = args.catalog;
+    rest = { ...args, catalog: { ...catalog, ...(Object.keys(others).length ? { filters: others } : {}) } };
+  }
+  const { query } = searchRequestOf(rest, dialect);
+  const has = new Set(query.split(/[\s,]+/u).map(sameWord));
+  return { args: rest, query: [query, ...words.filter(word => !has.has(sameWord(word)))].join(" ").trim() };
 }
 
 /**
@@ -538,17 +577,17 @@ function besideItems(value) {
  * The answer with the catalog items in their OWN top-level array (CATALOG_RESULTS_FIELD) and one note
  * (CATALOG_NOTE_FIELD), as a NEW object whose `products` (and every other member) is the inner answer's own: never
  * written, never copied. A page our rows already name, or one an earlier item named, is dropped; at most
- * SERVE_MAX_ITEMS are kept. An answer that is not a product list is returned as it is.
+ * `max` are kept. An answer that is not a product list is returned as it is.
  * When our own page is empty its message ("I couldn't find enough ...") would deny the items beside it, so it says where
  * they are instead, and our beauty search's plain miss is no longer marked failed. Its question to the buyer stays.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
-export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
+export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS, bothLists = false } = {}) {
   const listed = takesCatalogItems(value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
   if (deferDedupe) {
-    const selected = items.slice(0, SERVE_MAX_ITEMS);
+    const selected = items.slice(0, max);
     return { value: { ...value, [CATALOG_RESULTS_FIELD]: selected, [CATALOG_NOTE_FIELD]: HOW_TO_BUY },
       appended: selected.length, duplicates: 0, listed };
   }
@@ -556,7 +595,7 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
   const kept = [];
   let duplicates = 0;
   for (const item of items) {
-    if (kept.length >= SERVE_MAX_ITEMS) break;
+    if (kept.length >= max) break;
     // A variant-only group still has a page identity for dedupe, never a default link.
     const key = pageKeyOf(item?.product_url ?? item?.catalog_variants?.[0]?.product_url);
     if (!key || seen.has(key)) { duplicates += 1; continue; }
@@ -564,7 +603,8 @@ export function withCatalogItems(value, items, { deferDedupe = false } = {}) {
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  const note = kept.some(item => item?.options_outside_limits) ? `${HOW_TO_BUY} ${LEFT_OUT}` : HOW_TO_BUY;
+  const note = [bothLists && value.products.length ? BOTH_LISTS : "", HOW_TO_BUY, kept.some(item => item?.options_outside_limits) ? LEFT_OUT : ""]
+    .filter(Boolean).join(" ");
   return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: note },
     appended: kept.length, duplicates, listed };
 }
@@ -612,10 +652,20 @@ const BREAKER_REASONS = Object.freeze(new Set(["timeout", "rate_limited", "unaut
  * How long a page of ours without products may wait for the catalog, in ms from the call's start. 0 (unset, not a whole
  * number, not longer than the usual deadline, or past EMPTY_PAGE_WAIT_MAX_MS): every page keeps the usual deadline.
  */
-export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS) {
-  const raw = String(env?.[EMPTY_PAGE_WAIT_FLAG] ?? "").trim();
+export function emptyPageWaitMs(env, deadlineMs = SERVE_DEADLINE_MS, flag = EMPTY_PAGE_WAIT_FLAG) {
+  const raw = String(env?.[flag] ?? "").trim();
   const ms = /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
   return ms > deadlineMs && ms <= EMPTY_PAGE_WAIT_MAX_MS ? ms : 0;
+}
+
+/** The same for a page of ours with products (PAGE_WAIT_FLAG). An empty page waits as long at least. */
+const pageWaitMs = (env, deadlineMs) => emptyPageWaitMs(env, deadlineMs, PAGE_WAIT_FLAG);
+
+/** How many catalog products one answer asks for and carries. SERVE_MAX_ITEMS unless the setting is a whole number from 1 to 20. */
+export function maxItemsOf(env) {
+  const raw = String(env?.[MAX_ITEMS_FLAG] ?? "").trim();
+  const max = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
+  return max >= 1 && max <= MAX_ITEMS_CEILING ? max : SERVE_MAX_ITEMS;
 }
 
 /**
@@ -662,14 +712,16 @@ export function createGlobalCatalogServe({
     if (typeof synthetic === "function" && synthetic() === true) return null;
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
-    const request = searchRequestOf(toolArgs, door);
+    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door) : null;
+    const args = category ? category.args : toolArgs;
+    const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
-    const prepared = scrubQuery(request.query);
+    const prepared = scrubQuery(category ? category.query : request.query);
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
-    if (!queryOnlySourcesAllowed(toolArgs, door)) {
-      limits = envOf()[SEARCH_LIMITS_FLAG] === "1" ? searchLimitsOf(toolArgs, door) : null;
+    if (!queryOnlySourcesAllowed(args, door)) {
+      limits = envOf()[SEARCH_LIMITS_FLAG] === "1" ? searchLimitsOf(args, door) : null;
       if (!limits) return scoped();
     }
     const asked = String(request.market || "").trim().toUpperCase();
@@ -677,10 +729,13 @@ export function createGlobalCatalogServe({
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
     if (!currency) return skip("market_unpriced");
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
+    // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
+    const own = category ? scrubQuery(request.query) : prepared;
     return { agentId: id, dialect: door, query: prepared.text, market, currency, limits,
-      ...(limits ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
-      allowChoice: !prepared.redactions && prepared.text === request.query.trim().replace(/\s+/gu, " "),
-      waitMs: emptyPageWaitMs(envOf(), deadlineMs), startedAtMs: now() };
+      ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
+      choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
+      max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
+      pageMs: pageWaitMs(envOf(), deadlineMs) || deadlineMs, startedAtMs: now() };
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
@@ -693,7 +748,7 @@ export function createGlobalCatalogServe({
     let call;
     try {
       call = Promise.resolve(search({
-        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: SERVE_SEARCH_LIMIT, signal: controller.signal,
+        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
         ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {
@@ -719,17 +774,19 @@ export function createGlobalCatalogServe({
 
   /** The catalog's outcome, as long as THIS page may wait for it. Our own search has ended when this is asked. */
   function outcomeFor(value, p, pending) {
-    if (!p.waitMs || (takesCatalogItems(value) && value.products.length === 0)) return pending;
+    // An empty page waits as long as the search may run. An answer that takes no items waits no longer than ever.
+    const mayWaitMs = !takesCatalogItems(value) ? deadlineMs : value.products.length ? p.pageMs : p.waitMs;
+    if (!p.waitMs || mayWaitMs >= p.waitMs) return pending;
     let timer;
     // An outcome already in wins over a timer of 0 ms. The search itself runs on (see BOUNDS).
     const late = new Promise((resolve) => {
       timer = setTimeout(() => resolve({ reason: "timeout", latencyMs: Math.max(0, now() - p.startedAtMs) }),
-        Math.max(0, deadlineMs - (now() - p.startedAtMs)));
+        Math.max(0, mayWaitMs - (now() - p.startedAtMs)));
     });
     return Promise.race([pending, late]).finally(() => clearTimeout(timer));
   }
 
-  const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.allowChoice ? p.query : undefined, market: p.market,
+  const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
   const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
   const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
@@ -737,7 +794,7 @@ export function createGlobalCatalogServe({
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
   function standIn(failure, r, p, options) {
     const items = r.reason === "ok" && mayServe(p) ? itemsOf(r, p) : [];
-    const merged = withCatalogItems(failedPage(p.dialect), items, options);
+    const merged = withCatalogItems(failedPage(p.dialect), items, { ...options, max: p.max });
     line(p, { reason: "own_search_failed", catalog_items: items.length, appended: merged.appended,
       duplicates: merged.duplicates, latency_ms: r.latencyMs });
     if (!merged.appended) return null;
@@ -764,7 +821,7 @@ export function createGlobalCatalogServe({
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
-      const merged = withCatalogItems(value, items, options);
+      const merged = withCatalogItems(value, items, { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" });
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,

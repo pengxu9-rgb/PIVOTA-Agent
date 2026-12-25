@@ -29,6 +29,9 @@
  *                                 confirms it on Approve (POST /agenpas/api/p/:id/card-choice). Counts only while
  *                                 AGENPAS_CONSENT_ENABLED is on too (the approval terms come first). Off: that route does
  *                                 not exist and the page is as before.
+ *   AGENPAS_ONE_WINDOW_ENABLED    default OFF (inside AGENPAS_ENABLED). On a computer, on: the card page's window goes by itself once
+ *                                 the card is in, or, for a purchase the buyer approved with that card, takes the approval page.
+ *                                 Off: it is closed as before, and a Mastercard's stays until the buyer's next press.
  *   AGENPAS_BROWSER_MEMORY_ENABLED  default OFF (needs the card choice above). On: while the backend offers it (its flag of
  *                                 the same name), the card step says this browser will remember the buyer's card, and
  *                                 accepting its terms sets the cookie (browserMemory.js). Turn the backend's on first.
@@ -129,6 +132,11 @@ function collectShipping(env = process.env) {
 /** The card choice: only with the consent flag on too (the backend takes the card only after the approval terms). */
 function cardPicker(env = process.env) {
   return isEnabled(env) && on(env, 'AGENPAS_CARD_PICKER_ENABLED') && consentEnabled(env);
+}
+
+/** One partner window for a card and the approval that follows it (assets/app.js, cardIsIn). */
+function oneWindow(env = process.env) {
+  return isEnabled(env) && on(env, 'AGENPAS_ONE_WINDOW_ENABLED');
 }
 
 /** The chat may add the email and address to an open purchase: only while the buyer sees both and can change them there. */
@@ -266,6 +274,7 @@ function viewFlags(env = process.env) {
     ...(cardPicker(env) ? { cardPicker: true } : {}),
     ...(deliveryChange(env) ? { deliveryChange: true } : {}),
     ...(shopPay(env) ? { shopPay: true } : {}),
+    ...(oneWindow(env) ? { oneWindow: true } : {}),
     // The reconciliation hold, only while the product-link path is on (urlPurchaseEnabled); off, as before.
     ...(urlPurchaseEnabled(env) ? { reconciliationHold: true } : {}),
   };
@@ -291,6 +300,7 @@ module.exports = {
   hostedHosts,
   internalConsentKey,
   internalReadKey,
+  oneWindow,
   isEnabled,
   legalHosts,
   linkSecret,
