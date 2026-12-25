@@ -150,6 +150,7 @@ const { seedTimedOut, seedStatus, emptySeedFailure, generalCatalogEnabled, gener
 const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./services/catalogAccess');
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
+const searchOldPrice = require('./services/searchOldPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -14637,7 +14638,30 @@ function isLaterSearchPage(search) {
 // final exit (finalizeSearchListPriceTiers), after every step that can still replace or reorder its list.
 function maybeOverlayLiveSearchPrice(response, search = {}, opts = {}) {
   maybeShadowCafe24CatalogSearch(response, search, opts);
-  return maybeOverlayLiveSearchPriceRaw(response, search, opts);
+  const mode = searchOldPrice.oldPriceMode();
+  if (mode === 'off') return maybeOverlayLiveSearchPriceRaw(response, search, opts);
+  const run = {};
+  return withOldPricesWithheld(maybeOverlayLiveSearchPriceRaw(response, search, { ...opts, run }), mode, run);
+}
+
+// SEARCH_OLD_PRICE_WITHHOLD (services/searchOldPrice.js): once the live read has ended, a product no store answered for does not
+// keep an old or undated price. Nothing is withheld when no store was asked (`run.skipped`), and under a price limit nothing may
+// be: the limit was judged on the stored price, and without it no row could be shown to keep the limit. Counts in the log only.
+async function withOldPricesWithheld(overlaid, mode, run) {
+  const response = await overlaid;
+  if (!Array.isArray(response?.products) || run.skipped === 'flag_off' || run.skipped === 'synthetic_no_live_reads') return response;
+  try {
+    const { rows, counts } = searchOldPrice.withholdOldPrices(response.products, {
+      mode, skipped: run.skipped || null, page: response.metadata?.[PAGE_CUT] || null,
+    });
+    logger.info({
+      event: 'search_old_price', mode, lane: response.metadata?.query_source || null, skipped: run.skipped || null, ...counts,
+    }, 'search_old_price');
+    return rows === response.products ? response : { ...response, products: rows };
+  } catch (err) {
+    logger.warn({ err: err?.message || String(err) }, 'old search prices not checked; serving the answer as it was');
+    return response;
+  }
 }
 
 // CAFE24 GLOBAL CATALOG SHADOW (services/cafe24GlobalCatalog.js). Called from the overlay above, which runs on the two
@@ -14706,15 +14730,20 @@ function finalizeSearchListPriceTiers(body, { req = null, res = null, startedAtM
   }
 }
 
-function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, budgetConstraint = null, buyerMarket = undefined } = {}) {
+// `run.skipped` tells the caller why no store was asked, when none was.
+function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, budgetConstraint = null, buyerMarket = undefined, run = {} } = {}) {
   const recall = recallProjection.current();
   if (recall) recall.overlaySeen = true;
   // trackSearchOverlay: the price_verification_served line's record of this run (log only; it returns its
   // argument unchanged, and with PRICE_VERIFICATION_LOG off does nothing at all).
-  if (!parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false)) return trackSearchOverlay(response, { skipped: 'flag_off' });
+  const skip = (skipped) => {
+    run.skipped = skipped;
+    return trackSearchOverlay(response, { skipped });
+  };
+  if (!parseBooleanEnv(process.env.SERVE_LIVE_MERCHANT_PRICE, false)) return skip('flag_off');
   // A synthetic call makes no live merchant read (src/guardrails/syntheticContext.js): the stored price stands.
-  if (!syntheticLiveReadsAllowed()) return trackSearchOverlay(response, { skipped: 'synthetic_no_live_reads' });
-  if (isLaterSearchPage(search)) return trackSearchOverlay(response, { skipped: 'page_gt_1' });
+  if (!syntheticLiveReadsAllowed()) return skip('synthetic_no_live_reads');
+  if (isLaterSearchPage(search)) return skip('page_gt_1');
   // The mainline has already applied this constraint to stored prices. Repricing now
   // could return an offer outside the buyer's bound. Use the same resolved intent as
   // recall, including ranges and non-English phrases, instead of a prose regex.
@@ -14723,6 +14752,7 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
   });
   if (resolvedBudget && (resolvedBudget.min != null || resolvedBudget.max != null)) {
     recallProjection.cancelDeferredRead();
+    run.skipped = 'budget_constraint';
     trackSearchOverlay(null, { skipped: 'budget_constraint' });
     return {
       ...response,
@@ -14732,7 +14762,10 @@ function maybeOverlayLiveSearchPriceRaw(response, search = {}, { intent = null, 
       },
     };
   }
-  if (recall?.deferred) return response;
+  if (recall?.deferred) {
+    run.skipped = 'recall_deferred';
+    return response;
+  }
   const ucpSearchReader = getUcpLiveSearchReader();
   // D-16: under UCP_LIVE_SEARCH_READ=enforce, UCP_LIVE_SEARCH_READ_TOP_K (default 0 = today) live-reads only the
   // first K shown cards inside UCP_LIVE_SEARCH_READ_BUDGET_MS (default 600, 100..1500); see liveMerchantSearchPrice.
@@ -17979,6 +18012,8 @@ function buildBeautyExternalSeedMainlineProduct(row) {
     product.brand = brand;
     product.vendor = brand;
   }
+  // When this price was last read. Never served (searchOldPrice.js); the seed data that says it is dropped before the answer.
+  if (searchOldPrice.oldPriceMode() !== 'off') product[searchOldPrice.PRICE_READ_AT] = snapshot.extracted_at || null;
   const localityFacts = resolveExternalSeedLocalityFacts({ row, seedData, snapshot });
   if (hasLocalityFactsValue(localityFacts)) {
     product.seed_data = applyLocalityFactsToSeedData(seedData, localityFacts);
@@ -19033,6 +19068,10 @@ function buildCanonicalChainMainlineProduct(row) {
           // the read, live verification, drift history), as its own field.
           ...(isCanonicalServedPriceAsOfEnabled() && offerPrice.as_of
             ? { price_as_of: offerPrice.as_of }
+            : {}),
+          // Only when the SQL asked for the date (`priceReadAt`, or that flag). Never served (searchOldPrice.js).
+          ...(row.price_checked_at !== undefined && searchOldPrice.oldPriceMode() !== 'off'
+            ? { [searchOldPrice.PRICE_READ_AT]: offerPrice.as_of || null }
             : {}),
         }
       : { price_absent_reason: offerPrice.reason }),
@@ -24479,6 +24518,7 @@ async function searchBeautyExternalSeedProductsMainline({
     },
     brandFilter: canonicalBrandFilter,
     searchQualityContract: searchQualityEnforced ? effectiveSearchQualityContract : null,
+    ...(searchOldPrice.oldPriceMode() === 'off' ? {} : { priceReadAt: true }),
     deps: { query },
   };
   // Optional DB deadline on this leg (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS, needs DB_LANE_DEADLINES_ENABLED).

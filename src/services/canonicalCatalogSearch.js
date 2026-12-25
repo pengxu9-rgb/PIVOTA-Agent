@@ -912,6 +912,9 @@ function buildBrandFilterTerms(brandFilter) {
  *                                          arms (rank arms unaffected). See
  *                                          the citableSargableLane comment for
  *                                          the measured plans.
+ * @param {boolean} [args.priceReadAt]    Also read when the served offer's price was last
+ *                                          read (`price_checked_at`), whatever
+ *                                          CANONICAL_CATALOG_SERVED_PRICE_AS_OF says.
  * @param {function} [args.deps.query]     pg-style query function. Required.
  * @param {object} [args.offerScope]      MAIN shopping constraints, applied before
  *                                          candidate LIMIT and to the selected offer:
@@ -926,7 +929,8 @@ async function fetchCanonicalChainRows(args = {}) {
   // beauty mainline rethrows that as a 503 on every find_products_multi. So the same query runs once
   // more without the column, and the as-of stays off for SERVED_PRICE_AS_OF_RETRY_MS before it is
   // tried again: cards lose price_as_of, never the price.
-  if (!servedPriceAsOfActive()) return queryCanonicalChainRows(args, { priceAsOf: false });
+  const wantsPriceReadAt = isServedPriceAsOfEnabled() || args.priceReadAt === true;
+  if (!wantsPriceReadAt || Date.now() < servedPriceAsOfState.unavailableUntil) return queryCanonicalChainRows(args, { priceAsOf: false });
   try {
     return await queryCanonicalChainRows(args, { priceAsOf: true });
   } catch (err) {
@@ -934,7 +938,7 @@ async function fetchCanonicalChainRows(args = {}) {
     servedPriceAsOfState.unavailableUntil = Date.now() + SERVED_PRICE_AS_OF_RETRY_MS;
     logger.warn(
       { event: 'canonical_served_price_as_of_unavailable', retry_ms: SERVED_PRICE_AS_OF_RETRY_MS, error: err.message },
-      'CANONICAL_CATALOG_SERVED_PRICE_AS_OF is on but catalog_offers.price_checked_at is missing; serving without price_as_of',
+      'the price read date is wanted but catalog_offers.price_checked_at is missing; serving without it',
     );
     return queryCanonicalChainRows(args, { priceAsOf: false });
   }
@@ -942,10 +946,6 @@ async function fetchCanonicalChainRows(args = {}) {
 
 const SERVED_PRICE_AS_OF_RETRY_MS = 10 * 60 * 1000;
 const servedPriceAsOfState = { unavailableUntil: 0 };
-
-function servedPriceAsOfActive() {
-  return isServedPriceAsOfEnabled() && Date.now() >= servedPriceAsOfState.unavailableUntil;
-}
 
 // Postgres undefined_column, about THIS column: any other failure keeps its own path.
 function isMissingPriceCheckedAtColumn(err) {
