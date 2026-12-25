@@ -175,3 +175,38 @@ test('writers: the kind is one more member of the same body, and absent when it 
   await writer.record(CLAIMS, record);
   assert.deepEqual(consents.sent, [{ ...record, card_network: 'visa' }, record]);
 });
+
+// ---- a buyer with no card yet, on the card choice --------------------------------------------------------------
+
+const firstCard = (choice = {}, extra = {}) => choosing({ choice: { cards: [], first_card: true, ...choice }, ...extra });
+
+test('view: a choice with no cards is one only as the backend\'s first_card, open and in time', () => {
+  assert.deepEqual(view(firstCard()).card_choice, { confirmed: false, first_card: true, cards: [] });
+  assert.deepEqual([view(firstCard()).screen, view(firstCard()).card_networks], ['choose_card', NAMED]);
+  assert.deepEqual(view(firstCard({ new_card: true })).card_choice, { confirmed: false, first_card: true, new_card: true, cards: [] });
+  assert.equal(view(firstCard({}, { consent: { ...consent('approval'), also: 'card_binding' } })).card_choice.consent_pending, true);
+  for (const bad of [{ first_card: undefined }, { first_card: 'true' }, { first_card: 1 }, { confirmed: true }, { expires_at: '2026-11-26T11:00:00Z' },
+    { expires_at: null }, { cards: [{ handle: 'a'.repeat(24), network: 'visa', last4: '4242', selected: true }] }]) {
+    const v = view(firstCard(bad));
+    assert.deepEqual([v.screen, 'card_choice' in v], ['unavailable', false], JSON.stringify(bad));
+  }
+});
+
+test('card choice: with no saved card a new one can be asked for, and nothing else', async () => {
+  const good = await send('card-choice', { new_card: true, card_network: 'mastercard' }, firstCard());
+  assert.deepEqual([good.status, good.calls], [200, [{ newCard: true, cardNetwork: 'mastercard' }]]);
+  const saved = await send('card-choice', { handle: 'a'.repeat(24) }, firstCard());
+  assert.deepEqual([saved.status, saved.error, saved.calls], [409, 'card_choice_not_offered', []]);
+  const unread = await send('card-choice', { new_card: true }, firstCard({}, { consent: consent('approval') }));
+  assert.deepEqual([unread.status, unread.error, unread.calls], [409, 'consent_required', []]);
+});
+
+test('one window (AGENPAS_ONE_WINDOW_ENABLED): off by default and no member then; on, the page is told', () => {
+  const config = require('../src/agenpas/config');
+  assert.equal('oneWindow' in config.viewFlags(ENV), false);
+  assert.equal(config.viewFlags({ ...ENV, AGENPAS_ONE_WINDOW_ENABLED: '1' }).oneWindow, true);
+  assert.equal(config.oneWindow({ AGENPAS_ONE_WINDOW_ENABLED: '1' }), false, 'not without the page itself');
+  assert.equal('one_window' in view(first()), false);
+  const { one_window: told, ...rest } = view(first(), { oneWindow: true });
+  assert.deepEqual([told, rest], [true, view(first())]);
+});

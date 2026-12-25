@@ -664,7 +664,7 @@ ${checkoutHeader}
  * loads a card page a second time (WebKit, measured 2026-12-24). It holds nothing: no script, no link, no id of a purchase.
  */
 const OPENING_PATH = '/agenpaz/opening';
-const OPENING_HTML = `<!doctype html>
+const openingHtml = (words) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -672,9 +672,14 @@ const OPENING_HTML = `<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>Secure page</title>
 </head>
-<body>Getting the secure page ready…</body>
+<body>${words}</body>
 </html>
 `;
+// The second: between the card page and the approval page, in the same window (assets/app.js, keepForApproval).
+const OPENING_PAGES = Object.freeze({
+  [OPENING_PATH]: openingHtml('Getting the secure page ready…'),
+  [`${OPENING_PATH}/approval`]: openingHtml('Your card was added. Getting your approval ready…'),
+});
 
 // Static wording only: nothing from the request is ever interpolated into HTML.
 const PAGES = Object.freeze({
@@ -882,7 +887,7 @@ function createAgenpasRouter(deps = {}) {
     // `/agenpaz/p/` is the buyer's page under its buyer-facing spelling; only that: the picker's /agenpaz/ routes
     // (src/selection/router.js) are not this router's. And OPENING_PATH.
     const p = String(req.path || '');
-    if (!p.startsWith('/agenpas/') && !p.startsWith('/agenpaz/p/') && p !== OPENING_PATH) return next('router');
+    if (!p.startsWith('/agenpas/') && !p.startsWith('/agenpaz/p/') && !Object.hasOwn(OPENING_PAGES, p)) return next('router');
     const env = envOf();
     if (!config.isEnabled(env)) return next('router');
     const addressPost = req.method === 'POST' && SHIPPING_PATH_RE.test(req.path) && config.collectShipping(env);
@@ -917,11 +922,11 @@ function createAgenpasRouter(deps = {}) {
     return Buffer.isBuffer(file) ? res.status(200).send(file) : sendPacked(req, res, file);
   });
 
-  router.get(OPENING_PATH, (req, res) => {
+  router.get(Object.keys(OPENING_PAGES), (req, res) => {
     setCommonHeaders(res);
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.setHeader('Content-Security-Policy', HOST_REFUSAL_CSP);
-    return res.status(200).type('html').send(OPENING_HTML);
+    return res.status(200).type('html').send(OPENING_PAGES[req.path]);
   });
 
   router.get(['/agenpaz/p/:purchaseId', '/agenpas/p/:purchaseId'], (req, res) => {
@@ -1918,7 +1923,7 @@ const ADMITTED_PATHS = [
   // Any id of plain characters: a well-formed one is the page, anything else the router's friendly "isn't valid" page.
   /^\/agenpaz\/p\/[A-Za-z0-9_-]{1,64}$/,
   /^\/agenpas\/p\/[A-Za-z0-9_-]{1,64}$/,
-  /^\/agenpaz\/opening$/,
+  /^\/agenpaz\/opening(?:\/approval)?$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}$/,
   /^\/agenpas\/api\/p\/(?:pp|ap|rp|sp)_[0-9a-f]{24}\/image$/,
 ];

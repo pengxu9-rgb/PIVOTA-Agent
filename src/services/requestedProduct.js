@@ -535,7 +535,9 @@ const namesOneOf = (query, rows) => {
 };
 // "Brown" is a brand's name to the search, and a color to the buyer.
 const isColor = brand => { const list = words(String(brand)); return list.length > 0 && list.every(isOption); };
-const isStrictSearch = (query, rows, brands = []) => requestedProductMode() === 'strict' && brands.every(isColor) && !namesBrandOf(query, rows) && !namesOneOf(query, rows);
+// "Under $20" and "presents for kids" name no thing a listing could be. They keep the check of "1".
+const isStrictSearch = (query, rows, brands = []) => requestedProductMode() === 'strict' && namesSomething(query) && brands.every(isColor) &&
+  !namesBrandOf(query, rows) && !namesOneOf(query, rows);
 
 // A beauty word that is not about beauty here: "toner for a laser printer". Only in strict mode.
 const hasOtherMeaning = query => requestedProductMode() === 'strict' && typeof query === 'string' && otherMeaning(words(query.slice(0, MAX_TEXT)).map(plain));
