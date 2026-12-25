@@ -361,7 +361,8 @@ purchase's own time was over). While the backend allows it, the view of the card
 next; pivota-backend docs/agent_purchases_routes.md). The bar then also says "If the secure page said your card wasn't added,
 close it. You can try again here in a moment." For 30 s after the buyer's first return the page says "Checking your card…"
 (an added card is heard of within about 10 s, and nobody who finished is to do it twice). Then the bar has one button, "Add card
-again", and says "Your card hasn't come through yet. If it wasn't added, add it again." The press closes the page that is over,
+again", and says "Your card hasn't come through yet. If it wasn't added, add it again." A further return is a check of 15 s first, without the button: they may
+have finished only now. The press closes the page that is over,
 opens an empty window ahead (a computer) and sends the POST above; the window takes the next page as soon as a read brings
 it, never the one that is over. While the next page is asked for, the view has no address at all. The step is then "Your card
 wasn't added", as after a card the partner did report. A card that comes in after all is used, whichever page is open; only a

@@ -6207,7 +6207,7 @@ test('card again: only once the card had 30 s to come through, in place of "Open
   }
 });
 
-test('card again: looking away and coming back does not start the 30 s anew, and the button stays once it is there', async () => {
+test('card again: looking away and coming back does not start the 30 s anew; each return is a check first, without the button', async () => {
   const body = stuck();
   const { h } = await onCardPage(body, { desktop: false });
   for (let i = 0; i < 3; i += 1) { looksAway(h); h.clock.t += 5000; await looksIn(h, body); }
@@ -6215,7 +6215,7 @@ test('card again: looking away and coming back does not start the 30 s anew, and
   assert.equal(buttons(h, 'Add card again').length, 1);
   looksAway(h);
   await looksIn(h, body);
-  assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], ['Checking your card…', 1]);
+  assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], ['Checking your card…', 0]);
   await waits(h, body, 16 * 1000);
   assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], [LATE, 1]);
 });
@@ -6374,7 +6374,38 @@ test('card again: no more pages: the buyer is told how to go on, and that nothin
   await lateCard(h, body);
   assert.equal(waitingSays(h), "Your card hasn't come through, and you haven't been charged. Go back to the chat to start again.");
   assert.equal(buttons(h, 'Add card again').length, 0);
-  assert.ok(openAgain(h));
+  assert.equal(hostedLinks(h).length, 0, 'the page that is over is not offered');
+  assert.equal(buttons(h, "I've finished — check now").length, 1);
+});
+
+test('card again: finished only on a later visit (a phone): no word of adding it again before the card is heard of', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  h.clock.t += 5000;
+  looksAway(h);
+  await looksIn(h, body); // a look back, unfinished
+  looksAway(h);
+  h.clock.t += 60 * 1000;
+  await looksIn(h, body);
+  for (let i = 0; i < 6; i += 1) {
+    assert.deepEqual([waitingSays(h), buttons(h, 'Add card again').length], ['Checking your card…', 0]);
+    await waits(h, body, 2000);
+  }
+  h.onlyAnswer(ok(relocking()));
+  await readsAgain(h);
+  assert.match(h.text(), /Getting your approval ready/);
+});
+
+test('card again: the button stays while the press is on its way, whatever the buyer looks at', async () => {
+  const body = stuck();
+  const { h } = await onCardPage(body, { desktop: false });
+  await lateCard(h, body);
+  h.onlyAnswer(no('purchase_busy'), ok(body), ok(body));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  looksAway(h);
+  await looksIn(h, body);
+  assert.deepEqual(buttons(h, 'Getting the secure page ready').map((b) => b.disabled), [true]);
 });
 
 test('card again: without the offer the step is what it was, however late the card is', async () => {
@@ -6390,4 +6421,22 @@ test('card again: without the offer the step is what it was, however late the ca
   const { h } = await onCardPage(view({ ...WORDING_SCREENS.approve, card_page_again: { number: 0, again: 'yes' } }));
   await lateCard(h, view({ ...WORDING_SCREENS.approve, card_page_again: { number: 0, again: 'yes' } }));
   assert.equal(buttons(h, 'Add card again').length, 0);
+});
+
+test('card again: approved with a new card, added only on the second page: the approval follows in that window, with no further press', async () => {
+  const extra = { card_page_again: { number: 0, again: 'yes' } };
+  const { h, pop, w, read } = await approvedWithNew('visa', { page: extra });
+  const body = one({ ...cardPage(), ...extra });
+  await lateCard(h, body);
+  h.onlyAnswer(ok(one({ ...cardPage(), action: null, card_page_again: { number: 0, again: 'asked' } })));
+  click(buttons(h, 'Add card again')[0]);
+  await settle();
+  assert.equal(w.closed, true);
+  await read({ ...cardPage(), card_retry: true, card_page_again: { number: 1, again: 'yes' }, action: { ...cardPage().action, url: `${AGAIN_URL}1` } });
+  const second = pop.opened[pop.opened.length - 1].w;
+  assert.deepEqual(second.location.replaces, [`${AGAIN_URL}1`]);
+  await read(relocking());
+  await read(approvalView());
+  assert.deepEqual([second.location.replaces, second.closed], [[`${AGAIN_URL}1`, NEXT_URL, APPROVE_URL], false]);
+  assert.match(h.text(), /Waiting for your approval/);
 });

@@ -692,7 +692,8 @@
     var says = secureBlock(view, opts);
     if (ui.againMessage) says.push(alertLine(ui.againMessage));
     if (ui.waitingLine.late && view.card_page_again.again === 'yes') return dock(cardAgainButton(), null, says);
-    var again = hostedButton(view, 'Open the secure page again');
+    // After the last page there is none to open again: it is over, and the line says how to go on.
+    var again = ui.waitingLine.late ? null : hostedButton(view, 'Open the secure page again');
     if (again) again.className = 'btn btn-secondary';
     if (again && says[1]) {
       // Read aloud with the button, not by itself (the whole page is a live region): most buyers have approved.
@@ -724,8 +725,10 @@
     setTimeout(tellWaiting, CARD_HEARD_MS + 50);
   }
 
+  /** Not while they have just come back once more: they may have finished only now, and the page is checking. */
   function cardIsLate(view) {
-    return Boolean(view && view.card_page_again && ui.waitingKind === 'card_binding' && ui.cardBackAt && !within(CARD_HEARD_MS, ui.cardBackAt));
+    return Boolean(view && view.card_page_again && ui.waitingKind === 'card_binding' && ui.cardBackAt && !within(CARD_HEARD_MS, ui.cardBackAt)
+      && (ui.againBusy || !within(CHECKING_FOR_MS, ui.backAt)));
   }
 
   /** The buyer may be looking at this page beside that one: how they get to the button. */
