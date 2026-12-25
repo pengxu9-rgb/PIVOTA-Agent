@@ -90,6 +90,11 @@ test('search: a synthetic call makes no storefront read, a real one does', async
       const syn = await inContext(SYNTHETIC, () => D.maybeOverlayLiveSearchPrice(page(), { query: 'serum' }, { buyerMarket: 'US' }));
       assert.deepEqual(fetched, []);
       assert.deepEqual(syn, page(), 'the stored answer, unchanged');
+      // Nor does it lose an old price: no store was asked.
+      const old = { products: [{ ...page().products[0], [Symbol.for('pivota.search.priceReadAt')]: null }] };
+      await withEnv({ SEARCH_OLD_PRICE_WITHHOLD: 'on' }, async () => {
+        assert.equal(await inContext(SYNTHETIC, () => D.maybeOverlayLiveSearchPrice(old, { query: 'serum' }, { buyerMarket: 'US' })), old);
+      });
       await inContext(REAL, () => D.maybeOverlayLiveSearchPrice(page(), { query: 'serum' }, { buyerMarket: 'US' }));
       assert.ok(fetched.length >= 1 && fetched[0].includes('/products/serum.json'), 'the real call reads the storefront');
     });

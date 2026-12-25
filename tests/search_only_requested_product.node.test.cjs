@@ -1,7 +1,7 @@
 'use strict';
 
 // A page of six or more rows from one area passes the quality gate whatever the rows are. With SEARCH_ONLY_REQUESTED_PRODUCT=1
-// a non-beauty page keeps only the rows that could be the product asked for.
+// a non-beauty page keeps only the rows that could be the product asked for, and with "strict" only the rows that are.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const nock = require('nock');
@@ -24,7 +24,8 @@ nock.disableNetConnect();
 nock.enableNetConnect(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/);
 
 const { applyFindProductsMultiPolicy, buildFindProductsMultiContext } = require('../src/findProductsMulti/policy');
-const { namesRequestedProduct, couldBeRequestedProduct } = require('../src/services/requestedProduct');
+const { buildSearchQualityContract } = require('../src/findProductsMulti/queryUnderstanding');
+const { namesRequestedProduct, couldBeRequestedProduct, isRequestedProduct, isStrictSearch, hasOtherMeaning } = require('../src/services/requestedProduct');
 server.on('request', require('../src/server'));
 test.afterEach(() => { nock.cleanAll(); delete process.env[SWITCH]; });
 test.after(() => {
@@ -189,6 +190,88 @@ test('the removed titles are logged once, and never the search', async t => {
   assert.deepEqual(events(), []);
 });
 
+// SEARCH_ONLY_REQUESTED_PRODUCT=strict: a listing stays when its title, or our own category, says that it is the thing asked for.
+const inMode = (mode, work) => { process.env[SWITCH] = mode; try { return work(); } finally { delete process.env[SWITCH]; } };
+
+test('strict: a listing outside beauty stays only when it says what was asked for', () => {
+  const check = (expected, query, ...list) => list.forEach(item => {
+    const listing = typeof item === 'string' ? { title: item } : item;
+    assert.equal(isRequestedProduct(query, listing), expected, `${query} => ${listing.title}`);
+  });
+  // A detail that the title leaves out is fine, and so are other words for the same thing.
+  check(true, 'mens hoodie', 'Comfy Hoodie'); check(true, 'black leather notebook', 'Premium Notebook - Beige'); check(true, 'notebook journal', 'Travel Journal');
+  check(true, 'deep pocket fitted sheet', 'Organic Queen Fitted Sheet (Case of 12)'); check(true, 'linen duvet cover king', 'Organic King Duvet Cover');
+  check(true, 'laptop stand', 'Aluminum Laptop Stand'); check(true, 'rain coat', 'Yellow Raincoat'); check(true, 't shirt', 'Zentro Tee');
+  check(true, 'wireless earbuds', 'Zentro Earbuds II', { title: 'Zentro X5', category_path: 'electronics/audio/earbuds_wireless' });
+  // The word beside the product names the kind, and must be said.
+  check(false, 'yoga mat', 'Door Mat'); check(false, 'wall art print', 'Paw Print'); check(false, 'dress shirt', 'Dress Socks');
+  // A material or a place that it says and that was not asked for.
+  check(false, 'wool scarf', 'Silk Scarf'); check(false, 'insulated tumbler', 'Bathroom Tumbler (Case of 12)'); check(true, 'bathroom tumbler', 'Bathroom Tumbler (Case of 12)');
+  check(false, 'linen shirt', 'Zentro T-Shirt', 'Linen T-Shirt'); check(false, 'mens shirt', 'Cotton Tee Shirt'); check(true, 'linen shirt', 'Linen Shirt');
+  check(false, 'leather tote bag', 'Canvas Tote Bag'); check(true, 'leather tote bag', 'Zentro Tote Bag');
+  // Whatever word it shares, a beauty product is no answer.
+  check(false, 'coat rack', 'Coat of Color Nail Polish'); check(false, 'spice rack', 'Spice Lipstick'); check(false, 'baseball cap', 'Cap Mascara'); check(false, 'gold clutch', 'Gold Clutch Eye Tint');
+  check(true, 'gold necklace', 'Tiger Eye Necklace'); check(true, 'dotted notebook', 'Dotted Notebook - Blush');
+  // For an animal only what says so.
+  check(false, 'dog bowl', 'Baby Bowl'); check(true, 'dog bowl', 'Slow Feeder Dog Bowl'); check(false, 'flea comb', 'Beard Comb');
+  check(false, 'cat brush', 'Dog Grooming Brush', 'Reverse Cat Eye Brush'); check(true, 'cat brush', 'Cat Grooming Brush', 'Pet Brush');
+  // Near beauty, in another language and without a title the check above is enough, or there is none.
+  check(true, 'hand cream', 'Rich Hand Cream'); check(true, 'squalane oil', 'Dry Oil 100 ml'); check(true, 'zapatos para mujer', 'Dish Soap'); check(false, 'phone case', { price: 1 });
+});
+
+test('strict: a beauty word can have another meaning, and only then the search leaves the beauty side', async () => {
+  const beauty = ['toner for oily skin', 'face primer', 'nail polish', 'setting powder', 'peel off mask', 'cream blush', 'hand cream', 'body butter', 'rosemary oil', 'hair clip',
+    'wall mirror', 'wooden comb', 'dish soap', 'soap dish with drain', 'foundation', 'cat eye liner', 'phone case'];
+  const other = ['toner for laser printer', 'primer for dark walls', 'shoe polish', 'peel and stick wallpaper', 'baking powder', 'peanut butter', 'tie clip', 'leather conditioner', 'hockey mask', 'ice cream maker', 'dog shampoo', 'cat brush'];
+  inMode('strict', () => {
+    for (const query of beauty) assert.equal(hasOtherMeaning(query), false, query);
+    for (const query of other.filter(q => q !== 'shoe polish')) assert.equal(hasOtherMeaning(query), true, query);
+    assert.equal(buildSearchQualityContract({ rawQuery: 'primer for dark walls' }).target_domain, 'other');
+    assert.equal(buildSearchQualityContract({ rawQuery: 'primer for oily skin' }).target_domain, 'beauty');
+  });
+  for (const mode of ['', '1']) inMode(mode, () => {
+    for (const query of other) assert.equal(hasOtherMeaning(query), false, `${mode} ${query}`);
+    assert.equal(buildSearchQualityContract({ rawQuery: 'primer for dark walls' }).target_domain, 'beauty');
+  });
+  const primers = page(['Color Primer for Eyes', 'Smoothing Primer', 'Matte Primer', 'Glow Primer', 'Face Primer 30 ml', 'Lip Primer']);
+  assert.deepEqual(titles((await decide('primer for dark walls', primers, 'strict')).out), []);
+  assert.deepEqual(titles((await decide('smoothing primer', primers, 'strict')).out), titles((await decide('smoothing primer', primers, '')).out));
+});
+
+test('strict: a search by the name of a brand or of one listing is not judged by it, and a color is no brand', () => {
+  const rows = [{ title: 'Trail Bar 12 pack', brand: 'Zentro' }, { title: 'Peanut Snack' }];
+  inMode('strict', () => {
+    assert.equal(isStrictSearch('phone case', rows), true);
+    assert.equal(isStrictSearch('zentro phone case', rows), false);
+    assert.equal(isStrictSearch('trail bar 12 pack case', rows), false);
+    assert.equal(isStrictSearch('phone case', rows, ['Zentro']), false);
+    assert.equal(isStrictSearch('brown phone case', rows, ['brown']), true);
+  });
+  for (const mode of ['', '1', 'STRICT', 'true']) inMode(mode, () => assert.equal(isStrictSearch('phone case', rows), false, mode));
+});
+
+test('strict: pet searches and gift sets of a named thing are judged, beauty, missions and other gifts are not', async () => {
+  const soaps = word => page(['Hand Soap', 'Dish Soap', 'Bar Soap', 'Foam Soap', 'Face Soap', 'Body Soap', 'Mild Soap'].map(soap => `${word} ${soap}`));
+  assert.deepEqual(titles((await decide('dog bowl', [...soaps('Dog'), row('Red Dog Bowl', 9), row('Slow Feeder Bowl for Dogs', 10)], 'strict')).out), ['Red Dog Bowl', 'Slow Feeder Bowl for Dogs']);
+  assert.deepEqual(titles((await decide('dog shampoo', [...soaps('Shampoo'), row('Oatmeal Dog Shampoo', 9)], 'strict')).out), ['Oatmeal Dog Shampoo']);
+  assert.deepEqual(titles((await decide('hot sauce gift set', soaps('Gift Set'), 'strict')).out), []);
+  // Names no product at all: "1" keeps the page, and here nothing on it can be shown to be the thing asked for.
+  assert.equal((await decide('everything i need for a camping trip', soaps('Camping'), '1')).out.products.length, 7);
+  assert.deepEqual(titles((await decide('everything i need for a camping trip', soaps('Camping'), 'strict')).out), []);
+  for (const [query, word] of [['red lipstick', 'Red Lip'], ['build me a gym starter kit', 'Gym'], ['spa gift set', 'Gift Set'], ['birthday gift set', 'Gift Set'], ['funda para telefono', 'Telefono']]) {
+    const off = titles((await decide(query, soaps(word), '')).out);
+    assert.ok(off.length, `${query}: nothing to compare`);
+    assert.deepEqual(titles((await decide(query, soaps(word), 'strict')).out), off, query);
+  }
+});
+
+test('strict never keeps a listing that "1" removes', () => {
+  const list = [...SOAP, 'Clear Phone Case', 'Door Mat', 'Red Dog Bowl', 'Hand Cream', 'Queen Fitted Sheet', 'Wall Mirror'];
+  for (const query of ['phone case', 'yoga mat', 'dog bowl', 'hand cream', 'fitted sheet', 'wall mirror', 'primer for walls', 'desk lamp']) for (const title of list) {
+    if (isRequestedProduct(query, { title })) assert.equal(couldBeRequestedProduct(query, { title }), true, `${query} => ${title}`);
+  }
+});
+
 async function search(path, args) {
   const { body } = await requestTo(server).post(path).send({ jsonrpc: '2.0', method: 'tools/call', id: 1,
     params: { name: 'search_catalog', arguments: args } }).expect(200);
@@ -199,7 +282,7 @@ test('both partner doors leave the other products out, and only with the setting
   for (const [path, args] of [['/mcp', { query: 'phone case', market: 'US', page_size: 10 }],
     ['/ucp/mcp', { meta: { 'ucp-agent': { profile: 'https://agent.example/.well-known/ucp-agent' } },
       catalog: { query: 'phone case', context: { address_country: 'US' }, pagination: { limit: 10 } } }]]) {
-    for (const [on, expected] of [['1', [wanted]], ['', [...SOAP, wanted]]]) {
+    for (const [on, expected] of [['1', [wanted]], ['strict', [wanted]], ['', [...SOAP, wanted]]]) {
       nock(base).post('/agent/v2/products/search').query(true).reply(200, { status: 'success', success: true, total: 8, has_more: false,
         products: page([...SOAP, wanted]) });
       process.env[SWITCH] = on;

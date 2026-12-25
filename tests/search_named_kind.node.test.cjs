@@ -116,6 +116,26 @@ test('nothing outside beauty, and no kind of one word because another word of th
   }
 });
 
+test('with SEARCH_ONLY_REQUESTED_PRODUCT=strict, words many names carry and none ends with are no kind', async () => {
+  const plant = [['Toner', 'skincare/tone/toner'], ['Serum', 'skincare/treat/serum'], ['Clay Mask', 'skincare/treat/mask'], ['Hand Wash', 'body/care'], ['Shampoo', 'haircare/shampoo'], ['Perfume', 'fragrance/perfume']]
+    .map(([name, path], i) => ({ title: `${NAMES[i]} Willow Leaf ${name}`, path: `beauty/${path}` }));
+  const ask = async (text, items) => {
+    const { query } = catalog(items);
+    const found = await kinds.findNamedKind({ queryText: text, contract: contractOf(text), query, beautyWords: false });
+    return found && found.phrase;
+  };
+  try {
+    for (const mode of ['', '1', 'strict']) {
+      process.env.SEARCH_ONLY_REQUESTED_PRODUCT = mode;
+      assert.equal(await ask('willow leaf', plant), mode === 'strict' ? null : 'willow leaf', mode);
+      // Four such names are too few to say so, and one name in ten that ends with it is enough.
+      assert.equal(await ask('willow leaf', plant.slice(0, 4)), 'willow leaf', mode);
+      assert.equal(await ask('willow leaf', [...plant, { title: 'Heath Willow Leaf', path: 'beauty/skincare' }]), 'willow leaf', mode);
+      assert.equal(await ask('hand cream', CATALOG), 'hand cream', mode);
+    }
+  } finally { delete process.env.SEARCH_ONLY_REQUESTED_PRODUCT; }
+});
+
 test('nothing for a brand, an exact product, or a search that is no shopping', async () => {
   const contract = contractOf('hand cream');
   const hard = (extra) => ({ ...contract, hard_constraints: { ...contract.hard_constraints, ...extra } });
