@@ -109,38 +109,59 @@ function hasProductWords(text) {
 
 const CATALOG_DOMAIN_RE = /\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu;
 
-// Shared by first-party and federated catalog searches before provider egress.
+// First-party, hosted and federated searches retain their stricter checks.
 function hasSensitiveCatalogText(text) {
-  return CATALOG_DOMAIN_RE.test(text) || hasSensitiveFields(text);
+  if (CATALOG_DOMAIN_RE.test(text) || hasSensitiveFields(text)) return true;
+  if (/\b(?:e-?mail|my (?:full )?name|security code|(?:live|living) at)\b/i.test(text)) return true;
+  return /\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text);
 }
 
 function hasSensitiveFields(text) {
-  if (/\b(?:address|password|passcode|e-?mail|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
+  if (/\b(?:address|password|passcode|phone number|my phone|call me|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
   if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
-  if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|security|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details)|(?:live|living) at)\b/i.test(text)) return true;
+  if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details))\b/i.test(text)) return true;
   if (/\b(?:patient|date of birth|birth ?date|dob|born on|(?:order|tracking|customer)[ _-]?(?:id|number|no|ref(?:erence)?)|private input hidden)\b/i.test(text)) return true;
-  if (/\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text)) return true;
   return false;
 }
 
-// Check a copy only. Product nouns at the start and measured quantities
-// ("30 ml serum Dr Jart") do not exempt a later label or house number.
+// A street needs a plausible house number and a short name. A word like
+// "drive" or "square" also needs an address ending, unlike "Main St".
+const STREET = /\b\d{1,6}(?:-?[a-z])?,? ((?:(?:[\p{L}\p{M}.'’-]+|\d+(?:st|nd|rd|th)) ){1,3})(?:(?:jr|sr)\.? )?(?:street|st|avenue|ave|road|rd|lane|ln|boulevard|blvd|parkway|pkwy|terrace|ter|highway|hwy|(drive|dr|court|ct|place|pl|way|circle|cir|square|sq|crescent|cres|close|trail|trl|alley|aly|plaza|plz))\b/giu;
+const ADDRESS_END = /^(?:$|[.,#]| (?:apt|apartment|unit|suite|[nsew]{1,2}|north|south|east|west|\d{5})\b)/i;
+const QUANTITY = /^(?:ml|(?:fl\.? )?oz|mg|kg|g|mm|cm|in|inch(?:es)?|packs?|pieces?|pcs|gb|tb|terabytes?|gallons?|tiers?|steps?|count|ct|cups?|seats?|drawers?|players?|burners?)\b/i;
+
+function hasPostalAddress(text) {
+  if (/\b(?:p\.? ?o\.? box|post office box)\b/i.test(text)) return true;
+  if (/\b(?:apt|apartment|suite|unit)\.? #?\d+[a-z]?(?:$|[.,#]| \d{5}\b)/i.test(text)) return true;
+  if (/\b(?:street|st|avenue|ave|road|rd|lane|ln|boulevard|blvd|parkway|pkwy)[.,]? \d{5}\b/i.test(text)) return true;
+  for (const match of text.matchAll(STREET)) {
+    const [, name, ambiguous] = match;
+    const prefix = text.slice(0, match.index);
+    if (/\d\.$|\b(?:sizes?|model|spf|(?:style|model|item|bond) (?:no\.?|number)) $/i.test(prefix)) continue;
+    // "100 g cream" is a quantity. "123 G St" has a one-letter street name.
+    if (QUANTITY.test(name) && name.length > 2) continue;
+    if (ambiguous) {
+      if (!ADDRESS_END.test(text.slice(match.index + match[0].length))) continue;
+      if (/^drive$/i.test(ambiguous) && /\b(?:hard|flash|usb|thumb) $/i.test(name)) continue;
+      if (/^trail$/i.test(ambiguous) && /\bgore[ -]tex $/i.test(name)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Product exceptions affect the check only. A later label still counts.
 function sensitiveShopifyText(text) {
   const check = text
     .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, '')
-    .replace(/(?![0-9])\p{Nd}/gu, '0')
-    .replace(/\b(\d+)-([a-z])\b/gi, '$1$2')
-    .replace(/\b(\d+[a-z]?), /gi, '$1 ')
-    .replace(/\b(\d+) (?=(?:ml|(?:fl\.? )?oz|mg|kg|g|mm|cm|in|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b(?! (?:st|street|rd|road|ave|avenue)\b))/gi, '$1-');
+    .replace(/(?![0-9])\p{Nd}/gu, '0');
   if (hasSensitiveFields(check)) return true;
   if (/(?:^|[\W_])(?:my|user|login|home|work|shipping|billing|delivery|mailing)?(?:pass[ _-]?(?:words?|code|phrase)|passwd|pwd|addr(?:ess)?|passport number|contraseña|dirección)(?=$|[\W_\d])/i.test(check)) return true;
   if (/\bpass *[:=]|\b(?:ship|deliver|send|mail) this to\b/i.test(check)) return true;
   if (/密码|密碼|地址|(?:路|街|巷)\s*\d+\s*[号號]/u.test(check)) return true;
-  if (/\b(?:p\.? ?o\.? box|post office box|(?:apt|apartment|suite|unit)\.? #?\d+[a-z]?)\b/i.test(check)) return true;
-  // Also recognize street names at the end or followed by a house number.
-  // "road bike" and "street style" are not evidence of an address.
-  if (/\p{L} (?:street|st|avenue|road|lane|boulevard|parkway|rd|ave|ln|blvd|pkwy)(?=$|[.,#]| \d)/iu.test(check)) return true;
-  return /\b\d+[a-z]? .{1,64} (?:highway|hwy|trail|trl|alley|aly|crescent|cres|close|plaza|plz)\b/i.test(check);
+  if (/\b(?:my (?:full )?name|e-?mail|security code) *(?:is\b|[:=]|\d)|\bmy (?:e-?mail|security code)\b/i.test(check)) return true;
+  if (/\b(?:i (?:am )?|i'm )(?:live|living) at\b|\b(?:live|living) at \d/i.test(check)) return true;
+  return hasPostalAddress(check);
 }
 
 // A label identifying a secret can follow the value, even beyond the 200

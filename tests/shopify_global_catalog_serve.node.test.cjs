@@ -1073,9 +1073,40 @@ test('partner privacy checks the full query and category, and the exact text tha
   });
   process.env.SEARCH_BUDGET_REQUIRE_MARKER = '1';
   const env = categoryEnv();
+  // These product names include numbers, street words and personal phrases
+  // that are also common in ordinary partner searches.
+  const products = [
+    // Shoes and apparel
+    'size 10 womens trail running shoes', 'mens size 9 court shoes', 'nike pegasus 41 gore tex trail',
+    'size 8 dress square neck', '4 in heel pumps square toe', 'air jordan 1 court purple',
+    'size 7 trail shoes', 'new balance 1080 road running shoes', 'hoka speedgoat 6 trail',
+    'adidas court shoes', '55mm road bike wheels', '4 inch heel pumps square toe',
+    'waterproof road bike gloves', 'blue street style jacket', 'size 10 1/2',
+    'women’s size 8 tennis court sneakers', 'trail shoes with 4 mm drop',
+    // Beauty
+    'elizabeth arden 5th avenue', 'elizabeth arden fifth avenue', 'bond no 9 park avenue',
+    '1 fl oz serum dr jart', '100 g cream dr dennis gross', 'spf 50 dr jart sunscreen',
+    'dr dennis gross peel 30 ct', '3 step skin care dr barbara sturm', 'jo malone',
+    'st tropez tan', 'st ives scrub', '2 in 1 shampoo dr squatch', 'dr squatch soap 5 pack',
+    '25 count dr teals', 'chanel no 5', 'mail order brow kit', 'way of will deodorant',
+    '30 ml serum dr jart', '2 pack cream dr dennis gross', 'dr jart cream 50 ml',
+    // Home, electronics and gifts
+    'king size bed 6 drawer', '60 inch round table', '2 tier square cake stand', '500 gb usb drive',
+    '2 terabyte external hard drive', '3 way light bulb', '12 cup coffee maker', '8 place setting dinnerware',
+    '24 piece place settings', '5 gallon plant pot circle', 'apartment 2 seat sofa', 'unit 2 shelf',
+    'monopoly park place 2 player', 'abbey road vinyl', 'sesame street', 'sesame street toys',
+    'security code lock', 'confirmation dress', 'my name necklace', 'token ring gold',
+    'email marketing book', 'wall street poster', 'coach bag', '1000 piece puzzle paris street',
+    '42 inch tv stand', 'living at home sofa', 'dog crate 36 inch close mesh',
+    '6 piece dinner set square plates', '500 ml bottle one way valve', 'address book leather',
+    'password notebook', 'iphone 15 pro 256gb', 'mug Fictional Avenue', '128 gb flash drive',
+    'security code keypad', 'my name bracelet', 'email marketing guide', 'living at home blanket',
+    'usb 3.0 portable drive', 'usb 3 external hard drive', 'street name sign kit',
+  ];
   for (const dialect of ['mcp', 'ucp']) {
     const answer = dialect === 'mcp' ? nativeAnswer() : ucpAnswer();
-    const { view, searchCalls, cap, surface } = buildView({ dialect, env, inner: innerSurface({ search_catalog: answer }) });
+    const { view, searchCalls, cap, surface } = buildView({ dialect, env, search: async () => [],
+      inner: innerSurface({ search_catalog: answer }) });
     for (const [query, category] of [
       ['mug my password sunflower'], ['mug', 'Home > my password sunflower'],
       ['mug pass', 'word sunflower'], ['mug my', 'phone'], ['mug 15 Fictional', 'Home > Street'],
@@ -1089,24 +1120,30 @@ test('partner privacy checks the full query and category, and the exact text tha
       ['mug '.repeat(48) + 'sunflower.example.com'], // Only the input has the full domain.
       ['mug '.repeat(48) + 'passwordless lock'], // The cut itself creates a label.
       ['mug '.repeat(125) + 'password sunflower'], ['mug １２３B Fictional Rd.'],
-      ['30 ml serum dr jart 15 Fictional Street'], ['mug P.O. Box 54'], ['mug Fictional Avenue'],
+      ['30 ml serum dr jart 15 Fictional Street'], ['mug P.O. Box 54'], ['mug living at 15 Fictional Avenue'],
+      ['lamp to 1234 Sample Oak Street'], ['1234 Sample Oak Street lamp'], ['12B Sample Oak Street lamp'],
+      ['lamp 15 Fictional St'], ['lamp 9 Elm Court'], ['lamp 221 Hill Drive, Springfield'],
+      ['lamp 77 River Way 90210'], ['ship 4 Oak Ln'],
+      ['mug 18 North Wild Rose Boulevard'], ['earbuds 19 Pine Place Apt 3B'], ['box 43 Cedar Square'],
+      ['shirt 7 Forest Drive West'], ['mug house number 15 Maple Drive'], ['chair 33 W. 5th Avenue'],
+      ['mug 35 Martin Luther King Jr Blvd'], ['mug Sample Oak Street 12345'],
+      ['mug security code 321'], ['mug my name is Jane Sample'], ['mug my email is sunflower@example.org'],
+      ['security code lock 14 Forest Court'], ['my name necklace my password sunflower'],
       ['mug shipping_address sunflower'], ['mug contraseña sunflower'], ['mug 密码 sunflower'],
     ]) {
       const args = dialect === 'mcp' ? { query, ...(category && { category }) }
         : { catalog: { query, ...(category && { filters: { categories: [category] } }) } };
       assert.equal(await view.callTool('search_catalog', args), answer);
       assert.equal(surface.seen.at(-1).args, args);
-      assert.equal(searchCalls.length, 0);
+      assert.equal(searchCalls.length, 0, `${dialect} unexpectedly sent ${query}`);
       assert.equal(cap.info.length, surface.seen.length, 'one skip reason for every primary request');
       assert.equal(cap.info.at(-1).reason, 'query_sensitive');
     }
-    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password/i);
-    for (const query of ['30 ml serum dr jart', '2 pack cream dr dennis gross', '4 inch heel pumps square toe',
-      '6 piece dinner set square plates', '500 ml bottle one way valve', '1 fl oz serum dr jart',
-      '100 g cream dr dennis gross', 'waterproof road bike gloves', 'blue street style jacket',
-      'address book leather', 'password notebook', 'token ring gold', 'iphone 15 pro 256gb', 'size 10 1/2']) {
+    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password|Sample|Springfield/i);
+    for (const [index, query] of products.entries()) {
       await view.callTool('search_catalog', dialect === 'mcp' ? { query } : { catalog: { query } });
-      assert.equal(searchCalls.at(-1)?.query, query);
+      assert.equal(searchCalls.length, index + 1, `${dialect} must send ${query} once`);
+      assert.equal(searchCalls.at(-1).query, query);
     }
   }
 });
