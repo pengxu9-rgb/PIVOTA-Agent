@@ -98,6 +98,78 @@ describe('MCP OAuth front door (/mcp keyless via OAuth)', () => {
     assert.ok(names.includes('create_checkout_session'), `tools missing create_checkout_session: ${names}`);
   });
 
+  it('keeps vault, refund and after-sales actions unavailable for both checkout and account grants', async t => {
+    Object.assign(process.env, {
+      AGENT_CHECKOUT_UCP_TOOL_DOOR_ENABLED: '1', HOST_COMMERCE_MCP_ENABLED: '1',
+      MCP_OAUTH_SCOPES: 'pivota.checkout pivota.account',
+    });
+    // Observe the real gateway sessions immediately before dispatch, including any
+    // projection by the purchase adapter. Keep the real verifier and handlers.
+    const bridge = require('../../src/services/mcpPurchaseIdentity');
+    const host = require('../../src/hostCommerceAccess');
+    const { withPurchaseIdentity } = bridge;
+    const { contextFor } = host;
+    let session;
+    t.mock.method(bridge, 'withPurchaseIdentity', (context, dispatch) =>
+      withPurchaseIdentity(context, verified => { session = verified; return dispatch(verified); }));
+    t.mock.method(host, 'contextFor', outcome => (session = contextFor(outcome)));
+    const inventories = {
+      '/mcp': [
+        'cancel_checkout_session', 'complete_checkout_session', 'create_checkout_session', 'create_payment_link',
+        'get_alternatives', 'get_checkout_session', 'get_intel', 'get_offers', 'get_order', 'get_product',
+        'recommend_products', 'search_catalog', 'update_checkout_session',
+      ],
+      '/ucp/mcp': [
+        'complete_checkout', 'create_checkout', 'get_alternatives', 'get_checkout', 'get_intel', 'get_offers',
+        'get_product', 'search_catalog', 'update_checkout',
+      ],
+      '/commerce/mcp': [
+        'compare_offers', 'get_checkout', 'get_live_offer', 'get_order_status', 'prepare_checkout', 'search_products',
+      ],
+    };
+    for (const [path, inventory] of Object.entries(inventories)) {
+      for (const grant of [
+        { sub: 'mcpguest_fixture', scope: 'pivota.checkout' },
+        { sub: 'buyer', scope: 'pivota.checkout' },
+        { sub: 'buyer', scope: 'pivota.checkout pivota.account' },
+        { sub: 'buyer', scp: ['pivota.checkout', 'pivota.account'] },
+      ]) {
+        const token = await signToken({ ...grant, client_id: 'fixture', sid: 'same-session' },
+          { aud: new URL(path, RESOURCE).href });
+        const rpc = async (method, params) => {
+          session = undefined;
+          const res = await request(app).post(path)
+            .set('Accept', 'application/json, text/event-stream').auth(token, { type: 'bearer' })
+            .send({ jsonrpc: '2.0', id: 1, method, params }).expect(200);
+          assert.equal(session.identity_source, 'mcp_oauth');
+          assert.deepEqual(session.oauth_scopes, grant.scp || grant.scope.split(' '));
+          assert.ok(Object.isFrozen(session.oauth_scopes));
+          assert.doesNotMatch(res.text, /oauth_scopes|mcpguest_fixture/);
+          return res.body;
+        };
+        const menu = await rpc('tools/list', {});
+        assert.deepEqual(menu.result.tools.map(tool => tool.name).sort(), inventory, path);
+        for (const name of ['request_after_sales', 'exchange_payment_token', 'open_binding_page', 'request_refund']) {
+          const body = await rpc('tools/call', { name, arguments: {
+            idempotency_key: 'fixture-request', status: { order_id: 'ORD_FIXTURE', requested_action: 'refund' },
+          } });
+          if (path === '/commerce/mcp') {
+            assert.equal(body.error.code, -32602);
+            continue;
+          }
+          assert.equal(body.result.isError, true);
+          const { error } = JSON.parse(body.result.content[0].text);
+          if (name === 'request_after_sales' && path === '/mcp') {
+            assert.equal(error.code, 'OPERATION_NOT_ALLOWED');
+            assert.equal(error.detail.reason, 'after_sales_handled_by_store');
+          } else {
+            assert.equal(error.code, 'UNKNOWN_TOOL');
+          }
+        }
+      }
+    }
+  });
+
   it('keeps the private AgenPaz card-page tool off the shared commerce endpoint', async () => {
     // Existing installations may still have the former Accounts pilot's flags.
     const issuer = 'https://api.pivota.cc';

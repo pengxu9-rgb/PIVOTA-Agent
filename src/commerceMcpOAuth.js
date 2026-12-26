@@ -355,7 +355,9 @@ async function resolveMcpOAuthIdentity(req) {
         return challenge(401, 'invalid_token', 'Access token verification failed');
       }
     }
-    return { mode: 'oauth', user_ref, claims, scopes };
+    // Both commerce adapters share this request's verifier output. Tool arguments
+    // and the scopes advertised in resource metadata never contribute grants.
+    return { mode: 'oauth', user_ref, claims, scopes: Object.freeze(scopes) };
   } catch (err) {
     const insufficient = err && err.code === 'INSUFFICIENT_SCOPE';
     return challenge(

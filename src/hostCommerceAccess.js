@@ -17,7 +17,7 @@ function contextFor(outcome) {
   const session = createHash('sha256').update(JSON.stringify([oauth_issuer, oauth_client_id, outcome.user_ref])).digest('hex');
   return {
     user_ref: outcome.user_ref, tenant_ref: oauth_client_id, acp_session_id: 'host_' + session,
-    claims: outcome.claims, identity_source: 'mcp_oauth',
+    claims: outcome.claims, identity_source: 'mcp_oauth', oauth_scopes: outcome.scopes,
   };
 }
 
