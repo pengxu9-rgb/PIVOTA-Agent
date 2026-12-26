@@ -65,4 +65,7 @@ function purchaseClient(clientId, env = process.env) {
   return { agentId, key };
 }
 
-module.exports = { legacyClientId, purchaseBindings, purchaseClient };
+const reservedPilot = id => typeof id === 'string' && id.trim().startsWith('mcpc_url_');
+const dedicatedPilot = id => typeof id === 'string' && /^mcpc_url_[a-f0-9]{32}$/.test(id);
+
+module.exports = { reservedPilot, dedicatedPilot, legacyClientId, purchaseBindings, purchaseClient };

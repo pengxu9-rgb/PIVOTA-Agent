@@ -136,15 +136,18 @@ function catalogAgentId() {
 // prohibits fallback to the direct partner channel.
 // Never switch enforcement on for other callers here. A new pilot remains
 // receipt-only until its actual, non-exempt limiter bucket has both bounds.
+// Return the expected id privately to recheck the same bucket at admission.
 function pilotLimits(req, profile, outcome, env) {
-  const { readCallerLimitsConfig } = require('../guardrails/mcpCallerLimitsConfig');
+  const { readCallerLimitsConfig, urlPilotQuotaConfigured } = require('../guardrails/mcpCallerLimitsConfig');
   const { resolveDoorCaller } = require('../guardrails/mcpCallerLimits');
-  const config = readCallerLimitsConfig(env);
-  if (config.mode !== 'enforce' || config.overridesError) return false;
-  const caller = resolveDoorCaller(req, { config });
-  const id = outcome.mode === 'oauth' ? `oauth:${outcome.claims.iss}#${outcome.claims.client_id}` : `agent:${profile.agent}`;
-  const limit = config.overrides.get(id);
-  return caller.tier === 'partner' && caller.id === id && limit?.rpm >= 1 && limit.concurrency >= 1;
+  try {
+    const config = readCallerLimitsConfig(env);
+    const caller = resolveDoorCaller(req, { config });
+    const id = outcome.mode === 'oauth' ? `oauth:${outcome.claims.iss}#${outcome.claims.client_id}` : `agent:${profile.agent}`;
+    return caller.tier === 'partner' && caller.id === id && urlPilotQuotaConfigured(id, config, env) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 function pilotChannel(profile, context, env = process.env) {
@@ -160,7 +163,9 @@ function pilotChannel(profile, context, env = process.env) {
         auth?.agent_id === profile.agent && auth.auth_mode === 'api_key' && !!auth.raw_token && !auth.auth_degraded &&
         !['configured_service_key', 'emergency_fallback', 'internal_trusted_key'].includes(auth.introspect_auth_source));
   if (!valid) return { ...profile, pilot: false, checkout: false };
-  return profile.pilot && !pilotLimits(req, profile, outcome, env) ? { ...profile, pilot: false } : profile;
+  if (!profile.pilot) return profile;
+  const quotaCaller = pilotLimits(req, profile, outcome, env);
+  return quotaCaller ? { ...profile, quotaCaller } : { ...profile, pilot: false };
 }
 
 function urlPilotMode() {

@@ -5,12 +5,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isStorefrontSelection } = require('../src/services/storefrontProduct');
+const { reservedPilot, dedicatedPilot } = require('../src/services/mcpPurchaseClients');
 const hosts = Object.freeze({
   chatgpt: ['ChatGPT', 'Plugin submission', 'https://developers.openai.com/plugins/deploy/submission'],
   claude: ['Claude', 'Remote connector review', 'https://claude.com/changelog/claude-directory-submission-portal'],
   grok: ['Grok Bot', 'Private MCP integration', 'https://docs.grok.com/grok-bot/mcp'],
   gemini: ['Gemini', 'Connected Apps Developer Mode', 'https://developers.google.com/connected-apps/mcp/dev-mode/usage'],
   muse: ['Meta AI Connectors', 'Early access via MCP or API. Confirm access to the MCP route before review.', 'https://developers.meta.com/blog/meta-connect-recap/'],
+  copilot: ['Microsoft Copilot Studio', 'Private agent with manual OAuth', 'https://learn.microsoft.com/microsoft-copilot-studio/mcp-add-existing-server-to-agent'],
+  perplexity: ['Perplexity', 'Custom remote connector', 'https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors'],
   chance: ['Chance.ai', 'Direct partner sandbox. Verify the partner JWT issuer before production.', null],
   custom: ['Approved partner', 'Private integration review', null],
 });
@@ -50,7 +53,7 @@ function draft(id) {
 
 // Existing ChatGPT settings remain separate. Emit settings to merge with
 // current configuration and never silently create production pilot grants.
-function plan(registrations) {
+function plan(registrations, { pilotInventory = false } = {}) {
   check(Array.isArray(registrations) && registrations.length > 0 && registrations.length <= 65);
   const ids = new Set(), agents = new Set(), slots = new Set();
   const overrides = {}, rollout = [], clients = [], bindings = [];
@@ -66,6 +69,7 @@ function plan(registrations) {
       check(slot === null && ['chance','custom'].includes(host));
     } else {
       check(host !== 'chance' && typeof client === 'string' && /^mcpc_[A-Za-z0-9_-]{1,120}$/.test(client) && !ids.has(client));
+      if (reservedPilot(client)) check(pilotInventory === true && dedicatedPilot(client) && slot !== null);
       ids.add(client);
       if (slot === null) {
         check(host === 'chatgpt' && !slots.has(null));

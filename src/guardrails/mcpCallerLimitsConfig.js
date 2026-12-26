@@ -208,6 +208,37 @@ function readStoreConfig(env = process.env) {
   };
 }
 
+// Legacy overrides accept aliases and numeric coercion. A URL pilot must have
+// exactly one literal, positive pair. Do not change parsing for other callers.
+// Require a lossless JSON round-trip (allow indentation) so duplicate keys,
+// including duplicate RPM fields, cannot silently become last-write-wins.
+function urlPilotQuotaConfigured(id, cfg, env = process.env) {
+  if (cfg.overridesError || !cfg.overrides.has(id)) return false;
+  try {
+    if (cfg.mode === 'observe') {
+      if (env.MCP_URL_PILOT_LIMITS_ENFORCE !== '1' || readStoreConfig(env).kind !== 'postgres' ||
+          (env.MCP_CALLER_LIMITS_STORE !== undefined && env.MCP_CALLER_LIMITS_STORE !== 'postgres') ||
+          !/^postgres(?:ql)?:\/\/\S+$/i.test(env.DATABASE_URL)) return false;
+      // PostgreSQL also supports user:pass@/db?host=/cloudsql/… . The
+      // WHATWG parser rejects credentials with an empty authority.
+      const db = new URL(env.DATABASE_URL.replace(/^(postgres(?:ql)?:\/\/)[^/@?#]+@\//i, '$1/'));
+      if (!db.hostname && !db.searchParams.get('host')?.trim()) return false;
+    } else if (cfg.mode !== 'enforce') return false;
+    const raw = env.MCP_CALLER_LIMITS_OVERRIDES_JSON;
+    if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return false;
+    const parsed = JSON.parse(raw);
+    const compact = raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, token => token[0] === '"' ? token : '');
+    if (JSON.stringify(parsed) !== compact || !Object.hasOwn(parsed, id) ||
+        Object.keys(parsed).some(k => k !== id && k.trim() === id)) return false;
+    const pair = parsed[id];
+    const applied = cfg.overrides.get(id);
+    return !!pair && Object.keys(pair).length === 2 && ['rpm', 'concurrency'].every(k =>
+      Object.hasOwn(pair, k) && Number.isSafeInteger(pair[k]) && pair[k] > 0 && pair[k] === applied[k]);
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   DEFAULTS,
   MODES,
@@ -215,4 +246,5 @@ module.exports = {
   matchCidrOverride,
   readCallerLimitsConfig,
   readStoreConfig,
+  urlPilotQuotaConfigured,
 };

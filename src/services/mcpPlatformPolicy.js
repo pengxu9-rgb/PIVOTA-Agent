@@ -11,6 +11,8 @@ const titles = Object.freeze({
   gemini: 'Look up a product and variants for Gemini',
   grok: 'Check an item for Grok',
   muse: 'Preview a product for Meta AI',
+  copilot: 'Check a product page for Microsoft Copilot Studio',
+  perplexity: 'Read product details for Perplexity',
   chance: 'Read a storefront item for Chance.ai',
   custom: 'Check a storefront product',
 });
@@ -170,7 +172,8 @@ function access(outcome, env = process.env, now = Date.now()) {
   const config = agent ? profile(agent, env, binding) : { platform: 'custom', mode: 'discovery', rpm: 0 };
   const checkout = !discovery && scopes.includes('pivota.checkout');
   if (urlPilot.modes.includes(config.mode)) {
-    return limited(config, agent, c, config.mode === 'url_pilot' && c.scope === 'pivota.checkout', env, now);
+    return limited(config, agent, c, config.mode === 'url_pilot' && c.scope === 'pivota.checkout' &&
+      !Object.hasOwn(c, 'scp') && (!Object.hasOwn(c, 'azp') || c.azp === c.client_id), env, now);
   }
   config.bucket = bucketKey(agent, c);
   if (config.mode === 'review') {
@@ -193,6 +196,15 @@ function managedPartner(agent, env = process.env) {
   return !!registry && registry.some(r => Array.isArray(r) && r[0] === agent);
 }
 
+// Match the backend's owner binding. A higher-priority alias must never
+// conceal a different signed buyer in a lower-priority field.
+function canonicalPartner(c) {
+  if (![c?.iss, c?.sub].every(s => typeof s === 'string' && !!s && s === s.trim()) ||
+      c.sub.startsWith(c.iss + ':') || c.sub.startsWith('mcpguest_')) return false;
+  return ['agent_user_ref', 'agentUserRef', 'user_ref', 'userRef'].every(key =>
+    !Object.hasOwn(c, key) || c[key] === c.sub || c[key] === c.iss + ':' + c.sub);
+}
+
 function partnerAccess(agent, session, env = process.env, now = Date.now()) {
   if (!managedPartner(agent, env)) {
     // Unset keeps the existing direct channel. When an explicit registry is
@@ -208,7 +220,7 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
     (!binding || (binding.agent_id === agent && binding.iss === session.claims?.iss)) ? session.claims : null;
   const claims = { iss: c?.iss, client_id: 'direct', sub: c?.sub };
   if (urlPilot.modes.includes(config.mode)) {
-    return limited(config, agent, claims, config.mode === 'url_partner' && binding && c &&
+    return limited(config, agent, claims, config.mode === 'url_partner' && binding && canonicalPartner(c) &&
       session.agent_id === agent && !!session.user_ref && !!session.acp_session_id, env, now);
   }
   const pilot = pilotBuyer(config.mode, agent, claims, env, now);

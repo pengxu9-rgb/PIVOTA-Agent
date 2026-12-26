@@ -115,6 +115,7 @@ const {
   serviceName: platformServiceName,
   platformEnv: platformEnvLabel,
   isProduction: platformIsProduction,
+  isSandbox: platformIsSandbox,
   requirePlatformEnv,
 } = require('./config/platform');
 const logger = require('./logger');
@@ -35915,8 +35916,17 @@ function registerHostCommerceRoute() {
 }
 
 const sandboxPortalCors = require('./config/sandboxPortalCors');
+const urlPilotTransport = require('./services/urlPilotTransport');
 
 function registerCommerceRemoteMcpRoute() {
+  const refuseStream = (req, res, next) => {
+    if (!isAgentCheckoutStrictEnabled() || isPublicReadMcpHostRequest(req) || !urlPilotTransport.configured()) return next();
+    res.set('Cache-Control', 'private, no-store');
+    if (!urlPilotTransport.originAllowed(req, commerceMcpOAuth.resourceFor(req))) return res.sendStatus(403);
+    return res.set('Allow', 'POST').sendStatus(405);
+  };
+  app.get('/mcp', refuseStream);
+  app.delete('/mcp', refuseStream);
   app.post('/mcp', sandboxPortalCors.searchOnly, async (req, res) => {
     // Handler entry, not heartbeat construction: the auth channel below (token introspection, remote-JWKS
     // identity verification) can burn seconds of the edge's first-body-byte budget before the guard exists.
@@ -36041,6 +36051,13 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       }
       const candidate = mcpOAuthOutcome.mode === 'oauth' ? mcpPlatformPolicy.access(mcpOAuthOutcome)
         : mcpPlatformPolicy.partnerAccess(req.invokeAuth?.agent_id, partnerSession);
+      const usePilotTransport = candidate?.urlPilot && door === 'mcp' && !getSdkTransport &&
+        !req.syntheticCaller && !platformIsSandbox();
+      if (usePilotTransport) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        const status = urlPilotTransport.refusal(req, commerceMcpOAuth.resourceFor(req));
+        if (status) return res.sendStatus(status);
+      }
       const profile = candidate?.urlPilot ? mcpPurchaseIdentity.pilotChannel(candidate, {
         req, outcome: mcpOAuthOutcome, door, session: partnerSession || buildOAuthCommerceCtx(req, mcpOAuthOutcome),
       }) : candidate;
@@ -36117,10 +36134,15 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         // in the finally below — NOT on a response event: a client that disconnects mid-call keeps its slot
         // until the work it started has finished, and one that left while auth was being resolved above is
         // never admitted at all.
-        const admission = admitMcpCallerLimit(req, res, { door: door || 'commerce_mcp' });
+        // Apply the stricter admission only to verified URL pilot operations.
+        // Known-order recovery stays under the ordinary global policy.
+        const pilotQuota = profile?.urlPilot && req.body?.method === 'tools/call' && name !== 'get_order'
+          ? { id: profile.quotaCaller } : null;
+        const admission = admitMcpCallerLimit(req, res, { door: door || 'commerce_mcp', pilotQuota });
         if (admission.refusal) {
-          // A shed 503 is logged as shedding, not as a server fault (src/observability/mcpToolCallOutcome.js).
-          toolCallRecorder?.recordCallerLimitRefusal(admission.refusal);
+          // A missing pilot quota is a fault, while intentional load shedding is healthy.
+          if (admission.refusal.body.error?.data?.reason === 'limit_unavailable') toolCallRecorder?.recordInternalError();
+          else toolCallRecorder?.recordCallerLimitRefusal(admission.refusal);
           for (const [key, value] of Object.entries(admission.refusal.headers)) res.setHeader(key, value);
           return res.status(admission.refusal.status).json(admission.refusal.body);
         }
@@ -36165,7 +36187,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
                 body: req.body,
                 authInfo: buildStrictSessionAuthInfo(req, verified),
                 sessionContext: verified,
-              }, toolCallRecorder)),
+              }, toolCallRecorder), usePilotTransport ? urlPilotTransport.lifecycle : undefined),
             );
             // A listed synthetic caller is shown only the tools it may call: an LLM simulator would otherwise
             // try the rest, be refused, and count those refusals as tool errors.
