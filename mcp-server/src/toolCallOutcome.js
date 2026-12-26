@@ -55,12 +55,22 @@ export function noteToolCall(observe, fields) {
  * and after dialect shaping, because that is the value handed to this function. Omitted (not 0) for a result
  * that is not a list (a product detail, a checkout session), so a zero always means "an empty list".
  */
-export function resultCountOf(value) {
+export function resultCountOf(value, toolName) {
   if (!isPlainObject(value)) return {};
+  const counts = {};
   for (const key of LIST_KEYS) {
-    if (Array.isArray(value[key])) return { result_count: value[key].length };
+    if (Array.isArray(value[key])) {
+      counts.result_count = value[key].length;
+      break;
+    }
   }
-  return {};
+  // Only the separate array left after the final projection. Ranked results already count in
+  // the primary list. Never inspect row contents, aliases, or the provider's original response.
+  if (toolName === "search_catalog" && Object.hasOwn(value, "shopify_catalog_results") &&
+      Array.isArray(value.shopify_catalog_results)) {
+    counts.shopify_result_count = value.shopify_catalog_results.length;
+  }
+  return counts;
 }
 
 /**

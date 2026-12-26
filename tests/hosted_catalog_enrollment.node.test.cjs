@@ -175,3 +175,14 @@ test('stdin CLI emits only booleans and fixed reasons on success, denial and par
     validate(body);
   }
 });
+
+test('a hosted tester source models supplemental access only, never federated access or a live grant', async () => {
+  const settings = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent,
+    SHOPIFY_CATALOG_CLIENT_ID: 'private-shop', SHOPIFY_CATALOG_CLIENT_SECRET: 'private-shop-key' };
+  for (const flag of ['1', '0', '', 'true']) {
+    const out = await check(fixture({ ...settings, MCP_CATALOG_OAUTH_TESTERS_ONLY: flag }));
+    assert.equal(out.shopify.configured, flag === '1');
+    assert.equal(out.federated_shopify.configured, false);
+    assert.equal(out.live_verified, false);
+  }
+});

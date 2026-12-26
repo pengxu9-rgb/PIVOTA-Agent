@@ -35,6 +35,7 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent,
   };
   for (const setting of ['PUBLIC_READ_MCP_ENABLED', 'RECALL_SERVE_AGENT_IDS', 'MCP_CATALOG_OAUTH_CLIENT_IDS',
+    'MCP_FEDERATED_DISCOVERY_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS',
     'MCP_CATALOG_OAUTH_TESTERS_ONLY', 'MCP_CATALOG_TESTERS_JSON', 'MCP_PILOT_BUYERS_JSON', 'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE', 'SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH']) {
     delete process.env[setting];
   }
@@ -48,10 +49,12 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     process.env = original;
   });
   const calls = [];
+  let beforeReturn;
   resetDefaultGlobalCatalogServe();
   defaultGlobalCatalogServe({
     async search(args) {
       calls.push(args);
+      beforeReturn?.();
       return [{ id: 'gid://shopify/p/example', title: 'Catalog item', variants: [{
         id: 'gid://shopify/ProductVariant/42?shcgid=fixture&shclid=click',
         url: 'https://store.example/products/tray', seller: { domain: 'store.example' },
@@ -70,7 +73,21 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     client_id: client, scope: 'pivota.discovery', token_type: 'access' })
     .setProtectedHeader({ alg: jwk.alg, kid: jwk.kid }).setIssuedAt().setNotBefore('0s')
     .setExpirationTime('5m').sign(privateKey);
+  async function checkSearchListing(expected) {
+    const before = calls.length;
+    const response = await requestTo(server).post('/mcp').set('Host', 'commerce.example')
+      .set('Authorization', 'Bearer ' + token).send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }).expect(200);
+    const tools = response.body.result.tools;
+    const search = tools.find(tool => tool.name === 'search_catalog');
+    assert.equal(search.description.includes('shopify_catalog_results'), expected,
+      'hosted Shopify guidance must match search access even without federation');
+    for (const field of ['store_domain', 'brand']) assert.equal(search.inputSchema.properties[field], undefined);
+    assert.ok(!tools.some(tool => ['start_purchase', 'prepare_purchase', 'list_recent_orders'].includes(tool.name)));
+    assert.equal(calls.length, before, 'listing never calls a catalog provider');
+    assert.equal(identity.catalogAgentId(), null);
+  }
   async function search(expected) {
+    await checkSearchListing(expected && !!process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS);
     const before = calls.length;
     const response = await requestTo(server).post('/mcp').set('Host', 'commerce.example')
       .set('Authorization', 'Bearer ' + token).send({ jsonrpc: '2.0', id: 1, method: 'tools/call',
@@ -150,5 +167,55 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;
   delete process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
   await search(false);
+  // A hosted-only pilot leaves the direct list alone. No entitlement based on
+  // the agent name or the OAuth client alone, even on a cached primary hit.
+  process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS = 'agent_000000000001';
+  process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS = agent;
+  grants([[mine, now - 60, now + 60, true]]);
+  await search(false);
+  process.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = '1';
+  await search(true);
+  beforeReturn = () => grants([[mine, now - 60, now + 60, false]]);
+  process.env.SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH = '1';
+  const suppressed = await askTimedOut();
+  assert.equal(suppressed.error.code, 'CATALOG_SEARCH_TIMEOUT');
+  beforeReturn = undefined;
+  await search(false);
+  grants([[mine, now - 60, now + 60, true]]);
+  const second = await new SignJWT({ iss: issuer, aud: resource, sub: 'another_buyer', jti: 'other',
+    client_id: client, scope: 'pivota.discovery', token_type: 'access' })
+    .setProtectedHeader({ alg: jwk.alg, kid: jwk.kid }).setIssuedAt().setNotBefore('0s')
+    .setExpirationTime('5m').sign(privateKey);
+  const empty = nock(invoke).persist().post('/agent/shop/v1/invoke')
+    .reply(200, { success: true, status: 'success', products: [], total: 0 });
+  const run = async bearer => {
+    const r = await requestTo(server).post('/mcp').set('Host', 'commerce.example')
+      .set('Authorization', 'Bearer ' + bearer).send({ jsonrpc: '2.0', id: 5, method: 'tools/call',
+        params: { name: 'search_catalog', arguments: { query: 'ceramic coffee mug', market: 'US', page_size: 5 } } }).expect(200);
+    assert.notEqual(r.body.result.isError, true);
+    return JSON.parse(r.body.result.content[0].text);
+  };
+  const n = calls.length;
+  const [allowed, control] = await Promise.all([run(token), run(second)]);
+  assert.equal(calls.length, n + 1);
+  assert.deepEqual([allowed.products, allowed.shopify_catalog_results.length, allowed.empty_reason], [[], 1, undefined]);
+  assert.deepEqual([control.products, control.shopify_catalog_results], [[], undefined]);
+  for (const change of [
+    () => grants([[mine, now - 120, now - 90, true]]),
+    () => { process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client + 'x'; },
+    () => { delete process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS; },
+  ]) {
+    process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = client;
+    process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS = agent;
+    grants([[mine, now - 60, now + 60, true]]);
+    const before = calls.length;
+    beforeReturn = change;
+    assert.equal((await run(token)).shopify_catalog_results, undefined);
+    assert.equal(calls.length, before + 1);
+    beforeReturn = undefined;
+    assert.equal((await run(token)).shopify_catalog_results, undefined);
+    assert.equal(calls.length, before + 1, 'no new search after withdrawal');
+  }
+  empty.done();
   primary.done();
 });

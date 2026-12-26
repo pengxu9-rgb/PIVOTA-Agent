@@ -84,7 +84,7 @@ async function checkHostedCatalogEnrollment(input) {
   delete env.MCP_CATALOG_TESTERS_JSON;
   delete env.MCP_REVIEWERS_JSON;
   const { recallAgentIds } = await import('../mcp-server/src/recallServeDoor.js');
-  const { servedAgentIdOf, serveAgentIds, AGENT_ID_RE } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const { servedAgentIdOf, serveAgentIds, hostedTesterListed, AGENT_ID_RE } = await import('../mcp-server/src/globalCatalogServeDoor.js');
   const binding = purchaseBindings(env).get(client);
   const registered = binding && policy.profile(binding.agentId, env, binding);
   const rollout = registered && !['off', 'review'].includes(registered.mode);
@@ -134,7 +134,7 @@ async function checkHostedCatalogEnrollment(input) {
     'https://ucp.pivota.cc/.well-known/ucp-agent';
   const shopify = status({
     ...common,
-    shopify_agent_unlisted: serveAgentIds(env).has(agent),
+    shopify_agent_unlisted: serveAgentIds(env).has(agent) || hostedTesterListed(settings, agent),
     shopify_query_withheld: !shopifyQueriesWithheld(env),
     shopify_credentials_missing: !!env.SHOPIFY_CATALOG_CLIENT_ID?.trim() && !!env.SHOPIFY_CATALOG_CLIENT_SECRET?.trim(),
     shopify_profile_invalid: validShopifyProfile(profile),
@@ -142,7 +142,7 @@ async function checkHostedCatalogEnrollment(input) {
   // Existing hosted Shopify eligibility is independent of federated discovery.
   const federatedIds = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
   const federated_shopify = status({
-    shopify_unavailable: shopify.configured,
+    shopify_unavailable: shopify.configured && serveAgentIds(env).has(agent),
     federation_agent_unlisted: typeof federatedIds === 'string' && federatedIds.length <= 8192 &&
       federatedIds.split(',').some(id => id.trim() === agent),
   });

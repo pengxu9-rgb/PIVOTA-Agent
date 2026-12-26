@@ -1292,3 +1292,34 @@ test('page wait: a page with products waits up to the setting, and an empty one 
     });
   }
 });
+
+test('a hosted tester entry never enrolls the same API key, UCP or synthetic caller', async () => {
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1' };
+  const hosted = { auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED };
+  for (const [dialect, context, synthetic] of [
+    ['mcp', authAs(LISTED)], ['ucp', authAs(LISTED)], ['ucp', () => hosted], ['mcp', () => hosted, true],
+    ...['auth_degraded', 'auth_replayed', 'ambiguous_credentials', 'synthetic'].map(k =>
+      ['mcp', () => ({ ...hosted, [k]: true })]),
+  ]) {
+    const { view, surface, searchCalls } = buildView({ env, context, synthetic, dialect });
+    assert.equal(view.tools, surface.tools);
+    const out = await view.callTool('search_catalog', dialect === 'mcp' ? nativeSearch : ucpSearch);
+    assert.equal(catalogItems(out).length, 0);
+    assert.equal(searchCalls.length, 0);
+  }
+});
+
+test('only an approved hosted tester gets guidance and a wrapped access failure never gets supplemental rows', async () => {
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: OTHER };
+  const direct = buildView({ env, context: authAs(OTHER) });
+  assert.equal(direct.view.tools, direct.surface.tools);
+  const context = () => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED });
+  for (const failure of [{ http_status: 403 }, { upstream_status: 401 }, { code: 'CATALOG_BUSY' },
+    { error_code: 'CATALOG_ACCESS_DENIED' }, { error: { code: 'CATALOG_AUTH_UNAVAILABLE' } }]) {
+    const answer = { status: 'success', products: [], metadata: { route_health: failure } };
+    const { view, searchCalls } = buildView({ env, context, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', nativeSearch), answer);
+    assert.equal(searchCalls.length, 1);
+  }
+});

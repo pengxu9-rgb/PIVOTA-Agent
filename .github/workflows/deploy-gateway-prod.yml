@@ -1,5 +1,5 @@
 # Deploy the production gateway on merge: the image `Build gateway image` pushed for that commit,
-# and nothing else. DARK UNTIL ARMED (repository variable GATEWAY_DEPLOY_ENABLED == 'true').
+# image only by default. DARK UNTIL ARMED (repository variable GATEWAY_DEPLOY_ENABLED == 'true').
 #
 # WHY THIS EXISTS. Until now the gateway reached production only when somebody ran a deploy by
 # hand, outside any merge, so what served users was whatever the last operator shipped. The rule is
@@ -21,8 +21,9 @@
 # HOW. scripts/deploy_gateway_image.sh: refuse unless traffic is 100% on `latest` and the last
 # deploy finished; candidate at 0%; its configuration must equal the serving revision's (image and
 # the commit stamp excepted); 10% canary judged on /health through the load balancer; promote;
-# watch; any failure puts 100% back on the previous revision. It never sets, replaces or removes
-# environment variables, secrets, scaling, network or IAM.
+# watch; any failure puts 100% back on the previous revision. Only an automatic merge matching
+# a private, head-bound hosted search change can also add or withdraw one search tester.
+# scripts/gateway_hosted_search_change.py defines all four settings and the exact expected revision.
 #
 # ONE AT A TIME. A single concurrency group, never cancelled: a newer merge waits for the older
 # deploy to finish (or roll back) instead of racing it. The script reads the service's state fresh.
@@ -125,6 +126,7 @@ jobs:
           conclusion="$(gh api "repos/$REPO/commits/$head/check-runs?check_name=CI%20Entrypoint&filter=latest" \
                 --jq '[.check_runs[].conclusion] | if length == 0 then "missing" else (if all(. == "success") then "success" else "not-success" end) end')"
           [ "$conclusion" = success ] || { echo "::error::CI Entrypoint is $conclusion on PR #$pr head $head"; exit 1; }
+          echo "GATEWAY_REVIEWED_HEAD=$head" >> "$GITHUB_ENV"
           echo "test gate: PR #$pr head $head, CI Entrypoint success, same tree" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
@@ -136,8 +138,10 @@ jobs:
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
         if: env.SKIP_DEPLOY != '1'
 
-      - name: Deploy (image only; canary; rollback on failure)
+      - name: Deploy (image only by default; canary; rollback on failure)
         if: env.SKIP_DEPLOY != '1'
+        env:
+          GATEWAY_HOSTED_SEARCH_CHANGE: ${{ github.event_name == 'workflow_run' && secrets.GATEWAY_HOSTED_SEARCH_CHANGE || '' }}
         run: |
           set -euo pipefail
           bash scripts/deploy_gateway_image.sh "$DEPLOY_SHA"

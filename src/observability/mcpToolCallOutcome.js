@@ -30,7 +30,8 @@
 //                a key, an id or any other text a caller sent. It tells a too-short idempotency key from one
 //                with a bad character, a missing one and a reused one, which all answer IDEMPOTENCY_CONFLICT.
 //                Absent for every other error and for every answer that is not a tool error.
-//   result_count rows the caller received, AFTER the public tier's filters (absent for a non-list result)
+//   result_count rows in the primary list, AFTER the public tier's filters (absent for a non-list result)
+//   shopify_result_count rows in a separate Shopify search array, when present
 //   cache_hit    true | false | 'stale' (absent when no cache was consulted)
 //   lane, lane_source, upstream_status    the search envelope's own markers, short tokens only
 //   degraded     boolean; plus upstream_timeout / upstream_degraded / fallback_used when true
@@ -62,6 +63,8 @@ const OBSERVED_FIELDS = Object.freeze({
   catalog_snapshot_rows: coverageCount,
   catalog_complete_rows: coverageCount,
   result_count: (v) => (Number.isInteger(v) && v >= 0 ? v : undefined),
+  // MAX_ITEMS_CEILING in the Shopify catalog surface. Keep the log allowlist independent of the adapter.
+  shopify_result_count: (v) => (Number.isInteger(v) && v >= 0 && v <= 20 ? v : undefined),
   cache_hit: (v) => (v === true || v === false || v === 'stale' ? v : undefined),
   error_code: (v) => (typeof v === 'string' && ERROR_CODE.test(v) ? v : undefined),
   // A listed label or nothing: the closed set is checked here again, where the line is written.
@@ -208,6 +211,7 @@ function createMcpToolCallRecorder() {
     else if (outcome === 'shed') errorClass = 'capacity';
 
     const out = { outcome, is_error: outcome !== 'ok', error_code: errorCode, error_class: errorClass };
+    if (outcome === 'ok' && observed.shopify_result_count !== undefined) out.shopify_result_count = observed.shopify_result_count;
     // Only beside the tool error it explains: never on an answer the door gave some other way.
     if (outcome === 'tool_error' && observed.error_reason !== undefined) out.error_reason = observed.error_reason;
     if (outcome === 'tool_error' && observed.upstream_refusal_code !== undefined) out.upstream_refusal_code = observed.upstream_refusal_code;

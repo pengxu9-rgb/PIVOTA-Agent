@@ -173,6 +173,21 @@ test('observed fields are allowlisted and validated; degraded is the OR of its f
   assert.deepEqual(bad.fields(200), { outcome: 'ok', is_error: false, error_code: null, error_class: null, degraded: false });
 });
 
+test('only a bounded Shopify count reaches the completion log on success', async () => {
+  const { MAX_ITEMS_CEILING } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  for (const count of [0, 1, MAX_ITEMS_CEILING, MAX_ITEMS_CEILING + 1, -1, 1.5, '1', null, ['private']]) {
+    const r = createMcpToolCallRecorder();
+    r.observe({ result_count: 0, shopify_result_count: count, shopify_catalog_results: ['private'] });
+    r.recordRpcResponse(okOut({ content: [] }));
+    const fields = r.fields(200);
+    assert.equal(fields.result_count, 0);
+    assert.equal(fields.shopify_result_count, [0, 1, MAX_ITEMS_CEILING].includes(count) ? count : undefined);
+    assert.equal('shopify_catalog_results' in fields, false);
+    r.recordInternalError();
+    assert.equal('shopify_result_count' in r.fields(500), false);
+  }
+});
+
 test('error_reason: a listed label is logged beside the tool error it explains; anything else is dropped', () => {
   const { MCP_TOOL_ERROR_REASONS } = require('../src/observability/mcpToolErrorReasons');
   for (const reason of MCP_TOOL_ERROR_REASONS) {
