@@ -80,6 +80,17 @@ const details = (f, offer_ref, quantity = 1, destination = market) => f.catalog.
   { offer_ref, quantity, market: destination }, buyer,
 );
 
+test("sensitive host searches keep the indexed results without a Shopify request", async () => {
+  const f = fixture();
+  for (const query of ["lip oil password sunflower", "lip oil 15 Fictional St", "lip oil buyer@example.com"]) {
+    const found = await f.catalog.search_products({ query, market }, buyer);
+    assert.deepEqual(found.products.map(row => row.product_id), [f.row.product_id]);
+  }
+  assert.equal(f.calls.length, 0);
+  await search(f);
+  assert.equal(f.calls[0].catalog.query, "Tinted Lip Oil");
+});
+
 test("a scoped guest searches, compares shades and refreshes the selected Shopify offer before every read", async () => {
   const f = fixture();
   f.globalSearchOnly();

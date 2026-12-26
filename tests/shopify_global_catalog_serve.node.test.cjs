@@ -1065,6 +1065,141 @@ const inCategory = (category, { query = QUERY, ...more } = {}) => ({ query, mark
 const inCategories = (categories, { query = QUERY, filters = {}, ...more } = {}) => ({ catalog: { query, context: { address_country: 'US' }, filters: { categories, ...filters }, ...more } });
 const categoryEnv = (more) => withEnv({ SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1', ...more });
 
+test('partner privacy checks the full query and category, and the exact text that would leave', async (t) => {
+  const old = process.env.SEARCH_BUDGET_REQUIRE_MARKER;
+  t.after(() => {
+    if (old === undefined) delete process.env.SEARCH_BUDGET_REQUIRE_MARKER;
+    else process.env.SEARCH_BUDGET_REQUIRE_MARKER = old;
+  });
+  process.env.SEARCH_BUDGET_REQUIRE_MARKER = '1';
+  const env = categoryEnv();
+  // These product names include numbers, street words and personal phrases
+  // that are also common in ordinary partner searches.
+  const products = [
+    // Shoes and apparel
+    'size 10 womens trail running shoes', 'mens size 9 court shoes', 'nike pegasus 41 gore tex trail',
+    'size 8 dress square neck', '4 in heel pumps square toe', 'air jordan 1 court purple',
+    'size 7 trail shoes', 'new balance 1080 road running shoes', 'hoka speedgoat 6 trail',
+    'adidas court shoes', '55mm road bike wheels', '4 inch heel pumps square toe',
+    'waterproof road bike gloves', 'blue street style jacket', 'size 10 1/2',
+    'women’s size 8 tennis court sneakers', 'trail shoes with 4 mm drop',
+    // Beauty
+    'elizabeth arden 5th avenue', 'elizabeth arden fifth avenue', 'bond no 9 park avenue',
+    '1 fl oz serum dr jart', '100 g cream dr dennis gross', 'spf 50 dr jart sunscreen',
+    'dr dennis gross peel 30 ct', '3 step skin care dr barbara sturm', 'jo malone',
+    'st tropez tan', 'st ives scrub', '2 in 1 shampoo dr squatch', 'dr squatch soap 5 pack',
+    '25 count dr teals', 'chanel no 5', 'mail order brow kit', 'way of will deodorant',
+    '30 ml serum dr jart', '2 pack cream dr dennis gross', 'dr jart cream 50 ml',
+    // Home, electronics and gifts
+    'king size bed 6 drawer', '60 inch round table', '2 tier square cake stand', '500 gb usb drive',
+    '2 terabyte external hard drive', '3 way light bulb', '12 cup coffee maker', '8 place setting dinnerware',
+    '24 piece place settings', '5 gallon plant pot circle', 'apartment 2 seat sofa', 'unit 2 shelf',
+    'monopoly park place 2 player', 'abbey road vinyl', 'sesame street', 'sesame street toys',
+    'security code lock', 'confirmation dress', 'my name necklace', 'token ring gold',
+    'email marketing book', 'wall street poster', 'coach bag', '1000 piece puzzle paris street',
+    '42 inch tv stand', 'living at home sofa', 'dog crate 36 inch close mesh',
+    '6 piece dinner set square plates', '500 ml bottle one way valve', 'address book leather',
+    'password notebook', 'iphone 15 pro 256gb', 'mug Fictional Avenue', '128 gb flash drive',
+    'security code keypad', 'my name bracelet', 'email marketing guide', 'living at home blanket',
+    'usb 3.0 portable drive', 'usb 3 external hard drive', 'street name sign kit',
+    // Counts, saints’ names and products that resemble a field label
+    '501 levis straight way fit', 'air max 90 court', '3 piece wall street suit',
+    '574 new balance road shoe', '2 pack abbey road tshirt', '4 person tent trail',
+    '12 oz street coffee mug', '6 ft christmas tree lane', '100 cotton square scarf',
+    '1 carat square ring', '7 day pill box square', '90s street wear', '20 inch road bike tire',
+    '700c road bike tube', '4x4 off road tires', '2 burner stove', '5 star dr brown bottles',
+    '8 oz dr brown bottles', '4 pack dr brown bottles', '3 month supply dr ho', '1460 dr martens',
+    '1461 dr martens smooth', 'size 8 dr martens 1460', '2976 dr martens chelsea',
+    '24 hour dr scholls insoles', 'dr scholls size 9', '2 pairs dr scholls',
+    '10 dollar st patricks day shirt', '30 day st johns wort', '3 wick candle', '9 west pumps', '21 drops',
+    '1 gallon st augustine seed', '1000 thread count sheets', '400 thread king sheets way',
+    '2023 topps chrome', '6 foot table plaza', '3 seat sofa', 'password keeper book', 'address labels',
+    'address book', 'token of love necklace', 'api skincare', 'otp thigh boots', 'otp boots black',
+    'mail organizer', 'ship to shore toy', 'security camera', 'bearer bonds poster',
+    'order number stickers', 'call me by your name book', 'call me maybe shirt', 'patient gown', 'otp',
+    'date of birth necklace', 'birth date necklace', 'pin code lock', 'door lock pin code',
+    'phone number tag for dogs', 'dog tag with phone number', 'credit card holder', 'credit card wallet',
+    'passcode lock box', 'password journal', 'return address stamp', 'address sign for house',
+    'house address numbers', 'custom address stamp', 'apartment 9 perfume', 'unit 1 toner',
+    'suite 7 bedding', 'leather password organizer with tabs', 'pocket password log book',
+    'embossed return address labels', 'RFID credit card case', 'engraved phone number keychain',
+    '12 month st ives calendar', '6 person cabin tent trail', 'shipping label address stamp',
+    'wedding address books', '3 day st tropez mousse', '6 pack St. John’s wort',
+    '20 dollar st augustine poster', 'handmade password log', 'travel password book',
+    '2 bottle st ives cleanser', '2 boxes st johns wort', '2 tube st tropez set',
+  ];
+  // The existing price parser treats these as budgeted under both protocols.
+  const budgeted = new Set(['air max 90 court', '10 dollar st patricks day shirt', '20 dollar st augustine poster']);
+  for (const dialect of ['mcp', 'ucp']) {
+    const answer = dialect === 'mcp' ? nativeAnswer() : ucpAnswer();
+    const { view, searchCalls, cap, surface } = buildView({ dialect, env, search: async () => [],
+      inner: innerSurface({ search_catalog: answer }) });
+    for (const [query, category] of [
+      ['mug my password sunflower'], ['mug', 'Home > my password sunflower'],
+      ['mug pass', 'word sunflower'], ['mug my', 'phone'], ['mug 15 Fictional', 'Home > Street'],
+      ['mug pass', 'word > sunflower'], ['mug 15 Fictional', 'Street > Mugs'], ['password', 'notebook sunflower'],
+      ['mug', 'password > sunflower'], ['mug 123 G St NW'], ['mug 11, Fictional St'], ['mug Apt 4B'],
+      ['mug myPassword sunflower'], ['mug shippingAddress sunflower'], ['mug 15-B Fictional St'],
+      ['mug my password notebook'], ['token ring gold my pin is blue'], ['mug pwd=sunflower'],
+      ['mug pass\u200bword sunflower'], ['mug ＰＡＳＳＷＯＲＤ sunflower'], ['mug passphrase sunflower'],
+      ['mug password=sunflower@example.org extra'], ['mug\u0001sunflower'],
+      ['mug '.repeat(45) + 'sunflower is my password'], // The label ends after the cut.
+      ['mug '.repeat(48) + 'sunflower.example.com'], // Only the input has the full domain.
+      ['mug '.repeat(48) + 'passwordless lock'], // The cut itself creates a label.
+      ['mug '.repeat(125) + 'password sunflower'], ['mug １２３B Fictional Rd.'],
+      ['30 ml serum dr jart 15 Fictional Street'], ['mug P.O. Box 54'], ['mug living at 15 Fictional Avenue'],
+      ['lamp to 1234 Sample Oak Street'], ['1234 Sample Oak Street lamp'], ['12B Sample Oak Street lamp'],
+      ['lamp 15 Fictional St'], ['lamp 9 Elm Court'], ['lamp 221 Hill Drive, Springfield'],
+      ['lamp 77 River Way 90210'], ['ship 4 Oak Ln'],
+      ['mug 18 North Wild Rose Boulevard'], ['earbuds 19 Pine Place Apt 3B'], ['box 43 Cedar Square'],
+      ['shirt 7 Forest Drive West'], ['mug house number 15 Maple Drive'], ['chair 33 W. 5th Avenue'],
+      ['mug 35 Martin Luther King Jr Blvd'], ['mug Sample Oak Street 12345'],
+      ['mug security code 321'], ['mug my name is Jane Sample'], ['mug my email is sunflower@example.org'],
+      ['security code lock 14 Forest Court'], ['my name necklace my password sunflower'],
+      ['mug shipping_address sunflower'], ['mug contraseña sunflower'], ['mug 密码 sunflower'],
+      ['desk 42 Fictional Avenue'], ['desk 42 Fictional Avenue apt 3'], ['1600 Sample Parkway desk'],
+      ['desk 7 Old Sample Mill Road'], ['desk 350 West Sample 5th Ave'], ['desk 350 5th Ave'],
+      ['desk 18 Elm Dr'], ['desk 18 Elm Drive Springfield'], ['desk 18 Elm Drive, Springfield'],
+      ['desk 18 Elm Drive Springfield 62704'], ['desk 18 Elm Ct unit 4'], ['desk 1 Main St'],
+      ['desk 99 St Marks Place'], ['desk 5 Cherry Tree Lane London'], ['desk 221B Fictional Street'],
+      ['desk 100 Court St'], ['desk 12 Drive Way'], ['desk po box 99'], ['desk 4 Privet Close'],
+      ['desk password is tulip'], ['desk pwd: tulip'], ['desk my email is x'], ['desk my phone 5550100'],
+      ['desk cvv 123'], ['desk otp 123456'], ['desk i live at 12 Elm'],
+      ['leather password organizer my password sunflower'], ['password notebook password=violet'],
+      ['my password journal'], ['mug sunbeam is my password'], ['credit card holder my card number is 1234'],
+      ['return address labels 48 Maple Court Lake View 44101'], ['desk 18B Elm Dr New York NY 10001'],
+      ['shirt 44 St Johns Rd'], ['lamp 99 St Augustine Ave Apt 7'], ['mug my address is Fictional Village'],
+      ['lamp 62 Fern Pl River Falls, WI 54022'], ['credit card: 1234'], ['pin code=blue'],
+      ['my date of birth March fifth'], ['phone number 01555'], ['order number #ABCDE'],
+      ['my token sunflower'], ['token=violet'], ['patient: sunflower'], ['call me at 555'],
+      ['mug passcode 8932'], ['mug passcode sunflower'], ['mug password journal123'], ['address 123 Oak'],
+      ['shipping address somewhere'], ['12 North Main St Johns NY 12345'], ['desk 13 Hill Drive, Near Lake'],
+      ['wallet address: Fictional Village'], ['otp is 1200'], ['my address book'],
+      ['mug secret is my passcode'], ['book password: notebook'], ['shirt password notebook pwd=violet'],
+      ['password journal', 'Home > my password sunflower'], ['return address stamp 39 Maple', 'Court'],
+    ]) {
+      const args = dialect === 'mcp' ? { query, ...(category && { category }) }
+        : { catalog: { query, ...(category && { filters: { categories: [category] } }) } };
+      assert.equal(await view.callTool('search_catalog', args), answer);
+      assert.equal(surface.seen.at(-1).args, args);
+      assert.equal(searchCalls.length, 0, `${dialect} unexpectedly sent ${query}`);
+      assert.equal(cap.info.length, surface.seen.length, 'one skip reason for every primary request');
+      assert.equal(cap.info.at(-1).reason, 'query_sensitive');
+    }
+    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password|Sample|Springfield/i);
+    for (const query of products) {
+      const before = searchCalls.length;
+      await view.callTool('search_catalog', dialect === 'mcp' ? { query } : { catalog: { query } });
+      if (budgeted.has(query)) {
+        assert.deepEqual([searchCalls.length, cap.info.at(-1).reason], [before, 'scoped_search'], query);
+        continue;
+      }
+      assert.equal(searchCalls.length, before + 1, `${dialect} must send ${query} once`);
+      assert.equal(searchCalls.at(-1).query, query);
+    }
+  }
+});
+
 test('category: unset, or any value but 1, a search in a category is not sent, as before', async () => {
   for (const value of [undefined, '', '0', 'true', 'on', ' 1']) {
     for (const [dialect, args, name] of [['mcp', inCategory('shoes'), 'category'], ['ucp', inCategories(['shoes']), 'categories']]) {
@@ -1326,7 +1461,7 @@ test('a hosted tester entry never enrolls the same API key, UCP or synthetic cal
   }
 });
 
-test('only hosted search withholds sensitive text before a Shopify request and keeps the primary answer', async t => {
+test('hosted search also withholds queries that required redaction and keeps the primary answer', async t => {
   const old = process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
   t.after(() => {
     if (old === undefined) delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
@@ -1371,7 +1506,9 @@ test('only hosted search withholds sensitive text before a Shopify request and k
   }
   const direct = buildView({ env, context: authAs(OTHER) });
   await direct.view.callTool('search_catalog', { query: 'mug my', category: 'phone' });
-  assert.deepEqual(direct.searchCalls.map(c => c.query), ['mug my phone']);
+  assert.equal(direct.searchCalls.length, 0);
+  await direct.view.callTool('search_catalog', { query: 'mug nobody@example.invalid' });
+  assert.deepEqual(direct.searchCalls.map(c => c.query), ['mug']);
 });
 
 test('only an approved hosted tester gets guidance and a wrapped access failure never gets supplemental rows', async () => {

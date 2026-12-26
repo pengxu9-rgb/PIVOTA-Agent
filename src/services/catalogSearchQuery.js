@@ -16,8 +16,8 @@ const MAX_QUERY_LENGTH = 200;
 //        - a year range (2023-2024, 1999/2000).
 //      Nothing else is excepted (owner decision: strict): "270 2024" is a 7-digit run and goes, like "555 2024".
 //      A lone group of 3-4 digits is never removed unless it is part of a 7+ digit run.
-//   OUT OF SCOPE: numbers spelled out in words ("four one five ..."), and personal data with no digits or `@` (a
-//   name, a street): nothing here can tell those from product words.
+//   This scrub alone cannot remove credentials or postal addresses. Shopify requests
+//   also need the whole-query check below, before truncation or dispatch.
 const SCRUB_INPUT_MAX = 500; // the gateway's own search-query limit (findProductsMulti/queryLengthLimit DEFAULT_MAX_CHARS)
 const PRE_NORMALIZE_MAX = 2000;
 const RUN_MIN_DIGITS = 7;
@@ -107,15 +107,122 @@ function hasProductWords(text) {
   return (String(text).match(/[\p{L}\p{N}]/gu) || []).length >= 2;
 }
 
-// Shared by first-party and federated catalog searches before provider egress.
+const CATALOG_DOMAIN_RE = /\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu;
+
+// First-party, hosted and federated searches retain their stricter checks.
 function hasSensitiveCatalogText(text) {
-  if (/\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu.test(text)) return true;
-  if (/\b(?:address|password|passcode|e-?mail|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
-  if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
-  if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|security|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details)|(?:live|living) at)\b/i.test(text)) return true;
-  if (/\b(?:patient|date of birth|birth ?date|dob|born on|(?:order|tracking|customer)[ _-]?(?:id|number|no|ref(?:erence)?)|private input hidden)\b/i.test(text)) return true;
-  if (/\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text)) return true;
+  if (CATALOG_DOMAIN_RE.test(text) || hasSensitiveFields(text)) return true;
+  if (/\b(?:address|password|passcode|e-?mail|phone number|call me|my (?:full )?name|ship to|bearer|security code|(?:live|living) at)\b/i.test(text)) return true;
+  if (/\b(?:credit card|otp|token|pin code|patient|date of birth|birth ?date|order[ _-]?number)\b/i.test(text)) return true;
+  return /\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text);
+}
+
+function hasSensitiveFields(text) {
+  if (/\b(?:my phone|ship it to|(?:deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
+  if (/\b(?:card number|account number|cvv2?|cvc2?|ssn|one[ -]time code|api[ _-]?key|client[ _-]?secret|access[ _-]?token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
+  if (/\b(?:my pin|pin (?:is|number|\d+)|(?:verification|confirmation|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details))\b/i.test(text)) return true;
+  if (/\b(?:dob|born on|(?:tracking|customer)[ _-]?number|(?:order|tracking|customer)[ _-]?(?:id|no|ref(?:erence)?)|private input hidden)\b/i.test(text)) return true;
   return false;
 }
 
-module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords };
+// A street needs a plausible house number and a short name. A word like
+// "drive" or "square" also needs an address ending, unlike "Main St".
+const STREET = /\b\d{1,6}(?:-?[a-z])?,? ((?:(?:[\p{L}\p{M}.'’-]+|\d+(?:st|nd|rd|th)) ){1,3})(?:(?:jr|sr)\.? )?(?:street|st|avenue|ave|road|rd|lane|ln|boulevard|blvd|parkway|pkwy|terrace|ter|highway|hwy|(drive|dr|court|ct|place|pl|way|circle|cir|square|sq|crescent|cres|close|trail|trl|alley|aly|plaza|plz))\b/giu;
+const ADDRESS_END = /^(?:$|[.,#]| (?:apt|apartment|unit|suite|[nsew]{1,2}|north|south|east|west|\d{5})\b)/i;
+const CITY_ZIP = /^(?: [\p{L}.'’-]+,?){0,3} \d{5}\b/u;
+const QUANTITY = /^(?:ml|(?:fl\.? )?oz|mg|kg|g|mm|cm|in|inch(?:es)?|ft|foot|feet|packs?|pieces?|pcs|gb|tb|terabytes?|gallons?|tiers?|steps?|count|ct|cups?|seats?|drawers?|players?|burners?|days?|months?|dollars?|persons?|thread)\b/i;
+
+function hasPostalAddress(text) {
+  if (/\b(?:p\.? ?o\.? box|post office box)\b/i.test(text)) return true;
+  if (/\b(?:apt|apartment|suite|unit)\.? #?\d+[a-z]?(?:$|[.,#]| \d{5}\b)/i.test(text)) return true;
+  if (/\b(?:street|st|avenue|ave|road|rd|lane|ln|boulevard|blvd|parkway|pkwy)[.,]? \d{5}\b/i.test(text)) return true;
+  for (const match of text.matchAll(STREET)) {
+    const [, name, ambiguous] = match;
+    const prefix = text.slice(0, match.index);
+    const rest = text.slice(match.index + match[0].length);
+    if (CITY_ZIP.test(rest)) return true;
+    if (/\d\.$|\b(?:sizes?|model|spf|(?:style|model|item|bond) (?:no\.?|number)) $/i.test(prefix)) continue;
+    // "100 g cream" is a quantity. "123 G St" has a one-letter street name.
+    if (QUANTITY.test(name) && name.length > 2) continue;
+    if (/ st$/i.test(match[0]) && /^ (?:john|patrick|ive|tropez|augustine)(?:['’]?s)?\b/i.test(rest)) continue;
+    if (/ road$/i.test(match[0]) && /^ (?:shoes?|bikes?|running|cycling)\b/i.test(rest)) continue;
+    if (ambiguous) {
+      if (!ADDRESS_END.test(rest) && !/^ \p{Lu}[\p{L}.'’-]+$/u.test(rest)) continue;
+      if (/^drive$/i.test(ambiguous) && /\b(?:hard|flash|usb|thumb) $/i.test(name)) continue;
+      if (/^trail$/i.test(ambiguous) && /\bgore[ -]tex $/i.test(name)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+// A label like "credit card" can name a product. Check its immediate
+// context, then keep scanning, including after a product such as a journal.
+const FIELD = /(?:^|[\W_])(passwords?|passcode|address|phone number|call me|credit card|otp|token|pin code|patient|date of birth|birth ?date|order[ _-]?number|e-?mail|security code)(?=$|[\W_\d])/gi;
+function hasPersonalField(text) {
+  for (const match of text.matchAll(FIELD)) {
+    const field = match[1].toLowerCase();
+    const start = match.index + match[0].length - field.length;
+    const next = text.slice(start + field.length);
+    if (/\b(?:my|our|your|his|her|their|user|login|home|work|shipping|billing|delivery|mailing|is)[ _-]$/i.test(text.slice(0, start))) return true;
+    if (/^ *(?:is\b|at\b|[:=#]|\+?\d)/i.test(next)) return true;
+    // Unmarked words can be the password itself. Keep the exceptions narrow.
+    if (field.startsWith('password') && !/^ (?:book|notebook|journal|keeper|organizer|log)s?(?: |$)/i.test(next)) return true;
+    if (field === 'passcode' && !/^ (?:lock|keypad|door)s?(?: |$)/i.test(next)) return true;
+    if (field === 'address' && !/^ (?:book|label|number|sign|stamp|plaque|sticker)s?(?: |$)/i.test(next)) return true;
+  }
+  return false;
+}
+
+function sensitiveShopifyText(text) {
+  const check = text.replace(/(?![0-9])\p{Nd}/gu, '0');
+  if (hasSensitiveFields(check) || hasPersonalField(check)) return true;
+  if (/(?:^|[\W_])(?:my|user|login|home|work|shipping|billing|delivery|mailing)(?:pass[ _-]?(?:words?|code|phrase)|passwd|pwd|addr(?:ess)?)(?=$|[\W_\d])/i.test(check)) return true;
+  if (/(?:^|[\W_])(?:pass[ _-](?:words?|code)|pass[ _-]?phrase|passwd|pwd|addr|passport number|contraseña|dirección)(?=$|[\W_\d])/i.test(check)) return true;
+  if (/\bpass *[:=]|\b(?:ship|deliver|send|mail) this to\b|\bship to\b(?! shore\b)|\bbearer\b(?! bonds?\b)/i.test(check)) return true;
+  if (/密码|密碼|地址|(?:路|街|巷)\s*\d+\s*[号號]/u.test(check)) return true;
+  if (/\bmy (?:full )?name *(?:is\b|[:=]|\d)/i.test(check)) return true;
+  if (/\b(?:i (?:am )?|i'm )(?:live|living) at\b|\b(?:live|living) at \d/i.test(check)) return true;
+  return hasPostalAddress(check);
+}
+
+// A label identifying a secret can follow the value, even beyond the 200
+// characters sent. Refuse oversized input instead of checking only a prefix.
+// A null result means no provider request, including background searches.
+function prepareShopifyQuery(raw) {
+  if (typeof raw !== 'string' || raw.length > SCRUB_INPUT_MAX) return null;
+  const full = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/gu, ' ').trim();
+  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveShopifyText(full)) return null;
+  const prepared = scrubQuery(full);
+  // Check domains before the cut, too. An email removed by the direct
+  // search scrubber need not suppress the remaining product words.
+  if (CATALOG_DOMAIN_RE.test(prepared.text) || (full.length > MAX_QUERY_LENGTH &&
+      CATALOG_DOMAIN_RE.test(scrubEmails(full, () => {})))) return null;
+  return sensitiveShopifyText(prepared.text) ? null : prepared;
+}
+
+// Use the same final words for the foreground search and the shadow privacy
+// check. A category may complete an address or a phrase in the query.
+const CATEGORY_MAX_WORDS = 5;
+const sameWord = word => word.toLowerCase().replace(/s$/u, '');
+
+// Null means the category is unsupported. For a supported category, a null
+// prepared query means the privacy check withheld the search.
+function prepareCategoryQuery(query, category) {
+  if (query.length > SCRUB_INPUT_MAX) return null;
+  const named = [category].flat().filter(v => v != null && v !== '');
+  if (named.length > 1 || named.some(v => typeof v !== 'string' || v.length > SCRUB_INPUT_MAX || /\p{Nd}|:/u.test(v))) return null;
+  const path = (named[0] || '').split(/[>/|]/u).filter(step => step.trim());
+  const leaf = path.pop() || '';
+  const words = leaf.split(/[\s_&,]+/u).filter(Boolean);
+  if (words.length > CATEGORY_MAX_WORDS) return null;
+  const has = new Set(query.split(/[\s,]+/u).map(sameWord));
+  const joined = [query, ...words.filter(word => !has.has(sameWord(word)))].join(' ').trim();
+  // A label in a discarded parent ("password > value") still matters.
+  const original = [query, ...path, leaf].join(' ').trim();
+  const prepared = original !== joined && !prepareShopifyQuery(original) ? null : prepareShopifyQuery(joined);
+  return { query: joined, prepared };
+}
+
+module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords,
+  prepareShopifyQuery, prepareCategoryQuery };

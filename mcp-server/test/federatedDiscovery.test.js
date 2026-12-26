@@ -76,6 +76,7 @@ test("typed filters, other pages, market conflicts and sensitive queries stay of
       "Blush under $50", "Blush user@example.org", "Blush +1 206 555 0199",
       "Cup cvv 123", "Tray OTP 1234", "call me about balm", "Cup access_token abc",
       "Product address 9 Street", "order id ABC", "Blush https://shop.example",
+      "Blush pwd sunflower", "Blush 12 Fictional Lane", "Blush P.O. Box 54",
       "blush %3Atoken", "blush\u200btest", "test " + "a".repeat(200),
     ].map(query => ({ query }))]) {
     const f = fixture();

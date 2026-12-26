@@ -149,6 +149,22 @@ function buildLane({ env = SHADOW, search, logger = captureLogger(), c = clock()
 
 const searchRequest = (extra = {}) => ({ tool: 'search_catalog', dialect: 'mcp', query: QUERY, market: 'US', firstPage: true, normalValue: normalSearchAnswer(), ...extra });
 
+test('sensitive text never schedules a shadow or live lookup or consumes its budget', async () => {
+  const { l, calls, logger } = buildLane();
+  const before = l.stateForTest();
+  for (const query of ['mug my passcode sunflower', 'mug 15 Fictional Ct', 'mug '.repeat(45) + 'sunflower is my password']) {
+    assert.deepEqual(l.observe(searchRequest({ query })), { reason: 'query_sensitive' });
+    assert.deepEqual(await l.searchForLiveLane({ query, country: 'US' }), { reason: 'query_sensitive', sent: false });
+  }
+  assert.deepEqual(l.observe(searchRequest({ query: 'mug my', category: ['Home > phone'] })), { reason: 'query_sensitive' });
+  assert.deepEqual(l.stateForTest(), before);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(l.laneOutcomes(), { 'refused:query_sensitive': 4, 'live:refused:query_sensitive': 3 });
+  assert.deepEqual(logger.lines, []);
+  await l.observe(searchRequest({ query: 'ceramic co\u200bffee mug' })).done;
+  assert.deepEqual(calls.map(call => call.args.query), ['ceramic coffee mug']);
+});
+
 // --- the switch ------------------------------------------------------------------------------------------------
 
 test('mode: off by default; `shadow` (trimmed, any case) is the only on-word', () => {
@@ -1037,5 +1053,5 @@ test('query setting: scrub when unset or invalid (`raw` included: there is no ra
   // Nothing in the lane source can send the text unscrubbed.
   const src = fs.readFileSync(path.join(ROOT, 'src/services/shopifyGlobalCatalogLane.js'), 'utf8');
   assert.equal(/RAW\s*:/.test(src), false);
-  assert.match(src, /const prepared = scrubQuery\(rawQuery\);/);
+  assert.match(src, /const prepared = prepareShopifyQuery\(rawQuery\);/);
 });

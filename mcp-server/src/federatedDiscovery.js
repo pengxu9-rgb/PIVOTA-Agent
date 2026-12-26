@@ -45,7 +45,9 @@ function enrollment({ env, invokeContext, isSynthetic, dialect }) {
 
 function cleanText(raw) {
   if (typeof raw !== "string" || raw.length > searchQuery.MAX_QUERY_LENGTH) return null;
-  const { text, redactions } = searchQuery.scrubQuery(raw);
+  const prepared = searchQuery.prepareShopifyQuery(raw);
+  if (!prepared) return null;
+  const { text, redactions } = prepared;
   if (redactions || searchQuery.hasSensitiveCatalogText(text) || !/\p{L}/u.test(text)
       || /[\p{C}?<>]|%[0-9a-f]{2}|(?:^|[^\d])\/|\/(?!\d)/iu.test(text) || !searchQuery.hasProductWords(text) || text !== raw.normalize("NFKC").trim().replace(/\s+/gu, " ")
       || /[\x00-\x1f\x7f\\@=]|https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|\b(?:bearer|password|token|api[_ -]?key|secret|ship to|deliver to|my address)\b|[a-z0-9_-]{36,}/i.test(text)

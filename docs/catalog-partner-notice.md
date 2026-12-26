@@ -2,6 +2,8 @@
 
 This change affects `shopify_catalog_results` returned by `search_catalog` on `/mcp` and `/ucp/mcp` for partners with catalog access. Your existing `products` parser can continue to read the same field.
 
+Send only product terms in the query and category. The gateway skips the Shopify lookup when it detects password wording, a postal address or other sensitive details. The primary search still runs with the original request. The filter can miss unlabelled secrets, names, streets without a house number and unfamiliar address formats. Keep personal information out of both fields.
+
 | What the catalog supplies | How to interpret the result |
 | --- | --- |
 | A unique requested option with confirmed sibling coverage | `matched_shopify_variant_id` identifies the option. |
