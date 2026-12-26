@@ -162,7 +162,7 @@ test('sensitive text never schedules a shadow or live lookup or consumes its bud
   assert.deepEqual(l.laneOutcomes(), { 'refused:query_sensitive': 4, 'live:refused:query_sensitive': 3 });
   assert.deepEqual(logger.lines, []);
   await l.observe(searchRequest({ query: 'ceramic co\u200bffee mug' })).done;
-  assert.equal(calls[0].args.query, 'ceramic coffee mug');
+  assert.deepEqual(calls.map(call => call.args.query), ['ceramic coffee mug']);
 });
 
 // --- the switch ------------------------------------------------------------------------------------------------

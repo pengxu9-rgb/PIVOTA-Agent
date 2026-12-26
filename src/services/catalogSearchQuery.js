@@ -151,8 +151,10 @@ function prepareShopifyQuery(raw) {
   const full = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/gu, ' ').trim();
   if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveShopifyText(full)) return null;
   const prepared = scrubQuery(full);
-  // An email domain is allowed only on the input side of the email scrub.
-  if (CATALOG_DOMAIN_RE.test(prepared.text)) return null;
+  // Check domains before the cut, too. An email removed by the direct
+  // search scrubber need not suppress the remaining product words.
+  if (CATALOG_DOMAIN_RE.test(prepared.text) || (full.length > MAX_QUERY_LENGTH &&
+      CATALOG_DOMAIN_RE.test(scrubEmails(full, () => {})))) return null;
   return sensitiveShopifyText(prepared.text) ? null : prepared;
 }
 

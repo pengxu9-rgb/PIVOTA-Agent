@@ -1086,6 +1086,7 @@ test('partner privacy checks the full query and category, and the exact text tha
       ['mug pass\u200bword sunflower'], ['mug ＰＡＳＳＷＯＲＤ sunflower'], ['mug passphrase sunflower'],
       ['mug password=sunflower@example.org extra'], ['mug\u0001sunflower'],
       ['mug '.repeat(45) + 'sunflower is my password'], // The label ends after the cut.
+      ['mug '.repeat(48) + 'sunflower.example.com'], // Only the input has the full domain.
       ['mug '.repeat(48) + 'passwordless lock'], // The cut itself creates a label.
       ['mug '.repeat(125) + 'password sunflower'], ['mug １２３B Fictional Rd.'],
       ['30 ml serum dr jart 15 Fictional Street'], ['mug P.O. Box 54'], ['mug Fictional Avenue'],
@@ -1096,6 +1097,7 @@ test('partner privacy checks the full query and category, and the exact text tha
       assert.equal(await view.callTool('search_catalog', args), answer);
       assert.equal(surface.seen.at(-1).args, args);
       assert.equal(searchCalls.length, 0);
+      assert.equal(cap.info.length, surface.seen.length, 'one skip reason for every primary request');
       assert.equal(cap.info.at(-1).reason, 'query_sensitive');
     }
     assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password/i);
