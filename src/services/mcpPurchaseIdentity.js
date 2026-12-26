@@ -5,10 +5,10 @@ const { createHash } = require('node:crypto');
 const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurchaseClients');
 const { HOSTED_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
+const isolated = require('./isolatedUrlPilots');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox } = require('../config/platform');
-const isolated = require('./isolatedUrlPilots');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -138,10 +138,6 @@ function pilotChannel(profile, context, env = process.env) {
   return limits ? { ...profile, ...limits } : { ...profile, pilot: false };
 }
 
-function isolatedPilot() {
-  return credentials.getStore()?.isolated === true;
-}
-
 function urlPilotMode() {
   return credentials.getStore()?.urlMode;
 }
@@ -163,7 +159,7 @@ function withPurchaseIdentity(context, run, env = process.env) {
   }
   const urlMode = context.profile?.urlPilot ? context.profile.mode : undefined;
   const pilotSession = urlMode ? { ...session, url_purchase_pilot: true, hosted_purchase: true } : session;
-  if (urlMode === 'url_partner') return credentials.run({ headers: null, urlMode, isolated: context.profile?.isolated }, () => run(pilotSession));
+  if (urlMode === 'url_partner') return credentials.run({ headers: null, urlMode }, () => run(pilotSession));
   const history = name === 'list_recent_orders';
   if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'add_delivery_details', 'get_order'].includes(name)) ||
       (['get_order', 'add_delivery_details'].includes(name) && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
@@ -178,7 +174,7 @@ function withPurchaseIdentity(context, run, env = process.env) {
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
   const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
-  return credentials.run({ headers, historyGranted, urlMode, isolated: context.profile?.isolated },
+  return credentials.run({ headers, historyGranted, urlMode },
     () => run({ ...pilotSession, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }
 
@@ -325,4 +321,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { isolatedPilot, pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };

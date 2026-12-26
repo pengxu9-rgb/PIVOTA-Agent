@@ -3,6 +3,16 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const requests = new AsyncLocalStorage();
 
+// Keep the dispatch boundary independent of the purchase and search
+// credential store. An owner's lookup needs proof but can never send a POST.
+function isolatedPilot() {
+  return requests.getStore() !== undefined;
+}
+
+const ownerLookup = Object.freeze({
+  run: fn => requests.run(Object.freeze({ closed: true }), fn),
+});
+
 // The reservation belongs to the execution, never the HTTP socket. A late
 // continuation cannot open a merchant request after its reservation closed.
 function beginPost() {
@@ -43,4 +53,4 @@ async function acquire(quota, logger) {
   };
 }
 
-module.exports = { acquire, beginPost };
+module.exports = { acquire, beginPost, isolatedPilot, ownerLookup };

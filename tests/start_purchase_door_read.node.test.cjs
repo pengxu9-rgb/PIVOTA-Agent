@@ -471,7 +471,7 @@ test('server.js gives the purchase clients the gateway identity lazily, on the P
   assert.match(reap.slice(0, reap.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
   const read = src.slice(src.indexOf('function buildAgentPurchaseReadClient('));
   const readBody = read.slice(0, read.indexOf('\n}\n'));
-  assert.match(readBody, /isolatedPilot: mcpPurchaseIdentity\.isolatedPilot/);
+  assert.match(readBody, /isolatedPilot: urlPilotDispatch\.isolatedPilot/);
   assert.match(readBody, /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
   assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 4, 'defined once, two purchase clients and isolated receipt reads');
   assert.equal((src.match(/gatewayIdentity:/g) || []).length, 3);

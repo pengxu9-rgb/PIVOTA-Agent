@@ -8,7 +8,7 @@ const policy = require('../src/services/mcpPlatformPolicy');
 const { purchaseClient, purchaseBindings } = require('../src/services/mcpPurchaseClients');
 const { guide, compare, confirmations } = require('../scripts/isolated_url_pilots.cjs');
 const { hosts, plan } = require('../scripts/agent_platforms.cjs');
-const { acquire, beginPost } = require('../src/services/urlPilotDispatch');
+const { acquire, beginPost, isolatedPilot, ownerLookup } = require('../src/services/urlPilotDispatch');
 const { createPrivateBackendHop } = require('../src/services/privateBackendHop');
 const { createAgentPurchaseCreateClient } = require('../src/services/agentPurchaseCreateClient');
 const { createAgentPurchaseReadClient } = require('../src/services/agentPurchaseReadClient');
@@ -122,12 +122,23 @@ test('offline comparison CLI rejects duplicate keys and unexpected data without 
   }
 });
 
+test('an owner lookup carries proof across awaits without granting a merchant dispatch', async () => {
+  assert.equal(isolatedPilot(),false);
+  await ownerLookup.run(async () => {
+    await Promise.resolve();
+    assert.equal(isolatedPilot(),true);
+    assert.equal(beginPost(),null);
+  });
+  assert.equal(isolatedPilot(),false);
+});
+
 test('an execution can send once, cannot dispatch after close, and holds an uncertain completion', async t => {
   let count = 0, reports = 0;
   t.mock.method(require('../src/guardrails/urlPilotReservations'),'reserve',async ()=>
     ({allowed:true, release:async()=>{ ++count; return true; }}));
   const first = await acquire(quota);
   await first.run(async()=>{
+    assert.equal(isolatedPilot(),true);
     const done = beginPost();
     assert.equal(beginPost(),null);
     done();

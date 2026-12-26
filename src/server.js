@@ -32581,7 +32581,7 @@ function buildAgentPurchaseReadClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: purchaseAuthHeaders,
-    isolatedPilot: mcpPurchaseIdentity.isolatedPilot,
+    isolatedPilot: urlPilotDispatch.isolatedPilot,
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
@@ -32596,7 +32596,7 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: purchaseAuthHeaders,
-    isolatedPilot: mcpPurchaseIdentity.isolatedPilot,
+    isolatedPilot: urlPilotDispatch.isolatedPilot,
     urlPilotMode: mcpPurchaseIdentity.urlPilotMode,
     // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
@@ -36173,7 +36173,9 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
         if (admission.gone) return res.end();
         let execution;
         try {
-          if (pilotQuota && profile.isolated) {
+          if (profile?.isolated && req.body?.method === 'tools/call' && name === 'get_order') {
+            execution = urlPilotDispatch.ownerLookup;
+          } else if (pilotQuota && profile.isolated) {
             execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger);
             if (isClientGone(req, res)) return res.end();
             if (execution.violation) {
