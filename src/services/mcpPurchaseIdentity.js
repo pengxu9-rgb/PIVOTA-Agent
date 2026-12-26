@@ -8,6 +8,7 @@ const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidanc
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox } = require('../config/platform');
+const isolated = require('./isolatedUrlPilots');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -56,7 +57,7 @@ function historyAllowed({ req, outcome, session, door }, grant, env) {
   if (count('authorization') + count('x-agent-api-key') !== 1) return false;
   const hosted = outcome?.mode === 'oauth';
   const agent = hosted ? grant?.agentId : req.invokeAuth?.agent_id;
-  if (!policy.managedPartner(agent, env)) return false;
+  if (isolated.reservedAgent(agent) || !policy.managedPartner(agent, env)) return false;
   if (hosted) {
     return count('authorization') === 1 && count('x-agent-user-jwt') === 0 &&
       policy.access(outcome, env)?.pilot === true;
@@ -87,6 +88,7 @@ function hostedSearchAgent(context, env) {
       !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
       !headers || headers.size !== 1 || !headers.has('authorization')) return null;
   const agent = purchaseGrant(context, env)?.agentId || null;
+  if (isolated.reservedAgent(agent)) return null;
   return agent && testersOnly(env) && !policy.approved(agent, outcome.claims, env, Date.now(), 'search') ? null : agent;
 }
 
@@ -101,13 +103,18 @@ function catalogAgentId() {
 // receipt-only until its actual, non-exempt limiter bucket has both bounds.
 // Return the expected id privately to recheck the same bucket at admission.
 function pilotLimits(req, profile, outcome, env) {
-  const { readCallerLimitsConfig, urlPilotQuotaConfigured } = require('../guardrails/mcpCallerLimitsConfig');
+  const { readCallerLimitsConfig, urlPilotPostgres, urlPilotQuotaConfigured } = require('../guardrails/mcpCallerLimitsConfig');
   const { resolveDoorCaller } = require('../guardrails/mcpCallerLimits');
   try {
     const config = readCallerLimitsConfig(env);
     const caller = resolveDoorCaller(req, { config });
     const id = outcome.mode === 'oauth' ? `oauth:${outcome.claims.iss}#${outcome.claims.client_id}` : `agent:${profile.agent}`;
-    return caller.tier === 'partner' && caller.id === id && urlPilotQuotaConfigured(id, config, env) ? id : null;
+    if (caller.tier !== 'partner' || caller.id !== id || !urlPilotQuotaConfigured(id, config, env)) return null;
+    if (!profile.isolated) return { quotaCaller: id };
+    const { rpm, concurrency } = config.overrides.get(id);
+    if (env.MCP_URL_PILOT_ATOMIC_ENABLED !== '1' || rpm > 600 || concurrency > 20 ||
+        !urlPilotPostgres(env)) return null;
+    return { quotaCaller: id, atomicQuota: { agent: profile.agent, rpm, concurrency } };
   } catch {
     return null;
   }
@@ -127,8 +134,12 @@ function pilotChannel(profile, context, env = process.env) {
         !['configured_service_key', 'emergency_fallback', 'internal_trusted_key'].includes(auth.introspect_auth_source));
   if (!valid) return { ...profile, pilot: false, checkout: false };
   if (!profile.pilot) return profile;
-  const quotaCaller = pilotLimits(req, profile, outcome, env);
-  return quotaCaller ? { ...profile, quotaCaller } : { ...profile, pilot: false };
+  const limits = pilotLimits(req, profile, outcome, env);
+  return limits ? { ...profile, ...limits } : { ...profile, pilot: false };
+}
+
+function isolatedPilot() {
+  return credentials.getStore()?.isolated === true;
 }
 
 function urlPilotMode() {
@@ -152,7 +163,7 @@ function withPurchaseIdentity(context, run, env = process.env) {
   }
   const urlMode = context.profile?.urlPilot ? context.profile.mode : undefined;
   const pilotSession = urlMode ? { ...session, url_purchase_pilot: true, hosted_purchase: true } : session;
-  if (urlMode === 'url_partner') return credentials.run({ headers: null, urlMode }, () => run(pilotSession));
+  if (urlMode === 'url_partner') return credentials.run({ headers: null, urlMode, isolated: context.profile?.isolated }, () => run(pilotSession));
   const history = name === 'list_recent_orders';
   if ((!history && !['read_storefront_product', 'prepare_purchase', 'start_purchase', 'add_delivery_details', 'get_order'].includes(name)) ||
       (['get_order', 'add_delivery_details'].includes(name) && (typeof args?.order_id !== 'string' || !/^(?:pp|ap)_[0-9a-f]{24}$/.test(args.order_id))) ||
@@ -167,7 +178,7 @@ function withPurchaseIdentity(context, run, env = process.env) {
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
   const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
-  return credentials.run({ headers, historyGranted, urlMode },
+  return credentials.run({ headers, historyGranted, urlMode, isolated: context.profile?.isolated },
     () => run({ ...pilotSession, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }
 
@@ -314,4 +325,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { isolatedPilot, pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };

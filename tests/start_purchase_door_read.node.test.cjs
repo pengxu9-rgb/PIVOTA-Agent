@@ -469,9 +469,12 @@ test('server.js gives the purchase clients the gateway identity lazily, on the P
   assert.doesNotMatch(body, /PIVOTA_OPS_OIDC_AUDIENCE/);
   const reap = src.slice(src.indexOf('function buildReapAgenticPurchaseClient('));
   assert.match(reap.slice(0, reap.indexOf('\n}\n')), /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
-  assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 3, 'defined once, asked only by the two purchase clients');
-  // No read client carries the purchase identity.
-  assert.equal((src.match(/gatewayIdentity:/g) || []).length, 2);
+  const read = src.slice(src.indexOf('function buildAgentPurchaseReadClient('));
+  const readBody = read.slice(0, read.indexOf('\n}\n'));
+  assert.match(readBody, /isolatedPilot: mcpPurchaseIdentity\.isolatedPilot/);
+  assert.match(readBody, /gatewayIdentity: \{ getToken: \(\) => getStartPurchaseGatewayIdentity\(\)\.getToken\(\) \}/);
+  assert.equal((src.match(/getStartPurchaseGatewayIdentity\(\)/g) || []).length, 4, 'defined once, two purchase clients and isolated receipt reads');
+  assert.equal((src.match(/gatewayIdentity:/g) || []).length, 3);
 });
 
 test('the recall proof read uses only the ops audience', () => {

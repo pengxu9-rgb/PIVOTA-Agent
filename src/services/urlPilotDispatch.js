@@ -1,0 +1,46 @@
+'use strict';
+
+const { AsyncLocalStorage } = require('node:async_hooks');
+const requests = new AsyncLocalStorage();
+
+// The reservation belongs to the execution, never the HTTP socket. A late
+// continuation cannot open a merchant request after its reservation closed.
+function beginPost() {
+  const state = requests.getStore();
+  if (!state || state.closed || state.sent) return null;
+  state.sent = true;
+  state.pending = true;
+  return () => { state.pending = false; };
+}
+
+async function acquire(quota, logger) {
+  let reservation;
+  if (quota) {
+    try { reservation = await require('../guardrails/urlPilotReservations').reserve(quota); }
+    catch { /* unavailable */ }
+  }
+  if (reservation?.allowed !== true || typeof reservation.release !== 'function') {
+    const limited = reservation?.allowed === false && ['concurrency', 'rate'].includes(reservation.reason);
+    return { violation: limited
+      ? { reason: reservation.reason, retryAfterSec: reservation.retryAfterSec }
+      : { reason: 'limit_unavailable', retryAfterSec: 5, status: 503 } };
+  }
+  const state = { closed: false, pending: false, sent: false };
+  return {
+    run: fn => requests.run(state, fn),
+    async finish() {
+      if (state.closed) return;
+      state.closed = true;
+      if (!state.pending) {
+        try { if (await reservation.release() === true) return; }
+        catch { /* The client may already have the result. Do not retry. */ }
+      }
+      try {
+        logger.warn({ event: 'url_pilot_reservation_held', reservation_id: reservation.reservationId,
+          stage: state.pending ? 'unconfirmed_dispatch' : 'unconfirmed_release' }, 'Check URL pilot reservation');
+      } catch { /* Diagnostics must not replace a purchase response. */ }
+    },
+  };
+}
+
+module.exports = { acquire, beginPost };

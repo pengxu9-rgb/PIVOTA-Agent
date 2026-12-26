@@ -675,6 +675,8 @@ try {
 }
 const { applyGatewayGuardrails, clientIpFromRequest } = require('./guardrails/gatewayGuardrails');
 const {
+  isClientGone,
+  limitRejectionResponse,
   admitMcpCallerLimit,
   attachMcpLimitCaller,
   invokeContextLimitCaller,
@@ -31377,6 +31379,9 @@ function extractInvokeAuthToken(req) {
 // The key FORMAT this environment accepts lives in ONE place, src/config/sandbox.js agentApiKeyFormatOk: today's
 // `ak_(live_)?<64 hex>` everywhere, `ak_test_<64 hex>` only under PIVOTA_ENV=sandbox. Read per request.
 const { shopifyQueriesWithheld, agentApiKeyFormatOk: invokeApiKeyFormatOk, markSandboxRpcOutcome, markSandboxRpcBody } = require('./config/sandbox');
+const isolatedUrlPilots = require('./services/isolatedUrlPilots');
+const urlPilotDispatch = require('./services/urlPilotDispatch');
+
 const invokeAuthCache = new Map();
 const AGENT_AUTH_EMERGENCY_FALLBACK_ENABLED = parseBooleanEnv(
   process.env.AGENT_AUTH_EMERGENCY_FALLBACK_ENABLED,
@@ -31793,6 +31798,8 @@ async function introspectInvokeApiKeyOverNetwork(apiKey, signal) {
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Key': AGENT_AUTH_INTROSPECT_INTERNAL_KEY,
+          ...([...isolatedUrlPilots.registrations().values()].some(row => row.mode === 'url_partner')
+            ? { 'X-Pivota-URL-Pilot-Version': '1' } : {}),
         },
         validateStatus: () => true,
       },
@@ -31837,6 +31844,11 @@ async function introspectInvokeApiKeyOverNetwork(apiKey, signal) {
   // exists for — a soft error and a hung socket are the same illness. Leave the entry untouched and
   // let the existing refusal path answer this request on its own.
   const isBackendErrorResult = result.valid !== true && result.auth_source === 'error';
+  // A dedicated key requires a live positive verdict, including on owner reads.
+  if (isolatedUrlPilots.reservedAgent(result.agent_id) || result.auth_source === 'url_pilot_key') {
+    result.valid = result.valid && data.is_active === true && result.agent_id === data.agent_id;
+    return result;
+  }
   if (!isBackendErrorResult) {
     putCachedInvokeAuthResult(apiKey, result);
     // Cleared HERE, not on the bare 2xx above, and for the same reason the line above refuses to
@@ -32049,7 +32061,16 @@ async function authenticateCheckoutTokenOnly(req, res, next, checkoutToken) {
 // CHECKOUT_TOKEN_INVOKE_OPERATIONS). It is a DEFAULT parameter on purpose: Express reads a middleware's
 // arity (fn.length) and treats a 4-parameter function as an error handler, and a defaulted parameter does
 // not count toward fn.length — so `app.post(path, requireExternalInvokeAuth, ...)` keeps working.
-async function requireExternalInvokeAuth(req, res, next, { acceptsCheckoutToken = null } = {}) {
+async function requireExternalInvokeAuth(req, res, afterAuth, { acceptsCheckoutToken = null, urlPartner = false } = {}) {
+  // All exits, including degraded, checkout-token and configured-key paths,
+  // pass the same boundary. Only the native MCP route opts into this identity.
+  const next = () => {
+    const auth = req.invokeAuth;
+    if (isolatedUrlPilots.reservedAgent(auth?.agent_id) || auth?.introspect_auth_source === 'url_pilot_key') {
+      if (!urlPartner || !isolatedUrlPilots.directAllowed(req)) return res.status(403).json({ error: 'FORBIDDEN' });
+    }
+    return afterAuth();
+  };
   if (shouldBypassInvokeAuthForTest()) {
     req.invokeAuth = {
       key_fingerprint: null,
@@ -32560,6 +32581,8 @@ function buildAgentPurchaseReadClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: purchaseAuthHeaders,
+    isolatedPilot: mcpPurchaseIdentity.isolatedPilot,
+    gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
   });
 }
@@ -32573,6 +32596,7 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     baseUrl: deps.baseUrl || PIVOTA_API_BASE,
     fetchImpl: (deps.privateBackendHop || privateBackendHop).wrapFetch(deps.fetchImpl),
     authHeaders: purchaseAuthHeaders,
+    isolatedPilot: mcpPurchaseIdentity.isolatedPilot,
     urlPilotMode: mcpPurchaseIdentity.urlPilotMode,
     // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
@@ -36147,8 +36171,19 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           return res.status(admission.refusal.status).json(admission.refusal.body);
         }
         if (admission.gone) return res.end();
-
+        let execution;
         try {
+          if (pilotQuota && profile.isolated) {
+            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger);
+            if (isClientGone(req, res)) return res.end();
+            if (execution.violation) {
+              const failure = limitRejectionResponse(execution.violation, { rpcId: req.body.id ?? null, tier: 'partner' });
+              if (failure.status === 503) toolCallRecorder?.recordInternalError();
+              else toolCallRecorder?.recordCallerLimitRefusal(failure);
+              res.setHeader('Retry-After', failure.headers['Retry-After']);
+              return res.status(failure.status).json(failure.body);
+            }
+          }
           if (getSdkTransport) {
             const serve = await getSdkTransport();
             const allowMerchant = merchantId => {
@@ -36180,7 +36215,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             const sessionContext = mcpOAuthOutcome.mode === 'oauth'
               ? buildOAuthCommerceCtx(req, mcpOAuthOutcome)
               : partnerSession || await deriveStrictCommerceCtxAsync(req);
-            let out = await mcpPurchaseIdentity.withPurchaseIdentity(
+            const dispatch = () => mcpPurchaseIdentity.withPurchaseIdentity(
               { req, outcome: mcpOAuthOutcome, door, session: sessionContext, profile },
               verified => adapter.handleJsonRpc(withMcpToolCallObserver({
                 headers: req.headers || {},
@@ -36189,6 +36224,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
                 sessionContext: verified,
               }, toolCallRecorder), usePilotTransport ? urlPilotTransport.lifecycle : undefined),
             );
+            let out = await (execution ? execution.run(dispatch) : dispatch());
             // A listed synthetic caller is shown only the tools it may call: an LLM simulator would otherwise
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);
@@ -36226,6 +36262,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           }
         } finally {
           admission.release();
+          if (execution?.finish) await execution.finish();
         }
       }), liveLaneEval.shade);
     };
@@ -36256,7 +36293,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       }
       return runMcp();
     }
-    return requireExternalInvokeAuth(req, res, runMcp);
+    return requireExternalInvokeAuth(req, res, runMcp, { urlPartner: door === 'mcp' && !getSdkTransport });
 }
 
 const MERCHANT_QUOTE_PREVIEW_PATH = '/api/quotes/merchant-preview';

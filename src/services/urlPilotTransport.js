@@ -15,6 +15,7 @@ const lifecycle = Object.freeze({
 // GET and DELETE have no RPC and need no identity lookup. Only change the
 // method refusal on a deployment with an explicit, valid URL registration.
 function configured(env = process.env) {
+  if (!isSandbox(env) && require('./isolatedUrlPilots').registrations(env).size) return true;
   const raw = env.MCP_AGENT_ROLLOUT_JSON;
   if (isSandbox(env) || typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return false;
   try {
