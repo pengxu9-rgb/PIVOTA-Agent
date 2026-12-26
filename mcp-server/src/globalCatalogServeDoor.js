@@ -84,7 +84,8 @@ import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
-import { ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
+import { primaryAllowsSupplement, ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
+import { ToolValidationError } from "./toolValidationError.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
@@ -129,6 +130,16 @@ export const BOTH_LISTS = `products and ${CATALOG_RESULTS_FIELD} answer the same
 export const OWN_PAGE_EMPTY = `This search shows no products from our own catalog. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 export const OWN_SEARCH_UNFINISHED = `Our own catalog could not finish this search, so its products are missing here. That does not mean it has none. `
   + `Try the same search again shortly. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
+// A separate buyer-requested search, never a retry, extra read or change to the default selection.
+const SG_FLAG = "SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_ALTERNATIVES_AGENT_ID";
+const SG_INPUT = "shopify_sg_alternatives";
+const SG_SCOPE = "Only Shopify alternatives use a Singapore merchant-origin filter. Shipping origin is unverified.";
+const SG_NOTE = SG_SCOPE + " Only Shopify options with an SGD price are shown. Other options may exist. "
+  + "Use only catalog_variants prices for those exact options. Never default to the first option or substitute one for a missing option. "
+  + "Check the exact option, price, stock and delivery with the store. This is for discovery only. Keep the original link and attribution.";
+const SG_GUIDANCE = "Use true only for a separate search when the buyer asks for Singapore merchant alternatives with SGD prices. "
+  + "Send the product query and market SG, first page only, without filters. Keep any model and quantity terms. "
+  + "If unsupported, keep the original search. Results can repeat.";
 const DEFAULT_MARKET = "US";
 const SEARCH_GUIDANCE = " Put product words in query. Use price_min, price_max, currency and in_stock_only for buyer limits. "
   + "Only set category or merchant_id when the buyer requests that restriction. Check shopify_catalog_results when present, "
@@ -742,27 +753,29 @@ export function maxItemsOf(env) {
  * products). `env`, `now`, `deadlineMs` and `maxInFlight` are injectable for tests.
  */
 export function createGlobalCatalogServe({
-  search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld,
+  search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld, shadowOff,
 } = {}) {
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
   let inFlight = 0;
-  let failures = 0;
-  let openUntilMs = 0;
+  // A rejected filter must never open the standard breaker. Keep one concurrency cap and respect provider-wide 429s.
+  const standard = { failures: 0, openUntilMs: 0 };
+  const alternatives = { failures: 0, openUntilMs: 0 };
 
   const warn = (fields, msg) => { try { if (log && typeof log.warn === "function") log.warn(fields, msg); } catch { /* nothing */ } };
   const info = (fields, msg) => { try { if (log && typeof log.info === "function") log.info(fields, msg); } catch { /* nothing */ } };
   const line = (plan, fields) => info({
     event: EVENT, agent_id: plan.agentId, dialect: plan.dialect, catalog_items: 0, appended: 0, duplicates: 0,
+    ...(plan.sgAlternatives ? { sg_alternatives: true } : {}),
     latency_ms: null, ...(plan.narrowedBy ? { narrowed_by: plan.narrowedBy } : {}), ...fields,
   }, "shopify global catalog serve");
 
-  function noteOutcome(reason) {
-    if (reason === "ok") { failures = 0; return; }
+  function noteOutcome(reason, breaker) {
+    if (reason === "ok") { breaker.failures = 0; return; }
     if (!BREAKER_REASONS.has(reason)) return;
-    failures += 1;
-    if (reason === "rate_limited" || failures >= SERVE_BREAKER_FAILURES) {
-      openUntilMs = now() + SERVE_BREAKER_OPEN_MS;
-      failures = 0;
+    breaker.failures += 1;
+    if (reason === "rate_limited" || breaker.failures >= SERVE_BREAKER_FAILURES) {
+      breaker.openUntilMs = now() + SERVE_BREAKER_OPEN_MS;
+      breaker.failures = 0;
     }
   }
 
@@ -780,11 +793,30 @@ export function createGlobalCatalogServe({
 
   const canGuide = identity => Boolean(listedAgent(identity)?.hostedAgentId) && !queryWithheld?.();
 
-  function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic }) {
+  function sgEnabled(id) {
+    const env = envOf();
+    const listed = raw => typeof raw === "string" && raw.split(",").some(s => s.trim() === id);
+    return env[SG_FLAG] === id && hostedTesterListed(env, id)
+      && !listed(env.MCP_FEDERATED_DISCOVERY_AGENT_IDS) && !listed(env.RECALL_SERVE_AGENT_IDS)
+      && shadowOff?.() === true;
+  }
+
+  function canOfferSG(identity) {
+    if (!envOf()[SG_FLAG]) return false;
+    const listed = listedAgent(identity);
+    return Boolean(listed?.hostedAgentId && sgEnabled(listed.id) && !queryWithheld?.());
+  }
+
+  function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic, sgAlternatives = false }) {
     if (toolName !== SERVED_TOOL) return null;
     const listed = listedAgent({ agentId, hostedAgentId, synthetic, dialect });
     if (!listed) return null;
     const { id } = listed;
+    if (sgAlternatives && (!listed.hostedAgentId || !sgEnabled(id) ||
+        typeof toolArgs.market !== "string" || !/^[Ss][Gg]$/.test(toolArgs.market.trim()) ||
+        (toolArgs.page !== undefined && toolArgs.page !== 1) ||
+        (toolArgs.page_size !== undefined && (!Number.isInteger(toolArgs.page_size) || toolArgs.page_size < 1 || toolArgs.page_size > 50)) ||
+        !queryOnlySourcesAllowed(toolArgs, "mcp"))) return null;
     const door = dialect === "ucp" ? "ucp" : "mcp";
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
@@ -798,6 +830,10 @@ export function createGlobalCatalogServe({
     const own = listed.hostedAgentId ? scrubQuery(request.query) : prepareShopifyQuery(request.query);
     const prepared = listed.hostedAgentId ? hostedQuery(raw) : category ? category.prepared : own;
     if (!own || !prepared) return skip("query_sensitive");
+    // The narrower path must pass both hosted redaction and the provider privacy screen.
+    if (sgAlternatives && (!prepareShopifyQuery(raw) || raw.normalize("NFKC").length > catalogSearchQuery.MAX_QUERY_LENGTH)) {
+      return skip("query_sensitive");
+    }
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
     if (!queryOnlySourcesAllowed(args, door)) {
@@ -807,20 +843,24 @@ export function createGlobalCatalogServe({
     const asked = String(request.market || "").trim().toUpperCase();
     const market = asked || DEFAULT_MARKET;
     const currency = /^[A-Z]{2}$/.test(market) ? marketCurrencyOf(market) : null;
-    if (!currency) return skip("market_unpriced");
+    if (!currency || (sgAlternatives && (market !== "SG" || currency !== "SGD"))) return skip("market_unpriced");
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
     // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
     return { agentId: id, dialect: door, ...(listed.hostedAgentId ? { hostedAgentId: listed.hostedAgentId } : {}),
+      ...(sgAlternatives ? { sgAlternatives: true } : {}),
       query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
-      max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
+      max: sgAlternatives ? Math.min(maxItemsOf(envOf()), toolArgs.page_size ?? SERVE_MAX_ITEMS) : maxItemsOf(envOf()),
+      waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
       pageMs: pageWaitMs(envOf(), deadlineMs) || deadlineMs, startedAtMs: now() };
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
   function start(p) {
-    if (now() < openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
+    if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
+    const breaker = p.sgAlternatives ? alternatives : standard;
+    if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
     inFlight += 1;
@@ -829,6 +869,7 @@ export function createGlobalCatalogServe({
     try {
       call = Promise.resolve(search({
         query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
+        ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
         ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {
@@ -847,7 +888,7 @@ export function createGlobalCatalogServe({
     return Promise.race([answered, late]).then((r) => {
       clearTimeout(timer);
       if (r.reason === "timeout") { try { controller.abort(); } catch { /* nothing */ } }
-      noteOutcome(r.reason);
+      noteOutcome(r.reason, r.reason === "rate_limited" ? standard : breaker);
       return { ...r, latencyMs: Math.max(0, now() - p.startedAtMs) };
     });
   }
@@ -868,11 +909,28 @@ export function createGlobalCatalogServe({
 
   const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
-  const mayServe = (p) => !queryWithheld?.() && (p.hostedAgentId
+  const mayServe = (p) => !queryWithheld?.() && (!p.sgAlternatives || (p.hostedAgentId && sgEnabled(p.agentId))) && (p.hostedAgentId
     ? hostedTesterListed(envOf(), p.agentId) && p.hostedAgentId() === p.agentId
     : serveAgentIds(envOf()).has(p.agentId));
   const replacesOwn = (p) => !p.hostedAgentId && String(envOf()[REPLACES_OWN_FLAG] || "").split(",").some((id) => id.trim() === p.agentId);
   const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
+
+  // Apply the price requirement locally, after observing all siblings. Never infer a parent price from a surviving
+  // option. The provider's price filter can convert currencies and would change the population under evaluation.
+  function finishSG(value, r, p, options) {
+    if (!mayServe(p) || options?.deferDedupe || !takesCatalogItems(value)) return value;
+    // Even a successful-looking list can have a failed or partial seed read.
+    if (!primaryAllowsSupplement(value, { requireCompleteRead: true }) ||
+        ACCESS_FAILURES.has(scopedVetoOutcome(value).reason)) return value;
+    const items = r.reason === "ok" ? itemsOf(r, { ...p, limits: { price: { min: 1 } } }) : [];
+    const merged = withCatalogItems(value, items, { max: p.max });
+    const reason = r.reason !== "ok" ? r.reason : merged.appended ? "ok" : items.length ? "all_duplicates" : "no_results";
+    line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
+    const note = merged.appended ? SG_NOTE : r.reason === "ok"
+      ? "The Singapore merchant search returned no additional Shopify alternatives with an SGD price. Other sellers may be available."
+      : "The search for Singapore Shopify alternatives could not finish. Availability is unknown.";
+    return mayServe(p) ? { ...merged.value, [CATALOG_NOTE_FIELD]: note } : value;
+  }
 
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
   function standIn(failure, r, p, options) {
@@ -888,7 +946,7 @@ export function createGlobalCatalogServe({
   /** The same for a failure that was thrown. It waits for nothing: the catalog's answer is in already, or it is not used. */
   async function besideError(error, p, pending, options) {
     try {
-      if (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(error).reason)) return null;
+      if (p.sgAlternatives || (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(error).reason))) return null;
       if (!mayStandIn(error)) return null;
       return standIn(error, await Promise.race([pending, Promise.resolve({ reason: "not_in_yet", latencyMs: null })]), p, options);
     } catch {
@@ -901,6 +959,7 @@ export function createGlobalCatalogServe({
     let r;
     try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
+      if (p.sgAlternatives) return finishSG(value, r, p, options);
       // A superficially successful page can still contain a credential failure.
       if (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(value).reason)) return value;
       if (mayStandIn(value)) return standIn(value, r, p, options) || value;
@@ -927,9 +986,9 @@ export function createGlobalCatalogServe({
     }
   }
 
-  function stateForTest() { return { inFlight, failures, openUntilMs }; }
+  function stateForTest() { return { inFlight, ...standard }; }
 
-  return { plan, start, finish, besideError, canGuide, stateForTest };
+  return { plan, start, finish, besideError, canGuide, canOfferSG, stateForTest };
 }
 
 let defaultServe = null;
@@ -948,14 +1007,14 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  *
  * @param {object} surface  a door's tool surface ({ tools, callTool, ... })
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
- *           isSynthetic?: () => boolean, queryWithheld?: () => boolean }} options
+ *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, shadowOff?: () => boolean }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, shadowOff } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
   const door = dialect === "ucp" ? "ucp" : "mcp";
-  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld });
+  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, shadowOff });
   const identity = {
     dialect: door,
     agentId: () => servedAgentIdOf(invokeContext?.()),
@@ -976,7 +1035,15 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
     const tools = surface.tools;
     try {
       if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;
-      return tools.map(t => t.name === SERVED_TOOL ? { ...t, description: (t.description || "") + SEARCH_GUIDANCE } : t);
+      const offerSG = serveOf().canOfferSG?.(identity);
+      return tools.map(t => {
+        if (t.name !== SERVED_TOOL) return t;
+        const guided = { ...t, description: (t.description || "") + SEARCH_GUIDANCE };
+        if (!offerSG || !t.inputSchema?.properties) return guided;
+        return { ...guided, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties,
+          [SG_INPUT]: { type: "boolean", enum: [true], description: SG_GUIDANCE },
+        } } };
+      });
     } catch { return tools; }
   } });
   Object.defineProperty(view, "callTool", {
@@ -984,12 +1051,20 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
     value: async function callTool(toolName, toolArgs, ...rest) {
       let p = null;
       let step = null;
+      const sgAlternatives = toolName === SERVED_TOOL && isObj(toolArgs) && Object.hasOwn(toolArgs, SG_INPUT);
+      const invalid = () => new ToolValidationError("Singapore alternatives require an eligible first-page SG product search without filters.");
+      if (sgAlternatives) {
+        if (toolArgs[SG_INPUT] !== true || rest[1]?.searchRows instanceof WeakMap) throw invalid();
+        toolArgs = { ...toolArgs };
+        delete toolArgs[SG_INPUT];
+      }
       try {
         step = serveOf();
-        p = step.plan({ toolName, toolArgs, ...identity });
+        p = step.plan({ toolName, toolArgs, ...identity, sgAlternatives });
       } catch {
         p = null;
       }
+      if (sgAlternatives && !p?.sgAlternatives) throw invalid();
       if (!p) return surface.callTool(toolName, toolArgs, ...rest);
       const pending = step.start(p);
       const options = { deferDedupe: rest[1]?.searchRows instanceof WeakMap };
