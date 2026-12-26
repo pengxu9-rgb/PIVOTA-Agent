@@ -148,6 +148,75 @@ suite('MCP caller limit counters on PostgreSQL', () => {
     expect(more).toBe(2);
   });
 
+  test('opted-in URL pilots enforce a shared PostgreSQL quota across two gateways while global limits observe', async () => {
+    const original = process.env;
+    const agent = 'agent_pg_pilot';
+    const id = 'agent:' + agent;
+    const instant = Date.now();
+    process.env = {
+      ...original, MCP_CALLER_LIMITS_MODE: 'observe', MCP_URL_PILOT_LIMITS_ENFORCE: '1',
+      MCP_CALLER_LIMITS_STORE: 'postgres', MCP_CALLER_LIMITS_EXPECTED_INSTANCES: '2',
+      MCP_CALLER_LIMITS_FIRST_PARTY_AGENT_IDS: '', AGENT_PURCHASE_ORDER_READ_ENABLED: '1',
+      MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({ [id]: { rpm: 4, concurrency: 2 } }),
+    };
+    // Independent process limiters. Share only the real counter table, with
+    // explicit sync and no concurrent pruning while asserting the row counts.
+    function gateway(instanceId) {
+      let limits;
+      jest.isolateModules(() => { limits = require('../../src/guardrails/mcpCallerLimits'); });
+      const { kind, sync } = createPostgresCallerLimitStore({ db });
+      const limiter = limits.resetProcessCallerLimiterForTest({
+        instanceId, store: { kind, sync }, now: () => instant, autoSync: false, log: null,
+      });
+      const { pilotChannel } = require('../../src/services/mcpPurchaseIdentity');
+      function admit(name = 'prepare_purchase') {
+        const req = {
+          headers: { 'x-agent-api-key': 'fixture-key', 'x-agent-user-jwt': 'fixture-jwt' },
+          invokeAuth: { auth_mode: 'api_key', agent_id: agent, raw_token: 'fixture-key' },
+          body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name } },
+        };
+        const profile = pilotChannel({ agent, mode: 'url_partner', urlPilot: true, checkout: true, pilot: true },
+          { req, door: 'mcp', outcome: { mode: 'api_key' } });
+        expect(profile.quotaCaller).toBe(id);
+        return limits.admitMcpCallerLimit(req, {}, {
+          door: 'mcp', pilotQuota: name === 'get_order' ? null : { id: profile.quotaCaller },
+        });
+      }
+      return { admit, sync: () => limiter.syncNow(), held: () => limiter.inspect().held };
+    }
+    try {
+      const a = gateway('pilot-a');
+      const b = gateway('pilot-b');
+      const first = a.admit();
+      const second = b.admit();
+      expect([a.held(), b.held()]).toEqual([1, 1]);
+      expect(await a.sync()).toBe(true);
+      expect(await b.sync()).toBe(true);
+      expect(b.admit().refusal).toMatchObject({ status: 429, body: { error: { data: { reason: 'concurrency' } } } });
+      first.release();
+      expect(await a.sync()).toBe(true);
+      expect(await b.sync()).toBe(true);
+      const third = b.admit();
+      expect(b.held()).toBe(2);
+      second.release();
+      third.release();
+      const fourth = b.admit();
+      expect(fourth.refusal).toBeUndefined();
+      fourth.release();
+      expect(b.admit().refusal).toMatchObject({ status: 429, body: { error: { data: { reason: 'rate' } } } });
+      expect(await b.sync()).toBe(true);
+      const result = await pool.query('SELECT instance_id, requests::int FROM gateway_caller_limit_counters ORDER BY instance_id');
+      expect(result.rows).toEqual([{ instance_id: 'pilot-a', requests: 1 }, { instance_id: 'pilot-b', requests: 3 }]);
+      // Owner recovery still follows the ordinary observe policy.
+      const recovery = b.admit('get_order');
+      expect(recovery.refusal).toBeUndefined();
+      recovery.release();
+      expect([a.held(), b.held()]).toEqual([0, 0]);
+    } finally {
+      process.env = original;
+    }
+  });
+
   test('a sync blocked past its timeout is cancelled BY POSTGRES (57014); the connection survives, no orphan runs', async () => {
     const store = createPostgresCallerLimitStore({ db });
     const win = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;

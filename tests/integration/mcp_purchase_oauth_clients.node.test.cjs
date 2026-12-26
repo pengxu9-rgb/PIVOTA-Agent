@@ -15,7 +15,7 @@ const base = 'https://backend.example';
 const directKey = 'ak_' + 'a'.repeat(64);
 const directIssuer = 'https://idp.example';
 const partnerIssuer = 'https://partner.fixture.example';
-const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'claude', 'chance', 'future'];
+const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'claude', 'chance', 'copilot', 'perplexity', 'future'];
 const registry = JSON.stringify(clients.slice(1).map(id => ['mcpc_' + id, 'agent_' + id, id.toUpperCase()]));
 const config = {
   MCP_AGENT_ROLLOUT_JSON: JSON.stringify(clients.map(id => ['agent_' + id, id === 'future' ? 'custom' : id, 'pilot', 600])),
@@ -89,7 +89,7 @@ test.before(async () => {
     if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
       const { merchant_domain, product_url, variant_id } = JSON.parse(init.body);
       return Response.json({ promotion, product_read: {
-        merchant_domain, product_url, variant_id,
+        merchant_domain, product_url, variant_id: variant_id ?? item.variant_id,
         market: 'US', currency: 'USD', observed_price_minor: 1234, available: true, product_name: 'Sample',
         ...(variant_id === item.variant_id ? { source: 'structured_page', observation_age_seconds: 570 } : { source: 'ucp' }),
       } });
@@ -1103,6 +1103,57 @@ test('only an authenticated, registered direct partner and verified buyer may li
   assert.equal(calls[0].headers.Authorization, undefined);
 });
 
+test('URL pilot alone enforces a verified client quota under observe and leaves receipt recovery available', async t => {
+  urlSetup(t);
+  const limits = require('../../src/guardrails/mcpCallerLimits');
+  t.after(() => limits.resetProcessCallerLimiterForTest());
+  const key = 'oauth:' + issuer + '#mcpc_gemini';
+  const quotas = JSON.parse(process.env.MCP_CALLER_LIMITS_OVERRIDES_JSON);
+  Object.assign(process.env, {
+    MCP_CALLER_LIMITS_MODE: 'observe', MCP_URL_PILOT_LIMITS_ENFORCE: '1',
+    MCP_CALLER_LIMITS_STORE: 'local', DATABASE_URL: 'postgresql://db.invalid/fixture',
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({ ...quotas, [key]: { rpm: 1, concurrency: 1 } }),
+  });
+  const token = await sign('gemini');
+  assert.deepEqual((await pilotRpc(token)).map(x => x.name), ['get_order']);
+  process.env.MCP_CALLER_LIMITS_STORE = 'postgres';
+  const limiter = limits.resetProcessCallerLimiterForTest({
+    autoSync: false, store: { ...limits.createMemoryCallerLimitStore(), kind: 'postgres' },
+  });
+  assert.deepEqual((await pilotRpc(token)).map(x => x.name),
+    ['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order']);
+  assert.equal((await pilotRpc(token, 'prepare_purchase', prepare)).selection.unit_price_minor, 1234);
+  const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
+    .send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'start_purchase', arguments: formStart } })
+    .expect(429);
+  assert.equal(res.body.error.data.reason, 'rate');
+  assert.ok(Number(res.headers['retry-after']) > 0);
+  assert.equal(limiter.inspect().held, 0);
+  assert.equal(calls.length, 1);
+  assert.equal((await pilotRpc(token, 'get_order', { order_id: pp })).order_id, pp);
+  assert.equal((await pilotRpc(await sign('grok'), 'prepare_purchase', prepare)).selection.unit_price_minor, 1234);
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'GET', 'POST']);
+});
+
+test('global enforce stops URL pilot dispatch on limiter faults and preserves owner recovery', async t => {
+  urlSetup(t);
+  const limits = require('../../src/guardrails/mcpCallerLimits');
+  t.after(() => limits.resetProcessCallerLimiterForTest());
+  const limiter = limits.resetProcessCallerLimiterForTest({ autoSync: false });
+  t.mock.method(limiter, 'admit', () => { throw new Error('private fault data'); });
+  const token = await sign('gemini');
+  for (const [name, args] of [['read_storefront_product', { product_url: item.product_url, variant_id: '111' }],
+    ['prepare_purchase', prepare], ['start_purchase', formStart]]) {
+    const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
+      .send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } }).expect(503);
+    assert.equal(res.body.error.data.reason, 'limit_unavailable');
+    assert.equal(res.body.id, 5);
+    assert.ok(!res.text.includes('private fault data'));
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await pilotRpc(token, 'get_order', { order_id: pp })).order_id, pp);
+});
+
 function urlSetup(t) {
   const old = { ...process.env };
   t.after(() => { process.env = old; });
@@ -1128,6 +1179,67 @@ async function pilotRpc(token, name, args) {
   assert.ok(!res.text.includes(token));
   return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools;
 }
+
+test('dedicated URL tokens cannot fall back to ordinary commerce on rollback or malformed bindings', async t => {
+  const grants = urlSetup(t);
+  const client_id = 'mcpc_url_' + 'a'.repeat(32);
+  for (const name of ['MCP_PURCHASE_CLIENTS_JSON','MCP_CALLER_LIMITS_OVERRIDES_JSON']) {
+    process.env[name] = process.env[name].replace('mcpc_claude', client_id);
+  }
+  grants[clients.indexOf('claude')][0] = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(['url-buyer-v1','agent_claude',issuer,client_id,'same-buyer'])).digest('hex');
+  process.env.MCP_URL_PILOT_BUYERS_JSON = JSON.stringify(grants);
+  const token = await sign('claude', {client_id, azp: client_id});
+  const baseline = { ...process.env };
+  assert.equal((await pilotRpc(token)).length, 4);
+  const reject = async (jwt, name, path = '/mcp') => request(app).post(path)
+    .set('Host', 'commerce.example').set('Authorization', 'Bearer ' + jwt)
+    .send({ jsonrpc: '2.0', id: 777, method: name ? 'tools/call' : 'tools/list',
+      params: name ? {name, arguments: formStart} : {} }).expect(401);
+  for (const changes of [
+    { MCP_PURCHASE_CLIENTS_JSON: '' }, { MCP_PURCHASE_CLIENTS_JSON: '{' },
+    { MCP_PURCHASE_CLIENT_ID: client_id }, { MCP_PURCHASE_AGENT_KEY_CLAUDE: '' },
+    { MCP_PURCHASE_AGENT_KEY_CLAUDE: baseline.MCP_PURCHASE_AGENT_KEY },
+    { MCP_AGENT_ROLLOUT_JSON: '[]' }, { MCP_PURCHASE_OAUTH_ENABLED: '0' },
+    { MCP_AGENT_ROLLOUT_JSON: baseline.MCP_AGENT_ROLLOUT_JSON.replaceAll('url_pilot','pilot_open') },
+    { MCP_AGENT_ROLLOUT_JSON: baseline.MCP_AGENT_ROLLOUT_JSON.replaceAll('url_pilot','url_partner') },
+    { MCP_PURCHASE_ISSUER: 'https://other.example' }, { MCP_PURCHASE_RESOURCE: 'https://other.example/mcp' },
+  ]) {
+    Object.assign(process.env, changes);
+    await reject(token);
+    await reject(token, 'start_purchase');
+    Object.assign(process.env, baseline);
+  }
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  await reject(token);
+  Object.assign(process.env, baseline);
+  for (const bad of [{azp:'mcpc_other'}, {scp:['pivota.checkout']}, {scope:'pivota.checkout extra'},
+    {client_id: 'mcpc_url_test'}, {sub:'mcpguest_123'}, {token_type:'refresh'}, {jti:''}]) {
+    await reject(await sign('claude', {client_id, ...bad}));
+  }
+  // These alternate endpoints may be dark on this fixture. Exercise the
+  // shared verifier directly so a route-level 404 cannot pass this test.
+  const { resolveMcpOAuthIdentity } = require('../../src/commerceMcpOAuth');
+  for (const path of ['/ucp/mcp','/commerce/mcp','/UCP/MCP/']) {
+    const denied = await resolveMcpOAuthIdentity({path, headers:{authorization:'Bearer ' + token}});
+    assert.equal(denied.status, 401);
+  }
+  assert.equal((await pilotRpc(await sign('chatgpt'))).length, 4);
+  assert.equal(calls.length, 0);
+});
+
+test('signed gateway fixture passes the pilot verifier with exactly a URL read and a verified prepare', async t => {
+  urlSetup(t);
+  const {verifyHost} = require('../../scripts/url_purchase_pilot.cjs');
+  for (const host of ['copilot', 'perplexity', 'chatgpt']) {
+    const token = await sign(host);
+    const result = await verifyHost(host, {list: () => pilotRpc(token),
+      call: (name, args) => pilotRpc(token, name, args)}, item);
+    assert.equal(result.purchase_started, false);
+  }
+  assert.equal(calls.length, 6);
+  assert.ok(calls.every(c => c.url.endsWith('/prepare')));
+});
 
 test('URL pilots use four tools, separate credentials, hosted contact and terms on every client', async t => {
   urlSetup(t);
@@ -1216,6 +1328,14 @@ test('federated URL partner uses only its own key and signed subject, with hoste
     return name ? JSON.parse(res.body.result.content[0].text) : res.body.result.tools.map(tool => tool.name);
   };
   assert.deepEqual(await call(await signFor(directIssuer)), []);
+  const partner = changes => sign('chance', {iss:partnerIssuer, aud:'partner', acp_session_id:'session', ...changes});
+  for (const alias of ['agent_user_ref','agentUserRef','user_ref','userRef']) {
+    const mismatch = await partner({agent_user_ref:'same-buyer', [alias]:'other-buyer'});
+    assert.deepEqual(await call(mismatch), []);
+    assert.ok((await call(mismatch, 'prepare_purchase', prepare)).error);
+    assert.equal((await call(await partner({[alias]:partnerIssuer + ':same-buyer'}))).length, 4);
+  }
+  assert.deepEqual(await call(await partner({sub:partnerIssuer + ':same-buyer'})), []);
   assert.deepEqual(await call(fed), ['read_storefront_product','prepare_purchase','start_purchase','get_order']);
   assert.equal((await call(fed, 'prepare_purchase', prepare)).consent_mode, 'hosted');
   assert.equal((await call(fed, 'start_purchase', formStart)).order_id, pp);
@@ -1251,4 +1371,154 @@ test('URL pilot loses a create response, reuses one key and never offers payment
     assert.equal(result.agenpas_url, undefined);
   }
   assert.deepEqual(calls.map(c => c.method), ['POST','POST','GET','GET']);
+});
+
+const pilotVersions = ['2025-03-26', '2025-06-18', '2025-11-25'];
+const nativePost = headers => request(app).post('/mcp').set('Host', 'commerce.example').set(headers);
+const noCache = res => assert.equal(res.headers['cache-control'], 'private, no-store');
+
+async function checkPilotLifecycle(headers, version) {
+  const post = body => nativePost(headers).set('MCP-Protocol-Version', version)
+    .send({ jsonrpc: '2.0', ...body }).expect(noCache);
+  const init = await nativePost(headers).set('Origin', 'https://commerce.example')
+    .send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: version,
+      capabilities: {}, clientInfo: { name: 'fixture', version: '1' } } }).expect(200).expect(noCache);
+  assert.equal(init.body.id, 0);
+  assert.equal(init.body.result.protocolVersion, version);
+  assert.deepEqual(init.body.result.capabilities, { tools: {} });
+  assert.equal(init.headers['mcp-session-id'], undefined);
+  await post({ method: 'notifications/initialized' }).expect(202, '');
+  const pong = await post({ id: 'probe', method: 'ping' }).expect(200);
+  assert.deepEqual(pong.body, { jsonrpc: '2.0', id: 'probe', result: {} });
+  const list = await post({ id: 2, method: 'tools/list' }).expect(200);
+  assert.deepEqual(list.body.result.tools.map(t => t.name),
+    ['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order']);
+  const result = await post({ id: 3, method: 'tools/call',
+    params: { name: 'prepare_purchase', arguments: prepare } }).expect(200);
+  assert.equal(JSON.parse(result.body.result.content[0].text).selection.unit_price_minor, 1234);
+}
+
+test('native pilot lifecycle negotiates supported protocols separately for each signed-in OAuth registration', async t => {
+  urlSetup(t);
+  process.env.AGENPAZ_ORDER_HISTORY_ENABLED = process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '0';
+  for (const id of clients) {
+    const headers = { Authorization: 'Bearer ' + await sign(id) };
+    for (const version of pilotVersions) await checkPilotLifecycle(headers, version);
+  }
+  assert.equal(calls.length, clients.length * pilotVersions.length);
+  assert.ok(calls.every(c => c.url.endsWith('/prepare') && JSON.parse(c.body).item_source === 'url_pilot'));
+});
+
+test('native pilot lifecycle works for a dedicated federated partner and refuses unsupported versions', async t => {
+  urlSetup(t);
+  const key = 'ak_live_' + 'd'.repeat(64);
+  const agent = 'agent_fed';
+  const now = Math.floor(Date.now() / 1000);
+  const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(
+    ['url-buyer-v1', agent, partnerIssuer, 'direct', 'same-buyer'])).digest('hex');
+  Object.assign(process.env, {
+    MCP_AGENT_ROLLOUT_JSON: JSON.stringify([[agent, 'chance', 'url_partner', 60]]),
+    MCP_URL_PILOT_BUYERS_JSON: JSON.stringify([[digest, now - 1, now + 60, true]]),
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({ ['agent:' + agent]: { rpm: 600, concurrency: 8 } }),
+  });
+  nock(base).persist().post('/agent/internal/auth/introspect', b => b.api_key === key)
+    .reply(200, { valid: true, is_active: true, auth_source: 'api_keys', agent_id: agent });
+  t.after(() => nock.cleanAll());
+  const jwt = await sign('chance', { iss: partnerIssuer, aud: 'partner', acp_session_id: 'session' });
+  const headers = { 'X-Agent-API-Key': key, 'X-Agent-User-JWT': jwt };
+  for (const version of pilotVersions) await checkPilotLifecycle(headers, version);
+  await nativePost(headers).set('MCP-Protocol-Version', 'unknown')
+    .send({ jsonrpc: '2.0', method: 'tools/list', id: 0 }).expect(400).expect(noCache);
+  assert.equal(calls.length, pilotVersions.length);
+  assert.ok(calls.every(c => c.url.endsWith('/prepare') && JSON.parse(c.body).item_source === 'url_partner'));
+});
+
+test('native pilot lifecycle rejects malformed RPCs, origins and versions before dispatch or heartbeat', async t => {
+  urlSetup(t);
+  const headers = { Authorization: 'Bearer ' + await sign('gemini') };
+  const call = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'start_purchase', arguments: formStart } };
+  const write = { ...call, id: 'valid' };
+  for (const body of [call, [write], [write, write], { ...write, params: [] }, { ...write, error: 'bad' },
+    { ...write, result: {} }, { jsonrpc: '2.0', id: 0, method: 'notifications/initialized' },
+    { jsonrpc: '2.0', method: 'tools/list' }, { jsonrpc: '2.0', method: 'ping' },
+    ...[null, true, {}, [], 0.5, Number.MAX_SAFE_INTEGER + 1].map(id => ({ ...call, id }))]) {
+    await nativePost(headers).send(body).expect(400).expect(noCache);
+  }
+  for (const value of ['2026-01-01', '2025-06-18,2025-03-26', ['2025-06-18', '2025-06-18']]) {
+    await nativePost(headers).set('MCP-Protocol-Version', value).send(write).expect(400).expect(noCache);
+  }
+  for (const origin of ['null', 'http://commerce.example', 'https://commerce.example/', 'https://commerce.example.evil',
+    'https://evil.example', ['https://commerce.example', 'https://commerce.example']]) {
+    await nativePost(headers).set('Origin', origin).set('Host', 'evil.example').send(write).expect(403).expect(noCache);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('native pilot lifecycle preserves OAuth challenges, optional probes, revocation and primary compatibility', async t => {
+  urlSetup(t);
+  const headers = { Authorization: 'Bearer ' + await sign('gemini') };
+  const probe = { jsonrpc: '2.0', method: 'server/discover', id: 0 };
+  await nativePost({}).set('MCP-Protocol-Version', 'unknown').send(probe).expect(401).expect('WWW-Authenticate', /resource_metadata/);
+  const fallback = await nativePost(headers).set('MCP-Protocol-Version', 'unknown').send(probe).expect(200);
+  assert.equal(fallback.body.error.code, -32601);
+  const init = { jsonrpc: '2.0', method: 'initialize', id: 1, params: { protocolVersion: '2026-01-01' } };
+  assert.equal((await nativePost(headers).send(init).expect(200)).body.result.protocolVersion, '2025-03-26');
+  process.env.MCP_URL_PILOT_BUYERS_JSON = '[]';
+  const list = await nativePost(headers).send({ ...probe, method: 'tools/list' }).expect(200).expect(noCache);
+  assert.deepEqual(list.body.result.tools.map(t => t.name), ['get_order']);
+  const blocked = await nativePost(headers).send({ ...probe, method: 'tools/call',
+    params: { name: 'start_purchase', arguments: formStart } }).expect(200).expect(noCache);
+  assert.equal(blocked.body.result.isError, true);
+  assert.equal(calls.length, 0);
+  for (const verb of ['get','delete']) {
+    await request(app)[verb]('/mcp').set('Host', 'commerce.example').expect(405).expect('Allow', 'POST').expect(noCache);
+    await request(app)[verb]('/mcp').set('Origin', 'https://evil.example').expect(403).expect(noCache);
+    await request(app)[verb]('/mcp').set('Host', 'mcp.pivota.cc').expect(404);
+  }
+  process.env.AGENT_CHECKOUT_STRICT = '0';
+  await request(app).get('/mcp').expect(404);
+  await nativePost(headers).send(init).expect(404);
+  process.env.AGENT_CHECKOUT_STRICT = '1';
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  await request(app).get('/mcp').expect(404);
+  const primary = { Authorization: 'Bearer ' + await sign('chatgpt') };
+  const legacy = await nativePost(primary).set('MCP-Protocol-Version', 'unknown')
+    .send({ ...init, params: { protocolVersion: '2025-11-25' } }).expect(200);
+  assert.equal(legacy.body.result.protocolVersion, '2025-03-26');
+  const ping = await nativePost(primary).send({ ...probe, method: 'ping' }).expect(200);
+  assert.equal(ping.body.error.code, -32601);
+});
+
+// Capture the real transport before the backend fetch stub runs. Only the
+// fixture app on loopback can receive requests from this SDK client.
+const loopbackFetch = globalThis.fetch;
+test('native pilot lifecycle supports the MCP SDK Streamable HTTP client on loopback', async t => {
+  urlSetup(t);
+  const sdk = require('node:module').createRequire(require.resolve('../../mcp-server/package.json'));
+  const { Client } = sdk('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = sdk('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const client = new Client({ name: 'pilot-fixture', version: '1.0.0' });
+  const url = new URL('/mcp', 'http://127.0.0.1:' + app.address().port);
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: 'Bearer ' + await sign('claude') } },
+    fetch: async (target, init) => {
+      assert.equal(String(target), url.href);
+      return loopbackFetch(target, { ...init, redirect: 'error' });
+    },
+  });
+  try {
+    await client.connect(transport);
+    assert.equal(transport.protocolVersion, '2025-11-25');
+    assert.equal(transport.sessionId, undefined);
+    assert.deepEqual(await client.ping(), {});
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name),
+      ['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order']);
+    const result = await client.callTool({ name: 'prepare_purchase', arguments: prepare });
+    assert.equal(JSON.parse(result.content[0].text).selection.unit_price_minor, 1234);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, base + '/agent/v2/commerce/purchases/prepare');
+  } finally {
+    await client.close();
+  }
 });
