@@ -1102,7 +1102,34 @@ test('partner privacy checks the full query and category, and the exact text tha
     'password notebook', 'iphone 15 pro 256gb', 'mug Fictional Avenue', '128 gb flash drive',
     'security code keypad', 'my name bracelet', 'email marketing guide', 'living at home blanket',
     'usb 3.0 portable drive', 'usb 3 external hard drive', 'street name sign kit',
+    // Counts, saints’ names and products that resemble a field label
+    '501 levis straight way fit', 'air max 90 court', '3 piece wall street suit',
+    '574 new balance road shoe', '2 pack abbey road tshirt', '4 person tent trail',
+    '12 oz street coffee mug', '6 ft christmas tree lane', '100 cotton square scarf',
+    '1 carat square ring', '7 day pill box square', '90s street wear', '20 inch road bike tire',
+    '700c road bike tube', '4x4 off road tires', '2 burner stove', '5 star dr brown bottles',
+    '8 oz dr brown bottles', '4 pack dr brown bottles', '3 month supply dr ho', '1460 dr martens',
+    '1461 dr martens smooth', 'size 8 dr martens 1460', '2976 dr martens chelsea',
+    '24 hour dr scholls insoles', 'dr scholls size 9', '2 pairs dr scholls',
+    '10 dollar st patricks day shirt', '30 day st johns wort', '3 wick candle', '9 west pumps', '21 drops',
+    '1 gallon st augustine seed', '1000 thread count sheets', '400 thread king sheets way',
+    '2023 topps chrome', '6 foot table plaza', '3 seat sofa', 'password keeper book', 'address labels',
+    'address book', 'token of love necklace', 'api skincare', 'otp thigh boots', 'otp boots black',
+    'mail organizer', 'ship to shore toy', 'security camera', 'bearer bonds poster',
+    'order number stickers', 'call me by your name book', 'call me maybe shirt', 'patient gown', 'otp',
+    'date of birth necklace', 'birth date necklace', 'pin code lock', 'door lock pin code',
+    'phone number tag for dogs', 'dog tag with phone number', 'credit card holder', 'credit card wallet',
+    'passcode lock box', 'password journal', 'return address stamp', 'address sign for house',
+    'house address numbers', 'custom address stamp', 'apartment 9 perfume', 'unit 1 toner',
+    'suite 7 bedding', 'leather password organizer with tabs', 'pocket password log book',
+    'embossed return address labels', 'RFID credit card case', 'engraved phone number keychain',
+    '12 month st ives calendar', '6 person cabin tent trail', 'shipping label address stamp',
+    'wedding address books', '3 day st tropez mousse', '6 pack St. John’s wort',
+    '20 dollar st augustine poster', 'handmade password log', 'travel password book',
+    '2 bottle st ives cleanser', '2 boxes st johns wort', '2 tube st tropez set',
   ];
+  // The existing price parser treats these as budgeted under both protocols.
+  const budgeted = new Set(['air max 90 court', '10 dollar st patricks day shirt', '20 dollar st augustine poster']);
   for (const dialect of ['mcp', 'ucp']) {
     const answer = dialect === 'mcp' ? nativeAnswer() : ucpAnswer();
     const { view, searchCalls, cap, surface } = buildView({ dialect, env, search: async () => [],
@@ -1130,6 +1157,26 @@ test('partner privacy checks the full query and category, and the exact text tha
       ['mug security code 321'], ['mug my name is Jane Sample'], ['mug my email is sunflower@example.org'],
       ['security code lock 14 Forest Court'], ['my name necklace my password sunflower'],
       ['mug shipping_address sunflower'], ['mug contraseña sunflower'], ['mug 密码 sunflower'],
+      ['desk 42 Fictional Avenue'], ['desk 42 Fictional Avenue apt 3'], ['1600 Sample Parkway desk'],
+      ['desk 7 Old Sample Mill Road'], ['desk 350 West Sample 5th Ave'], ['desk 350 5th Ave'],
+      ['desk 18 Elm Dr'], ['desk 18 Elm Drive Springfield'], ['desk 18 Elm Drive, Springfield'],
+      ['desk 18 Elm Drive Springfield 62704'], ['desk 18 Elm Ct unit 4'], ['desk 1 Main St'],
+      ['desk 99 St Marks Place'], ['desk 5 Cherry Tree Lane London'], ['desk 221B Fictional Street'],
+      ['desk 100 Court St'], ['desk 12 Drive Way'], ['desk po box 99'], ['desk 4 Privet Close'],
+      ['desk password is tulip'], ['desk pwd: tulip'], ['desk my email is x'], ['desk my phone 5550100'],
+      ['desk cvv 123'], ['desk otp 123456'], ['desk i live at 12 Elm'],
+      ['leather password organizer my password sunflower'], ['password notebook password=violet'],
+      ['my password journal'], ['mug sunbeam is my password'], ['credit card holder my card number is 1234'],
+      ['return address labels 48 Maple Court Lake View 44101'], ['desk 18B Elm Dr New York NY 10001'],
+      ['shirt 44 St Johns Rd'], ['lamp 99 St Augustine Ave Apt 7'], ['mug my address is Fictional Village'],
+      ['lamp 62 Fern Pl River Falls, WI 54022'], ['credit card: 1234'], ['pin code=blue'],
+      ['my date of birth March fifth'], ['phone number 01555'], ['order number #ABCDE'],
+      ['my token sunflower'], ['token=violet'], ['patient: sunflower'], ['call me at 555'],
+      ['mug passcode 8932'], ['mug passcode sunflower'], ['mug password journal123'], ['address 123 Oak'],
+      ['shipping address somewhere'], ['12 North Main St Johns NY 12345'], ['desk 13 Hill Drive, Near Lake'],
+      ['wallet address: Fictional Village'], ['otp is 1200'], ['my address book'],
+      ['mug secret is my passcode'], ['book password: notebook'], ['shirt password notebook pwd=violet'],
+      ['password journal', 'Home > my password sunflower'], ['return address stamp 39 Maple', 'Court'],
     ]) {
       const args = dialect === 'mcp' ? { query, ...(category && { category }) }
         : { catalog: { query, ...(category && { filters: { categories: [category] } }) } };
@@ -1140,9 +1187,14 @@ test('partner privacy checks the full query and category, and the exact text tha
       assert.equal(cap.info.at(-1).reason, 'query_sensitive');
     }
     assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password|Sample|Springfield/i);
-    for (const [index, query] of products.entries()) {
+    for (const query of products) {
+      const before = searchCalls.length;
       await view.callTool('search_catalog', dialect === 'mcp' ? { query } : { catalog: { query } });
-      assert.equal(searchCalls.length, index + 1, `${dialect} must send ${query} once`);
+      if (budgeted.has(query)) {
+        assert.deepEqual([searchCalls.length, cap.info.at(-1).reason], [before, 'scoped_search'], query);
+        continue;
+      }
+      assert.equal(searchCalls.length, before + 1, `${dialect} must send ${query} once`);
       assert.equal(searchCalls.at(-1).query, query);
     }
   }
