@@ -8,6 +8,35 @@ const { createHash, randomBytes } = require('node:crypto');
 const nock = require('nock');
 const { requestTo, serverFor, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
 
+test('paired search scopes stay with the legacy client even if a second client names the same agent', () => {
+  // Exercise the scope guard directly. The binding registry independently rejects duplicate agents.
+  const { hostedSearchScope } = require('../src/services/mcpPurchaseIdentity');
+  const agent = 'agent_0123456789abcdef', legacy = 'mcpc_catalog_host', second = 'mcpc_another_host';
+  const env = {
+    MCP_PURCHASE_CLIENT_ID: legacy, MCP_PURCHASE_AGENT_ID: agent,
+    MCP_PURCHASE_CLIENTS_JSON: JSON.stringify([[second, agent, 'SECOND']]),
+    MCP_CATALOG_OAUTH_CLIENT_IDS: [legacy, second].join(','), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
+  };
+  for (const scope of ['pivota.checkout pivota.account', 'pivota.account pivota.checkout']) {
+    assert.equal(hostedSearchScope(scope, legacy, env), true);
+    assert.equal(hostedSearchScope(scope, second, env), false);
+  }
+});
+
+test('spacing in the legacy configuration cannot hide an overlapping catalog source', () => {
+  const { hostedSearchScope } = require('../src/services/mcpPurchaseIdentity');
+  const agent = 'agent_0123456789abcdef', client = 'mcpc_catalog_host';
+  const env = {
+    MCP_PURCHASE_CLIENT_ID: client, MCP_PURCHASE_AGENT_ID: ' ' + agent + ' ',
+    MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', RECALL_SERVE_AGENT_IDS: agent,
+  };
+  for (const hosted of [env.MCP_PURCHASE_AGENT_ID, agent]) {
+    assert.equal(hostedSearchScope('pivota.checkout pivota.account', client,
+      { ...env, SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: hosted }), false);
+  }
+});
+
 test('hosted search accepts checkout plus account in either order only for an enrolled tester', async t => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
   const { defaultGlobalCatalogServe, resetDefaultGlobalCatalogServe } =

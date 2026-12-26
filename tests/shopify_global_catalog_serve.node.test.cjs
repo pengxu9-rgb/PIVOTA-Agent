@@ -1187,6 +1187,23 @@ test('instead: our own list goes for a named agent once three catalog products a
   }
 });
 
+test('a hosted tester keeps our list even when the same direct agent replaces it', async () => {
+  const env = replacing(LISTED, { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1' });
+  const answer = ownPage(['Our row', 'Second row']);
+  const search = realClient(manyProducts(3)).search;
+  const run = async context => {
+    const { view } = buildView({ env, context, search, inner: innerSurface({ search_catalog: answer }) });
+    const out = await view.callTool('search_catalog', nativeSearch);
+    assert.equal(catalogItems(out).length, 3);
+    return out;
+  };
+  const direct = await run(authAs(LISTED));
+  assert.deepEqual(direct.products, [], 'the same three Shopify pages trigger replacement for the API key');
+  const hosted = await run(() => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED }));
+  assert.equal(hosted.products, answer.products, 'the hosted grant permits supplementation only');
+  assert.equal(hosted.next_cursor, answer.next_cursor);
+});
+
 test('instead: what described our list goes with it, and what the page says is true', async () => {
   const answer = ownPage(['Our row']);
   const { view } = buildView({ env: replacing(LISTED, { SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1' }), inner: innerSurface({ search_catalog: { ...answer, results: answer.products } }), search: realClient(manyProducts(4)).search });

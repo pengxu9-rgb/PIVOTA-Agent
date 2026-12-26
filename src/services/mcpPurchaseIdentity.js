@@ -83,7 +83,8 @@ const testersOnly = env => !['', '0'].includes(String(env.MCP_CATALOG_OAUTH_TEST
 function hostedSearchScope(scope, client, env) {
   if (scope === 'pivota.discovery' || scope === 'pivota.checkout') return true;
   if (scope !== 'pivota.checkout pivota.account' && scope !== 'pivota.account pivota.checkout') return false;
-  const id = env.MCP_PURCHASE_AGENT_ID;
+  // Compare the same trimmed legacy agent ID that purchaseBindings uses.
+  const id = typeof env.MCP_PURCHASE_AGENT_ID === 'string' ? env.MCP_PURCHASE_AGENT_ID.trim() : '';
   return client === legacyClientId(env) && env.MCP_CATALOG_OAUTH_TESTERS_ONLY === '1' &&
     !!id && env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS === id &&
     ['SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS',
