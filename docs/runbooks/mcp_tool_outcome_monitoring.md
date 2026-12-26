@@ -28,7 +28,8 @@ written once per `tools/call`, on response `finish`, on every door:
 | `error_class` | `server`: a fault on our side. That is a retriable taxonomy code (for example `MERCHANT_UNAVAILABLE`), `UNEXPECTED_ERROR` from an uncurated exception, an internal error, `JSONRPC_INTERNAL_ERROR`, or a 5xx. `client`: the call will not succeed as sent. That is `UNKNOWN_TOOL`, `INVALID_ARGUMENTS`, `UNKNOWN_PRODUCT_ID`, `USER_AUTH_REQUIRED`, `OPERATION_NOT_ALLOWED`, any other non-retriable code, a protocol error, or a refusal. `capacity`: the caller limits shed the call (`outcome="shed"`); the limits working under load, not a fault. `null` when the call is ok |
 | `error_code` | the code the caller saw: the tool code (`UNKNOWN_TOOL`, `MERCHANT_UNAVAILABLE`, `OPERATION_NOT_ALLOWED`, ...), `JSONRPC_<NAME>` (`JSONRPC_INVALID_PARAMS`, ...), `INTERNAL_ERROR`, `HTTP_<status>` for a refusal, or `MCP_CALLER_SHED` for a shed call. `null` when ok |
 | `error_reason` | why a tool error refused, when the code alone does not say: the refusal's own `detail.reason`, logged only when it is one of the labels listed in `src/observability/mcpToolErrorReasons.js` (a closed set written in this repository; never a key, an id or other caller text). Tells apart the four things `IDEMPOTENCY_CONFLICT` covers: `idempotency_key_too_short`, `idempotency_key_bad_characters`, a missing key (`missing_idempotency_key`, `ucp_idempotency_key_required`) and a key already in use (`storefront_cart_idempotency_key_reused`, `in_flight`, ...; the kernel ledger's "same key, different request" has no reason, so it is the `IDEMPOTENCY_CONFLICT` line with no `error_reason`). Also names the cart bounds under `QUOTE_REQUIRED` (`quantity_above_line_maximum`, `duplicate_line_for_product_variant`). Present only on `outcome="tool_error"` |
-| `result_count` | rows in the result the caller received, after the public tier's sourcing and chain filters. Present only for list results (search, offers, alternatives); absent on errors |
+| `result_count` | Rows in the primary list after projection and filtering. A combined ranked list counts once. |
+| `shopify_result_count` | Rows in the separate top-level `shopify_catalog_results` array returned by a successful `search_catalog` call on MCP or UCP. Range 0–20. Omitted when the array is absent or malformed, or the count exceeds the cap. |
 | `cache_hit` | `true` · `false` · `"stale"` (served stale, refresh started). Present only when a result cache was consulted (search) |
 | `lane`, `lane_source` | the search envelope's `metadata.primary_lane` / `metadata.query_source`, short tokens only. A cache hit reports the lane that produced the cached answer |
 | `upstream_status` | the envelope's `status` when it is not `success`/`ok` (for example `failed`) |
@@ -160,9 +161,12 @@ What the table shows:
 
 ## Useful queries
 
+A primary count of zero can still mean a buyer received Shopify suggestions. The third query selects those calls. Compare with `shopify_global_catalog_serve` for provider outcomes. A missing supplemental count alone cannot establish whether Shopify was queried or whether an app displayed the rows.
+
 ```
 jsonPayload.msg="mcp tools/call complete" AND jsonPayload.error_class="server"
 jsonPayload.msg="mcp tools/call complete" AND jsonPayload.tool="search_catalog" AND jsonPayload.result_count=0
+jsonPayload.msg="mcp tools/call complete" AND jsonPayload.tool="search_catalog" AND jsonPayload.result_count=0 AND jsonPayload.shopify_result_count>0
 jsonPayload.msg="mcp tools/call complete" AND jsonPayload.degraded=true
 jsonPayload.msg="mcp tools/call complete" AND jsonPayload.upstream_degraded=true AND jsonPayload.door="public_mcp"
 jsonPayload.msg="mcp tools/call complete" AND jsonPayload.cache_hit=true

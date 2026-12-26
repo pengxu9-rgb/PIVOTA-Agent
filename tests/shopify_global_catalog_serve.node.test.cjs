@@ -1322,6 +1322,23 @@ test('instead: our own list goes for a named agent once three catalog products a
   }
 });
 
+test('a hosted tester keeps our list even when the same direct agent replaces it', async () => {
+  const env = replacing(LISTED, { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1' });
+  const answer = ownPage(['Our row', 'Second row']);
+  const search = realClient(manyProducts(3)).search;
+  const run = async context => {
+    const { view } = buildView({ env, context, search, inner: innerSurface({ search_catalog: answer }) });
+    const out = await view.callTool('search_catalog', nativeSearch);
+    assert.equal(catalogItems(out).length, 3);
+    return out;
+  };
+  const direct = await run(authAs(LISTED));
+  assert.deepEqual(direct.products, [], 'the same three Shopify pages trigger replacement for the API key');
+  const hosted = await run(() => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED }));
+  assert.equal(hosted.products, answer.products, 'the hosted grant permits supplementation only');
+  assert.equal(hosted.next_cursor, answer.next_cursor);
+});
+
 test('instead: what described our list goes with it, and what the page says is true', async () => {
   const answer = ownPage(['Our row']);
   const { view } = buildView({ env: replacing(LISTED, { SHOPIFY_GLOBAL_CATALOG_BOTH_LISTS_NOTE: '1' }), inner: innerSurface({ search_catalog: { ...answer, results: answer.products } }), search: realClient(manyProducts(4)).search });
@@ -1425,5 +1442,86 @@ test('page wait: a page with products waits up to the setting, and an empty one 
       const got = await timed(tt, { ...options, env: withEnv({ SHOPIFY_GLOBAL_CATALOG_PAGE_WAIT_MS: page, [WAIT_FLAG]: empty }) });
       assert.deepEqual([got.ms, got.items], [ms, items]);
     });
+  }
+});
+
+test('a hosted tester entry never enrolls the same API key, UCP or synthetic caller', async () => {
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1' };
+  const hosted = { auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED };
+  for (const [dialect, context, synthetic] of [
+    ['mcp', authAs(LISTED)], ['ucp', authAs(LISTED)], ['ucp', () => hosted], ['mcp', () => hosted, true],
+    ...['auth_degraded', 'auth_replayed', 'ambiguous_credentials', 'synthetic'].map(k =>
+      ['mcp', () => ({ ...hosted, [k]: true })]),
+  ]) {
+    const { view, surface, searchCalls } = buildView({ env, context, synthetic, dialect });
+    assert.equal(view.tools, surface.tools);
+    const out = await view.callTool('search_catalog', dialect === 'mcp' ? nativeSearch : ucpSearch);
+    assert.equal(catalogItems(out).length, 0);
+    assert.equal(searchCalls.length, 0);
+  }
+});
+
+test('hosted search also withholds queries that required redaction and keeps the primary answer', async t => {
+  const old = process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
+  t.after(() => {
+    if (old === undefined) delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
+    else process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = old;
+  });
+  process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = '1'; // A bare number must not be skipped as a budget.
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1', SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: OTHER };
+  const context = () => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED });
+  for (const query of [
+    '30 ml serum dr jart', '2 pack cream dr dennis gross', '4 inch heel pumps square toe',
+    '6 piece dinner set square plates', 'address book leather', 'password notebook', 'token ring gold',
+    '500 ml bottle one way valve', 'iphone 15 pro 256gb', 'size 10 1/2', 'serum 30ml 2 pack',
+  ]) {
+    const { view, searchCalls } = buildView({ env, context });
+    await view.callTool('search_catalog', { query });
+    assert.deepEqual(searchCalls.map(c => c.query), [query]);
+  }
+  const invisible = buildView({ env, context });
+  await invisible.view.callTool('search_catalog', { query: 'ceramic co\u200bffee mug' });
+  assert.deepEqual(invisible.searchCalls.map(c => c.query), ['ceramic coffee mug']);
+  const category = buildView({ env, context });
+  await category.view.callTool('search_catalog', { query: 'ceramic', category: 'Kitchen > Mugs' });
+  assert.deepEqual(category.searchCalls.map(c => c.query), ['ceramic Mugs']);
+  const answer = nativeAnswer();
+  for (const args of [
+    { query: 'mug my password sunflower' }, { query: 'mug', category: 'Home > my password sunflower' },
+    { query: 'mug my', category: 'phone' }, { query: 'mug 15 Fictional', category: 'Street' },
+    { query: '30 ml serum dr jart 15 Fictional Street' }, { query: 'token ring gold my pin is blue' },
+    { query: 'mug pass\u200bword sunflower' }, { query: 'mug nobody@example.invalid' },
+    { query: 'mug '.repeat(45) + 'sunflower is my password' },
+    { query: 'mug my password notebook' }, // Only an initial product noun gets the exception.
+    { query: 'ceramic\u0001coffee mug' },
+    { query: 'mug '.repeat(48) + 'passwordless lock' }, // The 200-character outbound text ends at "password".
+  ]) {
+    const { view, surface, searchCalls, cap } = buildView({ env, context, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', args), answer);
+    assert.equal(surface.seen[0].args, args);
+    assert.equal(searchCalls.length, 0);
+    assert.deepEqual(cap.info.map(f => f.reason), ['query_sensitive']);
+    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /mug|sunflower|Fictional|gold|nobody/i);
+  }
+  const direct = buildView({ env, context: authAs(OTHER) });
+  await direct.view.callTool('search_catalog', { query: 'mug my', category: 'phone' });
+  assert.equal(direct.searchCalls.length, 0);
+  await direct.view.callTool('search_catalog', { query: 'mug nobody@example.invalid' });
+  assert.deepEqual(direct.searchCalls.map(c => c.query), ['mug']);
+});
+
+test('only an approved hosted tester gets guidance and a wrapped access failure never gets supplemental rows', async () => {
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: OTHER };
+  const direct = buildView({ env, context: authAs(OTHER) });
+  assert.equal(direct.view.tools, direct.surface.tools);
+  const context = () => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED });
+  for (const failure of [{ http_status: 403 }, { upstream_status: 401 }, { code: 'CATALOG_BUSY' },
+    { error_code: 'CATALOG_ACCESS_DENIED' }, { error: { code: 'CATALOG_AUTH_UNAVAILABLE' } }]) {
+    const answer = { status: 'success', products: [], metadata: { route_health: failure } };
+    const { view, searchCalls } = buildView({ env, context, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', nativeSearch), answer);
+    assert.equal(searchCalls.length, 1);
   }
 });

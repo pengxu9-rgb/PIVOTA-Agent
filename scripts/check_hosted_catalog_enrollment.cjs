@@ -3,6 +3,7 @@
 // Controller-only, offline. Supply one private {client_id, agent_id, platform, env}
 // object on stdin. Use distinct opaque fixture values for secret slots, preserving
 // missing / duplicate values. No JWTs, user records, dotenv or deployment access.
+const { createHash } = require('node:crypto');
 const { shopifyQueriesWithheld } = require('../src/config/sandbox');
 const { namesSandbox } = require('../src/config/platform');
 const { purchaseBindings, purchaseClient } = require('../src/services/mcpPurchaseClients');
@@ -51,7 +52,7 @@ async function oauthConfig(env, scope) {
     const issuer = issuers.find(entry => entry.iss === iss);
     return resource === env.MCP_PURCHASE_RESOURCE && metadata.authorization_servers.includes(iss) &&
       !!issuer && (!issuer.jwks || issuer.jwks.keys.length > 0) &&
-      [].concat(issuer.requiredScopes ?? []).every(s => s === scope);
+      [].concat(issuer.requiredScopes ?? []).every(s => typeof scope === 'string' && scope.split(' ').includes(s));
   } catch { return false; }
 }
 
@@ -84,11 +85,21 @@ async function checkHostedCatalogEnrollment(input) {
   delete env.MCP_CATALOG_TESTERS_JSON;
   delete env.MCP_REVIEWERS_JSON;
   const { recallAgentIds } = await import('../mcp-server/src/recallServeDoor.js');
-  const { servedAgentIdOf, serveAgentIds, AGENT_ID_RE } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const { servedAgentIdOf, serveAgentIds, hostedTesterListed, AGENT_ID_RE } = await import('../mcp-server/src/globalCatalogServeDoor.js');
   const binding = purchaseBindings(env).get(client);
   const registered = binding && policy.profile(binding.agentId, env, binding);
   const rollout = registered && !['off', 'review'].includes(registered.mode);
   const key = purchaseClient(client, env);
+  // Never inspect or use a real tester row. A dual-scope identity is only
+  // admissible in the hosted trial, so model that trial with a synthetic row.
+  const scopeAllowed = identity.hostedSearchScope(scope, client, settings);
+  if (scopeAllowed && scope.includes(' ')) {
+    const digest = createHash('sha256').update(JSON.stringify(
+      ['search-v1', agent, env.MCP_PURCHASE_ISSUER, client, 'offline'])).digest('hex');
+    const now = Math.floor(Date.now() / 1000);
+    env.MCP_CATALOG_OAUTH_TESTERS_ONLY = '1';
+    env.MCP_CATALOG_TESTERS_JSON = JSON.stringify([[digest, now - 60, now + 60, true]]);
+  }
   const hosted = status({
     sandbox: !namesSandbox(env),
     native_door_disabled: env.AGENT_CHECKOUT_STRICT?.trim() === '1',
@@ -98,7 +109,7 @@ async function checkHostedCatalogEnrollment(input) {
     missing_or_reused_key: !!key,
     platform_mismatch: registered?.platform === platform && platform !== 'chance',
     rollout_disabled_or_review_only: rollout,
-    unsupported_scope: ['pivota.discovery', 'pivota.checkout'].includes(scope),
+    unsupported_scope: scopeAllowed,
     hosted_search_not_admitted: rollout && searchAgent(env, client, scope, servedAgentIdOf) === agent,
   });
   const catalogKey = env.PIVOTA_API_KEY?.trim();
@@ -134,7 +145,7 @@ async function checkHostedCatalogEnrollment(input) {
     'https://ucp.pivota.cc/.well-known/ucp-agent';
   const shopify = status({
     ...common,
-    shopify_agent_unlisted: serveAgentIds(env).has(agent),
+    shopify_agent_unlisted: serveAgentIds(env).has(agent) || hostedTesterListed(settings, agent),
     shopify_query_withheld: !shopifyQueriesWithheld(env),
     shopify_credentials_missing: !!env.SHOPIFY_CATALOG_CLIENT_ID?.trim() && !!env.SHOPIFY_CATALOG_CLIENT_SECRET?.trim(),
     shopify_profile_invalid: validShopifyProfile(profile),
@@ -142,7 +153,7 @@ async function checkHostedCatalogEnrollment(input) {
   // Existing hosted Shopify eligibility is independent of federated discovery.
   const federatedIds = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
   const federated_shopify = status({
-    shopify_unavailable: shopify.configured,
+    shopify_unavailable: shopify.configured && serveAgentIds(env).has(agent),
     federation_agent_unlisted: typeof federatedIds === 'string' && federatedIds.length <= 8192 &&
       federatedIds.split(',').some(id => id.trim() === agent),
   });

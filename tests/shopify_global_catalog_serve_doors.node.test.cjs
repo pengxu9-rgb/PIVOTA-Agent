@@ -122,6 +122,14 @@ const textContent = (text) => JSON.parse(text).result.content[0].text;
 const catalogItems = (value) => (Array.isArray(value.shopify_catalog_results) ? value.shopify_catalog_results : []);
 const inProducts = (value) => (value.products || []).filter((p) => p && p.source === 'shopify_global_catalog');
 
+function assertCompletionCounts(out, value) {
+  const lines = out.lines.filter(l => l.msg === 'mcp tools/call complete' && l.tool === 'search_catalog');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].result_count, (value.products ?? value.results).length);
+  assert.equal(lines[0].shopify_result_count, value.shopify_catalog_results?.length);
+  assert.doesNotMatch(JSON.stringify(lines[0]), /Catalog one|shop-x\.example\.com|shclid|shopify_catalog_results/);
+}
+
 // The UCP catalog_search `required` arrays, as mcp-server/test/ucpResponseShaper.test.js transcribes them from the
 // published schema: the strict check a partner's validator runs on /ucp/mcp products[].
 const UCP_REQUIRED = Object.freeze({
@@ -155,6 +163,7 @@ test('unset, or a list naming another agent: the authenticated answer is byte fo
     const unset = await send(request);
     assert.equal(unset.status, 200, unset.text);
     assert.equal(catalogItems(toolValue(unset.text)).length, 0);
+    assertCompletionCounts(unset, toolValue(unset.text));
     for (const listed of ['', OTHER, `${OTHER},not-an-agent`]) {
       const other = await send(request, { listed });
       assert.equal(other.status, unset.status);
@@ -173,6 +182,7 @@ test('listed: /mcp keeps its products as they were and adds the catalog items in
   const out = await send(mcpSearch(AUTH), { listed: `${OTHER}, ${LISTED}` });
   assert.equal(out.status, 200, out.text);
   const value = toolValue(out.text);
+  assertCompletionCounts(out, value);
   // products (and every member the unset answer has) exactly as the unset answer's.
   assert.equal(maskIds(JSON.stringify(value.products)), maskIds(JSON.stringify(unset.products)), 'products untouched');
   assert.deepEqual(inProducts(value), []);
@@ -226,6 +236,7 @@ test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the item
   const out = await send(ucpSearch(AUTH), { listed: LISTED });
   assert.equal(out.status, 200, out.text);
   const value = toolValue(out.text);
+  assertCompletionCounts(out, value);
   assertStrictUcpProducts(value);
   assert.equal(maskIds(JSON.stringify(value.products)), maskIds(JSON.stringify(unset.products)), 'products[] untouched');
   assert.deepEqual(inProducts(value), []);
@@ -327,6 +338,7 @@ test('recall on /ucp/mcp: only a listed agent gets lean results, with one own se
     const out = await send(request, { listed: LISTED });
     const value = toolValue(out.text);
     assert.equal(value.contract, 'pivota.search_results.v1');
+    assertCompletionCounts(out, value);
     assert.equal(value.market, 'US');
     assert.equal(out.headers.filter((h) => h.operation === 'find_products_multi').length, 1);
     assert.equal(out.catalog.length, 1);
@@ -365,6 +377,7 @@ test('instead of our list: a named agent gets the catalog items alone on both do
       const out = await send(search, { listed: LISTED });
       const value = toolValue(out.text);
       assert.deepEqual([value.products, names(value)], [[], ['Catalog one', 'Catalog two', 'Catalog three']], door);
+      assertCompletionCounts(out, value);
       if (door === 'ucp') {
         assertStrictUcpProducts(value);
         const codes = (answer) => (answer.messages || []).map((m) => m.code);
@@ -395,11 +408,15 @@ test('listed, and our own page is empty: no door says nothing was found beside t
   const mcp = search('/mcp', { query, market: 'US' });
   const before = toolValue((await send(mcp)).text);
   assert.deepEqual([before.products, Boolean(before.reply)], [[], true], 'our own page is empty and says so');
-  const value = toolValue((await send(mcp, { listed: LISTED })).text);
+  const nativeOut = await send(mcp, { listed: LISTED });
+  const value = toolValue(nativeOut.text);
+  assertCompletionCounts(nativeOut, value);
   assert.equal(catalogItems(value).length, 2);
   assert.equal(value.reply, OWN_PAGE_EMPTY);
   assert.deepEqual([value.products, value.clarification], [before.products, before.clarification]);
-  const ucp = toolValue((await send(search('/ucp/mcp', { meta: AGENT_META, catalog: { query } }), { listed: LISTED })).text);
+  const ucpOut = await send(search('/ucp/mcp', { meta: AGENT_META, catalog: { query } }), { listed: LISTED });
+  const ucp = toolValue(ucpOut.text);
+  assertCompletionCounts(ucpOut, ucp);
   assert.equal(catalogItems(ucp).length, 2);
   assert.equal('reply' in ucp, false);
 });
