@@ -306,6 +306,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     // A previous backend rejects these item sources. Never downgrade a pilot to partner consent.
     const mode = deps.urlPilotMode?.();
+    const isolated = deps.isolatedPilot?.();
+    if (isolated) {
+      if (!mode || !identity || !headers[AGENPAZ_POLICY_HEADER]) return { kind: KIND.unauthenticated };
+      delete headers.Authorization;
+    }
     if (mode) {
       if (!['url_partner', 'url_pilot'].includes(mode) || sent.item_source !== 'cart_link' ||
           (mode === 'url_pilot') !== !!headers['X-Pivota-Purchase-OAuth']) return { kind: KIND.unauthenticated };
@@ -318,6 +323,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     } catch {
       return { kind: KIND.unavailable, code: 'invalid_body' };
     }
+    const completed = isolated ? require('./urlPilotDispatch').beginPost() : null;
+    if (isolated && !completed) return { kind: KIND.unauthenticated };
     const controller = new AbortController();
     // NOT unref()'d: an unref'd timer behind an awaited fetch lets the loop drain and the deadline never fires.
     // A signed product link can require the native read, a rendered product
@@ -341,7 +348,11 @@ function createAgentPurchaseCreateClient(deps = {}) {
     } catch (err) {
       // The private hop (privateBackendHop.wrapFetch) throws on a 401/403 from the backend's Cloud Run edge or app. For
       // the READ-ONLY prepare that is an authorization/configuration refusal, not an outage; a create stays unknown.
+      // These two failures precede the application's fetch. A rejected
+      // read can also release. A rejected create remains uncertain.
+      if (['backend_iam_destination_refused', 'backend_iam_token_unavailable'].includes(err?.code)) completed?.();
       if (prepare && err && err.code === 'backend_iam_rejected') {
+        completed?.();
         log('info', { outcome: 'forbidden', code: 'backend_iam_rejected' });
         return { kind: 'forbidden', code: 'backend_iam_rejected' };
       }
@@ -352,6 +363,14 @@ function createAgentPurchaseCreateClient(deps = {}) {
       clearTimeout(timer);
     }
 
+    // Unknown statuses, malformed responses and timeouts retain the
+    // reservation. Only the existing parser can confirm a final answer.
+    const result = classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest);
+    if (result.kind !== KIND.unavailable) completed?.();
+    return result;
+  }
+
+  function classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest) {
     // Only reads and exact A2A previews can carry conditional offers. Never
     // extend the strict selection witness, options response or create request.
     const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;

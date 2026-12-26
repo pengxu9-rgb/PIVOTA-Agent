@@ -135,3 +135,16 @@ test('CLI consumes one strict private JSON capture and never echoes invalid inpu
     assert.equal(res.stderr.trim(), 'URL pilot evidence is incomplete or inconsistent.');
   }
 });
+
+test('isolated evidence requires the reviewed host, channel and independent registration reference', async () => {
+  const { certify } = require('../scripts/isolated_url_pilots.cjs');
+  for (const [host,channel] of [['claude','oauth'],['chance','direct'],['custom','direct'],['custom','oauth']]) {
+    const data = await capture(host,channel==='direct');
+    const check = (kind,ref) => certify(host,kind,ref,since,backend,gateway,data);
+    const receipt = await check(channel,registration_ref);
+    assert.equal(receipt.activation_approved,false);
+    assert.equal(receipt.provenance,'independent_correlation_pending');
+    await assert.rejects(check(channel,run_ref));
+    await assert.rejects(check(channel==='oauth'?'direct':'oauth',registration_ref));
+  }
+});

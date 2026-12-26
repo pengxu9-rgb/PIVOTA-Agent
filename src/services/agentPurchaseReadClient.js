@@ -103,6 +103,14 @@ function createAgentPurchaseReadClient(deps = {}) {
       return { kind: KIND.unavailable, code: 'unconfigured' };
     }
 
+    if (deps.isolatedPilot?.()) {
+      if (history) return { kind: KIND.unauthenticated };
+      const { gatewayIdentityToken, GATEWAY_IDENTITY_HEADER } = require('./gatewayPurchaseIdentity');
+      const token = await gatewayIdentityToken(deps.gatewayIdentity);
+      if (!token) return { kind: KIND.unauthenticated };
+      delete headers.Authorization;
+      headers[GATEWAY_IDENTITY_HEADER] = token;
+    }
     if (history) {
       // Exactly one agent key and one verified buyer credential.
       delete headers.Authorization;

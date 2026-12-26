@@ -5,6 +5,7 @@ const urlPilot = require('./urlPurchasePilot');
 const { isProduction } = require('../config/platform');
 const { purchaseBindings } = require('./mcpPurchaseClients');
 
+const isolated = require('./isolatedUrlPilots');
 const titles = Object.freeze({
   chatgpt: 'Check a product page for ChatGPT',
   claude: 'Read product evidence for Claude',
@@ -41,6 +42,12 @@ function rows(raw, limit) {
 
 function profile(agentId, env, binding) {
   const off = { platform: 'custom', mode: 'off', rpm: 0 };
+  if (isolated.reservedAgent(agentId)) {
+    const entry = isolated.registrations(env).get(agentId);
+    if (!entry) return { ...off, isolated: true };
+    const { platform, mode, rpm } = entry;
+    return { platform, mode, rpm, isolated: true };
+  }
   if (env.MCP_AGENT_ROLLOUT_JSON === undefined) {
     // Only the exact validated primary OAuth pair inherits the pre-rollout
     // checkout path. Supplemental clients never have a null key slot.
@@ -190,6 +197,7 @@ function access(outcome, env = process.env, now = Date.now()) {
 
 // Only use the API-key identity and the verified JWT result, never raw headers.
 function managedPartner(agent, env = process.env) {
+  if (isolated.reservedAgent(agent)) return true;
   if (!agent || env.MCP_AGENT_ROLLOUT_JSON === undefined) return false;
   // Existing unrelated API-key clients keep their own dialects and policy.
   const registry = rows(env.MCP_AGENT_ROLLOUT_JSON, 65);
@@ -214,6 +222,9 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
     return null;
   }
   const config = profile(agent, env);
+  if (config.isolated && config.mode !== 'url_partner') {
+    return { ...config, agent, mode: 'off', checkout: false, pilot: false, urlPilot: true };
+  }
   const diagnostics = session?.identity_diagnostics;
   const binding = diagnostics?.issuer_binding;
   const c = diagnostics?.verified === true && (!session.agent_id || session.agent_id === agent) &&
