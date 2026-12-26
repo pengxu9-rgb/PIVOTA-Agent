@@ -168,17 +168,27 @@ test('filter failures have an independent breaker while rate limits and concurre
 });
 
 test('SG alternatives preserve the active budget parser for quantity and model numbers', async t => {
-  const key = 'MCP_GENERAL_CATALOG_SEARCH_ENABLED';
-  const saved = process.env[key];
-  t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
-  const h = harness();
-  const query = 'jigsaw puzzle 1000 pieces';
-  delete process.env[key];
-  await assert.rejects(h.ask({ ...opt, query }), { code: 'INVALID_ARGUMENTS' });
-  process.env[key] = '1';
-  await assert.rejects(h.ask({ ...opt, query: 'garden tray under $50' }), { code: 'INVALID_ARGUMENTS' });
-  await h.ask({ ...opt, query });
-  assert.deepEqual(h.calls.map(a => a.query), [query]);
+  const general = 'MCP_GENERAL_CATALOG_SEARCH_ENABLED';
+  const marker = 'SEARCH_BUDGET_REQUIRE_MARKER';
+  for (const key of [general, marker]) {
+    const saved = process.env[key];
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+  }
+  const queries = ['jigsaw puzzle 1000 pieces', 'Sony WH-CH520 wireless headphones',
+    'Logitech MX Master 3S mouse', 'Shure SM58 vocal microphone', 'Brother P-touch PT-D210 label maker'];
+  for (const [catalog, budget] of [['0', '0'], ['0', '1'], ['1', '0'], ['1', '1']]) {
+    process.env[general] = catalog;
+    process.env[marker] = budget;
+    const h = harness();
+    const eligible = catalog === '1' || budget === '1';
+    await assert.rejects(h.ask({ ...opt, query: 'garden tray under $50' }), { code: 'INVALID_ARGUMENTS' });
+    for (const query of queries) {
+      const result = h.ask({ ...opt, query });
+      if (eligible) await result;
+      else await assert.rejects(result, { code: 'INVALID_ARGUMENTS' });
+    }
+    assert.deepEqual(h.calls.map(a => a.query), eligible ? queries : []);
+  }
 });
 
 test('withdrawing SG access after planning prevents the outbound request', async () => {
