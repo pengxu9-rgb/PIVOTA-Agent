@@ -112,12 +112,36 @@ async function certify(host, channel, registration, since, backend, gateway, cap
   return { ...result, activation_approved:false };
 }
 
+// Require a second, independent projection of the gateway's completion logs.
+// This comparison cannot authenticate the inputs or prove receipt by a host.
+async function correlate(host, channel, registration, since, backend, gateway, input) {
+  fields(input, ['capture', 'completions']);
+  const { capture, completions } = input;
+  const result = await certify(host, channel, registration, since, backend, gateway, capture);
+  check(Array.isArray(completions) && completions.length === capture.events.length);
+  const requests = new Set();
+  for (const [index, event] of capture.events.entries()) {
+    const row = completions[index];
+    const uuid = row?.gateway_request_id;
+    check(typeof uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid) &&
+      !requests.has(uuid));
+    requests.add(uuid);
+    check(same(row, {
+      event:'url_pilot_rpc_finished', time:Date.parse(event.at), gateway_request_id:uuid,
+      platform:host, mode:result.mode, method:event.method, tool:event.tool, status:event.status,
+      decision:'allow', protocol_version:event.protocol_version, response_ok:true, private_no_store:true,
+    }));
+  }
+  return { ...result, matched_gateway_completions:requests.size };
+}
+
 async function main([operation, ...args]) {
   if (operation === 'guide') {
     check(args.length === 1 || args.length === 2);
     return guide(...args);
   }
-  check((operation === 'compare' && args.length === 0) || (operation === 'certify' && args.length === 6));
+  check((operation === 'compare' && args.length === 0) ||
+    (['certify','correlate'].includes(operation) && args.length === 6));
   const parts = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -128,9 +152,10 @@ async function main([operation, ...args]) {
   const raw = new TextDecoder('utf-8', { fatal:true }).decode(Buffer.concat(parts));
   const input = JSON.parse(raw);
   check(JSON.stringify(input) === raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, s => s[0] === '"' ? s : ''));
-  return operation === 'compare' ? compare(input) : certify(...args, input);
+  if (operation === 'compare') return compare(input);
+  return operation === 'correlate' ? correlate(...args, input) : certify(...args, input);
 }
 
 if (require.main === module) main(process.argv.slice(2)).then(result => console.log(JSON.stringify(result)))
   .catch(() => { console.error('HOLD. Isolated registration or evidence could not be verified.'); process.exitCode = 1; });
-module.exports = { confirmations, guide, compare, certify };
+module.exports = { confirmations, guide, compare, certify, correlate };

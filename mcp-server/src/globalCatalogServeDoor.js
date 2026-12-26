@@ -84,12 +84,14 @@ import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
-import { ranOutOfTime } from "./catalogPrimaryDecision.js";
+import { ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
-const { scrubQuery, hasProductWords } = catalogSearchQuery;
+const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
+// Supplemental native OAuth trials never add a direct API-key entitlement.
+export const HOSTED_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS";
 export const SERVE_SOURCE = "shopify_global_catalog";
 export const SERVED_TOOL = "search_catalog";
 export const SERVE_DEADLINE_MS = 1500;
@@ -128,6 +130,9 @@ export const OWN_PAGE_EMPTY = `This search shows no products from our own catalo
 export const OWN_SEARCH_UNFINISHED = `Our own catalog could not finish this search, so its products are missing here. That does not mean it has none. `
   + `Try the same search again shortly. The products in ${CATALOG_RESULTS_FIELD} come from Shopify's catalog.`;
 const DEFAULT_MARKET = "US";
+const SEARCH_GUIDANCE = " Put product words in query. Use price_min, price_max, currency and in_stock_only for buyer limits. "
+  + "Only set category or merchant_id when the buyer requests that restriction. Check shopify_catalog_results when present, "
+  + "even if products is empty. Confirm the chosen option, price and stock with the store before purchase.";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
 
@@ -188,6 +193,15 @@ export function servedAgentIdOf(context) {
   if (context.auth_mode !== "api_key") return null;
   const id = typeof context.agent_id === "string" ? context.agent_id : "";
   return AGENT_ID_RE.test(id) ? id : null;
+}
+
+// This is only the source list. hostedAgentId() separately verifies the enrolled
+// native client, account, scope and current search grant. No other dialect or
+// API key can use this list, even for the very same agent.
+export function hostedTesterListed(env, id) {
+  const raw = env?.[HOSTED_AGENTS_FLAG];
+  return env?.MCP_CATALOG_OAUTH_TESTERS_ONLY === "1" && typeof raw === "string" && raw.length <= 8192
+    && typeof id === "string" && AGENT_ID_RE.test(id) && raw.split(",").some(s => s.trim() === id);
 }
 
 // Our beauty search marks a page that simply found nothing as failed.
@@ -251,6 +265,24 @@ export function searchLimitsOf(args, dialect) {
   if (blank(currency)) currency = undefined;
   else if (typeof currency !== "string") return null;
   return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
+}
+
+// Hosted only. Disambiguate product nouns and measured quantities for the check,
+// never for the outgoing query. Names and streets without a number can still pass.
+function sensitiveHostedText(text) {
+  const check = text
+    .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, "")
+    .replace(/\b(\d+) (?=(?:ml|oz|mg|kg|mm|cm|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b)/gi, "$1-");
+  return hasSensitiveCatalogText(check);
+}
+
+function hostedQuery(raw) {
+  if (raw.length > SCRUB_INPUT_MAX) return null;
+  const full = raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim();
+  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveHostedText(full)) return null;
+  const prepared = scrubQuery(full);
+  // Check both sides of the length cut. A label identifying a secret can follow the value.
+  return prepared.redactions || sensitiveHostedText(prepared.text) ? null : prepared;
 }
 
 const CATEGORY_MAX_WORDS = 5;
@@ -566,6 +598,7 @@ export function ownPageKeys(rows) {
 }
 
 /** An answer catalog items may stand beside: a product list (an empty one included), not a failure. */
+const ACCESS_FAILURES = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_BUSY"]);
 function takesCatalogItems(value) {
   return isObj(value) && Array.isArray(value.products)
     && ((value.success !== false && value.status !== "error") || isOrdinaryMiss(value))
@@ -741,19 +774,26 @@ export function createGlobalCatalogServe({
     }
   }
 
-  /**
-   * Whether this call is served: null (pass straight through, nothing logged) unless the tool is search_catalog,
-   * the list is non-empty and the authenticated agent is on it. For a listed agent, a call that is not served is
-   * logged with why and returns null too. `agentId` and `synthetic` are thunks, read only when the list is non-empty.
-   */
-  function plan({ toolName, toolArgs, dialect, agentId, synthetic }) {
+  function listedAgent({ agentId, hostedAgentId, synthetic, dialect }) {
+    const env = envOf();
+    const ids = serveAgentIds(env, { warn });
+    if (!ids.size && !env[HOSTED_AGENTS_FLAG]) return null;
+    const id = agentId?.();
+    if (!id || synthetic?.() === true) return null;
+    if (dialect === "mcp" && hostedTesterListed(env, id) && hostedAgentId?.() === id) {
+      return { id, hostedAgentId };
+    }
+    return ids.has(id) ? { id } : null;
+  }
+
+  const canGuide = identity => Boolean(listedAgent(identity)?.hostedAgentId) && !queryWithheld?.();
+
+  function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic }) {
     if (toolName !== SERVED_TOOL) return null;
-    const ids = serveAgentIds(envOf(), { warn });
-    if (ids.size === 0) return null;
-    const id = typeof agentId === "function" ? agentId() : null;
-    if (!id || !ids.has(id)) return null;
+    const listed = listedAgent({ agentId, hostedAgentId, synthetic, dialect });
+    if (!listed) return null;
+    const { id } = listed;
     const door = dialect === "ucp" ? "ucp" : "mcp";
-    if (typeof synthetic === "function" && synthetic() === true) return null;
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
     const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door) : null;
@@ -761,7 +801,9 @@ export function createGlobalCatalogServe({
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
-    const prepared = scrubQuery(category ? category.query : request.query);
+    const raw = category ? category.query : request.query;
+    const prepared = listed.hostedAgentId ? hostedQuery(raw) : scrubQuery(raw);
+    if (!prepared) return skip("query_sensitive");
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
     if (!queryOnlySourcesAllowed(args, door)) {
@@ -775,7 +817,8 @@ export function createGlobalCatalogServe({
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
     // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
     const own = category ? scrubQuery(request.query) : prepared;
-    return { agentId: id, dialect: door, query: prepared.text, asked: request.query, market, currency, limits,
+    return { agentId: id, dialect: door, ...(listed.hostedAgentId ? { hostedAgentId: listed.hostedAgentId } : {}),
+      query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
       max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
@@ -832,8 +875,10 @@ export function createGlobalCatalogServe({
 
   const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
-  const mayServe = (p) => serveAgentIds(envOf()).has(p.agentId) && !queryWithheld?.();
-  const replacesOwn = (p) => String(envOf()[REPLACES_OWN_FLAG] || "").split(",").some((id) => id.trim() === p.agentId);
+  const mayServe = (p) => !queryWithheld?.() && (p.hostedAgentId
+    ? hostedTesterListed(envOf(), p.agentId) && p.hostedAgentId() === p.agentId
+    : serveAgentIds(envOf()).has(p.agentId));
+  const replacesOwn = (p) => !p.hostedAgentId && String(envOf()[REPLACES_OWN_FLAG] || "").split(",").some((id) => id.trim() === p.agentId);
   const mayStandIn = (failure) => envOf()[BESIDE_FAILED_FLAG] === "1" && timedOut(failure);
 
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
@@ -850,6 +895,7 @@ export function createGlobalCatalogServe({
   /** The same for a failure that was thrown. It waits for nothing: the catalog's answer is in already, or it is not used. */
   async function besideError(error, p, pending, options) {
     try {
+      if (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(error).reason)) return null;
       if (!mayStandIn(error)) return null;
       return standIn(error, await Promise.race([pending, Promise.resolve({ reason: "not_in_yet", latencyMs: null })]), p, options);
     } catch {
@@ -862,6 +908,8 @@ export function createGlobalCatalogServe({
     let r;
     try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
+      // A superficially successful page can still contain a credential failure.
+      if (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(value).reason)) return value;
       if (mayStandIn(value)) return standIn(value, r, p, options) || value;
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
@@ -888,7 +936,7 @@ export function createGlobalCatalogServe({
 
   function stateForTest() { return { inFlight, failures, openUntilMs }; }
 
-  return { plan, start, finish, besideError, stateForTest };
+  return { plan, start, finish, besideError, canGuide, stateForTest };
 }
 
 let defaultServe = null;
@@ -915,12 +963,29 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
   }
   const door = dialect === "ucp" ? "ucp" : "mcp";
   const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld });
+  const identity = {
+    dialect: door,
+    agentId: () => servedAgentIdOf(invokeContext?.()),
+    hostedAgentId: () => {
+      const ctx = invokeContext?.();
+      if (door !== "mcp" || ctx?.auth_mode !== "mcp_oauth" || ctx.synthetic || ctx.auth_replayed ||
+          ctx.ambiguous_credentials || isSynthetic?.()) return null;
+      return servedAgentIdOf(ctx);
+    },
+    synthetic: () => isSynthetic?.() === true,
+  };
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
   delete descriptors.callTool;
   delete descriptors.tools;
   Object.defineProperties(view, descriptors);
-  Object.defineProperty(view, "tools", { enumerable: true, get: () => surface.tools });
+  Object.defineProperty(view, "tools", { enumerable: true, get() {
+    const tools = surface.tools;
+    try {
+      if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;
+      return tools.map(t => t.name === SERVED_TOOL ? { ...t, description: (t.description || "") + SEARCH_GUIDANCE } : t);
+    } catch { return tools; }
+  } });
   Object.defineProperty(view, "callTool", {
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
@@ -928,17 +993,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
       let step = null;
       try {
         step = serveOf();
-        p = step.plan({
-          toolName,
-          toolArgs,
-          dialect: door,
-          agentId: () => {
-            try { return servedAgentIdOf(typeof invokeContext === "function" ? invokeContext() : null); } catch { return null; }
-          },
-          synthetic: () => {
-            try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; }
-          },
-        });
+        p = step.plan({ toolName, toolArgs, ...identity });
       } catch {
         p = null;
       }

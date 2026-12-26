@@ -8,7 +8,7 @@ const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidanc
 const isolated = require('./isolatedUrlPilots');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
-const { isSandbox } = require('../config/platform');
+const { isSandbox, namesSandbox } = require('../config/platform');
 const credentials = new AsyncLocalStorage();
 
 function nativePurchaseClient({ req, outcome, door }, env) {
@@ -77,6 +77,21 @@ function historyAllowed({ req, outcome, session, door }, grant, env) {
 // value but empty or 0), only people with a current grant in MCP_CATALOG_TESTERS_JSON for that agent are admitted.
 const testersOnly = env => !['', '0'].includes(String(env.MCP_CATALOG_OAUTH_TESTERS_ONLY ?? '').trim());
 
+// The primary signed-in client can request checkout and account together.
+// Only the isolated Shopify trial accepts that combination. It must never
+// expose a new identity to a direct, ranked or federated source.
+function hostedSearchScope(scope, client, env) {
+  if (scope === 'pivota.discovery' || scope === 'pivota.checkout') return true;
+  if (scope !== 'pivota.checkout pivota.account' && scope !== 'pivota.account pivota.checkout') return false;
+  // Compare the same trimmed legacy agent ID that purchaseBindings uses.
+  const id = typeof env.MCP_PURCHASE_AGENT_ID === 'string' ? env.MCP_PURCHASE_AGENT_ID.trim() : '';
+  return client === legacyClientId(env) && env.MCP_CATALOG_OAUTH_TESTERS_ONLY === '1' &&
+    !!id && env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS === id &&
+    ['SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS',
+      'MCP_FEDERATED_DISCOVERY_AGENT_IDS', 'RECALL_SERVE_AGENT_IDS'].every(name =>
+      !String(env[name] || '').split(',').some(entry => entry.trim() === id));
+}
+
 function hostedSearchAgent(context, env) {
   const { req, outcome, session } = context;
   const client = nativePurchaseClient(context, env);
@@ -85,15 +100,43 @@ function hostedSearchAgent(context, env) {
   if (!client || isSandbox(env) || typeof ids !== 'string' || ids.length > 8192 ||
       !ids.split(',').some(id => id.trim() === client) ||
       session?.identity_source !== 'mcp_oauth' || session?.identity_diagnostics?.verified !== true ||
-      !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
+      !hostedSearchScope(outcome.claims.scope, client, env) ||
       !headers || headers.size !== 1 || !headers.has('authorization')) return null;
   const agent = purchaseGrant(context, env)?.agentId || null;
   if (isolated.reservedAgent(agent)) return null;
   return agent && testersOnly(env) && !policy.approved(agent, outcome.claims, env, Date.now(), 'search') ? null : agent;
 }
 
+// The hosted-only pilot also checks a grant after the two searches finish.
+// Retain just its verified identity fields for that request, never a bearer token.
+function catalogIdentity(context, env) {
+  const id = hostedSearchAgent(context, env);
+  // Preserve the original search policy for unrelated clients and sources.
+  const hosted = env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS;
+  if (!id || env.MCP_CATALOG_OAUTH_TESTERS_ONLY !== '1' || typeof hosted !== 'string' ||
+      hosted.length > 8192 || !hosted.split(',').some(entry => entry.trim() === id)) {
+    return { catalogAgentId: id };
+  }
+  const { iss, aud, client_id, sub, scope, exp } = context.outcome.claims;
+  const claims = { iss, aud, client_id, sub, scope };
+  return { catalogAgentId: id, testerActive: () => {
+    const clients = env.MCP_CATALOG_OAUTH_CLIENT_IDS;
+    const now = Date.now();
+    const profile = policy.access({ mode: 'oauth', claims }, env, now);
+    return !namesSandbox(env) && env.MCP_OAUTH_ENABLED === '1' && env.MCP_PURCHASE_RESOURCE === aud &&
+      (!env.MCP_OAUTH_RESOURCE || env.MCP_OAUTH_RESOURCE === aud) && (!exp || exp > now / 1000) &&
+      profile?.agent === id && !profile.urlPilot && ['discovery', 'pilot', 'pilot_open'].includes(profile.mode) &&
+      testersOnly(env) && typeof clients === 'string' && clients.length <= 8192 &&
+      clients.split(',').some(c => c.trim() === client_id) && env.MCP_PURCHASE_OAUTH_ENABLED === '1' &&
+      env.MCP_PURCHASE_ISSUER === iss && purchaseClient(client_id, env)?.agentId === id &&
+      hostedSearchScope(scope, client_id, env) && policy.approved(id, claims, env, now, 'search');
+  } };
+}
+
 function catalogAgentId() {
-  return credentials.getStore()?.catalogAgentId || null;
+  const state = credentials.getStore();
+  if (state?.testerActive && !state.testerActive()) return null;
+  return state?.catalogAgentId || null;
 }
 
 // Never attach keys to the session, shared invoke context, trace, tool
@@ -144,18 +187,21 @@ function urlPilotMode() {
 
 function withPurchaseIdentity(context, run, env = process.env) {
   const { req, outcome, session } = context;
+  // The Shopify supplement and federation have independent lists. Both need
+  // the same verified search identity for tools/list as for search_catalog.
+  // Each catalog view still decides whether to advertise its own capability.
+  const listCatalog = req.body?.method === 'tools/list' && outcome?.mode === 'oauth' &&
+    (env.MCP_FEDERATED_DISCOVERY_AGENT_IDS || env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS);
   const ordinary = (historyGranted = false) => credentials.run(
     { headers: outcome?.mode === 'oauth' ? {} : null, historyGranted,
-      ...(req.body?.method === 'tools/list' && env.MCP_FEDERATED_DISCOVERY_AGENT_IDS && outcome?.mode === 'oauth'
-        ? { catalogAgentId: hostedSearchAgent(context, env) } : {}) }, () => run(session));
+      ...(listCatalog ? catalogIdentity(context, env) : {}) }, () => run(session));
   if (req.body?.method === 'tools/list' && env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') {
     return ordinary(historyAllowed(context, purchaseGrant(context, env), env));
   }
   if (req.body?.method !== 'tools/call') return ordinary();
   const { name, arguments: args } = req.body.params || {};
   if (name === 'search_catalog' && outcome?.mode === 'oauth') {
-    const catalogAgentId = hostedSearchAgent(context, env);
-    return credentials.run({ headers: {}, catalogAgentId }, () => run(session));
+    return credentials.run({ headers: {}, ...catalogIdentity(context, env) }, () => run(session));
   }
   const urlMode = context.profile?.urlPilot ? context.profile.mode : undefined;
   const pilotSession = urlMode ? { ...session, url_purchase_pilot: true, hosted_purchase: true } : session;
@@ -321,4 +367,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
