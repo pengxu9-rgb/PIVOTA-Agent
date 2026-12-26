@@ -50,7 +50,7 @@ function project(tools) {
           consent_version: { type: 'string', minLength: 1, maxLength: 32, description: 'Copy the offered version from prepare_purchase. The buyer accepts the terms on AgenPaz.' },
           variant_id: storefrontId, quantity: one, expected_currency: { type: 'string', enum: ['USD'] },
           expected_unit_price_minor: { type: 'integer', minimum: 1 },
-          collect_shipping: { type: 'boolean', description: 'Set true for buyer entry on AgenPaz.' } } } },
+          collect_shipping: { type: 'boolean', const: true, description: 'Set true for buyer entry on AgenPaz.' } } } },
     order,
   ];
 }

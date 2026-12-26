@@ -338,6 +338,23 @@ async function resolveMcpOAuthIdentity(req) {
     if (typeof claims.client_id === 'string' && claims.client_id.startsWith('mcpd_')) {
       return challenge(401, 'invalid_token', 'Access token verification failed');
     }
+    // A signed token outlives a registry edit. Never let dedicated pilot
+    // clients fall through to the ordinary commerce surface on rollback.
+    const { reservedPilot, dedicatedPilot, purchaseBindings, purchaseClient } = require('./services/mcpPurchaseClients');
+    const id = claims.client_id;
+    if (reservedPilot(id)) {
+      const binding = purchaseBindings().get(id);
+      const access = require('./services/mcpPlatformPolicy').access({ mode: 'oauth', claims });
+      if (!dedicatedPilot(id) || !binding?.slot || !purchaseClient(id) ||
+          process.env.MCP_PURCHASE_OAUTH_ENABLED !== '1' || doorPathFor(req) !== NATIVE_DOOR_PATH ||
+          !claims.iss || claims.iss !== process.env.MCP_PURCHASE_ISSUER ||
+          typeof claims.aud !== 'string' || claims.aud !== process.env.MCP_PURCHASE_RESOURCE ||
+          claims.aud !== resourceFor(req) || !/^https:\/\/[^/?#@]+\/mcp$/.test(claims.aud) ||
+          claims.token_type !== 'access' || typeof claims.jti !== 'string' || !claims.jti.trim() ||
+          !access?.urlPilot || !access.checkout) {
+        return challenge(401, 'invalid_token', 'Access token verification failed');
+      }
+    }
     return { mode: 'oauth', user_ref, claims, scopes };
   } catch (err) {
     const insufficient = err && err.code === 'INSUFFICIENT_SCOPE';

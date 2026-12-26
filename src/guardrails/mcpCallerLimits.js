@@ -71,6 +71,7 @@ const {
   readCallerLimitsConfig,
   readStoreConfig,
   callerLimitsMode,
+  urlPilotQuotaConfigured,
 } = require('./mcpCallerLimitsConfig');
 const { loopbackAssertionStatus } = require('./loopbackCallerAssertion');
 
@@ -384,7 +385,7 @@ function clampSec(n, min, max) {
  * @param {() => ({waiting:number, idle?:number, total?:number, max?:number}|null)} [opts.poolStats]
  */
 function createCallerLimiter({
-  env = process.env,
+  env, // The config readers default to the current process environment on every decision.
   now = () => Date.now(),
   store = null,
   instanceId = crypto.randomUUID(),
@@ -649,17 +650,25 @@ function createCallerLimiter({
    * dispatch finishes (it is idempotent, and the reaper is the backstop). In observe mode `allowed` is
    * always true and `violation` says what enforce would have done.
    */
-  function admit(caller, { door } = {}) {
+  function admit(caller, { door, pilotQuota } = {}) {
     const cfg = readCallerLimitsConfig(env);
+    // This signal comes only from the verified URL profile. Check the actual
+    // store and bucket again after any awaits between auth and admission.
+    if (pilotQuota && (door !== 'mcp' || caller?.tier !== 'partner' ||
+        caller.id !== pilotQuota.id || !urlPilotQuotaConfigured(caller.id, cfg, env) ||
+        (cfg.mode === 'observe' && (store?.kind !== 'postgres' || typeof store.sync !== 'function')))) {
+      throw new Error('URL pilot quota unavailable');
+    }
     if (cfg.mode === 'off' || !caller || caller.tier === 'first_party') return NOOP;
+    const mode = pilotQuota ? 'enforce' : cfg.mode;
     const t = now();
     ensureSyncTimer();
     reapExpired(t, cfg);
     const policy = policyFor(caller, cfg);
     const violation = firstViolation(caller, policy, cfg, t);
     if (violation) {
-      logDecision({ mode: cfg.mode, violation, caller, policy, door });
-      if (cfg.mode === 'enforce') return { allowed: false, violation, release() {} };
+      logDecision({ mode, violation, caller, policy, door });
+      if (mode === 'enforce') return { allowed: false, violation, release() {} };
     }
     const win = windowOf(t);
     const entry = localEntry(caller.key, win);
@@ -687,7 +696,7 @@ function createCallerLimiter({
       },
     };
     held.set(id, handle);
-    return { allowed: true, violation, release: handle.free };
+    return { allowed: true, violation, release: handle.free, ...(pilotQuota ? { pilotEnforced: true } : {}) };
   }
 
   function warnStore(err, extra = {}) {
@@ -1196,24 +1205,41 @@ const PASS = Object.freeze({ release() {} });
  *   { gone: true }                          the client left while the request waited (enforce): do no work;
  *   { release }                             proceed, and call release() in a FINALLY around the dispatch.
  */
-function admitMcpCallerLimit(req, res, { door } = {}) {
+function admitMcpCallerLimit(req, res, { door, pilotQuota } = {}) {
   try {
     const mode = callerLimitsMode();
+    if (pilotQuota && (mode === 'off' || !isToolsCall(req))) throw new Error('Missing URL pilot admission');
     if (mode === 'off' || !isToolsCall(req)) return PASS;
     const caller = attachMcpLimitCaller(req);
+    if (pilotQuota) {
+      const verified = resolveDoorCaller(req);
+      if (verified.tier !== 'partner' || verified.id !== pilotQuota.id || verified.key !== caller?.key) {
+        throw new Error('URL pilot caller changed');
+      }
+    }
     if (!caller) return PASS;
     if (isClientGone(req, res)) {
       // Observe changes nothing: the request runs as before, it just is not counted.
-      return mode === 'enforce' ? { gone: true, release() {} } : PASS;
+      return mode === 'enforce' || pilotQuota ? { gone: true, release() {} } : PASS;
     }
-    const decision = getProcessCallerLimiter().admit(caller, { door });
+    const decision = getProcessCallerLimiter().admit(caller, { door, pilotQuota });
     if (!decision.allowed) {
       const rpcId = Object.prototype.hasOwnProperty.call(req.body, 'id') ? req.body.id : null;
       return { refusal: limitRejectionResponse(decision.violation, { rpcId, tier: caller.tier }), release() {} };
     }
+    if (pilotQuota && (decision.allowed !== true || decision.pilotEnforced !== true ||
+        decision.violation || typeof decision.release !== 'function')) {
+      decision.release?.();
+      throw new Error('URL pilot quota not enforced');
+    }
     return { release: decision.release };
   } catch (_) {
-    // A limiter fault must never take a door down: fail open, as the doors behaved before.
+    if (pilotQuota) {
+      const refusal = limitRejectionResponse({ reason: 'limit_unavailable', status: 503, retryAfterSec: 5 },
+        { rpcId: req.body?.id ?? null });
+      return { refusal, release() {} };
+    }
+    // Preserve the existing fallback for other traffic, including owner recovery.
     return PASS;
   }
 }

@@ -46,19 +46,23 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
     throw new Error("createRemoteMcpAdapter requires authenticate() or allowUnauthenticated:true");
   }
 
-  async function handleJsonRpc(req) {
+  // A shared adapter may serve different authenticated registrations. The
+  // optional second argument is supplied by the gateway, never the RPC body.
+  async function handleJsonRpc(req, lifecycle) {
     let id = null;
     try {
       const rpc = parseJsonRpc(req);
       id = hasOwn(rpc, "id") ? rpc.id : null;
       const authResult = typeof authenticate === "function" ? await authenticate(req) : undefined;
 
+      if (rpc.method === "ping" && lifecycle?.ping === true) return ok(id, {});
+
       if (rpc.method === "initialize") {
         // Version negotiation: echo the client's requested version when this adapter supports it; otherwise
         // answer with the default (per MCP spec, the server replies with its preferred supported version).
         const requested = isPlainObject(rpc.params) ? rpc.params.protocolVersion : undefined;
         const negotiated =
-          typeof requested === "string" && supportedVersions.includes(requested) ? requested : protocolVersion;
+          typeof requested === "string" && (lifecycle?.versions ?? supportedVersions).includes(requested) ? requested : protocolVersion;
         return ok(id, {
           protocolVersion: negotiated,
           serverInfo,

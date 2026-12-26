@@ -39,11 +39,11 @@ test('plan has isolated keys, review-only configuration and caller limits for ea
 test('URL pilot emits additions only, requires a baseline and rejects credential collisions', () => {
   const { propose } = require('../scripts/url_purchase_pilot.cjs');
   const existing = [['chatgpt','a','mcpc_a',null,30], ['custom','b','mcpc_b','B',20]];
-  const rows = [['chance','c',null,null,20], ['gemini','d','mcpc_d','D',10]];
+  const rows = [['chance','c',null,null,20], ['gemini','d','mcpc_url_' + 'a'.repeat(32),'D',10]];
   const proposal = propose(rows, existing);
   assert.deepEqual(proposal.preserve_agents, ['a','b']);
   assert.deepEqual(proposal.proposed_rows, [['c','chance','url_partner',20], ['d','gemini','url_pilot',10]]);
-  assert.deepEqual(proposal.supplemental_clients, [['mcpc_d','d','D']]);
+  assert.deepEqual(proposal.supplemental_clients, [['mcpc_url_' + 'a'.repeat(32),'d','D']]);
   assert.equal(proposal.MCP_AGENT_ROLLOUT_JSON, undefined);
   assert.throws(() => propose(rows, []));
   for (const bad of [['chance','a',null,null,5],['custom','e','mcpc_b','C',5],['custom','e','mcpc_e','B',5]]) {
@@ -53,11 +53,10 @@ test('URL pilot emits additions only, requires a baseline and rejects credential
 
 test('pilot host evidence checks actual link, variant, price and terms without any start', async () => {
   const { verifyHost } = require('../scripts/url_purchase_pilot.cjs');
-  const { names, startKeys } = require('../src/services/urlPurchasePilot');
-  const product = { ...fixture, merchant_domain: 'shop.example', available: true, market: 'US', currency: 'USD', observed_price_minor: 919 };
+  const { expectedTools } = require('../scripts/url_purchase_pilot.cjs');
+  const product = { ...fixture, source:'ucp', merchant_domain: 'shop.example', available: true, market: 'US', currency: 'USD', observed_price_minor: 919 };
   const selection = { ...product, quantity: 1, unit_price_minor: 919 };
-  const tools = names.map(name => ({ name, inputSchema: name === 'start_purchase' ? { additionalProperties: false,
-    required: startKeys, properties: Object.fromEntries(startKeys.map(k => [k, { type: k === 'collect_shipping' ? 'boolean' : 'string' }])) } : {required: []} }));
+  const tools = await expectedTools();
   const calls = [];
   const adapter = { list: async () => tools, call: async (name, args) => {
     calls.push(name);
@@ -70,6 +69,14 @@ test('pilot host evidence checks actual link, variant, price and terms without a
     return { selection, consent_required: true, consent_mode: 'hosted', consent_version: 'v1' };
   } };
   for (const host of Object.keys(hosts)) assert.equal((await verifyHost(host, adapter, fixture)).purchase_started, false);
+  for (const bad of [t => {t[0].inputSchema.additionalProperties = true;},
+    t => {t[1].inputSchema.required.push('variant_id');}, t => {delete t[2].inputSchema.properties.collect_shipping.const;},
+    t => {t[2].annotations.destructiveHint = false;}, t => {t[3].inputSchema.properties.user_ref = {type:'string'};}]) {
+    const modified = structuredClone(tools);
+    bad(modified);
+    await assert.rejects(verifyHost('claude', {...adapter, list: () => modified}, fixture));
+  }
+  assert.equal(calls.length, Object.keys(hosts).length * 2);
   selection.unit_price_minor = 920;
   await assert.rejects(verifyHost('gemini', adapter, fixture));
   product.variant_id = 'other';
