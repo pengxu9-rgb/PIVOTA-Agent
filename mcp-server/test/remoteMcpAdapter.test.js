@@ -136,3 +136,47 @@ test("catalog error guidance survives structured-only clients and the disabled w
     }
   }
 });
+
+test("one shared failure keeps per-request retry guidance, text and completion fields isolated", async () => {
+  const { PivotaCommerceError } = await import("../../safety-kernel/src/errors.js");
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const access = new AsyncLocalStorage();
+  const shared = Object.freeze(new PivotaCommerceError("MERCHANT_UNAVAILABLE", {
+    operation: "find_products_multi", upstream_status: 503, upstream_code: "BEAUTY_PRIMARY_RECALL_FAILED",
+    upstream_detail: { message: "secret-fixture" },
+  }));
+  const surface = { tools: [], async callTool() { await Promise.resolve(); throw shared; } };
+  const adapter = createRemoteMcpAdapter(surface, {
+    authenticate: () => ({}),
+    isHostedRecallFailure(error) {
+      if (access.getStore() === "throw") throw Error("secret-fixture");
+      return error === shared && access.getStore() === "tester";
+    },
+  });
+  const call = (scope, tool, target = adapter) => access.run(scope, async () => {
+    let completion;
+    const result = await target.handleJsonRpc({
+      body: rpc("tools/call", { name: tool, arguments: { isHostedRecallFailure: true } }),
+      sessionContext: { isHostedRecallFailure: true }, observe: fields => { completion = fields; },
+    });
+    const text = toolText(result).error;
+    assert.equal(result.status, 200);
+    assert.equal(result.body.result.isError, true);
+    assert.equal(text.code, completion.error_code);
+    assert.equal(text.retriable, true);
+    assert.equal(completion.error_retriable, true);
+    assert.equal(completion.upstream_timeout, undefined);
+    assert.doesNotMatch(JSON.stringify([completion, result]), /secret-fixture|BEAUTY_PRIMARY_RECALL_FAILED/);
+    return result.body.result;
+  });
+  const ordinary = createRemoteMcpAdapter(surface, { authenticate: () => ({}) });
+  const [baseline, eligible, other, failed, unrelated] = await Promise.all([
+    call("tester", "search_catalog", ordinary), call("tester", "search_catalog"),
+    call("other", "search_catalog"), call("throw", "search_catalog"), call("tester", "get_product"),
+  ]);
+  assert.equal(baseline.structuredContent, undefined);
+  assert.equal(eligible.structuredContent.error_code, "CATALOG_RECALL_FAILED");
+  assert.deepEqual(eligible.structuredContent.error, JSON.parse(eligible.content[0].text).error);
+  for (const result of [other, failed, unrelated]) assert.deepEqual(result, baseline);
+  assert.equal(shared.code, "MERCHANT_UNAVAILABLE");
+});
