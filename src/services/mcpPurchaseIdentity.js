@@ -111,7 +111,12 @@ function hostedSearchAgent(context, env) {
 // Retain just its verified identity fields for that request, never a bearer token.
 function catalogIdentity(context, env) {
   const id = hostedSearchAgent(context, env);
-  if (!id || !env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS || !testersOnly(env)) return { catalogAgentId: id };
+  // Preserve the original search policy for unrelated clients and sources.
+  const hosted = env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS;
+  if (!id || env.MCP_CATALOG_OAUTH_TESTERS_ONLY !== '1' || typeof hosted !== 'string' ||
+      hosted.length > 8192 || !hosted.split(',').some(entry => entry.trim() === id)) {
+    return { catalogAgentId: id };
+  }
   const { iss, aud, client_id, sub, scope, exp } = context.outcome.claims;
   const claims = { iss, aud, client_id, sub, scope };
   return { catalogAgentId: id, testerActive: () => {

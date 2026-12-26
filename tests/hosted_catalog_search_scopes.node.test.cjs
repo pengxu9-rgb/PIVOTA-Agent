@@ -37,6 +37,36 @@ test('spacing in the legacy configuration cannot hide an overlapping catalog sou
   }
 });
 
+test('listing another hosted agent leaves an existing reviewer’s search access unchanged', () => {
+  const identity = require('../src/services/mcpPurchaseIdentity');
+  const agent = 'agent_0123456789abcdef', client = 'mcpc_reviewer', sub = 'reviewer';
+  const iss = 'https://issuer.example', aud = 'https://commerce.example/mcp';
+  const now = Math.floor(Date.now() / 1000);
+  const grant = prefix => JSON.stringify([[createHash('sha256')
+    .update(JSON.stringify([prefix, agent, iss, client, sub])).digest('hex'), now - 60, now + 3600, true]]);
+  const env = {
+    MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: aud, MCP_PURCHASE_OAUTH_ENABLED: '1',
+    MCP_PURCHASE_ISSUER: iss, MCP_PURCHASE_RESOURCE: aud, MCP_PURCHASE_CLIENT_ID: client,
+    MCP_PURCHASE_AGENT_ID: agent, MCP_PURCHASE_AGENT_KEY: 'purchase-fixture',
+    MCP_AGENT_ROLLOUT_JSON: JSON.stringify([[agent, 'chatgpt', 'review', 60]]),
+    MCP_CATALOG_OAUTH_CLIENT_IDS: client, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    MCP_CATALOG_TESTERS_JSON: grant('search-v1'), MCP_REVIEWERS_JSON: grant('review-v1'),
+    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent,
+  };
+  const context = {
+    door: 'mcp', session: { user_ref: sub, identity_source: 'mcp_oauth', identity_diagnostics: { verified: true } },
+    req: { headers: { authorization: 'Bearer fixture' }, body: { method: 'tools/call', params: { name: 'search_catalog' } } },
+    outcome: { mode: 'oauth', claims: { client_id: client, iss, aud, sub, scope: 'pivota.discovery',
+      token_type: 'access', jti: 'fixture' } },
+  };
+  const resolve = () => identity.withPurchaseIdentity(context, identity.catalogAgentId, env);
+  assert.equal(resolve(), agent);
+  env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS = 'agent_aaaaaaaa';
+  assert.equal(resolve(), agent);
+  delete env.MCP_CATALOG_TESTERS_JSON;
+  assert.equal(resolve(), null);
+});
+
 test('hosted search accepts checkout plus account in either order only for an enrolled tester', async t => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
   const { defaultGlobalCatalogServe, resetDefaultGlobalCatalogServe } =
