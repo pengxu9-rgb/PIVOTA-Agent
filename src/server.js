@@ -1145,6 +1145,9 @@ const AGENT_AUTH_INTROSPECT_COOLDOWN_MS = AGENT_AUTH_INTROSPECT_COOLDOWN_DISABLE
 // reference would blend concurrent requests. Reads no-op when no store is set, so unit tests that
 // call withSearchDiagnostics directly are unaffected.
 const INVOKE_FPM_STAGE_CONTEXT = new AsyncLocalStorage();
+// Only populated inside the synchronous tier and ranking pass. Separate from
+// the diagnostics store so candidate text can never reach the completion log.
+const BEAUTY_PASS_TEXT = new AsyncLocalStorage();
 // Per-request observation of the market the door BOUND, written at the bind itself
 // (searchBeautyExternalSeedProductsMainline) and read on the invoke completion log line. See
 // services/marketTelemetry.js for why it is observed rather than re-derived.
@@ -17229,6 +17232,20 @@ function hasFragranceQuerySignal(queryText = '') {
   return FRAGRANCE_QUERY_REGEX.test(String(queryText || ''));
 }
 
+// A candidate can be checked repeatedly for quality, ranking and display. The
+// key is the exact input to normalization, so an edited or compacted row cannot
+// reuse a previous description. Stop admitting entries at either bound. The
+// retained strings together occupy at most 2M UTF-16 code units per pass.
+function withBeautyPassText(compute) {
+  const pass = { entries: new Map(), remaining: 2 * 1024 * 1024, hits: 0 };
+  try {
+    return BEAUTY_PASS_TEXT.run(pass, compute);
+  } finally {
+    noteBeautyProcessing({ text_entries: pass.entries.size, text_hits: pass.hits });
+    pass.entries = null;
+  }
+}
+
 function buildFallbackCandidateText(product) {
   if (!product || typeof product !== 'object') return '';
   const parts = [
@@ -17248,7 +17265,21 @@ function buildFallbackCandidateText(product) {
   ]
     .map((v) => String(v || '').trim())
     .filter(Boolean);
-  return normalizeSearchTextForMatch(parts.join(' '));
+  const raw = parts.join(' ');
+  const pass = BEAUTY_PASS_TEXT.getStore();
+  if (!pass?.entries || raw.length > 32768) return normalizeSearchTextForMatch(raw);
+  const prior = pass.entries.get(raw);
+  if (prior !== undefined) {
+    pass.hits += 1;
+    return prior;
+  }
+  const normalized = normalizeSearchTextForMatch(raw);
+  const units = raw.length + normalized.length;
+  if (pass.entries.size < 1024 && units <= pass.remaining) {
+    pass.entries.set(raw, normalized);
+    pass.remaining -= units;
+  }
+  return normalized;
 }
 
 function hasBrandTermMatch(candidateText, brandTerm) {
@@ -18651,6 +18682,15 @@ async function queryBeautyExternalSeedRowsFast({
   // The seed lane is DOWN only when every scope that ran timed out; then the primary failure is
   // reported (503), never an empty "no products". One slow scope is a partial answer, surfaced below.
   const timedOutScopes = scopeOutcomes.filter((result) => result?.timedOut);
+  // One scope can time out while its siblings supply a full page. Keep the
+  // distinction observable without exposing the query, scope or error text.
+  noteBeautyProcessing({
+    seed_scopes: scopeOutcomes.length,
+    seed_timeouts: timedOutScopes.length,
+    seed_acquire_timeouts: timedOutScopes.filter(r => r.error?.code === 'DB_BUDGET_ACQUIRE_TIMEOUT').length,
+    seed_query_timeouts: timedOutScopes.filter(r => r.error?.code === 'DB_BUDGET_QUERY_TIMEOUT').length,
+    seed_cancellations: timedOutScopes.filter(r => r.error?.code === '57014').length,
+  });
   if (scopeOutcomes.length > 0 && timedOutScopes.length === scopeOutcomes.length) {
     throw timedOutScopes[0].error;
   }
@@ -24115,7 +24155,7 @@ function rankAndServeBeautyRecallProducts({
   creatorScoped = false,
   metadata = {},
   safeLimit = 20,
-} = {}) {
+} = {}, checkpoint) {
   const scoreRejected = [];
   const scored = recallProducts
     .map((product) => {
@@ -24169,6 +24209,7 @@ function rankAndServeBeautyRecallProducts({
     ? collapseNearDuplicateScoredBeautyProducts(scored)
     : null;
   const rankedScored = nearDupCollapse ? nearDupCollapse.rows : scored;
+  checkpoint?.('score_ms', { ranked: rankedScored.length });
   const displayRankedProducts = polishBeautyProductRankingForDisplay(
     dedupeBeautyProductsByDisplayKey(
       rankedScored.map((row) => {
@@ -24209,6 +24250,7 @@ function rankAndServeBeautyRecallProducts({
         rejected_count: 0,
         input_count: displayRankedProducts.length,
       };
+  checkpoint?.('display_ms', { eligible: servingEligibilityGate.products.length });
   return {
     scoreRejected,
     scored,
@@ -24219,6 +24261,43 @@ function rankAndServeBeautyRecallProducts({
     searchQualityServingGateRequired,
     servingEligibilityGate,
   };
+}
+
+// Fixed numeric fields on the invoke completion only. They subdivide the
+// existing beauty stage without increasing fpm_stage_total_ms. A retry without
+// the named kind adds to the same totals instead of hiding the first pass.
+function noteBeautyProcessing(fields) {
+  try {
+    const stages = INVOKE_FPM_STAGE_CONTEXT.getStore();
+    if (!stages) return;
+    const costs = stages.beauty_processing ||= {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (Number.isSafeInteger(value)) costs[key] = Math.min(60000, (costs[key] || 0) + Math.max(0, value));
+    }
+  } catch (_) {
+    // A failure to record measurements must leave the result unchanged.
+  }
+}
+
+function beautyCheckpoints() {
+  let since = Date.now();
+  return (phase, counts) => {
+    const now = Date.now();
+    noteBeautyProcessing({ [phase]: now - since, ...counts });
+    since = now;
+  };
+}
+
+function processBeautyCandidates(options, checkpoint = beautyCheckpoints()) {
+  return withBeautyPassText(() => {
+    const searchQualityTierCounts = buildSearchQualityTierCounts(
+      options.recallProducts,
+      options.searchQualityContractApplied ? options.effectiveSearchQualityContract : null,
+      options.queryText,
+    );
+    checkpoint('quality_ms');
+    return { searchQualityTierCounts, ...rankAndServeBeautyRecallProducts(options, checkpoint) };
+  });
 }
 
 async function searchBeautyExternalSeedProductsMainline({
@@ -24232,6 +24311,7 @@ async function searchBeautyExternalSeedProductsMainline({
 } = {}) {
   if (!PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED) return null;
   if (!process.env.DATABASE_URL) return null;
+  const checkpoint = beautyCheckpoints();
   const queryUnderstanding =
     search?.query_understanding && typeof search.query_understanding === 'object'
       ? search.query_understanding
@@ -24562,6 +24642,7 @@ async function searchBeautyExternalSeedProductsMainline({
   // Both reads overlap. Keep their durations out of the additive stage
   // total. Reuse the configured database deadline for the seed arm too
   // during general-search rollout. Never extend a shorter native timeout.
+  checkpoint('prepare_ms', { passes: 1 });
   const seedStartedAt = Date.now();
   let seedElapsed;
   const canonicalRowsPromise = (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
@@ -24611,13 +24692,20 @@ async function searchBeautyExternalSeedProductsMainline({
   const seedBudget = generalCatalogEnabled() && FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS;
   const seedRead = seedBudget
     ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds) : readSeeds();
-  const [creatorScopedRows, canonicalResult] = await Promise.all([
-    seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
-    canonicalRowsPromise,
-  ]);
+  let creatorScopedRows, canonicalResult;
+  try {
+    [creatorScopedRows, canonicalResult] = await Promise.all([
+      seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
+      canonicalRowsPromise,
+    ]);
+  } catch (err) {
+    checkpoint('reads_ms', { read_failures: 1 });
+    throw err;
+  }
   const namedKindWaitedFrom = Date.now();
   const namedKindRows = await namedKindRowsPromise;
   if (namedKind) noteNamedKindCost({ reads: 1, read_ms: namedKindReadMs, read_wait_ms: Date.now() - namedKindWaitedFrom, rows: namedKindRows.length, given_up: namedKindGivenUp });
+  checkpoint('reads_ms', { canonical_rows: canonicalResult.rows.length, named_rows: namedKindRows.length });
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
@@ -24692,8 +24780,10 @@ async function searchBeautyExternalSeedProductsMainline({
   const normalizedQuery = beautyIntent.normalized;
   const queryTokens = Array.from(new Set(tokenizeSearchTextForMatch(normalizedQuery)));
   const seedProducts = Array.isArray(selectedRows?.rawProducts) ? selectedRows.rawProducts : [];
+  checkpoint('map_ms', { seed_products: seedProducts.length });
   const mergedCanonical = mergeCanonicalChainProductsWithSeedProducts(seedProducts, canonicalProducts);
   const recallProducts = mergedCanonical.products;
+  checkpoint('merge_ms', { candidates: recallProducts.length });
   // A degraded arm may only ever yield a PARTIAL answer. If any arm timed out and recall found
   // nothing at all, the empty result says "no products" when the truth is "we could not look":
   // report the primary failure instead (503), exactly as when every seed scope times out.
@@ -24701,12 +24791,8 @@ async function searchBeautyExternalSeedProductsMainline({
     throw Object.assign(new Error('beauty_primary_recall_timed_out_with_no_rows'), { code: '57014' });
   }
   canonicalTelemetry.canonical_dedupe_count = mergedCanonical.canonical_dedupe_count;
-  const searchQualityTierCounts = buildSearchQualityTierCounts(
-    recallProducts,
-    searchQualityContractApplied ? effectiveSearchQualityContract : null,
-    queryText,
-  );
   const {
+    searchQualityTierCounts,
     scoreRejected,
     rankedScored,
     nearDupCollapse,
@@ -24714,7 +24800,7 @@ async function searchBeautyExternalSeedProductsMainline({
     brandBrowseGateRequired,
     searchQualityServingGateRequired,
     servingEligibilityGate,
-  } = rankAndServeBeautyRecallProducts({
+  } = processBeautyCandidates({
     recallProducts,
     queryText,
     beautyIntent,
@@ -24726,7 +24812,7 @@ async function searchBeautyExternalSeedProductsMainline({
     creatorScoped,
     metadata,
     safeLimit,
-  });
+  }, checkpoint);
   if (nearDupCollapse) canonicalTelemetry.near_dup_collapsed_count = nearDupCollapse.collapsed_count;
   const budgetFilter = budgetConstraint
     ? filterFindProductsMultiDirectProductsByBudget(budgetConstraint, servingEligibilityGate.products)
@@ -24745,6 +24831,7 @@ async function searchBeautyExternalSeedProductsMainline({
   // Products named for the kind that cannot be shown (sold out, another market) are none: the page is today's, and so is a refusal.
   const shownKind = namedKind && rankedProducts.some((product) => product[searchNamedKind.NAMED_KIND] === true) ? namedKind : null;
   if (namedKind && !shownKind) {
+    checkpoint('page_ms');
     // Not once more in a later lane of this request.
     namedKind.time.until = 0;
     if (namedKindOfCaller) return null;
@@ -24810,7 +24897,7 @@ async function searchBeautyExternalSeedProductsMainline({
     };
   }
 
-  return maybeOverlayLiveSearchPrice({
+  const response = {
     status: 'success',
     success: true,
     products: pagedProducts,
@@ -24990,7 +25077,14 @@ async function searchBeautyExternalSeedProductsMainline({
       ...(metadata?.creator_id ? { creator_id: metadata.creator_id } : {}),
       ...(metadata?.creator_name ? { creator_name: metadata.creator_name } : {}),
     },
-  }, search, { intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata) });
+  };
+  checkpoint('page_ms');
+  try {
+    return await maybeOverlayLiveSearchPrice(response, search,
+      { intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata) });
+  } finally {
+    checkpoint('price_ms');
+  }
 }
 
 const LOOKUP_EQUIVALENCE_FAMILIES = [
@@ -45368,6 +45462,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           ? {
               fpm_stage_breakdown: fpmStageBreakdown,
               ...(fpmStageBreakdown.recall ? { fpm_parallel_reads: fpmStageBreakdown.recall } : {}),
+              ...(fpmStageBreakdown.beauty_processing ? { fpm_beauty_processing: fpmStageBreakdown.beauty_processing } : {}),
               ...(fpmStageBreakdown.named_kind ? { fpm_named_kind: fpmStageBreakdown.named_kind } : {}),
               fpm_stage_total_ms: fpmStageBreakdown.reduce(
                 (sum, entry) => sum + Math.max(0, Number(entry?.latency_ms || 0) || 0),
@@ -57764,6 +57859,9 @@ module.exports._debug = {
   fetchPdpServingEligibilityFromDb,
   getSearchQualityContractHardConstraintResult,
   rankAndServeBeautyRecallProducts,
+  ...(process.env.NODE_ENV === 'test' ? {
+    withBeautyPassText, buildFallbackCandidateText, processBeautyCandidates, searchBeautyExternalSeedProductsMainline,
+  } : {}),
   isBeautySearchQualityContractApplied,
   getSearchQualityContractMode: () => SEARCH_QUALITY_CONTRACT_V1_MODE,
   relaxSearchQualityContractForMultiFamilyBeautyIntent,

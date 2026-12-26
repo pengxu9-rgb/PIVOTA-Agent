@@ -8,6 +8,31 @@ export const incompleteCatalog = Symbol("incomplete provider response");
 // `sole`: the product is confirmed to come one way only, so there is none to choose.
 export const optionReads = Symbol("catalog options to read");
 
+// Serve-log diagnostics only. The response array owns no extra properties, and
+// a provider cannot supply counters through JSON. Causes can overlap. Count
+// affected product rows, except dropped_variants counts the actual lost rows.
+const incompleteCounts = new WeakMap();
+const noCauses = Object.freeze({
+  dropped_products: 0, invalid_product_ids: 0, duplicate_product_ids: 0, missing_variants: 0,
+  variant_limit: 0, variant_validation: 0, dropped_variants: 0, variant_pagination: 0,
+  variant_count_mismatch: 0, partial_evidence: 0,
+});
+const MAX_CAUSE_COUNT = 5000; // 50 requested products × 100 siblings, even for oversized responses.
+
+export function countIncompleteCatalog(products, cause, amount = 1) {
+  if (typeof cause !== "string" || !Object.hasOwn(noCauses, cause) || !Number.isSafeInteger(amount) || amount <= 0) return;
+  let counts = incompleteCounts.get(products);
+  if (!counts) {
+    counts = { ...noCauses };
+    incompleteCounts.set(products, counts);
+  }
+  counts[cause] = Math.min(MAX_CAUSE_COUNT, counts[cause] + amount);
+}
+
+export function incompleteCatalogCounts(products) {
+  return { ...(incompleteCounts.get(products) || noCauses) };
+}
+
 const variant = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d{0,19})$/;
 
 export function optionNumber(v) {

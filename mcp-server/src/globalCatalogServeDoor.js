@@ -77,7 +77,7 @@
 // reason code, counts and a latency, and for a search with limits the NAMES of the inputs that narrow it
 // (`narrowed_by`). Never the query, a title, a URL, a host, an id or a price.
 
-import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
+import { commonParent, confirmsOption, incompleteCatalog, incompleteCatalogCounts, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -86,12 +86,16 @@ import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
+import { relevanceShadow } from "./hostedCatalogRelevance.js";
 
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 // Supplemental native OAuth trials never add a direct API-key entitlement.
 export const HOSTED_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS";
+// A local comparison on the final suggestions for an already enrolled tester.
+// No extra outbound request. No value of this flag changes a served list.
+export const RELEVANCE_SHADOW_FLAG = "SHOPIFY_GLOBAL_CATALOG_HOSTED_RELEVANCE_SHADOW";
 export const SERVE_SOURCE = "shopify_global_catalog";
 export const SERVED_TOOL = "search_catalog";
 export const SERVE_DEADLINE_MS = 1500;
@@ -898,13 +902,19 @@ export function createGlobalCatalogServe({
 
   /** The inner answer with the catalog items beside its products (a new object), or the inner answer itself. Never throws. */
   async function finish(value, p, pending, options) {
+    const primaryReady = p.hostedAgentId ? now() : null;
     let r;
     try { r = await outcomeFor(value, p, pending); } catch { r = { reason: "error", latencyMs: null }; }
     try {
       // A superficially successful page can still contain a credential failure.
       if (p.hostedAgentId && ACCESS_FAILURES.has(scopedVetoOutcome(value).reason)) return value;
       if (mayStandIn(value)) return standIn(value, r, p, options) || value;
-      if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
+      const joined = p.hostedAgentId ? now() : null;
+      const timing = p.hostedAgentId ? {
+        primary_ready_ms: Math.max(0, primaryReady - p.startedAtMs),
+        extra_wait_ms: Math.max(0, joined - primaryReady),
+      } : {};
+      if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs, ...timing }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" };
@@ -917,10 +927,19 @@ export function createGlobalCatalogServe({
       merged ??= withCatalogItems(value, items, beside);
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
+      if (p.hostedAgentId) timing.projection_ms = Math.max(0, now() - joined);
+      // A broker that defers dedupe will still change the list. Only compare a finished projection.
+      if (p.hostedAgentId && appended.length && !beside.deferDedupe && envOf()[RELEVANCE_SHADOW_FLAG] === "1") {
+        const started = now();
+        timing.relevance_shadow = relevanceShadow(p.query, appended);
+        timing.relevance_shadow_ms = Math.max(0, now() - started);
+      }
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
+        ...timing,
         ...(ownLeftOut ? { own_left_out: ownLeftOut } : {}), bound_leads: appended.filter(item => item[optionProof]).length,
         observed_leads: appended.filter(item => item.observed_shopify_variant_id && item.variant_coverage === "unknown").length,
-        incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
+        incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])),
+        incomplete_causes: incompleteCatalogCounts(r.products), latency_ms: r.latencyMs });
       return merged.value;
     } catch {
       return value;
