@@ -208,6 +208,19 @@ function readStoreConfig(env = process.env) {
   };
 }
 
+function urlPilotPostgres(env) {
+  try {
+    if (readStoreConfig(env).kind !== 'postgres' ||
+        (env.MCP_CALLER_LIMITS_STORE !== undefined && env.MCP_CALLER_LIMITS_STORE !== 'postgres') ||
+        !/^postgres(?:ql)?:\/\/\S+$/i.test(env.DATABASE_URL)) return false;
+    // PostgreSQL also supports user:pass@/db?host=/cloudsql/… . The
+    // WHATWG parser rejects credentials with an empty authority.
+    const db = new URL(env.DATABASE_URL.replace(/^(postgres(?:ql)?:\/\/)[^/@?#]+@\//i, '$1/'));
+    if (!db.hostname && !db.searchParams.get('host')?.trim()) return false;
+    return true;
+  } catch { return false; }
+}
+
 // Legacy overrides accept aliases and numeric coercion. A URL pilot must have
 // exactly one literal, positive pair. Do not change parsing for other callers.
 // Require a lossless JSON round-trip (allow indentation) so duplicate keys,
@@ -216,13 +229,7 @@ function urlPilotQuotaConfigured(id, cfg, env = process.env) {
   if (cfg.overridesError || !cfg.overrides.has(id)) return false;
   try {
     if (cfg.mode === 'observe') {
-      if (env.MCP_URL_PILOT_LIMITS_ENFORCE !== '1' || readStoreConfig(env).kind !== 'postgres' ||
-          (env.MCP_CALLER_LIMITS_STORE !== undefined && env.MCP_CALLER_LIMITS_STORE !== 'postgres') ||
-          !/^postgres(?:ql)?:\/\/\S+$/i.test(env.DATABASE_URL)) return false;
-      // PostgreSQL also supports user:pass@/db?host=/cloudsql/… . The
-      // WHATWG parser rejects credentials with an empty authority.
-      const db = new URL(env.DATABASE_URL.replace(/^(postgres(?:ql)?:\/\/)[^/@?#]+@\//i, '$1/'));
-      if (!db.hostname && !db.searchParams.get('host')?.trim()) return false;
+      if (env.MCP_URL_PILOT_LIMITS_ENFORCE !== '1' || !urlPilotPostgres(env)) return false;
     } else if (cfg.mode !== 'enforce') return false;
     const raw = env.MCP_CALLER_LIMITS_OVERRIDES_JSON;
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768) return false;
@@ -246,5 +253,6 @@ module.exports = {
   matchCidrOverride,
   readCallerLimitsConfig,
   readStoreConfig,
+  urlPilotPostgres,
   urlPilotQuotaConfigured,
 };

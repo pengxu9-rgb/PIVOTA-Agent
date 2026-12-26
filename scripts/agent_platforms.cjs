@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isStorefrontSelection } = require('../src/services/storefrontProduct');
 const { reservedPilot, dedicatedPilot } = require('../src/services/mcpPurchaseClients');
+const { reservedAgent } = require('../src/services/isolatedUrlPilots');
 const hosts = Object.freeze({
   chatgpt: ['ChatGPT', 'Plugin submission', 'https://developers.openai.com/plugins/deploy/submission'],
   claude: ['Claude', 'Remote connector review', 'https://claude.com/changelog/claude-directory-submission-portal'],
@@ -61,7 +62,7 @@ function plan(registrations, { pilotInventory = false } = {}) {
     check(Array.isArray(row) && row.length === 5);
     const [host, agent, client, slot, rpm] = row;
     check(typeof host === 'string' && Object.hasOwn(hosts, host) && typeof agent === 'string' &&
-      /^[A-Za-z0-9_-]{1,128}$/.test(agent) && !agents.has(agent) && Number.isSafeInteger(rpm) && rpm > 0 && rpm <= 600);
+      /^[A-Za-z0-9_-]{1,128}$/.test(agent) && !reservedAgent(agent) && !agents.has(agent) && Number.isSafeInteger(rpm) && rpm > 0 && rpm <= 600);
     agents.add(agent);
     rollout.push([agent, host, 'review', rpm]);
     let caller = 'agent:' + agent;

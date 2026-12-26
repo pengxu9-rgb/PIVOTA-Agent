@@ -10,7 +10,8 @@ const validSlot = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/
 const legacyId = value => typeof value === 'string' ? value.trim() : '';
 const legacyClientId = env => legacyId(env.MCP_PURCHASE_CLIENT_ID);
 
-function purchaseBindings(env = process.env) {
+const isolated = require('./isolatedUrlPilots');
+function legacyBindings(env) {
   const legacy = new Map();
   const client = legacyClientId(env);
   const agent = legacyId(env.MCP_PURCHASE_AGENT_ID);
@@ -45,20 +46,37 @@ function purchaseBindings(env = process.env) {
 // Only a fixed prefix plus a validated slot selects a secret. No credential
 // comes from a token claim or tool argument. A missing key disables that row.
 // A reused secret disables each affected supplement, preserving ChatGPT.
+function purchaseBindings(env = process.env) {
+  const bindings = legacyBindings(env);
+  for (const entry of isolated.registrations(env).values()) {
+    if (entry.clientId) bindings.set(entry.clientId, entry);
+  }
+  return bindings;
+}
+
 function purchaseClient(clientId, env = process.env) {
   const bindings = purchaseBindings(env);
   const binding = bindings.get(clientId);
-  if (!binding) return null;
+  if (!binding || (isolated.reservedAgent(binding.agentId) && !binding.isolated)) return null;
   const keyFor = slot => {
     const raw = env[slot === null ? 'MCP_PURCHASE_AGENT_KEY' : 'MCP_PURCHASE_AGENT_KEY_' + slot];
     return typeof raw === 'string' ? raw.trim() : '';
   };
   const { agentId, slot } = binding;
   const key = keyFor(slot);
+  if (binding.isolated) {
+    if (!isolated.validKey(key) || env['MCP_PURCHASE_AGENT_KEY_' + slot] !== key) return null;
+    const { parseSecretList } = require('../api/gateway/access/invokeAuthEmergencyFallback');
+    const existing = parseSecretList(env.PIVOTA_API_KEY, env.AGENT_API_KEY, env.SHOP_GATEWAY_AGENT_API_KEY,
+      env.CREATOR_INVOKE_API_KEY, env.PIVOTA_BACKEND_AGENT_API_KEY, env.PIVOTA_AGENT_API_KEY,
+      env.AGENT_AUTH_EMERGENCY_API_KEY, env.AGENT_AUTH_EMERGENCY_FALLBACK_KEYS);
+    if (existing.includes(key)) return null;
+  }
   if (!/^[\x21-\x7e]+$/.test(key)) return null;
   if (slot !== null) {
     if (key === keyFor(null)) return null;
     for (const other of bindings.values()) {
+      if (!binding.isolated && other.isolated) continue;
       if (other.slot && other.slot !== slot && key === keyFor(other.slot)) return null;
     }
   }

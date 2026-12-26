@@ -342,8 +342,8 @@ async function resolveMcpOAuthIdentity(req) {
     // clients fall through to the ordinary commerce surface on rollback.
     const { reservedPilot, dedicatedPilot, purchaseBindings, purchaseClient } = require('./services/mcpPurchaseClients');
     const id = claims.client_id;
-    if (reservedPilot(id)) {
-      const binding = purchaseBindings().get(id);
+    const binding = purchaseBindings().get(id);
+    if (reservedPilot(id) || require('./services/isolatedUrlPilots').reservedAgent(binding?.agentId)) {
       const access = require('./services/mcpPlatformPolicy').access({ mode: 'oauth', claims });
       if (!dedicatedPilot(id) || !binding?.slot || !purchaseClient(id) ||
           process.env.MCP_PURCHASE_OAUTH_ENABLED !== '1' || doorPathFor(req) !== NATIVE_DOOR_PATH ||

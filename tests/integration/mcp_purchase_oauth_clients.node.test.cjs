@@ -15,6 +15,9 @@ const base = 'https://backend.example';
 const directKey = 'ak_' + 'a'.repeat(64);
 const directIssuer = 'https://idp.example';
 const partnerIssuer = 'https://partner.fixture.example';
+const isolatedIssuer = 'https://isolated.partner.example';
+const isolatedAgent = 'agent_url_d_0123456789abcdef';
+const gatewayProof = 'fixture.gateway.proof';
 const clients = ['chatgpt', 'grok', 'gemini', 'muse', 'claude', 'chance', 'copilot', 'perplexity', 'future'];
 const registry = JSON.stringify(clients.slice(1).map(id => ['mcpc_' + id, 'agent_' + id, id.toUpperCase()]));
 const config = {
@@ -66,7 +69,8 @@ test.before(async () => {
   Object.assign(process.env, config, {
     NODE_ENV: 'test', AGENT_CHECKOUT_STRICT: '1', AGENT_CHECKOUT_ALLOW_IN_MEMORY_STRICT: '1',
     AGENT_AUTH_INTROSPECT_INTERNAL_KEY: 'test-only',
-    PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'unused', CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789',
+    PIVOTA_API_BASE: base, PIVOTA_API_KEY: 'unused', PIVOTA_PURCHASE_OIDC_AUDIENCE: base,
+    CONFIRMATION_SECRET: 'strict-confirmation-secret-0123456789',
     PAYMENT_WEBHOOK_SECRET: 'strict-webhook-secret-0123456789',
     MCP_OAUTH_ENABLED: '1', MCP_OAUTH_RESOURCE: resource, MCP_OAUTH_AUTHORIZATION_SERVERS: issuer,
     MCP_OAUTH_ISSUERS_JSON: JSON.stringify([{ iss: issuer, jwks: { keys: [pub] }, algs: [pub.alg] }]),
@@ -81,10 +85,13 @@ test.before(async () => {
   });
   const purchases = base + '/agent/v2/commerce/purchases';
   test.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity' +
+        '?audience=' + encodeURIComponent(base) + '&format=full') return new Response(gatewayProof);
     if (String(url).endsWith('/agent/internal/identity-issuers')) return Response.json({ issuers: [
       { agent_id: 'agent_fed', iss: partnerIssuer, jwksUri: partnerIssuer + '/keys', aud: 'partner', algs: ['RS256'] },
+      { agent_id: isolatedAgent, iss: isolatedIssuer, jwksUri: isolatedIssuer + '/keys', aud: 'partner', algs: ['RS256'] },
     ] });
-    if (String(url) === partnerIssuer + '/keys') return Response.json({ keys: [pub] });
+    if ([partnerIssuer, isolatedIssuer].some(origin => String(url) === origin + '/keys')) return Response.json({ keys: [pub] });
     calls.push({ url, ...init });
     if (url === purchases + '/prepare' && JSON.parse(init.body).purpose === 'product_read') {
       const { merchant_domain, product_url, variant_id } = JSON.parse(init.body);
@@ -101,7 +108,8 @@ test.before(async () => {
         payment_token: 'private-token', rail_purchase_id: ap, next_action: { url: 'https://secret.example' } };
       return Response.json({ orders: [{ ...receipt, ...extra }], next_before: null, ...extra });
     }
-    if (refusal && (url === purchases || url === purchases + '/prepare')) {
+    if (refusal && (url === purchases || (!refusal.onlyCreate && url === purchases + '/prepare'))) {
+      if (refusal.transportError) throw new Error('fixture transport interrupted');
       return Response.json(refusal.body, { status: refusal.status });
     }
     if (url === purchases + '/prepare') return Response.json({
@@ -120,6 +128,9 @@ test.before(async () => {
       if (refusal) return Response.json(refusal.body, { status: refusal.status });
       return Response.json({ purchase_id: pp, rail_purchase_id: ap, rail: 'a2a', state: 'routing', rail_state: 'opened', poll_after_seconds: 5,
         detail: { id: ap }, delivery_details: 'added' });
+    }
+    if (purchaseView === false && url === purchases + '/' + pp) {
+      return Response.json({ error: 'purchase_not_found' }, { status: 404 });
     }
     if (purchaseView && (url === purchases + '/' + ap || url === purchases + '/' + pp)) return Response.json(purchaseView);
     if (url === purchases + '/' + ap || url === purchases + '/' + pp) return Response.json({
@@ -1521,4 +1532,411 @@ test('native pilot lifecycle supports the MCP SDK Streamable HTTP client on loop
   } finally {
     await client.close();
   }
+});
+
+// The isolated registry must never make a legacy agent subject to rollout
+// policy. Exercise both channels through the mounted route, with real signed
+// fixtures. Only introspection, metadata, backend results and the atomic
+// database admission are simulated. Every request is local to this process.
+const isolatedHost = 'agent_url_o_0123456789abcdef';
+const isolatedClient = 'mcpc_url_' + '7'.repeat(32);
+const isolatedKey = 'ak_live_' + '7'.repeat(64);
+const isolatedPartnerKey = 'ak_live_' + '8'.repeat(64);
+const isolatedRows = [
+  [isolatedHost, 'claude', 'url_pilot', 120, isolatedClient, 'NEW_HOST'],
+  [isolatedAgent, 'chance', 'url_partner', 90, null, null],
+];
+const onlyUrlTools = ['read_storefront_product', 'prepare_purchase', 'start_purchase', 'get_order'];
+const readOne = { product_url: item.product_url, market_country: 'US' };
+const isolatedBuyer = changes => sign('chance', {
+  iss: isolatedIssuer, aud: 'partner', acp_session_id: 'fixture-session', ...changes,
+});
+const isolatedOAuth = async changes => ({
+  Authorization: 'Bearer ' + await sign('claude', { client_id: isolatedClient, ...changes }),
+});
+const isolatedDirect = async changes => ({
+  'X-Agent-API-Key': isolatedPartnerKey, 'X-Agent-User-JWT': await isolatedBuyer(changes),
+});
+
+async function isolatedSetup(t) {
+  urlSetup(t);
+  const limits = require('../../src/guardrails/mcpCallerLimits');
+  limits.resetProcessCallerLimiterForTest({
+    autoSync: false, store: { ...limits.createMemoryCallerLimitStore(), kind: 'postgres' },
+  });
+  t.after(() => limits.resetProcessCallerLimiterForTest());
+  delete process.env.MCP_AGENT_ROLLOUT_JSON;
+  delete process.env.MCP_PURCHASE_CLIENTS_JSON;
+  delete process.env.MCP_PILOT_BUYERS_JSON;
+  const now = Math.floor(Date.now() / 1000);
+  const grant = (agent, iss, cid) => [require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(['url-buyer-v1', agent, iss, cid, 'same-buyer'])).digest('hex'), now - 60, now + 600, true];
+  Object.assign(process.env, {
+    MCP_URL_PILOT_REGISTRY_JSON: JSON.stringify(isolatedRows),
+    MCP_URL_PILOT_BUYERS_JSON: JSON.stringify([
+      grant(isolatedHost, issuer, isolatedClient), grant(isolatedAgent, isolatedIssuer, 'direct'),
+    ]),
+    MCP_PURCHASE_AGENT_KEY_NEW_HOST: isolatedKey, MCP_URL_PILOT_ATOMIC_ENABLED: '1',
+    MCP_CALLER_LIMITS_STORE: 'postgres', DATABASE_URL: 'postgresql://db.invalid/fixture',
+    MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({
+      ['oauth:' + issuer + '#' + isolatedClient]: { rpm: 120, concurrency: 3 },
+      ['agent:' + isolatedAgent]: { rpm: 90, concurrency: 2 },
+    }),
+  });
+  nock.disableNetConnect();
+  nock.enableNetConnect('127.0.0.1');
+  t.after(() => { nock.cleanAll(); nock.enableNetConnect(); });
+  const keyStatus = { active: true, source: 'url_pilot_key', checks: 0 };
+  for (const [key, agent] of [[isolatedPartnerKey, isolatedAgent], [isolatedKey, isolatedHost]]) {
+    nock(base).persist().matchHeader('X-Pivota-URL-Pilot-Version', value =>
+      process.env.MCP_URL_PILOT_REGISTRY_JSON === JSON.stringify(isolatedRows) ? value === '1' : value === undefined)
+      .post('/agent/internal/auth/introspect', body => body.api_key === key)
+      .reply(200, () => {
+        keyStatus.checks++;
+        return { valid: true, is_active: keyStatus.active, auth_source: keyStatus.source, agent_id: agent };
+      });
+  }
+  const quota = { requests: [], releases: [], blocked: null };
+  t.mock.method(require('../../src/guardrails/urlPilotReservations'), 'reserve', async input => {
+    const seq = quota.requests.push(input);
+    if (quota.blocked) return { allowed: false, reason: quota.blocked, retryAfterSec: 7 };
+    return { allowed: true, release: async () => { quota.releases.push(seq); return true; } };
+  });
+  return { host: await isolatedOAuth(), partner: await isolatedDirect(), quota, keyStatus };
+}
+
+async function isolatedRpc(headers, name, args, path = '/mcp') {
+  const res = await request(app).post(path).set('Host', 'commerce.example').set(headers)
+    .send({ jsonrpc: '2.0', method: name ? 'tools/call' : 'tools/list', id: 64,
+      params: name ? { name, arguments: args } : {} });
+  for (const credential of [isolatedKey, isolatedPartnerKey, gatewayProof,
+    headers.Authorization?.slice(7), headers['X-Agent-User-JWT']]) {
+    if (credential) assert.equal(res.text.includes(credential), false, 'must not reflect credentials');
+  }
+  return res;
+}
+async function isolatedNames(headers) {
+  const res = await isolatedRpc(headers);
+  assert.equal(res.status, 200);
+  return res.body.result.tools.map(t => t.name);
+}
+async function isolatedResult(headers, name, args) {
+  const res = await isolatedRpc(headers, name, args);
+  assert.equal(res.status, 200);
+  noCache(res);
+  assert.equal(!!res.body.result.isError, false);
+  return JSON.parse(res.body.result.content[0].text);
+}
+async function isolatedBlocked(headers, name, args, path) {
+  const previous = calls.length;
+  const res = await isolatedRpc(headers, name, args, path);
+  assert.equal(calls.length, previous);
+  if ([401, 403].includes(res.status)) return;
+  assert.equal(res.status, 200);
+  if (!name) assert.deepEqual(res.body.result.tools, []);
+  else assert.equal(res.body.result.isError, true);
+}
+
+test('isolated URL registrations bind a signed OAuth client and a federated partner to distinct quotas and credentials', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  for (const headers of [host, partner]) {
+    assert.deepEqual(await isolatedNames(headers), onlyUrlTools);
+    const before = calls.length;
+    const product = await isolatedResult(headers, 'read_storefront_product', readOne);
+    assert.equal(product.product.variant_id, item.variant_id);
+    const preview = await isolatedResult(headers, 'prepare_purchase', prepare);
+    assert.equal(preview.selection.unit_price_minor, formStart.expected_unit_price_minor);
+    assert.equal(preview.consent_version, formStart.consent_version);
+    assert.equal(preview.consent_mode, 'hosted');
+    assert.equal((await isolatedResult(headers, 'start_purchase', formStart)).order_id, pp);
+    const sent = calls.slice(before);
+    assert.deepEqual(sent.map(c => c.method), ['POST','POST','POST','GET']);
+    for (const c of sent) {
+      assert.equal(c.headers['X-API-Key'], headers === host ? isolatedKey : isolatedPartnerKey);
+      assert.equal(c.headers['X-Agent-User-JWT'], headers['X-Agent-User-JWT']);
+      assert.equal(c.headers['X-Pivota-Purchase-OAuth'], headers.Authorization?.slice(7));
+      assert.equal(c.headers['X-Pivota-Gateway-Identity'], gatewayProof);
+      assert.equal(c.headers.Authorization, undefined);
+      if (c.method === 'POST') {
+        assert.equal(c.headers['X-Pivota-AgenPaz-Policy'], 'guest-browser-v5');
+        assert.equal(JSON.parse(c.body).item_source, headers === host ? 'url_pilot' : 'url_partner');
+      }
+    }
+  }
+  assert.deepEqual(quota.requests.map(({agent,rpm,concurrency})=>[agent,rpm,concurrency]), [
+    ...Array(3).fill([isolatedHost,120,3]), ...Array(3).fill([isolatedAgent,90,2]),
+  ]);
+  assert.deepEqual(quota.releases, [1,2,3,4,5,6]);
+});
+
+test('isolated URL registrations leave the legacy ChatGPT and direct inventories, credentials and history unchanged', async t => {
+  const { quota } = await isolatedSetup(t);
+  const registered = process.env.MCP_URL_PILOT_REGISTRY_JSON;
+  const chat = { Authorization: 'Bearer ' + await sign('chatgpt') };
+  const jwt = await sign('direct', { iss:directIssuer, aud:'partner', acp_session_id:'old-session' });
+  const legacy = { 'X-Agent-API-Key': directKey, 'X-Agent-User-JWT': jwt };
+  delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
+  const original = await Promise.all([chat,legacy].map(isolatedNames));
+  assert.ok(original[1].includes('create_checkout_session'));
+  assert.ok(original.every(names => names.includes('search_catalog') && names.includes('start_purchase') &&
+    !names.includes('list_recent_orders')));
+  for (const value of [registered, '{', '[]']) {
+    process.env.MCP_URL_PILOT_REGISTRY_JSON = value;
+    assert.deepEqual(await Promise.all([chat,legacy].map(isolatedNames)), original);
+    for (const headers of [chat, legacy]) {
+      const count = calls.length;
+      const prepared = await isolatedRpc(headers, 'prepare_purchase', prepare);
+      assert.equal(JSON.parse(prepared.body.result.content[0].text).selection.unit_price_minor, 1234);
+      const result = await isolatedRpc(headers, 'start_purchase', formStart);
+      assert.equal(JSON.parse(result.body.result.content[0].text).order_id, pp);
+      const sent = calls.slice(count);
+      assert.deepEqual(sent.map(c=>c.method), ['POST','POST','GET']);
+      assert.ok(sent.every(c=>c.headers['X-API-Key'] === (headers === legacy ? directKey : config.MCP_PURCHASE_AGENT_KEY)));
+      assert.ok(sent.filter(c=>c.method==='POST').every(c=>JSON.parse(c.body).item_source==='cart_link'));
+    }
+  }
+  assert.equal(quota.requests.length, 0);
+});
+
+test('isolated URL buyer grant or quota withdrawal leaves only owner polling and blocks stale inventory', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  for (const headers of [host,partner]) assert.deepEqual(await isolatedNames(headers), onlyUrlTools);
+  for (const [flag,value] of [['MCP_URL_PILOT_BUYERS_JSON','[]'], ['MCP_URL_PILOT_ATOMIC_ENABLED','0'],
+    ['MCP_URL_PILOT_ATOMIC_ENABLED','true'], ['MCP_CALLER_LIMITS_OVERRIDES_JSON','{}'],
+    ['MCP_CALLER_LIMITS_STORE','local']]) {
+    const saved = process.env[flag];
+    process.env[flag] = value;
+    for (const headers of [host,partner]) {
+      assert.deepEqual(await isolatedNames(headers), ['get_order']);
+      await isolatedBlocked(headers,'read_storefront_product',readOne);
+      await isolatedBlocked(headers,'prepare_purchase',prepare);
+      await isolatedBlocked(headers,'start_purchase',formStart);
+      await isolatedBlocked(headers,'get_order',{ order_id:'rp_'+'3'.repeat(24) });
+      assert.equal((await isolatedResult(headers,'get_order',{order_id:pp})).order_id, pp);
+      assert.equal(calls.at(-1).method, 'GET');
+      assert.equal(calls.at(-1).headers['X-Pivota-Gateway-Identity'], gatewayProof);
+    }
+    process.env[flag] = saved;
+  }
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 10);
+});
+
+test('isolated URL registry removal, corruption or channel reassignment never restores ordinary commerce', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  for (const headers of [host,partner]) assert.deepEqual(await isolatedNames(headers), onlyUrlTools);
+  const [h,d] = isolatedRows;
+  for (const value of [undefined, '{', '[]', JSON.stringify([h,h,d,d]),
+    JSON.stringify([[h[0], h[1], d[2], 120, null, null], [d[0], d[1], h[2], 90, h[4], h[5]]])]) {
+    if (value === undefined) delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
+    else process.env.MCP_URL_PILOT_REGISTRY_JSON = value;
+    for (const headers of [host, partner]) {
+      await isolatedBlocked(headers);
+      await isolatedBlocked(headers, 'get_order', { order_id:pp });
+      await isolatedBlocked(headers, 'prepare_purchase', prepare);
+      await isolatedBlocked(headers, 'start_purchase', formStart);
+    }
+  }
+  // A stale global row must never convert a reserved identity into pilot_open.
+  delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
+  process.env.MCP_PURCHASE_CLIENTS_JSON = JSON.stringify([[isolatedClient, isolatedHost, 'NEW_HOST']]);
+  process.env.MCP_AGENT_ROLLOUT_JSON = JSON.stringify(isolatedRows.map(([agent, platform])=>[agent,platform,'pilot_open',60]));
+  for (const headers of [host,partner]) {
+    await isolatedBlocked(headers);
+    await isolatedBlocked(headers,'start_purchase',formStart);
+  }
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('isolated URL channels reject aliases, mixed credentials and old arguments before admission', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  for (const key of ['agent_user_ref','agentUserRef','user_ref','userRef']) {
+    const matching = await isolatedDirect({[key]:isolatedIssuer + ':same-buyer'});
+    assert.deepEqual(await isolatedNames(matching), onlyUrlTools);
+    const contradictory = await isolatedDirect({agent_user_ref:'same-buyer',[key]:'another-buyer'});
+    await isolatedBlocked(contradictory);
+    await isolatedBlocked(contradictory, 'get_order', {order_id:pp});
+  }
+  for (const headers of [
+    {'X-Agent-API-Key':isolatedPartnerKey}, {...partner,'X-Agent-API-Key':isolatedKey},
+    {...host,'X-Agent-User-JWT':partner['X-Agent-User-JWT']}, {...host,...partner},
+    {...partner,'X-Checkout-Token':'fixture-only'}, {...partner,'X-Buyer-Ref':'another-buyer'},
+    await isolatedDirect({iss:directIssuer}), await isolatedDirect({sub:isolatedIssuer+':same-buyer'}),
+    await isolatedOAuth({azp:'mcpc_chatgpt'}),await isolatedOAuth({scp:['pivota.checkout']}),
+    await isolatedOAuth({scope:'pivota.checkout pivota.discovery'}), await isolatedOAuth({sub:'mcpguest_sample'}),
+  ]) {
+    await isolatedBlocked(headers);
+    await isolatedBlocked(headers, 'prepare_purchase', prepare);
+  }
+  for (const headers of [host, partner]) {
+    for (const [name, args] of [
+      ['list_recent_orders', {}], ['create_checkout_session', {}], ['add_delivery_details',{order_id:pp}],
+      ['start_purchase',start], ['start_purchase',{...formStart,payment_preference:{rail:'a2a'}}],
+      ['prepare_purchase',{...prepare,market_country:'CA'}],
+    ]) await isolatedBlocked(headers, name, args);
+  }
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('isolated URL keys and bearer grants cannot negotiate another commerce route', async t => {
+  const { host, partner, quota, keyStatus } = await isolatedSetup(t);
+  Object.assign(process.env, {AGENT_CHECKOUT_UCP_TOOL_DOOR_ENABLED:'1',HOST_COMMERCE_MCP_ENABLED:'1'});
+  for (const path of ['/ucp/mcp','/UCP/MCP/','/commerce/mcp']) {
+    for (const headers of [host,partner]) {
+      // A 404 could conceal a dark route. These doors must actually refuse the request.
+      await isolatedBlocked(headers, undefined, undefined, path);
+    }
+  }
+  for (const path of ['/agent/shop/v1/invoke','/agent/creator/v1/invoke','/checkout/confirm','/photos/presign']) {
+    const before = keyStatus.checks;
+    await request(app).post(path).set(partner).send({operation:'unknown_fixture_operation'}).expect(403);
+    assert.equal(keyStatus.checks, before + 1, 'each route must receive a fresh positive key verdict');
+  }
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('isolated URL atomic refusals never reach a purchase client and cannot block receipt recovery', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  for (const headers of [host,partner]) {
+    for (const [name,args,reason,status] of [
+      ['read_storefront_product',readOne,'rate',429], ['prepare_purchase',prepare,'concurrency',429],
+      ['start_purchase',formStart,'unavailable',503],
+    ]) {
+      quota.blocked = reason;
+      const failure = await isolatedRpc(headers,name,args);
+      assert.equal(failure.status,status);
+      assert.ok(Number(failure.headers['retry-after']) > 0);
+      assert.equal(failure.body.id,64);
+      assert.equal(failure.body.error.data.reason,reason === 'unavailable' ? 'limit_unavailable' : reason);
+      assert.equal(failure.body.error.data.retry_after_s,Number(failure.headers['retry-after']));
+      noCache(failure);
+    }
+    assert.equal((await isolatedResult(headers,'get_order',{order_id:pp})).order_id,pp);
+  }
+  assert.deepEqual(calls.map(c=>c.method), ['GET','GET']);
+  assert.equal(quota.requests.length,6);
+  assert.deepEqual(quota.releases,[]);
+});
+
+test('isolated URL atomic reservations close on definitive refusal and survive ambiguous writes', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  refusal = {status:409,body:{error:'seller_excluded'}};
+  const definite = await isolatedRpc(host,'start_purchase',formStart);
+  assert.equal(definite.body.result.isError,true);
+  assert.deepEqual(quota.releases,[1]);
+  for (const uncertain of [{status:503,body:{error:'checkout_outcome_unknown'}},
+    {status:202,body:{unexpected:true}}, {transportError:true},
+    {status:409,body:{error:'proxy_conflict'}}, {status:429,body:{error:'proxy_throttled'}}]) {
+    refusal = uncertain;
+    const lost = await isolatedRpc(partner,'start_purchase',formStart);
+    assert.equal(lost.body.result.isError,true);
+    assert.equal(JSON.parse(lost.body.result.content[0].text).error.code,'CHECKOUT_OUTCOME_UNKNOWN');
+    assert.deepEqual(quota.releases,[1]);
+  }
+  assert.equal(quota.requests.length,6);
+  assert.deepEqual(calls.map(c=>c.method), Array(6).fill('POST'));
+});
+
+test('isolated URL partner rechecks the active key and its dedicated source before using a cached tool', async t => {
+  const { partner, keyStatus, quota } = await isolatedSetup(t);
+  assert.deepEqual(await isolatedNames(partner), onlyUrlTools);
+  assert.equal(keyStatus.checks, 1);
+  keyStatus.active = false;
+  await isolatedBlocked(partner, 'start_purchase', formStart);
+  assert.equal(keyStatus.checks, 2);
+  keyStatus.active = true;
+  keyStatus.source = 'api_keys';
+  await isolatedBlocked(partner, 'prepare_purchase', prepare);
+  assert.equal(keyStatus.checks, 3);
+  keyStatus.source = 'url_pilot_key';
+  delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
+  await isolatedBlocked(partner, 'get_order', {order_id: pp});
+  assert.equal(keyStatus.checks, 4);
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('isolated URL quota enforcement under observe needs explicit opt-in and never changes global mode', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  process.env.MCP_CALLER_LIMITS_MODE = 'observe';
+  delete process.env.MCP_URL_PILOT_LIMITS_ENFORCE;
+  for (const headers of [host,partner]) {
+    assert.deepEqual(await isolatedNames(headers), ['get_order']);
+    await isolatedBlocked(headers, 'prepare_purchase', prepare);
+  }
+  process.env.MCP_URL_PILOT_LIMITS_ENFORCE = '1';
+  for (const headers of [host,partner]) {
+    assert.deepEqual(await isolatedNames(headers), onlyUrlTools);
+    const preview = await isolatedResult(headers, 'prepare_purchase', prepare);
+    assert.equal(preview.selection.unit_price_minor, 1234);
+  }
+  assert.deepEqual(quota.releases,[1,2]);
+  assert.equal(process.env.MCP_CALLER_LIMITS_MODE,'observe');
+});
+
+test('isolated URL client collisions cannot displace a legacy supplemental client', async t => {
+  const { host, quota } = await isolatedSetup(t);
+  Object.assign(process.env, {
+    MCP_AGENT_ROLLOUT_JSON: config.MCP_AGENT_ROLLOUT_JSON,
+    MCP_PURCHASE_CLIENTS_JSON: registry,
+    MCP_PILOT_BUYERS_JSON: config.MCP_PILOT_BUYERS_JSON,
+  });
+  const legacy = { Authorization:'Bearer ' + await sign('gemini') };
+  const baseline = await isolatedNames(legacy);
+  assert.ok(baseline.includes('start_purchase'));
+  assert.deepEqual(await isolatedNames(host), onlyUrlTools);
+  for (const conflict of [
+    { MCP_PURCHASE_AGENT_KEY_NEW_HOST: 'invalid' },
+    { MCP_PURCHASE_AGENT_KEY_GEMINI: isolatedKey },
+    { MCP_URL_PILOT_REGISTRY_JSON: JSON.stringify([[...isolatedRows[0].slice(0,5),'GEMINI']]) },
+  ]) {
+    const saved = {...process.env};
+    Object.assign(process.env, conflict);
+    await isolatedBlocked(host);
+    await isolatedBlocked(host,'start_purchase',formStart);
+    assert.deepEqual(await isolatedNames(legacy), baseline);
+    const preview = await isolatedRpc(legacy, 'prepare_purchase', prepare);
+    assert.equal(JSON.parse(preview.body.result.content[0].text).selection.unit_price_minor, 1234);
+    assert.equal(calls.at(-1).headers['X-API-Key'], process.env.MCP_PURCHASE_AGENT_KEY_GEMINI);
+    process.env = saved;
+  }
+  assert.equal(calls.length, 3);
+  assert.equal(quota.requests.length, 0);
+});
+
+test('isolated URL overlapping host and partner calls retain only the unresolved reservation', async t => {
+  const { host, partner, quota } = await isolatedSetup(t);
+  refusal = { onlyCreate:true, status:503, body:{error:'checkout_outcome_unknown'} };
+  const [prepared, lost] = await Promise.all([
+    isolatedResult(host,'prepare_purchase',prepare),
+    isolatedRpc(partner,'start_purchase',formStart),
+  ]);
+  assert.equal(prepared.selection.unit_price_minor,1234);
+  assert.equal(JSON.parse(lost.body.result.content[0].text).error.code,'CHECKOUT_OUTCOME_UNKNOWN');
+  assert.equal(quota.requests.length,2);
+  assert.deepEqual(quota.releases.map(seq=>quota.requests[seq-1].agent),[isolatedHost]);
+  assert.equal(calls.length,2);
+  assert.equal(calls.find(c=>c.url.endsWith('/prepare')).headers['X-API-Key'],isolatedKey);
+  assert.equal(calls.find(c=>c.url.endsWith('/purchases')).headers['X-API-Key'],isolatedPartnerKey);
+});
+
+test('isolated URL polling after grant removal forwards only the current buyer and honors owner refusal', async t => {
+  const { quota } = await isolatedSetup(t);
+  delete process.env.MCP_URL_PILOT_BUYERS_JSON;
+  purchaseView = false;
+  for (const headers of [await isolatedOAuth({sub:'different-buyer'}),await isolatedDirect({sub:'different-buyer'})]) {
+    assert.deepEqual(await isolatedNames(headers), ['get_order']);
+    const response = await isolatedRpc(headers,'get_order',{order_id:pp});
+    assert.equal(response.body.result.isError,true);
+    assert.doesNotMatch(response.text,/agenpas_url|needs_payment_method/);
+    const forwarded = calls.at(-1).headers;
+    assert.equal(forwarded['X-Pivota-Purchase-OAuth'],headers.Authorization?.slice(7));
+    assert.equal(forwarded['X-Agent-User-JWT'],headers['X-Agent-User-JWT']);
+    assert.equal(forwarded['X-Pivota-Gateway-Identity'],gatewayProof);
+  }
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET']);
+  assert.equal(quota.requests.length,0);
 });
