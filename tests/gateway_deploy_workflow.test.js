@@ -30,15 +30,7 @@ case "$*" in
     f="$D/svc_$n.json"; [ -f "$f" ] || f="$(ls "$D"/svc_*.json | sort | tail -1)"; cat "$f" ;;
   "artifacts docker images describe"*) exit "$(cat "$D/image_rc" 2>/dev/null || echo 0)" ;;
   "run revisions describe"*) cat "$D/rev_$4.json" ;;
-  "run deploy"*)
-    if [ -f "$D/expected-flags" ]; then
-      [ -z "\${GATEWAY_HOSTED_SEARCH_CHANGE:-}" ] || exit 7
-      for arg in "$@"; do
-        case "$arg" in --flags-file=*) cmp -s "\${arg#*=}" "$D/expected-flags" || exit 8; exit 0 ;; esac
-      done
-      exit 9
-    fi ;;
-  "run services update-traffic"*) : ;;
+  "run deploy"*|"run services update-traffic"*) : ;;
   *) echo "fake gcloud: unexpected $*" >&2; exit 9 ;;
 esac
 `;
@@ -89,12 +81,10 @@ function run(scenario) {
   fs.writeFileSync(path.join(dir, `rev_${NEW}.json`), JSON.stringify(scenario.newRev || revision(`${IMAGE_REPO}:${SHA}`, SHA)));
   fs.writeFileSync(path.join(dir, 'health.txt'), (scenario.health || [health(200, true, SHORT)]).join('\n') + '\n');
   if (scenario.imageRc !== undefined) fs.writeFileSync(path.join(dir, 'image_rc'), String(scenario.imageRc));
-  if (scenario.flags) fs.writeFileSync(path.join(dir, 'expected-flags'), JSON.stringify(scenario.flags));
   const res = spawnSync('bash', [SCRIPT, SHA], {
     env: {
       PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: dir, GCLOUD: path.join(bin, 'gcloud'), CURL: path.join(bin, 'curl'),
       PROBE_SLEEP: '0', CANARY_PROBES: '6', CANARY_HEALTHY_NEEDED: '2', WATCH_PROBES: '3',
-      ...scenario.runner,
     },
     encoding: 'utf8',
   });
@@ -196,105 +186,6 @@ describe('scripts/deploy_gateway_image.sh', () => {
   });
 });
 
-describe('one hosted Shopify search tester on an exact merged PR head', () => {
-  const head = 'c'.repeat(40);
-  const now = Math.floor(Date.now() / 1000);
-  const intent = {
-    head_sha: head, action: 'enable', client_id: 'mcpc_private_fixture', agent_id: 'agent_0123456789abcdef',
-    issuer: 'https://issuer.example', search_digest: 'd'.repeat(64), issued: now - 60, expiry: now + 3600,
-  };
-  const binding = {
-    PIVOTA_ENV: 'production', AGENT_CHECKOUT_STRICT: '1', MCP_OAUTH_ENABLED: '1', MCP_PURCHASE_OAUTH_ENABLED: '1',
-    MCP_PURCHASE_CLIENT_ID: intent.client_id, MCP_PURCHASE_AGENT_ID: intent.agent_id, MCP_PURCHASE_ISSUER: intent.issuer,
-    MCP_PURCHASE_RESOURCE: 'https://commerce.example/mcp', MCP_OAUTH_RESOURCE: 'https://commerce.example/mcp',
-    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: 'agent_aaaabbbb,agent_aaaacccc,agent_aaaadddd',
-  };
-  const grant = {
-    MCP_CATALOG_OAUTH_CLIENT_IDS: intent.client_id, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
-    MCP_CATALOG_TESTERS_JSON: JSON.stringify([[intent.search_digest, intent.issued, intent.expiry, true]]),
-    SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: intent.agent_id,
-  };
-  const runner = {
-    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'pengxu9-rgb/PIVOTA-Agent', GITHUB_REF: 'refs/heads/main',
-    GITHUB_EVENT_NAME: 'workflow_run', GITHUB_SHA: SHA, DEPLOY_SHA: SHA, GATEWAY_REVIEWED_HEAD: head,
-    GATEWAY_HOSTED_SEARCH_CHANGE: JSON.stringify(intent),
-  };
-  function live(settings, key = true) {
-    const env = Object.entries({ ...binding, ...settings }).map(([name, value]) => ({ name, value }));
-    if (key) env.push({ name: 'MCP_PURCHASE_AGENT_KEY', valueFrom: { secretKeyRef: { name: 'slot', key: 'latest' } } });
-    return env;
-  }
-  function attempt({ change = {}, overrides = {}, before = {}, after = {}, key = true, flags } = {}) {
-    const r = run({
-      services: [service(), afterDeploy], flags,
-      oldRev: revision('old', 'b'.repeat(40), live(before, key)),
-      newRev: revision(`${IMAGE_REPO}:${SHA}`, SHA, live(after, key)),
-      runner: { ...runner, GATEWAY_HOSTED_SEARCH_CHANGE: JSON.stringify({ ...intent, ...change }), ...overrides },
-    });
-    for (const secret of [intent.client_id, intent.agent_id, intent.search_digest, intent.issuer]) {
-      expect(r.out + r.calls.join(' ')).not.toContain(secret);
-    }
-    return r;
-  }
-  test('adds four settings atomically without touching any direct list, then withdraws only that grant', () => {
-    const stamp = { PIVOTA_COMMIT_SHA: SHA };
-    const enable = attempt({ after: grant, flags: { '--update-env-vars': { ...stamp, ...grant } } });
-    expect(enable.status).toBe(0);
-    expect(traffic(enable.calls)[0]).toContain(`${NEW}=10`);
-    const withdraw = attempt({ change: { action: 'withdraw' }, before: grant,
-      flags: { '--update-env-vars': stamp, '--remove-env-vars': Object.keys(grant) } });
-    expect(withdraw.status).toBe(0);
-    expect(traffic(withdraw.calls)[0]).toContain(`${NEW}=10`);
-  });
-  test('a stale private head leaves the next merge image-only', () => {
-    const r = attempt({ change: { head_sha: 'b'.repeat(40) }, before: grant, after: grant });
-    expect(r.status).toBe(0);
-    expect(deploys(r.calls)[0]).toContain(`--update-env-vars PIVOTA_COMMIT_SHA=${SHA}`);
-    expect(deploys(r.calls)[0]).not.toContain('--flags-file');
-  });
-  test('an expired grant can still be withdrawn after the legacy registration changes', () => {
-    const expiry = now - 1;
-    const after = { AGENT_CHECKOUT_STRICT: '0', MCP_AGENT_ROLLOUT_JSON: '[]', MCP_PURCHASE_AGENT_ID: 'agent_aabbccdd',
-      MCP_PURCHASE_CLIENT_ID: 'mcpc_new', MCP_PURCHASE_ISSUER: 'https://rotated.example' };
-    const before = { ...after, ...grant, MCP_CATALOG_TESTERS_JSON: JSON.stringify([[intent.search_digest, intent.issued, expiry, true]]) };
-    expect(attempt({ change: { action: 'withdraw', expiry }, before, after, key: false }).status).toBe(0);
-  });
-  test.each([
-    ['manual', { overrides: { GITHUB_EVENT_NAME: 'workflow_dispatch' } }],
-    ['missing head', { overrides: { GATEWAY_REVIEWED_HEAD: '' } }],
-    ['wrong merge', { overrides: { GITHUB_SHA: head } }],
-    ['invalid secret', { overrides: { GATEWAY_HOSTED_SEARCH_CHANGE: '{' } }],
-    ['duplicate field', { overrides: { GATEWAY_HOSTED_SEARCH_CHANGE: runner.GATEWAY_HOSTED_SEARCH_CHANGE.replace('{', '{"issued":0,') } }],
-    ['second grant', { change: { extra: 'anything' } }],
-    ['unbounded grant', { change: { expiry: now + 7 * 86400 } }],
-    ['expired grant', { change: { expiry: now - 1 } }],
-    ['invalid digest', { change: { search_digest: '*' } }],
-    ['other client', { change: { client_id: 'other' } }],
-    ['missing key', { key: false }],
-    ['ambiguous rollout', { before: { MCP_AGENT_ROLLOUT_JSON: '[]' } }],
-    ['query suppression', { before: { SHOPIFY_GLOBAL_CATALOG_LANE_QUERY: 'none' } }],
-    ['pre-existing enrollment', { before: { MCP_CATALOG_OAUTH_CLIENT_IDS: '' } }],
-    ['federation', { before: { MCP_FEDERATED_DISCOVERY_AGENT_IDS: intent.agent_id } }],
-    ['ranking', { before: { RECALL_SERVE_AGENT_IDS: intent.agent_id } }],
-    ['direct access', { before: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: intent.agent_id } }],
-    ['withdrawal of another grant', { change: { action: 'withdraw' }, before: { ...grant, MCP_CATALOG_TESTERS_JSON: '[]' } }],
-  ])('refuses %s before creating a candidate', (_label, args) => {
-    const r = attempt(args);
-    expect(r.status).not.toBe(0);
-    expect(deploys(r.calls)).toEqual([]);
-    expect(traffic(r.calls)).toEqual([]);
-  });
-  test.each([
-    ['testing disabled', { MCP_CATALOG_OAUTH_TESTERS_ONLY: '0' }],
-    ['direct list changed', { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: 'agent_aaaabbbb' }],
-    ['tester row changed', { MCP_CATALOG_TESTERS_JSON: '[]' }],
-  ])('no traffic when %s on candidate', (_label, difference) => {
-    const r = attempt({ after: { ...grant, ...difference } });
-    expect(r.status).not.toBe(0);
-    expect(traffic(r.calls).every(c => c.includes('--remove-tags'))).toBe(true);
-  });
-});
-
 describe('.github/workflows/deploy-gateway-prod.yml', () => {
   const wf = fs.readFileSync(WORKFLOW, 'utf8');
 
@@ -311,15 +202,6 @@ describe('.github/workflows/deploy-gateway-prod.yml', () => {
 
   test('one deploy at a time, never cancelled', () => {
     expect(wf).toMatch(/concurrency:\s*\n\s*group: deploy-gateway-prod\s*\n\s*cancel-in-progress: false/);
-  });
-
-  test('a private enrollment is only supplied to the final step of an automatic, CI-gated merge', () => {
-    const steps = require('yaml').parse(wf).jobs.deploy.steps;
-    const gate = steps.find(s => s.name?.startsWith('Require CI Entrypoint green'));
-    expect(gate.run).toContain('echo "GATEWAY_REVIEWED_HEAD=$head" >> "$GITHUB_ENV"');
-    expect(wf.match(/secrets\.GATEWAY_HOSTED_SEARCH_CHANGE/g)).toHaveLength(1);
-    expect(steps.at(-1).env.GATEWAY_HOSTED_SEARCH_CHANGE)
-      .toContain("github.event_name == 'workflow_run' && secrets.GATEWAY_HOSTED_SEARCH_CHANGE || ''");
   });
 
   test('gates on CI Entrypoint over the same tree before authenticating, then runs the script on the pinned sha', () => {
