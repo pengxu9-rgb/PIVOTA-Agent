@@ -34057,6 +34057,10 @@ let commerceKernelErrorsPromise = null;
 // `_upstream`, so its dispatcher applies the same normalizer explicitly. Memoized ESM import only.
 let commerceKernelUpstreamAdapterPromise = null;
 
+// Bind the upstream's explicit code to this exact error. The general parser can also derive a code
+// from message text or a nested detail. Neither is proof of a failed primary search.
+const primaryRecallFailures = new WeakSet();
+
 async function throwCommerceKernelUpstreamError(operation, err) {
   const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
   if ((operation === 'find_products_multi' || operation === 'find_products') &&
@@ -34072,7 +34076,7 @@ async function throwCommerceKernelUpstreamError(operation, err) {
   // A named refusal with a curated message for the caller (a refused buyer context): the transport facts below are
   // kept beside it unchanged, so the quote-claim rule (safety-kernel/src/upstreamRefusal.js) reads the same answer.
   const curated = curatedUpstreamRefusal({ operation, upstreamCode, status, upstreamDetail });
-  throw new PivotaCommerceError(kernelCode, {
+  const failure = new PivotaCommerceError(kernelCode, {
     ...(curated || {}),
     operation,
     upstream_status: status,
@@ -34084,6 +34088,11 @@ async function throwCommerceKernelUpstreamError(operation, err) {
     // caller: toToolError emits only allowlisted detail reasons. Present only when true.
     ...(isCommerceKernelUpstreamTimeout(err) ? { upstream_timeout: true } : {}),
   });
+  if (operation === 'find_products_multi' && status === 503 && kernelCode === 'MERCHANT_UNAVAILABLE' &&
+      upstreamCode === 'BEAUTY_PRIMARY_RECALL_FAILED' && err.response.data?.error?.code === upstreamCode) {
+    primaryRecallFailures.add(failure);
+  }
+  throw failure;
 }
 
 // FIX_PLAN O-04: one warn line per backend refusal of the partner assertion, so a signing fault between the
@@ -35320,7 +35329,7 @@ async function getCommerceRemoteMcpAdapter() {
       // default empty, read per call; mcp-server/src/globalCatalogServeDoor.js). Empty, or any agent not on the list,
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
       // observes the door's own answer, never the catalog items (shopify_catalog_results).
-      const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+      const { globalCatalogServeSurface, hostedTesterListed } = await import('../mcp-server/src/globalCatalogServeDoor.js');
       // OUTSIDE EVEN THAT: the lean `pivota.search_results.v1` answer for LISTED agents (RECALL_SERVE_AGENT_IDS, default
       // empty, read per call; mcp-server/src/recallServeDoor.js). Empty, or any agent not on it, or any tool but
       // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
@@ -35339,6 +35348,14 @@ async function getCommerceRemoteMcpAdapter() {
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       })), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
+        // Evaluate after all search and fallback decisions, in the current request's OAuth context.
+        isHostedRecallFailure(error) {
+          if (!primaryRecallFailures.has(error)) return false;
+          const ctx = getInvokeAuthContext();
+          return ctx?.auth_mode === 'mcp_oauth' && !ctx.agent_id && !ctx.auth_degraded && !ctx.auth_replayed &&
+            !ctx.ambiguous_credentials && !ctx.synthetic && !isSyntheticCall() &&
+            hostedTesterListed(process.env, mcpPurchaseIdentity.activeCatalogTesterId());
+        },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
             throw new Error('MCP channel authentication is required.');
