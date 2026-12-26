@@ -34842,6 +34842,8 @@ function globalCatalogServeOptions(dialect) {
     invokeContext: getCatalogInvokeContext,
     search: globalCatalogServeSearch,
     queryWithheld: () => shopifyQueriesWithheld(),
+    // No additional background provider read for a Singapore alternatives request.
+    shadowOff: () => (process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() === 'off',
   };
 }
 

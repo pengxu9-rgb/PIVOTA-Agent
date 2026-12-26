@@ -87,7 +87,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -99,6 +99,10 @@ export function createHostShopifyCatalogClient({
       headers.authorization = "Bearer " + token;
     }
     const filters = { ships_to: { country: market } };
+    if (sgAlternatives === true) {
+      if (name !== "search_catalog" || market !== "SG" || currency !== "SGD" || strictDiscovery || sellerHost || price) badArgument();
+      filters.ships_from = [{ country: "SG" }];
+    }
     if (name !== "search_catalog") filters.available = false;
     if (sellerHost) filters.shops = [sellerHost];
     // { min?, max? } in minor units of `currency`. The caller still checks each option: the catalog converts currencies.

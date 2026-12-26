@@ -15,7 +15,9 @@ const misses = new Set(["NOT_FOUND", "PRODUCT_NOT_FOUND", "CATALOG_NOT_FOUND", "
 const failures = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_SEARCH_TIMEOUT",
   "CATALOG_BUSY", "MARKET_NOT_SUPPORTED", "market_not_supported", ...misses]);
 
-export function primaryAllowsSupplement(value) {
+export function primaryAllowsSupplement(value, { requireCompleteRead = false } = {}) {
+  if (requireCompleteRead && (discovery.seedStatus(value?.metadata) ||
+      primaryFields(value).some(f => f?.partial === true || f?.primary_recall_degraded === true))) return false;
   // A copied UCP envelope loses the private veto along with the original
   // policy inputs. Require a positive, request-local projection instead.
   if (value?.ucp && !admittedProjections.has(value)) return false;

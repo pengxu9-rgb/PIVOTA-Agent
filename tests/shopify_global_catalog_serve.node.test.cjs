@@ -732,6 +732,15 @@ test('guard: no catalog item, from the real client through the real view, carrie
 test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
+  // Audit the typed validation error and both leaf modules separately.
+  assert.deepEqual(specs.filter(s => s === './toolValidationError.js'), ['./toolValidationError.js']);
+  specs.splice(specs.indexOf('./toolValidationError.js'), 1);
+  const validation = fs.readFileSync(path.join(ROOT, 'mcp-server/src/toolValidationError.js'), 'utf8');
+  const leaves = ['../../src/services/marketNotSupported.js', '../../src/services/storefrontRefusal.js'];
+  assert.deepEqual([...validation.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), leaves);
+  const deps = leaves.map(s => fs.readFileSync(path.join(ROOT, 'mcp-server/src', s), 'utf8')).join('\n');
+  assert.doesNotMatch(deps, /\b(?:require\(|import\s|import\()/);
+  assert.doesNotMatch(validation + deps, /\b(?:node:|fetch\(|axios|query\(|writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex)/i);
   // The shared marked-price parser prevents budgeted requests from leaving
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.

@@ -36,6 +36,7 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   };
   for (const setting of ['PUBLIC_READ_MCP_ENABLED', 'RECALL_SERVE_AGENT_IDS', 'MCP_CATALOG_OAUTH_CLIENT_IDS',
     'MCP_FEDERATED_DISCOVERY_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS',
+    'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_ALTERNATIVES_AGENT_ID',
     'MCP_CATALOG_OAUTH_TESTERS_ONLY', 'MCP_CATALOG_TESTERS_JSON', 'MCP_PILOT_BUYERS_JSON', 'MCP_PURCHASE_CLIENT_ID', 'MCP_PURCHASE_AGENT_ID', 'MCP_PURCHASE_AGENT_KEY', 'SHOPIFY_GLOBAL_CATALOG_LANE', 'SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH']) {
     delete process.env[setting];
   }
@@ -52,13 +53,15 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
   let beforeReturn;
   resetDefaultGlobalCatalogServe();
   defaultGlobalCatalogServe({
+    shadowOff: () => true,
     async search(args) {
       calls.push(args);
       beforeReturn?.();
-      return [{ id: 'gid://shopify/p/example', title: 'Catalog item', variants: [{
+      const singapore = args.market === 'SG';
+      return [{ id: 'gid://shopify/p/example', title: singapore ? args.query : 'Catalog item', variants: [{
         id: 'gid://shopify/ProductVariant/42?shcgid=fixture&shclid=click',
         url: 'https://store.example/products/tray', seller: { domain: 'store.example' },
-        title: 'Tray', price: { amount: 2500, currency: 'USD' }, availability: { available: true },
+        title: 'Tray', price: { amount: 2500, currency: singapore ? 'SGD' : 'USD' }, availability: { available: true },
       }] }];
     },
   });
@@ -73,10 +76,10 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     client_id: client, scope: 'pivota.discovery', token_type: 'access' })
     .setProtectedHeader({ alg: jwk.alg, kid: jwk.kid }).setIssuedAt().setNotBefore('0s')
     .setExpirationTime('5m').sign(privateKey);
-  async function checkSearchListing(expected) {
+  async function checkSearchListing(expected, bearer = token) {
     const before = calls.length;
     const response = await requestTo(server).post('/mcp').set('Host', 'commerce.example')
-      .set('Authorization', 'Bearer ' + token).send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }).expect(200);
+      .set('Authorization', 'Bearer ' + bearer).send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }).expect(200);
     const tools = response.body.result.tools;
     const search = tools.find(tool => tool.name === 'search_catalog');
     assert.equal(search.description.includes('shopify_catalog_results'), expected,
@@ -85,6 +88,7 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     assert.ok(!tools.some(tool => ['start_purchase', 'prepare_purchase', 'list_recent_orders'].includes(tool.name)));
     assert.equal(calls.length, before, 'listing never calls a catalog provider');
     assert.equal(identity.catalogAgentId(), null);
+    return search.inputSchema;
   }
   async function search(expected) {
     await checkSearchListing(expected && !!process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS);
@@ -186,6 +190,75 @@ test('Shopify Global Catalog requires both a listed agent and explicit hosted OA
     client_id: client, scope: 'pivota.discovery', token_type: 'access' })
     .setProtectedHeader({ alg: jwk.alg, kid: jwk.kid }).setIssuedAt().setNotBefore('0s')
     .setExpirationTime('5m').sign(privateKey);
+  await t.test('Singapore alternatives are optional and visible only to the granted hosted account', async t => {
+    const flag = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_ALTERNATIVES_AGENT_ID';
+    const field = 'shopify_sg_alternatives';
+    t.after(() => { delete process.env[flag]; });
+    assert.equal((await checkSearchListing(true)).properties[field], undefined);
+    process.env[flag] = 'agent_1123456789abcdef';
+    assert.equal((await checkSearchListing(true)).properties[field], undefined);
+    process.env[flag] = agent;
+    const listed = await checkSearchListing(true);
+    assert.equal(listed.properties[field]?.type, 'boolean');
+    assert.deepEqual(listed.properties[field].enum, [true]);
+    assert.ok(!listed.required?.includes(field));
+    assert.equal((await checkSearchListing(false, second)).properties[field], undefined);
+
+    const ask = async (bearer, args) => {
+      const response = await requestTo(server).post('/mcp').set('Host', 'commerce.example')
+        .set('Authorization', 'Bearer ' + bearer).send({ jsonrpc: '2.0', id: 6, method: 'tools/call',
+          params: { name: 'search_catalog', arguments: args } }).expect(200);
+      return response.body.result;
+    };
+    const optedIn = { query: 'silicone ice cube tray', market: 'SG', [field]: true };
+    const before = calls.length;
+    const requests = [];
+    const sgPrimary = nock(invoke).post('/agent/shop/v1/invoke')
+      .matchHeader('x-api-key', 'catalog-service-fixture').twice().reply(200, (_uri, body) => {
+        requests.push(body);
+        return { success: true, status: 'success', products: [], total: 0 };
+      });
+    for (const [bearer, args] of [
+      [second, optedIn], [token, { ...optedIn, [field]: 'true' }],
+      [token, { ...optedIn, [field]: false }], [token, { ...optedIn, market: 'US' }],
+    ]) {
+      const rejected = await ask(bearer, args);
+      assert.equal(rejected.isError, true);
+      assert.equal(JSON.parse(rejected.content[0].text).error.code, 'INVALID_ARGUMENTS');
+    }
+    assert.equal(calls.length, before, 'rejected requests never reach Shopify');
+    assert.equal(requests.length, 0, 'rejected requests never reach primary search');
+
+    const ordinary = { query: 'wooden serving tray', market: 'SG' };
+    const notes = [];
+    for (const [index, args] of [optedIn, ordinary].entries()) {
+      const result = await ask(token, args);
+      assert.notEqual(result.isError, true);
+      assert.equal(calls.length, before + index + 1);
+      const call = calls[before + index];
+      assert.deepEqual([call.query, call.market, call.currency], [args.query, 'SG', 'SGD']);
+      assert.equal(call.sgAlternatives, index === 0 ? true : undefined);
+      assert.equal(requests[index].operation, 'find_products_multi');
+      assert.deepEqual(requests[index].payload.search, { query: args.query, market: 'SG' });
+      assert.doesNotMatch(JSON.stringify(requests[index]), /shopify_sg_alternatives|sgAlternatives/);
+      const value = JSON.parse(result.content[0].text);
+      assert.deepEqual(value.products, []);
+      assert.equal(value.shopify_catalog_results.length, 1);
+      const [item] = value.shopify_catalog_results;
+      assert.equal(item.source, 'shopify_global_catalog');
+      assert.equal(item.title, args.query);
+      assert.deepEqual(item.catalog_variants[0].catalog_list_price, { amount_minor: 2500, currency: 'SGD' });
+      notes.push(value.shopify_catalog_note);
+    }
+    assert.match(notes[0], /Singapore merchant-origin filter/i);
+    assert.match(notes[0], /shipping origin is unverified/i);
+    assert.match(notes[0], /SGD price/);
+    assert.match(notes[1], /not a quote/);
+    assert.doesNotMatch(notes[1], /Singapore|\bSG\b|alternative/i);
+    sgPrimary.done();
+    delete process.env[flag];
+    assert.equal((await checkSearchListing(true)).properties[field], undefined);
+  });
   const empty = nock(invoke).persist().post('/agent/shop/v1/invoke')
     .reply(200, { success: true, status: 'success', products: [], total: 0 });
   const run = async bearer => {
