@@ -736,9 +736,14 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
-    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
+    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedCatalogRelevance.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
-  const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
+  const comparison = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCatalogRelevance.js'), 'utf8');
+  assert.match(comparison, /^import subject from "\.\.\/\.\.\/src\/services\/catalogSubject\.js";/m);
+  assert.doesNotMatch(comparison.replace(/^import subject .+$/m, '') + fs.readFileSync(path.join(ROOT, 'src/services/catalogSubject.js'), 'utf8'),
+    /\b(?:require\(|import\s|import\()/);
+  const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js',
+    'mcp-server/src/hostedCatalogRelevance.js', 'src/services/catalogSubject.js']
     .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');

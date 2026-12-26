@@ -1,4 +1,4 @@
-import { incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
+import { countIncompleteCatalog, incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
 
@@ -141,21 +141,35 @@ export function createHostShopifyCatalogClient({
       const result = [];
       // Product pagination says nothing about sibling coverage.
       const incomplete = new Set(), seenProducts = new Set();
+      const count = (cause, n) => {
+        if (name === "search_catalog") countIncompleteCatalog(result, cause, n);
+      };
+      const mark = (id, cause, n) => {
+        incomplete.add(id);
+        count(cause, n);
+      };
       for (const p of products) {
-        if (typeof p?.id !== "string" || !GID.test(p.id)) continue;
+        if (typeof p?.id !== "string" || !GID.test(p.id)) { count("invalid_product_ids"); continue; }
         // Check repeated identities before filtering malformed siblings.
-        if (seenProducts.has(p.id)) incomplete.add(p.id);
+        if (seenProducts.has(p.id)) mark(p.id, "duplicate_product_ids");
         seenProducts.add(p.id);
-        if (!Array.isArray(p.variants)) { incomplete.add(p.id); continue; }
-        if (strict && p.variants.length > 100) continue;
+        if (!Array.isArray(p.variants)) { mark(p.id, "missing_variants"); continue; }
+        if (!p.variants.length) count("missing_variants");
+        if (p.variants.length > 100) {
+          count("variant_limit");
+          if (strict) continue;
+          incomplete.add(p.id);
+        }
         // Compatibility results may still list options, but a lossy
         // normalization must never turn one into an exact selection.
-        if (!strict && check && p.variants.some(v => !check(v, currency))) incomplete.add(p.id);
+        if (!strict && check && p.variants.some(v => !check(v, currency))) mark(p.id, "variant_validation");
         const variants = p.variants.map(v => strict && !check(v, currency)
           ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
-        if (p.variants.length !== variants.length || p.variants.length > 100 ||
-            p.variants_page_info?.has_next_page === true ||
-            p.variants_page_info?.next_cursor || (p.variant_count != null && p.variant_count !== p.variants.length)) incomplete.add(p.id);
+        if (p.variants.length !== variants.length) mark(p.id, "dropped_variants", p.variants.length - variants.length);
+        const page = p.variants_page_info;
+        const hasNext = page?.has_next_page === true || page?.next_cursor;
+        if (hasNext) mark(p.id, "variant_pagination");
+        if (p.variant_count != null && p.variant_count !== p.variants.length) mark(p.id, "variant_count_mismatch");
         if (!variants.length) continue;
         const picture = includePicture ? pictureOf(p) : null;
         const normalized = {
@@ -171,11 +185,16 @@ export function createHostShopifyCatalogClient({
         };
         if (check && observeProduct(normalized, p, {
           source: "shopify_global_catalog", market, currency,
-        }) === "partial") incomplete.add(p.id);
+        }) === "partial") {
+          mark(p.id, "partial_evidence");
+          // A previous page is only a signal when coverage was actually checked.
+          if (!hasNext && (page?.has_previous_page === true || page?.previous_cursor)) count("variant_pagination");
+        }
         result.push(normalized);
       }
       if (strict && products.length && !result.length) throw unavailable();
       if (name === "search_catalog" && (incomplete.size || products.length !== result.length)) {
+        count("dropped_products", products.length - result.length);
         for (const product of result) {
           if (incomplete.has(product.id)) Object.defineProperty(product, incompleteCatalog, { value: true });
         }
