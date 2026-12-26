@@ -17,7 +17,8 @@ const query = async () => {
   return { rows: [] };
 };
 Object.assign(require('../src/db'), { query, queryWithBudget: query, withClient: undefined });
-require('../src/services/canonicalCatalogSearch').fetchCanonicalChainRows = async () => [{
+let emptyCanonical = false;
+require('../src/services/canonicalCatalogSearch').fetchCanonicalChainRows = async () => emptyCanonical ? [] : [{
   product_title: 'Repair Shampoo', source_product_id: 'fixture-private-product',
   product_key: 'fixture-private-key', merchant_id: 'fixture-private-store',
   category_path: 'beauty/haircare/shampoo', currency: 'USD', price: 22,
@@ -96,4 +97,33 @@ test('beauty processing records bounded numbers only and leaves partial and fail
   assert.equal(failed.beauty_processing.seed_timeouts, 3);
   assert.equal(failed.beauty_processing.read_failures, 1);
   assert.ok(Number.isInteger(failed.beauty_processing.reads_ms));
+});
+
+test('a partial seed timeout and zero candidates preserve the primary error and identify the timed out operation', async t => {
+  process.env.DATABASE_URL = 'postgres://fixture.invalid';
+  emptyCanonical = true;
+  t.after(() => {
+    delete process.env.DATABASE_URL;
+    emptyCanonical = false;
+    failures.length = 0;
+  });
+  const search = { query: 'unscented deodorant stick', in_stock_only: true, market: 'US', page_size: 5 };
+  for (const [code, expected] of [
+    ['DB_BUDGET_ACQUIRE_TIMEOUT', [1, 0, 0]],
+    ['DB_BUDGET_QUERY_TIMEOUT', [0, 1, 0]],
+    ['57014', [0, 0, 1]],
+  ]) {
+    const stages = [];
+    failures.push(code, null, null);
+    await assert.rejects(context.run(stages, () => d.searchBeautyExternalSeedProductsMainline({ search })),
+      { code: '57014', message: 'beauty_primary_recall_timed_out_with_no_rows' });
+    assert.equal(stages.recall.seed_partial, true);
+    assert.equal(stages.recall.canonical_timeout, false);
+    const costs = stages.beauty_processing;
+    assert.equal(costs.candidates, 0);
+    assert.equal(costs.seed_scopes, 3);
+    assert.equal(costs.seed_timeouts, 1);
+    assert.deepEqual([costs.seed_acquire_timeouts, costs.seed_query_timeouts, costs.seed_cancellations], expected);
+    assert.doesNotMatch(JSON.stringify(costs), /fixture|deodorant|unscented/i);
+  }
 });

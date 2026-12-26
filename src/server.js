@@ -25080,9 +25080,8 @@ async function searchBeautyExternalSeedProductsMainline({
   };
   checkpoint('page_ms');
   try {
-    return await maybeOverlayLiveSearchPrice(response, search, {
-      intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata),
-    });
+    return await maybeOverlayLiveSearchPrice(response, search,
+      { intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata) });
   } finally {
     checkpoint('price_ms');
   }
