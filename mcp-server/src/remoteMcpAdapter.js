@@ -98,7 +98,7 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
         const marked = (result) => (inSandbox ? sandbox.markSandboxToolResult(result) : result);
         try {
           const value = await surface.callTool(...callArgs);
-          noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value) }));
+          noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value, params.name) }));
           return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
         } catch (error) {
           const formatted = toToolError(error);

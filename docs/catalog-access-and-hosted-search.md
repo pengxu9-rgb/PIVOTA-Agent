@@ -12,6 +12,10 @@ Hosted search is opt-in. Leaving `MCP_CATALOG_OAUTH_CLIENT_IDS` unset disables t
 
 An enrolled client admits everybody signed in to it. To begin with named testers, set `MCP_CATALOG_OAUTH_TESTERS_ONLY=1` **before** the client list. While it holds any value but empty or `0`, a person also needs a current grant for that agent in `MCP_CATALOG_TESTERS_JSON`. Its rows are `[digest, issued, expiry, true]`, with the digest of a purchase-pilot grant except for the prefix `search-v1`, and last at most 30 days. A missing, expired or unreadable grant means the ordinary answer. A search grant permits no purchase, and a purchase or reviewer grant permits no search. Remove the setting to admit everybody. The offline check reports it as `testers_only`.
 
+### A single hosted Shopify tester
+
+Use `SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS` for an OAuth-only trial. It requires `MCP_CATALOG_OAUTH_TESTERS_ONLY=1`, the exact enrolled native client and a current search grant. The gateway checks the grant again before it returns results. The primary client may also present exactly `pivota.checkout` and `pivota.account` together in either order when the hosted list names only its agent and no other source list names that agent. Account scope alone never authorizes search. The trial leaves the direct agent list unchanged. It adds guidance to the eligible account's tool description and keeps Shopify results separate in `shopify_catalog_results` even when `products` is empty. It grants no federation, ranked response, or checkout access.
+
 Existing direct API-key rules still apply on the direct doors, including the explicitly configured service identity where supported. Review that identity before adding it to a distribution list. Shared search always uses the gateway's own catalog credential. Never add a buyer token, partner key or purchase-agent key to the shared lookup. Enrollment grants no checkout, payment, order history or merchant access. The standard seller exclusions, live variant and price checks and purchase approval apply independently.
 
 ## Independent rollout switches

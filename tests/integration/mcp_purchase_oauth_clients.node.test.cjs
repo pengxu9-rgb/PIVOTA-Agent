@@ -1605,14 +1605,18 @@ async function isolatedSetup(t) {
   return { host: await isolatedOAuth(), partner: await isolatedDirect(), quota, keyStatus };
 }
 
-async function isolatedRpc(headers, name, args, path = '/mcp') {
-  const res = await request(app).post(path).set('Host', 'commerce.example').set(headers)
-    .send({ jsonrpc: '2.0', method: name ? 'tools/call' : 'tools/list', id: 64,
-      params: name ? { name, arguments: args } : {} });
+function checkIsolatedCredentials(res, headers) {
   for (const credential of [isolatedKey, isolatedPartnerKey, gatewayProof,
     headers.Authorization?.slice(7), headers['X-Agent-User-JWT']]) {
     if (credential) assert.equal(res.text.includes(credential), false, 'must not reflect credentials');
   }
+}
+
+async function isolatedRpc(headers, name, args, path = '/mcp') {
+  const res = await request(app).post(path).set('Host', 'commerce.example').set(headers)
+    .send({ jsonrpc: '2.0', method: name ? 'tools/call' : 'tools/list', id: 64,
+      params: name ? { name, arguments: args } : {} });
+  checkIsolatedCredentials(res, headers);
   return res;
 }
 async function isolatedNames(headers) {
@@ -1636,6 +1640,119 @@ async function isolatedBlocked(headers, name, args, path) {
   if (!name) assert.deepEqual(res.body.result.tools, []);
   else assert.equal(res.body.result.isError, true);
 }
+
+function capturePilotEvents(t) {
+  const events = [];
+  t.mock.method(require('../../src/logger'), 'info', fields => {
+    if (fields?.event === 'url_pilot_rpc_finished') events.push(fields);
+  });
+  return events;
+}
+
+for (const [channel, platform, mode, version] of [
+  ['host', 'claude', 'url_pilot', '2025-11-25'],
+  ['partner', 'chance', 'url_partner', '2025-06-18'],
+]) test(`isolated URL native lifecycle for ${platform} stops after a verified prepare`, async t => {
+  const { verifyHost } = require('../../scripts/url_purchase_pilot.cjs');
+  const setup = await isolatedSetup(t);
+  // The pilot must prevent caching even if the receipt features are off.
+  process.env.AGENPAZ_ORDER_HISTORY_ENABLED = process.env.AGENPAZ_ORDER_TRACKING_ENABLED = '0';
+  const headers = setup[channel];
+  const events = capturePilotEvents(t);
+  let id = 0;
+  const post = async (method, params) => {
+    const req = nativePost(headers).set('Accept', 'application/json, text/event-stream');
+    if (method !== 'initialize') req.set('MCP-Protocol-Version', version);
+    const notification = method === 'notifications/initialized';
+    const rpc = { jsonrpc: '2.0', method, params, ...(notification ? {} : { id: ++id }) };
+    const res = await req.send(rpc).expect(notification ? 202 : 200).expect(noCache);
+    checkIsolatedCredentials(res, headers);
+    assert.equal(res.headers['mcp-session-id'], undefined);
+    if (notification) {
+      assert.equal(res.text, '');
+      return;
+    }
+    assert.equal(res.body.jsonrpc, '2.0');
+    assert.equal(res.body.id, rpc.id);
+    assert.ok(!res.body.error && res.body.result && !res.body.result.isError);
+    return res.body.result;
+  };
+
+  const init = await post('initialize', { protocolVersion: version, capabilities: {},
+    clientInfo: { name: 'local-fixture', version: '1.0.0' } });
+  assert.equal(init.protocolVersion, version);
+  assert.deepEqual(init.capabilities, { tools: {} });
+  await post('notifications/initialized');
+  const result = await verifyHost(platform, {
+    async list() {
+      const { tools } = await post('tools/list', {});
+      assert.deepEqual(tools.map(t => t.name), onlyUrlTools);
+      return tools;
+    },
+    async call(name, args) {
+      assert.ok(['read_storefront_product', 'prepare_purchase'].includes(name));
+      const reply = await post('tools/call', { name, arguments: args });
+      return JSON.parse(reply.content[0].text);
+    },
+  }, item);
+  assert.equal(result.purchase_started, false);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c.method === 'POST' && c.url === base + '/agent/v2/commerce/purchases/prepare' &&
+    JSON.parse(c.body).item_source === mode));
+  assert.equal(JSON.parse(calls[0].body).purpose, 'product_read');
+  assert.equal(JSON.parse(calls[1].body).variant_id, item.variant_id);
+  assert.deepEqual(setup.quota.releases, [1, 2]);
+
+  const steps = [
+    ['initialize', null, 200], ['notifications/initialized', null, 202], ['tools/list', null, 200],
+    ['tools/call', 'read_storefront_product', 200], ['tools/call', 'prepare_purchase', 200],
+  ];
+  assert.equal(events.length, steps.length);
+  assert.equal(new Set(events.map(e => e.gateway_request_id)).size, steps.length);
+  for (const [i, [method, tool, status]] of steps.entries()) {
+    const { gateway_request_id, ...fields } = events[i];
+    assert.ok(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(gateway_request_id));
+    const expected = { event: 'url_pilot_rpc_finished', platform, mode, method, tool, status,
+      decision: 'allow', protocol_version: version, private_no_store: true, response_ok: true };
+    assert.deepEqual(Object.keys(fields).sort(), Object.keys(expected).sort());
+    for (const key of Object.keys(expected)) assert.ok(fields[key] === expected[key], `${method} field ${key}`);
+  }
+});
+
+test('isolated URL lifecycle excludes unrelated clients, malformed requests and withdrawn grants', async t => {
+  const { host, partner } = await isolatedSetup(t);
+  const events = capturePilotEvents(t);
+  const list = { jsonrpc: '2.0', method: 'tools/list', id: 'fixture-id' };
+  const legacy = { Authorization: 'Bearer ' + await sign('chatgpt') };
+  await nativePost(legacy).set('MCP-Protocol-Version', pilotVersions[1]).send(list).expect(200);
+  await nativePost(host).set('MCP-Protocol-Version', 'unknown').send(list).expect(400).expect(noCache);
+  await nativePost(partner).set('MCP-Protocol-Version', pilotVersions[1])
+    .send({ ...list, method: 'notifications/initialized' }).expect(400).expect(noCache);
+  process.env.MCP_URL_PILOT_BUYERS_JSON = '[]';
+  for (const headers of [host, partner]) {
+    const res = await nativePost(headers).set('MCP-Protocol-Version', pilotVersions[1]).send(list).expect(200).expect(noCache);
+    assert.deepEqual(res.body.result.tools.map(t => t.name), ['get_order']);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(events.length, 0);
+});
+
+test('isolated URL lifecycle records a failed prepare even when the host sees a readable refusal', async t => {
+  const { host, partner } = await isolatedSetup(t);
+  const events = capturePilotEvents(t);
+  refusal = { status: 409, body: { error: 'row_variant_unverified', verification_reason: 'checkout_unverified' } };
+  for (const headers of [host, partner]) {
+    const res = await nativePost(headers).set('MCP-Protocol-Version', pilotVersions[1])
+      .send({ jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name: 'prepare_purchase', arguments: prepare } })
+      .expect(200).expect(noCache);
+    if (headers === host) {
+      assert.ok(!res.body.result.isError);
+      assert.equal(res.body.result.structuredContent.status, 'not_verified');
+    } else assert.equal(res.body.result.isError, true);
+  }
+  assert.equal(events.length, 2);
+  assert.ok(events.every(e => e.tool === 'prepare_purchase' && e.status === 200 && e.response_ok === false));
+});
 
 test('isolated URL registrations bind a signed OAuth client and a federated partner to distinct quotas and credentials', async t => {
   const { host, partner, quota } = await isolatedSetup(t);
@@ -1800,6 +1917,7 @@ test('isolated URL keys and bearer grants cannot negotiate another commerce rout
 
 test('isolated URL atomic refusals never reach a purchase client and cannot block receipt recovery', async t => {
   const { host, partner, quota } = await isolatedSetup(t);
+  const events = capturePilotEvents(t);
   for (const headers of [host,partner]) {
     for (const [name,args,reason,status] of [
       ['read_storefront_product',readOne,'rate',429], ['prepare_purchase',prepare,'concurrency',429],
@@ -1819,10 +1937,12 @@ test('isolated URL atomic refusals never reach a purchase client and cannot bloc
   assert.deepEqual(calls.map(c=>c.method), ['GET','GET']);
   assert.equal(quota.requests.length,6);
   assert.deepEqual(quota.releases,[]);
+  assert.equal(events.length, 0, 'quota refusals and owner polling are outside the lifecycle');
 });
 
 test('isolated URL atomic reservations close on definitive refusal and survive ambiguous writes', async t => {
   const { host, partner, quota } = await isolatedSetup(t);
+  const events = capturePilotEvents(t);
   refusal = {status:409,body:{error:'seller_excluded'}};
   const definite = await isolatedRpc(host,'start_purchase',formStart);
   assert.equal(definite.body.result.isError,true);
@@ -1838,6 +1958,7 @@ test('isolated URL atomic reservations close on definitive refusal and survive a
   }
   assert.equal(quota.requests.length,6);
   assert.deepEqual(calls.map(c=>c.method), Array(6).fill('POST'));
+  assert.equal(events.length, 0, 'purchase starts are outside the lifecycle');
 });
 
 test('isolated URL partner rechecks the active key and its dedicated source before using a cached tool', async t => {

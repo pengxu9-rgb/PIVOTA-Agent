@@ -209,6 +209,23 @@ test("adapter: success reports the result count; the surface may add its own fie
   assert.deepEqual(Object.assign({}, ...fields), { cache_hit: true, tool_registered: true, result_count: 2 });
 });
 
+test("adapter: count only the final search supplement, independently of primary rows and aliases", async () => {
+  const rows = [{ title: "private listing", product_url: "https://merchant.example/products/1" }];
+  const primary = { products: [], results: rows, data: { shopify_catalog_results: rows } };
+  for (const [name, value, expected] of [
+    ["search_catalog", primary, {}],
+    ["search_catalog", { ...primary, shopify_catalog_results: [] }, { shopify_result_count: 0 }],
+    ["search_catalog", { ...primary, shopify_catalog_results: rows }, { shopify_result_count: 1 }],
+    ["search_catalog", { ...primary, shopify_catalog_results: { length: 1 } }, {}],
+    ["get_offers", { ...primary, shopify_catalog_results: rows }, {}],
+  ]) {
+    const adapter = createRemoteMcpAdapter(surfaceReturning(() => value), { allowUnauthenticated: true });
+    const fields = [];
+    await adapter.handleJsonRpc({ body: rpc(name), observe: (f) => fields.push(f) });
+    assert.deepEqual(Object.assign({}, ...fields), { tool_registered: true, result_count: 0, ...expected });
+  }
+});
+
 test("adapter: a thrown tool error reports the wire code and the timeout flag", async () => {
   const err = new ToolValidationError("bad", "INVALID_ARGUMENTS");
   err.detail = { upstream_timeout: true };

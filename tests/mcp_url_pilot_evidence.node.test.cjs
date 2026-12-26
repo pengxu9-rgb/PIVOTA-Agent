@@ -148,3 +148,47 @@ test('isolated evidence requires the reviewed host, channel and independent regi
     await assert.rejects(check(channel==='oauth'?'direct':'oauth',registration_ref));
   }
 });
+
+test('offline comparison requires five distinct matching completions and keeps provenance pending', async () => {
+  const { correlate } = require('../scripts/isolated_url_pilots.cjs');
+  for (const [host,channel] of [['claude','oauth'],['chance','direct']]) {
+    const data = await capture(host);
+    const completions = data.events.map((e,i) => ({
+      event:'url_pilot_rpc_finished', time:Date.parse(e.at), platform:host, mode:e.mode,
+      gateway_request_id:'12345678-1234-4234-8234-12345678901' + i, decision:'allow',
+      method:e.method, tool:e.tool, status:e.status, protocol_version:e.protocol_version,
+      response_ok:true, private_no_store:true,
+    }));
+    const args = [host, channel, registration_ref, since, backend, gateway];
+    const input = { capture:data, completions };
+    const result = await correlate(...args, input);
+    assert.equal(result.matched_gateway_completions, 5);
+    assert.equal(result.activation_approved, false);
+    assert.equal(result.provenance, 'independent_correlation_pending');
+    assert.equal(JSON.stringify(result).includes(completions[0].gateway_request_id), false);
+    for (const change of [{ platform:'custom' }, { tool:'get_order' }, { response_ok:false },
+      { private_no_store:false }, { protocol_version:null }, { time:completions[2].time },
+      { gateway_request_id:completions[0].gateway_request_id }, { gateway_request_id:'private' },
+      { status:503 }, { method:'tools/list' }, { decision:'deny' }, { extra:'private' }]) {
+      const altered = structuredClone(input);
+      Object.assign(altered.completions[3], change);
+      await assert.rejects(correlate(...args, altered));
+    }
+    await assert.rejects(correlate(...args, { capture:data, completions:completions.slice(1) }));
+    await assert.rejects(correlate(...args, { capture:data, completions:completions.slice().reverse() }));
+    await assert.rejects(correlate(...args, { ...input, identity:'private' }));
+    const altered = structuredClone(input);
+    altered.capture.prepared.selection.unit_price_minor += 1;
+    await assert.rejects(correlate(...args, altered));
+    const path = require.resolve('../scripts/isolated_url_pilots.cjs');
+    const run = doc => spawnSync(process.execPath, [path,'correlate',...args],
+      { encoding:'utf8', input:JSON.stringify(doc) });
+    const ok = run(input);
+    assert.equal(ok.status, 0);
+    assert.deepEqual(JSON.parse(ok.stdout), result);
+    const blocked = run({ ...input, unexpected:'do-not-print' });
+    assert.equal(blocked.status, 1);
+    assert.equal(blocked.stdout, '');
+    assert.ok(!blocked.stderr.includes('do-not-print'));
+  }
+});

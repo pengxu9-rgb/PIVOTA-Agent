@@ -175,3 +175,43 @@ test('stdin CLI emits only booleans and fixed reasons on success, denial and par
     validate(body);
   }
 });
+
+test('a hosted tester source models supplemental access only, never federated access or a live grant', async () => {
+  const settings = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent,
+    SHOPIFY_CATALOG_CLIENT_ID: 'private-shop', SHOPIFY_CATALOG_CLIENT_SECRET: 'private-shop-key' };
+  for (const flag of ['1', '0', '', 'true']) {
+    const out = await check(fixture({ ...settings, MCP_CATALOG_OAUTH_TESTERS_ONLY: flag }));
+    assert.equal(out.shopify.configured, flag === '1');
+    assert.equal(out.federated_shopify.configured, false);
+    assert.equal(out.live_verified, false);
+  }
+});
+
+test('the combined checkout and account scopes are confined to one primary hosted Shopify trial', async () => {
+  const input = fixture({ MCP_PURCHASE_CLIENT_ID: client, MCP_PURCHASE_AGENT_ID: agent,
+    MCP_PURCHASE_AGENT_KEY: 'fixture-primary', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    MCP_CATALOG_TESTERS_JSON: 'never-read', SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
+    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: 'agent_11223344', RECALL_SERVE_AGENT_IDS: '',
+    MCP_OAUTH_ISSUERS_JSON: issuers({ requiredScopes: ['pivota.checkout'] }),
+    SHOPIFY_CATALOG_CLIENT_ID: 'private-shop', SHOPIFY_CATALOG_CLIENT_SECRET: 'private-shop-key' });
+  delete input.env.MCP_AGENT_ROLLOUT_JSON;
+  input.platform = 'chatgpt';
+  for (const scope of ['pivota.checkout pivota.account', 'pivota.account pivota.checkout']) {
+    const out = await check({ ...input, scope });
+    assert.equal(out.hosted.configured, true);
+    assert.equal(out.shopify.configured, true);
+    assert.equal(out.federated_shopify.configured, false);
+    assert.equal(out.commerce_index.configured, false);
+    for (const override of [{ MCP_CATALOG_OAUTH_TESTERS_ONLY: '0' }, { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: '' },
+      ...['RECALL_SERVE_AGENT_IDS', 'MCP_FEDERATED_DISCOVERY_AGENT_IDS',
+        'SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS']
+        .map(k => ({ [k]: agent }))]) {
+      assert.equal((await check({ ...input, scope, env: { ...input.env, ...override } })).hosted.configured, false);
+    }
+  }
+  assert.equal(input.env.MCP_CATALOG_TESTERS_JSON, 'never-read');
+  for (const scope of ['pivota.account', 'pivota.checkout pivota.discovery', 'pivota.checkout other',
+    'pivota.account pivota.checkout other', 'pivota.checkout pivota.checkout']) {
+    assert.equal((await check({ ...input, scope })).hosted.configured, false);
+  }
+});

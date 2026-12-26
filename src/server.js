@@ -35941,6 +35941,7 @@ function registerHostCommerceRoute() {
 
 const sandboxPortalCors = require('./config/sandboxPortalCors');
 const urlPilotTransport = require('./services/urlPilotTransport');
+const { observePilotResponse } = require('./observability/urlPilotLifecycle');
 
 function registerCommerceRemoteMcpRoute() {
   const refuseStream = (req, res, next) => {
@@ -36208,6 +36209,8 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           // guaranteed 200, tool errors riding inside the JSON-RPC body — instead of relying on the other
           // methods being too fast to reach the delay.
           // Adapter headers are only content-type, which the heartbeat sets itself on commit.
+          const observePilot = usePilotTransport && profile?.isolated
+            ? observePilotResponse(req, res, profile, logger) : null;
           const heartbeat = createMcpResponseHeartbeat(res, commerceMcpHeartbeatOptions({
             eligible: isMcpHeartbeatEligibleRequest(req),
             elapsedMs: Date.now() - handlerEnteredAtMs,
@@ -36238,6 +36241,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             // Marked before the heartbeat can write it raw (a no-op outside the sandbox).
             out = markSandboxRpcOutcome(out);
             toolCallRecorder?.recordRpcResponse(out);
+            observePilot?.(out);
             logMcpToolCallPriceVerification(req, out);
             // Record the canonical refusal before adapting preview results for hosted clients.
             if (req.body?.params?.name === 'prepare_purchase' && mcpOAuthOutcome.mode === 'oauth') {
@@ -36257,6 +36261,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             logger.error({ err: err?.message || String(err) }, failureLabel);
             toolCallRecorder?.recordInternalError();
             const rpcId = req?.body && typeof req.body === 'object' && req.body.id !== undefined ? req.body.id : null;
+            observePilot?.(null);
             if (heartbeat.fail(markSandboxRpcBody({ jsonrpc: '2.0', id: rpcId, error: { code: -32603, message: 'Internal error.' } }))) {
               return undefined;
             }
