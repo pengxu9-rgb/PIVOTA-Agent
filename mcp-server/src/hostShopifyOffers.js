@@ -3,6 +3,7 @@
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { HostCommerceError } from "./hostCommerceError.js";
+import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 
 const variantPrefix = "gid://shopify/ProductVariant/";
 const universalPrefix = "gid://shopify/p/";
@@ -110,7 +111,9 @@ export function createShopifyHostOffers(client, now = Date.now) {
   }
   return {
     async search(query, market, limit, ctx) {
-      const rows = await offers(await client.search({ query, limit, ...context(market) }), market, ctx);
+      const prepared = catalogSearchQuery.prepareShopifyQuery(query);
+      if (!prepared || prepared.redactions || !catalogSearchQuery.hasProductWords(prepared.text)) return [];
+      const rows = await offers(await client.search({ query: prepared.text, limit, ...context(market) }), market, ctx);
       const groups = new Map();
       for (const row of rows) {
         const key = offerRef(row.product_id, row.merchant_id, null);

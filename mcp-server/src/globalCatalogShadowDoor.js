@@ -59,6 +59,7 @@ export function shadowRequestOf(toolName, toolArgs, dialect) {
       const pagination = isObj(catalog.pagination) ? catalog.pagination : {};
       return {
         query: typeof catalog.query === "string" ? catalog.query : "",
+        ...(catalog.filters?.categories != null ? { category: catalog.filters.categories } : {}),
         market: typeof context.address_country === "string" ? context.address_country : "",
         firstPage: !(typeof pagination.cursor === "string" && pagination.cursor !== ""),
       };
@@ -66,6 +67,7 @@ export function shadowRequestOf(toolName, toolArgs, dialect) {
     const page = Number(args.page || 1);
     return {
       query: typeof args.query === "string" ? args.query : "",
+      ...(args.category != null ? { category: args.category } : {}),
       market: typeof args.market === "string" ? args.market : "",
       firstPage: !(page > 1),
     };

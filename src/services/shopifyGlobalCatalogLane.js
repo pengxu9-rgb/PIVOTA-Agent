@@ -80,7 +80,8 @@
  *
  * THE QUERY SENT (owner decision: scrub, then send). SHOPIFY_GLOBAL_CATALOG_LANE_QUERY (read per call): `none`
  * sends no search (`query_withheld`, the kill switch); anything else, unset included, is `scrub`. There is no mode
- * that sends the buyer's text unscrubbed. Scrub (THE SCRUB, below) removes email addresses, phone numbers and 7+
+ * that sends the buyer's text unscrubbed. Sensitive queries are withheld before admission (query_sensitive).
+ * Scrub (catalogSearchQuery.js) removes email addresses, phone numbers and 7+
  * digit runs, collapses whitespace, and THEN caps at 200 characters; if fewer than two letters or digits are left,
  * nothing is sent (`query_scrubbed_empty`).
  *
@@ -104,7 +105,7 @@ const DEFAULT_SAMPLE_ONE_IN = 20;
 const MAX_SAMPLE_ONE_IN = 1000000;
 const CALL_BUDGET_MS = 1500;
 const SEARCH_LIMIT = 10;
-const { MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords } = require('./catalogSearchQuery');
+const { MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords, prepareShopifyQuery, prepareCategoryQuery } = require('./catalogSearchQuery');
 const DEFAULT_COUNTRY = 'US'; // the doors' own assumed market when a request names none (decision D-10)
 
 // THE RATE CAP. See BOUNDS above; tests pin the product against the client-wide limit.
@@ -588,7 +589,7 @@ function createShopifyGlobalCatalogLane(options = {}) {
    * was scheduled) resolves to the log line's fields: counts and codes, nothing from the catalog. The door view
    * discards it.
    *
-   * @param {{ tool: string, dialect?: string, query?: string, market?: string, firstPage?: boolean,
+   * @param {{ tool: string, dialect?: string, query?: string, category?: string|string[], market?: string, firstPage?: boolean,
    *           normalValue?: any, synthetic?: boolean }} request
    */
   function observe(request = {}) {
@@ -603,7 +604,13 @@ function createShopifyGlobalCatalogLane(options = {}) {
       if (!rawQuery.trim()) { count(`refused:no_query:${tool}`); return { reason: 'no_query' }; }
       const queryMode = readQueryMode(envOf());
       if (queryMode === QUERY_MODES.NONE) { count('refused:query_withheld'); return { reason: 'query_withheld' }; }
-      const prepared = scrubQuery(rawQuery);
+      const prepared = prepareShopifyQuery(rawQuery);
+      // The shadow never sends category text, but it must not leak the query
+      // half of a sensitive phrase or address split across the two fields.
+      if (!prepared || (request.category != null && !prepareCategoryQuery(rawQuery, request.category)?.prepared)) {
+        count('refused:query_sensitive');
+        return { reason: 'query_sensitive' };
+      }
       const query = prepared.text;
       if (!hasProductWords(query)) { count('refused:query_scrubbed_empty'); return { reason: 'query_scrubbed_empty' }; }
       if (request.firstPage === false) { count('skipped:not_first_page'); return { reason: 'not_first_page' }; }
@@ -645,7 +652,11 @@ function createShopifyGlobalCatalogLane(options = {}) {
       const country = str(request.country).toUpperCase();
       if (!/^[A-Z]{2}$/.test(country)) { count(`${prefix}refused:no_market`); return { reason: 'no_market', sent: false }; }
       if (readQueryMode(envOf()) === QUERY_MODES.NONE) { count(`${prefix}refused:query_withheld`); return { reason: 'query_withheld', sent: false }; }
-      const prepared = scrubQuery(typeof request.query === 'string' ? request.query : '');
+      const prepared = prepareShopifyQuery(typeof request.query === 'string' ? request.query : '');
+      if (!prepared) {
+        count('live:refused:query_sensitive');
+        return { reason: 'query_sensitive', sent: false };
+      }
       if (!hasProductWords(prepared.text)) {
         count(`${prefix}refused:query_scrubbed_empty`);
         return { reason: 'query_scrubbed_empty', sent: false, query_redactions: prepared.redactions };

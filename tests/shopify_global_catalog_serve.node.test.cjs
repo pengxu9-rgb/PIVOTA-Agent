@@ -1065,6 +1065,50 @@ const inCategory = (category, { query = QUERY, ...more } = {}) => ({ query, mark
 const inCategories = (categories, { query = QUERY, filters = {}, ...more } = {}) => ({ catalog: { query, context: { address_country: 'US' }, filters: { categories, ...filters }, ...more } });
 const categoryEnv = (more) => withEnv({ SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1', ...more });
 
+test('partner privacy checks the full query and category, and the exact text that would leave', async (t) => {
+  const old = process.env.SEARCH_BUDGET_REQUIRE_MARKER;
+  t.after(() => {
+    if (old === undefined) delete process.env.SEARCH_BUDGET_REQUIRE_MARKER;
+    else process.env.SEARCH_BUDGET_REQUIRE_MARKER = old;
+  });
+  process.env.SEARCH_BUDGET_REQUIRE_MARKER = '1';
+  const env = categoryEnv();
+  for (const dialect of ['mcp', 'ucp']) {
+    const answer = dialect === 'mcp' ? nativeAnswer() : ucpAnswer();
+    const { view, searchCalls, cap, surface } = buildView({ dialect, env, inner: innerSurface({ search_catalog: answer }) });
+    for (const [query, category] of [
+      ['mug my password sunflower'], ['mug', 'Home > my password sunflower'],
+      ['mug pass', 'word sunflower'], ['mug my', 'phone'], ['mug 15 Fictional', 'Home > Street'],
+      ['mug pass', 'word > sunflower'], ['mug 15 Fictional', 'Street > Mugs'], ['password', 'notebook sunflower'],
+      ['mug', 'password > sunflower'], ['mug 123 G St NW'], ['mug 11, Fictional St'], ['mug Apt 4B'],
+      ['mug myPassword sunflower'], ['mug shippingAddress sunflower'], ['mug 15-B Fictional St'],
+      ['mug my password notebook'], ['token ring gold my pin is blue'], ['mug pwd=sunflower'],
+      ['mug pass\u200bword sunflower'], ['mug ＰＡＳＳＷＯＲＤ sunflower'], ['mug passphrase sunflower'],
+      ['mug password=sunflower@example.org extra'], ['mug\u0001sunflower'],
+      ['mug '.repeat(45) + 'sunflower is my password'], // The label ends after the cut.
+      ['mug '.repeat(48) + 'passwordless lock'], // The cut itself creates a label.
+      ['mug '.repeat(125) + 'password sunflower'], ['mug １２３B Fictional Rd.'],
+      ['30 ml serum dr jart 15 Fictional Street'], ['mug P.O. Box 54'], ['mug Fictional Avenue'],
+      ['mug shipping_address sunflower'], ['mug contraseña sunflower'], ['mug 密码 sunflower'],
+    ]) {
+      const args = dialect === 'mcp' ? { query, ...(category && { category }) }
+        : { catalog: { query, ...(category && { filters: { categories: [category] } }) } };
+      assert.equal(await view.callTool('search_catalog', args), answer);
+      assert.equal(surface.seen.at(-1).args, args);
+      assert.equal(searchCalls.length, 0);
+      assert.equal(cap.info.at(-1).reason, 'query_sensitive');
+    }
+    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /sunflower|Fictional|mug|password/i);
+    for (const query of ['30 ml serum dr jart', '2 pack cream dr dennis gross', '4 inch heel pumps square toe',
+      '6 piece dinner set square plates', '500 ml bottle one way valve', '1 fl oz serum dr jart',
+      '100 g cream dr dennis gross', 'waterproof road bike gloves', 'blue street style jacket',
+      'address book leather', 'password notebook', 'token ring gold', 'iphone 15 pro 256gb', 'size 10 1/2']) {
+      await view.callTool('search_catalog', dialect === 'mcp' ? { query } : { catalog: { query } });
+      assert.equal(searchCalls.at(-1)?.query, query);
+    }
+  }
+});
+
 test('category: unset, or any value but 1, a search in a category is not sent, as before', async () => {
   for (const value of [undefined, '', '0', 'true', 'on', ' 1']) {
     for (const [dialect, args, name] of [['mcp', inCategory('shoes'), 'category'], ['ucp', inCategories(['shoes']), 'categories']]) {

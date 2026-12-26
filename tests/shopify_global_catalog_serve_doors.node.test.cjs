@@ -74,10 +74,10 @@ async function settle() {
   for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
 }
 
-const mcpSearch = (headers = {}) => () => {
+const mcpSearch = (headers = {}, args = { query: QUERY }) => () => {
   let r = requestTo(doors.server).post('/mcp');
   for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
-  return r.send(rpc('search_catalog', { query: QUERY, market: 'US' }));
+  return r.send(rpc('search_catalog', { ...args, market: 'US' }));
 };
 const ucpSearch = (headers = {}, catalog = { query: 'tint' }) => () => {
   let r = requestTo(doors.server).post('/ucp/mcp');
@@ -239,6 +239,51 @@ test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the item
   assert.equal(textContent(unsetOut.text).includes('shopify_catalog'), false);
   assert.equal(out.catalog.length, 1);
   assert.equal(out.serveLines[0].appended, 2);
+});
+
+test('both partner doors withhold sensitive queries from served and shadow searches and keep the primary answer', async (t) => {
+  const { resetDefaultGlobalCatalogLane } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
+  const flags = { SEARCH_BUDGET_REQUIRE_MARKER: '1', SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1',
+    SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow', SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: '1' };
+  const original = { ...process.env };
+  t.after(() => {
+    resetDefaultGlobalCatalogLane();
+    for (const key of Object.keys(flags)) {
+      if (original[key] === undefined) delete process.env[key];
+      else process.env[key] = original[key];
+    }
+  });
+  Object.assign(process.env, flags);
+  const listed = (request) => {
+    // Date is frozen. Give each request a fresh shadow budget so an empty bucket cannot hide a leak.
+    resetDefaultGlobalCatalogLane({ startJitter: () => 0 });
+    process.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'shadow';
+    return send(request, { listed: LISTED });
+  };
+  const searches = {
+    mcp: (query, category) => mcpSearch(AUTH, { query, category }),
+    ucp: (query, category) => ucpSearch(AUTH, { query, filters: category ? { categories: [category] } : undefined }),
+  };
+  for (const [door, search] of Object.entries(searches)) {
+    const control = await listed(search('tint 27', 'Lipstick'));
+    assert.deepEqual(control.catalog.map(c => c.params.arguments.catalog.query).sort(), ['tint 27', 'tint 27 Lipstick']);
+    for (const [label, query, category] of [
+      ['password', 'tint password: privatefixture'],
+      ['street address', 'tint 27 Pineview Street'],
+      ['address split across query and category', 'tint 27 Pineview', 'Street'],
+    ]) await t.test(`${door} ${label}`, async () => {
+      const request = search(query, category);
+      process.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'off';
+      const primary = await send(request);
+      assert.ok(toolValue(primary.text).products.length > 0);
+      const out = await listed(request);
+      assert.equal(out.status, 200);
+      assert.equal(out.catalog.length, 0);
+      assert.deepEqual(out.serveLines.map(l => l.reason), ['query_sensitive']);
+      assert.doesNotMatch(JSON.stringify(out.serveLines), /privatefixture|Pineview/);
+      assert.equal(maskIds(out.text), maskIds(primary.text));
+    });
+  }
 });
 
 test('a caller not authenticated as the listed agent gets nothing, whatever agent id its headers name', async () => {

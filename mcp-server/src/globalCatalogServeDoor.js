@@ -87,7 +87,7 @@ import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ranOutOfTime } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
-const { scrubQuery, hasProductWords } = catalogSearchQuery;
+const { hasProductWords, prepareShopifyQuery } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 export const SERVE_SOURCE = "shopify_global_catalog";
@@ -253,30 +253,22 @@ export function searchLimitsOf(args, dialect) {
   return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
 }
 
-const CATEGORY_MAX_WORDS = 5;
-const sameWord = (word) => word.toLowerCase().replace(/s$/u, "");
-
 /**
  * The same call without its category, and its query with the category's words that it does not have yet:
- * { args, query }. Null when it names no category, several, or one that is no few words (a code, a link).
+ * { args, query, prepared }. Null when it names no category, several, or one that is no few words (a code, a link).
  */
 export function categoryAsWords(args, dialect) {
   const [from, name] = dialect === "ucp" ? [args?.catalog?.filters, "categories"] : [args, "category"];
   if (!isObj(from) || !(name in from)) return null;
   const { [name]: sent, ...others } = from;
-  const named = [sent].flat().filter(v => !blank(v));
-  if (named.length > 1 || named.some(v => typeof v !== "string" || /\p{Nd}|:/u.test(v))) return null;
-  // The last step of a path: "Beauty > Skincare > Serums", "beauty/skincare/serum".
-  const words = (named[0] || "").split(/[>/|]/u).filter(step => step.trim()).at(-1)?.split(/[\s_&,]+/u).filter(Boolean) || [];
-  if (words.length > CATEGORY_MAX_WORDS) return null;
+  const category = catalogSearchQuery.prepareCategoryQuery(searchRequestOf(args, dialect).query, sent);
+  if (!category) return null;
   let rest = others;
   if (dialect === "ucp") {
     const { filters: _, ...catalog } = args.catalog;
     rest = { ...args, catalog: { ...catalog, ...(Object.keys(others).length ? { filters: others } : {}) } };
   }
-  const { query } = searchRequestOf(rest, dialect);
-  const has = new Set(query.split(/[\s,]+/u).map(sameWord));
-  return { args: rest, query: [query, ...words.filter(word => !has.has(sameWord(word)))].join(" ").trim() };
+  return { args: rest, ...category };
 }
 
 /**
@@ -761,7 +753,9 @@ export function createGlobalCatalogServe({
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
-    const prepared = scrubQuery(category ? category.query : request.query);
+    const own = prepareShopifyQuery(request.query);
+    const prepared = category ? category.prepared : own;
+    if (!own || !prepared) return skip("query_sensitive");
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
     if (!queryOnlySourcesAllowed(args, door)) {
@@ -774,7 +768,6 @@ export function createGlobalCatalogServe({
     if (!currency) return skip("market_unpriced");
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
     // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
-    const own = category ? scrubQuery(request.query) : prepared;
     return { agentId: id, dialect: door, query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,

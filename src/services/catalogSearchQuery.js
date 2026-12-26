@@ -16,8 +16,8 @@ const MAX_QUERY_LENGTH = 200;
 //        - a year range (2023-2024, 1999/2000).
 //      Nothing else is excepted (owner decision: strict): "270 2024" is a 7-digit run and goes, like "555 2024".
 //      A lone group of 3-4 digits is never removed unless it is part of a 7+ digit run.
-//   OUT OF SCOPE: numbers spelled out in words ("four one five ..."), and personal data with no digits or `@` (a
-//   name, a street): nothing here can tell those from product words.
+//   This scrub alone cannot remove credentials or postal addresses. Shopify requests
+//   also need the whole-query check below, before truncation or dispatch.
 const SCRUB_INPUT_MAX = 500; // the gateway's own search-query limit (findProductsMulti/queryLengthLimit DEFAULT_MAX_CHARS)
 const PRE_NORMALIZE_MAX = 2000;
 const RUN_MIN_DIGITS = 7;
@@ -107,9 +107,14 @@ function hasProductWords(text) {
   return (String(text).match(/[\p{L}\p{N}]/gu) || []).length >= 2;
 }
 
+const CATALOG_DOMAIN_RE = /\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu;
+
 // Shared by first-party and federated catalog searches before provider egress.
 function hasSensitiveCatalogText(text) {
-  if (/\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\b)/iu.test(text)) return true;
+  return CATALOG_DOMAIN_RE.test(text) || hasSensitiveFields(text);
+}
+
+function hasSensitiveFields(text) {
   if (/\b(?:address|password|passcode|e-?mail|phone number|my phone|call me|my (?:full )?name|(?:ship|deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
   if (/\b(?:credit card|card number|account number|cvv2?|cvc2?|ssn|otp|one[ -]time code|bearer|api[ _-]?key|client[ _-]?secret|access[ _-]?token|token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
   if (/\b(?:my pin|pin (?:is|code|number|\d+)|(?:verification|confirmation|security|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details)|(?:live|living) at)\b/i.test(text)) return true;
@@ -118,4 +123,61 @@ function hasSensitiveCatalogText(text) {
   return false;
 }
 
-module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords };
+// Check a copy only. Product nouns at the start and measured quantities
+// ("30 ml serum Dr Jart") do not exempt a later label or house number.
+function sensitiveShopifyText(text) {
+  const check = text
+    .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, '')
+    .replace(/(?![0-9])\p{Nd}/gu, '0')
+    .replace(/\b(\d+)-([a-z])\b/gi, '$1$2')
+    .replace(/\b(\d+[a-z]?), /gi, '$1 ')
+    .replace(/\b(\d+) (?=(?:ml|(?:fl\.? )?oz|mg|kg|g|mm|cm|in|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b(?! (?:st|street|rd|road|ave|avenue)\b))/gi, '$1-');
+  if (hasSensitiveFields(check)) return true;
+  if (/(?:^|[\W_])(?:my|user|login|home|work|shipping|billing|delivery|mailing)?(?:pass[ _-]?(?:words?|code|phrase)|passwd|pwd|addr(?:ess)?|passport number|contraseña|dirección)(?=$|[\W_\d])/i.test(check)) return true;
+  if (/\bpass *[:=]|\b(?:ship|deliver|send|mail) this to\b/i.test(check)) return true;
+  if (/密码|密碼|地址|(?:路|街|巷)\s*\d+\s*[号號]/u.test(check)) return true;
+  if (/\b(?:p\.? ?o\.? box|post office box|(?:apt|apartment|suite|unit)\.? #?\d+[a-z]?)\b/i.test(check)) return true;
+  // Also recognize street names at the end or followed by a house number.
+  // "road bike" and "street style" are not evidence of an address.
+  if (/\p{L} (?:street|st|avenue|road|lane|boulevard|parkway|rd|ave|ln|blvd|pkwy)(?=$|[.,#]| \d)/iu.test(check)) return true;
+  return /\b\d+[a-z]? .{1,64} (?:highway|hwy|trail|trl|alley|aly|crescent|cres|close|plaza|plz)\b/i.test(check);
+}
+
+// A label identifying a secret can follow the value, even beyond the 200
+// characters sent. Refuse oversized input instead of checking only a prefix.
+// A null result means no provider request, including background searches.
+function prepareShopifyQuery(raw) {
+  if (typeof raw !== 'string' || raw.length > SCRUB_INPUT_MAX) return null;
+  const full = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/gu, ' ').trim();
+  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveShopifyText(full)) return null;
+  const prepared = scrubQuery(full);
+  // An email domain is allowed only on the input side of the email scrub.
+  if (CATALOG_DOMAIN_RE.test(prepared.text)) return null;
+  return sensitiveShopifyText(prepared.text) ? null : prepared;
+}
+
+// Use the same final words for the foreground search and the shadow privacy
+// check. A category may complete an address or a phrase in the query.
+const CATEGORY_MAX_WORDS = 5;
+const sameWord = word => word.toLowerCase().replace(/s$/u, '');
+
+// Null means the category is unsupported. For a supported category, a null
+// prepared query means the privacy check withheld the search.
+function prepareCategoryQuery(query, category) {
+  if (query.length > SCRUB_INPUT_MAX) return null;
+  const named = [category].flat().filter(v => v != null && v !== '');
+  if (named.length > 1 || named.some(v => typeof v !== 'string' || v.length > SCRUB_INPUT_MAX || /\p{Nd}|:/u.test(v))) return null;
+  const path = (named[0] || '').split(/[>/|]/u).filter(step => step.trim());
+  const leaf = path.pop() || '';
+  const words = leaf.split(/[\s_&,]+/u).filter(Boolean);
+  if (words.length > CATEGORY_MAX_WORDS) return null;
+  const has = new Set(query.split(/[\s,]+/u).map(sameWord));
+  const joined = [query, ...words.filter(word => !has.has(sameWord(word)))].join(' ').trim();
+  // A label in a discarded parent ("password > value") still matters.
+  const original = [query, ...path, leaf].join(' ').trim();
+  const prepared = original !== joined && !prepareShopifyQuery(original) ? null : prepareShopifyQuery(joined);
+  return { query: joined, prepared };
+}
+
+module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords,
+  prepareShopifyQuery, prepareCategoryQuery };
