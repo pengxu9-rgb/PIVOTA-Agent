@@ -1326,6 +1326,54 @@ test('a hosted tester entry never enrolls the same API key, UCP or synthetic cal
   }
 });
 
+test('only hosted search withholds sensitive text before a Shopify request and keeps the primary answer', async t => {
+  const old = process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
+  t.after(() => {
+    if (old === undefined) delete process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED;
+    else process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = old;
+  });
+  process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = '1'; // A bare number must not be skipped as a budget.
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1', SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: OTHER };
+  const context = () => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => LISTED });
+  for (const query of [
+    '30 ml serum dr jart', '2 pack cream dr dennis gross', '4 inch heel pumps square toe',
+    '6 piece dinner set square plates', 'address book leather', 'password notebook', 'token ring gold',
+    '500 ml bottle one way valve', 'iphone 15 pro 256gb', 'size 10 1/2', 'serum 30ml 2 pack',
+  ]) {
+    const { view, searchCalls } = buildView({ env, context });
+    await view.callTool('search_catalog', { query });
+    assert.deepEqual(searchCalls.map(c => c.query), [query]);
+  }
+  const invisible = buildView({ env, context });
+  await invisible.view.callTool('search_catalog', { query: 'ceramic co\u200bffee mug' });
+  assert.deepEqual(invisible.searchCalls.map(c => c.query), ['ceramic coffee mug']);
+  const category = buildView({ env, context });
+  await category.view.callTool('search_catalog', { query: 'ceramic', category: 'Kitchen > Mugs' });
+  assert.deepEqual(category.searchCalls.map(c => c.query), ['ceramic Mugs']);
+  const answer = nativeAnswer();
+  for (const args of [
+    { query: 'mug my password sunflower' }, { query: 'mug', category: 'Home > my password sunflower' },
+    { query: 'mug my', category: 'phone' }, { query: 'mug 15 Fictional', category: 'Street' },
+    { query: '30 ml serum dr jart 15 Fictional Street' }, { query: 'token ring gold my pin is blue' },
+    { query: 'mug pass\u200bword sunflower' }, { query: 'mug nobody@example.invalid' },
+    { query: 'mug '.repeat(45) + 'sunflower is my password' },
+    { query: 'mug my password notebook' }, // Only an initial product noun gets the exception.
+    { query: 'ceramic\u0001coffee mug' },
+    { query: 'mug '.repeat(48) + 'passwordless lock' }, // The 200-character outbound text ends at "password".
+  ]) {
+    const { view, surface, searchCalls, cap } = buildView({ env, context, inner: innerSurface({ search_catalog: answer }) });
+    assert.equal(await view.callTool('search_catalog', args), answer);
+    assert.equal(surface.seen[0].args, args);
+    assert.equal(searchCalls.length, 0);
+    assert.deepEqual(cap.info.map(f => f.reason), ['query_sensitive']);
+    assert.doesNotMatch(JSON.stringify([cap.info, cap.warn]), /mug|sunflower|Fictional|gold|nobody/i);
+  }
+  const direct = buildView({ env, context: authAs(OTHER) });
+  await direct.view.callTool('search_catalog', { query: 'mug my', category: 'phone' });
+  assert.deepEqual(direct.searchCalls.map(c => c.query), ['mug my phone']);
+});
+
 test('only an approved hosted tester gets guidance and a wrapped access failure never gets supplemental rows', async () => {
   const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: LISTED, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
     SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: OTHER };

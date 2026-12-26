@@ -87,7 +87,7 @@ import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
-const { scrubQuery, hasProductWords } = catalogSearchQuery;
+const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 // Supplemental native OAuth trials never add a direct API-key entitlement.
@@ -265,6 +265,24 @@ export function searchLimitsOf(args, dialect) {
   if (blank(currency)) currency = undefined;
   else if (typeof currency !== "string") return null;
   return { currency: currency?.trim().toUpperCase(), min, max, inStock, minor: dialect === "ucp" };
+}
+
+// Hosted only. Disambiguate product nouns and measured quantities for the check,
+// never for the outgoing query. Names and streets without a number can still pass.
+function sensitiveHostedText(text) {
+  const check = text
+    .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, "")
+    .replace(/\b(\d+) (?=(?:ml|oz|mg|kg|mm|cm|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b)/gi, "$1-");
+  return hasSensitiveCatalogText(check);
+}
+
+function hostedQuery(raw) {
+  if (raw.length > SCRUB_INPUT_MAX) return null;
+  const full = raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim();
+  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveHostedText(full)) return null;
+  const prepared = scrubQuery(full);
+  // Check both sides of the length cut. A label identifying a secret can follow the value.
+  return prepared.redactions || sensitiveHostedText(prepared.text) ? null : prepared;
 }
 
 const CATEGORY_MAX_WORDS = 5;
@@ -783,7 +801,9 @@ export function createGlobalCatalogServe({
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
-    const prepared = scrubQuery(category ? category.query : request.query);
+    const raw = category ? category.query : request.query;
+    const prepared = listed.hostedAgentId ? hostedQuery(raw) : scrubQuery(raw);
+    if (!prepared) return skip("query_sensitive");
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
     if (!queryOnlySourcesAllowed(args, door)) {
