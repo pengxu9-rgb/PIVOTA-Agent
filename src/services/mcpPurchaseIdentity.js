@@ -76,6 +76,20 @@ function historyAllowed({ req, outcome, session, door }, grant, env) {
 // value but empty or 0), only people with a current grant in MCP_CATALOG_TESTERS_JSON for that agent are admitted.
 const testersOnly = env => !['', '0'].includes(String(env.MCP_CATALOG_OAUTH_TESTERS_ONLY ?? '').trim());
 
+// The primary signed-in client can request checkout and account together.
+// Only the isolated Shopify trial accepts that combination. It must never
+// expose a new identity to a direct, ranked or federated source.
+function hostedSearchScope(scope, client, env) {
+  if (scope === 'pivota.discovery' || scope === 'pivota.checkout') return true;
+  if (scope !== 'pivota.checkout pivota.account' && scope !== 'pivota.account pivota.checkout') return false;
+  const id = env.MCP_PURCHASE_AGENT_ID;
+  return client === legacyClientId(env) && env.MCP_CATALOG_OAUTH_TESTERS_ONLY === '1' &&
+    !!id && env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS === id &&
+    ['SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS', 'SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS',
+      'MCP_FEDERATED_DISCOVERY_AGENT_IDS', 'RECALL_SERVE_AGENT_IDS'].every(name =>
+      !String(env[name] || '').split(',').some(entry => entry.trim() === id));
+}
+
 function hostedSearchAgent(context, env) {
   const { req, outcome, session } = context;
   const client = nativePurchaseClient(context, env);
@@ -84,7 +98,7 @@ function hostedSearchAgent(context, env) {
   if (!client || isSandbox(env) || typeof ids !== 'string' || ids.length > 8192 ||
       !ids.split(',').some(id => id.trim() === client) ||
       session?.identity_source !== 'mcp_oauth' || session?.identity_diagnostics?.verified !== true ||
-      !['pivota.discovery', 'pivota.checkout'].includes(outcome.claims.scope) ||
+      !hostedSearchScope(outcome.claims.scope, client, env) ||
       !headers || headers.size !== 1 || !headers.has('authorization')) return null;
   const agent = purchaseGrant(context, env)?.agentId || null;
   return agent && testersOnly(env) && !policy.approved(agent, outcome.claims, env, Date.now(), 'search') ? null : agent;
@@ -107,7 +121,7 @@ function catalogIdentity(context, env) {
       testersOnly(env) && typeof clients === 'string' && clients.length <= 8192 &&
       clients.split(',').some(c => c.trim() === client_id) && env.MCP_PURCHASE_OAUTH_ENABLED === '1' &&
       env.MCP_PURCHASE_ISSUER === iss && purchaseClient(client_id, env)?.agentId === id &&
-      policy.approved(id, claims, env, now, 'search');
+      hostedSearchScope(scope, client_id, env) && policy.approved(id, claims, env, now, 'search');
   } };
 }
 
@@ -335,4 +349,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
