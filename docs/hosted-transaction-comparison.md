@@ -1,0 +1,23 @@
+# Transaction-aware hosted search
+
+This extends [Korean retrieval](hosted-korean-retrieval.md) and the [US store reader](hosted-catalog-store-check.md) for the same single active OAuth tester. Every new setting defaults off. No setting grants access, changes an account, starts checkout or selects an option.
+
+## Chinese and Japanese
+
+The independent `SHOPIFY_GLOBAL_CATALOG_HOSTED_CHINESE` and `SHOPIFY_GLOBAL_CATALOG_HOSTED_JAPANESE` switches add instructions to the existing query field at discovery. The host can express the buyer's request as a single English product search when the destination is known to be the US. It must retain model suffixes, accessory intent, units, quantities, exclusions, filters and the buyer's response language. A host can ignore or cache guidance. There is no gateway translation service, product dictionary or automatic fallback request.
+
+On a qualifying first page a client that still sent the original script can ask the buyer before retrying. Han-only text may belong to either language. The host must use the conversation to determine language. An incomplete Shopify page keeps its warning. Private field labels are screened before the hosted supplier request, without using them to infer language.
+
+## Spending the existing store budget
+
+`SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION` requires both hosted rank and hosted store read, an unfiltered explicit US first page, a successful primary response and the existing accuracy grant. With each setting explicitly enabled, the gateway prioritizes exact-name options, then titles containing all search terms, for the existing three-variant, 600 ms maximum budget. A stable private queue keeps unresolved options together and leaves the two public lists, their positions and tracking links intact. It caps each seller at two products and respects the remaining response deadline.
+
+Raw option and stock conflicts are recorded privately during normalization. The comparison withholds contradictory evidence for both the earlier rank experiment and the new transaction comparison. A default option cannot override an unseen color, a second schema axis or explicit zero stock. Conservative exclusions can also hide consistent but unsupported data shapes.
+
+Only a fresh same-request merchant observation for the intact displayed option can earn a transaction hint. Even an exact search name can omit a buyer constraint. Longer names with shared words can describe the wrong product. The host must check the original request against both lists first and use store evidence to break relevance ties. A changed price is identified explicitly. An unverified primary price cannot become a store reading. Missing, stale or sold-out responses cannot win by reverting to an earlier Shopify snapshot.
+
+The hint identifies positions for inspection. Checkout still requires buyer choice, a fresh purchase preview and consent. A price or stock reading cannot establish delivery, payment acceptance or a successful order.
+
+## Verification
+
+Use the signed local OAuth fixture, the real adapter with synthetic supplier responses, and the hosted reader and ranking tests. Verify that disabling the feature restores the original lookup order. Test live query phrasings independently of host adoption. Offline replay with reconstructed options can estimate which rows get checked, but cannot substitute for observing actual supplier evidence.

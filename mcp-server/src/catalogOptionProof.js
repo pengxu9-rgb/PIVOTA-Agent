@@ -42,15 +42,86 @@ export function commonParent(urls) {
 // here is serialized or retained after the normalized product is released.
 const observations = new WeakMap();
 
+// Supplier normalization intentionally projects only a few safe fields.
+// A dropped constraint or a conflicting stock signal must not silently
+// turn into ranking evidence. Keep only booleans, never raw payloads.
+function conflictingState(raw) {
+  if (!raw || typeof raw !== "object") return true;
+  for (const state of [raw, raw.availability, raw.inventory, raw.commerce_facts_v1?.availability,
+    raw.commerceFactsV1?.availability]) {
+    if (state == null) continue;
+    if (typeof state !== "object" || Array.isArray(state) ||
+        [state.available, state.available_for_sale, state.in_stock, state.inStock, state.catalog_available,
+          state.transaction_ready, state.live_read?.variant_in_stock].some(b => b != null && b !== true) ||
+        [state.available_quantity, state.availableQuantity, state.inventory_quantity, state.inventoryQuantity,
+          state.stock_quantity, state.quantity].some(n => n != null && !(Number.isFinite(n) && n > 0)) ||
+        [state.status, state.stock_status, state.availability_status, state.availabilityStatus,
+          state === raw.inventory ? state.availability : null]
+          .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
+  }
+  return [raw.variant_attributes, raw.selected_options, raw.visible_option_labels, raw.attributes?.pivota?.visible_option_labels,
+    raw.model, raw.variant_title, raw.store_check].some(value => value != null && (!Array.isArray(value) || value.length));
+}
+
+const label = value => typeof value === "string" && value.length <= 200
+  ? value.normalize("NFKC").trim().toLowerCase() : "";
+function conflictingValues(raw, normalized) {
+  if (raw.options == null) return false;
+  if (!Array.isArray(raw.options) || raw.options.length > 8 || raw.options.length !== normalized.options?.length) return true;
+  const names = new Set();
+  return raw.options.some((o, i) => {
+    const key = label(o?.name), value = label(o?.label);
+    if (!key || !value || names.has(key) || key !== label(normalized.options[i]?.name) ||
+        value !== label(normalized.options[i]?.label) || (o.value != null && value !== label(o.value))) return true;
+    names.add(key);
+    return false;
+  });
+}
+
+// Every declared value must appear on a returned sibling and vice versa.
+// A default title cannot discharge a missing color or size axis.
+function conflictingAxes(product) {
+  if (product.options == null) return false;
+  if (!Array.isArray(product.options) || product.options.length > 8 || product.variants.length > 100) return true;
+  const names = new Set();
+  for (const axis of product.options) {
+    const key = label(axis?.name);
+    if (!key || names.has(key) || !Array.isArray(axis.values) || !axis.values.length || axis.values.length > 250) return true;
+    names.add(key);
+    const declared = new Set();
+    for (const v of axis.values) {
+      const value = label(v?.label ?? v);
+      if (!value || (v?.value != null && label(v.value) !== value)) return true;
+      declared.add(value);
+    }
+    const seen = new Set();
+    for (const v of product.variants) {
+      if (!Array.isArray(v?.options) || v.options.length > 8) return true;
+      const value = label(v.options.find(o => label(o?.name) === key)?.label);
+      if (!declared.has(value)) return true;
+      seen.add(value);
+    }
+    if (seen.size !== declared.size) return true;
+  }
+  return false;
+}
+
 export function observeProduct(product, raw, { source, market, currency, firstPageEnded = false }) {
   const status = evidence.coverage(raw, { firstPageEnded });
   const intact = raw.id === product.id && raw.variants.length === product.variants.length &&
     raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
   const state = intact ? status : "partial";
   if (state === "partial") return state;
+  const conflict = conflictingState(raw) || conflictingAxes(raw);
+  const variants = raw.variants.map((v, i) => conflictingState(v) || conflictingValues(v, product.variants[i]));
   observations.set(product, { source, market, currency, state, data: JSON.stringify(product),
-    siblings: product.variants.slice() });
+    siblings: product.variants.slice(), conflict, variants });
   return state;
+}
+
+export function rankingAllowed(product, variant) {
+  const record = observations.get(product);
+  return !!record && !record.conflict && record.variants[record.siblings.indexOf(variant)] === false;
 }
 
 export function observedCoverage(product, source, market, currency) {

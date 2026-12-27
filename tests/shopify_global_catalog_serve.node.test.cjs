@@ -750,7 +750,11 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const guard = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedPrimaryModel.js'), 'utf8');
   assert.match(guard, /^import discovery from "\.\.\/\.\.\/src\/services\/catalogDiscovery\.js";/);
   assert.doesNotMatch(guard.slice(guard.indexOf('\n')), /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
-  assert.doesNotMatch(guidance, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
+  const languageImports = [...guidance.matchAll(/^import [^;\n]+ from "([^"]+)";$/gm)].map(m => m[1]);
+  assert.deepEqual(languageImports, ['./hostedChineseRetrieval.js', './hostedJapaneseRetrieval.js']);
+  const isolated = [guidance.replace(/^import [^;\n]+ from "[^"]+";$/gm, ''), ...languageImports.map(p =>
+    fs.readFileSync(path.join(ROOT, 'mcp-server/src', p), 'utf8'))];
+  for (const code of isolated) assert.doesNotMatch(code, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
     .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
