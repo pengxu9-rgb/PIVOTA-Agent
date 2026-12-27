@@ -276,6 +276,27 @@ test('www aliases cannot spend the third seller slot on an unreachable lookup', 
   assert.equal(v.shopify_catalog_results[2].catalog_variants[0].store_check, undefined);
 });
 
+test('a repeated short name leaves the other store slots to the supplier order', async () => {
+  const f = fixture({ config: transactional, products: ['Moisture Repair Shampoo',
+    'Damage Repair Shampoo', 'Repair Shampoo', 'Repair Shampoo'].map((title, i) => listing(title, 123451 + i)) });
+  await f.ask({ query: 'repair shampoo' });
+  assert.deepEqual(f.reads, ['123453', '123451', '123452']);
+});
+
+test('model extensions and changed dimensions never qualify through a bag of words', async () => {
+  for (const [request, title] of [
+    ['Canon EOS R50 mirrorless camera body only', 'Canon EOS R50 V Mirrorless Camera (Body only)'],
+    ['Sony WH-1000XM5', 'Case for Sony WH-1000XM5'],
+    ['24cm frying pan', '24cm lid for 28cm frying pan'],
+    ['red 750ml water bottle', '750ml water bottle, purplish red'],
+    ['blue swim cap', 'Not a blue swim cap'],
+  ]) {
+    const f = fixture({ config: transactional, products: [listing(title, 123451)] });
+    const v = await f.ask({ query: request });
+    assert.doesNotMatch(v.shopify_catalog_note, /Store-checked|Matching words only/);
+  }
+});
+
 test('a longer name is only a word match, and a changed store price must be reconfirmed', async () => {
   const f = fixture({ config: transactional, products: [listing('Acme stainless steel garlic press', 123455)] });
   const v = await f.ask();

@@ -93,10 +93,14 @@ function relevanceForRead(text, row, shown, matched) {
   const title = name(row.title), brand = name(row.brand);
   const base = brand && text.startsWith(brand + " " + title) ? brand + " " + title : title;
   if (row[observed] && (base === text || (matched && base + " " + name(shown.title) === text))) return 2;
-  if (row.title.length > 240 || /\p{C}/u.test(row.title)) return 0;
+  if (row.title.length > 200 || !discovery.productSearchText(row.title)) return 0;
   const words = name(row.title.replace(/[,|:()[\]®™/]/gu, " ")).split(" ");
   const required = text.split(" ");
   if (required.length < 2) return 0;
+  // Token coverage alone would accept R50 V for R50 or a different
+  // measured quantity. Keep coded requests together, in order. Do not
+  // infer which extra suffixes or surrounding words are harmless.
+  if (/\p{N}/u.test(text) && words.join(" ") !== text) return 0;
   for (const term of required) {
     const index = words.indexOf(term);
     if (index < 0) return 0;

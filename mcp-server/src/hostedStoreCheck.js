@@ -20,8 +20,14 @@ export async function checkHostedOptions(items, { now, deadline, reader, allowed
   const stores = new Map();
   let remaining = limit;
   // Stable lookup order, independent of the public positions in either list.
-  const queue = priority ? items.map(item => ({ item, level: priority(item) }))
-    .sort((a, b) => b.level - a.level).map(entry => entry.item) : items;
+  // Move at most one candidate. Two identical generic titles must not
+  // exhaust the budget before a more specific supplier result is checked.
+  let queue = items;
+  if (priority && items.length) {
+    const levels = items.map(item => priority(item));
+    const index = levels.indexOf(Math.max(...levels));
+    if (index > 0) queue = [items[index], ...items.slice(0, index), ...items.slice(index + 1)];
+  }
   for (const item of queue) {
     if (!remaining) break;
     if (item.requested_option_confirmed === false) continue;
