@@ -25,6 +25,7 @@ function reviewCapture(host, since, input, now = Date.now()) {
   const sandbox = host === 'chance';
   const keys = ['host', 'source', 'endpoint', 'auth', 'events', 'names', 'item', 'read'];
   if (host === 'muse') keys.push('mcp_early_access_confirmed');
+  if (host === 'gemini' && input && Object.hasOwn(input, 'expected')) keys.push('expected');
   fields(input, keys);
   check(input.host === host && input.source === 'signed_in_host' && input.endpoint === endpoint);
   if (host === 'muse') check(input.mcp_early_access_confirmed === true);
@@ -38,8 +39,7 @@ function reviewCapture(host, since, input, now = Date.now()) {
   if (host === 'gemini') {
     // The shared review mode can expose a wider inventory and accept
     // a checkout scope. Neither is evidence for this dedicated review.
-    check(mode === 'gemini_review' && auth === 'pivota.discovery' &&
-      require('../src/services/geminiProduct').valid(item));
+    check(mode === 'gemini_review' && auth === 'pivota.discovery');
   } else check(mode === 'review' || mode === 'discovery');
   const partner = auth === 'verified_partner_jwt';
   if (partner) check((sandbox || host === 'custom') && mode === 'review');
@@ -68,7 +68,7 @@ function reviewCapture(host, since, input, now = Date.now()) {
     check(typeof read.product.available === 'boolean' &&
       ['structured_page', 'rendered_page', 'ucp', 'woocommerce', 'shopify'].includes(read.product.source));
   }
-  verify(host, names, read, item);
+  verify(host, names, read, item, input.expected);
   if (!sandbox) {
     const domain = new URL(item.product_url).hostname;
     check(read.product.merchant_domain === domain &&
@@ -76,6 +76,8 @@ function reviewCapture(host, since, input, now = Date.now()) {
   }
   return {
     host, environment: sandbox ? 'sandbox' : 'production', mode,
+    ...(host === 'gemini' && !Object.hasOwn(item, 'variant_id')
+      ? { input_kind: Object.hasOwn(item, 'market_country') ? 'url_and_market' : 'url_only' } : {}),
     initialized_at: events[0].at, observed_at: events[3].at, tool,
     inventory_size: names.length, read_only: true, purchases: false,
     evidence: 'content_validated', provenance: 'requires_operator_review',

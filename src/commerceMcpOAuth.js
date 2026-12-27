@@ -18,6 +18,7 @@ const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 // accepts, from ONE place: src/config/sandbox.js (ak_test_ only in the sandbox; today's pattern everywhere else).
 const { agentApiKeyFormatOk } = require('./config/sandbox');
 const hostCommerce = require('./hostCommerceAccess');
+const gemini = require('./services/geminiReview');
 const PRIMITIVES = '../safety-kernel/src/identity/mcpOAuthResourceServer.js';
 
 function mcpOAuthEnabled() {
@@ -46,7 +47,7 @@ function firstEnv(...names) {
 // token for; a lenient one mints for `/mcp` and works by luck.
 const NATIVE_DOOR_PATH = '/mcp';
 const UCP_DOOR_PATH = '/ucp/mcp';
-const DOOR_PATHS = [hostCommerce.path, UCP_DOOR_PATH, NATIVE_DOOR_PATH]; // longest first: /ucp/mcp before /mcp
+const DOOR_PATHS = [hostCommerce.path, gemini.path, UCP_DOOR_PATH, NATIVE_DOOR_PATH];
 
 /**
  * Which door is this request about, as a canonical path — for a door request (`POST /ucp/mcp`) and for
@@ -99,6 +100,7 @@ function nativeResource() {
 function resourceFor(req) {
   const native = nativeResource(req);
   if (!native) return undefined;
+  if (doorPathFor(req) === gemini.path) return gemini.resource;
   if (doorPathFor(req) === NATIVE_DOOR_PATH) return native;
   let origin;
   try {
@@ -118,7 +120,7 @@ function resourceFor(req) {
 function acceptedResourcesFor(req) {
   const primary = resourceFor(req);
   if (!primary) return [];
-  if (doorPathFor(req) === hostCommerce.path) return [primary];
+  if ([hostCommerce.path, gemini.path].includes(doorPathFor(req))) return [primary];
   const native = nativeResource(req);
   return native && native !== primary ? [primary, native] : [primary];
 }
@@ -168,7 +170,8 @@ function authorizationServers() {
   return raw.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-function scopesSupported() {
+function scopesSupported(req) {
+  if (doorPathFor(req) === gemini.path) return [gemini.scope];
   const raw = firstEnv('MCP_OAUTH_SCOPES');
   const scopes = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
   // Hosts can request every advertised scope. Discovery is an exclusive,
@@ -252,6 +255,19 @@ function hasApiKey(req) {
   return Boolean(bearer) && agentApiKeyFormatOk(bearer);
 }
 
+// Advertise only the trusted issuer that verifies this dedicated registration.
+// Other issuers, native overrides and an inbound Host must never steer the host.
+function geminiEnabled() {
+  const issuer = process.env.MCP_PURCHASE_ISSUER;
+  if (process.env.AGENT_CHECKOUT_STRICT !== '1' || !gemini.activeRegistration() ||
+      !issuer || !authorizationServers().includes(issuer)) return false;
+  try {
+    const url = new URL(issuer);
+    return url.protocol === 'https:' && url.origin === issuer &&
+      issuersConfig()?.filter(entry => entry?.iss === issuer).length === 1;
+  } catch { return false; }
+}
+
 /**
  * Mount the discovery routes. Safe to call unconditionally; returns the document only when the
  * front door is enabled AND has authorization servers configured (else 404, i.e. "no OAuth here").
@@ -264,6 +280,13 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
   const logger = opts.logger;
   const suppressForRequest = typeof opts.suppressForRequest === 'function' ? opts.suppressForRequest : null;
   const handler = async (req, res) => {
+    const review = doorPathFor(req) === gemini.path;
+    if (review) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (req.path !== RESOURCE_METADATA_PATH + gemini.path || !geminiEnabled()) {
+        return res.status(404).json({ error: 'not_found' });
+      }
+    }
     if (!mcpOAuthEnabled()) return res.status(404).json({ error: 'not_found' });
     if (doorPathFor(req) === hostCommerce.path && (!hostCommerce.enabled() || process.env.AGENT_CHECKOUT_STRICT !== '1')) return res.status(404).json({ error: 'not_found' });
     if (suppressForRequest && suppressForRequest(req)) return res.status(404).json({ error: 'not_found' });
@@ -271,11 +294,11 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
       const { buildProtectedResourceMetadata } = await import(PRIMITIVES);
       const doc = buildProtectedResourceMetadata({
         resource: resourceFor(req),
-        authorizationServers: authorizationServers(),
-        scopesSupported: doorPathFor(req) === hostCommerce.path ? [hostCommerce.scope] : scopesSupported(),
-        resourceName: firstEnv('MCP_OAUTH_RESOURCE_NAME') || 'Pivota Commerce MCP',
+        authorizationServers: review ? [process.env.MCP_PURCHASE_ISSUER] : authorizationServers(),
+        scopesSupported: doorPathFor(req) === hostCommerce.path ? [hostCommerce.scope] : scopesSupported(req),
+        resourceName: review ? 'Pivota product lookup' : firstEnv('MCP_OAUTH_RESOURCE_NAME') || 'Pivota Commerce MCP',
       });
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (!review) res.setHeader('Cache-Control', 'public, max-age=3600');
       return res.status(200).json(doc);
     } catch (err) {
       if (logger && typeof logger.warn === 'function') {
@@ -294,6 +317,7 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
   app.get(`${RESOURCE_METADATA_PATH}${NATIVE_DOOR_PATH}`, handler);
   app.get(`${RESOURCE_METADATA_PATH}${UCP_DOOR_PATH}`, handler);
   app.get(`${RESOURCE_METADATA_PATH}${hostCommerce.path}`, handler);
+  app.get(`${RESOURCE_METADATA_PATH}${gemini.path}`, handler);
 }
 
 /**
@@ -305,8 +329,11 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
  *   { mode: 'challenge', status, wwwAuthenticate, body }  -> caller must send this 401/403 challenge
  */
 async function resolveMcpOAuthIdentity(req) {
-  const gemini = require('./services/geminiReview');
-  if (gemini.mixedChannel(req)) {
+  const reviewDoor = doorPathFor(req) === gemini.path;
+  if (reviewDoor && (req.path !== gemini.path || !geminiEnabled())) {
+    return { mode: 'challenge', status: 404, body: { error: 'not_found' } };
+  }
+  if (gemini.mixedChannel(req) || (reviewDoor && hasApiKey(req))) {
     return { mode: 'challenge', status: 403, body: { error: 'ambiguous_credentials' } };
   }
   if (!mcpOAuthEnabled()) return { mode: 'disabled' };
@@ -317,7 +344,8 @@ async function resolveMcpOAuthIdentity(req) {
   const challenge = (status, error, errorDescription) => ({
     mode: 'challenge',
     status,
-    wwwAuthenticate: buildWwwAuthenticate({ resourceMetadataUrl, error, errorDescription }),
+    wwwAuthenticate: buildWwwAuthenticate({ resourceMetadataUrl, error, errorDescription }) +
+      (reviewDoor ? `, scope="${gemini.scope}"` : ''),
     body: { error: 'UNAUTHORIZED', message: errorDescription },
   });
 
@@ -347,9 +375,9 @@ async function resolveMcpOAuthIdentity(req) {
     const { reservedPilot, dedicatedPilot, purchaseBindings, purchaseClient } = require('./services/mcpPurchaseClients');
     const id = claims.client_id;
     const binding = purchaseBindings().get(id);
-    if (gemini.applies(claims)) {
+    if (reviewDoor || gemini.applies(claims)) {
       const review = require('./services/mcpPlatformPolicy').access({ mode: 'oauth', claims });
-      if (req.path !== NATIVE_DOOR_PATH || !gemini.bearerOnly(req) || !review?.readAllowed) {
+      if (!reviewDoor || !gemini.bearerOnly(req) || !review?.geminiReview || !review.readAllowed) {
         return challenge(401, 'invalid_token', 'Access token verification failed');
       }
       return { mode: 'oauth', user_ref, claims, scopes };
@@ -383,6 +411,7 @@ function __resetVerifierCache() {
 }
 
 module.exports = {
+  geminiEnabled,
   mcpOAuthEnabled,
   resourceFor,
   acceptedResourcesFor,

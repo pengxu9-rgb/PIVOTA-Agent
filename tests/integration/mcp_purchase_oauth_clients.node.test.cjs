@@ -1624,13 +1624,13 @@ async function isolatedRpc(headers, name, args, path = '/mcp') {
   checkIsolatedCredentials(res, headers);
   return res;
 }
-async function isolatedNames(headers) {
-  const res = await isolatedRpc(headers);
+async function isolatedNames(headers, path) {
+  const res = await isolatedRpc(headers, undefined, undefined, path);
   assert.equal(res.status, 200);
   return res.body.result.tools.map(t => t.name);
 }
-async function isolatedResult(headers, name, args) {
-  const res = await isolatedRpc(headers, name, args);
+async function isolatedResult(headers, name, args, path) {
+  const res = await isolatedRpc(headers, name, args, path);
   assert.equal(res.status, 200);
   noCache(res);
   assert.equal(!!res.body.result.isError, false);
@@ -1798,13 +1798,14 @@ test('isolated URL registrations leave the legacy ChatGPT and direct inventories
   const jwt = await sign('direct', { iss:directIssuer, aud:'partner', acp_session_id:'old-session' });
   const legacy = { 'X-Agent-API-Key': directKey, 'X-Agent-User-JWT': jwt };
   delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
-  const original = await Promise.all([chat,legacy].map(isolatedNames));
+  const inventories = () => Promise.all([chat, legacy].map(headers => isolatedNames(headers)));
+  const original = await inventories();
   assert.ok(original[1].includes('create_checkout_session'));
   assert.ok(original.every(names => names.includes('search_catalog') && names.includes('start_purchase') &&
     !names.includes('list_recent_orders')));
   for (const value of [registered, '{', '[]']) {
     process.env.MCP_URL_PILOT_REGISTRY_JSON = value;
-    assert.deepEqual(await Promise.all([chat,legacy].map(isolatedNames)), original);
+    assert.deepEqual(await inventories(), original);
     for (const headers of [chat, legacy]) {
       const count = calls.length;
       const prepared = await isolatedRpc(headers, 'prepare_purchase', prepare);
@@ -2069,7 +2070,13 @@ test('isolated URL polling after grant removal forwards only the current buyer a
 
 // The canonical URL is used for audience and header checks. Requests stay
 // on loopback, with a mock backend and the atomic reservations from isolatedSetup.
-const geminiReviewResource = 'https://commerce.mcp.pivota.cc/mcp';
+const commerceOrigin = 'https://commerce.mcp.pivota.cc';
+const commerceResource = commerceOrigin + '/mcp';
+const geminiPath = '/gemini/mcp';
+const geminiReviewResource = commerceOrigin + geminiPath;
+const protectedMetadata = '/.well-known/oauth-protected-resource';
+const geminiMetadata = protectedMetadata + geminiPath;
+const geminiPost = headers => request(app).post(geminiPath).set('Host', 'commerce.mcp.pivota.cc').set(headers);
 const geminiReviewAgent = 'agent_url_g_0123456789abcdef';
 const geminiReviewClient = 'mcpc_url_g_' + 'a'.repeat(32);
 const geminiReviewRow = [geminiReviewAgent, 'gemini', 'gemini_review', 60, geminiReviewClient, 'GEMINI_REVIEW'];
@@ -2089,7 +2096,7 @@ async function geminiReviewSetup(t) {
     ['review-v1', geminiReviewAgent, issuer, geminiReviewClient, 'same-buyer'])).digest('hex');
   const grant = [digest, now - 60, now + 600, true];
   Object.assign(process.env, {
-    MCP_OAUTH_RESOURCE: geminiReviewResource, MCP_PURCHASE_RESOURCE: geminiReviewResource,
+    MCP_OAUTH_RESOURCE: commerceResource, MCP_PURCHASE_RESOURCE: commerceResource,
     MCP_GEMINI_REVIEW_JSON: JSON.stringify(geminiReviewRow),
     MCP_PURCHASE_AGENT_KEY_GEMINI_REVIEW: geminiReviewKey, MCP_REVIEWERS_JSON: JSON.stringify([grant]),
     MCP_CALLER_LIMITS_OVERRIDES_JSON: JSON.stringify({
@@ -2135,7 +2142,87 @@ function checkReviewPost(call, headers, variantId) {
   });
 }
 
-test('Gemini review negotiates all native versions and exposes only a product read, even with order reads off', async t => {
+test('Gemini review challenges with its own metadata and discovery scope without changing native OAuth', async t => {
+  const { headers, quota } = await geminiReviewSetup(t);
+  const metadata = path => request(app).get(path).set('Host', headers.Host).expect(200);
+  const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
+  const registration = process.env.MCP_GEMINI_REVIEW_JSON;
+  process.env.MCP_OAUTH_AUTHORIZATION_SERVERS = JSON.stringify([directIssuer, issuer]);
+  process.env.MCP_OAUTH_SCOPES = 'pivota.checkout pivota.account';
+  process.env.MCP_AGENT_ROLLOUT_JSON = config.MCP_AGENT_ROLLOUT_JSON;
+  process.env.MCP_PILOT_BUYERS_JSON = config.MCP_PILOT_BUYERS_JSON;
+  delete process.env.MCP_GEMINI_REVIEW_JSON;
+  const native = (await metadata(protectedMetadata + '/mcp')).body;
+  assert.equal(native.resource, commerceResource);
+  assert.deepEqual(native.scopes_supported, ['pivota.checkout']);
+  const chatgpt = { Host: headers.Host, Authorization: 'Bearer ' + await sign('chatgpt', { aud: commerceResource }) };
+  const existing = await isolatedNames(chatgpt);
+  assert.ok(existing.includes('prepare_purchase') && existing.includes('start_purchase'));
+  process.env.MCP_GEMINI_REVIEW_JSON = registration;
+  for (const path of [protectedMetadata, protectedMetadata + '/mcp']) assert.deepEqual((await metadata(path)).body, native);
+  assert.deepEqual(await isolatedNames(chatgpt), existing);
+  const before = await nativePost({ Host: headers.Host }).send(initialize).expect(401);
+  assert.ok(before.headers['www-authenticate'].includes('resource_metadata="' + commerceOrigin + protectedMetadata + '/mcp"'));
+  // A native metadata override must not change the dedicated challenge.
+  process.env.MCP_OAUTH_RESOURCE_METADATA_URL = 'https://native.example/metadata';
+  const challenge = await geminiPost({}).send(initialize).expect(401);
+  const auth = challenge.headers['www-authenticate'];
+  assert.match(auth, /^Bearer /);
+  assert.ok(auth.includes('resource_metadata="' + commerceOrigin + geminiMetadata + '"'));
+  assert.match(auth, /scope="pivota\.discovery"/);
+  assert.doesNotMatch(auth, /pivota\.checkout|native\.example/);
+  const invalid = await geminiPost(chatgpt).send(initialize).expect(401);
+  assert.ok(invalid.headers['www-authenticate'].includes('resource_metadata="' + commerceOrigin + geminiMetadata + '"'));
+  const response = await metadata(geminiMetadata);
+  noCache(response);
+  assert.equal(response.body.resource, geminiReviewResource);
+  assert.deepEqual(response.body.scopes_supported, ['pivota.discovery']);
+  assert.deepEqual(response.body.authorization_servers, [issuer]);
+  assert.deepEqual(response.body.bearer_methods_supported, ['header']);
+  assert.doesNotMatch(response.text, /pivota\.checkout|pivota\.account|mcpc_|agent_url_/);
+  for (const method of ['get', 'delete']) {
+    await request(app)[method](geminiPath).set('Host', headers.Host).expect(405).expect('Allow', 'POST');
+  }
+  for (const other of [geminiMetadata + '/', geminiMetadata.toUpperCase()]) {
+    await request(app).get(other).set('Host', headers.Host).expect(404);
+  }
+  await request(app).get(geminiMetadata).set('Host', 'mcp.pivota.cc').expect(404);
+  await geminiPost({ ...headers, Host: 'mcp.pivota.cc' }).send(initialize).expect(404);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('Gemini review discovery and requests stay dark on missing registration, issuer mismatch or disabled OAuth', async t => {
+  const { headers, quota } = await geminiReviewSetup(t);
+  const saved = { ...process.env };
+  const list = { jsonrpc: '2.0', id: 'list', method: 'tools/list' };
+  const [configured] = JSON.parse(saved.MCP_OAUTH_ISSUERS_JSON);
+  for (const overrides of [
+    { MCP_GEMINI_REVIEW_JSON: '' }, { MCP_GEMINI_REVIEW_JSON: '{' },
+    { MCP_OAUTH_AUTHORIZATION_SERVERS: directIssuer }, { MCP_OAUTH_AUTHORIZATION_SERVERS: issuer + '.other' },
+    { MCP_OAUTH_ISSUERS_JSON: '[]' }, { MCP_OAUTH_ISSUERS_JSON: JSON.stringify([configured, configured]) },
+    { MCP_OAUTH_ENABLED: '0' }, { MCP_PURCHASE_OAUTH_ENABLED: '0' }, { AGENT_CHECKOUT_STRICT: '0' },
+    { AGENPAZ_PRODUCT_READ_ENABLED: '0' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '0' },
+    { MCP_PURCHASE_RESOURCE: geminiReviewResource }, { MCP_OAUTH_RESOURCE: geminiReviewResource },
+    { MCP_PURCHASE_AGENT_KEY_GEMINI_REVIEW: '' }, { MCP_PURCHASE_AGENT_KEY_GEMINI_REVIEW: isolatedKey },
+  ]) {
+    process.env = { ...saved, ...overrides };
+    await request(app).get(geminiMetadata).set('Host', headers.Host).expect(404);
+    for (const method of ['get', 'delete']) {
+      await request(app)[method](geminiPath).set('Host', headers.Host).expect(404);
+    }
+    for (const h of [{}, headers, { 'X-Agent-API-Key': directKey }]) {
+      const response = await geminiPost(h).send(list).expect(404);
+      assert.equal(response.headers['www-authenticate'], undefined);
+      assert.doesNotMatch(response.text, /pivota\.discovery|read_storefront_product/);
+    }
+  }
+  assert.equal(quota.requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('Gemini review negotiates all supported versions and exposes only a product read, even with order reads off', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
   const events = capturePilotEvents(t);
   delete process.env.MCP_URL_PILOT_REGISTRY_JSON;
@@ -2143,7 +2230,8 @@ test('Gemini review negotiates all native versions and exposes only a product re
   process.env.AGENT_PURCHASE_ORDER_READ_ENABLED = '0';
   promotion = require('../../contracts/agenpaz-promotion-v1.json');
   for (const version of pilotVersions) {
-    const post = body => nativePost(headers).set('MCP-Protocol-Version', version)
+    const post = body => geminiPost(headers).set('MCP-Protocol-Version', version)
+      .set('Accept', 'application/json, text/event-stream')
       .set('Origin', new URL(geminiReviewResource).origin).send({ jsonrpc: '2.0', ...body })
       .expect(res => checkReviewResponse(res, headers));
     const init = await post({ id: 0, method: 'initialize', params: { protocolVersion: version,
@@ -2161,7 +2249,8 @@ test('Gemini review negotiates all native versions and exposes only a product re
     assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['market_country', 'product_url', 'variant_id']);
     assert.equal(tools[0].inputSchema.additionalProperties, false);
     const cached = version === pilotVersions[1];
-    const args = cached ? { ...readOne, variant_id: item.variant_id } : readOne;
+    const args = cached ? { ...readOne, variant_id: item.variant_id } :
+      version === pilotVersions[0] ? readOne : { product_url: item.product_url };
     const read = await post({ id: 3, method: 'tools/call', params: { name: reviewRead, arguments: args } }).expect(200);
     const value = JSON.parse(read.body.result.content[0].text);
     assert.equal(value.readable, true);
@@ -2187,10 +2276,42 @@ test('Gemini review negotiates all native versions and exposes only a product re
   assert.deepEqual(quota.releases, [1, 2, 3]);
 });
 
+test('Gemini review accepts a plain link via the MCP Streamable HTTP SDK on loopback', async t => {
+  const { headers, quota } = await geminiReviewSetup(t);
+  const sdk = require('node:module').createRequire(require.resolve('../../mcp-server/package.json'));
+  const { Client } = sdk('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = sdk('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const client = new Client({ name: 'dedicated-review-fixture', version: '1.0.0' });
+  const url = new URL(geminiPath, 'http://127.0.0.1:' + app.address().port);
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: headers.Authorization } },
+    fetch: async (target, init) => {
+      assert.equal(String(target), url.href);
+      return loopbackFetch(target, { ...init, redirect: 'error' });
+    },
+  });
+  try {
+    await client.connect(transport);
+    assert.equal(transport.protocolVersion, '2025-11-25');
+    assert.equal(transport.sessionId, undefined);
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), [reviewRead]);
+    const result = await client.callTool({ name: reviewRead, arguments: { product_url: item.product_url } });
+    assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
+    assert.equal(result.structuredContent.product.observed_price_minor, 1234);
+    assert.equal(result.structuredContent.product.variant_id, item.variant_id);
+    assert.equal(result.structuredContent.can_start_purchase, false);
+    assert.equal(calls.length, 1);
+    checkReviewPost(calls[0], headers);
+    assert.deepEqual(quota.releases, [1]);
+  } finally {
+    await client.close();
+  }
+});
+
 test('Gemini review never installs a credential in an ordinary or unreserved dispatch', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
   const bridge = require('../../src/services/mcpPurchaseIdentity');
-  const req = { path: '/mcp', headers: { authorization: headers.Authorization }, body: {
+  const req = { path: geminiPath, headers: { host: headers.Host, authorization: headers.Authorization }, body: {
     jsonrpc: '2.0', method: 'tools/call', id: 1,
     params: { name: reviewRead, arguments: { product_url: item.product_url } },
   } };
@@ -2211,7 +2332,7 @@ test('Gemini review never installs a credential in an ordinary or unreserved dis
 test('Gemini review denies cached tools, known receipts and non-read inputs before reservation', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
   process.env.MCP_CATALOG_OAUTH_CLIENT_IDS = geminiReviewClient;
-  assert.deepEqual(await isolatedNames(headers), [reviewRead]);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
   const events = capturePilotEvents(t);
   for (const [name, args] of [
     ['prepare_purchase', prepare], ['start_purchase', formStart], ['start_purchase', start],
@@ -2222,23 +2343,45 @@ test('Gemini review denies cached tools, known receipts and non-read inputs befo
     [reviewRead, { ...readOne, item_source: 'cart_link' }], [reviewRead, { ...readOne, purpose: 'product_read' }],
     [reviewRead, { product_url: item.product_url + '?unknown=1' }], [reviewRead, { product_url: 'https://shop.example/cart' }],
     [reviewRead, { product_url: item.product_url + '?variant=111', variant_id: '222' }],
-  ]) await isolatedBlocked(headers, name, args);
+  ]) await isolatedBlocked(headers, name, args, geminiPath);
   assert.equal(quota.requests.length, 0);
   assert.deepEqual(events, []);
 });
 
-async function rejectGeminiReview(headers, path) {
-  const denied = await isolatedRpc(headers, undefined, undefined, path);
-  assert.ok([401, 403].includes(denied.status), 'denied review inventory returned HTTP ' + denied.status);
-  await isolatedBlocked(headers, reviewRead, readOne, path);
-  await isolatedBlocked(headers, 'get_order', { order_id: pp }, path);
+async function rejectGeminiReview(headers, path = geminiPath) {
+  for (const [name, args] of [[], [reviewRead, readOne], ['get_order', { order_id: pp }]]) {
+    const denied = await isolatedRpc(headers, name, args, path);
+    assert.ok([401, 403, 404].includes(denied.status), 'denied ' + (name || 'inventory') + ' returned HTTP ' + denied.status);
+    assert.equal(denied.body?.result, undefined);
+  }
   assert.equal(calls.length, 0);
 }
 
+test('Gemini review accepts only the dedicated client and audience on its exact path', async t => {
+  const { headers, quota } = await geminiReviewSetup(t);
+  const oldAudience = await reviewOAuth({ aud: commerceResource });
+  for (const path of ['/mcp', '/GEMINI/MCP', geminiPath + '/']) {
+    await rejectGeminiReview(headers, path);
+    await rejectGeminiReview(oldAudience, path);
+  }
+  await rejectGeminiReview({ ...oldAudience, 'X-Agent-API-Key': directKey }, '/mcp');
+  for (const foreign of [
+    oldAudience, await reviewOAuth({ aud: [commerceResource, geminiReviewResource] }),
+    await reviewOAuth({ client_id: 'mcpc_chatgpt', aud: commerceResource, scope: 'pivota.checkout' }),
+    await reviewOAuth({ client_id: 'mcpc_chatgpt' }), await reviewOAuth({ client_id: 'mcpc_gemini' }),
+    await reviewOAuth({ client_id: isolatedClient }), await reviewOAuth({ client_id: 'mcpd_public' }),
+    { Host: headers.Host, 'X-Agent-API-Key': directKey },
+    { Host: headers.Host, Authorization: 'Bearer ' + directKey },
+    { Host: headers.Host, ...await isolatedDirect() },
+  ]) await rejectGeminiReview(foreign);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
+  assert.equal(quota.requests.length, 0);
+});
+
 test('Gemini review requires a single signed discovery grant and rejects aliases and mixed channels', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
-  assert.deepEqual(await isolatedNames(headers), [reviewRead]);
-  assert.deepEqual(await isolatedNames(await reviewOAuth({ azp: geminiReviewClient })), [reviewRead]);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
+  assert.deepEqual(await isolatedNames(await reviewOAuth({ azp: geminiReviewClient }), geminiPath), [reviewRead]);
   for (const claims of [
     { scope: 'pivota.checkout' }, { scope: 'pivota.discovery pivota.checkout' }, { scope: ' pivota.discovery' },
     { scope: undefined, scp: 'pivota.discovery' }, { client_id: undefined, azp: geminiReviewClient },
@@ -2257,7 +2400,7 @@ test('Gemini review rechecks four-field grants, exact pins, switches and the ded
   const { headers, quota, grant } = await geminiReviewSetup(t);
   const saved = { ...process.env };
   const [digest, issued, expiry] = grant;
-  assert.deepEqual(await isolatedNames(headers), [reviewRead]);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
   for (const changes of [
     ...[[], [[digest, issued, issued + 1, true]], [[digest, issued, expiry, false]], [grant, grant],
       [[...grant, digest]]].map(rows => ({ MCP_REVIEWERS_JSON: JSON.stringify(rows) })),
@@ -2280,7 +2423,7 @@ test('Gemini review rechecks four-field grants, exact pins, switches and the ded
 
 test('Gemini review registration removal or corruption cannot turn a signed token into ordinary commerce', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
-  assert.deepEqual(await isolatedNames(headers), [reviewRead]);
+  assert.deepEqual(await isolatedNames(headers, geminiPath), [reviewRead]);
   const row = geminiReviewRow;
   for (const raw of ['{', '[]', JSON.stringify([row]), JSON.stringify([...row, 'extra']),
     ...[0, 61, 1.5, '60'].map(rpm => JSON.stringify(row.with(3, rpm))),
@@ -2305,9 +2448,9 @@ test('Gemini review refuses other dialects and invalid native transport before a
   const events = capturePilotEvents(t);
   for (const path of ['/ucp/mcp', '/UCP/MCP/', '/commerce/mcp']) await rejectGeminiReview(headers, path);
   const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: reviewRead, arguments: readOne } };
-  await nativePost(headers).set('MCP-Protocol-Version', 'unsupported').send(call).expect(400).expect(noCache);
-  await nativePost(headers).set('Origin', 'https://other.example').send(call).expect(403).expect(noCache);
-  await nativePost(headers).send([call]).expect(400).expect(noCache);
+  await geminiPost(headers).set('MCP-Protocol-Version', 'unsupported').send(call).expect(400).expect(noCache);
+  await geminiPost(headers).set('Origin', 'https://other.example').send(call).expect(403).expect(noCache);
+  await geminiPost(headers).send([call]).expect(400).expect(noCache);
   assert.deepEqual(events, []);
   assert.equal(quota.requests.length, 0);
   assert.equal(calls.length, 0);
@@ -2334,7 +2477,7 @@ test('Gemini review requires a bounded quota for this issuer and client, and sto
   const events = capturePilotEvents(t);
   for (const [reason, status] of [['rate', 429], ['concurrency', 429], ['unavailable', 503]]) {
     quota.blocked = reason;
-    const fail = await isolatedRpc(headers, reviewRead, readOne);
+    const fail = await isolatedRpc(headers, reviewRead, readOne, geminiPath);
     noCache(fail);
     assert.equal(fail.status, status);
     assert.equal(fail.body.error.data.reason, reason === 'unavailable' ? 'limit_unavailable' : reason);
@@ -2349,10 +2492,10 @@ test('Gemini review requires a bounded quota for this issuer and client, and sto
 test('Gemini review enforces the verified caller budget across fresh tokens and session headers', async t => {
   const { headers, quota } = await geminiReviewSetup(t);
   process.env.MCP_CALLER_LIMITS_OVERRIDES_JSON = JSON.stringify({ [geminiReviewCaller]: { rpm: 1, concurrency: 1 } });
-  const first = await isolatedResult(headers, reviewRead, readOne);
+  const first = await isolatedResult(headers, reviewRead, readOne, geminiPath);
   assert.equal(first.readable, true);
   const next = { ...await reviewOAuth({ jti: 'next-jti' }), 'Mcp-Session-Id': 'new-session' };
-  const fail = await isolatedRpc(next, reviewRead, readOne);
+  const fail = await isolatedRpc(next, reviewRead, readOne, geminiPath);
   assert.equal(fail.status, 429);
   assert.equal(fail.body.error.data.reason, 'rate');
   assert.deepEqual(quota.requests, [{ agent: geminiReviewAgent, rpm: 1, concurrency: 1 }]);
@@ -2373,7 +2516,7 @@ test('Gemini review reads fail closed without retrying a seller alias or falling
   ]) {
     refusal = { productRead: true, ...failure };
     const n = calls.length;
-    const read = await isolatedRpc(headers, reviewRead, readOne);
+    const read = await isolatedRpc(headers, reviewRead, readOne, geminiPath);
     assert.equal(read.status, 200);
     checkReviewResponse(read, headers);
     assert.equal(read.body.result.isError, true);
@@ -2394,8 +2537,8 @@ test('Gemini review and existing clients keep independent inventories, credentia
     MCP_AGENT_ROLLOUT_JSON: config.MCP_AGENT_ROLLOUT_JSON, MCP_PURCHASE_CLIENTS_JSON: registry,
     MCP_PILOT_BUYERS_JSON: config.MCP_PILOT_BUYERS_JSON,
   });
-  const existing = await reviewOAuth({ client_id: 'mcpc_gemini', scope: 'pivota.checkout' });
-  const pilot = await isolatedOAuth({ aud: geminiReviewResource });
+  const existing = await reviewOAuth({ client_id: 'mcpc_gemini', scope: 'pivota.checkout', aud: commerceResource });
+  const pilot = await isolatedOAuth({ aud: commerceResource });
   delete process.env.MCP_GEMINI_REVIEW_JSON;
   const original = await isolatedNames(existing);
   assert.ok(original.includes('start_purchase'));
@@ -2406,7 +2549,7 @@ test('Gemini review and existing clients keep independent inventories, credentia
   }
   process.env.MCP_GEMINI_REVIEW_JSON = registered;
   const [review, legacy, other] = await Promise.all([
-    isolatedResult(headers, reviewRead, readOne), isolatedRpc(existing, 'prepare_purchase', prepare),
+    isolatedResult(headers, reviewRead, readOne, geminiPath), isolatedRpc(existing, 'prepare_purchase', prepare),
     isolatedResult(pilot, reviewRead, readOne),
   ]);
   assert.equal(review.product.observed_price_minor, 1234);

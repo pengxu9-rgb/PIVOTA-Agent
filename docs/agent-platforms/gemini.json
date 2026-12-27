@@ -5,7 +5,7 @@
   "status": "draft",
   "name": "Pivota product lookup",
   "summary": "Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.",
-  "endpoint": "https://commerce.mcp.pivota.cc/mcp",
+  "endpoint": "https://commerce.mcp.pivota.cc/gemini/mcp",
   "auth": "Dedicated confidential OAuth client with S256 PKCE",
   "permission": "pivota.discovery",
   "tool": "read_storefront_product",

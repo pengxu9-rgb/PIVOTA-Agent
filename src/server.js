@@ -107,6 +107,7 @@ function requestSourceLogFields(req) {
 }
 const { isExternalSeedRow } = require('./externalSeedIdentity');
 const commerceMcpOAuth = require('./commerceMcpOAuth');
+const geminiReview = require('./services/geminiReview');
 const hostCommerce = require('./hostCommerceAccess');
 const {
   commitSha: platformCommitSha,
@@ -34463,7 +34464,7 @@ function buildStrictSessionAuthInfo(req, sessionContext = deriveStrictCommerceCt
 // `surface === 'mcp'` is what arms maybeApplyStrictMcpHostedPaymentDefaults. Leaving the UCP door off this
 // list would hand its charges different hosted-payment defaults (no return_url, no payment_method_hint)
 // than /mcp gets: a money-path fork created by a missing string.
-const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp', hostCommerce.path]);
+const COMMERCE_MCP_JSON_RPC_PATHS = new Set(['/mcp', '/ucp/mcp', hostCommerce.path, geminiReview.path]);
 
 // Does this request's path speak commerce MCP JSON-RPC? Normalized, not compared raw.
 //
@@ -35944,6 +35945,25 @@ const urlPilotTransport = require('./services/urlPilotTransport');
 const { observePilotResponse } = require('./observability/urlPilotLifecycle');
 
 function registerCommerceRemoteMcpRoute() {
+  // Dedicated OAuth resource, native adapter. Never dispatch the anonymous
+  // public tier or fall through to a partner API key on this endpoint.
+  app.all(geminiReview.path, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (req.path !== geminiReview.path || isPublicReadMcpHostRequest(req) ||
+        !commerceMcpOAuth.geminiEnabled()) return res.sendStatus(404);
+    if (!urlPilotTransport.originAllowed(req, geminiReview.resource)) return res.sendStatus(403);
+    if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+    try {
+      return await runWithPriceDoor(req, 'mcp', () => serveCommerceMcpJsonRpc(req, res, {
+        handlerEnteredAtMs: Date.now(), door: 'mcp',
+        getAdapter: getCommerceRemoteMcpAdapter,
+        resolveBlockedOperation: resolveBlockedCommerceMcpOperation,
+        failureLabel: 'Product lookup unavailable',
+      }));
+    } catch {
+      if (!res.headersSent) return res.status(503).json({ error: 'mcp_unavailable' });
+    }
+  });
   const refuseStream = (req, res, next) => {
     if (!isAgentCheckoutStrictEnabled() || isPublicReadMcpHostRequest(req) || !urlPilotTransport.configured()) return next();
     res.set('Cache-Control', 'private, no-store');
@@ -36027,6 +36047,12 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       );
     }
 
+    // Also guard a failed OAuth resolver. Its legacy fallback is disabled on
+    // this resource even if the caller supplied an otherwise valid API key.
+    if (req.path === geminiReview.path &&
+        (mcpOAuthOutcome.mode !== 'oauth' || !geminiReview.applies(mcpOAuthOutcome.claims))) {
+      return res.status(403).json({ error: 'review_unavailable' });
+    }
     const hostContext = getSdkTransport && hostCommerce.contextFor(mcpOAuthOutcome);
     if (getSdkTransport && !hostContext) {
       const insufficient = mcpOAuthOutcome.mode === 'oauth';
@@ -39954,7 +39980,7 @@ app.use((req, res, next) => {
   // request, which is exactly what this middleware exists to stop.
   const pNorm = p.toLowerCase().replace(/\/+$/, '');
   const isPublicPath =
-    pNorm === '/public/mcp' || pNorm === hostCommerce.path ||
+    pNorm === '/public/mcp' || pNorm === hostCommerce.path || pNorm === geminiReview.path ||
     pNorm === '/ucp/order-webhook' ||
     (pNorm === '/mcp' && isPublicReadMcpEnabled() && isPublicReadMcpHostRequest(req));
   if (!isPublicPath) return next();
@@ -57339,7 +57365,7 @@ commerceMcpOAuth.registerMcpOAuthDiscoveryRoutes(app, {
   // Mirrors the /mcp dispatch above: on a public-read host, /mcp is the anonymous read tier,
   // so RFC 9728 metadata claiming OAuth protection there would misdescribe the auth model.
   suppressForRequest: (req) => isPublicReadMcpHostRequest(req) &&
-    (isPublicReadMcpEnabled() || commerceMcpOAuth.doorPathFor(req) === hostCommerce.path),
+    (isPublicReadMcpEnabled() || [hostCommerce.path, geminiReview.path].includes(commerceMcpOAuth.doorPathFor(req))),
 });
 registerCommerceConfirmationActionRoute();
 registerCommerceDelegatePaymentRefusalRoute();

@@ -172,7 +172,7 @@ function pilotChannel(profile, context, env = process.env) {
   const headers = credentialHeaders(req);
   const auth = req.invokeAuth;
   if (profile.geminiReview) {
-    const limits = profile.readAllowed && door === 'mcp' && outcome.mode === 'oauth' &&
+    const limits = profile.readAllowed && req.path === gemini.path && door === 'mcp' && outcome.mode === 'oauth' &&
       gemini.bearerOnly(req) && pilotLimits(req, profile, outcome, env);
     return limits ? { ...profile, ...limits } : { ...profile, readAllowed: false };
   }
@@ -207,7 +207,8 @@ function withPurchaseIdentity(context, run, env = process.env) {
     // Never install the purchase pilot session or catalog/history permissions.
     const profile = context.profile;
     if (req.body?.method !== 'tools/call') return credentials.run({ headers: {} }, () => run(session));
-    const grant = nativePurchaseClient(context, env) && session?.user_ref && profile?.geminiReview &&
+    const grant = context.door === 'mcp' && req.path === gemini.path && outcome?.mode === 'oauth' &&
+      session?.user_ref && profile?.geminiReview &&
       profile.mode === 'gemini_review' && profile.readAllowed && profile.atomicQuota?.agent === profile.agent &&
       require('./urlPilotDispatch').isolatedPilot() &&
       gemini.readCredential(req, outcome.claims, policy.access(outcome, env), env);

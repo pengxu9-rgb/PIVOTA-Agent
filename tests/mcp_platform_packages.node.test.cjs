@@ -23,6 +23,39 @@ test('host driver allows a single read, rejects unexpected actions and wrong var
   }
 });
 
+test('Gemini sends only the submitted arguments and keeps independently known facts local', async () => {
+  const { product_url, variant_id } = fixture;
+  const reference = { product_url, variant_id, observed_price_minor: 974 };
+  const result = { readable: true, can_start_purchase: false, checkout_readiness: 'not_checked',
+    payment_readiness: 'not_checked', product: { ...reference, currency: 'USD', market: 'US',
+      available: true, source: 'ucp', merchant_domain: 'shop.example' } };
+  const tool = draft('gemini').tool;
+  const calls = [];
+  const adapter = {
+    list: async () => [tool],
+    call: async (name, args) => { assert.equal(name, tool); calls.push(args); return result; },
+  };
+  const items = [{ product_url }, { product_url, market_country: 'US' }, { product_url, variant_id }];
+  for (const args of items) {
+    assert.equal((await runHost('gemini', adapter, args, args.variant_id ? undefined : reference)).read, true);
+  }
+  assert.deepEqual(calls, items);
+  const noDispatch = { list: () => assert.fail('must refuse before listing'), call: () => assert.fail('must refuse before read') };
+  for (const wrong of [undefined, {}, { ...reference, variant_id: '0' },
+    { ...reference, product_url: product_url + 'x' }, { ...reference, observed_price_minor: 1.2 }]) {
+    await assert.rejects(runHost('gemini', noDispatch, items[0], wrong), /invalid registration/);
+  }
+  await assert.rejects(runHost('chatgpt', noDispatch, items[0], reference), /invalid registration/);
+  for (const change of [{ cached_observation: true }, { status: 'selection_required' },
+    { product: { ...result.product, observed_price_minor: 975 } }, { product: { ...result.product, variant_id: 'other' } }]) {
+    await assert.rejects(runHost('gemini', { ...adapter, call: () => ({ ...result, ...change }) }, items[0], reference));
+  }
+  // Updating the reference after seeing a result cannot legitimize a price change.
+  const wrong = { ...reference, observed_price_minor: 999 };
+  await assert.rejects(runHost('gemini', { ...adapter, list() { wrong.observed_price_minor = 974; return [tool]; } },
+    items[0], wrong));
+});
+
 test('plan has isolated keys, review-only configuration and caller limits for each channel', () => {
   const rows = [['chatgpt','a','mcpc_a',null,30], ['claude','b','mcpc_b','CLAUDE',12], ['chance','c',null,null,20]];
   const value = plan(rows);

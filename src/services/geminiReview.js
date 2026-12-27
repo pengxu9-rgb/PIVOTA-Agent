@@ -7,7 +7,11 @@ const { guestBrowserGatewayEnabled } = require('../config/agenpazGuestBrowserGat
 const { validKey, compatibleReview } = require('./isolatedUrlPilots');
 const { credentialHeaders } = require('./credentialHeaders');
 
-const RESOURCE = 'https://commerce.mcp.pivota.cc/mcp';
+// These are identifiers, never destinations derived from a request header.
+const NATIVE_RESOURCE = 'https://commerce.mcp.pivota.cc/mcp';
+const path = '/gemini/mcp';
+const resource = new URL(path, NATIVE_RESOURCE).href;
+const scope = 'pivota.discovery';
 const reserved = id => typeof id === 'string' && id.trim().startsWith('mcpc_url_g_');
 const applies = claims => reserved(claims?.client_id) || reserved(claims?.azp);
 
@@ -48,14 +52,20 @@ function privateKeyFor(row, env) {
   return existing.includes(key) ? null : key;
 }
 
-function access(c, env, now, approved) {
+function activeRegistration(env = process.env) {
   const row = registration(env);
-  if (!row || row.client !== c.client_id || !privateKeyFor(row, env) ||
+  if (!row || !privateKeyFor(row, env) ||
       env.MCP_PURCHASE_OAUTH_ENABLED !== '1' || env.MCP_OAUTH_ENABLED !== '1' || isSandbox(env) ||
       env.AGENPAZ_PRODUCT_READ_ENABLED !== '1' || !guestBrowserGatewayEnabled(env) ||
-      env.MCP_OAUTH_RESOURCE !== RESOURCE || env.MCP_PURCHASE_RESOURCE !== RESOURCE ||
-      c.aud !== RESOURCE || !c.iss || c.iss !== env.MCP_PURCHASE_ISSUER ||
-      c.token_type !== 'access' || c.scope !== 'pivota.discovery' || Object.hasOwn(c, 'scp') ||
+      env.MCP_OAUTH_RESOURCE !== NATIVE_RESOURCE || env.MCP_PURCHASE_RESOURCE !== NATIVE_RESOURCE) return null;
+  return row;
+}
+
+function access(c, env, now, approved) {
+  const row = activeRegistration(env);
+  if (!row || row.client !== c.client_id ||
+      c.aud !== resource || !c.iss || c.iss !== env.MCP_PURCHASE_ISSUER ||
+      c.token_type !== 'access' || c.scope !== scope || Object.hasOwn(c, 'scp') ||
       (Object.hasOwn(c, 'azp') && c.azp !== c.client_id) ||
       typeof c.sub !== 'string' || !c.sub || c.sub !== c.sub.trim() || c.sub.startsWith('mcpguest_') || c.sub.startsWith('guest:') ||
       typeof c.jti !== 'string' || !c.jti.trim() ||
@@ -94,7 +104,7 @@ function mixedChannel(req) {
 
 function readCredential(req, c, profile, env) {
   const row = registration(env);
-  if (!row || !profile?.geminiReview || !profile.readAllowed || row.agent !== profile.agent ||
+  if (req?.path !== path || !row || !profile?.geminiReview || !profile.readAllowed || row.agent !== profile.agent ||
       row.client !== c.client_id || !bearerOnly(req) || req.body?.method !== 'tools/call' ||
       req.body.params?.name !== 'read_storefront_product' ||
       !require('./geminiProduct').valid(req.body.params.arguments)) return null;
@@ -102,4 +112,4 @@ function readCredential(req, c, profile, env) {
   return key ? { agentId: row.agent, key, token: req.headers.authorization.slice(7) } : null;
 }
 
-module.exports = { applies, registration, access, bearerOnly, mixedChannel, readCredential };
+module.exports = { path, resource, scope, applies, activeRegistration, access, bearerOnly, mixedChannel, readCredential };

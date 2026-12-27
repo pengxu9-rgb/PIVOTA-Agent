@@ -104,7 +104,10 @@ test('the platform route, exact product, observation freshness and scope must ag
 });
 
 test('Gemini private review cannot use a generic discovery or checkout capture', () => {
+  assert.equal(draft('gemini').endpoint, 'https://commerce.mcp.pivota.cc/gemini/mcp');
+  assert.equal(draft('chatgpt').endpoint, 'https://commerce.mcp.pivota.cc/mcp');
   for (const alter of [
+    x => { x.endpoint = draft('chatgpt').endpoint; },
     x => { x.auth = 'pivota.checkout'; },
     x => { x.events.forEach(e => { e.mode = 'review'; }); },
     x => { x.events.forEach(e => { e.mode = 'discovery'; }); },
@@ -115,6 +118,93 @@ test('Gemini private review cannot use a generic discovery or checkout capture',
     const sample = capture('gemini');
     alter(sample);
     assert.throws(() => reviewCapture('gemini', since, sample, now));
+  }
+});
+
+function plainGemini() {
+  const record = capture('gemini');
+  record.item = { product_url: storefront.product_url };
+  record.expected = { product_url: storefront.product_url, variant_id: '123', observed_price_minor: 101 };
+  return record;
+}
+
+test('Gemini validates plain-link evidence separately from an explicit variant read', () => {
+  for (const [market, variant, kind] of [
+    [false, false, 'url_only'], [true, false, 'url_and_market'], [false, true], [true, true],
+  ]) {
+    const record = plainGemini();
+    if (market) record.item.market_country = 'US';
+    if (variant) {
+      record.item.variant_id = '123';
+      delete record.expected;
+    }
+    const before = structuredClone(record);
+    const receipt = reviewCapture('gemini', since, record, now);
+    assert.equal(receipt.input_kind, kind);
+    assert.equal(receipt.evidence, 'content_validated');
+    assert.equal(receipt.provenance, 'requires_operator_review');
+    assert.doesNotMatch(JSON.stringify(receipt), /expected|pivota\.cc|product_url|variant_id|price_minor/);
+    assert.deepEqual(record, before);
+  }
+  const legacy = capture('grok');
+  legacy.expected = plainGemini().expected;
+  assert.throws(() => reviewCapture('grok', since, legacy, now));
+});
+
+test('Gemini plain-link evidence rejects missing expectations, wrong items and stale prices', () => {
+  for (const mutate of [
+    r => { delete r.expected; },
+    r => { r.expected = null; },
+    r => { delete r.expected.product_url; },
+    r => { delete r.expected.variant_id; },
+    r => { delete r.expected.observed_price_minor; },
+    r => { r.expected.extra = 'private'; },
+    r => { r.expected.variant_id = 123; },
+    r => { r.expected.variant_id = '00123'; },
+    r => { r.expected.observed_price_minor = '101'; },
+    r => { r.expected.product_url = 'https://pivota.cc/products/another'; },
+    r => { r.expected.observed_price_minor = 102; },
+    r => { r.read.product.variant_id = '456'; },
+    r => { r.read.product.merchant_domain = 'different.com'; },
+    r => { r.read.product.product_url = 'https://pivota.cc/products/other'; },
+    r => { r.read.product.observed_price_minor = 102; },
+    r => { r.read.product.market = 'CA'; },
+    r => { r.read.product.currency = 'CAD'; },
+    r => { r.item.market_country = 'CA'; },
+    r => { r.item.variant_id = '456'; },
+    r => { r.item.product_url = r.expected.product_url = r.read.product.product_url += '?variant=123'; },
+    r => { r.item.product_url = r.expected.product_url = r.read.product.product_url = 'https://pivota.cc/checkout'; },
+    r => { r.read.cached_observation = true; },
+    r => { r.read.product.observation_age_seconds = 1; },
+    r => { r.read.readable = false; r.read.status = 'selection_required'; },
+    r => { r.read.can_start_purchase = true; },
+    r => { r.auth = 'pivota.checkout'; },
+    r => { r.names.push('prepare_purchase'); },
+  ]) {
+    const record = plainGemini();
+    mutate(record);
+    assert.throws(() => reviewCapture('gemini', since, record, now), undefined, String(mutate));
+  }
+});
+
+test('Gemini offline CLIs compare the separate USD reference without printing product data', () => {
+  for (const args of [
+    [require.resolve('../scripts/agent_platforms.cjs'), 'verify'],
+    [require.resolve('../scripts/agent_host_readiness.cjs'), 'gemini', since],
+  ]) {
+    const input = plainGemini();
+    input.expected.variant_id = input.read.product.variant_id = 'SKU-002';
+    input.read.product.source = 'woocommerce';
+    const run = () => spawnSync(process.execPath, args, { input: JSON.stringify(input), encoding: 'utf8' });
+    const ok = run();
+    assert.equal(ok.status, 0);
+    assert.equal(JSON.parse(ok.stdout).purchases, false);
+    assert.doesNotMatch(ok.stdout, /SKU-002|pivota\.cc|price_minor|expected/);
+    input.expected.observed_price_minor++;
+    const rejected = run();
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, '');
+    assert.doesNotMatch(rejected.stderr, /SKU-002|pivota\.cc|price_minor|expected/);
   }
 });
 

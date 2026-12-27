@@ -14,7 +14,17 @@
 
 ## Registration contract
 
-Use a dedicated confidential OAuth registration only. The [Google Developer Mode guide](https://developers.google.com/connected-apps/mcp/dev-mode/usage) describes manual client registration. The [OAuth guide](https://developers.google.com/connected-apps/mcp/oauth) describes supported callback families. Require a single exact HTTPS callback observed by the operator, S256, and the native resource `https://commerce.mcp.pivota.cc/mcp`. Keep the resource metadata defaults unchanged for current clients. A host that requests default checkout scope, omits the resource, requires a wildcard redirect or cannot request exactly `pivota.discovery` is **on hold**. Never reuse another client's credentials or grant.
+Use a dedicated confidential OAuth registration only. The [Google Developer Mode guide](https://developers.google.com/connected-apps/mcp/dev-mode/usage) describes manual registration. The [OAuth guide](https://developers.google.com/connected-apps/mcp/oauth) lists three redirect hosts (production, sandbox and test) and both `/r/` and `/a/` paths. Register a single exact HTTPS callback observed by the operator. Never register a wildcard, reuse another client's credentials or grant, or accept a sibling callback during code exchange.
+
+| Private review | Required value |
+| --- | --- |
+| HTTPS endpoint, OAuth resource and access token audience | `https://commerce.mcp.pivota.cc/gemini/mcp` |
+| Protected resource metadata | `https://commerce.mcp.pivota.cc/.well-known/oauth-protected-resource/gemini/mcp` |
+| Challenge and protected resource scope | `pivota.discovery` only |
+| Authorization server | Existing trusted `MCP_PURCHASE_ISSUER`, configured as a gateway authorization server and verifier |
+| Flow | Authorization code with S256 PKCE |
+
+The dedicated path uses the existing commerce origin. No separate DNS record is needed. An unauthenticated POST to the enabled path returns a 401 with the dedicated metadata URL and scope. The metadata lists one issuer. Keep `MCP_OAUTH_RESOURCE` and `MCP_PURCHASE_RESOURCE` at `https://commerce.mcp.pivota.cc/mcp`. The root metadata and native checkout scope stay unchanged. Do not add the private audience to the general allowed resources or public discovery registration. A host that omits the resource, requests another scope or uses the old native audience must stop. Existing native tokens cannot activate this endpoint.
 
 The registration is one JSON array in `MCP_GEMINI_REVIEW_JSON` on both services. The exact order is `[agent, "gemini", "gemini_review", rpm, client, slot]`. The agent ID starts with `agent_url_g_` followed by 16 lowercase hexadecimal digits. The client ID starts with `mcpc_url_g_` followed by 32. The slot matches `GEMINI_[A-Z0-9_]{1,25}`. Dedicated agent key material stays private to the gateway. The per-reviewer instance rate is 1–60 reads per minute. Do not use the generic rollout planner or the purchasing pilot planner to create this registration.
 
@@ -23,7 +33,7 @@ The reviewed backend must support the same registration, live client mapping, au
 - A dedicated, collision-free gateway key in the existing purchase key slot system and an exact `review-v1` grant in `MCP_REVIEWERS_JSON` on both services. The grant lasts at most seven days. Never add a purchase grant.
 - Existing native OAuth, product reads, gateway proof, US market and seller controls. Keep credentials and shopper data out of reports, prompts and logs.
 - The existing [PostgreSQL reservation checks](reservations.md), atomic admission, and an explicit non-exempt caller override for the exact OAuth issuer and client. The shared cap is 1–60 requests per minute with at most two in flight. Missing quota enforcement blocks discovery. Never turn off another client's limits.
-- Compare ChatGPT and direct partner discovery, authorization, quotas and purchase eligibility before and after proposed changes. Preserve every existing pilot. If this is the first isolated registration, include the native GET and DELETE method refusal in the review.
+- Compare ChatGPT and direct partner discovery, authorization, quotas and purchase eligibility before and after proposed changes. Preserve every existing pilot. The dedicated resource accepts POST only and rejects GET and DELETE with 405 when active. Missing registration keeps both its metadata and requests at 404.
 - Review the [Connected Apps policies](https://developers.google.com/connected-apps/connected-apps-policy), including source rights, privacy disclosures, static tool registration and prohibited delegation to autonomous agents. The connector reads through Pivota's storefront service. It cannot request checkout, search, invoke another agent or dispatch arbitrary operations.
 
 ## What a reviewer can do
@@ -39,6 +49,25 @@ A multi-option result must keep all supported choices without selecting one. Pri
 3. Use an approved single-variant US URL and independently check the merchant, variant and observed cents. Separately check a choice page, a sold-out listing, a cached result and a refusal. Never provide address, payment or purchase data. Check for missing or unexpected credentials and disabled grants using offline fixtures only.
 4. For the existing offline checker, use the [redacted capture format](README.md) with `host=gemini`, `mode=gemini_review` for each event, `auth=pivota.discovery`, and only `read_storefront_product` in `names`. Review the matching private transport events for version, status and no-store behavior. A local fixture, direct MCP response or SDK run cannot establish a signed-in Gemini result.
 5. Withdraw the reviewer grant on both services when testing ends. A missing registration or withdrawn credential must prevent use of previously cached tool names. Preserve other hosts. Any purchase integration or publication requires a separate review and decision.
+
+## Evidence for a plain URL
+
+Before the read, independently check a single-variant listing and record its exact canonical URL, variant ID and price in USD cents. Keep those facts under `expected` in the local capture. Record the actual submitted arguments under `item`. Never copy a returned ID or price into the expectations. Only `item` is sent to the tool.
+
+The following synthetic fragment illustrates these two fields. It is not a host observation.
+
+```json
+{
+  "item": {"product_url": "https://shop.example/products/sample"},
+  "expected": {
+    "product_url": "https://shop.example/products/sample",
+    "variant_id": "123",
+    "observed_price_minor": 1599
+  }
+}
+```
+
+The checker labels a successful URL-only case `url_only`. An explicit US market gives `url_and_market`. The exact-ID check still accepts an explicit variant ID with an optional US market. Query selectors cannot establish a plain-link read. A cached observation, option list or mismatch in merchant, product, variant or expected cents fails the plain-link check.
 
 ## Offline tests
 

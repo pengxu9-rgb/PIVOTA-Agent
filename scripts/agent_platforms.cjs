@@ -40,7 +40,8 @@ function draft(id) {
     summary: id === 'chance'
       ? 'Look up one copied sandbox catalog product. Live storefront data and purchases are unavailable in this review.'
       : 'Look up public product variants, observed prices and availability. Purchasing is unavailable in this listing.',
-    endpoint: id === 'chance' ? 'https://sandbox.mcp.pivota.cc/mcp' : 'https://commerce.mcp.pivota.cc/mcp',
+    endpoint: id === 'chance' ? 'https://sandbox.mcp.pivota.cc/mcp'
+      : id === 'gemini' ? 'https://commerce.mcp.pivota.cc/gemini/mcp' : 'https://commerce.mcp.pivota.cc/mcp',
     auth: id === 'chance' ? 'Dedicated agent key and verified buyer JWT' : 'Dedicated confidential OAuth client with S256 PKCE',
     permission: id === 'chance' ? 'review' : 'pivota.discovery',
     tool: id === 'chance' ? 'get_product' : 'read_storefront_product',
@@ -90,9 +91,23 @@ function plan(registrations, { pilotInventory = false } = {}) {
     MCP_CALLER_LIMITS_OVERRIDES_JSON: overrides, required_key_slots: bindings };
 }
 
-function verifiedCase(host, item) {
+function verifiedCase(host, item, expected) {
   check(item && typeof item === 'object' && !Array.isArray(item));
-  if (host === 'chance') {
+  check(host === 'gemini' || expected === undefined);
+  if (host === 'gemini') {
+    // A query selector is an explicit choice and cannot prove plain-link resolution.
+    // Never add the expected selection or an implicit market to the arguments.
+    check(require('../src/services/geminiProduct').valid(item) && !item.product_url.includes('?'));
+    const explicit = Object.hasOwn(item, 'variant_id');
+    if (!explicit || expected !== undefined) {
+      check(expected && typeof expected === 'object' && !Array.isArray(expected) &&
+        Object.keys(expected).sort().join(',') === 'observed_price_minor,product_url,variant_id' &&
+        expected.product_url === item.product_url && (!explicit || expected.variant_id === item.variant_id) &&
+        Number.isSafeInteger(expected.observed_price_minor) &&
+        expected.observed_price_minor > 0 && expected.observed_price_minor <= 9999999999);
+    }
+    check(isStorefrontSelection(new URL(item.product_url).pathname, explicit ? item.variant_id : expected.variant_id));
+  } else if (host === 'chance') {
     check(Object.keys(item).sort().join(',') === 'merchant_id,product_id' &&
       typeof item.merchant_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(item.merchant_id) &&
       typeof item.product_id === 'string' && /^sig_[a-f0-9]{32}$/.test(item.product_id));
@@ -116,8 +131,8 @@ function inventory(host, names) {
   return tool;
 }
 
-function verify(host, names, read, item = draft(host).sample) {
-  verifiedCase(host, item);
+function verify(host, names, read, item = draft(host).sample, expected) {
+  verifiedCase(host, item, expected);
   inventory(host, names);
   const p = read?.product;
   check(p && !read.isError && !read.error && read.can_start_purchase !== true);
@@ -126,21 +141,27 @@ function verify(host, names, read, item = draft(host).sample) {
   } else {
     check(read.readable === true && read.can_start_purchase === false && read.payment_readiness === 'not_checked' &&
       read.checkout_readiness === 'not_checked' && !read.sandbox && !read.cached_observation &&
-      !Object.hasOwn(p, 'observation_age_seconds') && p.product_url === item.product_url && p.variant_id === item.variant_id &&
+      !Object.hasOwn(p, 'observation_age_seconds') && p.product_url === item.product_url &&
+      p.variant_id === (expected ? expected.variant_id : item.variant_id) &&
       p.currency === 'USD' && p.market === 'US' && Number.isSafeInteger(p.observed_price_minor) &&
       p.observed_price_minor > 0 && p.observed_price_minor <= 9999999999);
+    if (expected) check(p.observed_price_minor === expected.observed_price_minor &&
+      p.merchant_domain === new URL(expected.product_url).hostname && typeof p.available === 'boolean' &&
+      !Object.hasOwn(read, 'status') && !Object.hasOwn(read, 'variants'));
   }
   return { host, discovery: true, read: true, purchases: false };
 }
 
 // Bind this adapter to the host's actual signed-in tool inventory and invoker.
 // A direct MCP probe alone cannot attest that the host surfaced the connector.
-async function runHost(host, adapter, item = draft(host).sample) {
-  const args = verifiedCase(host, item);
+async function runHost(host, adapter, item = draft(host).sample, expected) {
+  const args = verifiedCase(host, item, expected);
+  // Snapshot the independently checked facts before invoking the adapter.
+  const reference = expected && Object.freeze({ ...expected });
   const names = await adapter.list();
   const tool = inventory(host, names);
   const result = await adapter.call(tool, args);
-  return verify(host, names, result, args);
+  return verify(host, names, result, args, reference);
 }
 
 if (require.main === module) {
@@ -152,7 +173,7 @@ if (require.main === module) {
     } else {
       const input = JSON.parse(fs.readFileSync(0, 'utf8'));
       check(op === 'plan' || op === 'verify');
-      console.log(JSON.stringify(op === 'plan' ? plan(input) : verify(input.host, input.names, input.read, input.item)));
+      console.log(JSON.stringify(op === 'plan' ? plan(input) : verify(input.host, input.names, input.read, input.item, input.expected)));
     }
   } catch {
     console.error('Validation failed. Check the registration or read-only host record.');
