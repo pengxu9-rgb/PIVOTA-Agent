@@ -75,6 +75,8 @@ test('one option supplies both stock and price, never a snapshot on another sibl
   assert.ok(proof.provenId(match));
   assert.match(note(q, [], [match]), /shopify_catalog_results row 1/);
   const [black, white] = match.catalog_variants;
+  const unavailableSibling = { ...match, catalog_variants: [black, { ...white, catalog_available: false }] };
+  assert.match(note(q, [], [unavailableSibling]), /shopify_catalog_results row 1/);
   assert.equal(black.title, 'Black');
   const changed = { ...match, catalog_variants: [
     { ...black, store_check: verified(false) }, { ...white, store_check: verified() }] };
@@ -97,7 +99,7 @@ test('a visible or hidden contradiction vetoes both sources, even when the title
     { availability: { status: 'sold_out' } }, { commerce_facts_v1: { availability: { status: 'out_of_stock' } } },
     { stock_status: 'OUT_OF_STOCK' }, { variants: [{ stock_status: 'sold_out' }] }, { inventory: { quantity: 0 } },
     { offers: [{ availability: { in_stock: false } }] }, { variant_title: 'Red' }, { visible_option_labels: ['Red'] },
-    { attributes: { pivota: { visible_option_labels: ['Red'] } } }, { variants: [{ name: 'Red' }] },
+    { attributes: { pivota: { visible_option_labels: ['Red'] } } }, { variants: [{ name: 'Red' }] }, { variants: [{ color: 'Red' }] },
     { variants: [{ title: 'Red' }] }, { variants: [{ title: 'Blue', available: false }] },
     { options: { Color: 'Red' } }, { variant_count: 2 }, { transaction_ready: false },
     { live_read: { status: 'verified', variant_in_stock: false } }]) {

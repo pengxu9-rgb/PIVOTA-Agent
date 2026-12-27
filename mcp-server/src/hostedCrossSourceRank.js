@@ -2,7 +2,7 @@
 // option, suppress a result, mint a price, change a page or initiate a read.
 import discovery from "../../src/services/catalogDiscovery.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
-import { provenId, rankingAllowed, readableOptions } from "./catalogOptionProof.js";
+import { provenId, readableOptions, rankEvidenceIntact, stockConflict } from "./catalogOptionProof.js";
 
 // Keep order, multiplicity, decimal points and model suffixes. A prefix,
 // a set of overlapping words or a translation guessed here cannot win.
@@ -16,21 +16,7 @@ function name(value) {
 
 function held(row) {
   if (!row || live.searchCardHeld(row)) return true;
-  // Explicit negatives on any visible projection override a positive
-  // snapshot elsewhere. Never turn an unfamiliar stock status into a lead.
-  for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
-    row.commerceFactsV1?.availability]) {
-    if (state == null) continue;
-    if ([state.in_stock, state.inStock, state.available, state.available_for_sale, state.catalog_available,
-      state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
-    if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
-      state.stock_quantity, state === row.inventory ? state.quantity : null]
-      .some(n => n != null && !(Number.isFinite(n) && n > 0))) return true;
-    if ([state.stock_status, state.availability_status, state.availabilityStatus, state.status,
-      typeof state !== "object" ? state : null, state === row.inventory ? state.availability : null]
-      .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
-  }
-  return false;
+  return stockConflict(row);
 }
 
 // A variant label may disprove a complete title. It never supplies missing
@@ -56,7 +42,7 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   if (!matched && (options.length !== 1 || readableOptions(row).length !== 1)) return row;
   const index = matched ? options.findIndex(v => v.shopify_variant_id === row.matched_shopify_variant_id) : 0;
   const raw = visible[index], shown = options[index];
-  if (!raw || !shown || !rankingAllowed(product, raw) ||
+  if (!raw || !shown || !rankEvidenceIntact(product, raw) ||
       (raw.source_id ?? raw.id) !== shown.shopify_variant_id || raw.url !== shown.product_url ||
       held(raw)) return row;
   for (const fields of [raw.options, raw.selected_options, raw.variant_attributes?.selected_options]) {
@@ -65,7 +51,6 @@ export function observeRankOptions(row, visible, query, product, complete = fals
         !agrees(text, o.label) || !agrees(text, o.value))) return row;
   }
   const labelMatches = agrees(text, raw.title);
-  if (name(product.title) && labelMatches) row[observed] = true;
 
   // One surviving variant in a seller group need not be the whole product.
   // Only carry evidence for an identified option or one intact, explicitly
@@ -76,6 +61,8 @@ export function observeRankOptions(row, visible, query, product, complete = fals
       !agrees(text, raw.variant_attributes?.title) || !agrees(text, raw.variant_attributes?.model) ||
       !compatible(text, { attributes: raw.attributes, visible_option_labels: raw.visible_option_labels }) ||
       !compatible(text, { attributes: product.attributes, visible_option_labels: product.visible_option_labels })) return row;
+  // Both comparison modes must pass the same coverage and option checks.
+  if (name(product.title) && labelMatches) row[observed] = true;
   const level = relevanceForRead(text, row, shown, matched);
   if (level) row[transaction] = Object.freeze({ index, level, title: row.title, brand: row.brand, host: row.merchant_domain,
     id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
@@ -159,6 +146,7 @@ export function transactionNote(query, products, shopify, verified) {
 }
 
 function compatible(query, row) {
+  if (![row.color, row.colour, row.size, row.material, row.shade].every(value => agrees(query, value))) return false;
   if (row.variant_attributes || row.listed_options || !agrees(query, row.variant_title) || !agrees(query, row.model)) return false;
   if ([row.options, row.selected_options].some(fields => fields != null && (!Array.isArray(fields) || fields.length))) return false;
   return [row.visible_option_labels, row.attributes?.pivota?.visible_option_labels].every(labels =>

@@ -8,6 +8,31 @@ export const incompleteCatalog = Symbol("incomplete provider response");
 // `sole`: the product is confirmed to come one way only, so there is none to choose.
 export const optionReads = Symbol("catalog options to read");
 
+// Serve-log diagnostics only. The response array owns no extra properties, and
+// a provider cannot supply counters through JSON. Causes can overlap. Count
+// affected product rows, except dropped_variants counts the actual lost rows.
+const incompleteCounts = new WeakMap();
+const noCauses = Object.freeze({
+  dropped_products: 0, invalid_product_ids: 0, duplicate_product_ids: 0, missing_variants: 0,
+  variant_limit: 0, variant_validation: 0, dropped_variants: 0, variant_pagination: 0,
+  variant_count_mismatch: 0, partial_evidence: 0,
+});
+const MAX_CAUSE_COUNT = 5000; // 50 requested products × 100 siblings, even for oversized responses.
+
+export function countIncompleteCatalog(products, cause, amount = 1) {
+  if (typeof cause !== "string" || !Object.hasOwn(noCauses, cause) || !Number.isSafeInteger(amount) || amount <= 0) return;
+  let counts = incompleteCounts.get(products);
+  if (!counts) {
+    counts = { ...noCauses };
+    incompleteCounts.set(products, counts);
+  }
+  counts[cause] = Math.min(MAX_CAUSE_COUNT, counts[cause] + amount);
+}
+
+export function incompleteCatalogCounts(products) {
+  return { ...(incompleteCounts.get(products) || noCauses) };
+}
+
 const variant = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d{0,19})$/;
 
 export function optionNumber(v) {
@@ -37,74 +62,84 @@ export function commonParent(urls) {
   return page && !/[?#]/.test(page) && urls.every(url => url === page) ? page : null;
 }
 
+// Ranking is advisory only. Check facts that the public catalog projection
+// omits before they disappear. Keep no raw response, buyer text or extra
+// wire fields. One sold-out sibling must not veto a different proven choice.
+export function stockConflict(row) {
+  // Explicit negatives on any visible projection override a positive
+  // snapshot elsewhere. Never turn an unfamiliar stock status into a lead.
+  for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
+    row.commerceFactsV1?.availability]) {
+    if (state == null) continue;
+    if (Array.isArray(state) ||
+        [state.transaction_ready, state.in_stock, state.inStock, state.available, state.available_for_sale,
+          state.catalog_available, state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
+    if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
+      state.stock_quantity, state.quantity]
+      .some(n => n != null && !(Number.isFinite(n) && n > 0))) return true;
+    if ([state.stock_status, state.availability_status, state.availabilityStatus, state.status,
+      typeof state !== "object" ? state : null, state === row.inventory ? state.availability : null]
+      .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
+  }
+  return false;
+}
+
+const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
+
+function lostEvidence(row) {
+  return stockConflict(row) || row.buyable === false ||
+    row.commerce_suppressed === true || row.non_merch_terminal_hold_v1 ||
+    row.transaction_readiness_blocker_v1 || row.source_unavailable_v1 || row.catalog_track != null ||
+    row.selected_options != null || row.variant_attributes != null || row.listed_options != null ||
+    row.model != null || row.store_check != null || row.visible_option_labels != null ||
+    row.attributes?.pivota?.visible_option_labels != null ||
+    [row.color, row.colour, row.size, row.material, row.shade, row.variant_title].some(v => v != null);
+}
+
+// Require both directions of coverage. Every declared value must occur
+// in the response and every returned option must belong to its axis.
+const axisKey = name => name.normalize("NFKC").trim().toLowerCase();
+
+function intactAxes(raw) {
+  const axes = raw.options === undefined ? [] : raw.options;
+  if (!Array.isArray(axes) || axes.length > 8 || raw.variants.length > 20) return false;
+  const declared = new Map();
+  for (const axis of axes) {
+    if (!validText(axis?.name) || declared.has(axisKey(axis.name)) || !Array.isArray(axis.values) ||
+        !axis.values.length || axis.values.length > raw.variants.length) return false;
+    const labels = new Set();
+    for (const field of axis.values) {
+      const label = typeof field === "string" ? field : field?.label;
+      if (!validText(label) || labels.has(label) || (field.value != null && field.value !== label)) return false;
+      labels.add(label);
+    }
+    declared.set(axisKey(axis.name), labels);
+  }
+  const seen = new Map();
+  for (const variant of raw.variants) {
+    const options = variant.options === undefined ? [] : variant.options;
+    if (!Array.isArray(options) || options.length > 8 || (axes.length && options.length !== axes.length)) return false;
+    const names = new Set();
+    for (const o of options) {
+      if (!validText(o?.name) || !validText(o.label) || (o.value != null && o.value !== o.label)) return false;
+      const key = axisKey(o.name);
+      if (names.has(key) || (axes.length && !declared.get(key)?.has(o.label))) return false;
+      names.add(key);
+      if (!seen.has(key)) seen.set(key, new Set());
+      seen.get(key).add(o.label);
+    }
+  }
+  return axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
+}
+
+export function rankEvidenceIntact(product, variant) {
+  return observations.get(product)?.rankable?.includes(variant) === true;
+}
+
 // Only adapters that received a single response can attest its boundaries.
 // Never infer completeness from the number of surviving matches. Nothing
 // here is serialized or retained after the normalized product is released.
 const observations = new WeakMap();
-
-// Supplier normalization intentionally projects only a few safe fields.
-// A dropped constraint or a conflicting stock signal must not silently
-// turn into ranking evidence. Keep only booleans, never raw payloads.
-function conflictingState(raw) {
-  if (!raw || typeof raw !== "object") return true;
-  for (const state of [raw, raw.availability, raw.inventory, raw.commerce_facts_v1?.availability,
-    raw.commerceFactsV1?.availability]) {
-    if (state == null) continue;
-    if (typeof state !== "object" || Array.isArray(state) ||
-        [state.available, state.available_for_sale, state.in_stock, state.inStock, state.catalog_available,
-          state.transaction_ready, state.live_read?.variant_in_stock].some(b => b != null && b !== true) ||
-        [state.available_quantity, state.availableQuantity, state.inventory_quantity, state.inventoryQuantity,
-          state.stock_quantity, state.quantity].some(n => n != null && !(Number.isFinite(n) && n > 0)) ||
-        [state.status, state.stock_status, state.availability_status, state.availabilityStatus,
-          state === raw.inventory ? state.availability : null]
-          .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
-  }
-  return [raw.variant_attributes, raw.selected_options, raw.visible_option_labels, raw.attributes?.pivota?.visible_option_labels,
-    raw.model, raw.variant_title, raw.store_check].some(value => value != null && (!Array.isArray(value) || value.length));
-}
-
-const label = value => typeof value === "string" && value.length <= 200
-  ? value.normalize("NFKC").trim().toLowerCase() : "";
-function conflictingValues(raw, normalized) {
-  if (raw.options == null) return false;
-  if (!Array.isArray(raw.options) || raw.options.length > 8 || raw.options.length !== normalized.options?.length) return true;
-  const names = new Set();
-  return raw.options.some((o, i) => {
-    const key = label(o?.name), value = label(o?.label);
-    if (!key || !value || names.has(key) || key !== label(normalized.options[i]?.name) ||
-        value !== label(normalized.options[i]?.label) || (o.value != null && value !== label(o.value))) return true;
-    names.add(key);
-    return false;
-  });
-}
-
-// Every declared value must appear on a returned sibling and vice versa.
-// A default title cannot discharge a missing color or size axis.
-function conflictingAxes(product) {
-  if (product.options == null) return false;
-  if (!Array.isArray(product.options) || product.options.length > 8 || product.variants.length > 100) return true;
-  const names = new Set();
-  for (const axis of product.options) {
-    const key = label(axis?.name);
-    if (!key || names.has(key) || !Array.isArray(axis.values) || !axis.values.length || axis.values.length > 250) return true;
-    names.add(key);
-    const declared = new Set();
-    for (const v of axis.values) {
-      const value = label(v?.label ?? v);
-      if (!value || (v?.value != null && label(v.value) !== value)) return true;
-      declared.add(value);
-    }
-    const seen = new Set();
-    for (const v of product.variants) {
-      if (!Array.isArray(v?.options) || v.options.length > 8) return true;
-      const value = label(v.options.find(o => label(o?.name) === key)?.label);
-      if (!declared.has(value)) return true;
-      seen.add(value);
-    }
-    if (seen.size !== declared.size) return true;
-  }
-  return false;
-}
 
 export function observeProduct(product, raw, { source, market, currency, firstPageEnded = false }) {
   const status = evidence.coverage(raw, { firstPageEnded });
@@ -112,16 +147,16 @@ export function observeProduct(product, raw, { source, market, currency, firstPa
     raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
   const state = intact ? status : "partial";
   if (state === "partial") return state;
-  const conflict = conflictingState(raw) || conflictingAxes(raw);
-  const variants = raw.variants.map((v, i) => conflictingState(v) || conflictingValues(v, product.variants[i]));
-  observations.set(product, { source, market, currency, state, data: JSON.stringify(product),
-    siblings: product.variants.slice(), conflict, variants });
+  const rankable = source === "shopify_global_catalog" && state === "complete" &&
+    !lostEvidence(raw) && intactAxes(raw) ? product.variants.filter((option, i) => {
+      const v = raw.variants[i];
+      return !lostEvidence(v) && v.title === option.title &&
+        (v.options?.length ?? 0) === (option.options?.length ?? 0) &&
+        (v.options ?? []).every((o, j) => o.name === option.options[j]?.name && o.label === option.options[j]?.label);
+    }) : null;
+  observations.set(product, { source, market, currency, state, rankable, data: JSON.stringify(product),
+    siblings: product.variants.slice() });
   return state;
-}
-
-export function rankingAllowed(product, variant) {
-  const record = observations.get(product);
-  return !!record && !record.conflict && record.variants[record.siblings.indexOf(variant)] === false;
 }
 
 export function observedCoverage(product, source, market, currency) {
