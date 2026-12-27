@@ -36086,6 +36086,9 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       const profile = candidate?.urlPilot ? mcpPurchaseIdentity.pilotChannel(candidate, {
         req, outcome: mcpOAuthOutcome, door, session: partnerSession || buildOAuthCommerceCtx(req, mcpOAuthOutcome),
       }) : candidate;
+      if (profile?.geminiReview && !profile.readAllowed) {
+        return res.status(403).json({ error: 'review_unavailable' });
+      }
       const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
       if (refusal) {
         // ChatGPT probes server/discover before initialize. Match the native
@@ -36237,6 +36240,9 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
               if (profile?.urlPilot || mcpOAuthOutcome.mode !== 'oauth') out = mcpPlatformPolicy.filter(out, profile);
               else out = mcpPurchaseIdentity.purchaseToolsForSession(out,
                 { req, outcome: mcpOAuthOutcome, door, session: sessionContext });
+            }
+            if (profile?.geminiReview && req.body?.method === 'tools/call') {
+              out = require('./services/geminiProduct').projectResult(out);
             }
             // Marked before the heartbeat can write it raw (a no-op outside the sandbox).
             out = markSandboxRpcOutcome(out);

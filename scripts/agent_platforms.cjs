@@ -47,6 +47,7 @@ function draft(id) {
     sample: id === 'chance' ? sandboxFixture : fixture,
     reviewer: 'Use a separate signed-in test account with a time-limited review grant. Never use a payment method.',
     privacy: 'See README.md for the data disclosure and required operator sign-off.',
+    ...(id === 'gemini' ? { private_review: 'gemini-review.md', inventory: ['read_storefront_product'] } : {}),
     before_submission: ['Host access and exact callback or partner issuer confirmed', 'Distinct account and credential provisioned',
       'Policy URL, support address, retention, deletion and icon approved', 'Signed-in host evidence passed', 'Owner approved submission'],
   };
@@ -109,6 +110,7 @@ function inventory(host, names) {
   const { tool } = draft(host);
   check(Array.isArray(names) && names.length <= catalog.size && new Set(names).size === names.length &&
     names.includes(tool) && names.every(name => catalog.has(name)));
+  if (host === 'gemini') check(names.length === 1);
   // The sandbox cannot read an arbitrary live URL, even for a reviewer.
   if (host === 'chance') check(!names.includes('read_storefront_product'));
   return tool;

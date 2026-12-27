@@ -311,7 +311,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
       if (!mode || !identity || !headers[AGENPAZ_POLICY_HEADER]) return { kind: KIND.unauthenticated };
       delete headers.Authorization;
     }
-    if (mode) {
+    if (mode === 'gemini_review') {
+      if (!isolated || !prepare || !headers['X-Pivota-Purchase-OAuth'] || sent.item_source !== 'cart_link' ||
+          sent.purpose !== 'product_read' || sent.market_country !== 'US' || sent.quantity !== 1 ||
+          Object.keys(sent).some(k => !['purpose', 'item_source', 'merchant_domain', 'product_url',
+            'market_country', 'quantity', 'variant_id'].includes(k))) return { kind: KIND.unauthenticated };
+      sent = { ...sent, item_source: mode };
+    } else if (mode) {
       if (!['url_partner', 'url_pilot'].includes(mode) || sent.item_source !== 'cart_link' ||
           (mode === 'url_pilot') !== !!headers['X-Pivota-Purchase-OAuth']) return { kind: KIND.unauthenticated };
       sent = { ...sent, item_source: mode };

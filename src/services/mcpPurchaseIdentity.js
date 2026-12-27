@@ -6,6 +6,7 @@ const { legacyClientId, purchaseBindings, purchaseClient } = require('./mcpPurch
 const { HOSTED_PREPARE_TOOL } = require('./purchaseLinkSchemas');
 const { LIMIT, LIST_OPTIONS_AGAIN, validDelay, verificationMessage, buyerGuidance, previewGuidance } = require('./storefrontRefusal');
 const isolated = require('./isolatedUrlPilots');
+const gemini = require('./geminiReview');
 const policy = require('./mcpPlatformPolicy');
 const { credentialHeaders } = require('./credentialHeaders');
 const { isSandbox, namesSandbox } = require('../config/platform');
@@ -30,6 +31,7 @@ function purchaseGrant(context, env) {
       typeof c.jti !== 'string' || !c.jti ||
       typeof c.scope !== 'string') return null;
   const p = policy.access(context.outcome, env);
+  if (p?.geminiReview) return null;
   const name = context.req.body?.params?.name;
   const reading = context.req.body?.method === 'tools/list' || name === 'read_storefront_product' || name === 'search_catalog';
   if (!p || (!p.checkout && c.scope !== 'pivota.discovery') ||
@@ -155,6 +157,7 @@ function pilotLimits(req, profile, outcome, env) {
     if (caller.tier !== 'partner' || caller.id !== id || !urlPilotQuotaConfigured(id, config, env)) return null;
     if (!profile.isolated) return { quotaCaller: id };
     const { rpm, concurrency } = config.overrides.get(id);
+    if (profile.geminiReview && (rpm > 60 || concurrency > 2)) return null;
     if (env.MCP_URL_PILOT_ATOMIC_ENABLED !== '1' || rpm > 600 || concurrency > 20 ||
         !urlPilotPostgres(env)) return null;
     return { quotaCaller: id, atomicQuota: { agent: profile.agent, rpm, concurrency } };
@@ -168,6 +171,11 @@ function pilotChannel(profile, context, env = process.env) {
   const { req, outcome, door } = context;
   const headers = credentialHeaders(req);
   const auth = req.invokeAuth;
+  if (profile.geminiReview) {
+    const limits = profile.readAllowed && door === 'mcp' && outcome.mode === 'oauth' &&
+      gemini.bearerOnly(req) && pilotLimits(req, profile, outcome, env);
+    return limits ? { ...profile, ...limits } : { ...profile, readAllowed: false };
+  }
   const valid = ['1', 'true', 'yes', 'on'].includes(String(env.AGENT_PURCHASE_ORDER_READ_ENABLED).trim().toLowerCase()) &&
     headers && door === 'mcp' && !req.syntheticCaller && !isSandbox(env) && profile.checkout &&
     (outcome.mode === 'oauth'
@@ -195,6 +203,23 @@ function withPurchaseIdentity(context, run, env = process.env) {
   const ordinary = (historyGranted = false) => credentials.run(
     { headers: outcome?.mode === 'oauth' ? {} : null, historyGranted,
       ...(listCatalog ? catalogIdentity(context, env) : {}) }, () => run(session));
+  if (context.profile?.geminiReview || (outcome?.mode === 'oauth' && gemini.applies(outcome.claims))) {
+    // Never install the purchase pilot session or catalog/history permissions.
+    const profile = context.profile;
+    if (req.body?.method !== 'tools/call') return credentials.run({ headers: {} }, () => run(session));
+    const grant = nativePurchaseClient(context, env) && session?.user_ref && profile?.geminiReview &&
+      profile.mode === 'gemini_review' && profile.readAllowed && profile.atomicQuota?.agent === profile.agent &&
+      require('./urlPilotDispatch').isolatedPilot() &&
+      gemini.readCredential(req, outcome.claims, policy.access(outcome, env), env);
+    if (!grant || grant.agentId !== profile.agent) {
+      throw new Error('Product read unavailable');
+    }
+    const { iss, client_id, sub, jti } = outcome.claims;
+    const acp_session_id = createHash('sha256').update(JSON.stringify([iss, client_id, sub, jti])).digest('hex');
+    const headers = { 'X-API-Key': grant.key, 'X-Pivota-Purchase-OAuth': grant.token };
+    return credentials.run({ headers, urlMode: profile.mode },
+      () => run({ ...session, agent_id: grant.agentId, acp_session_id }));
+  }
   if (req.body?.method === 'tools/list' && env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') {
     return ordinary(historyAllowed(context, purchaseGrant(context, env), env));
   }

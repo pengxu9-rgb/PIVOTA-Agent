@@ -10,7 +10,7 @@ const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a
 
 // Transport evidence only. Never parse or log a tool payload. The host and an
 // independent reviewer still have to establish delivery, identity and price.
-function validResponse(out, method, id) {
+function validResponse(out, method, id, review) {
   if (method === notification) return out?.status === 202 && out.body === null;
   const body = out?.body;
   if (out?.status !== 200 || body?.jsonrpc !== '2.0' || body.id !== id || Object.hasOwn(body, 'error')) return false;
@@ -19,6 +19,8 @@ function validResponse(out, method, id) {
       (Object.hasOwn(result, 'isError') && result.isError !== false)) return false;
   if (method === 'initialize') return !!knownVersion(result.protocolVersion);
   if (method === 'tools/list') {
+    if (review) return Array.isArray(result.tools) && result.tools.length === 1 &&
+      result.tools[0]?.name === 'read_storefront_product';
     return Array.isArray(result.tools) && result.tools.length === names.length &&
       names.every(name => result.tools.some(tool => tool?.name === name));
   }
@@ -32,12 +34,17 @@ function validResponse(out, method, id) {
 // headers, identity, arguments, URLs, error text or response data.
 function observePilotResponse(req, res, profile, log) {
   try {
-    if (profile?.isolated !== true || profile.urlPilot !== true || profile.pilot !== true ||
-        profile.checkout !== true || req.syntheticCaller) return;
+    if (profile?.isolated !== true || profile.urlPilot !== true || req.syntheticCaller) return;
     const { platform, mode } = profile;
-    if (!platforms.includes(platform) || !['url_pilot', 'url_partner'].includes(mode)) return;
+    const review = profile.geminiReview === true;
+    if (review) {
+      if (mode !== 'gemini_review' || platform !== 'gemini' || profile.readAllowed !== true ||
+          profile.checkout !== false || profile.pilot !== false) return;
+    } else if (!platforms.includes(platform) || !['url_pilot', 'url_partner'].includes(mode) ||
+        profile.pilot !== true || profile.checkout !== true) return;
     const { method, id, params } = req.body;
     const tool = method === 'tools/call' ? params?.name : null;
+    if (review && method === 'tools/call' && tool !== 'read_storefront_product') return;
     if (method === 'tools/call' ? !['read_storefront_product', 'prepare_purchase'].includes(tool)
       : !['initialize', notification, 'tools/list'].includes(method)) return;
     const uuid = req.mcpGatewayRequestId;
@@ -62,7 +69,7 @@ function observePilotResponse(req, res, profile, log) {
       ok = false;
       try {
         if (method === 'initialize') version = knownVersion(out?.body?.result?.protocolVersion);
-        ok = validResponse(out, method, id);
+        ok = validResponse(out, method, id, review);
       } catch { /* Missing or malformed outcomes stay unsuccessful. */ }
     };
   } catch { /* No observer on an unavailable transport. */ }

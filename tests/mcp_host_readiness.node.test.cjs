@@ -21,9 +21,9 @@ function capture(host) {
     host, endpoint, source: 'signed_in_host', auth: sandbox ? 'verified_partner_jwt' : 'pivota.discovery',
     ...(host === 'muse' ? { mcp_early_access_confirmed: true } : {}),
     events: ['initialize', 'notifications/initialized', 'tools/list', tool].map((tool, i) => ({
-      platform: host, tool, mode: 'review', decision: 'allow', at: new Date(Date.parse(since) + i * 1000).toISOString(),
+      platform: host, tool, mode: host === 'gemini' ? 'gemini_review' : 'review', decision: 'allow', at: new Date(Date.parse(since) + i * 1000).toISOString(),
     })),
-    names: ['search_catalog', tool], item: sandbox ? { ...catalog } : { ...storefront },
+    names: host === 'gemini' ? [tool] : ['search_catalog', tool], item: sandbox ? { ...catalog } : { ...storefront },
     read: sandbox ? { sandbox: true, product: { ...catalog } } : {
       readable: true, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
       product: { product_url: storefront.product_url, variant_id: storefront.variant_id, merchant_domain: 'pivota.cc',
@@ -37,8 +37,8 @@ for (const host of Object.keys(hosts)) {
     const input = capture(host);
     const receipt = reviewCapture(host, since, input, now);
     assert.deepEqual(receipt, {
-      host, environment: host === 'chance' ? 'sandbox' : 'production', mode: 'review',
-      initialized_at: since, observed_at: input.events[3].at, tool: draft(host).tool, inventory_size: 2,
+      host, environment: host === 'chance' ? 'sandbox' : 'production', mode: host === 'gemini' ? 'gemini_review' : 'review',
+      initialized_at: since, observed_at: input.events[3].at, tool: draft(host).tool, inventory_size: host === 'gemini' ? 1 : 2,
       read_only: true, purchases: false, evidence: 'content_validated', provenance: 'requires_operator_review',
     });
     for (const mutate of [
@@ -94,13 +94,28 @@ test('the platform route, exact product, observation freshness and scope must ag
     mutate(input);
     assert.throws(() => reviewCapture('muse', since, input, now), undefined, String(mutate));
   }
-  const input = capture('gemini');
+  const input = capture('grok');
   input.auth = 'pivota.checkout';
-  assert.equal(reviewCapture('gemini', since, input, now).purchases, false);
+  assert.equal(reviewCapture('grok', since, input, now).purchases, false);
   input.events.forEach(e => { e.mode = 'discovery'; });
-  assert.throws(() => reviewCapture('gemini', since, input, now));
+  assert.throws(() => reviewCapture('grok', since, input, now));
   input.auth = 'pivota.discovery';
-  assert.equal(reviewCapture('gemini', since, input, now).mode, 'discovery');
+  assert.equal(reviewCapture('grok', since, input, now).mode, 'discovery');
+});
+
+test('Gemini private review cannot use a generic discovery or checkout capture', () => {
+  for (const alter of [
+    x => { x.auth = 'pivota.checkout'; },
+    x => { x.events.forEach(e => { e.mode = 'review'; }); },
+    x => { x.events.forEach(e => { e.mode = 'discovery'; }); },
+    x => { x.names.push('get_product'); },
+    x => { x.read.product.product_url = x.item.product_url = 'https://shop.internal/products/sample';
+      x.read.product.merchant_domain = 'shop.internal'; },
+  ]) {
+    const sample = capture('gemini');
+    alter(sample);
+    assert.throws(() => reviewCapture('gemini', since, sample, now));
+  }
 });
 
 test('sandbox requires a verified direct review and matching marked seller and product', async () => {

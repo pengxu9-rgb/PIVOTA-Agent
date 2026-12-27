@@ -16,6 +16,10 @@
   },
   "reviewer": "Use a separate signed-in test account with a time-limited review grant. Never use a payment method.",
   "privacy": "See README.md for the data disclosure and required operator sign-off.",
+  "private_review": "gemini-review.md",
+  "inventory": [
+    "read_storefront_product"
+  ],
   "before_submission": [
     "Host access and exact callback or partner issuer confirmed",
     "Distinct account and credential provisioned",

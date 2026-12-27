@@ -17,8 +17,8 @@ function rows(raw, size, limit) {
 
 // Keep in sync with backend services/url_pilot_registry.py. A fault can
 // disable the isolated group only. No writes to the existing maps or env.
-function registrations(env = process.env) {
-  const raw = env.MCP_URL_PILOT_REGISTRY_JSON;
+function checkedRegistrations(env, review) {
+  const raw = env.MCP_URL_PILOT_REGISTRY_JSON ?? (review ? '[]' : undefined);
   if (!raw) return new Map();
   try {
     // JSON.parse collapses 1e0, 1.0 and 1.0000000000000001 to 1.
@@ -56,8 +56,17 @@ function registrations(env = process.env) {
       agents.add(id);
       result.set(id, { agentId: id, platform, mode, rpm, clientId, slot, isolated: true });
     }
-    return result;
+    if (review && (agents.has(review.agent) || clients.has(review.client) || slots.has(review.slot))) return null;
+    return review || result;
   } catch { return new Map(); }
+}
+
+function registrations(env = process.env) {
+  return checkedRegistrations(env, null);
+}
+
+function compatibleReview(env, review) {
+  return checkedRegistrations(env, review) === review;
 }
 
 function directAllowed(req, env = process.env) {
@@ -70,4 +79,4 @@ function directAllowed(req, env = process.env) {
     registrations(env).get(a.agent_id)?.mode === 'url_partner';
 }
 
-module.exports = { platforms, reservedAgent, validKey, registrations, directAllowed };
+module.exports = { platforms, reservedAgent, validKey, registrations, compatibleReview, directAllowed };

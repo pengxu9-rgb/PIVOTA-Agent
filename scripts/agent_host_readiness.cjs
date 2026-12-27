@@ -35,7 +35,12 @@ function reviewCapture(host, since, input, now = Date.now()) {
   const sequence = ['initialize', 'notifications/initialized', 'tools/list', tool];
   check(Array.isArray(events) && events.length === sequence.length);
   const mode = events[0]?.mode;
-  check(mode === 'review' || mode === 'discovery');
+  if (host === 'gemini') {
+    // The shared review mode can expose a wider inventory and accept
+    // a checkout scope. Neither is evidence for this dedicated review.
+    check(mode === 'gemini_review' && auth === 'pivota.discovery' &&
+      require('../src/services/geminiProduct').valid(item));
+  } else check(mode === 'review' || mode === 'discovery');
   const partner = auth === 'verified_partner_jwt';
   if (partner) check((sandbox || host === 'custom') && mode === 'review');
   else check(!sandbox && (auth === 'pivota.discovery' || (mode === 'review' && auth === 'pivota.checkout')));

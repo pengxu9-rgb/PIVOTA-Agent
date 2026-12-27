@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const urlPilot = require('./urlPurchasePilot');
+const gemini = require('./geminiReview');
 const { isProduction } = require('../config/platform');
 const { purchaseBindings } = require('./mcpPurchaseClients');
 
@@ -171,6 +172,12 @@ function limited(config, agent, claims, eligible, env, now) {
 function access(outcome, env = process.env, now = Date.now()) {
   if (outcome?.mode !== 'oauth') return null;
   const c = outcome.claims || {};
+  if (gemini.applies(c)) {
+    const review = gemini.access(c, env, now, approved);
+    return { platform: 'gemini', mode: 'off', rpm: 0, ...review, geminiReview: true,
+      isolated: true, urlPilot: true, discovery: !!review, readAllowed: !!review,
+      pilot: false, checkout: false, bucket: review && bucketKey(review.agent, c) };
+  }
   const binding = purchaseBindings(env).get(c.client_id);
   const scopes = typeof c.scope === 'string' ? c.scope.trim().split(/\s+/) : [];
   const discovery = scopes.includes('pivota.discovery');
@@ -241,6 +248,7 @@ function partnerAccess(agent, session, env = process.env, now = Date.now()) {
 }
 
 function allows(p, name) {
+  if (p.geminiReview) return p.readAllowed && name === 'read_storefront_product';
   if (name === 'get_order') return p.checkout;
   if (p.urlPilot) return p.pilot && urlPilot.names.includes(name);
   if (p.mode === 'off') return false;
@@ -265,6 +273,10 @@ function filter(out, p) {
 function allowedTools(out, p) {
   const result = out?.body?.result;
   if (!p || !Array.isArray(result?.tools)) return out;
+  if (p.geminiReview) {
+    const tools = p.readAllowed ? require('./geminiProduct').projectTools(result.tools) : [];
+    return { ...out, body: { jsonrpc: '2.0', id: out.body.id, result: { tools } } };
+  }
   if (p.denyPurchasesOnly) {
     const tools = result.tools.filter(t => !purchases.has(t.name));
     return { ...out, body: { ...out.body, result: { ...result, tools } } };
@@ -290,7 +302,10 @@ function admit(p, rpc, door, log, now = Date.now()) {
   const owner = name === 'get_order' && p.checkout && /^(?:pp|ap)_[0-9a-f]{24}$/.test(rpc?.params?.arguments?.order_id || '');
   // A client may negotiate another dialect, but native permissions never
   // authorize its inventory or actions on that other resource.
-  const allowed = handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
+  const allowed = p.geminiReview
+    ? door === 'mcp' && p.readAllowed && (handshake || (rpc?.method === 'tools/call' &&
+        allows(p, name) && require('./geminiProduct').valid(rpc.params.arguments)))
+    : handshake ? (door === 'mcp' || rpc.method !== 'tools/list')
     : door === 'mcp' && rpc?.method === 'tools/call' && allows(p, name) && (name !== 'get_order' || owner)
       && (!p.urlPilot || urlPilot.valid(name, rpc.params.arguments));
   let decision = allowed ? 'allow' : 'deny';

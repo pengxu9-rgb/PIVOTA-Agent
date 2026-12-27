@@ -305,6 +305,10 @@ function registerMcpOAuthDiscoveryRoutes(app, opts = {}) {
  *   { mode: 'challenge', status, wwwAuthenticate, body }  -> caller must send this 401/403 challenge
  */
 async function resolveMcpOAuthIdentity(req) {
+  const gemini = require('./services/geminiReview');
+  if (gemini.mixedChannel(req)) {
+    return { mode: 'challenge', status: 403, body: { error: 'ambiguous_credentials' } };
+  }
   if (!mcpOAuthEnabled()) return { mode: 'disabled' };
   if (hasApiKey(req)) return { mode: 'apikey' };
 
@@ -343,6 +347,13 @@ async function resolveMcpOAuthIdentity(req) {
     const { reservedPilot, dedicatedPilot, purchaseBindings, purchaseClient } = require('./services/mcpPurchaseClients');
     const id = claims.client_id;
     const binding = purchaseBindings().get(id);
+    if (gemini.applies(claims)) {
+      const review = require('./services/mcpPlatformPolicy').access({ mode: 'oauth', claims });
+      if (req.path !== NATIVE_DOOR_PATH || !gemini.bearerOnly(req) || !review?.readAllowed) {
+        return challenge(401, 'invalid_token', 'Access token verification failed');
+      }
+      return { mode: 'oauth', user_ref, claims, scopes };
+    }
     if (reservedPilot(id) || require('./services/isolatedUrlPilots').reservedAgent(binding?.agentId)) {
       const access = require('./services/mcpPlatformPolicy').access({ mode: 'oauth', claims });
       if (!dedicatedPilot(id) || !binding?.slot || !purchaseClient(id) ||
