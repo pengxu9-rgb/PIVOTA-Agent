@@ -19,7 +19,7 @@ const variant = (available = true) => ({
 const payload = (v = variant()) => ({ products: [{ handle: 'brush', variants: [v] }] });
 
 function fixture({ answer = () => payload(), env = { ...flags }, endpoint, refuse, discover,
-  allowed = () => true, admit, envelope } = {}) {
+  allowed = () => true, admit, envelope, rpcFields } = {}) {
   const calls = [];
   const reader = createHostedCatalogReader({
     env,
@@ -33,7 +33,7 @@ function fixture({ answer = () => payload(), env = { ...flags }, endpoint, refus
       async lookupCatalog(url, args) {
         calls.push(['lookup', url, args]);
         const result = await answer(args);
-        if (envelope) return { ok: true, status: 200, response: { result: envelope(result) } };
+        if (envelope) return { ok: true, status: 200, response: { ...rpcFields, result: envelope(result) } };
         return { ok: true, status: 200, response: { result: {
           content: [{ type: 'text', text: JSON.stringify(result) }],
         } } };
@@ -171,6 +171,27 @@ test('merchant MCP representations must agree and a sole structured success is u
     { isError: true, content: [text] },
     { structuredContent: good, content: [{ type: 'text', text: '{' }] },
   ]) assert.deepEqual(await fixture({ envelope: () => result }).read(), []);
+});
+
+test('matching rows cannot override a failed store lookup in any representation', async () => {
+  const good = { ...payload(), ucp: { status: 'success' }, success: true, ok: true, status: 'success' };
+  const text = value => ({ type: 'text', text: JSON.stringify(value) });
+  const check = result => fixture({ envelope: () => result }).read();
+  assert.equal((await check({ structuredContent: good, content: [text(good)] }))[0].price, 25.95);
+  for (const marker of [{ success: false }, { ok: false }, { status: 'failed' }, { status: 'ERROR' },
+    { status: 503 }, { http_status: 429 }, { error_code: 'STORE_BUSY' }, { degraded: true },
+    { incomplete: true }, { partial: true }, { ucp: { status: 'error' } }]) {
+    const failed = { ...good, ...marker };
+    const outer = fixture({ rpcFields: marker, envelope: () => ({ structuredContent: good }) });
+    assert.deepEqual(await outer.read(), [], JSON.stringify(marker));
+    for (const result of [
+      { structuredContent: good, content: [text(failed)] },
+      { structuredContent: failed, content: [text(good)] },
+      { content: [text(good), { type: 'json', json: failed }] },
+      { structuredContent: good, ...marker },
+      { content: [text(failed)] },
+    ]) assert.deepEqual(await check(result), [], JSON.stringify(marker));
+  }
 });
 
 test('no requests for held, malformed, ambiguous, oversize, unpriced or expired targets', async () => {

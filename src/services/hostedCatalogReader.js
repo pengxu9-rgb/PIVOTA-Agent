@@ -38,11 +38,20 @@ function target(card, currency) {
   };
 }
 
+// Product rows can survive an upstream failure. Check every representation
+// before comparing rows or stripping the surrounding status fields.
+function failedLookup(value) {
+  return !!value?.error || !!value?.isError || value?.ok === false || value?.success === false || value?.partial === true ||
+    value?.incomplete === true || value?.degraded === true || !!value?.error_code ||
+    (typeof value?.status === 'string' && /^(?:failed|failure|error|partial|incomplete|degraded)$/i.test(value.status.trim())) ||
+    /^[45]\d{2}$/.test(String(value?.status)) || /^[45]\d{2}$/.test(String(value?.http_status)) ||
+    (value?.ucp != null && value.ucp.status !== 'success');
+}
+
 // The shared parser indexes variants by number. Before indexing, reject repeated
 // identities, non-Shopify IDs and a missing/failed lookup that also includes rows.
 function intact(payload) {
-  if (!Array.isArray(payload?.products) || payload.error || payload.isError ||
-      (payload.ucp != null && payload.ucp.status !== 'success')) return false;
+  if (!Array.isArray(payload?.products) || failedLookup(payload)) return false;
   if (payload.messages != null && (!Array.isArray(payload.messages) ||
       payload.messages.some(m => !['info', 'warning'].includes(m?.type) || m.code === 'not_found'))) return false;
   const seen = new Set();
@@ -66,7 +75,8 @@ function consistentLookup(reply) {
   if (!reply?.ok || reply.error) return reply;
   const rpc = reply.response ?? reply;
   const result = rpc.result ?? rpc;
-  if (rpc.error || result.isError || result.error || (reply.status != null && reply.status !== 200)) return null;
+  if (reply.status != null && reply.status !== 200) return null;
+  if (failedLookup(rpc) || failedLookup(result)) return null;
   const versions = [];
   if (Object.hasOwn(result, 'structuredContent')) versions.push(result.structuredContent);
   if (Object.hasOwn(result, 'products')) versions.push(result);
