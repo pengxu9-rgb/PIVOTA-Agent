@@ -216,6 +216,32 @@ test('one conflicting number only defeats a name when no compatible option could
   }
 });
 
+test('a model in an exclusion or comparison cannot hide its alternatives or rewrite the page', async () => {
+  const camera = 'Zenon AXC R20', phones = 'Zenon AB-1200XY5';
+  const primary = page([seed('Other mirrorless camera'), seed(camera), seed('Other headphones'), seed(phones)]);
+  primary.pagination.next_cursor = 'preserve';
+  const original = structuredClone(primary);
+  for (const query of [
+    'Camera other than ' + camera, 'Anything but ' + camera, 'alternatives to ' + phones,
+    'camera apart from ' + camera, camera + ' excluded', 'lens OTHER   THAN ' + camera,
+    '除了' + camera, '相机 除了 ' + camera, '耳机 除了 ' + phones, '别买' + camera, camera + ' 和 Other',
+    'カメラ ' + camera + ' を除いて', camera + 'を除いたカメラ', '避けたい ' + camera,
+    camera + 'じゃないカメラ', camera + ' と Other', '카메라 ' + camera + ' 빼고',
+    '헤드폰 ' + phones + ' 대신', '헤드폰 ' + phones + ' 빼고', camera + '아닌 카메라',
+    camera + '와 Other', 'Other Z30; ' + camera, 'Other Z 30 ' + camera, camera + ' (R10)',
+    camera + ' R-10.', camera + '　R10。', phones + ' (XY4)', '기타 ' + phones + ' 제 외',
+  ]) {
+    const { raw, out, log } = await run({ query, primary });
+    assert.equal(raw.products, primary.products, query);
+    assert.equal(raw.pagination, primary.pagination, query);
+    assert.equal(raw.match_confidence, primary.match_confidence, query);
+    assert.equal(raw.reply, primary.reply, query);
+    assert.deepEqual(out.products, primary.products, query);
+    assert.ok(!log.some(e => e.own_left_out > 0), query);
+    assert.deepEqual(primary, original, query);
+  }
+});
+
 test('abstain on multiple models, exclusions, ambiguous measurements or undeclared access', async () => {
   const primary = page();
   const model = 'Zenon AB-1200XY5';

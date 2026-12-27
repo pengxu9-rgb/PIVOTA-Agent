@@ -8,19 +8,34 @@ const codeToken = /(?:^|[^a-z0-9])([a-z]{1,8}-?\d{1,6}(?:[a-z]{1,6}\d{0,4})?)(?=
 const beforeCode = /(?:^|[ \p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])([a-z]{3,24})(?: ([a-z]{2,24}))?$/u;
 const fold = text => text.normalize("NFKC").toLowerCase().replace(/\p{Pd}/gu, "-");
 const words = text => text.match(/[a-z]{2,}/g) || [];
-// An exclusion or an alternative makes a missing identifier inconclusive.
-// These only veto filtering. Never derive a product or a translation.
-const ambiguous = /\b(?:or|and|nor)\b|[+&,/|、]|或|不要|排除|以外|除く|ではない|または|もしくは|또는|혹은|제외|말고/u;
+// A single mention does not establish positive intent. Check the language
+// around the code in both directions. These vetoes never choose a product.
+function ambiguousContext(context) {
+  // A second number, punctuated comparison, or abbreviated model can escape
+  // the code tokenizer. Withhold no rows if the rest isn't plain prose.
+  if (/[^\p{L}\p{M} ]/u.test(context)) return true;
+  const prose = context.replace(/ +/g, " ");
+  if (/\b(?:and|or|nor|but|besides|except\w*|exclu[ds]\w*|avoid\w*|alternatives?|minus|skip|neither|not|without)\b/u.test(prose) ||
+      /\b(?:other than|apart from|rather than|instead of|different from)\b/u.test(prose)) return true;
+  // CJK operators can be attached directly to the identifier or split
+  // across spaces. Do not require Latin word boundaries for them.
+  const joined = prose.replace(/ /g, "");
+  return /除|以外|或|以及|不要|不想|不含|不是|非|[别別]|避|代替|之外/u.test(joined) ||
+    /抜き|なし|ではな|じゃな|でなく|を外|外して|ほか|または|もしくは|より|代わり/u.test(joined) ||
+    /제외|말고|빼|대신|아닌|아니|아님|외에|이외|없이|다른|피하|또는|혹은/u.test(joined) ||
+    /(?:^|[a-z ])(?:和|と|와|과)|(?:和|と|와|과)(?:[a-z ]|$)/u.test(prose);
+}
 
 function modelEvidence(query) {
   if (!discovery.productSearchText(query)) return null;
   const q = fold(query);
   // The product description can come first. Do not choose between two
   // codes or drop an alternative that the buyer explicitly asked for.
-  if (ambiguous.test(q)) return null;
   const codes = [...q.matchAll(codeToken)];
   if (codes.length !== 1 || !codes[0][0].startsWith(" ")) return null;
   const code = codes[0][1], prefix = q.slice(0, codes[0].index);
+  const suffixText = q.slice(codes[0].index + codes[0][0].length);
+  if (ambiguousContext(prefix) || ambiguousContext(suffixText)) return null;
   const name = beforeCode.exec(prefix);
   if (!name) return null;
   // A hyphenated identifier or alternating letters and numbers. A
