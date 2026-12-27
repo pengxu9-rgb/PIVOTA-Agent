@@ -1,4 +1,5 @@
 import { provenId, readableOptions } from "./catalogOptionProof.js";
+import { canDiversifyRead } from "./hostedCrossSourceRank.js";
 import { shortlistTargetCount, verifyShortlist } from "./recallLive.js";
 
 export const STORE_NOTE = "For stock and price prefer that exact option's US store_check over catalog snapshots. "
@@ -49,9 +50,9 @@ function readQueue(items, priority, limit) {
   // never split an unbound group or promote an unsupported listing.
   if (priority && counts.size < selected.length) {
     for (const other of queue) {
-      if (!other.level || other.size !== 1 || counts.has(other.host)) continue;
+      if (other.size !== 1 || counts.has(other.host) || (!other.level && !canDiversifyRead(other.item))) continue;
       const index = selected.findLastIndex((row, i) => i > 0 && row.level === other.level &&
-        row.size === 1 && counts.get(row.host) === 2);
+        row.size === 1 && counts.get(row.host) === 2 && (row.level || !canDiversifyRead(row.item)));
       if (index < 0) continue;
       selected.splice(index, 1);
       selected.push(other);

@@ -1,6 +1,11 @@
 'use strict';
-const { before, test } = require('node:test');
+const { after, before, test } = require('node:test');
 const assert = require('node:assert/strict');
+
+// Keep bare measurements on the unfiltered route, as in hosted_korean_ranking.
+const original = process.env;
+process.env = { ...original, SEARCH_BUDGET_REQUIRE_MARKER: '1' };
+after(() => { process.env = original; });
 
 let door, proof;
 before(async () => {
@@ -12,7 +17,7 @@ const agent = 'agent_0123456789abcdef';
 const query = 'stainless steel measuring spoons';
 const longer = 'Nested ' + query;
 const iso = '2026-12-26T00:00:00.000Z';
-async function run(inputs, { enabled = true, topK = 3, respond = c => c, access = true } = {}) {
+async function run(inputs, { enabled = true, topK = 3, respond = c => c, access = true, text = query } = {}) {
   const env = {
     SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION: enabled ? '1' : '0',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1',
@@ -50,7 +55,7 @@ async function run(inputs, { enabled = true, topK = 3, respond = c => c, access 
   });
   const primary = { success: true, status: 'success', products: [] };
   const view = door.globalCatalogServeSurface({ tools: [], callTool: () => primary }, { serve, invokeContext: () => auth });
-  const response = await view.callTool('search_catalog', { query, market: 'US', page: 1 });
+  const response = await view.callTool('search_catalog', { query: text, market: 'US', page: 1 });
   assert.equal(JSON.stringify(products), before);
   assert.equal(searches, 1); // Catalog enrollment is separate from the extra merchant read.
   assert.ok(reads.length <= Math.min(3, topK));
@@ -73,6 +78,36 @@ test('a seller refusal leaves room to verify the fourth listing at a distinct st
     [undefined, undefined, undefined, true]);
   assert.match(response.shopify_catalog_note, /shopify_catalog_results row 4/);
   assert.ok(response.shopify_catalog_results.every(r => !r.matched_shopify_variant_id && !r.buy_status));
+});
+
+test('a mixed-script measurement can diversify weak reads without making a match claim', async () => {
+  for (const text of ['2m HDMI高清线', 'HDMI 케이블 2m', '2m HDMIケーブル']) {
+    const inputs = [[a, 'HDMI cable 4K'], [b, '2m HDMI cable'], [a, 'HDMI cable 10ft'],
+      [c, 'Braided 2m (6.6ft) HDMI cable']];
+    const { response, reads } = await run(inputs, { text });
+    assert.deepEqual(reads, ['123451', '123452', '123454'], text);
+    assert.equal(response.shopify_catalog_results[3].catalog_variants[0].store_check.in_stock, true);
+    assert.doesNotMatch(response.shopify_catalog_note, /Store-checked|Matching words only|Inspect .* row/);
+  }
+});
+
+test('a weak seller tie requires both complete tokens and an intact observation', async () => {
+  const same = [[a, 'Type C'], [b, 'Cable'], [a, 'Adapter']];
+  for (const [text, other] of [
+    ['HDMI 케이블 2m', [c, 'HDMI 12m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 1.2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 2mm cable']],
+    ['HDMI 케이블 2m', [c, 'HDMIX 2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 2m cable', { currentlyNotInStock: true }]],
+    ['HDMI 케이블 2m', [c, 'HDMI 2m cable', {}, { variant_count: undefined }]],
+    ['HDMI 케이블 2m 3개', [c, 'HDMI 2m cable']],
+    ['HDMI 케이블 2m ABC', [c, 'HDMI 2m cable']],
+    ['케이블 2m', [c, 'HDMI 2m cable']],
+    ['HDMI 케이블 2', [c, 'HDMI 2m cable']],
+  ]) {
+    const { reads } = await run([...same, other], { text });
+    assert.deepEqual(reads, ['123451', '123453', '123452'], text);
+  }
 });
 
 test('one seller with exact and longer titles cannot crowd out another equally supported longer title', async () => {

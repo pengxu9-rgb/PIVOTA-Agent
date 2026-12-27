@@ -64,12 +64,40 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   // Both comparison modes must pass the same coverage and option checks.
   if (name(product.title) && labelMatches) row[observed] = true;
   const level = relevanceForRead(text, row, shown, matched);
-  if (level) row[transaction] = Object.freeze({ index, level, title: row.title, brand: row.brand, host: row.merchant_domain,
-    id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
+  if (level || literalSpec(text, row.title)) {
+    const mark = Object.freeze({ index, level, title: row.title, brand: row.brand, host: row.merchant_domain,
+      id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
+    if (level) row[transaction] = mark;
+    else readTies.set(row, mark);
+  }
   return row;
 }
 
 const transaction = Symbol("hosted store read priority");
+
+// A mixed-script request may share a literal identifier and measurement
+// with a seller's title. Use that overlap for duplicate read slots only.
+// Never translate units or infer meaning, ranking or a variant from it.
+const readTies = new WeakMap();
+function literalSpec(text, title) {
+  const script = /[\p{sc=Hangul}\p{sc=Han}\p{scx=Hiragana}\p{scx=Katakana}]+/gu;
+  if (title.length > 200 || !text.match(script)) return false;
+  const parts = text.replace(script, " ").trim().split(/\s+/);
+  if (!parts.some(p => /^[a-z]{3,}$/.test(p)) ||
+      !parts.some(p => /^\d+(?:\.\d+)?[a-z]+$/.test(p))) return false;
+  const tokens = title.normalize("NFKC").toLowerCase().match(/[a-z0-9]+(?:\.\d+[a-z]*)?/g) ?? [];
+  return parts.every(p => {
+    const i = tokens.indexOf(p);
+    if (i < 0) return false;
+    tokens.splice(i, 1);
+    return true;
+  });
+}
+
+export function canDiversifyRead(row) {
+  const mark = readTies.get(row);
+  return !!mark && !!candidate(row, mark);
+}
 
 // An exact name is stronger than token coverage. Coverage only allocates a
 // lookup and identifies options to inspect. It cannot establish item type,
@@ -96,8 +124,7 @@ function relevanceForRead(text, row, shown, matched) {
   return 1;
 }
 
-function candidate(row) {
-  const mark = row?.[transaction];
+function candidate(row, mark = row?.[transaction]) {
   const option = row?.catalog_variants?.[mark?.index];
   if (!mark || !option || row.requested_option_confirmed === false ||
       row.variant_coverage === "unknown" || row.observed_shopify_variant_id ||
