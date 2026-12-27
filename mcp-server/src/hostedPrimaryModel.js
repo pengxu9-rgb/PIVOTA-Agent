@@ -16,10 +16,14 @@ function ambiguousContext(context) {
   if (/[^\p{L}\p{M} ]/u.test(context)) return true;
   const prose = context.replace(/ +/g, " ");
   if (/\b(?:and|or|nor|but|besides|except\w*|exclu[ds]\w*|avoid\w*|alternatives?|minus|skip|neither|not|without)\b/u.test(prose) ||
-      /\b(?:other than|apart from|rather than|instead of|different from)\b/u.test(prose)) return true;
+      /\b(?:other than|apart from|instead of|different from)\b/u.test(prose)) return true;
+  // A reference for comparison, similarity or substitution is not
+  // necessarily the requested item, even if it is the only model code.
+  if (/\b(?:no|vs|versus|than|like|unlike|similar|comparable|compar[ei]\w*|equivalent|prefer\w*|dislike\w*)\b/u.test(prose)) return true;
   // CJK operators can be attached directly to the identifier or split
   // across spaces. Do not require Latin word boundaries for them.
   const joined = prose.replace(/ /g, "");
+  if (/[比似]|相同|同款|一样|一樣|替代|討厭|讨厌|嫌|同じ|ような|みたい|対して|비교|보다|비슷|유사|같은|싫|선호/u.test(joined)) return true;
   return /除|以外|或|以及|不要|不想|不含|不是|非|[别別]|避|代替|之外/u.test(joined) ||
     /抜き|なし|ではな|じゃな|でなく|を外|外して|ほか|または|もしくは|より|代わり/u.test(joined) ||
     /제외|말고|빼|대신|아닌|아니|아님|외에|이외|없이|다른|피하|또는|혹은/u.test(joined) ||

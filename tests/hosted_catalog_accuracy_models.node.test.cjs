@@ -230,6 +230,12 @@ test('a model in an exclusion or comparison cannot hide its alternatives or rewr
     '헤드폰 ' + phones + ' 대신', '헤드폰 ' + phones + ' 빼고', camera + '아닌 카메라',
     camera + '와 Other', 'Other Z30; ' + camera, 'Other Z 30 ' + camera, camera + ' (R10)',
     camera + ' R-10.', camera + '　R10。', phones + ' (XY4)', '기타 ' + phones + ' 제 외',
+    'Other vs ' + camera, 'Other versus ' + camera, 'compare Other with ' + camera,
+    'similar to ' + camera, 'camera like ' + camera, 'better than ' + camera, 'no ' + camera,
+    '另一台相机 对比 ' + camera, '类似' + camera, camera + ' 跟另一台比较',
+    '別のカメラ ' + camera + ' と比較', camera + 'に似たカメラ', camera + 'より安いカメラ',
+    '카메라 ' + camera + ' 비교', '카메라 ' + camera + ' 보다 좋은', camera + ' 싫어요',
+    '비슷한 ' + camera, '대안 ' + camera + ' 비 교', camera + '와 비슷한 것',
   ]) {
     const { raw, out, log } = await run({ query, primary });
     assert.equal(raw.products, primary.products, query);
