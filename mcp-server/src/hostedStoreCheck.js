@@ -49,14 +49,21 @@ function readQueue(items, priority, limit, readTie) {
   if (priority && readTie && counts.size < selected.length) {
     const repeats = selected.slice(1).reverse().filter(row => row.size === 1 && counts.get(row.host) === 2)
       .sort((a, b) => a.level - b.level);
-    const alternatives = queue.filter(row => row.size === 1 && !counts.has(row.host))
-      .sort((a, b) => b.level - a.level);
-    for (const other of alternatives) {
+    // Compare both sides of the swap. An earlier unbound title might
+    // displace an exact repeat while a later option can replace a weak one.
+    let best;
+    for (const other of queue) {
+      if (other.size !== 1 || counts.has(other.host)) continue;
       const replaced = repeats.find(row => readTie(other.item, row.item));
       if (!replaced) continue;
-      selected.splice(selected.indexOf(replaced), 1);
-      selected.push(other);
-      break;
+      if (!best || other.level > best.other.level ||
+          (other.level === best.other.level && replaced.level < best.replaced.level)) {
+        best = { other, replaced };
+      }
+    }
+    if (best) {
+      selected.splice(selected.indexOf(best.replaced), 1);
+      selected.push(best.other);
     }
   }
   return selected;

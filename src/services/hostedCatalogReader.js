@@ -172,7 +172,13 @@ function createHostedCatalogReader({ ucpClient, hostGate, env = process.env }) {
       ctx.allowed = null;
     }
   }
-  return { ...initial, read };
+  return {
+    // The shared reader outlives an individual search. Cap the whole
+    // shortlist before it is split into independently authorized hosts.
+    get topK() { return Math.min(initial.topK, settings(env)?.topK ?? 0); },
+    liveBudgetMs: initial.liveBudgetMs,
+    read,
+  };
 }
 
 module.exports = { createHostedCatalogReader };

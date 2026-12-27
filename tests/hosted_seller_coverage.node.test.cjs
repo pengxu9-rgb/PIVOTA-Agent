@@ -18,7 +18,7 @@ const extra = 'Large ' + request;
 const price = { amount: 2100, currency: 'USD' };
 
 // Exercise the real catalog projection and hosted reader. Both transports are local.
-async function check(rows, { query = request, allowed = () => true, topK = 3, change, answer } = {}) {
+async function check(rows, { query = request, allowed = () => true, topK = 3, activeK, change, answer } = {}) {
   const products = rows.map(([domain, title = request, fields, parent], i) => {
     const id = 560001 + i;
     return { title, id: 'gid://shopify/Product/' + id, variant_count: 1, ...parent, variants: [{
@@ -39,9 +39,10 @@ async function check(rows, { query = request, allowed = () => true, topK = 3, ch
   change?.(items);
   const original = JSON.stringify(items);
   const calls = [], verified = new WeakSet();
+  const env = { LIST_ROW_PRICE_AS_OF: 'on', SERVE_LIVE_MERCHANT_PRICE: 'true',
+    UCP_LIVE_SEARCH_READ: 'enforce', UCP_LIVE_SEARCH_READ_TOP_K: String(topK), UCP_LIVE_SEARCH_READ_BUDGET_MS: '600' };
   const reader = createHostedCatalogReader({
-    env: { LIST_ROW_PRICE_AS_OF: 'on', SERVE_LIVE_MERCHANT_PRICE: 'true',
-      UCP_LIVE_SEARCH_READ: 'enforce', UCP_LIVE_SEARCH_READ_TOP_K: String(topK), UCP_LIVE_SEARCH_READ_BUDGET_MS: '600' },
+    env,
     hostGate: { admit() {} },
     ucpClient: {
       async discoverEndpoint(origin) { return { status: 200, mcpEndpoint: origin + '/api/ucp/mcp' }; },
@@ -55,6 +56,7 @@ async function check(rows, { query = request, allowed = () => true, topK = 3, ch
       },
     },
   });
+  if (activeK !== undefined) env.UCP_LIVE_SEARCH_READ_TOP_K = String(activeK);
   const result = await store.checkHostedOptions(items, {
     now: Date.now, deadline: Date.now() + 600, reader, allowed, verified,
     priority: rank.transactionPriority, readTie: rank.canDiversifyRead,
@@ -130,4 +132,22 @@ test('a known removed page cannot invalidate a store batch or use a slot', async
   const { positions, result } = await check([[a], [a], [b], [c, 'Another item']]);
   assert.deepEqual(positions, [1, 3, 4]);
   assert.deepEqual(result.map(r => r.catalog_variants[0].store_check?.in_stock), [true, undefined, true, true]);
+});
+
+test('a cached reader applies a lowered cap across all stores before planning', async () => {
+  const rows = [[a], [a, extra], [b], [c]];
+  assert.deepEqual((await check(rows, { activeK: 1 })).positions, [1]);
+  assert.deepEqual((await check(rows, { activeK: 2 })).positions, [1, 3]);
+  assert.deepEqual((await check(rows, { topK: 1, activeK: 3 })).positions, [1]);
+});
+
+test('among equally strong new stores keep the strongest repeat that can be retained', async () => {
+  const query = request + ' blue';
+  const bound = (host, fields) => [host, request,
+    { title: 'Blue', options: [{ name: 'Color', label: 'Blue' }], ...fields },
+    { options: [{ name: 'Color', values: [{ label: 'Blue' }] }] }];
+  for (const fields of [{ title: 'Default Title' }, { availability: { available: false } }]) {
+    const rows = [[a, query], bound(b, fields), [b, query], [c, query], bound(d)];
+    assert.deepEqual((await check(rows, { query })).positions, [1, 3, 5]);
+  }
 });
