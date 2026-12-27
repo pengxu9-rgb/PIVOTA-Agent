@@ -736,12 +736,17 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
-    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
+    '../../src/findProductsMulti/queryLengthLimit.js', '../../src/services/catalogSearchQuery.js', '../../src/services/sgMalayQuery.js',
+    './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
   const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
     .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
+  const malay = fs.readFileSync(path.join(ROOT, 'src/services/sgMalayQuery.js'), 'utf8');
+  const cap = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/queryLengthLimit.js'), 'utf8');
+  assert.doesNotMatch(malay, /\bprocess\./);
+  assert.doesNotMatch(malay + cap, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|writeFile|appendFile|localStorage)/);
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
   const proof = fs.readFileSync(path.join(ROOT, 'mcp-server/src/catalogOptionProof.js'), 'utf8');
   const matcher = fs.readFileSync(path.join(ROOT, 'src/services/catalogOptionEvidence.js'), 'utf8');

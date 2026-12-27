@@ -34837,6 +34837,7 @@ async function globalCatalogServeSearch(args) {
 function globalCatalogServeOptions(dialect) {
   return {
     dialect,
+    activeCatalogTesterId: dialect === 'mcp' ? mcpPurchaseIdentity.activeCatalogTesterId : undefined,
     log: logger,
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,

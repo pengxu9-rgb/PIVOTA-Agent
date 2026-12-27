@@ -77,10 +77,12 @@
 // reason code, counts and a latency, and for a search with limits the NAMES of the inputs that narrow it
 // (`narrowed_by`). Never the query, a title, a URL, a host, an id or a price.
 
+import malay from "../../src/services/sgMalayQuery.js";
 import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
+import queryLengthLimit from "../../src/findProductsMulti/queryLengthLimit.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
@@ -135,6 +137,8 @@ const SEARCH_GUIDANCE = " Put product words in query. Use price_min, price_max, 
   + "even if products is empty. Confirm the chosen option, price and stock with the store before purchase.";
 const EVENT = "shopify_global_catalog_serve";
 const WARN_EVENT = "shopify_global_catalog_serve_agent_ids_ignored";
+const MALAY_FLAG = "SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_MALAY_AGENT_ID";
+const MALAY_NOTE = "Shopify was searched using an English translation of the Malay description. Check the product and size against the buyer's original request.";
 
 const EMPTY = Object.freeze(new Set());
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -616,7 +620,7 @@ function besideItems(value) {
  * they are instead, and our beauty search's plain miss is no longer marked failed. Its question to the buyer stays.
  * @returns {{ value: any, appended: number, duplicates: number, listed: boolean }}
  */
-export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS, bothLists = false } = {}) {
+export function withCatalogItems(value, items, { deferDedupe = false, max = SERVE_MAX_ITEMS, bothLists = false, translated = false } = {}) {
   const listed = takesCatalogItems(value);
   if (!listed || !Array.isArray(items) || items.length === 0) return { value, appended: 0, duplicates: 0, listed };
   // On the listed recall path the broker sees both arrays, including variant ids and catalog attribution.
@@ -637,7 +641,7 @@ export function withCatalogItems(value, items, { deferDedupe = false, max = SERV
     kept.push(item);
   }
   if (kept.length === 0) return { value, appended: 0, duplicates, listed };
-  const note = [bothLists && value.products.length ? BOTH_LISTS : "", HOW_TO_BUY, kept.some(item => item?.options_outside_limits) ? LEFT_OUT : ""]
+  const note = [translated ? MALAY_NOTE : "", bothLists && value.products.length ? BOTH_LISTS : "", HOW_TO_BUY, kept.some(item => item?.options_outside_limits) ? LEFT_OUT : ""]
     .filter(Boolean).join(" ");
   return { value: { ...value, ...besideItems(value), [CATALOG_RESULTS_FIELD]: kept, [CATALOG_NOTE_FIELD]: note },
     appended: kept.length, duplicates, listed };
@@ -737,6 +741,35 @@ export function maxItemsOf(env) {
   return max >= 1 && max <= MAX_ITEMS_CEILING ? max : SERVE_MAX_ITEMS;
 }
 
+// The trial may change words on the existing Shopify read only. It cannot make
+// an ineligible request eligible, remove a restriction or supply option proof.
+function malayLookup(p, args, envOf, activeCatalogTesterId) {
+  if (!p.hostedAgentId || !activeCatalogTesterId || envOf()[MALAY_FLAG] !== p.agentId ||
+      p.dialect !== "mcp" || p.market !== "SG" || p.currency !== "SGD" || p.limits || p.narrowedBy || p.sgAlternatives ||
+      !/^[Ss][Gg]$/.test(args.market) || (args.page !== undefined && args.page !== 1) ||
+      (args.page_size !== undefined && (!Number.isInteger(args.page_size) || args.page_size < 1 || args.page_size > 50)) ||
+      args.query !== p.query || p.query !== p.choiceQuery || !queryOnlySourcesAllowed(args, "mcp")) return null;
+  const id = p.agentId;
+  const active = () => {
+    try {
+      const env = envOf();
+      return env[MALAY_FLAG] === id && hostedTesterListed(env, id) && activeCatalogTesterId() === id &&
+        (env.SHOPIFY_GLOBAL_CATALOG_LANE || "off").trim().toLowerCase() === "off" &&
+        [SERVE_AGENTS_FLAG, REPLACES_OWN_FLAG, "MCP_FEDERATED_DISCOVERY_AGENT_IDS", "RECALL_SERVE_AGENT_IDS"]
+          .every(key => !String(env[key] || "").split(",").some(v => v.trim() === id));
+    } catch { return false; }
+  };
+  const clean = text => {
+    const checked = prepareShopifyQuery(text);
+    return checked?.text === text && !checked.redactions && hostedQuery(text)?.text === text;
+  };
+  if (!active() || !clean(p.query)) return null;
+  const query = malay.renderSgMalayQuery(p.query);
+  if (!query || query.length > queryLengthLimit.resolveSearchQueryMaxChars() ||
+      !clean(query) || !hasProductWords(query) || !queryOnlySourcesAllowed({ query }, "mcp")) return null;
+  return { query, active };
+}
+
 /**
  * One process's serve step. `search` is the catalog client's search ({ query, market, currency, limit, signal } ->
  * products). `env`, `now`, `deadlineMs` and `maxInFlight` are injectable for tests.
@@ -753,7 +786,8 @@ export function createGlobalCatalogServe({
   const info = (fields, msg) => { try { if (log && typeof log.info === "function") log.info(fields, msg); } catch { /* nothing */ } };
   const line = (plan, fields) => info({
     event: EVENT, agent_id: plan.agentId, dialect: plan.dialect, catalog_items: 0, appended: 0, duplicates: 0,
-    latency_ms: null, ...(plan.narrowedBy ? { narrowed_by: plan.narrowedBy } : {}), ...fields,
+    latency_ms: null, ...(plan.narrowedBy ? { narrowed_by: plan.narrowedBy } : {}),
+    ...(plan.malay ? { sg_malay_rendered: true } : {}), ...fields,
   }, "shopify global catalog serve");
 
   function noteOutcome(reason) {
@@ -780,7 +814,7 @@ export function createGlobalCatalogServe({
 
   const canGuide = identity => Boolean(listedAgent(identity)?.hostedAgentId) && !queryWithheld?.();
 
-  function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic }) {
+  function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic, activeCatalogTesterId }) {
     if (toolName !== SERVED_TOOL) return null;
     const listed = listedAgent({ agentId, hostedAgentId, synthetic, dialect });
     if (!listed) return null;
@@ -793,6 +827,9 @@ export function createGlobalCatalogServe({
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
     if (typeof queryWithheld === "function" && queryWithheld() === true) return skip("query_withheld");
+    // The primary validates length after this parallel read would have started.
+    if (listed.hostedAgentId && envOf()[MALAY_FLAG] === id && /^[Ss][Gg]$/.test(request.market) &&
+        request.query.trim().length > queryLengthLimit.resolveSearchQueryMaxChars()) return skip("query_too_long");
     // Keep the hosted tester's stricter policy, including its redaction veto.
     const raw = category ? category.query : request.query;
     const own = listed.hostedAgentId ? scrubQuery(request.query) : prepareShopifyQuery(request.query);
@@ -810,12 +847,15 @@ export function createGlobalCatalogServe({
     if (!currency) return skip("market_unpriced");
     if (limits && !(limits = limitsIn(limits, currency))) return scoped();
     // An option is chosen by the buyer's own words, and only when nothing had to be taken out of them.
-    return { agentId: id, dialect: door, ...(listed.hostedAgentId ? { hostedAgentId: listed.hostedAgentId } : {}),
+    const p = { agentId: id, dialect: door, ...(listed.hostedAgentId ? { hostedAgentId: listed.hostedAgentId } : {}),
       query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
       max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
       pageMs: pageWaitMs(envOf(), deadlineMs) || deadlineMs, startedAtMs: now() };
+    const lookup = malayLookup(p, toolArgs, envOf, activeCatalogTesterId);
+    if (lookup) p.malay = lookup;
+    return p;
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
@@ -823,12 +863,13 @@ export function createGlobalCatalogServe({
     if (now() < openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
+    if (p.malay && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     inFlight += 1;
     const controller = new AbortController();
     let call;
     try {
       call = Promise.resolve(search({
-        query: p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
+        query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
         ...priceFilterOf(p.limits?.price),
       }));
     } catch (error) {
@@ -868,7 +909,7 @@ export function createGlobalCatalogServe({
 
   const itemsOf = (r, p) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
-  const mayServe = (p) => !queryWithheld?.() && (p.hostedAgentId
+  const mayServe = (p) => !queryWithheld?.() && (!p.malay || p.malay.active()) && (p.hostedAgentId
     ? hostedTesterListed(envOf(), p.agentId) && p.hostedAgentId() === p.agentId
     : serveAgentIds(envOf()).has(p.agentId));
   const replacesOwn = (p) => !p.hostedAgentId && String(envOf()[REPLACES_OWN_FLAG] || "").split(",").some((id) => id.trim() === p.agentId);
@@ -877,10 +918,10 @@ export function createGlobalCatalogServe({
   /** The catalog's items as the answer to a search of ours that failed (failedPage), or null: the failure stands. */
   function standIn(failure, r, p, options) {
     const items = r.reason === "ok" && mayServe(p) ? itemsOf(r, p) : [];
-    const merged = withCatalogItems(failedPage(p.dialect), items, { ...options, max: p.max });
+    const merged = withCatalogItems(failedPage(p.dialect), items, { ...options, max: p.max, translated: !!p.malay });
     line(p, { reason: "own_search_failed", catalog_items: items.length, appended: merged.appended,
       duplicates: merged.duplicates, latency_ms: r.latencyMs });
-    if (!merged.appended) return null;
+    if (!merged.appended || (p.malay && !mayServe(p))) return null;
     unfinished.set(merged.value, failure);
     return merged.value;
   }
@@ -907,7 +948,7 @@ export function createGlobalCatalogServe({
       if (r.reason !== "ok") { line(p, { reason: r.reason, latency_ms: r.latencyMs }); return value; }
       if (!mayServe(p)) return value;
       const items = itemsOf(r, p);
-      const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1" };
+      const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1", translated: !!p.malay };
       let merged = null;
       if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
         merged = withCatalogItems(ownListLeftOut(value, p.asked), items, beside);
@@ -921,7 +962,7 @@ export function createGlobalCatalogServe({
         ...(ownLeftOut ? { own_left_out: ownLeftOut } : {}), bound_leads: appended.filter(item => item[optionProof]).length,
         observed_leads: appended.filter(item => item.observed_shopify_variant_id && item.variant_coverage === "unknown").length,
         incomplete_responses: Number(Boolean(r.products?.[incompleteCatalog])), latency_ms: r.latencyMs });
-      return merged.value;
+      return p.malay && !mayServe(p) ? value : merged.value;
     } catch {
       return value;
     }
@@ -948,9 +989,9 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  *
  * @param {object} surface  a door's tool surface ({ tools, callTool, ... })
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
- *           isSynthetic?: () => boolean, queryWithheld?: () => boolean }} options
+ *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, activeCatalogTesterId?: () => string|null }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, activeCatalogTesterId } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
@@ -986,7 +1027,8 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
       let step = null;
       try {
         step = serveOf();
-        p = step.plan({ toolName, toolArgs, ...identity });
+        p = step.plan({ toolName, toolArgs, ...identity,
+          activeCatalogTesterId: rest[1]?.searchRows instanceof WeakMap ? undefined : activeCatalogTesterId });
       } catch {
         p = null;
       }

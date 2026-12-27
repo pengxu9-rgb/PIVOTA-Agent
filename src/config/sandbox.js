@@ -453,6 +453,7 @@ const LIVE_READ_FLAGS = Object.freeze([
   // agent ids, not a mode; any value but empty or an off spelling is refused here.
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS' },
+  { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_MALAY_AGENT_ID' },
   // The same results when our own search ran out of time.
   { name: 'SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH' },
   // Lean search for listed agents and the optional handoff of the existing live search budget.

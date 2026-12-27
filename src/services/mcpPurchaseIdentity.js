@@ -139,6 +139,13 @@ function catalogAgentId() {
   return state?.catalogAgentId || null;
 }
 
+// Unlike catalogAgentId(), require the tester grant at entry AND at reply.
+// A client that was only eligible for ordinary search cannot opt in mid-call.
+function activeCatalogTesterId() {
+  const state = credentials.getStore();
+  return state?.testerActive?.() === true ? state.catalogAgentId : null;
+}
+
 // Never attach keys to the session, shared invoke context, trace, tool
 // arguments or ordinary checkout. An empty headers object, unlike null,
 // prohibits fallback to the direct partner channel.
@@ -367,4 +374,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { pilotChannel, urlPilotMode, catalogAgentId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, catalogAgentId, activeCatalogTesterId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
