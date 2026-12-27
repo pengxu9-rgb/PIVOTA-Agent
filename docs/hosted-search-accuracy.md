@@ -14,7 +14,9 @@ The gateway retains the order, identifiers, links and option attribution of ever
 
 The primary policy checks requested products in English. A model and a non-English description can bypass that check, allowing unrelated listings through with high confidence. The optional `SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD=1` setting applies only to the active accuracy tester on a clean, unrestricted first US page. Clearing this setting stops the filter independently of the guidance.
 
-The filter recognizes a Latin name followed by a series and model code or a compound code. It withholds external seeds with Latin titles that have no supporting product evidence. It keeps local listings, duplicate winners, oversized records and rows with plausible name, model or variant evidence. It cannot prove a matching edition or distinguish a device from an accessory. It leaves the original provider decisions and deadlines intact and makes no additional requests.
+The filter recognizes a Latin name followed by a printed series and model code or a compound code, including after a product description. It checks external seeds and their canonical product records with Latin titles. A conflicting model number in the same series can outweigh a brand match. Compatible variants, shorthand alternatives, incomplete options, local listings and duplicate winners retain their protection. Offer pricing and promotion fields cannot supply a model identifier.
+
+The filter abstains on ambiguous requests such as alternatives and ordinary sizes. Short model codes without a capitalized series can still get through. An identifier cannot prove the requested edition or distinguish a device from an accessory. The existing safety and authorization gates still apply. No additional provider request is made.
 
 When the visible list changes, a note explains the omission and the previous recommendation and confidence no longer apply. Cursors and continuation flags remain usable. An empty response without Shopify rows says `filtered_out`. The existing `own_left_out` count reports the number withheld without logging product or buyer details.
 

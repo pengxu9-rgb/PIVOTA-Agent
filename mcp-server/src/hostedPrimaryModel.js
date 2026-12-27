@@ -4,28 +4,50 @@ import discovery from "../../src/services/catalogDiscovery.js";
 // a listing is right, an option is available, or the catalog is exhausted.
 // Require a name, then a series and code or a compound code. A price,
 // quantity or short name followed by one simple token is too ambiguous.
-const namedCode = /^([a-z]{3,24})(?: ([a-z]{2,24}))? ([a-z]{1,8}\p{Pd}?\d{2,6}(?:[a-z]{1,6}\d{0,4})?)(?=$| |[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/u;
-const fold = text => text.normalize("NFKC").toLowerCase();
-const compact = text => text.replace(/[^a-z0-9]/g, "");
-const words = text => text.match(/[a-z]{3,}/g) || [];
+const codeToken = /(?:^|[^a-z0-9])([a-z]{1,8}-?\d{1,6}(?:[a-z]{1,6}\d{0,4})?)(?=$|[ \p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/gu;
+const beforeCode = /(?:^|[ \p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])([a-z]{3,24})(?: ([a-z]{2,24}))?$/u;
+const fold = text => text.normalize("NFKC").toLowerCase().replace(/\p{Pd}/gu, "-");
+const words = text => text.match(/[a-z]{2,}/g) || [];
+// An exclusion or an alternative makes a missing identifier inconclusive.
+// These only veto filtering. Never derive a product or a translation.
+const ambiguous = /\b(?:or|and|nor)\b|[+&,/|、]|或|不要|排除|以外|除く|ではない|または|もしくは|또는|혹은|제외|말고/u;
 
 function modelEvidence(query) {
   if (!discovery.productSearchText(query)) return null;
   const q = fold(query);
-  const match = namedCode.exec(q);
-  if (!match || (!match[2] && (!/^[a-z]{2}/u.test(match[3]) || !/\p{Pd}|\d[a-z]/u.test(match[3])))) return null;
-  const code = compact(match[3]);
-  // Keep a shortened compound model too. A substring of a brand alone
-  // ("Sony" inside "Sonya") is not evidence.
-  const suffix = code.match(/\d{2,}[a-z][a-z0-9]*$/)?.[0];
-  // Extra descriptor words such as "body" in a camera request are not
-  // sufficient product identity on their own.
-  const names = new Set([match[1], match[2]].filter(Boolean));
-  const model = new RegExp("(?:^|[^a-z0-9])" + code.match(/[a-z]+|\d+/g).join("[ ._-]*") + "(?![0-9])");
-  return text => {
+  // The product description can come first. Do not choose between two
+  // codes or drop an alternative that the buyer explicitly asked for.
+  if (ambiguous.test(q)) return null;
+  const codes = [...q.matchAll(codeToken)];
+  if (codes.length !== 1 || !codes[0][0].startsWith(" ")) return null;
+  const code = codes[0][1], prefix = q.slice(0, codes[0].index);
+  const name = beforeCode.exec(prefix);
+  if (!name) return null;
+  // A hyphenated identifier or alternating letters and numbers. A
+  // short code needs a printed series, to avoid sizes and power ratings.
+  const compound = /^[a-z]{2,}(?:-\d{3,}|-?\d{2,}[a-z]{2,}\d+)$/.test(code);
+  if (!compound && (!/^[a-z]\d{2,6}$/.test(code) || !name[2] ||
+      !/ [A-Z]{3,4}$/.test(query.normalize("NFKC").slice(0, prefix.length)))) return null;
+  // "pads for Maker AB-123CD4" names Maker. "for" supplies no evidence.
+  const names = new Set(compound ? [name[2] || name[1]] : [name[1], name[2]]);
+  const parts = code.match(/[a-z]+|\d+/g);
+  const model = new RegExp("(?:^|[^a-z0-9])" + parts.join("[ ._-]*") + "(?![0-9])");
+  const suffix = parts.length === 4 && new RegExp("(?<![0-9])" + parts.slice(1).join("[ ._-]*") + "(?![0-9])");
+  // Compatible siblings often use shorthand, e.g. AB-123XY4/5 or
+  // AB-123XY4 with a separate XY5 option. Retain these for inspection.
+  const short = parts.length === 4 && new RegExp("(?:^|[^a-z0-9])" + parts.slice(2).join("[ ._-]*") + "(?![0-9])");
+  const sibling = new RegExp("[/,&+|] *" + parts.at(-1) + "(?![a-z0-9])");
+  // A different number on the same printed series contradicts brand-only
+  // overlap. A short code needs its explicit series in the listing too.
+  const family = parts.length >= 4 ? parts : !compound ? [name[2], ...parts] : null;
+  const series = family && new RegExp("(?:^|[^a-z0-9])" +
+    family.map(part => /^\d/.test(part) ? "\\d{1,6}" : part).join("[ ._-]*") + "(?![a-z0-9])");
+  return { series, supports(text, allowName) {
     const normal = fold(text);
-    return model.test(normal) || (suffix && compact(normal).includes(suffix)) || words(normal).some(word => names.has(word));
-  };
+    return model.test(normal) || (suffix && suffix.test(normal)) || (short && short.test(normal)) ||
+      (!allowName && sibling.test(normal) && series.test(normal)) ||
+      (allowName && words(normal).some(word => names.has(word)));
+  } };
 }
 
 // Read only the seller's product evidence. A query echoed in a ranking
@@ -33,30 +55,42 @@ function modelEvidence(query) {
 const fields = ["title", "name", "canonical_title", "brand", "vendor", "merchant_name", "store_name", "seller_name",
   "model", "sku", "mpn", "category", "canonical_category", "category_path", "product_type", "tags",
   "description", "summary", "snippet", "attributes", "options", "listed_options", "variants", "offers",
-  "external_product_id", "platform_product_id",
+  "external_product_id", "platform_product_id", "source_product_id", "electronics_meta", "model_number",
+  "variant_attributes", "selected_options", "visible_option_labels", "compatibility", "recalled_listing",
   "canonical_url", "destination_url", "external_url", "url", "product_url"];
 
+// Price and promotion records nested under transport offers can be much
+// deeper than the product itself. They neither identify a model nor make
+// the seller's product evidence incomplete.
+const commercial = new Set(["payment_offer_summary", "payment_offer_evidence", "payment_offer_badges",
+  "incentives", "promotions", "pricing"]);
+
 function unsupportedSeed(row, evidence) {
-  if (row?.source !== "external_seed" || row.platform !== "external" || typeof row.title !== "string" ||
+  const seed = (row?.source === "external_seed" && row.platform === "external") ||
+    (row?.source === "canonical_chain" && row.platform === "external_seed");
+  if (!seed || typeof row.title !== "string" || row.title.length > 512 ||
       !/[a-z]{3}/i.test(row.title) || /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title)) return false;
   // A truncated option list cannot exclude a model. Withhold only when
   // the parent names a different brand and all visible evidence is unrelated.
-  if ((row.variants_incomplete || row.variants_count > (row.variants?.length ?? 0)) &&
-      (typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
+  const incomplete = row.variants_incomplete || row.offers_incomplete ||
+    [row.variant_count, row.variants_count].some(n => n > (row.variants?.length ?? 0)) ||
+    [row.offer_count, row.offers_count].some(n => n > (row.offers?.length ?? 0));
+  if (incomplete && (typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
+  const allowName = incomplete || !evidence.series?.test(fold(row.title));
   let visits = 512, chars = 32768;
-  function possible(value, depth) {
+  function possible(value, depth, offer = false) {
     if (--visits < 0 || depth > 6) return true;
-    if (typeof value === "string") return (chars -= value.length) < 0 || evidence(value);
+    if (typeof value === "string") return (chars -= value.length) < 0 || evidence.supports(value, allowName);
     if (!value || typeof value !== "object") return false;
     for (const key in value) {
-      if (!Object.hasOwn(value, key) || key === "pivota") continue;
-      if (possible(value[key], depth + 1)) return true;
+      if (!Object.hasOwn(value, key) || key === "pivota" || (offer && depth === 1 && commercial.has(key))) continue;
+      if (possible(value[key], depth + 1, offer)) return true;
     }
     return false;
   }
   const details = row.attributes?.pivota;
   return !possible(details?.compat, 0) && !possible(details?.visible_option_labels, 0) &&
-    !fields.some(field => possible(row[field], 0));
+    !fields.some(field => possible(row[field], 0, field === "offers"));
 }
 
 // Applied to the hosted response only, after the original primary has

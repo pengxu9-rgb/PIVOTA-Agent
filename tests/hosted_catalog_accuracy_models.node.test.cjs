@@ -161,6 +161,81 @@ test('protect compatibility and partial options, preserve continuation and remov
   assert.equal(raw.pagination.hasMore, true);
 });
 
+test('the requested model can follow a description in any of the four languages', async () => {
+  const canonical = { source: 'canonical_chain', platform: 'external_seed' };
+  const title = 'Zenon AB-1200XY5';
+  const deep = { a: { b: { c: { d: { e: { f: { label: title } } } } } } };
+  const noise = [
+    seed('Hand soap for dry skin', { offers: [{ payment_offer_evidence: deep }] }),
+    seed('Body lotion', { offers: [{ promotions: [{ label: title }] }] }),
+    seed('An unrelated product', canonical),
+    seed('Zenon AB-1200XY4', { offers: [{ price: '5' }] }), seed('Zenon AB-1200XY50'),
+  ];
+  const kept = [
+    seed('AB 1200 XY 5'), seed('Pads', { ...canonical, electronics_meta: { model: 'AB1200XY5' } }),
+    seed('Zenon AB-1200XY4/5'), seed('Zenon AB-1200XY4/XY5'), seed('Zenon AB-1200XY4 and XY5'),
+    seed('Zenon AB-1200XY4', { listed_options: ['XY5'] }),
+    seed('Zenon AB-1200XY4 pads', { variants: [{ sku: 'AB‑1200XY5' }] }),
+    seed('Zenon AB-1200XY4 pads', { offers: [{ selected_options: [{ value: '1200XY5' }] }] }),
+    seed('Zenon AB-1200XY4', { brand: 'Zenon', variant_count: 3, variants: [] }),
+    seed('Spare pads', { visible_option_labels: ['AB-1200XY5'] }),
+    seed('An unknown title', { offers: [{ specifications: deep }] }),
+    seed('Other local product', { source: 'canonical_chain', platform: 'shopify' }),
+  ];
+  const primary = page([...noise, ...kept]);
+  const cached = structuredClone(primary);
+  for (const query of ['Replacement pads for ' + title, '替换耳垫' + title, '交換用イヤーパッド ' + title, '교체용 이어패드 ' + title]) {
+    const { raw, out, calls, log } = await run({ query, primary });
+    assert.deepEqual(out.products, kept, query);
+    assert.equal(raw.results, raw.products);
+    assert.equal(out.has_good_match, false);
+    assert.equal(out.reply, undefined);
+    assert.equal(out.total, kept.length);
+    assert.deepEqual(calls.map(call => call.query), [query]);
+    assert.equal(log[0].own_left_out, noise.length);
+    assert.doesNotMatch(JSON.stringify([out.note, log]), /Zenon|1200XY|Hand soap|Body lotion/);
+    assert.deepEqual(primary, cached);
+  }
+});
+
+test('one conflicting number only defeats a name when no compatible option could remain', async () => {
+  const wrong = seed('Zenon AXC R10 camera', { brand: 'Zenon' });
+  const kept = [seed('AXC R-20'), seed('Zenon camera'), seed('Zenon AXC R10/20 camera'),
+    { ...wrong, offers_count: 2, offers: [] },
+    { ...wrong, compatibility: { models: ['R20'] } },
+    { ...wrong, model_number: 'R20' },
+    { ...wrong, product_url: 'https://store.example/products/one' }];
+  const primary = page([wrong, ...kept]);
+  primary.pagination.next_cursor = 'keep';
+  for (const query of ['camera body Zenon AXC R20', '相机机身 Zenon AXC R20', 'カメラ本体Zenon AXC R20', '카메라 바디 Zenon AXC R20']) {
+    const { out } = await run({ query, primary });
+    assert.deepEqual(out.products, kept, query);
+    assert.equal(out.total, undefined);
+    assert.equal(out.pagination.next_cursor, 'keep');
+    assert.equal(out.shopify_catalog_results, undefined);
+  }
+});
+
+test('abstain on multiple models, exclusions, ambiguous measurements or undeclared access', async () => {
+  const primary = page();
+  const model = 'Zenon AB-1200XY5';
+  for (const query of [model + ' or AB-1200XY4', 'Zenon AXC R20 R10', 'without ' + model,
+    model + ' or XY4', model + ' or Otra', model + ' 或 Otra', model + ' または Otra', model + ' 또는 Otra',
+    model + ' 和AB-1200XY4', model + ' とAB-1200XY4', model + '와XY4',
+    '不要' + model, model + '以外', model + ' 제외', 'pads for Vitamin B-12', 'blue cotton shirt M12',
+    '750ml bottle 2 pack', 'body cream B12', 'daily vitamin B12', 'sunscreen with SPF50',
+    'wireless earbuds IP67', 'satin dress UK10', 'USB charger PD65W', 'tshirt size US10',
+    'shoe size US W10', 'Shirt US M10', 'engine oil SAE10W30']) {
+    assert.equal((await run({ query, primary })).raw.products, primary.products, query);
+  }
+  const query = '交換用イヤーパッド ' + model;
+  for (const options of [{ auth: { activeCatalogTesterId: () => null } }, { auth: { auth_replayed: true } },
+    { config: { [guard]: undefined } }, { args: { page: 2 } }, { args: { market: 'JP' } },
+    { change: env => { delete env[guard]; } }]) {
+    assert.equal((await run({ query, primary, ...options })).raw.products, primary.products);
+  }
+});
+
 test('no change for ordinary products, sizes, price, scope, controls, locked or degraded pages', async () => {
   const primary = page();
   const same = async options => assert.equal((await run({ primary, ...options })).raw.products, primary.products);
