@@ -141,6 +141,18 @@ function batchesOf(selected, size) {
   return batches;
 }
 
+function targetsFor(row, currency, size) {
+  const chosen = candidate(row, currency);
+  return chosen ? [chosen] : optionTargets(row, currency, size);
+}
+
+// The hosted reader needs to budget only targets the verifier could dispatch.
+// This does no I/O and confers no permission. Recheck on the actual read.
+export function shortlistTargetCount(item, market, limit) {
+  const currency = marketCurrencyOf(market);
+  return currency ? targetsFor({ item, result: item }, currency, Math.min(limit, MAX_CARDS_PER_READ)).length : 0;
+}
+
 export async function verifyShortlist(rows, { broker, market, now, deadline, reader }) {
   const currency = marketCurrencyOf(market);
   if (!reader || !currency || now() >= deadline) return;
@@ -154,8 +166,7 @@ export async function verifyShortlist(rows, { broker, market, now, deadline, rea
     const source = row.item.source;
     // An unreliable feed gets one recovery probe per search until it produces fresh evidence.
     if (health[source]?.live_failures >= 3 && perSource.has(source)) continue;
-    const chosen = candidate(row, currency);
-    const targets = chosen ? [chosen] : optionTargets(row, currency, size);
+    const targets = targetsFor(row, currency, size);
     const host = targets[0]?.host;
     if (!host || (perHost.get(host) || 0) >= MAX_PER_STORE) continue;
     selected.push({ row, host, targets });
