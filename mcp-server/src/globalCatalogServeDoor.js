@@ -924,9 +924,14 @@ export function createGlobalCatalogServe({
         ACCESS_FAILURES.has(scopedVetoOutcome(value).reason)) return value;
     const items = r.reason === "ok" ? itemsOf(r, { ...p, limits: { price: { min: 1 } } }) : [];
     const merged = withCatalogItems(value, items, { max: p.max });
-    const reason = r.reason !== "ok" ? r.reason : merged.appended ? "ok" : items.length ? "all_duplicates" : "no_results";
-    line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates, latency_ms: r.latencyMs });
-    const note = merged.appended ? SG_NOTE : r.reason === "ok"
+    // An intact option can still be shown when the client could not read every sibling.
+    // With no surviving option the same marker prevents claiming a complete miss.
+    const incomplete = Boolean(r.products?.[incompleteCatalog]);
+    const reason = r.reason !== "ok" || merged.appended ? r.reason
+      : incomplete ? "incomplete" : items.length ? "all_duplicates" : "no_results";
+    line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
+      incomplete_responses: Number(incomplete), latency_ms: r.latencyMs });
+    const note = merged.appended ? SG_NOTE : r.reason === "ok" && !incomplete
       ? "The Singapore merchant search returned no additional Shopify alternatives with an SGD price. Other sellers may be available."
       : "The search for Singapore Shopify alternatives could not finish. Availability is unknown.";
     return mayServe(p) ? { ...merged.value, [CATALOG_NOTE_FIELD]: note } : value;

@@ -17,7 +17,9 @@ const failures = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "
 
 export function primaryAllowsSupplement(value, { requireCompleteRead = false } = {}) {
   if (requireCompleteRead && (discovery.seedStatus(value?.metadata) ||
-      primaryFields(value).some(f => f?.partial === true || f?.primary_recall_degraded === true))) return false;
+      primaryFields(value).some(f => f?.partial === true || f?.incomplete === true || f?.primary_recall_degraded === true ||
+        f?.success === false || f?.ok === false || f?.isError === true ||
+        ["partial", "incomplete", "failed", "degraded", "error"].includes(f?.status)))) return false;
   // A copied UCP envelope loses the private veto along with the original
   // policy inputs. Require a positive, request-local projection instead.
   if (value?.ucp && !admittedProjections.has(value)) return false;

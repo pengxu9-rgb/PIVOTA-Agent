@@ -130,6 +130,29 @@ test('withdrawal, veto, timeout or thrown failure cannot turn alternatives into 
   await assert.rejects(harness({ settings, primary: async () => { await Promise.resolve(); throw failure; } }).ask(), e => e === failure);
 });
 
+test('an explicit incomplete or failed primary read anywhere in the decision preserves the original SG response', async () => {
+  const { primaryAllowsSupplement } = await import('../mcp-server/src/catalogPrimaryDecision.js');
+  const fields = [status => status, status => ({ metadata: status }),
+    ...['route_health', 'proxy_search_fallback', 'search_decision'].map(key => status => ({ metadata: { [key]: status } }))];
+  for (const wrap of fields) {
+    for (const failure of [{ incomplete: true }, { partial: true }, { primary_recall_degraded: true },
+      { success: false }, { ok: false }, { isError: true }, { status: 'partial' }, { status: 'incomplete' },
+      { status: 'failed' }, { status: 'degraded' }, { status: 'error' }]) {
+      const page = Object.freeze({ success: true, products: [], ...wrap(failure) });
+      const h = harness({ primary: () => page });
+      const out = await h.ask();
+      assert.equal(out, page, JSON.stringify(page));
+      assert.equal(out.shopify_catalog_results, undefined);
+      assert.equal(out.shopify_catalog_note, undefined);
+    }
+  }
+  // The more conservative read policy is opt-in. Ordinary supplementation stays unchanged.
+  const partial = { success: true, products: [], metadata: { incomplete: true } };
+  assert.equal(primaryAllowsSupplement(partial), true);
+  assert.equal(primaryAllowsSupplement(partial, { requireCompleteRead: true }), false);
+  assert.equal((await harness({ primary: () => partial }).ask(ordinary)).shopify_catalog_results.length, 1);
+});
+
 test('distinguish empty, sold-out, duplicate-only and incomplete alternatives without losing the primary response', async () => {
   for (const v of [variant(1, 'USD'), variant(1, 'SGD', 100, false), variant(1, 'SGD')]) {
     const products = v.price.currency === 'SGD' && v.availability.available ? [{ product_url: v.url }] : [];
@@ -145,6 +168,48 @@ test('distinguish empty, sold-out, duplicate-only and incomplete alternatives wi
   assert.match((await slow.ask()).shopify_catalog_note, /could not finish/);
   assert.equal(signal.aborted, true);
   assert.equal(slow.lines[0].reason, 'timeout');
+});
+
+test('the Shopify client distinguishes an incomplete SG result from a complete miss after price filtering and dedupe', async () => {
+  const priced = variant(1, 'SGD');
+  priced.url += '&shcgid=catalog';
+  const unpriced = variant(2, 'USD');
+  unpriced.url += '&shcgid=catalog';
+  const paged = (...variants) => ({ ...product(...variants), variants_page_info: { has_next_page: true } });
+  const duplicate = [{ product_url: priced.url }];
+  for (const [products, own, reason, incomplete] of [
+    [[{ ...product(), variants: null }], [], 'incomplete', 1],
+    [[paged(unpriced)], [], 'incomplete', 1],
+    [[paged(priced)], duplicate, 'incomplete', 1],
+    [[], [], 'no_results', 0],
+    [[product(priced)], duplicate, 'all_duplicates', 0],
+    [[paged(unpriced, priced)], [], 'ok', 1],
+  ]) {
+    const transport = client.createHostShopifyCatalogClient({ env: {}, profileUrl: 'https://ucp.example/profile',
+      fetchImpl: async () => ({ status: 200, json: async () => ({ result: { structuredContent: {
+        ucp: { status: 'success' }, products,
+      } } }) }) });
+    const base = Object.freeze({ success: true, products: own });
+    const h = harness({ search: args => transport.search(args), primary: () => base });
+    const out = await h.ask();
+    assert.equal(out.products, own);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.lines.length, 1);
+    assert.equal(h.lines[0].reason, reason);
+    assert.equal(h.lines[0].incomplete_responses, incomplete);
+    assert.equal(h.lines[0].duplicates, own.length);
+    if (reason === 'ok') {
+      const [item] = out.shopify_catalog_results;
+      assert.deepEqual(item.catalog_variants.map(v => v.shopify_variant_id), [priced.id]);
+      assert.deepEqual(item.catalog_variants[0].catalog_list_price, { amount_minor: 1499, currency: 'SGD' });
+      assert.equal(item.catalog_list_price, null);
+      assert.match(out.shopify_catalog_note, /Only Shopify options with an SGD price/);
+    } else {
+      assert.equal(out.shopify_catalog_results, undefined);
+      assert.match(out.shopify_catalog_note, incomplete ? /Availability is unknown/ : /no additional/);
+      assert.doesNotMatch(out.shopify_catalog_note, incomplete ? /no additional/ : /Availability is unknown/);
+    }
+  }
 });
 
 test('filter failures have an independent breaker while rate limits and concurrency remain shared', async () => {
