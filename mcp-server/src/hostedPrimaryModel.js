@@ -74,7 +74,7 @@ function modelEvidence(query) {
   const named = hasLead && new RegExp("(?:^|[^a-z0-9])" +
     [...identity.split(" "), ...parts].join("[ ._-]*") + "(?![a-z0-9])");
   return { series, hasReference(row) {
-    return named && [row.title, row.name, row.canonical_title].some(text =>
+    return named && row != null && [row.title, row.name, row.canonical_title].some(text =>
       typeof text === "string" && (text.length > 512 || named.test(fold(text))));
   }, supports(text, allowName) {
     const normal = fold(text);

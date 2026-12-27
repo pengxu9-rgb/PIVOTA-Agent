@@ -278,6 +278,20 @@ test('a fully named reference after unparsed prose cannot become the sole winner
   }
 });
 
+test('a missing primary row never discards the Shopify answer during reference checks', async () => {
+  const ref = seed('Zenon AXC R20');
+  for (const query of ['camera body', '相机机身', 'カメラ本体', '카메라 바디']) {
+    for (const rows of [[null, ref], [ref, null], [undefined, ref], [null], [ref]]) {
+      const primary = page(rows);
+      const { raw, calls } = await run({ query: query + ' Zenon AXC R20', primary });
+      assert.equal(primary.products, rows);
+      assert.deepEqual(raw.products, rows, query);
+      assert.equal(calls.length, 1);
+      assert.equal(raw.shopify_catalog_results?.length, 1, query);
+    }
+  }
+});
+
 test('abstain on multiple models, exclusions, ambiguous measurements or undeclared access', async () => {
   const primary = page();
   const model = 'Zenon AB-1200XY5';
