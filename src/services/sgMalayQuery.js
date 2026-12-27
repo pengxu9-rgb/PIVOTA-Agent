@@ -67,9 +67,12 @@ terms('form', ['rack'], { dapur: 'kitchen' });
 terms('extra', ['basket', 'container', 'cup'], { 'dengan penutup': 'with lid' });
 terms('color', null, { merah: 'red', biru: 'blue', hijau: 'green', hitam: 'black', putih: 'white', kuning: 'yellow' });
 
-// Longest whole phrase, up to three words in either vocabulary.
+// Try the longest whole phrase first, bounded by the declared vocabularies.
+const maxPhraseWords = [...products.keys(), ...modifiers.keys()]
+  .reduce((max, phrase) => Math.max(max, phrase.split(' ').length), 0);
+
 function take(words, vocabulary) {
-  for (let size = Math.min(3, words.length); size > 0; size--) {
+  for (let size = Math.min(maxPhraseWords, words.length); size > 0; size--) {
     const entry = vocabulary.get(words.slice(0, size).join(' '));
     if (entry) {
       words.splice(0, size);

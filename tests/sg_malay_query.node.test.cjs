@@ -56,6 +56,15 @@ test('composes modifiers on different nouns and preserves new measurements', () 
   }
 });
 
+test('matches the four-word lunch box phrase and still requires a complete interpretation', () => {
+  assert.equal(render('kotak makan tengah hari'), 'lunch box');
+  assert.equal(render('kotak makan tengah hari dengan penutup 500 ml'), '500 ml lunch box with lid');
+  abstains([
+    'kotak makan tengah', 'kotak makan tengah hari xuvora dengan penutup 500 ml',
+    'kotak makan tengah hari merah biru', 'kotak makan tengah hari 500 cm',
+  ]);
+});
+
 test('keeps roll format explicit and binds each attribute to the right kind of product', () => {
   assert.equal(render('gulungan kertas pembalut merah 5 m'), '5 m roll of red wrapping paper');
   assert.equal(render('pita pelekat dua muka 12 mm'), '12 mm double-sided adhesive tape');
