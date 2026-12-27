@@ -248,6 +248,36 @@ test('a model in an exclusion or comparison cannot hide its alternatives or rewr
   }
 });
 
+test('keep both sides of a choice in both orders even when the reference model is missing', async () => {
+  const model = 'Zenon AXC R20';
+  const other = seed('Another mirrorless camera');
+  for (const [first, connector] of [
+    ['another camera', ' or '], ['另一台相机', '还是'], ['另一台相機', '還是'],
+    ['別のカメラ', 'か'], ['カメラ', 'それとも'], ['카메라', '나'], ['제품', '이나'],
+  ]) {
+    for (const q of [first + connector + ' ' + model, model + connector + first,
+      first + connector + model, model + ' ' + connector + ' ' + first]) {
+      for (const rows of [[other], [other, seed(model)], [seed(model), other]]) {
+        const primary = page(rows);
+        const { raw } = await run({ query: q, primary });
+        assert.equal(raw.products, primary.products, q);
+        assert.equal(raw.pagination, primary.pagination, q);
+      }
+    }
+  }
+});
+
+test('a fully named reference after unparsed prose cannot become the sole winner', async () => {
+  for (const [q, match] of [
+    ['more choices near Zenon AXC R20', seed('New Zenon AXC R-20 camera')],
+    ['other ideas around Zenon AB-1200XY5', seed('ZENON AB 1200 XY5')],
+    ['제품 후보 Zenon AXC R20', seed('Compact', { canonical_title: 'Zenon AXC R20' })],
+  ]) {
+    const primary = page([seed('Another candidate'), match]);
+    assert.equal((await run({ query: q, primary })).raw.products, primary.products, q);
+  }
+});
+
 test('abstain on multiple models, exclusions, ambiguous measurements or undeclared access', async () => {
   const primary = page();
   const model = 'Zenon AB-1200XY5';

@@ -23,6 +23,10 @@ function ambiguousContext(context) {
   // CJK operators can be attached directly to the identifier or split
   // across spaces. Do not require Latin word boundaries for them.
   const joined = prose.replace(/ /g, "");
+  // Choice particles can be attached to either side of a Latin name.
+  // Veto even if the named model is absent from the returned listings.
+  if (/[还還]是|要[么麼]|どちら|どっち|どれ|それとも|중에서/u.test(joined) ||
+      /(?:^|[a-z ])(?:か|이나|나|든지|든)|(?:か|나|든지|든)(?:[a-z ]|$)/u.test(prose)) return true;
   if (/[比似]|相同|同款|一样|一樣|替代|討厭|讨厌|嫌|同じ|ような|みたい|対して|비교|보다|비슷|유사|같은|싫|선호/u.test(joined)) return true;
   return /除|以外|或|以及|不要|不想|不含|不是|非|[别別]|避|代替|之外/u.test(joined) ||
     /抜き|なし|ではな|じゃな|でなく|を外|外して|ほか|または|もしくは|より|代わり/u.test(joined) ||
@@ -49,6 +53,12 @@ function modelEvidence(query) {
       !/ [A-Z]{3,4}$/.test(query.normalize("NFKC").slice(0, prefix.length)))) return null;
   // "pads for Maker AB-123CD4" names Maker. "for" supplies no evidence.
   const names = new Set(compound ? [name[2] || name[1]] : [name[1], name[2]]);
+  // A model mentioned after another phrase may be the reference point
+  // for a choice. Even outside known grammar, never narrow a mixed page
+  // around a fully named candidate in that position. A code alone or
+  // compatibility shorthand in a variant is not a fully named candidate.
+  const identity = compound ? name[2] || name[1] : name[1] + " " + name[2];
+  const hasLead = prefix.slice(0, -identity.length).trim().length > 0;
   const parts = code.match(/[a-z]+|\d+/g);
   const model = new RegExp("(?:^|[^a-z0-9])" + parts.join("[ ._-]*") + "(?![0-9])");
   const suffix = parts.length === 4 && new RegExp("(?<![0-9])" + parts.slice(1).join("[ ._-]*") + "(?![0-9])");
@@ -61,7 +71,12 @@ function modelEvidence(query) {
   const family = parts.length >= 4 ? parts : !compound ? [name[2], ...parts] : null;
   const series = family && new RegExp("(?:^|[^a-z0-9])" +
     family.map(part => /^\d/.test(part) ? "\\d{1,6}" : part).join("[ ._-]*") + "(?![a-z0-9])");
-  return { series, supports(text, allowName) {
+  const named = hasLead && new RegExp("(?:^|[^a-z0-9])" +
+    [...identity.split(" "), ...parts].join("[ ._-]*") + "(?![a-z0-9])");
+  return { series, hasReference(row) {
+    return named && [row.title, row.name, row.canonical_title].some(text =>
+      typeof text === "string" && (text.length > 512 || named.test(fold(text))));
+  }, supports(text, allowName) {
     const normal = fold(text);
     return model.test(normal) || (suffix && suffix.test(normal)) || (short && short.test(normal)) ||
       (!allowName && sibling.test(normal) && series.test(normal)) ||
@@ -122,7 +137,7 @@ export function guardHostedModels(value, query, duplicate) {
       value.affiliate_catalog_results?.length || decision?.catalog_match || value.metadata?.discovery ||
       (value.intent?.primary_domain && value.intent.primary_domain !== "other")) return value;
   const evidence = modelEvidence(query);
-  if (!evidence) return value;
+  if (!evidence || value.products.some(evidence.hasReference)) return value;
   const products = value.products.filter(row => !unsupportedSeed(row, evidence) || duplicate(row));
   if (products.length === value.products.length) return value;
   const out = { ...value, products, has_good_match: false, match_confidence: 0,
