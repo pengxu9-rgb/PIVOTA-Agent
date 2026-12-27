@@ -104,6 +104,8 @@ test('the merchant sees nothing on a veto, a filtered page, incomplete data or l
     { products: Object.assign([Object.assign(listing(), { [proof.incompleteCatalog]: true })], { [proof.incompleteCatalog]: true }) },
     { products: [listing(1, 1, false)] }, { initial: state => state.advance(1600) },
     ...[{ safety: {} }, { metadata: { partial: true } }, { metadata: { search_decision: { decision_locked: true } } },
+      { market: 'SG' }, { page: 2 }, { metadata: { market: 'JP' } }, { metadata: { pagination: { offset: 5 } } },
+      { metadata: { route_health: { rows_withheld: true } } },
       { metadata: { proxy_search_fallback: { upstream_error_code: 'ETIMEDOUT' } } },
       { metadata: { route_health: { fallback_triggered: true } } },
       { metadata: { route_health: { external_seed_incomplete: true } } }, { error_code: 'CATALOG_BUSY' },

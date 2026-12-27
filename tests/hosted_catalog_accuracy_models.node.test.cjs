@@ -147,6 +147,8 @@ test('descriptor overlap and internal query echoes are not product evidence', as
 
 test('protect compatibility and partial options, preserve continuation and remove contradictory totals', async () => {
   const keep = [seed('Cushions', { attributes: { pivota: { compat: { models: ['WH-1000XM5'] } } } }),
+    seed('Replacement Earpads', { attributes: { pivota: { visible_option_labels: ['WH-1000XM5'] } } }),
+    seed('Replacement Earpads', { platform_product_id: 'sku-WH-1000XM5' }),
     seed('Travel pads', { listed_options: ['1000XM5'] }), seed('Soft pads', { external_product_id: 'WH1000XM5' }),
     seed('Ear pads', { variants_incomplete: true }), seed('Ear pads', { variants_count: 4, variants: [] })];
   const primary = page([...keep, ...unrelated]);
@@ -165,6 +167,8 @@ test('no change for ordinary products, sizes, price, scope, controls, locked or 
   for (const query of ['shampoo 250ml', 'Vitamin B12', 'Vitamin B-12', 'red 750ml stainless steel water bottle',
     '12 volt charger', 'R50', 'Canon EOS R50 without a battery', 'Sony headphones', '블랙 커피 머그']) await same({ query });
   for (const extra of [{ safety: {} }, { metadata: { partial: true } }, { metadata: { external_seed_incomplete: true } },
+    { market: 'SG' }, { page: 2 }, { metadata: { market: 'JP' } }, { metadata: { pagination: { offset: 5 } } },
+    { metadata: { route_health: { rows_withheld: true } } },
     { metadata: { proxy_search_fallback: { applied: true } } }, { metadata: { route_health: { fallback_triggered: true } } },
     { metadata: { search_decision: { decision_locked: true } } }, { metadata: { search_decision: { catalog_match: 'named' } } },
     { metadata: { search_decision: { clarify_triggered: true } } }, { clarification: 'Which size?' },

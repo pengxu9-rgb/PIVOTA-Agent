@@ -32,7 +32,8 @@ function modelEvidence(query) {
 // explanation is not evidence. Unknown or oversized records keep their place.
 const fields = ["title", "name", "canonical_title", "brand", "vendor", "merchant_name", "store_name", "seller_name",
   "model", "sku", "mpn", "category", "canonical_category", "category_path", "product_type", "tags",
-  "description", "summary", "snippet", "attributes", "options", "listed_options", "variants", "offers", "external_product_id",
+  "description", "summary", "snippet", "attributes", "options", "listed_options", "variants", "offers",
+  "external_product_id", "platform_product_id",
   "canonical_url", "destination_url", "external_url", "url", "product_url"];
 
 function unsupportedSeed(row, evidence) {
@@ -53,7 +54,9 @@ function unsupportedSeed(row, evidence) {
     }
     return false;
   }
-  return !possible(row.attributes?.pivota?.compat, 0) && !fields.some(field => possible(row[field], 0));
+  const details = row.attributes?.pivota;
+  return !possible(details?.compat, 0) && !possible(details?.visible_option_labels, 0) &&
+    !fields.some(field => possible(row[field], 0));
 }
 
 // Applied to the hosted response only, after the original primary has

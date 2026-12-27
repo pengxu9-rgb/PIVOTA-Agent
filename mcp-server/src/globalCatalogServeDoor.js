@@ -789,8 +789,12 @@ export function createGlobalCatalogServe({
     return primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
       !value.empty_reason && !value.safety && !value.retriable && !value.degraded &&
       !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.proxy_search_fallback?.applied &&
-      ![value, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision]
-        .some(f => f?.fallback_triggered || f?.fallback_attempted || f?.fallback_adopted ||
+      ![value, value.pagination, m, m?.pagination, m?.route_health, m?.proxy_search_fallback, m?.search_decision]
+        .some(f => f?.rows_withheld || f?.market_assumed || f?.serving_currency_guard?.dropped_count ||
+          [f?.market, f?.market_country, f?.address_country].some(country =>
+            country != null && (typeof country !== "string" || !/^us$/i.test(country))) ||
+          (f?.page != null && f.page !== 1) || (f?.offset != null && f.offset !== 0) ||
+          f?.fallback_triggered || f?.fallback_attempted || f?.fallback_adopted ||
           f?.upstream_error_code || f?.upstream_timeout || f?.upstream_degraded);
   }
 
