@@ -137,3 +137,17 @@ test('static hosts can offer one buyer-approved translation on a complete miss w
   }
   assert.equal(await fixture({ result: Object.assign([], { [incomplete]: true }), primary: () => miss }).ask(), miss);
 });
+
+test('a failed or incomplete primary never invites a translated retry, even beside useful rows', async () => {
+  const full = Object.freeze({ success: true, status: 'success', products: Object.freeze([]) });
+  for (const fields of [{ incomplete: true }, { partial: true }, { success: false }, { ok: false },
+    { status: 'failed' }, { status: 'error' }, { isError: true }, { primary_recall_degraded: true }]) {
+    for (const extra of [fields, { metadata: fields }, ...['search_decision', 'route_health', 'proxy_search_fallback']
+      .map(key => ({ metadata: { [key]: fields } }))]) {
+      const page = Object.freeze({ ...full, ...extra });
+      assert.equal(await fixture({ result: [], primary: () => page }).ask(), page);
+      const answer = await fixture({ primary: () => page }).ask();
+      assert.doesNotMatch(answer.shopify_catalog_note || '', /English translation/);
+    }
+  }
+});

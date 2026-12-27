@@ -781,10 +781,10 @@ export function createGlobalCatalogServe({
 
   function canOfferTranslation(value) {
     const m = value.metadata;
-    return value.success === true && value.status === "success" && primaryAllowsSupplement(value) &&
-      !value.empty_reason && !value.safety && !value.retriable && !value.partial && !value.degraded &&
-      !m?.partial && !m?.primary_recall_degraded && !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count &&
-      !scopedVetoOutcome(value).reason.startsWith("CATALOG_");
+    return value.success === true && value.status === "success" &&
+      primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
+      !value.empty_reason && !value.safety && !value.retriable && !value.degraded &&
+      !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.fallback_triggered;
   }
 
   function canGuide(identity, { accuracy = false, expectedId } = {}) {
