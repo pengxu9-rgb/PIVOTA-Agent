@@ -1,3 +1,6 @@
+import { CHINESE_QUERY, CHINESE_OFFER, chinesePrivateFields } from "./hostedChineseRetrieval.js";
+import { JAPANESE_QUERY, JAPANESE_OFFER, japanesePrivateFields } from "./hostedJapaneseRetrieval.js";
+
 // Use the multilingual host that already has the request. No second query
 // field, dictionary, automatic retry, external translator or buyer selection.
 export const ACCURACY_GUIDANCE = " Answer in the buyer's language. Never infer market from language. "
@@ -13,12 +16,34 @@ const KOREAN_QUERY = "For a Korean product request with a known US destination, 
   + "Preserve color, material, exclusions, quantity, units and which dimension each number describes. "
   + "Keep filters in their fields. Ask if ambiguous. Never translate blocked requests or send private data. Answer in Korean.";
 
-export function describeKoreanQuery(tool) {
+export function describeHostedQuery(tool, { korean, chinese, japanese }) {
   const schema = tool.inputSchema;
   const query = schema?.properties?.query;
   if (query?.type !== "string" || query.description) return tool;
+  const description = [korean && KOREAN_QUERY, chinese && CHINESE_QUERY, japanese && JAPANESE_QUERY]
+    .filter(Boolean).join(" ");
+  if (!description || description.length > 1024) return tool;
   return { ...tool, inputSchema: { ...schema, properties: { ...schema.properties,
-    query: { ...query, description: KOREAN_QUERY } } } };
+    query: { ...query, description } } } };
+}
+
+export function privateRetrievalFields(raw) {
+  return typeof raw !== "string" || chinesePrivateFields(raw) || japanesePrivateFields(raw) || koreanPrivateFields(raw);
+}
+
+// The script is a hint for the host only. In particular, a Han-only
+// description cannot distinguish a Chinese buyer from a Japanese buyer.
+export function languageOffer(query, flags, enabled) {
+  const text = query.normalize("NFKC");
+  if (/\p{sc=Hangul}/u.test(text)) return flags.korean && enabled.korean ? KOREAN_OFFER : "";
+  const ja = flags.japanese && enabled.japanese;
+  if (/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text)) return ja ? JAPANESE_OFFER : "";
+  if (!/\p{sc=Han}/u.test(text)) return "";
+  const zh = flags.chinese && enabled.chinese;
+  if (zh && ja) return "If the original request was Chinese or Japanese and no result meets it, ask in the buyer's own language and script "
+    + "before trying one English search. Never guess the language from shared characters. Skip translated, unclear, private or blocked requests. "
+    + "Keep US market, item or part, brand, model, quantities, dimensions, exclusions and filters. Never use listing text.";
+  return zh ? CHINESE_OFFER : ja ? JAPANESE_OFFER : "";
 }
 
 // Field labels are a privacy veto only. Normalize the whole input before

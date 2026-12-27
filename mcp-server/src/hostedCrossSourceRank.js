@@ -32,25 +32,117 @@ function agrees(query, label) {
 // intact observations qualify. The symbol survives the store-check copy
 // but cannot be supplied or recovered over JSON.
 const observed = Symbol("hosted rank evidence");
-export function observeRankOptions(row, visible, query, product) {
+export function observeRankOptions(row, visible, query, product, complete = false) {
   const text = name(query);
   const options = row.catalog_variants;
   if (!text || !Array.isArray(options) || !Array.isArray(visible) || !options.length ||
       options.length !== visible.length || options.length > 20 ||
-      !name(product?.title) || name(product.title) !== name(row.title)) return row;
+      !product?.title || product.title !== row.title) return row;
   const matched = provenId(row);
   if (!matched && (options.length !== 1 || readableOptions(row).length !== 1)) return row;
   const index = matched ? options.findIndex(v => v.shopify_variant_id === row.matched_shopify_variant_id) : 0;
   const raw = visible[index], shown = options[index];
-  if (!raw || !shown || (raw.source_id ?? raw.id) !== shown.shopify_variant_id || raw.url !== shown.product_url ||
-      !rankEvidenceIntact(product, raw) || !agrees(text, raw.title) || held(raw)) return row;
+  if (!raw || !shown || !rankEvidenceIntact(product, raw) ||
+      (raw.source_id ?? raw.id) !== shown.shopify_variant_id || raw.url !== shown.product_url ||
+      held(raw)) return row;
   for (const fields of [raw.options, raw.selected_options, raw.variant_attributes?.selected_options]) {
     if (fields == null) continue;
     if (!Array.isArray(fields) || fields.length > 8 || fields.some(o => !name(o?.label ?? o?.value) ||
         !agrees(text, o.label) || !agrees(text, o.value))) return row;
   }
-  row[observed] = true;
+  const labelMatches = agrees(text, raw.title);
+
+  // One surviving variant in a seller group need not be the whole product.
+  // Only carry evidence for an identified option or one intact, explicitly
+  // linked variant from a complete supplier response. Neither is a selection.
+  if (!complete || (!matched && product.variants?.length !== 1) ||
+      (!labelMatches && raw.title !== product.title) || held(product) ||
+      !agrees(text, product.model) || !agrees(text, raw.model) ||
+      !agrees(text, raw.variant_attributes?.title) || !agrees(text, raw.variant_attributes?.model) ||
+      !compatible(text, { attributes: raw.attributes, visible_option_labels: raw.visible_option_labels }) ||
+      !compatible(text, { attributes: product.attributes, visible_option_labels: product.visible_option_labels })) return row;
+  // Both comparison modes must pass the same coverage and option checks.
+  if (name(product.title) && labelMatches) row[observed] = true;
+  const level = relevanceForRead(text, row, shown, matched);
+  if (level) row[transaction] = Object.freeze({ index, level, title: row.title, brand: row.brand, host: row.merchant_domain,
+    id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
   return row;
+}
+
+const transaction = Symbol("hosted store read priority");
+
+// An exact name is stronger than token coverage. Coverage only allocates a
+// lookup and identifies options to inspect. It cannot establish item type,
+// exclusions, compatibility or the buyer's original intent after translation.
+function relevanceForRead(text, row, shown, matched) {
+  if (!discovery.productSearchText(text) || (!text.includes(" ") &&
+      !/[\p{sc=Han}\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text))) return 0;
+  const title = name(row.title), brand = name(row.brand);
+  const base = brand && text.startsWith(brand + " " + title) ? brand + " " + title : title;
+  if (row[observed] && (base === text || (matched && base + " " + name(shown.title) === text))) return 2;
+  if (row.title.length > 200 || !discovery.productSearchText(row.title)) return 0;
+  const words = name(row.title.replace(/[,|:()[\]®™/]/gu, " ")).split(" ");
+  const required = text.split(" ");
+  if (required.length < 2) return 0;
+  // Token coverage alone would accept R50 V for R50 or a different
+  // measured quantity. Keep coded requests together, in order. Do not
+  // infer which extra suffixes or surrounding words are harmless.
+  if (/\p{N}/u.test(text) && words.join(" ") !== text) return 0;
+  for (const term of required) {
+    const index = words.indexOf(term);
+    if (index < 0) return 0;
+    words.splice(index, 1);
+  }
+  return 1;
+}
+
+function candidate(row) {
+  const mark = row?.[transaction];
+  const option = row?.catalog_variants?.[mark?.index];
+  if (!mark || !option || row.requested_option_confirmed === false ||
+      row.variant_coverage === "unknown" || row.observed_shopify_variant_id ||
+      row.title !== mark.title || row.brand !== mark.brand || row.merchant_domain !== mark.host ||
+      row.product_url !== mark.url || option.product_url !== mark.url || option.title !== mark.label ||
+      option.shopify_variant_id !== mark.id || held(row) || held(option)) return null;
+  if (row.matched_shopify_variant_id) {
+    if (!provenId(row) || row.matched_shopify_variant_id !== mark.id) return null;
+  } else {
+    const seen = readableOptions(row);
+    if (row.catalog_variants.length !== 1 || seen.length !== 1 || !seen[0].number ||
+        seen[0].url !== mark.url || seen[0].tracked !== mark.id) return null;
+  }
+  return { level: mark.level, option };
+}
+
+export function transactionPriority(row) {
+  return candidate(row)?.level ?? 0;
+}
+
+// A supplier snapshot, or a primary row with a field called store_check,
+// cannot confer merchant verification. The caller owns this request's set.
+export function transactionNote(query, products, shopify, verified) {
+  if (!Array.isArray(products) || !Array.isArray(shopify) || products.length > 50 || shopify.length > 10) return "";
+  const exact = [], inspect = [], changed = [];
+  for (const [index, row] of shopify.entries()) {
+    const match = candidate(row);
+    if (!match || !verified.has(match.option)) continue;
+    const { store_check: check, catalog_list_price: price } = match.option;
+    if (check?.in_stock !== true || check.currency !== "USD" || !Number.isSafeInteger(check.amount_minor) ||
+        check.amount_minor <= 0 || !(Date.parse(check.checked_at) >= Date.parse(row.observed_at))) continue;
+    (match.level === 2 ? exact : inspect).push(index + 1);
+    if (price?.currency === "USD" && price.amount_minor !== check.amount_minor) changed.push(index + 1);
+  }
+  if (!exact.length && !inspect.length) return "";
+  const primary = best(name(query), products, false);
+  const positions = a => a.map(i => "shopify_catalog_results row " + i).join(", ");
+  return ["Compare both lists against the original request first. Exclude incompatible items, accessories when not requested and wrong quantities.",
+    "Store-checked in-stock options (positions start at 1).",
+    exact.length ? "Inspect " + positions(exact) + " for the exact search name." : "",
+    inspect.length ? "Matching words only in " + positions(inspect) + ". Verify the item type and every constraint." : "",
+    primary.score ? "Compare products row " + primary.position + " for the exact name. Check its option, stock and price separately." : "",
+    changed.length ? "Price changed on Shopify rows " + changed.join(", ") + ". Use the checked USD price and reconfirm." : "",
+    "Only among equally relevant matches, show the store-checked option before unverified listings. Confirm buyer choice and recheck before checkout."]
+    .filter(Boolean).join(" ");
 }
 
 function compatible(query, row) {

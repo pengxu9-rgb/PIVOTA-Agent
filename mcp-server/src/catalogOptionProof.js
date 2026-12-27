@@ -86,6 +86,14 @@ export function stockConflict(row) {
 const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
 
 function lostEvidence(row) {
+  if (row.model != null || row.store_check != null) return true;
+  for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
+    row.commerceFactsV1?.availability]) {
+    if (state == null) continue;
+    if (typeof state !== "object" || Array.isArray(state) ||
+        (state.transaction_ready != null && state.transaction_ready !== true) ||
+        (state.quantity != null && !(Number.isFinite(state.quantity) && state.quantity > 0))) return true;
+  }
   return stockConflict(row) || row.transaction_ready === false || row.buyable === false ||
     row.commerce_suppressed === true || row.non_merch_terminal_hold_v1 ||
     row.transaction_readiness_blocker_v1 || row.source_unavailable_v1 || row.catalog_track != null ||
