@@ -80,11 +80,12 @@
 import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
+import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote } from "./hostedSearchAccuracy.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
-import { ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
+import { primaryAllowsSupplement, ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
@@ -778,7 +779,22 @@ export function createGlobalCatalogServe({
     return ids.has(id) ? { id } : null;
   }
 
-  const canGuide = identity => Boolean(listedAgent(identity)?.hostedAgentId) && !queryWithheld?.();
+  function canOfferTranslation(value) {
+    const m = value.metadata;
+    return value.success === true && value.status === "success" && primaryAllowsSupplement(value) &&
+      !value.empty_reason && !value.safety && !value.retriable && !value.partial && !value.degraded &&
+      !m?.partial && !m?.primary_recall_degraded && !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count &&
+      !scopedVetoOutcome(value).reason.startsWith("CATALOG_");
+  }
+
+  function canGuide(identity, { accuracy = false, expectedId } = {}) {
+    if (accuracy && !envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID) return false;
+    const listed = listedAgent(identity);
+    if (!listed?.hostedAgentId || queryWithheld?.()) return false;
+    if (!accuracy) return true;
+    return (!expectedId || listed.id === expectedId) && identity.activeTester?.() === listed.id &&
+      accuracyEnabled(envOf(), listed.id);
+  }
 
   function plan({ toolName, toolArgs, dialect, agentId, hostedAgentId, synthetic }) {
     if (toolName !== SERVED_TOOL) return null;
@@ -915,6 +931,21 @@ export function createGlobalCatalogServe({
       }
       const ownLeftOut = merged ? value.products.length - merged.value.products.length : 0;
       merged ??= withCatalogItems(value, items, beside);
+      // A cached tools/list may lack host guidance. Offer a buyer-led translation
+      // on a clean US page only. Never start a second search or edit a cache hit.
+      if (merged.listed && options?.accuracyIdentity &&
+          canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
+        const incomplete = Boolean(r.products?.[incompleteCatalog]);
+        const offer = !incomplete && !p.narrowedBy && p.choiceQuery === p.query &&
+          canOfferTranslation(value);
+        if (merged.appended) {
+          merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
+            incomplete, merged.value[CATALOG_NOTE_FIELD], offer);
+        } else if (offer && !value.products.length && !r.products.length && !value.results?.length &&
+            !value.affiliate_catalog_results?.length && !value.reply && !value.data) {
+          merged.value = { ...value, [CATALOG_NOTE_FIELD]: TRANSLATION_OFFER };
+        }
+      }
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,
@@ -959,6 +990,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
   const identity = {
     dialect: door,
     agentId: () => servedAgentIdOf(invokeContext?.()),
+    activeTester: () => invokeContext?.()?.activeCatalogTesterId?.(),
     hostedAgentId: () => {
       const ctx = invokeContext?.();
       if (door !== "mcp" || ctx?.auth_mode !== "mcp_oauth" || ctx.synthetic || ctx.auth_replayed ||
@@ -973,8 +1005,15 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
   delete descriptors.tools;
   Object.defineProperties(view, descriptors);
   Object.defineProperty(view, "tools", { enumerable: true, get() {
-    const tools = surface.tools;
+    let tools = surface.tools;
     try {
+      if (door === "mcp" && serveOf().canGuide(identity, { accuracy: true })) {
+        tools = tools.map(t => {
+          if (t.name !== SERVED_TOOL) return t;
+          const description = (t.description || "") + ACCURACY_GUIDANCE;
+          return description.length + SEARCH_GUIDANCE.length <= 1024 ? { ...t, description } : t;
+        });
+      }
       if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;
       return tools.map(t => t.name === SERVED_TOOL ? { ...t, description: (t.description || "") + SEARCH_GUIDANCE } : t);
     } catch { return tools; }
@@ -991,8 +1030,12 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
         p = null;
       }
       if (!p) return surface.callTool(toolName, toolArgs, ...rest);
-      const pending = step.start(p);
       const options = { deferDedupe: rest[1]?.searchRows instanceof WeakMap };
+      if (p.hostedAgentId && p.market === "US" && typeof toolArgs?.market === "string" &&
+          /^us$/i.test(toolArgs.market) && !options.deferDedupe && step.canGuide?.(identity, { accuracy: true, expectedId: p.agentId })) {
+        options.accuracyIdentity = identity;
+      }
+      const pending = step.start(p);
       let value;
       try {
         value = await surface.callTool(toolName, toolArgs, ...rest);

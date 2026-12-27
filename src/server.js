@@ -32276,7 +32276,9 @@ function getInvokeAuthContext() {
 function getCatalogInvokeContext() {
   const context = getInvokeAuthContext();
   if (context?.auth_mode !== 'mcp_oauth') return context;
-  return { ...context, hostedAgentId: mcpPurchaseIdentity.catalogAgentId };
+  return { ...context, hostedAgentId: mcpPurchaseIdentity.catalogAgentId,
+    activeCatalogTesterId: () => (process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() === 'off'
+      ? mcpPurchaseIdentity.activeCatalogTesterId() : null };
 }
 
 // The door's request id when the current invoke context is a synthetic call, else null.

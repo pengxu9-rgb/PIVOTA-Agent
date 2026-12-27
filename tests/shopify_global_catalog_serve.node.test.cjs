@@ -736,8 +736,10 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
-    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
+    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedSearchAccuracy.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+  const guidance = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedSearchAccuracy.js'), 'utf8');
+  assert.doesNotMatch(guidance, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
     .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
@@ -747,7 +749,7 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const matcher = fs.readFileSync(path.join(ROOT, 'src/services/catalogOptionEvidence.js'), 'utf8');
   assert.match(proof, /^import evidence from "\.\.\/\.\.\/src\/services\/catalogOptionEvidence\.js";/);
   assert.doesNotMatch(proof.slice(proof.indexOf('\n')) + matcher, /\b(?:require\(|import\s|import\()/);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named), false);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named + guidance), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
@@ -772,7 +774,7 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
   assert.match(opts, /invokeContext: getCatalogInvokeContext,/);
-  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId \};\s*\}/);
+  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId,\s*activeCatalogTesterId: \(\) => \(process\.env\.SHOPIFY_GLOBAL_CATALOG_LANE \|\| 'off'\)\.trim\(\)\.toLowerCase\(\) === 'off'\s*\? mcpPurchaseIdentity\.activeCatalogTesterId\(\) : null \};\s*\}/);
   assert.match(opts, /isSynthetic: isSyntheticCall,/);
   // Only the server imports the view; the /commerce/mcp host connector does not know it.
   for (const rel of ['mcp-server/src/hostCatalog.js', 'mcp-server/src/hostShopifyCatalogClient.js', 'mcp-server/src/hostShopifyOffers.js',
