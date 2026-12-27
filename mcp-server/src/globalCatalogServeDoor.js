@@ -85,7 +85,7 @@ import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
   describeHostedQuery, languageOffer, koreanPrivateFields, privateRetrievalFields } from "./hostedSearchAccuracy.js";
-import { crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
+import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -1107,7 +1107,8 @@ export function createGlobalCatalogServe({
               if (now() < deadline) checked = await checkHostedOptions(merged.value[CATALOG_RESULTS_FIELD],
                 { now, deadline, reader: getHostedReader(), allowed: () => storeEnabled() && authorized() &&
                   (!transaction || (rankEnabled() && transactionEnabled())),
-                  ...(transaction && transactionEnabled() && rankEnabled() ? { priority: transactionPriority, verified } : {}) });
+                  ...(transaction && transactionEnabled() && rankEnabled()
+                    ? { priority: transactionPriority, readTie: canDiversifyRead, verified } : {}) });
             } catch { /* keep the informational answer */ }
             if (!authorized()) return value;
             if (checked && storeEnabled() && now() <= deadline) {

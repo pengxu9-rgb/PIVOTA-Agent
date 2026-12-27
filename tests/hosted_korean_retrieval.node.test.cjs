@@ -102,7 +102,8 @@ test('only an ordinary US page with an active Korean trial gets the check', asyn
 test('explicit personal and access labels are screened before truncation with no supplier request', async () => {
   const f = fixture(['Other']);
   for (const label of ['성함：', '이 름=', '이·름：', '전+화#', '우편 번호', '수취인 연락처', '전화:', '계정 아이디',
-    '로그인 ID', 'API 키', '고객 번호', '주문 ID', '환자 ID', '배송 주\u0301소', '개인 통관 부호']) {
+    '로그인 ID', 'API 키', '고객 번호', '주문 ID', '환자 ID', '배송 주\u0301소', '개인 통관 부호',
+    '비™밀번호', '비㈜밀번호', '내℠이름', '비™밀\u0301번호', '연㈜락처', '성™함:', '이㈜름：']) {
     const raw = '모델 가방 '.repeat(40) + label.normalize('NFD') + ' 예시';
     assert.equal(await f.ask(raw), f.primary, label);
   }

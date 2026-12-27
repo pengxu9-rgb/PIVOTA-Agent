@@ -1,5 +1,4 @@
 import { provenId, readableOptions } from "./catalogOptionProof.js";
-import { canDiversifyRead } from "./hostedCrossSourceRank.js";
 import { shortlistTargetCount, verifyShortlist } from "./recallLive.js";
 
 export const STORE_NOTE = "For stock and price prefer that exact option's US store_check over catalog snapshots. "
@@ -15,7 +14,7 @@ function evidence(read) {
 
 // The transaction pilot moves one strongest readable match forward, then
 // preserves supplier order and the verifier's two-product cap per store.
-function readQueue(items, priority, limit) {
+function readQueue(items, priority, limit, readTie) {
   const queue = [];
   for (const item of items) {
     if (item.requested_option_confirmed === false) continue;
@@ -50,9 +49,9 @@ function readQueue(items, priority, limit) {
   // never split an unbound group or promote an unsupported listing.
   if (priority && counts.size < selected.length) {
     for (const other of queue) {
-      if (other.size !== 1 || counts.has(other.host) || (!other.level && !canDiversifyRead(other.item))) continue;
+      if (other.size !== 1 || counts.has(other.host) || (!other.level && !readTie?.(other.item))) continue;
       const index = selected.findLastIndex((row, i) => i > 0 && row.level === other.level &&
-        row.size === 1 && counts.get(row.host) === 2 && (row.level || !canDiversifyRead(row.item)));
+        row.size === 1 && counts.get(row.host) === 2 && (row.level || !readTie?.(row.item)));
       if (index < 0) continue;
       selected.splice(index, 1);
       selected.push(other);
@@ -64,11 +63,11 @@ function readQueue(items, priority, limit) {
 
 // Work on private copies. The general shortlist verifier can assign a buy status and
 // promote a single option. Neither that decision nor its price belongs on a hosted row.
-export async function checkHostedOptions(items, { now, deadline, reader, allowed, priority, verified }) {
+export async function checkHostedOptions(items, { now, deadline, reader, allowed, priority, readTie, verified }) {
   const limit = Math.min(3, reader?.topK);
   if (!Number.isInteger(limit) || limit < 1 || now() >= deadline) return null;
   const stores = new Map();
-  for (const { item, host: key } of readQueue(items, priority, limit)) {
+  for (const { item, host: key } of readQueue(items, priority, limit, readTie)) {
     if (!stores.has(key)) stores.set(key, []);
     stores.get(key).push({ item, result: { merchant_domain: item.merchant_domain, product_url: item.product_url,
       catalog_variants: item.catalog_variants.map(v => ({ ...v })) } });

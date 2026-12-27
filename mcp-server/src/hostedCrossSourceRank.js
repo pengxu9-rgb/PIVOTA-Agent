@@ -85,7 +85,9 @@ function literalSpec(text, title) {
   const parts = text.replace(script, " ").trim().split(/\s+/);
   if (!parts.some(p => /^[a-z]{3,}$/.test(p)) ||
       !parts.some(p => /^\d+(?:\.\d+)?[a-z]+$/.test(p))) return false;
-  const tokens = title.normalize("NFKC").toLowerCase().match(/[a-z0-9]+(?:\.\d+[a-z]*)?/g) ?? [];
+  // Split only at whitespace. Fractions, ranges, decimal commas and
+  // hyphenated suffixes must not contribute a shorter standalone token.
+  const tokens = title.normalize("NFKC").toLowerCase().split(/\s+/);
   return parts.every(p => {
     const i = tokens.indexOf(p);
     if (i < 0) return false;

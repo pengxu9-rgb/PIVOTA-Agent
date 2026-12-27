@@ -53,6 +53,13 @@ export function languageOffer(query, flags, enabled, rows) {
 // truncation, including spacing inside labels and decomposed Hangul.
 export function koreanPrivateFields(raw) {
   if (typeof raw !== "string") return true;
+  // A compatibility symbol can expand to letters. Screen both the
+  // original spelling with symbols removed and its normalized form.
+  const stripped = raw.replace(/[\p{P}\p{S}]/gu, c => /[:=#]/.test(c.normalize("NFKC")) ? c : "");
+  return privateLabel(stripped) || privateLabel(raw);
+}
+
+function privateLabel(raw) {
   const text = raw.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\u318D\u119E]|[^\p{L}\p{N}:=#]/gu, "").normalize("NFC");
   if (/(?:성함|이름|전화|휴대폰|휴대전화|핸드폰)[:=#]/u.test(text)) return true;
   const compact = text.replace(/[:=#]/gu, "").normalize("NFC");

@@ -96,6 +96,12 @@ test('a weak seller tie requires both complete tokens and an intact observation'
   for (const [text, other] of [
     ['HDMI 케이블 2m', [c, 'HDMI 12m cable']],
     ['HDMI 케이블 2m', [c, 'HDMI 1.2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 1,2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 1/2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI .2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 1·2m cable']],
+    ['HDMI 케이블 2m', [c, 'HDMI 1-2m cable']],
+    ['Model 737 케이스 2mm', [c, 'Model 737-X 2mm shell']],
     ['HDMI 케이블 2m', [c, 'HDMI 2mm cable']],
     ['HDMI 케이블 2m', [c, 'HDMIX 2m cable']],
     ['HDMI 케이블 2m', [c, 'HDMI 2m cable', { currentlyNotInStock: true }]],
