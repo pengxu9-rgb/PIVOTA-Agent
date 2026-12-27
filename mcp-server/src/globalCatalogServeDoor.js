@@ -754,7 +754,6 @@ function malayLookup(p, args, envOf, activeCatalogTesterId) {
     try {
       const env = envOf();
       return env[MALAY_FLAG] === id && hostedTesterListed(env, id) && activeCatalogTesterId() === id &&
-        (env.SHOPIFY_GLOBAL_CATALOG_LANE || "off").trim().toLowerCase() === "off" &&
         [SERVE_AGENTS_FLAG, REPLACES_OWN_FLAG, "MCP_FEDERATED_DISCOVERY_AGENT_IDS", "RECALL_SERVE_AGENT_IDS"]
           .every(key => !String(env[key] || "").split(",").some(v => v.trim() === id));
     } catch { return false; }

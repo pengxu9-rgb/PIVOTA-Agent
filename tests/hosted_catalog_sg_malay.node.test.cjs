@@ -57,7 +57,7 @@ test('only Shopify sees the translation, never primary, variant selection, logs 
 
 test('with no isolated active trial, keep existing wording and never enable a new source', async () => {
   for (const settings of [{ [flag]: '' }, { [flag]: '1' }, { [flag]: id + ',' + id }, { [flag]: 'agent_12345678' },
-    { [door.SERVE_AGENTS_FLAG]: id }, { [door.REPLACES_OWN_FLAG]: id }, { SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow' },
+    { [door.SERVE_AGENTS_FLAG]: id }, { [door.REPLACES_OWN_FLAG]: id },
     { RECALL_SERVE_AGENT_IDS: id }, { MCP_FEDERATED_DISCOVERY_AGENT_IDS: id }]) {
     const h = harness({ settings });
     assert.doesNotMatch((await h.ask()).shopify_catalog_note, /English translation/);
@@ -138,13 +138,13 @@ test('recheck the grant, source controls and trial at dispatch and delivery, inc
     const ending = harness({ settings, primary: () => primary, active: () => eligible ? id : null,
       atProjection: () => { eligible = false; } });
     assert.equal(await ending.ask(), primary);
-    for (const change of ['tester', 'grant', 'shadow', 'flag', 'kill']) {
+    for (const change of ['tester', 'grant', 'route', 'flag', 'kill']) {
       let current = true;
       const h = harness({ settings, active: () => current ? id : null, queryWithheld: () => change === 'kill' && !current });
       const p = h.plan();
       assert.ok(p.malay);
       const pending = h.serve.start(p);
-      if (change === 'shadow') h.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'shadow';
+      if (change === 'route') h.env.RECALL_SERVE_AGENT_IDS = id;
       else if (change === 'tester') h.env.MCP_CATALOG_OAUTH_TESTERS_ONLY = '0';
       else if (change === 'flag') delete h.env[flag];
       else current = false;

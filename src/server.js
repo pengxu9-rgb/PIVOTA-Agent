@@ -34834,10 +34834,16 @@ async function globalCatalogServeSearch(args) {
   }
   return globalCatalogServeClient.search(args);
 }
+// The Malay trial uses a single catalog search. Keep shadow policy at the
+// server boundary and recheck it with the request-local grant.
+function activeMalayTesterId() {
+  if ((process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() !== 'off') return null;
+  return mcpPurchaseIdentity.activeCatalogTesterId();
+}
 function globalCatalogServeOptions(dialect) {
   return {
     dialect,
-    activeCatalogTesterId: dialect === 'mcp' ? mcpPurchaseIdentity.activeCatalogTesterId : undefined,
+    activeCatalogTesterId: dialect === 'mcp' ? activeMalayTesterId : undefined,
     log: logger,
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,

@@ -110,6 +110,12 @@ test('Malay wording changes only the eligible tester’s Singapore Shopify looku
   process.env[flag] = agent;
   await check(mine, en);
   await check(mine, '25 L waterproof backpack', { query: 'beg galas kalis air 25 L' });
+  // Change the lane after dispatch, then check an unknown mode without
+  // starting a real background search in the fixture.
+  await check(mine, en, { withdraw: () => { process.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'shadow'; } });
+  process.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'unexpected';
+  await check(mine, ms);
+  delete process.env.SHOPIFY_GLOBAL_CATALOG_LANE;
   await check(other, null);
   await check(await auth(tester, 'pivota.account'), null);
   await check(direct, null);
