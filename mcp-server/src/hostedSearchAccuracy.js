@@ -74,16 +74,20 @@ function privateLabel(raw) {
 // both sides. Splitting on punctuation would turn 1/2m, .2m and 1,2m into
 // evidence for 2m. Fold only the spelling, never convert the measurement.
 function numberText(value) {
-  return value.normalize("NFKC").toLowerCase().replace(/[\p{Pd}−]/gu, "-").replace(/[⁄∕]/gu, "/")
-    .replace(/(?<=\d)\s*([.,/-])\s*(?=\d)/g, "$1")
-    .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\d)/g, group => group.replaceAll(",", ""));
+  return value.normalize("NFKC").toLowerCase().replace(/[\p{Pd}−~〜]/gu, "-").replace(/[⁄∕]/gu, "/")
+    .replace(/(?<=\d)\s*([.,/])\s*(?=\d)/g, "$1")
+    .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\d)/g, group => group.replaceAll(",", ""))
+    // Join only an explicit range. Omit a repeated unit on the left only
+    // when the entire unit on the right agrees. Keep differing units intact.
+    .replace(/(\d)(?:\s*([a-z]+))?\s*(?:-|\bto\b)\s*(?=[.,]?\d)/g, "$1$2-")
+    .replace(/(\d)([a-z]+)-(?=[.,]?\d+(?:[.,/]\d+)*\s*\2(?![a-z]))/g, "$1-");
 }
 
 // Only a spelling check for mixed-script queries. A repeated phrase proves
 // nothing about the product, variant or price.
 function koreanNumberGap(query, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 10 || query.length > 500) return "";
-  const terms = value => value.match(/[a-z]+|[.,]?\d+(?:[.,/-]\d+)*/g) || [];
+  const terms = value => value.match(/[a-z]+|[.,]?\d+(?:[.,/]\d+|[a-z]*-[.,]?\d+)*/g) || [];
   const asked = (numberText(query).match(/(?:[a-z0-9 .-]|[,/](?=\d))+/g) || []).filter(s => /\d/.test(s)).map(terms);
   if (!asked.length) return "";
   const numbers = asked.flat().filter(token => /\d/.test(token));

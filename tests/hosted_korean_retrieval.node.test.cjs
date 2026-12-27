@@ -153,6 +153,32 @@ test('a fractional part, decimal tail or range endpoint cannot stand in for a wh
   }
 });
 
+test('a range is one expression, never two independently satisfied measurements or a pack count', async () => {
+  for (const expression of ['1~2m', '1～2m', '1〜2m', '1 ~ 2m', '1 to 2m', '1m to 2m', '1 m – 2 m', '1m-2m']) {
+    const title = 'Cable ' + expression;
+    for (const length of ['1m', '2m']) {
+      const note = (await fixture([title]).ask('길이 ' + length + ' 케이블')).shopify_catalog_note;
+      assert.match(note, gap, title);
+    }
+    const raw = '길이 ' + expression + ' 케이블';
+    const titles = ['Cable 1 pack 2m', 'Cable 1-2m', 'Cable 1m and 2m', 'Cable 1cm to 2m'];
+    const flags = { korean: true };
+    const advice = guidance.languageOffer(raw, flags, flags, titles.map(title => ({ title })));
+    assert.match(advice, /at rows 1, 3, 4 \(counting from 1\)/, expression);
+    // Normalization by the supplier privacy screen can veto response guidance.
+    const query = raw.normalize('NFKC');
+    const f = fixture(titles);
+    const note = (await f.ask(query)).shopify_catalog_note;
+    assert.match(note, /at rows 1, 3, 4 \(counting from 1\)/, expression);
+    assert.doesNotMatch(note, /Inspect .*row|Store-checked|Cable|케이블/);
+    assert.deepEqual(f.calls, [query]);
+  }
+  for (const [query, title] of [['길이 2m 케이블 1팩', 'Cable 1~2m'], ['길이 2m 케이블', 'Cable 1cm to 2m'],
+    ['길이 1~2m 케이블', 'Cable 1 pack - 2m'], ['길이 2.5m 케이블', 'Cable 1.5m to 2.5m']]) {
+    assert.match((await fixture([title]).ask(query)).shopify_catalog_note, gap, title);
+  }
+});
+
 test('the same spelling check applies to fractional requests and to grouped quantities', async () => {
   for (const [requested, repeated, different] of [
     ['1/2m', '½ m', '1.2m'], ['.2m', '.2 m', '2m'], ['1,2m', '1,2 m', '1m and 2m'],
