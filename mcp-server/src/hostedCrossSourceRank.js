@@ -64,8 +64,9 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   // Both comparison modes must pass the same coverage and option checks.
   if (name(product.title) && labelMatches) row[observed] = true;
   const level = relevanceForRead(text, row, shown, matched);
-  if (level || literalSpec(text, row.title)) {
-    const mark = Object.freeze({ index, level, title: row.title, brand: row.brand, host: row.merchant_domain,
+  const tie = !level && readEvidence(text, row.title);
+  if (level || tie) {
+    const mark = Object.freeze({ index, level, tie, title: row.title, brand: row.brand, host: row.merchant_domain,
       id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
     if (level) row[transaction] = mark;
     else readTies.set(row, mark);
@@ -96,9 +97,56 @@ function literalSpec(text, title) {
   });
 }
 
-export function canDiversifyRead(row) {
-  const mark = readTies.get(row);
-  return !!mark && !!candidate(row, mark);
+// Only for allocating a repeated read. A title lacking the numeric model
+// and explicitly printing a different quantity is weaker than the complete
+// named model followed by specifications. Unknown units stay unknown.
+function modelRead(text, title) {
+  const words = text.split(" ");
+  const size = /^([1-9]\d*)([a-z]{1,5})$/.exec(words.pop());
+  const ids = words.filter(s => /^\d{3,8}$/.test(s));
+  if (!size || ids.length !== 1 || words.length < 3 || !/^[a-z]{3,}$/.test(words[0]) ||
+      !words.every(s => s === ids[0] || /^[a-z]{2,}$/.test(s))) return null;
+  const printed = title.normalize("NFKC").toLowerCase().trim();
+  const unit = new RegExp("\\d[^\\p{L}\\p{N}]*" + size[2] + "(?![a-z])", "gu");
+  const mentioned = printed.match(unit);
+  if (mentioned) {
+    // Only a simple first specification after the name. A decimal, range,
+    // thousands separator or another rendering of the size is ambiguous.
+    const first = /^[a-z]+(?: [a-z]+)* \(?([1-9]\d*[a-z]+)(?=[,)]|$)/.exec(printed);
+    if (mentioned.length === 1 && first && first[1].replace(/^\d+/, "") === size[2] &&
+        first[1] !== size[0] && printed.startsWith(words[0] + " ") && !printed.includes(ids[0])) return "conflict";
+    return null;
+  }
+  // Decline extensions, attached units, ranges and fractions. Nothing here
+  // certifies the size or authorizes a rank, choice or price.
+  const prefix = words.join(" ") + ", ";
+  if (printed.startsWith(prefix) && /^[1-9]\d*[a-z]+(?:\s|,|$)/.test(printed.slice(prefix.length))) return "model";
+  return null;
+}
+
+// A zero score by itself is not a tie. For different scripts compare the
+// complete labels. Never infer product identity from a shared fragment.
+// Keep no search text and never use this evidence for a ranking hint.
+function readEvidence(text, title) {
+  if (literalSpec(text, title)) return "spec";
+  if (title.length > 200 || !discovery.productSearchText(text) || !discovery.productSearchText(title)) return null;
+  if (/\p{N}/u.test(text)) return modelRead(text, title);
+  return /^[\p{sc=Hangul}\p{sc=Han}\p{scx=Hiragana}\p{scx=Katakana} ]+$/u.test(text) ? "same" : null;
+}
+
+export function canDiversifyRead(row, replaced) {
+  const mark = readTies.get(row), prior = readTies.get(replaced);
+  const next = mark && candidate(row, mark);
+  if (!next) return false;
+  if (mark.tie === "spec" && prior?.tie !== "spec") return true;
+  const current = prior && candidate(replaced, prior);
+  if (!current || provenId(replaced)) return false;
+  // Do not lose a positive catalog observation to a missing one.
+  if (current.option.catalog_available === true && next.option.catalog_available !== true) return false;
+  if (current.option.catalog_list_price?.amount_minor > 0 && !(next.option.catalog_list_price?.amount_minor > 0)) return false;
+  if (prior.tie === "conflict" && mark.tie === "model") return true;
+  return mark.tie === "same" && prior.tie === "same" &&
+    mark.title === prior.title && mark.brand === prior.brand && mark.label === prior.label;
 }
 
 // An exact name is stronger than token coverage. Coverage only allocates a

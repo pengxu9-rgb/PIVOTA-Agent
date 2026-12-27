@@ -49,9 +49,9 @@ function readQueue(items, priority, limit, readTie) {
   // never split an unbound group or promote an unsupported listing.
   if (priority && counts.size < selected.length) {
     for (const other of queue) {
-      if (other.size !== 1 || counts.has(other.host) || (!other.level && !readTie?.(other.item))) continue;
+      if (other.size !== 1 || counts.has(other.host)) continue;
       const index = selected.findLastIndex((row, i) => i > 0 && row.level === other.level &&
-        row.size === 1 && counts.get(row.host) === 2 && (row.level || !readTie?.(row.item)));
+        row.size === 1 && counts.get(row.host) === 2 && (row.level || readTie?.(other.item, row.item)));
       if (index < 0) continue;
       selected.splice(index, 1);
       selected.push(other);

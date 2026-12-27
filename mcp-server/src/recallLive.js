@@ -150,7 +150,15 @@ function targetsFor(row, currency, size) {
 // This does no I/O and confers no permission. Recheck on the actual read.
 export function shortlistTargetCount(item, market, limit) {
   const currency = marketCurrencyOf(market);
-  return currency ? targetsFor({ item, result: item }, currency, Math.min(limit, MAX_CARDS_PER_READ)).length : 0;
+  if (!currency) return 0;
+  const targets = targetsFor({ item, result: item }, currency, Math.min(limit, MAX_CARDS_PER_READ));
+  // Mirror the hosted reader's path check after normalizing each card.
+  // If any sibling cannot be read, the group cannot spend a slot.
+  for (const { card } of targets) {
+    const path = new URL(card.destination_url).pathname;
+    if (!/^\/products\/[^/]+$/.test(path) || /\.(js|json)$/i.test(path)) return 0;
+  }
+  return targets.length;
 }
 
 export async function verifyShortlist(rows, { broker, market, now, deadline, reader }) {
