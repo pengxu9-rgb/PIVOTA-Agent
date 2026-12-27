@@ -30,6 +30,10 @@ Only a fresh same-request merchant observation for the intact displayed option c
 
 The hint identifies positions for inspection. Checkout still requires buyer choice, a fresh purchase preview and consent. A price or stock reading cannot establish delivery, payment acceptance or a successful order.
 
+## Changes to the shared limit
+
+The cached reader exposes the smaller of its original limit and the current one. Each search shares one counter across its merchant batches. Inside the lookup slot, the reader checks the current limit and charges all IDs before calling the merchant. A failed lookup still consumes its slots. A reduction cannot recall requests already dispatched. These limits apply with transaction ranking enabled or disabled.
+
 ## Verification
 
 Use the signed local OAuth fixture, the real adapter with synthetic supplier responses, and the hosted reader and ranking tests. Verify that disabling the feature restores the original lookup order. Test live query phrasings independently of host adoption. Offline replay with reconstructed options can estimate which rows get checked, but cannot substitute for observing actual supplier evidence.

@@ -84,9 +84,18 @@ export async function checkHostedOptions(items, { now, deadline, reader, allowed
   // One stalled merchant must not erase another's timely reply. End every
   // batch before the same response cutoff, including time to assemble the page.
   const cutoff = Math.min(deadline - 10, now() + 600);
+  // Merchant batches race for slots. Charge actual IDs synchronously just
+  // before dispatch, including failures. Each search has its own counter.
+  let spent = 0;
+  function reserve(count) {
+    const cap = Math.min(limit, reader.topK);
+    if (!Number.isInteger(cap) || !Number.isInteger(count) || count < 1 || spent + count > cap) return false;
+    spent += count;
+    return true;
+  }
   await Promise.all([...stores.values()].map(rows => verifyShortlist(rows, {
     reader: { topK: limit, liveBudgetMs: reader.liveBudgetMs,
-      read: (cards, market, ms) => allowed() ? reader.read(cards, market, ms, allowed) : [] },
+      read: (cards, market, ms) => allowed() ? reader.read(cards, market, ms, allowed, reserve) : [] },
     market: "US", now, deadline: cutoff,
     broker: { health: () => ({}), noteLiveCheck() {} },
   })));

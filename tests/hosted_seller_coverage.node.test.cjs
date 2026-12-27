@@ -18,7 +18,7 @@ const extra = 'Large ' + request;
 const price = { amount: 2100, currency: 'USD' };
 
 // Exercise the real catalog projection and hosted reader. Both transports are local.
-async function check(rows, { query = request, allowed = () => true, topK = 3, activeK, change, answer } = {}) {
+async function check(rows, { query = request, allowed = () => true, topK = 3, activeK, lateK, rankOn = true, change, answer } = {}) {
   const products = rows.map(([domain, title = request, fields, parent], i) => {
     const id = 560001 + i;
     return { title, id: 'gid://shopify/Product/' + id, variant_count: 1, ...parent, variants: [{
@@ -49,6 +49,7 @@ async function check(rows, { query = request, allowed = () => true, topK = 3, ac
       async lookupCatalog(endpoint, args) {
         const host = new URL(endpoint).hostname;
         calls.push({ host, args });
+        if (lateK !== undefined) env.UCP_LIVE_SEARCH_READ_TOP_K = String(lateK);
         const payload = { products: args.ids.map(id => ({
           handle: 'listing-' + id.split('/').at(-1), variants: [{ id, price, availability: { available: true } }],
         })) };
@@ -59,7 +60,7 @@ async function check(rows, { query = request, allowed = () => true, topK = 3, ac
   if (activeK !== undefined) env.UCP_LIVE_SEARCH_READ_TOP_K = String(activeK);
   const result = await store.checkHostedOptions(items, {
     now: Date.now, deadline: Date.now() + 600, reader, allowed, verified,
-    priority: rank.transactionPriority, readTie: rank.canDiversifyRead,
+    ...(rankOn && { priority: rank.transactionPriority, readTie: rank.canDiversifyRead }),
   });
   assert.equal(JSON.stringify(items), original);
   const positions = calls.flatMap(({ host, args }) => args.ids.map(id => {
@@ -139,6 +140,19 @@ test('a cached reader applies a lowered cap across all stores before planning', 
   assert.deepEqual((await check(rows, { activeK: 1 })).positions, [1]);
   assert.deepEqual((await check(rows, { activeK: 2 })).positions, [1, 3]);
   assert.deepEqual((await check(rows, { topK: 1, activeK: 3 })).positions, [1]);
+});
+
+test('a limit change inside the first lookup constrains all later merchants in this search', async () => {
+  for (const rankOn of [true, false]) {
+    const rows = [[a], [b], [c]];
+    for (const lateK of [1, 2, 3]) {
+      const { positions } = await check(rows, { rankOn, lateK });
+      assert.equal(positions.length, lateK);
+    }
+    // Even a failed two-variant batch consumes two slots.
+    const batched = await check([[a], [a], [b]], { rankOn, lateK: 2, answer: () => ({ error: true }) });
+    assert.equal(batched.positions.length, 2);
+  }
 });
 
 test('among equally strong new stores keep the strongest repeat that can be retained', async () => {

@@ -109,7 +109,8 @@ function createHostedCatalogReader({ ucpClient, hostGate, env = process.env }) {
       return ucpClient.discoverEndpoint(base);
     },
     async lookupCatalog(endpoint, args) {
-      if (!authorized()) return null;
+      const ctx = request.getStore();
+      if (!authorized(ctx) || (ctx.reserve && !ctx.reserve(args.ids.length))) return null;
       return consistentLookup(await ucpClient.lookupCatalog(endpoint, args));
     },
   };
@@ -132,14 +133,14 @@ function createHostedCatalogReader({ ucpClient, hostGate, env = process.env }) {
     },
   });
 
-  async function read(cards, market, ms, allowed) {
+  async function read(cards, market, ms, allowed, reserve) {
     const start = Date.now();
     const active = settings(env);
     const currency = currencyForBuyerRegion(market);
     if (!active || !currency || !/^[A-Z]{2}$/.test(market) || !Array.isArray(cards) || !cards.length || !Number.isFinite(ms) ||
         ms <= 0 || cards.length > Math.min(initial.topK, active.topK)) return [];
     const deadline = start + Math.min(ms, initial.liveBudgetMs, active.liveBudgetMs);
-    const ctx = { allowed, start, deadline, size: cards.length };
+    const ctx = { allowed, reserve, start, deadline, size: cards.length };
     try {
       if (!authorized(ctx)) return [];
       const targets = cards.map(c => target(c, currency));
