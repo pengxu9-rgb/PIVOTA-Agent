@@ -83,9 +83,9 @@ import malay from "../../src/services/sgMalayQuery.js";
 import { commonParent, confirmsOption, incompleteCatalog, incompleteCatalogCounts, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
-import { ACCURACY_GUIDANCE, KOREAN_OFFER, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
-  describeKoreanQuery, koreanPrivateFields } from "./hostedSearchAccuracy.js";
-import { crossSourceNote, observeRankOptions } from "./hostedCrossSourceRank.js";
+import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
+  describeHostedQuery, languageOffer, koreanPrivateFields, privateRetrievalFields } from "./hostedSearchAccuracy.js";
+import { crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -565,7 +565,7 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         price_is_informational: true,
       };
       if (compare && coherent && observedListing(product)) {
-        try { observeRankOptions(row, shownVariants, query, product); } catch { /* keep the original listing */ }
+        try { observeRankOptions(row, shownVariants, query, product, coverage === "complete"); } catch { /* keep the original listing */ }
       }
       items.push(row);
     }
@@ -806,6 +806,10 @@ export function createGlobalCatalogServe({
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
   const storeEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ === "1" && typeof getHostedReader === "function";
   const koreanEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN === "1";
+  const languages = () => ({ korean: koreanEnabled(),
+    chinese: envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_CHINESE === "1",
+    japanese: envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_JAPANESE === "1" });
+  const transactionEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION === "1";
   const rankEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK === "1";
   let inFlight = 0;
   // A rejected filter must never open the standard breaker. Keep one concurrency cap and respect provider-wide 429s.
@@ -910,7 +914,12 @@ export function createGlobalCatalogServe({
     if (sgAlternatives && (!prepareShopifyQuery(raw) || raw.normalize("NFKC").length > catalogSearchQuery.MAX_QUERY_LENGTH)) {
       return skip("query_sensitive");
     }
-    if (listed.hostedAgentId && (koreanEnabled() || rankEnabled()) && koreanPrivateFields(raw)) return skip("query_sensitive");
+    if (listed.hostedAgentId) {
+      const { chinese, japanese } = languages();
+      if (chinese || japanese || transactionEnabled()) {
+        if (privateRetrievalFields(raw)) return skip("query_sensitive");
+      } else if ((koreanEnabled() || rankEnabled()) && koreanPrivateFields(raw)) return skip("query_sensitive");
+    }
     if (!hasProductWords(prepared.text)) return skip("query_scrubbed_empty");
     let limits; // undefined: nothing but the query and the market
     if (!queryOnlySourcesAllowed(args, door)) {
@@ -1067,6 +1076,8 @@ export function createGlobalCatalogServe({
         !value.metadata?.search_decision?.catalog_match && !value.metadata?.discovery &&
         !value.messages?.length && !value.follow_up_questions?.length;
       const compare = ordinary && options?.rank && rankEnabled() && guided();
+      const transaction = compare && options.transaction && transactionEnabled() && options.storeRead && storeEnabled();
+      const verified = transaction ? new WeakSet() : null;
       const items = itemsOf(r, p, compare);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1", translated: !!p.malay };
       let merged = null;
@@ -1080,10 +1091,10 @@ export function createGlobalCatalogServe({
       if (merged.listed && guided()) {
         const incomplete = Boolean(r.products?.[incompleteCatalog]);
         const offer = !incomplete && clean;
-        const korean = ordinary && options.korean && koreanEnabled() && /\p{sc=Hangul}/u.test(p.query);
+        const translation = () => ordinary && languageOffer(p.query, options, languages());
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
-            incomplete, merged.value[CATALOG_NOTE_FIELD], offer && !korean);
+            incomplete, merged.value[CATALOG_NOTE_FIELD], offer && !translation());
           // A partial provider page may contain other intact products. Only
           // those with private observation evidence can reach the reader.
           if (clean && options.storeRead && storeEnabled()) {
@@ -1094,7 +1105,9 @@ export function createGlobalCatalogServe({
             let checked;
             try {
               if (now() < deadline) checked = await checkHostedOptions(merged.value[CATALOG_RESULTS_FIELD],
-                { now, deadline, reader: getHostedReader(), allowed: () => storeEnabled() && authorized() });
+                { now, deadline, reader: getHostedReader(), allowed: () => storeEnabled() && authorized() &&
+                  (!transaction || (rankEnabled() && transactionEnabled())),
+                  ...(transaction && transactionEnabled() && rankEnabled() ? { priority: transactionPriority, verified } : {}) });
             } catch { /* keep the informational answer */ }
             if (!authorized()) return value;
             if (checked && storeEnabled() && now() <= deadline) {
@@ -1102,10 +1115,11 @@ export function createGlobalCatalogServe({
               merged.value[CATALOG_NOTE_FIELD] += " " + STORE_NOTE;
             }
           }
-          if (korean && koreanEnabled()) merged.value[CATALOG_NOTE_FIELD] += " " + KOREAN_OFFER;
+          const advice = translation();
+          if (advice) merged.value[CATALOG_NOTE_FIELD] += " " + advice;
         } else if (offer && !value.products.length && !r.products.length && !value.results?.length &&
             !value.affiliate_catalog_results?.length && !value.reply && !value.data) {
-          merged.value = { ...value, [CATALOG_NOTE_FIELD]: korean ? KOREAN_OFFER : TRANSLATION_OFFER };
+          merged.value = { ...value, [CATALOG_NOTE_FIELD]: translation() || TRANSLATION_OFFER };
         }
       }
       if (p.guardModel && options?.accuracyIdentity && merged.listed && !p.narrowedBy && p.choiceQuery === p.query &&
@@ -1123,7 +1137,9 @@ export function createGlobalCatalogServe({
       // omissions are complete, and neither array is reordered or persisted.
       if (compare && merged.listed && rankEnabled() && guided()) {
         try {
-          const hint = crossSourceNote(p.query, merged.value.products, appended);
+          const hint = transaction
+            ? (storeEnabled() && transactionEnabled() && transactionNote(p.query, merged.value.products, appended, verified))
+            : crossSourceNote(p.query, merged.value.products, appended);
           if (hint) merged.value = { ...merged.value,
             [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], hint].filter(Boolean).join(" ") };
         } catch { /* optional guidance must not cost the search */ }
@@ -1149,7 +1165,8 @@ export function createGlobalCatalogServe({
 
   function stateForTest() { return { inFlight, ...standard }; }
 
-  return { plan, start, finish, besideError, canGuide, canOfferSG, storeEnabled, koreanEnabled, rankEnabled, stateForTest };
+  return { plan, start, finish, besideError, canGuide, canOfferSG, storeEnabled, koreanEnabled, languages,
+    transactionEnabled, rankEnabled, stateForTest };
 }
 
 let defaultServe = null;
@@ -1202,7 +1219,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           const description = (t.description || "") + ACCURACY_GUIDANCE;
           if (description.length + SEARCH_GUIDANCE.length > 1024) return t;
           const guided = { ...t, description };
-          return serveOf().koreanEnabled?.() ? describeKoreanQuery(guided) : guided;
+          return describeHostedQuery(guided, serveOf().languages?.() || {});
         });
       }
       if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;
@@ -1243,7 +1260,8 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           /^us$/i.test(toolArgs.market) && !options.deferDedupe && step.canGuide?.(identity, { accuracy: true, expectedId: p.agentId })) {
         options.accuracyIdentity = identity;
         options.storeRead = step.storeEnabled?.();
-        options.korean = step.koreanEnabled?.();
+        Object.assign(options, step.languages?.());
+        options.transaction = step.transactionEnabled?.();
         options.rank = step.rankEnabled?.();
       }
       const pending = step.start(p);

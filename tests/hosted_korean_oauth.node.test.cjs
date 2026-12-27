@@ -8,7 +8,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const nock = require('nock');
 const { requestTo, serverFor, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
 
-test('Korean guidance stays with one active OAuth tester and never causes a second supplier search', async t => {
+test('Korean, Chinese and Japanese guidance stays with one active OAuth tester and never causes a second supplier search', async t => {
   const { generateKeyPair, exportJWK, SignJWT } = await import('jose');
   const { defaultGlobalCatalogServe, resetDefaultGlobalCatalogServe } =
     await import('../mcp-server/src/globalCatalogServeDoor.js');
@@ -18,6 +18,8 @@ test('Korean guidance stays with one active OAuth tester and never causes a seco
   const iss = 'https://issuer.example', aud = 'https://commerce.example/mcp';
   const agent = 'agent_0123456789abcdef', client = 'mcpc_catalog_host', tester = 'fixture_tester';
   const korean = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN';
+  const chinese = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_CHINESE';
+  const japanese = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_JAPANESE';
   const accuracy = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID';
   const digest = createHash('sha256').update(JSON.stringify(['search-v1', agent, iss, client, tester])).digest('hex');
   const now = Math.floor(Date.now() / 1000);
@@ -77,7 +79,7 @@ test('Korean guidance stays with one active OAuth tester and never causes a seco
     return { Authorization: 'Bearer ' + token };
   };
   const mine = await auth(tester), other = await auth('other_account'), direct = { 'X-Agent-API-Key': key };
-  const privateData = /fixture_tester|other_account|purchase-fixture|issuer\.example|Bearer |ak_live_|agent_0123456789abcdef|mcpc_catalog_host|HOSTED_KOREAN/i;
+  const privateData = /fixture_tester|other_account|purchase-fixture|issuer\.example|Bearer |ak_live_|agent_0123456789abcdef|mcpc_catalog_host|HOSTED_(?:KOREAN|CHINESE|JAPANESE)/i;
   const post = (headers, body) => requestTo(server).post('/mcp').set('Host', 'commerce.example').set(headers)
     .send({ jsonrpc: '2.0', id: 1, ...body }).expect(200);
 
@@ -118,50 +120,97 @@ test('Korean guidance stays with one active OAuth tester and never causes a seco
   }
 
   const ko = '접이식 노트북 거치대', en = 'foldable laptop stand';
+  const kana = '交換用イヤーパッド', han = '白色陶器';
+  const languages = /Korean|Chinese|Japanese/i;
   const baseline = await listing(mine);
-  const noKorean = schema => assert.doesNotMatch(schema.properties.query.description || '', /Korean/i);
-  noKorean(baseline);
+  const noGuidance = schema => assert.doesNotMatch(schema.properties.query.description || '', languages);
+  noGuidance(baseline);
   assert.doesNotMatch((await search(mine, ko)).shopify_catalog_note, /Korean/i);
   process.env[korean] = '1';
   const guided = await listing(mine);
   const query = guided.properties.query;
   assert.match(query.description, /Korean/i);
+  assert.doesNotMatch(query.description, /Chinese|Japanese/i);
   assert.match(query.description, /English/i);
   assert.ok(query.description.length <= 1024);
   assert.deepEqual(guided, { ...baseline, properties: { ...baseline.properties,
     query: { ...baseline.properties.query, description: query.description } } });
-  noKorean(await listing(other));
-  noKorean(await listing(direct));
+  process.env[japanese] = '1';
+  const pair = await listing(mine);
+  assert.match(pair.properties.query.description, /Japanese/i);
+  assert.doesNotMatch(pair.properties.query.description, /Chinese/i);
+  process.env[chinese] = '1';
+  const all = await listing(mine);
+  const description = all.properties.query.description;
+  for (const language of ['Korean', 'Chinese', 'Japanese']) assert.ok(description.includes(language));
+  assert.ok(description.length <= 1024);
+  assert.deepEqual(all, { ...baseline, properties: { ...baseline.properties,
+    query: { ...baseline.properties.query, description } } });
+  noGuidance(await listing(other));
+  noGuidance(await listing(direct));
   process.env.SYNTHETIC_CALLERS_JSON = JSON.stringify([{ iss, client_id: client }]);
   process.env.SYNTHETIC_TRAFFIC_MODE = 'observe';
-  noKorean(await listing(mine, true));
+  noGuidance(await listing(mine, true));
   delete process.env.SYNTHETIC_CALLERS_JSON;
   delete process.env.SYNTHETIC_TRAFFIC_MODE;
   delete process.env[accuracy];
-  noKorean(await listing(mine));
+  noGuidance(await listing(mine));
   process.env[accuracy] = agent;
   process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK = '1';
   const raw = await search(mine, ko);
   const note = raw.shopify_catalog_note;
   assert.match(note, /Korean/i);
+  assert.doesNotMatch(note, /Chinese|Japanese/i);
   assert.match(note, /English/i);
   assert.match(note, /ask|permission|approv|consent/i);
   assert.match(note, /incomplete/i);
   assert.match(note, /prepare_purchase/);
   assert.doesNotMatch(note, /접이식|order now|store\.example/);
   assert.equal(raw.shopify_catalog_results[0].catalog_variants[0].product_url, url);
-  assert.doesNotMatch((await search(mine, en)).shopify_catalog_note, /Korean/i);
+  assert.doesNotMatch((await search(mine, en)).shopify_catalog_note, languages);
+  // One supplier call per signed buyer search. The helper also verifies the
+  // exact, unchanged input at the primary and Shopify boundaries.
+  for (const query of [kana, han]) {
+    const partial = await search(mine, query);
+    const advice = partial.shopify_catalog_note;
+    assert.match(advice, /incomplete/i);
+    assert.match(advice, /prepare_purchase/);
+    assert.match(advice, /ask|permission|consent/i);
+    assert.match(advice, /English/i);
+    assert.match(advice, /Japanese/i);
+    assert.doesNotMatch(advice, /Korean|交換用|白色陶器|order now|store\.example/);
+    if (query === kana) assert.doesNotMatch(advice, /Chinese/i);
+    else {
+      // Han alone can be either language. Let the host use buyer context.
+      assert.match(advice, /If the original request was Chinese or Japanese/i);
+      assert.match(advice, /buyer's own language and script/i);
+      assert.match(advice, /Never guess the language from shared characters/i);
+      assert.doesNotMatch(advice, /ask (?:the buyer )?in (?:Chinese|Japanese)/i);
+    }
+    assert.equal(partial.shopify_catalog_results[0].catalog_variants[0].product_url, url);
+  }
+  for (const query of ['靴 ﾊﾟｽﾜｰﾄﾞ テスト', '携帯番号 例', '帽子 住\u200B所 例', '白色陶器 身份证号 示例',
+    '白色陶器 聯絡方式 範例', '白色陶器 驗證碼 範例']) {
+    const skipped = await search(mine, query, { count: 0 });
+    assert.equal(skipped.shopify_catalog_results, undefined);
+    assert.equal(skipped.shopify_catalog_note, undefined);
+  }
   for (const query of ['거치대 test@example.org', '거치대 010-1234-5678',
     '거치대 계정 비밀번호 예시값', '환자 이름 가상인 샴푸', '거치대 비 밀\u200b번 호 예시값'.normalize('NFD')]) {
     assert.equal((await search(mine, query, { count: 0 })).shopify_catalog_results, undefined);
   }
-  assert.equal((await search(other, ko, { count: 0 })).shopify_catalog_note, undefined);
+  for (const query of [ko, kana, han]) {
+    assert.equal((await search(other, query, { count: 0 })).shopify_catalog_note, undefined);
+  }
   const revoked = await search(mine, ko, { withdraw: () => { process.env.MCP_CATALOG_TESTERS_JSON = grant(now - 60); } });
   assert.equal(revoked.shopify_catalog_note, undefined);
   assert.equal(revoked.shopify_catalog_results, undefined);
-  noKorean(await listing(mine));
+  noGuidance(await listing(mine));
   assert.equal((await search(mine, ko, { count: 0 })).shopify_catalog_note, undefined);
   process.env.MCP_CATALOG_TESTERS_JSON = grant();
+  delete process.env[chinese];
+  delete process.env[japanese];
+  assert.deepEqual(await listing(mine), guided);
   delete process.env[korean];
   assert.deepEqual(await listing(mine), baseline);
   assert.doesNotMatch((await search(mine, ko)).shopify_catalog_note, /Korean/i);
