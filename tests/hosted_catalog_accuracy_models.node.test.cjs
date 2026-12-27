@@ -1,0 +1,181 @@
+'use strict';
+
+// Real policy + hosted serve + partner projection. All products, accounts,
+// pages and links are synthetic. No database, model or store request.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const nock = require('nock');
+const original = process.env;
+process.env = { NODE_ENV: 'test', SEARCH_BUDGET_REQUIRE_MARKER: '1', SEARCH_ONLY_REQUESTED_PRODUCT: 'strict' };
+nock.disableNetConnect();
+const policy = require('../src/findProductsMulti/policy');
+let door, partner, incomplete;
+before(async () => {
+  door = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  partner = await import('../mcp-server/src/partnerSearchAnswer.js');
+  incomplete = (await import('../mcp-server/src/catalogOptionProof.js')).incompleteCatalog;
+});
+after(() => { process.env = original; nock.enableNetConnect(); });
+
+const agent = 'agent_0123456789abcdef';
+const pilot = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID';
+const guard = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD';
+const canon = 'Canon EOS R50 微单相机单机身';
+const sony = 'Sony WH-1000XM5 交換用イヤーパッド';
+const seed = (title, fields = {}) => ({ title, source: 'external_seed', platform: 'external',
+  price: 15, currency: 'USD', in_stock: true, ...fields });
+const unrelated = [
+  seed('Dasique Multi Quad Shadow', { brand: 'Dasique' }),
+  seed('Pink Himalayan Salt Scrub', { brand: 'Eco By Sonya', destination_url: 'https://ecobysonya.example/products/scrub' }),
+];
+const source = [{ id: 'gid://shopify/p/example', title: 'Test item', variants: [{
+  id: 'gid://shopify/ProductVariant/42?shcgid=fixture&shclid=click', url: 'https://store.example/products/one',
+  seller: { domain: 'store.example' }, title: 'A', price: { amount: 1000, currency: 'USD' }, availability: { available: true },
+}] }];
+const page = (products = unrelated) => ({ status: 'success', success: true,
+  products, results: products, page: 1, page_size: 5, total: products.length, has_good_match: true,
+  match_confidence: 1, match_tier: 'medium', reply: 'Old lead', reason_codes: ['NEEDS_CLARIFICATION'],
+  metadata: { request_id: 'req', search_decision: { clarify_triggered: false, final_decision: 'products_returned' } },
+  pagination: { total_count: products.length, limit: 5, offset: 0, page: 1, total_pages: 1, has_more: false } });
+
+async function run({ query = canon, primary = page(), config, auth, args, result = source, change, broker } = {}) {
+  const env = { MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, [pilot]: agent, [guard]: '1', ...config };
+  const calls = [], log = [];
+  const serve = door.createGlobalCatalogServe({ env, search: payload => {
+    calls.push(payload);
+    return result;
+  }, log: { info: entry => log.push(entry) } });
+  const context = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => agent, ...auth };
+  const view = door.globalCatalogServeSurface({ tools: [], callTool: () => { change?.(env); return primary; } },
+    { serve, invokeContext: () => context });
+  const raw = await view.callTool('search_catalog', { query, market: 'US', page_size: 5, page: 1, ...args }, {}, broker);
+  return { raw, out: partner.partnerSearchAnswer(raw), calls, log };
+}
+
+test('the primary policy can score unrelated seeds at 1, but the single hosted tester no longer sees them', async () => {
+  for (const query of [canon, 'Canon EOS R50 ミラーレスカメラ ボディのみ', 'Canon EOS R50 미러리스 카메라 바디 단품',
+    'Sony WH-1000XM5 替換耳墊', sony, 'Sony WH-1000XM5 교체용 이어패드']) {
+    const isSony = query.startsWith('Sony');
+    const titles = isSony ? ['Pink Himalayan Salt Scrub', 'Exfoliating Glove', 'Lemongrass Natural Deodorant', 'Body Milk']
+      : ['Shadow Palette', 'Multi Quad Shadow', 'Blending Mood Cheek', 'Silky Veil Blush', 'Souffle Color Pot'];
+    const products = titles.map((title, i) => seed(title, { brand: isSony ? 'Eco By Sonya' : 'Dasique', product_id: 'item' + i,
+      merchant_id: 'm', category: 'external', product_url: 'https://example.test/products/item' + i }));
+    const { intent, adjustedPayload } = await policy.buildFindProductsMultiContext({
+      payload: { search: { query, market: 'US', limit: 5 } }, metadata: {} });
+    const primary = policy.applyFindProductsMultiPolicy({ intent, rawUserQuery: query, requestPayload: adjustedPayload,
+      metadata: { brand_query_detected: isSony }, response: page(products) });
+    assert.equal(primary.products.length, products.length, query);
+    assert.equal(primary.has_good_match, true);
+    assert.equal(primary.match_confidence, 1);
+    if (isSony) assert.ok(primary.reason_codes.includes('BRAND_QUERY_BYPASS_AMBIGUITY'));
+    const cached = structuredClone(primary);
+    const baseline = await run({ query, primary, config: { [guard]: undefined } });
+    assert.equal(baseline.raw.products, primary.products);
+    const { out, raw, calls, log } = await run({ query, primary });
+    assert.deepEqual(out.products, []);
+    assert.deepEqual(raw.results, []);
+    assert.equal(out.has_good_match, false);
+    assert.equal(out.match_confidence, 0);
+    assert.equal(out.metadata.request_id, 'req');
+    assert.equal(out.metadata.search_decision.clarify_triggered, false);
+    assert.equal(out.metadata.partial, undefined);
+    assert.equal(raw.metadata.search_decision.final_decision, 'no_candidates');
+    assert.equal(out.empty_reason, undefined);
+    assert.equal(out.reply, undefined);
+    assert.equal(out.match_tier, undefined);
+    assert.match(out.note, /withheld/);
+    assert.equal(out.total, 0);
+    assert.equal(out.pagination.total_count, 0);
+    assert.equal(out.shopify_catalog_results.length, 1);
+    const listings = answer => answer.shopify_catalog_results.map(({ observed_at, ...item }) => item);
+    assert.deepEqual(listings(out), listings(baseline.out));
+    assert.equal(out.shopify_catalog_note, baseline.out.shopify_catalog_note);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].query, query);
+    assert.equal(log[0].own_left_out, products.length);
+    assert.doesNotMatch(JSON.stringify([out.note, log]), /Canon|Sony|Dasique|Scrub|fixture|store\.example/);
+    assert.deepEqual(primary, cached);
+  }
+});
+
+test('empty supplier results do not validate an empty primary or invalidate the next page', async () => {
+  const primary = page();
+  Object.assign(primary.pagination, { has_more: true, total_pages: 4, next_cursor: 'next' });
+  const { raw, out } = await run({ primary, result: [] });
+  assert.equal(out.empty_reason, 'filtered_out');
+  assert.equal(raw.metadata.rows_withheld, true);
+  assert.equal(out.total, undefined);
+  assert.deepEqual(out.pagination, { limit: 5, offset: 0, page: 1, has_more: true, total_pages: 4, next_cursor: 'next' });
+  assert.equal(out.reply, undefined);
+  assert.equal(out.shopify_catalog_note, undefined);
+  assert.deepEqual((await run({ primary, result: Object.assign([...source], { [incomplete]: true }) })).out.products, []);
+});
+
+test('preserve local offers, model evidence across fields, variants, and the winner of deduplication in order', async () => {
+  const kept = [
+    { ...seed('Local offer'), source: 'merchant' }, seed('Sony Replacement Pads'), seed('WH 1000 XM5 cushion'),
+    seed('Cushion', { variants: [{ sku: 'wh1000xm5' }] }), seed('Cushions', { model: '1000XM5' }),
+    seed('Blue', { description: 'Fits WH-1000XM5' }), seed('ソニー イヤーパッド'), seed('Pads', { brand: 'Sony' }),
+    seed('Generic', { offers: [{ selected_options: [{ value: 'WH-1000XM5' }] }] }),
+    seed('A cushion', { product_url: 'https://store.example/products/one' }),
+    seed('Uncertain', { description: 'x'.repeat(40000) }),
+  ];
+  const primary = page([unrelated[1], ...kept]);
+  const { out, raw } = await run({ query: sony, primary });
+  assert.deepEqual(out.products, kept);
+  assert.deepEqual(raw.results, kept);
+  assert.equal(out.total, kept.length);
+  assert.equal(out.pagination.total_count, kept.length);
+  assert.equal(out.shopify_catalog_results, undefined, 'do not present a duplicate as a second listing');
+  assert.equal(out.reply, undefined);
+  assert.equal(out.has_good_match, false);
+  for (const query of ['Canon EOS R50 mirrorless camera body only', canon]) {
+    const match = seed('Exact R-50', { variants: [{ title: 'Black' }] });
+    assert.deepEqual((await run({ query, primary: page([unrelated[0], match]) })).out.products, [match]);
+  }
+});
+
+test('descriptor overlap and internal query echoes are not product evidence', async () => {
+  const primary = page([seed('Body Milk'), seed('Reusable Cotton Pads'), seed('Hair Conditioner 500 ml'),
+    seed('Skin Moisturizer 50ml'), seed('Daily Cleanser 50g'),
+    seed('Palette', { attributes: { pivota: { relevance: { matched_query: sony } } } })]);
+  for (const query of ['Canon EOS R50 mirrorless camera body only', 'Sony WH-1000XM5 replacement ear pads', sony]) {
+    assert.deepEqual((await run({ query, primary })).out.products, []);
+  }
+});
+
+test('protect compatibility and partial options, preserve continuation and remove contradictory totals', async () => {
+  const keep = [seed('Cushions', { attributes: { pivota: { compat: { models: ['WH-1000XM5'] } } } }),
+    seed('Travel pads', { listed_options: ['1000XM5'] }), seed('Soft pads', { external_product_id: 'WH1000XM5' }),
+    seed('Ear pads', { variants_incomplete: true }), seed('Ear pads', { variants_count: 4, variants: [] })];
+  const primary = page([...keep, ...unrelated]);
+  Object.assign(primary.pagination, { next_page: 2, hasMore: true, total: primary.total });
+  const { raw } = await run({ query: sony, primary });
+  assert.deepEqual(raw.products, keep);
+  assert.equal(raw.pagination.total, undefined);
+  assert.equal(raw.pagination.total_count, undefined);
+  assert.equal(raw.pagination.next_page, 2);
+  assert.equal(raw.pagination.hasMore, true);
+});
+
+test('no change for ordinary products, sizes, price, scope, controls, locked or degraded pages', async () => {
+  const primary = page();
+  const same = async options => assert.equal((await run({ primary, ...options })).raw.products, primary.products);
+  for (const query of ['shampoo 250ml', 'Vitamin B12', 'Vitamin B-12', 'red 750ml stainless steel water bottle',
+    '12 volt charger', 'R50', 'Canon EOS R50 without a battery', 'Sony headphones', '블랙 커피 머그']) await same({ query });
+  for (const extra of [{ safety: {} }, { metadata: { partial: true } }, { metadata: { external_seed_incomplete: true } },
+    { metadata: { proxy_search_fallback: { applied: true } } }, { metadata: { route_health: { fallback_triggered: true } } },
+    { metadata: { search_decision: { decision_locked: true } } }, { metadata: { search_decision: { catalog_match: 'named' } } },
+    { metadata: { search_decision: { clarify_triggered: true } } }, { clarification: 'Which size?' },
+    { metadata: { serving_currency_guard: { dropped_count: 2 } } }, { messages: [{ type: 'info', content: 'Check safety' }] },
+    { success: false }, { status: 'failed' }, { metadata: { rows_withheld: true } }]) await same({ primary: { ...primary, ...extra } });
+  for (const options of [{ config: { [guard]: 'true' } }, { config: { [pilot]: '' } },
+    { config: { MCP_CATALOG_TESTERS_JSON: '[[],[]]' } }, { auth: { activeCatalogTesterId: () => null } },
+    { auth: { auth_mode: 'api_key', agent_id: agent }, config: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: agent } },
+    { args: { market: 'JP' } }, { args: { page: 2 } }, { broker: { searchRows: new WeakMap() } },
+    { args: { price_max: 50 }, config: { SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS: '1' } },
+    { config: { [guard]: undefined }, change: env => { env[guard] = '1'; } },
+    { change: env => { delete env[guard]; } }, { change: env => { delete env[pilot]; } }]) await same(options);
+  assert.ok(require('../src/config/sandbox').LIVE_READ_FLAGS.some(item => item.name === guard));
+});

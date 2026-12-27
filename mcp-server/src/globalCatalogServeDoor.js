@@ -53,6 +53,8 @@
 //     in, `products` keeps nothing but a listing whose whole name the buyer typed, and nothing our search said about
 //     its own list stays: no question, reason, safety note or lead (ownListLeftOut). With fewer items, or none in time,
 //     the answer is as above;
+//   - SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD=1 (default off) lets only the hosted accuracy tester see a
+//     page with unsupported external-seed listings withheld for a named model. No change to the supplier rows;
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -82,6 +84,7 @@ import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote } from "./hostedSearchAccuracy.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
+import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
@@ -785,7 +788,10 @@ export function createGlobalCatalogServe({
     const m = value.metadata;
     return primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
       !value.empty_reason && !value.safety && !value.retriable && !value.degraded &&
-      !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.fallback_triggered;
+      !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.proxy_search_fallback?.applied &&
+      ![value, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision]
+        .some(f => f?.fallback_triggered || f?.fallback_attempted || f?.fallback_adopted ||
+          f?.upstream_error_code || f?.upstream_timeout || f?.upstream_degraded);
   }
 
   function canGuide(identity, { accuracy = false, expectedId } = {}) {
@@ -830,6 +836,7 @@ export function createGlobalCatalogServe({
     return { agentId: id, dialect: door, ...(listed.hostedAgentId ? { hostedAgentId: listed.hostedAgentId } : {}),
       query: prepared.text, asked: request.query, market, currency, limits,
       ...(limits || category ? { narrowedBy: narrowedBy(toolArgs, door) } : {}),
+      ...(listed.hostedAgentId && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD === "1" ? { guardModel: true } : {}),
       choiceQuery: !own.redactions && own.text === request.query.trim().replace(/\s+/gu, " ") ? own.text : undefined,
       max: maxItemsOf(envOf()), waitMs: Math.max(emptyPageWaitMs(envOf(), deadlineMs), pageWaitMs(envOf(), deadlineMs)),
       pageMs: pageWaitMs(envOf(), deadlineMs) || deadlineMs, startedAtMs: now() };
@@ -930,19 +937,21 @@ export function createGlobalCatalogServe({
         merged = withCatalogItems(ownListLeftOut(value, p.asked), items, beside);
         if (merged.appended < REPLACES_MIN_ITEMS) merged = null;
       }
-      const ownLeftOut = merged ? value.products.length - merged.value.products.length : 0;
       merged ??= withCatalogItems(value, items, beside);
       // A cached tools/list may lack host guidance. Offer a buyer-led translation
       // on a clean US page only. Never start a second search or edit a cache hit.
       if (merged.listed && options?.accuracyIdentity && guidanceAllowed(value) &&
           canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
         const incomplete = Boolean(r.products?.[incompleteCatalog]);
-        const offer = !incomplete && !p.narrowedBy && p.choiceQuery === p.query &&
+        const clean = !p.narrowedBy && p.choiceQuery === p.query &&
           value.success === true && value.status === "success";
+        const offer = !incomplete && clean;
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer);
-          if (offer && options.storeRead && storeEnabled()) {
+          // A partial provider page may contain other intact products. Only
+          // those with private observation evidence can reach the reader.
+          if (clean && options.storeRead && storeEnabled()) {
             // Spend only the remaining catalog wait. A merchant failure must not
             // erase either list. Re-check the buyer grant after any await.
             const deadline = p.startedAtMs + (value.products.length ? p.pageMs : p.waitMs || deadlineMs);
@@ -963,6 +972,15 @@ export function createGlobalCatalogServe({
           merged.value = { ...value, [CATALOG_NOTE_FIELD]: TRANSLATION_OFFER };
         }
       }
+      if (p.guardModel && options?.accuracyIdentity && merged.listed && !p.narrowedBy && p.choiceQuery === p.query &&
+          envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD === "1" && guidanceAllowed(value) &&
+          canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
+        // A local row which won deduplication is the buyer's only copy.
+        const pages = merged.duplicates ? ownPageKeys(items) : null;
+        merged.value = guardHostedModels(merged.value, p.query,
+          row => pages && [...ownPageKeys([row])].some(key => pages.has(key)));
+      }
+      const ownLeftOut = merged.listed ? value.products.length - merged.value.products.length : 0;
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       line(p, { reason, catalog_items: items.length, appended: merged.appended, duplicates: merged.duplicates,

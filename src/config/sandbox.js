@@ -452,6 +452,7 @@ const LIVE_READ_FLAGS = Object.freeze([
   // The Shopify Global Catalog served to listed partner agents (mcp-server/src/globalCatalogServeDoor.js): a list of
   // agent ids, not a mode; any value but empty or an off spelling is refused here.
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID' },
+  { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS' },

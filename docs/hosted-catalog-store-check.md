@@ -6,7 +6,7 @@ A search can show a provisional merchant reading alongside the catalog snapshot 
 
 The reader is off by default. It requires the single active OAuth tester and every gate in [the accuracy trial](hosted-search-accuracy.md), plus `SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ=1`. The existing merchant-price, list timestamp, UCP search enforce and positive top-K settings must also permit a read. The sandbox refuses the pilot switch. Clearing it stops new checks independently of ranking and search. No partner enrollment or configuration change is included.
 
-Only an explicit first US page qualifies. The primary search and the Shopify response must both be complete. Scoped requests, withheld queries, unknown markets, replays and synthetic calls do not qualify. The gateway verifies current eligibility before dispatch and after the wait. The host sees results only for the current authorized request.
+Only an explicit first US page with a successful primary search qualifies. When Shopify supplies a partial page, individual incomplete products are skipped and the page warning remains. Other intact products can still be checked. Scoped requests, withheld queries, unknown markets, replays and synthetic calls do not qualify. The gateway verifies current eligibility before dispatch and after the wait. The host sees results only for the current authorized request.
 
 ## Merchant and option boundaries
 

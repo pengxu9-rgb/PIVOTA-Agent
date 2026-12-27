@@ -171,4 +171,33 @@ test('Accuracy guidance is private to the hosted tester and leaves both catalog 
   assert.equal(await search(mine, { withdraw: () => { delete process.env[flag]; } }), originalNote);
   assert.deepEqual(await listing(mine), baseline);
   assert.equal(await search(mine), originalNote);
+
+  // The same successful primary page must remain available to everyone
+  // except the one active tester, even for the same registered OAuth client.
+  process.env[flag] = agent;
+  const modelSwitch = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD';
+  const primary = { success: true, status: 'success', total: 1, products: [
+    { source: 'external_seed', platform: 'external', title: 'Palette', price: 10, currency: 'USD' }],
+    reply: 'Old lead', has_good_match: true, match_confidence: 1, match_tier: 'medium',
+    metadata: { search_decision: { clarify_triggered: false, final_decision: 'products_returned' } } };
+  const query = 'Canon EOS R50 微单相机单机身';
+  async function modelAnswer(headers) {
+    const upstream = nock(invoke).post('/agent/shop/v1/invoke').reply(200, primary);
+    const response = await post(headers, { method: 'tools/call', params: { name: 'search_catalog',
+      arguments: { query, market: 'US', page: 1, page_size: 5 } } });
+    upstream.done();
+    assert.doesNotMatch(JSON.stringify(response.body.result), privateData);
+    return JSON.parse(response.body.result.content[0].text);
+  }
+  assert.equal((await modelAnswer(mine)).products.length, 1);
+  process.env[modelSwitch] = '1';
+  const guarded = await modelAnswer(mine);
+  assert.deepEqual(guarded.products, []);
+  assert.equal(guarded.has_good_match, false);
+  assert.equal(guarded.reply, undefined);
+  assert.equal(guarded.shopify_catalog_results[0].catalog_variants[0].product_url, variants[0].url);
+  assert.equal((await modelAnswer(other)).products.length, 1);
+  assert.equal((await modelAnswer(direct)).products.length, 1);
+  delete process.env[modelSwitch];
+  assert.equal((await modelAnswer(mine)).products.length, 1);
 });

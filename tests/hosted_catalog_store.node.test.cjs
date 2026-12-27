@@ -101,9 +101,11 @@ test('the merchant sees nothing on a veto, a filtered page, incomplete data or l
     { env: { [pilot]: '0' }, initial: ({ config }) => { config[pilot] = '1'; } },
     { args: { query: query.query } }, { args: { ...query, market: 'uſ' } }, { args: { ...query, page: 2 } },
     { args: { ...query, merchant_id: 'store' } }, { args: { ...query, query: 'socks test@example.org' } },
-    { products: Object.assign([listing()], { [proof.incompleteCatalog]: true }) },
+    { products: Object.assign([Object.assign(listing(), { [proof.incompleteCatalog]: true })], { [proof.incompleteCatalog]: true }) },
     { products: [listing(1, 1, false)] }, { initial: state => state.advance(1600) },
     ...[{ safety: {} }, { metadata: { partial: true } }, { metadata: { search_decision: { decision_locked: true } } },
+      { metadata: { proxy_search_fallback: { upstream_error_code: 'ETIMEDOUT' } } },
+      { metadata: { route_health: { fallback_triggered: true } } },
       { metadata: { route_health: { external_seed_incomplete: true } } }, { error_code: 'CATALOG_BUSY' },
       { status: 'failed' }, { clarification: 'which?' }].map(extra => ({ primary: { ...page, ...extra } })),
   ]) {
@@ -112,6 +114,17 @@ test('the merchant sees nothing on a veto, a filtered page, incomplete data or l
     assert.equal(f.calls.length, 0);
     assert.doesNotMatch(JSON.stringify(out), /store_check/);
   }
+});
+
+test('an incomplete Shopify product never verifies or suppresses its independently observed neighbor', async () => {
+  const product = Object.assign(listing(1), { [proof.incompleteCatalog]: true });
+  const f = trial({ products: Object.assign([product, listing(2)], { [proof.incompleteCatalog]: true }) });
+  const out = await f.run();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].cards.map(c => c.source_variant_id), ['100020']);
+  assert.deepEqual(out.shopify_catalog_results.map(r => !!r.catalog_variants[0].store_check), [false, true]);
+  assert.match(out.shopify_catalog_note, /incomplete/);
+  assert.doesNotMatch(out.shopify_catalog_note, /English translation/);
 });
 
 test('invalid answers and late replies leave search usable, withdrawn authorization stops supplemental output', async () => {

@@ -8,7 +8,15 @@ The eligible native MCP tool description asks the host to express clear product 
 
 Some hosts cache the tool description. An explicitly US result page can also offer a buyer-approved English lookup if the first search missed, the terms are clear and the request has not already been translated. This is host guidance. The gateway never initiates that lookup or enforces a cross-call limit. Each call still passes the existing authorization, privacy, query, market and supplier checks. There is no new translation provider, query field or list of product keywords.
 
-The gateway retains the order, identifiers, links and option attribution of every listing. An exact title can hide a conflicting option. Only the assistant sees the original conversation and can judge meaning across both lists. The note calls out incomplete supplier data and one-based positions needing verification. A different option's price or availability cannot support a requested variant. Every item still needs buyer choice and live verification. A cart preview cannot establish delivery, payment or checkout success.
+The gateway retains the order, identifiers, links and option attribution of every Shopify listing. An exact title can hide a conflicting option. Only the assistant sees the original conversation and can judge meaning across both lists. The note calls out incomplete supplier data and one-based positions needing verification. A different option's price or availability cannot support a requested variant. Every item still needs buyer choice and live verification. A cart preview cannot establish delivery, payment or checkout success.
+
+## Optional filtering for named models
+
+The primary policy checks requested products in English. A model and a non-English description can bypass that check, allowing unrelated listings through with high confidence. The optional `SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD=1` setting applies only to the active accuracy tester on a clean, unrestricted first US page. Clearing this setting stops the filter independently of the guidance.
+
+The filter recognizes a Latin name followed by a series and model code or a compound code. It withholds external seeds with Latin titles that have no supporting product evidence. It keeps local listings, duplicate winners, oversized records and rows with plausible name, model or variant evidence. It cannot prove a matching edition or distinguish a device from an accessory. It leaves the original provider decisions and deadlines intact and makes no additional requests.
+
+When the visible list changes, a note explains the omission and the previous recommendation and confidence no longer apply. Cursors and continuation flags remain usable. An empty response without Shopify rows says `filtered_out`. The existing `own_left_out` count reports the number withheld without logging product or buyer details.
 
 ## Scope and rollback
 
