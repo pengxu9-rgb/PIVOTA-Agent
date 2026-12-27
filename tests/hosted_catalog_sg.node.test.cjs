@@ -135,7 +135,8 @@ test('an explicit incomplete or failed primary read anywhere in the decision pre
   const fields = [status => status, status => ({ metadata: status }),
     ...['route_health', 'proxy_search_fallback', 'search_decision'].map(key => status => ({ metadata: { [key]: status } }))];
   for (const wrap of fields) {
-    for (const failure of [{ incomplete: true }, { partial: true }, { primary_recall_degraded: true },
+    for (const failure of [{ degraded: true }, { code: 'BEAUTY_PRIMARY_RECALL_FAILED' },
+      { code: 'CATALOG_RECALL_FAILED' }, { incomplete: true }, { partial: true }, { primary_recall_degraded: true },
       { success: false }, { ok: false }, { isError: true }, { status: 'partial' }, { status: 'incomplete' },
       { status: 'failed' }, { status: 'degraded' }, { status: 'error' }]) {
       const page = Object.freeze({ success: true, products: [], ...wrap(failure) });

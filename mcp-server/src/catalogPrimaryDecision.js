@@ -17,8 +17,10 @@ const failures = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "
 
 export function primaryAllowsSupplement(value, { requireCompleteRead = false } = {}) {
   if (requireCompleteRead && (discovery.seedStatus(value?.metadata) ||
+      scopedVetoOutcome(value).reason === "CATALOG_RECALL_FAILED" ||
       primaryFields(value).some(f => f?.partial === true || f?.incomplete === true || f?.primary_recall_degraded === true ||
-        f?.success === false || f?.ok === false || f?.isError === true ||
+        f?.success === false || f?.ok === false || f?.isError === true || f?.degraded === true ||
+        f?.code === "CATALOG_RECALL_FAILED" || f?.code === "CATALOG_INCOMPLETE" ||
         ["partial", "incomplete", "failed", "degraded", "error"].includes(f?.status)))) return false;
   // A copied UCP envelope loses the private veto along with the original
   // policy inputs. Require a positive, request-local projection instead.
