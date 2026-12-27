@@ -736,8 +736,11 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
-    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedSearchAccuracy.js', './ucpCheckoutEscalation.js',
-    './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedSearchAccuracy.js',
+    './hostedStoreCheck.js', './ucpCheckoutEscalation.js', './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+  const store = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedStoreCheck.js'), 'utf8');
+  assert.deepEqual([...store.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]), ['./catalogOptionProof.js', './recallLive.js']);
+  assert.doesNotMatch(store, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const guidance = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedSearchAccuracy.js'), 'utf8');
   assert.doesNotMatch(guidance, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']

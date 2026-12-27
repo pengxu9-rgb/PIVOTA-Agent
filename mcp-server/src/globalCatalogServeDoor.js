@@ -81,6 +81,7 @@ import { commonParent, confirmsOption, incompleteCatalog, observedCoverage, opti
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote } from "./hostedSearchAccuracy.js";
+import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import catalogSearchQuery from "../../src/services/catalogSearchQuery.js";
 import { isoMinorUnitExponent } from "../../safety-kernel/src/money.js";
@@ -743,9 +744,10 @@ export function maxItemsOf(env) {
  * products). `env`, `now`, `deadlineMs` and `maxInFlight` are injectable for tests.
  */
 export function createGlobalCatalogServe({
-  search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld,
+  search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld, getHostedReader,
 } = {}) {
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
+  const storeEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ === "1" && typeof getHostedReader === "function";
   let inFlight = 0;
   let failures = 0;
   let openUntilMs = 0;
@@ -940,6 +942,22 @@ export function createGlobalCatalogServe({
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer);
+          if (offer && options.storeRead && storeEnabled()) {
+            // Spend only the remaining catalog wait. A merchant failure must not
+            // erase either list. Re-check the buyer grant after any await.
+            const deadline = p.startedAtMs + (value.products.length ? p.pageMs : p.waitMs || deadlineMs);
+            const authorized = () => mayServe(p) && canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId });
+            let checked;
+            try {
+              if (now() < deadline) checked = await checkHostedOptions(merged.value[CATALOG_RESULTS_FIELD],
+                { now, deadline, reader: getHostedReader(), allowed: () => storeEnabled() && authorized() });
+            } catch { /* keep the informational answer */ }
+            if (!authorized()) return value;
+            if (checked && storeEnabled() && now() <= deadline) {
+              merged.value[CATALOG_RESULTS_FIELD] = checked;
+              merged.value[CATALOG_NOTE_FIELD] += " " + STORE_NOTE;
+            }
+          }
         } else if (offer && !value.products.length && !r.products.length && !value.results?.length &&
             !value.affiliate_catalog_results?.length && !value.reply && !value.data) {
           merged.value = { ...value, [CATALOG_NOTE_FIELD]: TRANSLATION_OFFER };
@@ -959,7 +977,7 @@ export function createGlobalCatalogServe({
 
   function stateForTest() { return { inFlight, failures, openUntilMs }; }
 
-  return { plan, start, finish, besideError, canGuide, stateForTest };
+  return { plan, start, finish, besideError, canGuide, storeEnabled, stateForTest };
 }
 
 let defaultServe = null;
@@ -980,12 +998,12 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
  *           isSynthetic?: () => boolean, queryWithheld?: () => boolean }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
   const door = dialect === "ucp" ? "ucp" : "mcp";
-  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld });
+  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, getHostedReader });
   const identity = {
     dialect: door,
     agentId: () => servedAgentIdOf(invokeContext?.()),
@@ -1033,6 +1051,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
       if (p.hostedAgentId && p.market === "US" && typeof toolArgs?.market === "string" &&
           /^us$/i.test(toolArgs.market) && !options.deferDedupe && step.canGuide?.(identity, { accuracy: true, expectedId: p.agentId })) {
         options.accuracyIdentity = identity;
+        options.storeRead = step.storeEnabled?.();
       }
       const pending = step.start(p);
       let value;

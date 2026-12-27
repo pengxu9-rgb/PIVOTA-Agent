@@ -34836,6 +34836,13 @@ async function globalCatalogServeSearch(args) {
   }
   return globalCatalogServeClient.search(args);
 }
+let hostedCatalogReader;
+function getHostedReader() {
+  if (!syntheticLiveReadsAllowed()) return null;
+  return hostedCatalogReader ||= require('./services/hostedCatalogReader').createHostedCatalogReader({
+    ucpClient: getUcpLiveShared().ucpClient, hostGate: priceHostGate,
+  });
+}
 function globalCatalogServeOptions(dialect) {
   return {
     dialect,
@@ -34843,6 +34850,7 @@ function globalCatalogServeOptions(dialect) {
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,
     search: globalCatalogServeSearch,
+    getHostedReader,
     queryWithheld: () => shopifyQueriesWithheld(),
   };
 }
