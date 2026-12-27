@@ -66,7 +66,8 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   const level = relevanceForRead(text, row, shown, matched);
   const tie = !level && readEvidence(text, row.title);
   if (level || tie) {
-    const mark = Object.freeze({ index, level, tie, title: row.title, brand: row.brand, host: row.merchant_domain,
+    const mark = Object.freeze({ index, level, tie, stocked: listedInStock(shown),
+      title: row.title, brand: row.brand, host: row.merchant_domain,
       id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
     if (level) row[transaction] = mark;
     else readTies.set(row, mark);
@@ -134,16 +135,26 @@ function readEvidence(text, title) {
   return /^[\p{sc=Hangul}\p{sc=Han}\p{scx=Hiragana}\p{scx=Katakana} ]+$/u.test(text) ? "same" : null;
 }
 
+function listedInStock(option) {
+  const price = option.catalog_list_price;
+  return option.catalog_available === true && price?.currency === "USD" &&
+    Number.isSafeInteger(price.amount_minor) && price.amount_minor > 0;
+}
+
 export function canDiversifyRead(row, replaced) {
-  const mark = readTies.get(row), prior = readTies.get(replaced);
+  const mark = row?.[transaction] ?? readTies.get(row);
   const next = mark && candidate(row, mark);
-  if (!next) return false;
+  if (!next || !mark.stocked || !listedInStock(next.option)) return false;
+  // A catalog observation can justify spending a check, never a stock
+  // claim. Preserve a proven option over an unbound listing and do not
+  // trade an exact name for word overlap or a weaker seller tie.
+  if (provenId(replaced) && !provenId(row)) return false;
+  const level = transactionPriority(replaced);
+  if (next.level || level) return next.level === 2 || next.level === level;
+  const prior = readTies.get(replaced);
   if (mark.tie === "spec" && prior?.tie !== "spec") return true;
   const current = prior && candidate(replaced, prior);
   if (!current || provenId(replaced)) return false;
-  // Do not lose a positive catalog observation to a missing one.
-  if (current.option.catalog_available === true && next.option.catalog_available !== true) return false;
-  if (current.option.catalog_list_price?.amount_minor > 0 && !(next.option.catalog_list_price?.amount_minor > 0)) return false;
   if (prior.tie === "conflict" && mark.tie === "model") return true;
   return mark.tie === "same" && prior.tie === "same" &&
     mark.title === prior.title && mark.brand === prior.brand && mark.label === prior.label;
@@ -269,9 +280,7 @@ function shopifyScore(query, base, row) {
     return check.in_stock === true && check.currency === "USD" && Number.isSafeInteger(check.amount_minor) &&
       check.amount_minor > 0 && Date.parse(check.checked_at) >= Date.parse(row.observed_at) ? 3 : 0;
   }
-  const price = option.catalog_list_price;
-  return option.catalog_available === true && price?.currency === "USD" &&
-    Number.isSafeInteger(price.amount_minor) && price.amount_minor > 0 ? 2 : 1;
+  return listedInStock(option) ? 2 : 1;
 }
 
 function best(query, rows, shopify) {

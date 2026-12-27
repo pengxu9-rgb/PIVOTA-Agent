@@ -5,6 +5,7 @@ import { optionReads, provenId, readableOptions } from "./catalogOptionProof.js"
 import { pageKeyOf } from "./recallBroker.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import publicUrl from "../../src/services/publicUrlFetch.js";
+import storefront from "../../src/services/storefrontProductPage.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
 import seedLane from "../../src/services/externalSeedLane.js";
 
@@ -152,11 +153,12 @@ export function shortlistTargetCount(item, market, limit) {
   const currency = marketCurrencyOf(market);
   if (!currency) return 0;
   const targets = targetsFor({ item, result: item }, currency, Math.min(limit, MAX_CARDS_PER_READ));
-  // Mirror the hosted reader's path check after normalizing each card.
-  // If any sibling cannot be read, the group cannot spend a slot.
+  // Mirror the hosted reader's local checks. One known-gone page would
+  // cause it to reject the whole merchant batch, even unrelated products.
   for (const { card } of targets) {
     const path = new URL(card.destination_url).pathname;
-    if (!/^\/products\/[^/]+$/.test(path) || /\.(js|json)$/i.test(path)) return 0;
+    if (!/^\/products\/[^/]+$/.test(path) || /\.(js|json)$/i.test(path) ||
+        storefront.knownGone(card.destination_url + ".json")) return 0;
   }
   return targets.length;
 }

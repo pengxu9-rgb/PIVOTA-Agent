@@ -43,17 +43,18 @@ function readQueue(items, priority, limit, readTie) {
     counts.set(row.host, count + 1);
     remaining -= row.size;
   }
-  // With three slots there can be at most one repeated store. Consider
-  // all selected sellers, including those represented at another level.
-  // Swap only equally supported single reads. Keep the first match and
-  // never split an unbound group or promote an unsupported listing.
-  if (priority && counts.size < selected.length) {
-    for (const other of queue) {
-      if (other.size !== 1 || counts.has(other.host)) continue;
-      const index = selected.findLastIndex((row, i) => i > 0 && row.level === other.level &&
-        row.size === 1 && counts.get(row.host) === 2 && (row.level || readTie?.(other.item, row.item)));
-      if (index < 0) continue;
-      selected.splice(index, 1);
+  // At most one store repeats within three slots. Protect the first read
+  // and sibling groups. Retain the stronger repeat, breaking ties by
+  // supplier order. Try the strongest eligible alternative first.
+  if (priority && readTie && counts.size < selected.length) {
+    const repeats = selected.slice(1).reverse().filter(row => row.size === 1 && counts.get(row.host) === 2)
+      .sort((a, b) => a.level - b.level);
+    const alternatives = queue.filter(row => row.size === 1 && !counts.has(row.host))
+      .sort((a, b) => b.level - a.level);
+    for (const other of alternatives) {
+      const replaced = repeats.find(row => readTie(other.item, row.item));
+      if (!replaced) continue;
+      selected.splice(selected.indexOf(replaced), 1);
       selected.push(other);
       break;
     }
