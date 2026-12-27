@@ -779,10 +779,9 @@ export function createGlobalCatalogServe({
     return ids.has(id) ? { id } : null;
   }
 
-  function canOfferTranslation(value) {
+  function guidanceAllowed(value) {
     const m = value.metadata;
-    return value.success === true && value.status === "success" &&
-      primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
+    return primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
       !value.empty_reason && !value.safety && !value.retriable && !value.degraded &&
       !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.fallback_triggered;
   }
@@ -933,11 +932,11 @@ export function createGlobalCatalogServe({
       merged ??= withCatalogItems(value, items, beside);
       // A cached tools/list may lack host guidance. Offer a buyer-led translation
       // on a clean US page only. Never start a second search or edit a cache hit.
-      if (merged.listed && options?.accuracyIdentity &&
+      if (merged.listed && options?.accuracyIdentity && guidanceAllowed(value) &&
           canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
         const incomplete = Boolean(r.products?.[incompleteCatalog]);
         const offer = !incomplete && !p.narrowedBy && p.choiceQuery === p.query &&
-          canOfferTranslation(value);
+          value.success === true && value.status === "success";
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer);

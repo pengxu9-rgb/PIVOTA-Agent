@@ -46,9 +46,11 @@ function priceAndStock(option) {
 export function accuracyNote(items, incomplete, original, offerTranslation) {
   const check = [];
   items.forEach((row, index) => {
-    const target = row.matched_shopify_variant_id ?? row.observed_shopify_variant_id;
+    // One visible option may conflict with its title. An observed ID alone
+    // cannot confirm the requested variant, even when priced and in stock.
+    const target = row.matched_shopify_variant_id;
     const options = row.catalog_variants || [];
-    const bound = target ? options.filter(v => v.shopify_variant_id === target) : options;
+    const bound = target ? options.filter(v => v.shopify_variant_id === target) : [];
     if (row.requested_option_confirmed === false || row.variant_coverage === "unknown" ||
         bound.length !== 1 || !priceAndStock(bound[0])) check.push(index + 1);
   });

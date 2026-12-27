@@ -40,7 +40,7 @@ test('filter and deduplicate before guidance, never lift a conflicting option on
   const note = out.shopify_catalog_note;
   assert.match(note, /Some Shopify data is incomplete/);
   assert.match(note, /exact match/);
-  assert.match(note, /Shopify rows [0-9, ]*3 \(counting/);
+  assert.match(note, /Shopify rows 1, 2, 3 \(counting/);
   assert.ok(note.endsWith(door.HOW_TO_BUY));
   assert.deepEqual(out.shopify_catalog_results.map(row => row.title), rows.map(row => row.title));
   assert.deepEqual(out.shopify_catalog_results[1].catalog_variants.map(v => v.title), ['White']);
@@ -52,19 +52,21 @@ test('filter and deduplicate before guidance, never lift a conflicting option on
 });
 
 test('a USD price on one option and availability on another cannot qualify together', () => {
-  const priced = { catalog_list_price: { currency: 'USD', amount_minor: 800 }, catalog_available: true };
-  const group = (...catalog_variants) => ({ catalog_variants });
+  const priced = { shopify_variant_id: 'target', catalog_list_price: { currency: 'USD', amount_minor: 800 }, catalog_available: true };
+  const group = (...catalog_variants) => ({ matched_shopify_variant_id: 'target', catalog_variants });
   const note = accuracy.accuracyNote([
     group({ ...priced, catalog_available: false }, { catalog_available: true }),
     group(priced), group({ ...priced, catalog_list_price: { currency: 'SGD', amount_minor: 1100 } }),
     group({ ...priced, catalog_list_price: { currency: 'USD', amount_minor: 0 } }),
     { ...group(priced), requested_option_confirmed: false }, { ...group(priced), variant_coverage: 'unknown' },
-    { matched_shopify_variant_id: 'red', ...group(
+    { ...group(
       { ...priced, shopify_variant_id: 'red', catalog_available: false },
-      { ...priced, shopify_variant_id: 'blue' }) },
+      { ...priced, shopify_variant_id: 'blue' }), matched_shopify_variant_id: 'red' },
     group(priced, priced),
+    { catalog_variants: [priced], observed_shopify_variant_id: 'target' },
+    { catalog_variants: [priced] },
   ], false, 'Original.');
-  assert.match(note, /1, 3, 4, 5, 6, 7, 8 \(/);
+  assert.match(note, /1, 3, 4, 5, 6, 7, 8, 9, 10 \(/);
   assert.doesNotMatch(note, /incomplete/);
   assert.ok(note.endsWith('Original.'));
 });
@@ -140,14 +142,30 @@ test('static hosts can offer one buyer-approved translation on a complete miss w
 
 test('a failed or incomplete primary never invites a translated retry, even beside useful rows', async () => {
   const full = Object.freeze({ success: true, status: 'success', products: Object.freeze([]) });
-  for (const fields of [{ incomplete: true }, { partial: true }, { success: false }, { ok: false },
+  for (const fields of [{ degraded: true }, { code: 'BEAUTY_PRIMARY_RECALL_FAILED' },
+    { code: 'CATALOG_RECALL_FAILED' }, { incomplete: true }, { partial: true }, { success: false }, { ok: false },
     { status: 'failed' }, { status: 'error' }, { isError: true }, { primary_recall_degraded: true }]) {
     for (const extra of [fields, { metadata: fields }, ...['search_decision', 'route_health', 'proxy_search_fallback']
       .map(key => ({ metadata: { [key]: fields } }))]) {
       const page = Object.freeze({ ...full, ...extra });
       assert.equal(await fixture({ result: [], primary: () => page }).ask(), page);
       const answer = await fixture({ primary: () => page }).ask();
-      assert.doesNotMatch(answer.shopify_catalog_note || '', /English translation/);
+      assert.doesNotMatch(answer.shopify_catalog_note || '', /exact match|English translation/);
     }
+  }
+});
+
+test('never layer ranking or purchase guidance over restrictions, safety decisions or clarification', async () => {
+  for (const fields of [
+    { safety: { risk_level: 'high', contraindications_blocked: ['fixture'] } },
+    { metadata: { search_decision: { decision_locked: true } } },
+    { clarification: 'Ask the buyer' }, { metadata: { search_decision: { clarify_triggered: true } } },
+    { metadata: { rows_withheld: true } }, { metadata: { serving_currency_guard: { dropped_count: 1 } } },
+  ]) {
+    const primary = () => ({ ...fields, status: 'success', success: true, products: [] });
+    const actual = await fixture({ primary }).ask();
+    const old = await fixture({ primary, config: { [flag]: '' } }).ask();
+    assert.equal(actual.shopify_catalog_note, old.shopify_catalog_note);
+    assert.doesNotMatch(actual.shopify_catalog_note || '', /exact match|English translation|Shopify rows/);
   }
 });
