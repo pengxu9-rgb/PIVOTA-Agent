@@ -1,6 +1,6 @@
 'use strict';
 
-// Only the two purchase-link operations use these details. Never forward an exception,
+// Only product reads and purchase-link operations use these details. Never forward an exception,
 // page content, caller data, or an arbitrary explanation from a merchant.
 const LIMIT = 'store_check_rate_limited';
 const VERIFICATION_MESSAGES = Object.freeze({
@@ -69,8 +69,13 @@ function previewGuidance(guidance) {
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const validDelay = n => Number.isSafeInteger(n) && n >= 1 && n <= 86400;
-const verificationMessage = reason => typeof reason === 'string' && Object.hasOwn(VERIFICATION_MESSAGES, reason)
-  ? VERIFICATION_MESSAGES[reason] : null;
+function verificationMessage(reason, productRead = false) {
+  if (productRead === true && reason === 'store_access_denied') {
+    return 'The store declined product verification. Look for the same item at another seller and verify its price and stock.';
+  }
+  return typeof reason === 'string' && Object.hasOwn(VERIFICATION_MESSAGES, reason)
+    ? VERIFICATION_MESSAGES[reason] : null;
+}
 
 // Direct route JSON or the app's ErrorHandlerMiddleware envelope. If both detail copies
 // are present, they must agree. The reason for a 409 is checked by canonicalBackendReasonCode.
@@ -85,9 +90,9 @@ function field(body, name, reason) {
   return sources[0][name];
 }
 
-function readVerificationReason(body) {
+function readVerificationReason(body, productRead = false) {
   const reason = field(body, 'verification_reason', 'row_variant_unverified');
-  return verificationMessage(reason) ? reason : null;
+  return verificationMessage(reason, productRead) ? reason : null;
 }
 
 // A generic proxy 429 or agent_daily_limit_reached is never this refusal. A malformed

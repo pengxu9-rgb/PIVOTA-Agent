@@ -70,7 +70,7 @@ export async function readStorefrontProduct(args, client) {
     }
     if (result.code === "row_variant_unverified") {
       const reason = result.verification_reason;
-      const message = refusals.verificationMessage(reason);
+      const message = refusals.verificationMessage(reason, true);
       // Its number may be outdated: naming none lists the options.
       const again = id && (!reason || reason === "variant_mismatch")
         ? "To see the options the store sells now, call this tool again without variant_id (and without ?variant= in the link)." : "";

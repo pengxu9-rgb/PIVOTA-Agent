@@ -446,7 +446,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // Why the store's live read proved nothing (a fixed list of our own codes), for a link and a catalog item alike.
       if (reason === 'row_variant_unverified') {
-        const verification = readVerificationReason(parsed);
+        const verification = readVerificationReason(parsed, prepare && body.purpose === 'product_read');
         if (verification) refused.verification_reason = verification;
       }
       // The shop answered and named its own main address on the link's site (backend: shopify_link_evidence.py AtAnotherAddress).

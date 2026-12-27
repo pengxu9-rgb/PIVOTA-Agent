@@ -56,7 +56,7 @@ function projectTools(tools) {
 const sources = new Set(['structured_page', 'rendered_page', 'ucp', 'woocommerce', 'shopify']);
 const reasons = new Set(['link_invalid_url', 'link_unsupported_path', 'link_unknown_parameter',
   'link_market_conflict', 'link_variant_conflict', 'seller_identity_unverified', 'store_timeout',
-  'store_response_invalid', 'store_response_too_large', 'store_response_stale', 'product_metadata_invalid',
+  'store_access_denied', 'store_response_invalid', 'store_response_too_large', 'store_response_stale', 'product_metadata_invalid',
   'product_ambiguous', 'product_url_mismatch', 'variant_mismatch', 'out_of_stock', 'price_unverified']);
 const price = v => Number.isSafeInteger(v) && v > 0 && v <= 9999999999;
 

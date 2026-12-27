@@ -139,10 +139,13 @@ test('invalid observations and ambiguous content fail closed without reflecting 
 });
 
 test('only known refusal reasons and bounded store retry delays survive', () => {
-  for (const reason of ['variant_mismatch', 'seller_identity_unverified', unsafe, undefined]) {
+  for (const reason of ['variant_mismatch', 'seller_identity_unverified', 'store_response_invalid', 'store_access_denied', unsafe, undefined]) {
     const output = project({ readable: false, ...readiness, message: unsafe, reason });
     assert.deepEqual(output.structuredContent, { readable: false, ...readiness,
       reason: reason && reason !== unsafe ? reason : 'unverified' });
+  }
+  for (const reason of ['store_access_denied ', 'checkout_disabled', 'payment_method_unsupported']) {
+    assert.equal(project({ readable: false, ...readiness, reason }).structuredContent.reason, 'unverified');
   }
   for (const retry_after_seconds of [60, 86400, 0, 86401, 1.5, '30']) {
     const error = { code: 'STORE_CHECK_RATE_LIMITED', message: unsafe, recovery: unsafe,

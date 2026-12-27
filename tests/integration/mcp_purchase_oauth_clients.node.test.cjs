@@ -261,6 +261,7 @@ test('malformed, authorization and ambiguous failures stay MCP errors, including
     [429, { status: 'error', error: { code: 'RATE_LIMIT_EXCEEDED', message: limit.error, details: limit },
       detail: { ...limit, retry_after_seconds: 4 } }],
     [503, limit], [403, invalid], [409, { error: 'seller_excluded' }],
+    [409, { ...invalid, verification_reason: 'store_access_denied' }],
     [409, { ...invalid, verification_reason: 'private-debug-value' }],
     [409, { status: 'error', error: { code: 'CONFLICT', message: invalid.error, details: invalid },
       detail: { ...invalid, verification_reason: 'checkout_disabled' } }],
@@ -2501,6 +2502,34 @@ test('Gemini review enforces the verified caller budget across fresh tokens and 
   assert.deepEqual(quota.requests, [{ agent: geminiReviewAgent, rpm: 1, concurrency: 1 }]);
   assert.deepEqual(quota.releases, [1]);
   assert.equal(calls.length, 1);
+});
+
+test('Gemini review preserves a store denial only for a verified product read refusal', async t => {
+  const { headers } = await geminiReviewSetup(t);
+  const detail = { error: 'row_variant_unverified', verification_reason: 'store_access_denied',
+    message: 'private-debug-value', next_action: 'start_purchase' };
+  const envelope = { status: 'error', error: { code: 'CONFLICT', message: detail.error, details: detail }, detail };
+  for (const [body, reason] of [
+    [detail, 'store_access_denied'], [envelope, 'store_access_denied'],
+    [{ ...detail, verification_reason: 'store_response_invalid' }, 'store_response_invalid'],
+    [{ ...detail, verification_reason: 'private-debug-value' }, 'unverified'],
+    [{ ...envelope, detail: { ...detail, verification_reason: 'store_timeout' } }, 'unverified'],
+  ]) {
+    refusal = { productRead: true, status: 409, body };
+    const n = calls.length;
+    const read = await isolatedRpc(headers, reviewRead, { ...readOne, variant_id: item.variant_id }, geminiPath);
+    checkReviewResponse(read, headers);
+    assert.deepEqual(read.body.result.structuredContent, {
+      readable: false, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked', reason,
+    });
+    assert.equal(calls.length, n + 1);
+    checkReviewPost(calls[n], headers, item.variant_id);
+  }
+  refusal = { productRead: true, status: 403, body: detail };
+  const denied = await isolatedRpc(headers, reviewRead, readOne, geminiPath);
+  checkReviewResponse(denied, headers);
+  assert.equal(denied.body.result.isError, true);
+  assert.doesNotMatch(denied.text, /store_access_denied|private-debug-value/);
 });
 
 test('Gemini review reads fail closed without retrying a seller alias or falling back to checkout', async t => {
