@@ -1,0 +1,23 @@
+# Korean retrieval and cross-source comparison
+
+This extension of [the hosted accuracy trial](hosted-search-accuracy.md) uses the multilingual assistant that already sees the buyer's request. The gateway sends the submitted search to the existing sources. It does not run a translator, infer the destination from Korean text, request a second query field or initiate a second lookup.
+
+## One search for a Korean shopper in the US
+
+With `SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN=1`, a fresh tools/list adds guidance directly to the existing query property. For a known US destination the host should render a clear Korean product description as one English search phrase. Keep the model and the requested item type, such as the distinction between a product and its replacement part. Preserve the material, color, quantity, units, dimension roles and exclusions. Keep buyer filters in their fields and respond in Korean. Ask the buyer about ambiguity before searching.
+
+A client with a cached schema can still submit Hangul. The existing search runs once. On a successful ordinary page with Shopify results, the host can ask the buyer before trying an English search if no suitable result exists. A partial Shopify page keeps its warning. An incomplete primary, a withheld query, a blocked search or a failed provider does not qualify. There is no automatic retry. The host knows whether a translation has already been tried. The gateway keeps no cross-call state. A host that ignores field descriptions can miss the first-call benefit.
+
+## Comparing final results
+
+The separate `SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK=1` switch adds a position to inspect when a visible product has a fully matching normalized name, including its brand or a proven option where applicable. The comparison preserves the order of words, models, suffixes and quantities. It abstains on uncertain variants or unsupported option values. It runs after primary filtering, deduplication and [store observations](hosted-catalog-store-check.md). On equal name evidence it prefers a freshly checked option in stock over a priced, available snapshot and then over a listing without both signals. Tied sources may each supply one candidate.
+
+Before the adapter discards provider fields, the comparison checks the product and each variant for conflicting stock or option evidence. A declared option axis must agree with the returned variants in both directions. Missing sibling coverage, unsupported selections and contradictory availability suppress the suggestion. The listing stays visible. Evidence is scoped to the observed product in memory.
+
+No ranking position selects an option, guarantees a match or authorizes checkout. This comparison is deliberately narrow. A longer seller title or a synonym can still be more relevant. The assistant must compare both lists against the buyer's original intent. Both lists, their ordering, URLs, attribution and purchase steps remain intact. No federation or access to a separate ranked endpoint is granted.
+
+## Isolation and verification
+
+Both settings are optional, default off and refused by sandbox startup. Guidance needs the existing single active accuracy tester. Response guidance requires the explicit US first page and the existing authorization and privacy checks. Filtered or ambiguous pages skip the new response advice. Both switches also activate a privacy check for Korean personal and credential field labels on the hosted Shopify path before supplier dispatch. It checks the full bounded input before query truncation. No log or instruction contains such fields. Removing a switch stops its new guidance. Hosts can retain descriptions until tool discovery refreshes.
+
+Run `node --test tests/hosted_korean*.node.test.cjs tests/hosted_cross_source_rank.node.test.cjs tests/hosted_rank_adapter.node.test.cjs tests/hosted_catalog_reader.node.test.cjs` with local loopback available. The signed fixture verifies discovery and search, account isolation and revocation. The ranking fixtures check hidden option conflicts, partial data, store disagreements and final positions. Account QA of English renderings measures retrieval for those particular inputs. It does not establish that any client has adopted the new hints.

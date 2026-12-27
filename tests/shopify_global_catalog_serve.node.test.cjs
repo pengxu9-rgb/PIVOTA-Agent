@@ -732,22 +732,53 @@ test('guard: no catalog item, from the real client through the real view, carrie
 test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
+  // Audit the typed validation error and both leaf modules separately.
+  assert.deepEqual(specs.filter(s => s === './toolValidationError.js'), ['./toolValidationError.js']);
+  specs.splice(specs.indexOf('./toolValidationError.js'), 1);
+  const validation = fs.readFileSync(path.join(ROOT, 'mcp-server/src/toolValidationError.js'), 'utf8');
+  const leaves = ['../../src/services/marketNotSupported.js', '../../src/services/storefrontRefusal.js'];
+  assert.deepEqual([...validation.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), leaves);
+  const deps = leaves.map(s => fs.readFileSync(path.join(ROOT, 'mcp-server/src', s), 'utf8')).join('\n');
+  assert.doesNotMatch(deps, /\b(?:require\(|import\s|import\()/);
+  assert.doesNotMatch(validation + deps, /\b(?:node:|fetch\(|axios|query\(|writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex)/i);
   // The shared marked-price parser prevents budgeted requests from leaving
   // for a query-only source. Pin its imports and audit it for sinks too.
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
-    '../../src/services/catalogSearchQuery.js', './catalogOptionProof.js', './catalogPrimaryDecision.js', './ucpCheckoutEscalation.js',
+    '../../src/findProductsMulti/queryLengthLimit.js', '../../src/services/catalogSearchQuery.js', '../../src/services/sgMalayQuery.js',
+    './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedCatalogRelevance.js', './hostedCrossSourceRank.js', './hostedPrimaryModel.js', './hostedSearchAccuracy.js', './hostedStoreCheck.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
-  const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js']
+  const comparison = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCatalogRelevance.js'), 'utf8');
+  assert.match(comparison, /^import subject from "\.\.\/\.\.\/src\/services\/catalogSubject\.js";/m);
+  assert.doesNotMatch(comparison.replace(/^import subject .+$/m, '') + fs.readFileSync(path.join(ROOT, 'src/services/catalogSubject.js'), 'utf8'),
+    /\b(?:require\(|import\s|import\()/);
+  const store = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedStoreCheck.js'), 'utf8');
+  assert.deepEqual([...store.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]), ['./catalogOptionProof.js', './recallLive.js']);
+  assert.doesNotMatch(store, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
+  const guidance = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedSearchAccuracy.js'), 'utf8');
+  const rank = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCrossSourceRank.js'), 'utf8');
+  assert.deepEqual([...rank.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]).sort(),
+    ['../../src/services/catalogDiscovery.js', '../../src/services/ucpLiveOfferRead.js', './catalogOptionProof.js']);
+  assert.doesNotMatch(rank, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
+  const guard = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedPrimaryModel.js'), 'utf8');
+  assert.match(guard, /^import discovery from "\.\.\/\.\.\/src\/services\/catalogDiscovery\.js";/);
+  assert.doesNotMatch(guard.slice(guard.indexOf('\n')), /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
+  assert.doesNotMatch(guidance, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
+  const named = ['safety-kernel/src/errors.js', 'mcp-server/src/catalogPrimaryDecision.js', 'mcp-server/src/ucpResponseShaper.js',
+    'mcp-server/src/hostedCatalogRelevance.js', 'src/services/catalogSubject.js']
     .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   assert.equal(/\b(?:node:|fetch\(|axios|query\()/.test(named), false);
   const intent = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/intent.js'), 'utf8');
+  const malay = fs.readFileSync(path.join(ROOT, 'src/services/sgMalayQuery.js'), 'utf8');
+  const cap = fs.readFileSync(path.join(ROOT, 'src/findProductsMulti/queryLengthLimit.js'), 'utf8');
+  assert.doesNotMatch(malay, /\bprocess\./);
+  assert.doesNotMatch(malay + cap, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|writeFile|appendFile|localStorage)/);
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
   const proof = fs.readFileSync(path.join(ROOT, 'mcp-server/src/catalogOptionProof.js'), 'utf8');
   const matcher = fs.readFileSync(path.join(ROOT, 'src/services/catalogOptionEvidence.js'), 'utf8');
   assert.match(proof, /^import evidence from "\.\.\/\.\.\/src\/services\/catalogOptionEvidence\.js";/);
   assert.doesNotMatch(proof.slice(proof.indexOf('\n')) + matcher, /\b(?:require\(|import\s|import\()/);
-  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named), false);
+  assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named + guidance), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);
   for (const v of Object.values(serve.stateForTest())) assert.equal(typeof v, 'number');
@@ -772,7 +803,7 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   // The agent comes from the invoke auth context the door built after verifying the key.
   const opts = src.slice(src.indexOf('function globalCatalogServeOptions('), src.indexOf('function globalCatalogServeOptions(') + 600);
   assert.match(opts, /invokeContext: getCatalogInvokeContext,/);
-  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId \};\s*\}/);
+  assert.match(src, /function getCatalogInvokeContext\(\) \{\s*const context = getInvokeAuthContext\(\);\s*if \(context\?\.auth_mode !== 'mcp_oauth'\) return context;\s*return \{ \.\.\.context, hostedAgentId: mcpPurchaseIdentity\.catalogAgentId,\s*activeCatalogTesterId: \(\) => \(process\.env\.SHOPIFY_GLOBAL_CATALOG_LANE \|\| 'off'\)\.trim\(\)\.toLowerCase\(\) === 'off'\s*\? mcpPurchaseIdentity\.activeCatalogTesterId\(\) : null \};\s*\}/);
   assert.match(opts, /isSynthetic: isSyntheticCall,/);
   // Only the server imports the view; the /commerce/mcp host connector does not know it.
   for (const rel of ['mcp-server/src/hostCatalog.js', 'mcp-server/src/hostShopifyCatalogClient.js', 'mcp-server/src/hostShopifyOffers.js',

@@ -1,9 +1,20 @@
-import { UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
+import { ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
 import { describeToolError, describeToolErrorReason, noteToolCall, resultCountOf, toolErrorFieldsOf } from "./toolCallOutcome.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import sandbox from "../../src/config/sandbox.js";
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+
+// Presentation only. A primary recall failure can have several causes, including a partial seed
+// timeout. Do not label every 503 a timeout or turn it into an empty product page.
+function hostedSearchFailure(name, error, eligible) {
+  if (name !== "search_catalog" || typeof eligible !== "function") return null;
+  try {
+    if (error?.code !== "MERCHANT_UNAVAILABLE" || error.retriable !== true || eligible(error) !== true) return null;
+    return Object.assign(new ToolValidationError("The catalog could not retrieve products. Try again after a short delay.",
+      "CATALOG_RECALL_FAILED"), { retriable: true });
+  } catch { return null; }
+}
 
 /**
  * Framework-neutral remote MCP JSON-RPC adapter over the canonical commerce surface.
@@ -16,6 +27,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
  * @param {{ tools:Array, callTool:Function }} surface
  * @param {{
  *   authenticate?: (req:object)=>Promise<any>|any,
+ *   isHostedRecallFailure?: (error:unknown)=>boolean,
  *   resolveSessionContext?: (req:object, authResult:any)=>Promise<object>|object,
  *   allowUnauthenticated?: boolean,
  *   serverInfo?: { name?:string, version?:string },
@@ -25,6 +37,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 export function createRemoteMcpAdapter(surface, opts = {}) {
   const {
     authenticate,
+    isHostedRecallFailure,
     resolveSessionContext,
     allowUnauthenticated = false,
     serverInfo = { name: "pivota-commerce-mcp", version: "0.1.0" },
@@ -101,12 +114,14 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value, params.name) }));
           return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
         } catch (error) {
-          const formatted = toToolError(error);
+          const recall = hostedSearchFailure(params.name, error, isHostedRecallFailure);
+          const reported = recall || error;
+          const formatted = toToolError(reported);
           // Preserve typed catalog failures through hosts that otherwise
           // infer an invalid argument from a text-only tool error. Mirror only
           // the existing curated wire error, including its user-facing guidance.
           const fields = toolErrorFieldsOf(formatted);
-          if (params.name === "search_catalog" && discovery.generalCatalogEnabled() &&
+          if (params.name === "search_catalog" && (recall || discovery.generalCatalogEnabled()) &&
               ["CATALOG_SEARCH_TIMEOUT", "CATALOG_BUSY", "CATALOG_INCOMPLETE", "CATALOG_RECALL_FAILED", "CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE"].includes(fields.error_code)
               && typeof fields.error_retriable === "boolean") {
             formatted.structuredContent = {
@@ -118,8 +133,8 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           noteToolCall(observe, () => ({
             tool_registered: !(error instanceof UnknownToolError),
             ...fields,
-            ...describeToolError(error),
-            ...describeToolErrorReason(error),
+            ...describeToolError(reported),
+            ...describeToolErrorReason(reported),
           }));
           return ok(id, result);
         }
