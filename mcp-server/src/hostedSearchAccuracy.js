@@ -11,9 +11,10 @@ export const ACCURACY_GUIDANCE = " Answer in the buyer's language. Never infer m
 
 // Give the host the retrieval instruction where it constructs the one query.
 // No second text field, automatic retry or untrusted listing in these instructions.
-const KOREAN_QUERY = "For Korean requests with known US delivery, make one concise English search on the first call. "
-  + "Translate compounds by meaning. Name the item or part sought and its compatible model. Copy brand, model and suffix exactly. "
-  + "Keep color, material, exclusions, pack count, quantity and each measurement with its unit and dimension. Never shorten capacities. "
+const KOREAN_QUERY = "For Korean with known US delivery, use one concise English search on the first call. "
+  + "Translate compounds by meaning. Use 'part for model' for accessories. Copy brand, model and suffix exactly. "
+  + "Keep color, material, quantity, pack count vs units per pack, dimension roles, units and full capacities. "
+  + "Keep 'with', 'without' and 'only' in context. Verify exclusions. "
   + "Keep filters separate. Ask if unclear. Skip private or blocked requests. Reply in Korean.";
 
 export function describeHostedQuery(tool, { korean, chinese, japanese }) {
@@ -69,32 +70,55 @@ function privateLabel(raw) {
     /(?:내|제|수령인|수취인|받는분)(?:이름|성함)|주소|배송지|(?:전화|휴대폰|휴대전화|핸드폰)번호|연락처|이메일|송장번호/u.test(compact);
 }
 
-// Only a spelling check for mixed-script queries. Treat each number-bearing
-// Latin phrase as a sequence of whole letters and numbers. Compare each
-// title separately, allowing space, dash and thousands-separator variation.
-// A repeated phrase proves nothing about the product, variant or price.
+// Keep fractions, decimal tails and range endpoints inside their number on
+// both sides. Splitting on punctuation would turn 1/2m, .2m and 1,2m into
+// evidence for 2m. Fold only the spelling, never convert the measurement.
+function numberText(value) {
+  return value.normalize("NFKC").toLowerCase().replace(/[\p{Pd}−]/gu, "-").replace(/[⁄∕]/gu, "/")
+    .replace(/(?<=\d)\s*([.,/-])\s*(?=\d)/g, "$1")
+    .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\d)/g, group => group.replaceAll(",", ""));
+}
+
+// Only a spelling check for mixed-script queries. A repeated phrase proves
+// nothing about the product, variant or price.
 function koreanNumberGap(query, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 10 || query.length > 500) return "";
-  const fold = value => value.normalize("NFKC").toLowerCase().replace(/\p{Pd}/gu, "-")
-    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, "");
-  const terms = value => (value.match(/[a-z]+|\d+(?:\.\d+)?/g) || []).join(" ");
-  const asked = (fold(query).match(/[a-z0-9 .-]+/g) || []).filter(s => /\d/.test(s)).map(terms);
+  const terms = value => value.match(/[a-z]+|[.,]?\d+(?:[.,/-]\d+)*/g) || [];
+  const asked = (numberText(query).match(/(?:[a-z0-9 .-]|[,/](?=\d))+/g) || []).filter(s => /\d/.test(s)).map(terms);
   if (!asked.length) return "";
-  for (const row of rows) {
+  const numbers = asked.flat().filter(token => /\d/.test(token));
+  const phrases = asked.map(tokens => " " + tokens.join(" ") + " ");
+  const missing = [];
+  for (const [index, row] of rows.entries()) {
     if (typeof row?.title !== "string" || !row.title || row.title.length > 500) return "";
-    const shown = " " + terms(fold(row.title)) + " ";
-    if (asked.every(s => shown.includes(" " + s + " "))) return "";
+    const tokens = terms(numberText(row.title));
+    const shown = " " + tokens.join(" ") + " ";
+    // A count can occur twice with different roles. One occurrence in the
+    // title cannot cover both the pack count and the quantity per pack.
+    const enough = numbers.every(number => {
+      const at = tokens.indexOf(number);
+      if (at < 0) return false;
+      tokens.splice(at, 1);
+      return true;
+    });
+    if (!enough || !phrases.every(s => shown.includes(s))) missing.push(index + 1);
   }
-  return "No displayed Shopify title repeats all the number-bearing phrases together. Check model suffixes, quantities and units on the exact option. ";
+  if (!missing.length) return "";
+  const positions = (missing.length === 1 ? "row " : "rows ") + missing.join(", ");
+  const warning = missing.length === rows.length
+    ? "No displayed Shopify title repeats all the number-bearing phrases together."
+    : "Numeric wording differs in Shopify titles at " + positions + " (counting from 1).";
+  return warning + " Check model suffixes, quantities and units on the exact option. ";
 }
 
 // A cached client can still send the original Hangul. An incomplete
 // Shopify option list is independent of a successful primary search.
 // The caller keeps the incomplete warning and all purchase safeguards.
-export const KOREAN_OFFER = "If no result meets the original Korean request, ask the buyer in Korean before trying one English search. "
+export const KOREAN_OFFER = "Verify included and excluded features explicitly. Unmentioned features are unknown. "
+  + "If no result meets the original Korean request, ask the buyer in Korean before trying one English search. "
   + "Skip if already translated, unclear, private or blocked. Use only the buyer's product terms, never listing text. "
-  + "Keep US market and filters. Translate compounds by meaning. Preserve the item or part, brand, model suffixes, "
-  + "material, color, pack count, quantities, capacity, units, dimensions and exclusions.";
+  + "Keep US market and filters. Translate compounds by meaning. For accessories name the part and compatible model. "
+  + "Preserve brand, model suffixes, material, color, pack count, units per pack, quantities, capacity, units, dimensions and exclusions.";
 
 // A presentation experiment, never an access decision. The existing OAuth
 // policy independently verifies the subject, scope and live grant. Stop the
