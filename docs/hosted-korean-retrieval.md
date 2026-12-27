@@ -6,7 +6,11 @@ This extension of [the hosted accuracy trial](hosted-search-accuracy.md) uses th
 
 With `SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN=1`, a fresh tools/list adds guidance directly to the existing query property. For a known US destination the host should render a clear Korean product description as one English search phrase. Keep the model and the requested item type, such as the distinction between a product and its replacement part. Preserve the material, color, quantity, units, dimension roles and exclusions. Keep buyer filters in their fields and respond in Korean. Ask the buyer about ambiguity before searching.
 
-A client with a cached schema can still submit Hangul. The existing search runs once. On a successful ordinary page with Shopify results, the host can ask the buyer before trying an English search if no suitable result exists. A partial Shopify page keeps its warning. An incomplete primary, a withheld query, a blocked search or a failed provider does not qualify. There is no automatic retry. The host knows whether a translation has already been tried. The gateway keeps no cross-call state. A host that ignores field descriptions can miss the first-call benefit.
+The host should translate compounds by meaning and preserve the requested part, compatible model suffix, pack count and unshortened capacity. A width in millimetres should stay a width, for example. The gateway has no product dictionary and passes the submitted query to the existing sources.
+
+A client with a cached schema can still submit Hangul. The existing search runs once. When no displayed Shopify title repeats all the number-bearing phrases together, a fixed warning prompts a check of the exact option. The spelling check tolerates spacing, dashes and comma thousands separators. A differently written equivalent can still trigger it. It never classifies a product as a match, suppresses rows, changes seller checks or adds the request or title to the note.
+
+On a successful ordinary page with Shopify results, the host can ask the buyer before trying an English search if no suitable result exists. A partial Shopify page keeps its warning. An incomplete primary, a withheld query, a blocked search or a failed provider does not qualify. There is no automatic retry. The host knows whether a translation has already been tried. The gateway keeps no cross-call state. A host that ignores field descriptions can miss the first-call benefit.
 
 ## Comparing final results
 

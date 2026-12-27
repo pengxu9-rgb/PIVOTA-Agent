@@ -1091,7 +1091,7 @@ export function createGlobalCatalogServe({
       if (merged.listed && guided()) {
         const incomplete = Boolean(r.products?.[incompleteCatalog]);
         const offer = !incomplete && clean;
-        const translation = () => ordinary && languageOffer(p.query, options, languages());
+        const translation = rows => ordinary && languageOffer(p.query, options, languages(), rows);
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer && !translation());
@@ -1115,7 +1115,7 @@ export function createGlobalCatalogServe({
               merged.value[CATALOG_NOTE_FIELD] += " " + STORE_NOTE;
             }
           }
-          const advice = translation();
+          const advice = translation(merged.value[CATALOG_RESULTS_FIELD]);
           if (advice) merged.value[CATALOG_NOTE_FIELD] += " " + advice;
         } else if (offer && !value.products.length && !r.products.length && !value.results?.length &&
             !value.affiliate_catalog_results?.length && !value.reply && !value.data) {

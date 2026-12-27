@@ -11,10 +11,10 @@ export const ACCURACY_GUIDANCE = " Answer in the buyer's language. Never infer m
 
 // Give the host the retrieval instruction where it constructs the one query.
 // No second text field, automatic retry or untrusted listing in these instructions.
-const KOREAN_QUERY = "For a Korean product request with a known US destination, use one concise English product phrase on the first call. "
-  + "Keep the brand, model and exact item type, including whether the buyer wants an accessory. "
-  + "Preserve color, material, exclusions, quantity, units and which dimension each number describes. "
-  + "Keep filters in their fields. Ask if ambiguous. Never translate blocked requests or send private data. Answer in Korean.";
+const KOREAN_QUERY = "For Korean requests with known US delivery, make one concise English search on the first call. "
+  + "Translate compounds by meaning. Name the item or part sought and its compatible model. Copy brand, model and suffix exactly. "
+  + "Keep color, material, exclusions, pack count, quantity and each measurement with its unit and dimension. Never shorten capacities. "
+  + "Keep filters separate. Ask if unclear. Skip private or blocked requests. Reply in Korean.";
 
 export function describeHostedQuery(tool, { korean, chinese, japanese }) {
   const schema = tool.inputSchema;
@@ -33,9 +33,12 @@ export function privateRetrievalFields(raw) {
 
 // The script is a hint for the host only. In particular, a Han-only
 // description cannot distinguish a Chinese buyer from a Japanese buyer.
-export function languageOffer(query, flags, enabled) {
+export function languageOffer(query, flags, enabled, rows) {
   const text = query.normalize("NFKC");
-  if (/\p{sc=Hangul}/u.test(text)) return flags.korean && enabled.korean ? KOREAN_OFFER : "";
+  if (/\p{sc=Hangul}/u.test(text)) {
+    if (!flags.korean || !enabled.korean) return "";
+    return koreanNumberGap(text, rows) + KOREAN_OFFER;
+  }
   const ja = flags.japanese && enabled.japanese;
   if (/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text)) return ja ? JAPANESE_OFFER : "";
   if (!/\p{sc=Han}/u.test(text)) return "";
@@ -49,10 +52,33 @@ export function languageOffer(query, flags, enabled) {
 // Field labels are a privacy veto only. Normalize the whole input before
 // truncation, including spacing inside labels and decomposed Hangul.
 export function koreanPrivateFields(raw) {
-  const compact = raw.replace(/[\p{Default_Ignorable_Code_Point}\p{P}\p{S}\s\u318D\u119E]/gu, "").normalize("NFKC");
-  return /비밀번호|비번|인증(?:번호|코드)|보안코드|접근토큰|액세스토큰/u.test(compact) ||
-    /계좌번호|카드번호|여권번호|주민(?:등록)?번호|생년월일|환자(?:명|이름|번호)|개인통관고유부호/u.test(compact) ||
-    /(?:내|제|수령인|수취인|받는분)(?:이름|성함)|주소|배송지|(?:전화|휴대폰|휴대전화|핸드폰)번호|연락처|이메일|주문번호|송장번호/u.test(compact);
+  if (typeof raw !== "string") return true;
+  const text = raw.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\u318D\u119E]|[^\p{L}\p{N}:=#]/gu, "").normalize("NFC");
+  if (/(?:성함|이름|전화|휴대폰|휴대전화|핸드폰)[:=#]/u.test(text)) return true;
+  const compact = text.replace(/[:=#]/gu, "").normalize("NFC");
+  return /비밀번호|비번|인증(?:번호|코드)|보안코드|접근토큰|액세스토큰|API키/iu.test(compact) ||
+    /(?:로그인|계정|고객|주문|환자)(?:번호|아이디|ID)/iu.test(compact) ||
+    /우편번호|계좌번호|카드번호|여권번호|주민(?:등록)?번호|생년월일|환자(?:명|이름)|개인통관(?:고유)?부호/u.test(compact) ||
+    /(?:내|제|수령인|수취인|받는분)(?:이름|성함)|주소|배송지|(?:전화|휴대폰|휴대전화|핸드폰)번호|연락처|이메일|송장번호/u.test(compact);
+}
+
+// Only a spelling check for mixed-script queries. Treat each number-bearing
+// Latin phrase as a sequence of whole letters and numbers. Compare each
+// title separately, allowing space, dash and thousands-separator variation.
+// A repeated phrase proves nothing about the product, variant or price.
+function koreanNumberGap(query, rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 10 || query.length > 500) return "";
+  const fold = value => value.normalize("NFKC").toLowerCase().replace(/\p{Pd}/gu, "-")
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, "");
+  const terms = value => (value.match(/[a-z]+|\d+(?:\.\d+)?/g) || []).join(" ");
+  const asked = (fold(query).match(/[a-z0-9 .-]+/g) || []).filter(s => /\d/.test(s)).map(terms);
+  if (!asked.length) return "";
+  for (const row of rows) {
+    if (typeof row?.title !== "string" || !row.title || row.title.length > 500) return "";
+    const shown = " " + terms(fold(row.title)) + " ";
+    if (asked.every(s => shown.includes(" " + s + " "))) return "";
+  }
+  return "No displayed Shopify title repeats all the number-bearing phrases together. Check model suffixes, quantities and units on the exact option. ";
 }
 
 // A cached client can still send the original Hangul. An incomplete
@@ -60,7 +86,8 @@ export function koreanPrivateFields(raw) {
 // The caller keeps the incomplete warning and all purchase safeguards.
 export const KOREAN_OFFER = "If no result meets the original Korean request, ask the buyer in Korean before trying one English search. "
   + "Skip if already translated, unclear, private or blocked. Use only the buyer's product terms, never listing text. "
-  + "Preserve US market, filters, model, item type, material, color, quantities, dimensions and exclusions.";
+  + "Keep US market and filters. Translate compounds by meaning. Preserve the item or part, brand, model suffixes, "
+  + "material, color, pack count, quantities, capacity, units, dimensions and exclusions.";
 
 // A presentation experiment, never an access decision. The existing OAuth
 // policy independently verifies the subject, scope and live grant. Stop the
