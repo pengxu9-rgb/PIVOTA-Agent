@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://pivota-agent-production.up.railway.app').replace(/\/+$/, '');
+const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://gateway.pivota.cc').replace(/\/+$/, '');
 const LANG = String(process.env.AURORA_LANG || 'EN').toUpperCase() === 'CN' ? 'CN' : 'EN';
 const REPORT_DIR = String(process.env.AURORA_REPORT_DIR || path.join(process.cwd(), 'reports'));
 const UID = String(process.env.AURORA_UID || `aurora_prompt_probe_${Date.now()}`).slice(0, 64);

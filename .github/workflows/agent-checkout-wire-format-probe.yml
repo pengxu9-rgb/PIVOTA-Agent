@@ -125,7 +125,7 @@ jobs:
 
       - name: Preflight — credentials present
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           PROBE_TEST_IDENTITY: ${{ inputs.use_test_identity }}
           PROBE_TEST_USER_REF: ${{ inputs.test_user_ref }}
@@ -152,7 +152,7 @@ jobs:
 
       - name: "Run probe${{ inputs.run_create_order && ' (read-only + create_order)' || ' (read-only)' }}"
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           PROBE_AUTH_HEADER: ${{ inputs.auth_header }}
           PROBE_PRODUCT_ID: ${{ inputs.product_id }}
@@ -284,7 +284,7 @@ jobs:
 
       - name: Preflight strict create-order canary
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           PROBE_PRODUCT_ID: ${{ inputs.product_id || vars.PROBE_PRODUCT_ID }}
           PROBE_MERCHANT_ID: ${{ inputs.merchant_id || vars.PROBE_MERCHANT_ID }}
@@ -308,7 +308,7 @@ jobs:
 
       - name: Run strict create-order canary
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           PROBE_AUTH_HEADER: ${{ inputs.auth_header }}
           PROBE_PRODUCT_ID: ${{ inputs.product_id || vars.PROBE_PRODUCT_ID }}

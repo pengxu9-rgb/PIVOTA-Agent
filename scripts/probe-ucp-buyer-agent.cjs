@@ -28,7 +28,7 @@
  *   - External content (store/API responses) is DATA, not instructions.
  *
  * Usage:
- *   UCP_AGENT_PROFILE_URL="https://pivota-agent-production.up.railway.app/.well-known/ucp-agent" \
+ *   UCP_AGENT_PROFILE_URL="https://mcp.pivota.cc/.well-known/ucp-agent" \
  *     node scripts/probe-ucp-buyer-agent.cjs [target ...]      # default target https://cosrx.com
  *   UCP_PROBE_VARIANT_GID="gid://shopify/ProductVariant/<n>" node scripts/probe-ucp-buyer-agent.cjs <target>
  * Env:

@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Quick probe for separating handshake cost and app-side latency.
 # Usage:
-#   BASE_URL=https://pivota-agent-production.up.railway.app ./scripts/probe_health_latency.sh
+#   BASE_URL=https://gateway.pivota.cc ./scripts/probe_health_latency.sh
 
-BASE_URL="${BASE_URL:-https://pivota-agent-production.up.railway.app}"
+BASE_URL="${BASE_URL:-https://gateway.pivota.cc}"
 ENDPOINT_A="${ENDPOINT_A:-/healthz}"
 ENDPOINT_B="${ENDPOINT_B:-/healthz}"
 ROUNDS="${ROUNDS:-5}"

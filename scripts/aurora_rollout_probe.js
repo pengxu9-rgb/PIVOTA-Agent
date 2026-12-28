@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const DEFAULTS = Object.freeze({
-  base: 'https://pivota-agent-production.up.railway.app',
+  base: 'https://gateway.pivota.cc',
   endpoint: '/v1/chat',
   samples: 10,
   concurrency: 3,
