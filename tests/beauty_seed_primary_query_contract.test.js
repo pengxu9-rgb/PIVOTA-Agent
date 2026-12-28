@@ -57,6 +57,38 @@ describe.each(['true','false'])('beauty seed primary SQL contract, parallel=%s',
     expect(calls.every(call=>JSON.stringify(call.params[0]).includes('KR'))).toBe(true);
     expect(calls.some(call=>JSON.stringify(call.params[0]).includes('US'))).toBe(false);
   });
+  test('single payload read keeps the same fields, parameters and tool scopes', async () => {
+    delete process.env.FPM_BEAUTY_SEED_SINGLE_READ;
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    const original = calls;
+    calls = [];
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    for (const {sql,params} of calls) {
+      const old = original.find(c => c.params[1] === params[1]);
+      expect(params).toEqual(old.params);
+      expect(old.sql).not.toContain('seed_read.doc');
+      expect(sql).toContain("jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0");
+      // Expand LIKE ANY back into the same (pattern, field) pairs.
+      const pairs = text => [...text.matchAll(/lower\(coalesce\((.+?), ''\)\) LIKE (\$\d+|ANY\(ARRAY\[.*?\]::text\[\]\))/g)]
+        .flatMap(([,field,bind]) => bind.match(/\$\d+/g).map(b => [field.replace('seed_read.doc','seed_data'),b])).sort();
+      expect(pairs(sql).length).toBeGreaterThan(14);
+      expect(pairs(sql)).toEqual(pairs(old.sql));
+      expect(sql.slice(sql.lastIndexOf('ORDER BY'))).toEqual(old.sql.slice(old.sql.lastIndexOf('ORDER BY')));
+      expect(sql).toContain('ips_serving.serving_eligible = TRUE');
+    }
+  });
+  test('the text optimization leaves category and brand-category queries alone',async()=>{
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    for (const q of ['gentle cleanser','MAC lipstick']) {
+      calls = [];
+      await run(q);
+      expectOneQueryPerTool();
+      expect(calls.every(c => !c.sql.includes('seed_read.doc'))).toBe(true);
+    }
+  });
   test('primary SQL timeout rejects rather than silently returning empty candidates',async()=>{
     fail=true;await expect(run('MAC lipstick')).rejects.toMatchObject({code:'57014'});
     expect(calls.length).toBeGreaterThan(0);

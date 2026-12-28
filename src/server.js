@@ -18528,27 +18528,38 @@ async function queryBeautyExternalSeedRowsFast({
           },
         };
       }
-      const patternClauses = safePatterns.map((_, index) => {
-        const bind = `$${index + 3}`;
+      // The text branch reads a large out-of-line JSON value for every
+      // field and pattern. Materialize that value once per candidate and
+      // compare each field to the same list of bound patterns. Keep the
+      // separate fields (search_text coalesces some of them), offer scope,
+      // eligibility checks, limit and timeout unchanged.
+      const singleRead = process.env.FPM_BEAUTY_SEED_SINGLE_READ === '1';
+      const seedJson = singleRead ? 'seed_read.doc' : 'seed_data';
+      const payloadJoin = singleRead
+        ? " CROSS JOIN LATERAL (SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0) seed_read"
+        : '';
+      const patterns = safePatterns.map((_, index) => `$${index + 3}`);
+      const comparisons = singleRead ? [`ANY(ARRAY[${patterns.join(', ')}]::text[])`] : patterns;
+      const patternClauses = comparisons.map((bind) => {
         return `(
           lower(coalesce(title, '')) LIKE ${bind}
           OR lower(coalesce(domain, '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'vendor', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'product_type', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'category', '')) LIKE ${bind}${
+          OR lower(coalesce(${seedJson}->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'vendor', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'product_type', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'category', '')) LIKE ${bind}${
             PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED
               ? `
-          OR lower(coalesce(seed_data#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
               : ''
           }
         )`;
@@ -18574,7 +18585,7 @@ async function queryBeautyExternalSeedRowsFast({
           updated_at,
           created_at,
           ${catalogMirrorProjectionSql}
-        FROM external_product_seeds
+        FROM external_product_seeds${payloadJoin}
         WHERE status = 'active'
           ${attachedServingSeedFilterSql}
           ${scopedOfferWhere}
