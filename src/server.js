@@ -35467,14 +35467,27 @@ async function getCommerceRemoteMcpAdapter() {
       const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
       const legacy = recallServeSurface(globalCatalogServeSurface(globalCatalogShadowSurface(primary, shadowOptions),
         globalCatalogServeOptions('mcp')), recallServeOptions());
-      // THE LAST VIEW, and it must stay last: a search_catalog answer leaves this door with partner fields only. Every
-      // view above reads the lane's full envelope to decide (mcp-server/src/partnerSearchAnswer.js).
-      const { partnerSearchAnswerSurface } = await import('../mcp-server/src/partnerSearchAnswer.js');
-      return createRemoteMcpAdapter(partnerSearchAnswerSurface(federatedCatalogSurface(legacy, {
+      const { partnerNameSearchSurface } = await import('../mcp-server/src/partnerNameSearchSurface.js');
+      const { partnerSlimToolSurface } = await import('../mcp-server/src/partnerSlimToolSurface.js');
+      const federated = federatedCatalogSurface(legacy, {
         ...globalCatalogServeOptions('mcp'), primary, beautyStorefrontFilter,
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
-      })), {
+      });
+      const withNameSearch = partnerNameSearchSurface(federated, {
+        invokeContext: getInvokeAuthContext,
+        isSynthetic: isSyntheticCall,
+        log: logger,
+      });
+      const withSlimTools = partnerSlimToolSurface(withNameSearch, {
+        invokeContext: getInvokeAuthContext,
+        isSynthetic: isSyntheticCall,
+        log: logger,
+      });
+      // THE LAST VIEW, and it must stay last: a search_catalog answer leaves this door with partner fields only. Every
+      // view above reads the lane's full envelope to decide (mcp-server/src/partnerSearchAnswer.js).
+      const { partnerSearchAnswerSurface } = await import('../mcp-server/src/partnerSearchAnswer.js');
+      return createRemoteMcpAdapter(partnerSearchAnswerSurface(withSlimTools), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         // Evaluate after all search and fallback decisions, in the current request's OAuth context.
         isHostedRecallFailure(error) {
@@ -36705,11 +36718,65 @@ async function getCommerceUcpMcpAdapter() {
       const { federatedCatalogSurface } = await import('../mcp-server/src/federatedDiscovery.js');
       const legacy = recallServeSurface(globalCatalogServeSurface(surface, globalCatalogServeOptions('ucp')),
         { ...recallServeOptions(), dialect: 'ucp' });
-      return createRemoteMcpAdapter(federatedCatalogSurface(legacy, {
+      const { partnerNameSearchSurface, nameSearchModeFor } = await import('../mcp-server/src/partnerNameSearchSurface.js');
+      const { ucpToNativeToolArgs } = await import('../mcp-server/src/ucpArgumentAdapter.js');
+      const { shapeUcpSearchResponse } = await import('../mcp-server/src/ucpResponseShaper.js');
+      const federated = federatedCatalogSurface(legacy, {
         ...globalCatalogServeOptions('ucp'), primary, beautyStorefrontFilter,
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), dialect: 'ucp', extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
-      }), {
+      });
+      const ucpNameSearchWarn = (fields, msg) => {
+        try { if (logger && typeof logger.warn === 'function') logger.warn(fields, msg); } catch { /* ignore */ }
+      };
+      const ucpNameSearchSurface = Object.freeze({
+        get tools() { return federated.tools; },
+        async callTool(toolName, toolArgs, ...rest) {
+          if (toolName !== 'search_catalog') return federated.callTool(toolName, toolArgs, ...rest);
+          const mode = nameSearchModeFor({
+            env: process.env,
+            invokeContext: getInvokeAuthContext,
+            isSynthetic: isSyntheticCall,
+            warn: ucpNameSearchWarn,
+          });
+          if (mode === 'off') return federated.callTool(toolName, toolArgs, ...rest);
+          if (toolArgs?.catalog?.filters?.shops !== undefined) return federated.callTool(toolName, toolArgs, ...rest);
+          const nativeArgs = mode === 'primary'
+            ? ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs)
+            : (() => {
+                try { return ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs); } catch { return null; }
+              })();
+          if (!nativeArgs) return federated.callTool(toolName, toolArgs, ...rest);
+          let capturedNative = null;
+          const innerBridge = {
+            get tools() { return federated.tools; },
+            callTool: (_name, _args, ...innerRest) => federated.callTool(toolName, toolArgs, ...innerRest),
+          };
+          const withNameSearch = partnerNameSearchSurface(innerBridge, {
+            invokeContext: getInvokeAuthContext,
+            isSynthetic: isSyntheticCall,
+            log: logger,
+            searchByName: async (params) => {
+              const { searchCatalogByName } = require('./services/catalogNameSearch');
+              const nativeRes = await searchCatalogByName(params);
+              capturedNative = nativeRes;
+              return nativeRes;
+            },
+          });
+          const result = await withNameSearch.callTool(toolName, nativeArgs, ...rest);
+          if (!result?.metadata?.name_search) return result;
+          const nativeAnswer = capturedNative && typeof capturedNative === 'object' ? capturedNative : result;
+          const shaped = shapeUcpSearchResponse(nativeAnswer, {
+            params: { payload: { search: nativeArgs } },
+            ucpArgs: toolArgs,
+          });
+          if (nativeAnswer.status === 'error' || nativeAnswer.success === false) {
+            return { ...shaped, ucp: { ...shaped.ucp, status: 'error' } };
+          }
+          return shaped;
+        },
+      });
+      return createRemoteMcpAdapter(ucpNameSearchSurface, {
         serverInfo: { name: 'pivota-commerce-ucp', version: '0.1.0' },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
