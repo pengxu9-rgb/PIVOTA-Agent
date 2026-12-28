@@ -3,10 +3,10 @@
 // Optional evidence on a signed, one-unit guest preview. Nothing here
 // selects an executor, changes a price or authorizes a purchase.
 const HEADER = 'X-Pivota-Checkout-Compatibility';
-const GUIDANCE = ' checkout_compatibility is advisory. shoplazza_ajax and multipart_form identify add controls only. profile_only means no negotiated UCP route. UCP evidence never confirms payment or authorizes checkout.';
+const GUIDANCE = ' checkout_compatibility is advisory. shoplazza_store_ajax means pinned store, unknown brand. profile_only lacks a negotiated UCP route. No payment or checkout authorization.';
 const KEYS = ['native_evidence', 'ucp_catalog', 'ucp_checkout', 'guest_checkout', 'payment'];
 const STOREFRONT = new Map([
-  ['shopline', 'shopline'], ['woocommerce', 'woocommerce'], ['bigcommerce', 'bigcommerce'], ['structured', 'structured'],
+  ['shoplinedomain', 'shopline_domain'], ['shopline', 'shopline'], ['woocommerce', 'woocommerce'], ['bigcommerce', 'bigcommerce'], ['structured', 'structured'],
   ['formget', 'form'], ['formpost', 'form'], ['browserlink', 'browser'], ['browsersession', 'browser'],
 ]);
 
@@ -21,7 +21,7 @@ function evidenceFor(selection, reported) {
   if (!page || page[2] !== selection.variant_id || selection.market !== 'US'
     || selection.currency !== 'USD' || selection.variants !== undefined) return undefined;
   if (page[1] === 'formpost') {
-    if (reported === 'shoplazza_ajax' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(page[2])) return reported;
+    if (['shoplazza_ajax', 'shoplazza_store_ajax'].includes(reported) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(page[2])) return reported;
     if (reported === 'multipart_form' && /^[1-9][0-9]{0,19}$/.test(page[2])) return reported;
   }
   return STOREFRONT.get(page[1]);
@@ -36,6 +36,10 @@ function compatibilityFields(answer) {
     || !['match', 'conflict', 'unverified', 'not_checked'].includes(value.ucp_catalog)
     || !['advertised', 'profile_only', 'unverified', 'not_checked'].includes(value.ucp_checkout)
     || (value.ucp_checkout === 'profile_only' && value.ucp_catalog !== 'unverified')
+    || (value.native_evidence === 'shopline_domain' && (!/^[1-9][0-9]{20,31}$/.test(selection.variant_id)
+      || typeof selection.merchant_domain !== 'string' || selection.merchant_domain.length > 253
+      || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(selection.merchant_domain)
+      || /(?:^|\.)myshopline\.com$/.test(selection.merchant_domain)))
     || (value.native_evidence === 'shopline' && (!/^[1-9][0-9]{20,31}$/.test(selection.variant_id)
       || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopline\.com$/.test(selection.merchant_domain)))
     || (value.ucp_catalog === 'not_checked') !== (value.ucp_checkout === 'not_checked')

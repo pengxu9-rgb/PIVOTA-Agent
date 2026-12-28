@@ -2055,6 +2055,7 @@ test('typed merchant actions require the exact form POST selection and grant no 
   const { compatibilityFields } = require('../src/services/checkoutCompatibility');
   for (const [native_evidence, variant_id, path] of [
     ['shoplazza_ajax', '22222222-0000-0000-0000-000000000002', '/products/tray'],
+    ['shoplazza_store_ajax', '22222222-0000-0000-0000-000000000002', '/products/tray'],
     ['multipart_form', '123', '/product/123'],
   ]) {
     const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
@@ -2069,10 +2070,36 @@ test('typed merchant actions require the exact form POST selection and grant no 
       { currency: 'JPY' }, { market: 'MY' }, { variant_id: '124' }]) {
       assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, ...bad } }), {});
     }
-    for (const bad of [{ native_evidence: native_evidence === 'shoplazza_ajax' ? 'multipart_form' : 'shoplazza_ajax' },
+    for (const bad of [{ native_evidence: native_evidence === 'multipart_form' ? 'shoplazza_store_ajax' : 'multipart_form' },
       { session_id: 'PRIVATE' }, { guest_checkout: 'verified' }, { payment: 'verified' }]) {
       assert.deepEqual(compatibilityFields({ ...answer, checkout_compatibility: { ...proof, ...bad } }), {});
     }
   }
   assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('SHOPLINE domain proof is bound to a custom host, distinct strategy and US long ID', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  const variant_id = '18074622181712579854172275';
+  const product_key = 'storefront_live:v1:shoplinedomain.' + 'a'.repeat(64) + ':' + variant_id;
+  const proof = { ...compatibility, native_evidence: 'shopline_domain', ucp_catalog: 'not_checked', ucp_checkout: 'not_checked' };
+  const selected = { ...selection, variant_id, product_key };
+  const answer = { selection: selected, execution_rail: 'a2a', checkout_compatibility: proof };
+  state.prepare = [200, answer];
+  const result = await call('prepare_purchase', { ...prepare, variant_id, product_url: pdp });
+  assert.deepEqual(result.checkout_compatibility, proof);
+  assert.doesNotMatch(JSON.stringify(result), /storefront_live|\/cart\/|storeId|store_id|handle/);
+  for (const merchant_domain of [null, 'myshopline.com', 'bad.myshopline.com', 'a..com', 'a.com:443', 'a.com/path', 'a.com@b.example']) {
+    assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, merchant_domain } }), {});
+  }
+  for (const change of [{ quantity: 2 }, { currency: 'JPY' }, { market: 'JP' },
+    { variant_id: '123', product_key: product_key.replace(variant_id, '123') },
+    { product_key: product_key.replace('shoplinedomain', 'shopline') }]) {
+    assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, ...change } }), {});
+  }
+  for (const change of [{ shop_id: 'private' }, { native_evidence: 'shopline' }, { guest_checkout: 'verified' }]) {
+    assert.deepEqual(compatibilityFields({ ...answer, checkout_compatibility: { ...proof, ...change } }), {});
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['prepare']);
 });
