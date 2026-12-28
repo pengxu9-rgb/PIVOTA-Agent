@@ -4,7 +4,7 @@ import subject from "../../src/services/catalogSubject.js";
 import catalog from "../../src/services/catalogDiscovery.js";
 import { discoveryEvidence } from "./catalogOptionProof.js";
 
-const excluded = /\b(?:not|no|without|non|excluding|except|instead|avoid|vs|versus|or|compare|free of|replacement|refill|compatible|inspired|alternative|dupe|sample|replica|imitation|faux)\b/;
+const excluded = /\b(?:unsuitable|incompatible|not|no|without|non|excluding|except|instead|avoid|vs|versus|or|compare|free of|replacement|refill|compatible|inspired|alternative|dupe|sample|replica|imitation|faux)\b/;
 const accessory = /^(?:kits?|bundles?|holders?|organizers?|brush(?:es)?|applicators?|removers?|pouches|pouch|charms?|stickers?|decals?|stands?|straps?|laces?|insoles?|protectors?|cleaners?|liners?|cases?|covers?|refills?|sleeves?|mounts?|scoops?|containers?)$/;
 const color = /^(?:black|blue|brown|burgundy|clear|coral|gold|green|grey|gray|ivory|mauve|navy|nude|orange|pink|purple|red|silver|white|yellow)$/;
 const material = /^(?:leather|linen|silk|cotton|wool|steel|ceramic|polyester|nylon|denim|velvet|suede|cashmere)$/;
@@ -67,11 +67,22 @@ function request(query) {
   if (color.test(noun) || material.test(noun) || gender.test(noun)) return null;
   const axes = conflicts.map(axis => ({ ...axis, asked: required.filter(w => axis.terms.test(w)) }))
     .filter(axis => axis.asked.length);
-  const withClause = tokens[split] === "with" ? tokens.slice(split) : null;
-  return { required, noun, axes, withClause };
+  return { required, noun, axes, clause: split >= 0 ? tokens.slice(split) : null };
 }
 
-function titleSupports({ required, noun, axes, withClause }, title) {
+// "For" can specify a different recipient. Preserve the relationship and
+// the whole qualifier. A single gerund can name a use such as hiking.
+function qualifierFits(clause, terms, split, primary = false) {
+  if (split < 0) return true;
+  if (clause) return terms.length === split + clause.length &&
+    clause.every((word, i) => subject.same(word, terms[split + i]));
+  // Give an existing primary item the benefit of ambiguous extras.
+  // Those same extras cannot earn a supplemental promotion.
+  if (primary && terms[split] === "with" && !terms.includes("for")) return true;
+  return terms[split] === "for" && terms.length === split + 2 && /^[a-z]{3,}ing$/.test(terms[split + 1]);
+}
+
+function titleSupports({ required, noun, axes, clause }, title, primary = false) {
   const label = title.join(" ");
   if (axes.some(({ terms, asked }) => title.some(w => terms.test(w)) && !containsAll(asked, title))) return false;
   const extra = title.filter(w => !required.some(q => subject.same(q, w)));
@@ -91,16 +102,17 @@ function titleSupports({ required, noun, axes, withClause }, title) {
   // item. Require the requested noun to finish the item phrase. A trailing
   // option such as a color can follow it, but an unexplained noun cannot.
   const split = title.findIndex(w => w === "for" || w === "with");
-  // A seller's "with ..." may itself be part of a longer product name.
-  // Only end the item phrase here when the buyer supplied that clause.
-  if (title.includes("with") && (!withClause || title.length !== split + withClause.length ||
-      !withClause.every((word, i) => subject.same(word, title[split + i])))) return false;
+  if (!qualifierFits(clause, title, split, primary)) return false;
   const sold = split < 0 ? title : title.slice(0, split);
   if (!sold.length || subject.accessoryOnly(required, sold)) return false;
   let end = sold.length;
   while (end > 1 && !subject.same(noun, sold[end - 1]) &&
       conflicts.some(axis => axis.terms.test(sold[end - 1]))) end--;
-  return subject.same(noun, sold[end - 1]);
+  if (subject.same(noun, sold[end - 1])) return true;
+  if (!primary) return false;
+  const at = sold.slice(0, end).findLastIndex(word => subject.same(noun, word));
+  return at >= 0 && /^(?:size )?(?:x{0,4}[sml]|small|medium|large|\d+(?: ?(?:ml|l|fl oz|oz|g|kg|cm|mm|in))?)$/.test(
+    sold.slice(at + 1, end).join(" "));
 }
 
 // Only tokens from ONE displayed option may complement the title. A
@@ -112,8 +124,11 @@ function supportsOption(requested, title, row, option, raw) {
       (raw.source_id ?? raw.id) !== option.shopify_variant_id ||
       (row.matched_shopify_variant_id && row.matched_shopify_variant_id !== option.shopify_variant_id)) return false;
   const label = words(option.title);
-  if (excluded.test(label.join(" "))) return false;
   if (option.title && !label.length) return false;
+  for (const value of [label, ...(raw.options || []).map(field => words(field.label))]) {
+    if (excluded.test(value.join(" ")) ||
+        !qualifierFits(requested.clause, value, value.findIndex(w => w === "for" || w === "with"))) return false;
+  }
   for (const { terms, name, asked } of requested.axes) {
     if (label.some(w => terms.test(w)) && !containsAll(asked, label)) return false;
     for (const field of raw.options || []) {
@@ -146,7 +161,7 @@ export function discoveryMatches(query) {
       // favor. Do not imply a primary offer is available for purchase.
       if (primary.some(row => {
         const title = words(row?.title);
-        return titleSupports(requested, title) && containsAll(requested.required, title);
+        return titleSupports(requested, title, true) && containsAll(requested.required, title);
       })) return null;
       const ordered = index ? [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)] : rows;
       return { ordered, note: "Compare shopify_catalog_results row 1 first (counting from 1). Listing wording only. " +

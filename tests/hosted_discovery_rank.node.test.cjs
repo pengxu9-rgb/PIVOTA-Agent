@@ -72,6 +72,12 @@ test('do not combine attributes across options or use the target of an accessory
     ['red lipstick', product(1, 'Red lipstick', ['Blue'])],
     ['red lipstick', product(1, 'Red lipstick remover')],
     ['mug', product(1, 'Mug holder')],
+    ['moisturizer for sensitive skin', product(1, 'Moisturizer unsuitable for sensitive skin')],
+    ['travel camera', product(1, 'Incompatible travel camera')],
+    ['travel camera', product(1, 'Unsuitable travel camera')],
+    ['camera', product(1, 'Camera', ['Incompatible'])],
+    ['red dress', product(1, 'Red dress', ['For dogs'])],
+    ['coffee mug', product(1, 'Coffee mug', ['Miniature for dolls'])],
     ['serum', product(1, 'Serum-free cream')],
     ['shoe', product(1, 'Shoe replacement sole')],
     ['red or blue shoes', product(1, 'Red or Blue Shoes')],
@@ -154,9 +160,9 @@ test('the sold item must match even when an earlier listing repeats the entire q
     ['leather bag', 'Leather bag repair patch', 'Leather bag'],
     ['cotton shirt', 'Cotton shirt sewing pattern', 'Cotton shirt'],
     ['red dress', 'Red dress sewing pattern for beginners', 'Summer dress – red'],
-    ['red dress', 'Red dress sewing pattern with instructions', 'Red dress for summer'],
+    ['red dress for summer', 'Red dress sewing pattern with instructions', 'Red dress for summer'],
     ['camera', 'Camera battery for camera', 'Compact cameras'],
-    ['coffee mug', 'Coffee mug lid – black', 'Coffee mug for travel'],
+    ['coffee mug for travel', 'Coffee mug lid – black', 'Coffee mug for travel'],
   ]) {
     const rows = [product(1, 'Unrelated'), product(2, mention), product(3, item)];
     const original = rows.map(p => p.title);
@@ -166,6 +172,45 @@ test('the sold item must match even when an earlier listing repeats the entire q
     const off = await search(query, rows, {flags: {[flag]: '0'}});
     assert.deepEqual(titles(off), original);
     assert.doesNotMatch(off.shopify_catalog_note, lead);
+  }
+});
+
+test('an unrequested recipient or feature cannot establish a supplemental lead', async () => {
+  for (const [query, restricted, ordinary] of [
+    ['red dress', 'Red dress for dogs', 'Red dress with pockets'],
+    ['coffee mug', 'Coffee mug for dolls', 'Coffee mug with lid'],
+    ['red dress', 'Red dress for girls', 'Red Dress size M'],
+    ['coffee mug', 'Coffee mug for doll houses', 'Stoneware coffee mug 12 oz'],
+    ['water bottle', 'Water bottle for hiking dolls', 'Water bottle 500ml'],
+    ['camera', 'Camera for birds', 'Camera with zoom'],
+    ['red dress', 'Red dress with unknown features', 'Summer red dress – small'],
+  ]) {
+    const rows = [product(1, 'Unrelated'), product(2, restricted)];
+    for (const primary of [[], [{ title: ordinary }]]) {
+      const result = await search(query, rows, { primary });
+      assert.deepEqual(titles(result), ['Unrelated', restricted], restricted);
+      assert.doesNotMatch(result.shopify_catalog_note, lead, restricted);
+    }
+    const good = [product(1, 'Unrelated'), product(2, 'Classic ' + query)];
+    const veto = await search(query, good, {primary: [{ title: ordinary }]});
+    assert.deepEqual(titles(veto), good.map(r => r.title), ordinary);
+    assert.doesNotMatch(veto.shopify_catalog_note, lead, ordinary);
+    const ok = await search(query, good);
+    assert.match(ok.shopify_catalog_note, lead, query);
+  }
+});
+
+test('qualified listings can lead for the same request, with the stated relationship intact', async () => {
+  for (const [query, other, item] of [
+    ['red dress for dogs', 'Red dress for dolls', 'Summer red dress for dogs'],
+    ['coffee mug for dolls', 'Coffee mug with dolls', 'Ceramic coffee mug for dolls'],
+    ['red dress with pockets', 'Red dress for pockets', 'Red summer dress with pockets'],
+    ['water bottle for cycling', 'Water bottle for hiking', 'Water bottles for cycling'],
+    ['lid for water bottle', 'Lid for water bottle holders', 'Lids for water bottles'],
+  ]) {
+    const result = await search(query, [product(1, other), product(2, item)]);
+    assert.deepEqual(titles(result), [item, other], query);
+    assert.match(result.shopify_catalog_note, lead);
   }
 });
 
