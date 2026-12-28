@@ -67,6 +67,39 @@ const migration = fs.readFileSync(path.join(__dirname, '../../src/db/migrations/
     for (const term of ['niacinamide','alias']) expect(await matches(term)).toEqual(active?[2]:[]);
   });
 
+  test('the stored maker gate verifies the original brand, price and stock on the same row', async () => {
+    process.env = {...env, DATABASE_URL:url, FPM_BEAUTY_SEED_STORED_FIELDS:'1'};
+    jest.resetModules();
+    const calls = [];
+    jest.doMock('../../src/db',()=>({query:async (sql,params)=>{calls.push({sql,params});return {rows:[]};}}));
+    jest.doMock('../../src/auroraBff/routes',()=>({mountAuroraBffRoutes:()=>{},__internal:{}}));
+    const debug = require('../../src/server')._debug;
+    const queryText = 'Kylie Cosmetics Power Plush Longwear Foundation Sample';
+    await debug.queryBeautyExternalSeedRowsFast({market:'US',queryText, inStockOnly:true,
+      intent:debug.inferBeautyMainlineIntent(queryText),limit:10});
+    const {sql,params} = calls.find(c=>c.params[1]==='*');
+    const gate = sql.slice(sql.indexOf('CASE WHEN (beauty_recall_fields_v1[17]'),sql.lastIndexOf('ELSE FALSE END') + 'ELSE FALSE END'.length);
+    // The first two binds are market and tool. Use these positions for
+    // the fixture and title, leaving all the predicate's binds intact.
+    const result = await client.query(`
+      WITH external_product_seeds AS (
+        SELECT id, $2::text AS title, NULL::text AS domain, price_amount, availability,
+          seed_data, NULL::text AS price_currency,
+          CASE WHEN id=6 THEN NULL ELSE eps_beauty_recall_fields_v1($2, NULL, $1::jsonb) END AS beauty_recall_fields_v1
+        FROM (VALUES
+          (1, NULL::text, NULL::text, $1::jsonb),
+          (2, '0', NULL, $1::jsonb),
+          (3, NULL, 'out of stock', $1::jsonb),
+          (4, NULL, NULL, $1::jsonb || '{"brand":"Different"}'),
+          (5, NULL, NULL, $1::jsonb - 'price_amount'),
+          (6, '15', 'available', $1::jsonb - 'availability' - 'price_amount')
+        ) fixtures(id,price_amount,availability,seed_data)
+      )
+      SELECT id FROM external_product_seeds WHERE ${gate} ORDER BY id LIMIT ${sql.match(/LIMIT (\$\d+)\s*$/)[1]}`,
+      [{brand:'Kylie Cosmetics',price_amount:'10',availability:'in stock'},queryText,...params.slice(2)]);
+    expect(result.rows.map(r=>r.id)).toEqual([1,6]);
+  });
+
   test('the maker prefilter uses the same precedence as the authoritative comparison',async()=>{
     const { SEED_OWN_BRAND_SQL } = require('../../src/services/seedSearchOfferScope');
     for (const doc of [
