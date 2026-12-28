@@ -146,10 +146,13 @@ function pageKeyOf(value) {
   try { u = new URL(value); } catch { return null; }
   const host = u.hostname.toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
   if (!host) return null;
+  const nonDefaultPort = u.port && !((u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80'))
+    ? `:${u.port}`
+    : '';
   let path = u.pathname.toLowerCase();
   const match = PRODUCTS_SEGMENT_RE.exec(path);
   path = match ? `/products/${match[1]}` : path.replace(/\/+$/, '');
-  return `${host}${path}`;
+  return `${host}${nonDefaultPort}${path}`;
 }
 
 function extractExcludedPhrases(rawQuery) {
@@ -500,9 +503,14 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
 function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
+  const headClauses = parsed.headAlternatives.map((alt) => {
+    const words = alt.split(' ').filter(Boolean);
+    if (words.length === 1) return `eps.search_text LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
+    return `(${words.map((w) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
+  });
   const headSql = parsed.headTerms.length > 1
     ? `(${parsed.headTerms.map((t) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
-    : `(${parsed.headAlternatives.map((alt) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(alt))}%`)}`).join(' OR ')})`;
+    : `(${headClauses.join(' OR ')})`;
   const marketsBind = bind(markets);
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);

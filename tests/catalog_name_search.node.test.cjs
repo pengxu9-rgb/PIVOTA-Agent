@@ -620,3 +620,18 @@ test('partnerNameSearchSurface empty_fallback leaves access failures and shopify
   assert.equal(await wrapped.callTool('search_catalog', { query: 'shopify' }), withShopify);
   assert.equal(searchCalls, 0);
 });
+
+test('pageKeyOf distinguishes nonstandard ports while normalizing default ports and www prefix', () => {
+  assert.equal(
+    pageKeyOf('https://www.shop.example:443/products/niacinamide-serum/'),
+    'shop.example/products/niacinamide-serum',
+  );
+  assert.equal(
+    pageKeyOf('https://shop.example:8443/products/niacinamide-serum'),
+    'shop.example:8443/products/niacinamide-serum',
+  );
+  assert.notEqual(
+    pageKeyOf('https://shop.example/products/niacinamide-serum'),
+    pageKeyOf('https://shop.example:8443/products/niacinamide-serum'),
+  );
+});
