@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULT_BASE_URL = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE_URL = 'https://gateway.pivota.cc';
 const DEFAULT_TIMEOUT_MS = 60000;
 
 const DEFAULT_CASES = [

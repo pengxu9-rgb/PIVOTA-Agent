@@ -283,7 +283,7 @@ function buildMarkdown(report) {
 async function main() {
   const args = parseArgs(process.argv);
   const cwd = process.cwd();
-  const base = String(args.base || process.env.AURORA_BASE_URL || 'https://pivota-agent-production.up.railway.app').trim();
+  const base = String(args.base || process.env.AURORA_BASE_URL || 'https://gateway.pivota.cc').trim();
   const reportDir = path.resolve(String(args['report-dir'] || 'reports'));
   const reportPrefix = String(args['report-prefix'] || 'aurora_beauty_prompt_audit').trim();
   const legacyLocalPath = args['legacy-local'] ? path.resolve(String(args['legacy-local'])) : '';

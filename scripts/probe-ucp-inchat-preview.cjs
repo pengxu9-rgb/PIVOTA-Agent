@@ -16,7 +16,7 @@
  *
  * Usage (anonymous tier needs no credential; create_checkout may be tier-refused at anonymous — that is itself a
  * captured finding, still no purchase):
- *   UCP_AGENT_PROFILE_URL="https://pivota-agent-production.up.railway.app/.well-known/ucp-agent" \
+ *   UCP_AGENT_PROFILE_URL="https://mcp.pivota.cc/.well-known/ucp-agent" \
  *     node scripts/probe-ucp-inchat-preview.cjs [brandDomain] [variantGid]
  */
 

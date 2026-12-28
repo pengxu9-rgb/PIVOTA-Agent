@@ -6,7 +6,7 @@
  * Usage:
  *   GEMINI_API_KEY=<key> node scripts/diagnose-gemini.js
  *   node scripts/diagnose-gemini.js --key <key>
- *   node scripts/diagnose-gemini.js --prod-metrics https://pivota-agent-production.up.railway.app
+ *   node scripts/diagnose-gemini.js --prod-metrics https://gateway.pivota.cc
  *
  * Tests:
  *   1. Validate API key(s) from env (GEMINI_API_KEY, GEMINI_API_KEY_1..10, feature keys)

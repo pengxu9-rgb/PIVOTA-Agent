@@ -3,12 +3,12 @@ set -euo pipefail
 
 # Compare TLS/TTFB/total latency across domain candidates.
 # Usage:
-#   HOSTS="pivota-agent-production.up.railway.app,api.pivota.cc" ./scripts/compare_tls_domains.sh
+#   HOSTS="gateway.pivota.cc,api.pivota.cc" ./scripts/compare_tls_domains.sh
 # Optional:
 #   PATH_SUFFIX=/healthz ROUNDS=8 MODES=default,http1.1,http2 ./scripts/compare_tls_domains.sh
 #   OUTPUT_JSON=/tmp/tls_domains.json ./scripts/compare_tls_domains.sh
 
-HOSTS_RAW="${HOSTS:-pivota-agent-production.up.railway.app}"
+HOSTS_RAW="${HOSTS:-gateway.pivota.cc}"
 PATH_SUFFIX="${PATH_SUFFIX:-/healthz}"
 ROUNDS="${ROUNDS:-8}"
 MODES="${MODES:-default,http1.1,http2}"
