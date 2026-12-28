@@ -139,6 +139,89 @@ test('keeps compound product types and rejects misleading mentions', async () =>
   }
 });
 
+test('the sold item must match even when an earlier listing repeats the entire query', async () => {
+  for (const [query, mention, item] of [
+    ['red dress', 'Red dress sewing pattern', 'Red dress'],
+    ['water bottle', 'Water bottle lid', 'Water bottle'],
+    ['camera', 'Camera battery', 'Travel camera'],
+    ['wireless charger', 'Wireless charger cable', 'Wireless charger'],
+    ['coffee mug', 'Coffee mug lid', 'Coffee mug'],
+    ['running shoes', 'Running shoes repair glue', 'Blue running shoes'],
+    ['black jacket', 'Black jacket zipper', 'Black jacket'],
+    ['sunscreen', 'Sunscreen display tray', 'Everyday sunscreen'],
+    ['red lipstick', 'Red lipstick swatch card', 'Red lipstick'],
+    ['green tea', 'Green tea scented candle', 'Fresh green tea'],
+    ['leather bag', 'Leather bag repair patch', 'Leather bag'],
+    ['cotton shirt', 'Cotton shirt sewing pattern', 'Cotton shirt'],
+    ['red dress', 'Red dress sewing pattern for beginners', 'Summer dress – red'],
+    ['red dress', 'Red dress sewing pattern with instructions', 'Red dress for summer'],
+    ['camera', 'Camera battery for camera', 'Compact cameras'],
+    ['coffee mug', 'Coffee mug lid – black', 'Coffee mug for travel'],
+  ]) {
+    const rows = [product(1, 'Unrelated'), product(2, mention), product(3, item)];
+    const original = rows.map(p => p.title);
+    const on = await search(query, rows);
+    assert.deepEqual(titles(on), [item, 'Unrelated', mention], query);
+    assert.match(on.shopify_catalog_note, lead);
+    const off = await search(query, rows, {flags: {[flag]: '0'}});
+    assert.deepEqual(titles(off), original);
+    assert.doesNotMatch(off.shopify_catalog_note, lead);
+  }
+});
+
+test('an option cannot supply the product type and an accessory in primary cannot suppress the item', async () => {
+  const query = 'red dress';
+  const pattern = product(2, 'Dress pattern', ['Red Dress']);
+  const rows = [product(1, 'Unrelated'), pattern];
+  const abstain = await search(query, rows);
+  assert.deepEqual(titles(abstain), rows.map(r => r.title));
+  assert.doesNotMatch(abstain.shopify_catalog_note, lead);
+  const promoted = await search(query, [...rows, product(3, 'Summer dresses', ['Red'])],
+    {primary:[{title: 'Red dress pattern'}]});
+  assert.deepEqual(titles(promoted), ['Summer dresses', 'Unrelated', 'Dress pattern']);
+  assert.match(promoted.shopify_catalog_note, lead);
+  const guarded = await search('moisturizer for sensitive skin', [
+    product(1, 'Unrelated'), product(2, 'Moisturizer unsuitable for sensitive skin'),
+    product(3, 'Moisturizer for sensitive skin'),
+  ]);
+  assert.doesNotMatch(guarded.shopify_catalog_note, lead);
+});
+
+test('parts, supplies and patterns remain eligible when they are themselves the requested item', async () => {
+  for (const [query, other, item] of [
+    ['bottle lid', 'Water bottle', 'Water bottle lids'],
+    ['lid for coffee mug', 'Coffee mug', 'Lid for coffee mug'],
+    ['red dress pattern', 'Red dress', 'Red dress sewing pattern'],
+    ['pattern for cotton shirt', 'Cotton shirt', 'Sewing pattern for cotton shirts'],
+    ['camera battery', 'Camera battery box', 'Camera batteries'],
+  ]) {
+    const response = await search(query, [product(1, other), product(2, item)]);
+    assert.deepEqual(titles(response), [item, other], query);
+    assert.match(response.shopify_catalog_note, lead);
+  }
+});
+
+test('packaging and trailing features cannot hide an unrequested product type', async () => {
+  for (const [query, mention] of [
+    ['red dress', 'Red dress bag'], ['red dress', 'Red dress bags'],
+    ['coffee', 'Coffee bags'], ['coffee', 'Coffee bag'],
+    ['green tea', 'Green tea bag'], ['green tea', 'Empty green tea bags'],
+    ['green tea', 'Green tea bags with labels'], ['green tea', 'Green tea bags for gifts'],
+    ['water bottle', 'Water bottle with straw lid'],
+    ['red dress with pockets', 'Red dress with pockets sewing pattern'],
+    ['red dress', 'Red dress with pockets sewing pattern'],
+  ]) {
+    const result = await search(query, [product(1, 'Unrelated'), product(2, mention)]);
+    assert.deepEqual(titles(result), ['Unrelated', mention], mention);
+    assert.doesNotMatch(result.shopify_catalog_note, lead, mention);
+  }
+  const ask = await search('red dress with pockets', [
+    product(1, 'Red dress with pockets sewing pattern'), product(2, 'Red summer dress with pockets')
+  ]);
+  assert.equal(titles(ask)[0], 'Red summer dress with pockets');
+  assert.match(ask.shopify_catalog_note, lead);
+});
+
 test('no reordering or descriptive advice for an explicit brand or an exact verified option', async () => {
   const q = 'Alpine hiking shoes';
   const a = product(1,'Casual shoes');

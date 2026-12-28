@@ -67,10 +67,11 @@ function request(query) {
   if (color.test(noun) || material.test(noun) || gender.test(noun)) return null;
   const axes = conflicts.map(axis => ({ ...axis, asked: required.filter(w => axis.terms.test(w)) }))
     .filter(axis => axis.asked.length);
-  return { required, noun, axes };
+  const withClause = tokens[split] === "with" ? tokens.slice(split) : null;
+  return { required, noun, axes, withClause };
 }
 
-function titleSupports({ required, noun, axes }, title) {
+function titleSupports({ required, noun, axes, withClause }, title) {
   const label = title.join(" ");
   if (axes.some(({ terms, asked }) => title.some(w => terms.test(w)) && !containsAll(asked, title))) return false;
   const extra = title.filter(w => !required.some(q => subject.same(q, w)));
@@ -78,11 +79,28 @@ function titleSupports({ required, noun, axes }, title) {
   // Distinguish ingredient and format mentions from the product being sold.
   if (required.includes("protein") && required.includes("powder") &&
       (!/\bprotein powders?\b/.test(label) || /\b(?:hair|mask|cream|conditioner|shampoo|serum|skin|ready to drink)\b/.test(label))) return false;
-  if (subject.same(noun, "tea") && /\b(?:mask|skin|cleanser|extract|serum|toner|cream|perfume|soap|lotion|oil|scent|balm)\b/.test(label)) return false;
+  if (subject.same(noun, "tea")) {
+    if (/\b(?:mask|skin|cleanser|extract|serum|toner|cream|perfume|soap|lotion|oil|scent|balm)\b/.test(label)) return false;
+    // Keep the packaged form only for the entire requested phrase in
+    // order. A general bag suffix would mistake accessories for products.
+    if (title.at(-1) === "bags" && title.length === required.length + 1 &&
+        required.at(-1) === noun && required.every((term, i) => term === title[i])) return true;
+  }
   if (subject.same(noun, "oil") && /\b(?:cleanser|cleansing|wash)\b/.test(label)) return false;
-  const split = title.indexOf("for");
-  const sold = split > 0 ? title.slice(0, split) : title;
-  return sold.some(w => subject.same(noun, w)) && !subject.accessoryOnly(required, sold);
+  // A title may repeat the entire query as a modifier of a different
+  // item. Require the requested noun to finish the item phrase. A trailing
+  // option such as a color can follow it, but an unexplained noun cannot.
+  const split = title.findIndex(w => w === "for" || w === "with");
+  // A seller's "with ..." may itself be part of a longer product name.
+  // Only end the item phrase here when the buyer supplied that clause.
+  if (title.includes("with") && (!withClause || title.length !== split + withClause.length ||
+      !withClause.every((word, i) => subject.same(word, title[split + i])))) return false;
+  const sold = split < 0 ? title : title.slice(0, split);
+  if (!sold.length || subject.accessoryOnly(required, sold)) return false;
+  let end = sold.length;
+  while (end > 1 && !subject.same(noun, sold[end - 1]) &&
+      conflicts.some(axis => axis.terms.test(sold[end - 1]))) end--;
+  return subject.same(noun, sold[end - 1]);
 }
 
 // Only tokens from ONE displayed option may complement the title. A
