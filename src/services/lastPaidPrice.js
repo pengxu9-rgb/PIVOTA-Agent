@@ -90,11 +90,16 @@ function foldHost(rawHost) {
   return host.startsWith('www.') ? host.slice(4) : host;
 }
 
-function isOwnOrNonStoreHost(host) {
+function isOwnPivotaHost(host) {
+  return Boolean(
+    host && (host === 'pivota.cc' || host.endsWith('.pivota.cc') || host === 'agenpaz.com' || host.endsWith('.agenpaz.com')),
+  );
+}
+
+function isInvalidNonStoreHost(host) {
   if (!host || !host.includes('.')) return true;
-  if (host === 'pivota.cc' || host.endsWith('.pivota.cc')) return true;
-  if (host === 'agenpaz.com' || host.endsWith('.agenpaz.com')) return true;
   if (host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return true;
+  if (/\.(?:local|internal|localhost|invalid|test|onion)$/.test(host)) return true;
   return false;
 }
 
@@ -116,30 +121,116 @@ function computeItemRef(host, path, variantId) {
   return crypto.createHash('sha256').update(`${h}|${p}|${v}`, 'utf8').digest('hex').slice(0, 16);
 }
 
-function extractStorePageFromRow(row) {
-  if (!isPlainObject(row)) return null;
+function canonicalizeOptionId(rawId, parentIds) {
+  let id = String(rawId ?? '').trim();
+  if (!id) return { present: false, valid: true, id: null };
+  if (parentIds.has(id) || /^(default|default[_\s-]?title|canonical|null|undefined)$/i.test(id)) {
+    return { present: false, valid: true, id: null };
+  }
+  const gidMatch = /^gid:\/\/shopify\/ProductVariant\/([0-9]{1,20})$/.exec(id);
+  if (gidMatch) {
+    id = gidMatch[1];
+    if (parentIds.has(id)) return { present: false, valid: true, id: null };
+  }
+  if (!id || id.length > 20 || /\s/.test(id)) {
+    return { present: true, valid: false, id: null };
+  }
+  return { present: true, valid: true, id };
+}
+
+function collectAgreedOptionId(candidates, parentIds) {
+  const seen = new Set();
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const parsed = canonicalizeOptionId(raw, parentIds);
+    if (!parsed.present) continue;
+    if (!parsed.valid) return { conflict: true, id: null };
+    seen.add(parsed.id);
+    if (seen.size > 1) return { conflict: true, id: null };
+  }
+  return { conflict: false, id: seen.size === 1 ? [...seen][0] : null };
+}
+
+const URL_VARIANT_PARAMS = Object.freeze(['variant', 'variant_id', 'shopify_variant_id', 'sku']);
+
+function inspectNodeStoreUrls(node, parentIds) {
+  if (!isPlainObject(node)) return { conflict: false, host: null, path: null, urlVariantId: null };
   const candidates = [];
   for (const field of STORE_URL_FIELDS) {
-    if (typeof row[field] === 'string' && row[field].trim()) candidates.push(row[field].trim());
+    if (typeof node[field] === 'string' && node[field].trim()) candidates.push(node[field].trim());
   }
-  const snapUrl = row.seed_data?.snapshot?.canonical_url;
+  const snapUrl = node.seed_data?.snapshot?.canonical_url;
   if (typeof snapUrl === 'string' && snapUrl.trim()) candidates.push(snapUrl.trim());
+
+  let agreedHost = null;
+  let agreedPath = null;
+  const urlVariantIds = new Set();
 
   for (const rawUrl of candidates) {
     let parsed;
     try {
       parsed = new URL(rawUrl);
     } catch {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
+    // Nonstandard HTTPS ports identify a different origin and must never match default-port store_host rows.
+    if (parsed.port !== '' && parsed.port !== '443') {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
+    const host = foldHost(parsed.hostname);
+    if (isOwnPivotaHost(host)) {
       continue;
     }
-    if (parsed.protocol !== 'https:') continue;
-    const host = foldHost(parsed.hostname);
-    if (isOwnOrNonStoreHost(host)) continue;
+    if (isInvalidNonStoreHost(host)) {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
     const path = normalizeProductPath(parsed.pathname);
-    if (!path || path === '/') continue;
-    return { host, path };
+    if (!path || path === '/') {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
+    if (agreedHost === null) {
+      agreedHost = host;
+      agreedPath = path;
+    } else if (agreedHost !== host || agreedPath !== path) {
+      return { conflict: true, host: null, path: null, urlVariantId: null };
+    }
+
+    for (const param of URL_VARIANT_PARAMS) {
+      for (const rawVal of parsed.searchParams.getAll(param)) {
+        const trimmed = String(rawVal ?? '').trim();
+        if (!trimmed) return { conflict: true, host: null, path: null, urlVariantId: null };
+        const norm = canonicalizeOptionId(trimmed, parentIds);
+        if (!norm.present || !norm.valid) {
+          return { conflict: true, host: null, path: null, urlVariantId: null };
+        }
+        urlVariantIds.add(norm.id);
+        if (urlVariantIds.size > 1) {
+          return { conflict: true, host: null, path: null, urlVariantId: null };
+        }
+      }
+    }
   }
-  return null;
+
+  return {
+    conflict: false,
+    host: agreedHost,
+    path: agreedPath,
+    urlVariantId: urlVariantIds.size === 1 ? [...urlVariantIds][0] : null,
+  };
+}
+
+function extractStorePageFromRow(row) {
+  const parentIds = parentIdsOf(row);
+  const inspected = inspectNodeStoreUrls(row, parentIds);
+  if (inspected.conflict || !inspected.host || !inspected.path) return null;
+  return {
+    host: inspected.host,
+    path: inspected.path,
+    urlVariantId: inspected.urlVariantId,
+  };
 }
 
 function hasPositiveAmount(node, fallbackCurrency = 'USD') {
@@ -169,21 +260,36 @@ function isRowCompletelyUnpriced(row, currency = 'USD') {
   return true;
 }
 
-function normalizeOptionId(rawId, parentIds) {
-  const id = String(rawId ?? '').trim();
-  if (!id || id.length > 20) return null;
-  if (/^(default|default[_\s-]?title|canonical|null|undefined)$/i.test(id)) return null;
-  if (parentIds.has(id)) return null;
-  return id;
-}
-
 function parentIdsOf(row) {
   const ids = new Set();
   for (const key of ['product_id', 'id', 'external_product_id', 'pivota_signature_id', 'product_key']) {
     const v = String(row?.[key] ?? '').trim();
-    if (v) ids.add(v);
+    if (v) {
+      ids.add(v);
+      const gidProduct = /^gid:\/\/shopify\/Product\/([0-9]{1,20})$/.exec(v);
+      if (gidProduct) ids.add(gidProduct[1]);
+    }
   }
   return ids;
+}
+
+function hasMultiOptionOrTruncatedEvidence(row, variants) {
+  if (Array.isArray(variants) && variants.length > 1) return true;
+  for (const countKey of ['variants_count', 'variant_count', 'total_variants', 'option_count', 'shade_count', 'size_count', 'sku_count']) {
+    const raw = row?.[countKey];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n > 1) return true;
+    if (Array.isArray(variants) && n > variants.length) return true;
+  }
+  for (const boolKey of ['more_options', 'variants_truncated', 'options_truncated', 'has_more_variants']) {
+    if (row?.[boolKey] === true) return true;
+  }
+  if (Array.isArray(row?.option_names) && row.option_names.length > 1) return true;
+  if (Array.isArray(row?.options) && row.options.some((o) => Array.isArray(o?.values) && o.values.length > 1)) {
+    return true;
+  }
+  return false;
 }
 
 function extractPageCandidates(products, currency) {
@@ -194,69 +300,107 @@ function extractPageCandidates(products, currency) {
   for (let rowIndex = 0; rowIndex < products.length; rowIndex += 1) {
     const row = products[rowIndex];
     if (!isRowCompletelyUnpriced(row, currency)) continue;
-    const storePage = extractStorePageFromRow(row);
-    if (!storePage) continue;
     const parentIds = parentIdsOf(row);
-    const variants = Array.isArray(row.variants) ? row.variants : null;
+    const rowUrlInfo = inspectNodeStoreUrls(row, parentIds);
+    if (rowUrlInfo.conflict || !rowUrlInfo.host || !rowUrlInfo.path) continue;
 
-    if (variants && variants.length > 1) {
+    const rowOptionIds = collectAgreedOptionId(
+      [row.shopify_variant_id, row.variant_id, row.source_variant_id, row.default_variant_id],
+      parentIds,
+    );
+    if (rowOptionIds.conflict) continue;
+
+    const variants = Array.isArray(row.variants) ? row.variants : null;
+    const isMultiOrTruncated = hasMultiOptionOrTruncatedEvidence(row, variants);
+
+    if (isMultiOrTruncated) {
+      // Never infer a single/parent price when multiple or truncated options exist.
+      // Only attach option-level hints when all options are actually listed (not truncated).
+      if (!variants || variants.length <= 1) continue;
+      const declaredCount = Number(row.variants_count ?? row.variant_count ?? variants.length);
+      if (!Number.isFinite(declaredCount) || declaredCount > variants.length || row.more_options === true || row.variants_truncated === true) {
+        continue;
+      }
       for (let variantIndex = 0; variantIndex < variants.length; variantIndex += 1) {
         const v = variants[variantIndex];
         if (!isPlainObject(v) || hasPositiveAmount(v, currency)) continue;
-        const variantId = normalizeOptionId(
-          v.shopify_variant_id ?? v.variant_id ?? v.id ?? v.variant_attributes?.variant_id,
+        const vUrlInfo = inspectNodeStoreUrls(v, parentIds);
+        if (vUrlInfo.conflict) continue;
+        if (vUrlInfo.host && (vUrlInfo.host !== rowUrlInfo.host || vUrlInfo.path !== rowUrlInfo.path)) continue;
+
+        const vOptionIds = collectAgreedOptionId(
+          [
+            v.shopify_variant_id,
+            v.variant_id,
+            v.source_variant_id,
+            v.id,
+            v.variant_attributes?.shopify_variant_id,
+            v.variant_attributes?.variant_id,
+            vUrlInfo.urlVariantId,
+          ],
           parentIds,
         );
-        if (!variantId) continue;
-        const itemRef = computeItemRef(storePage.host, storePage.path, variantId);
+        if (vOptionIds.conflict || !vOptionIds.id) continue;
+        const itemRef = computeItemRef(rowUrlInfo.host, rowUrlInfo.path, vOptionIds.id);
         if (!itemRef) continue;
         itemRefs.add(itemRef);
         items.push({
           rowIndex,
           variantIndex,
           singleOption: false,
-          host: storePage.host,
-          path: storePage.path,
-          variantId,
+          host: rowUrlInfo.host,
+          path: rowUrlInfo.path,
+          variantId: vOptionIds.id,
           itemRef,
         });
       }
     } else if (variants && variants.length === 1) {
       const v = variants[0];
       if (!isPlainObject(v) || hasPositiveAmount(v, currency)) continue;
-      const variantId = normalizeOptionId(
-        v.shopify_variant_id ?? v.variant_id ?? v.id ?? row.shopify_variant_id ?? row.variant_id ?? row.default_variant_id,
+      const vUrlInfo = inspectNodeStoreUrls(v, parentIds);
+      if (vUrlInfo.conflict) continue;
+      if (vUrlInfo.host && (vUrlInfo.host !== rowUrlInfo.host || vUrlInfo.path !== rowUrlInfo.path)) continue;
+
+      const agreed = collectAgreedOptionId(
+        [
+          rowOptionIds.id,
+          rowUrlInfo.urlVariantId,
+          v.shopify_variant_id,
+          v.variant_id,
+          v.source_variant_id,
+          v.id,
+          v.variant_attributes?.shopify_variant_id,
+          v.variant_attributes?.variant_id,
+          vUrlInfo.urlVariantId,
+        ],
         parentIds,
       );
-      if (!variantId) continue;
-      const itemRef = computeItemRef(storePage.host, storePage.path, variantId);
+      if (agreed.conflict || !agreed.id) continue;
+      const itemRef = computeItemRef(rowUrlInfo.host, rowUrlInfo.path, agreed.id);
       if (!itemRef) continue;
       itemRefs.add(itemRef);
       items.push({
         rowIndex,
         variantIndex: 0,
         singleOption: true,
-        host: storePage.host,
-        path: storePage.path,
-        variantId,
+        host: rowUrlInfo.host,
+        path: rowUrlInfo.path,
+        variantId: agreed.id,
         itemRef,
       });
-    } else {
-      const variantId = normalizeOptionId(
-        row.shopify_variant_id ?? row.variant_id ?? row.default_variant_id,
-        parentIds,
-      );
-      if (!variantId) continue;
-      const itemRef = computeItemRef(storePage.host, storePage.path, variantId);
+    } else if (!variants || variants.length === 0) {
+      const agreed = collectAgreedOptionId([rowOptionIds.id, rowUrlInfo.urlVariantId], parentIds);
+      if (agreed.conflict || !agreed.id) continue;
+      const itemRef = computeItemRef(rowUrlInfo.host, rowUrlInfo.path, agreed.id);
       if (!itemRef) continue;
       itemRefs.add(itemRef);
       items.push({
         rowIndex,
         variantIndex: -1,
         singleOption: true,
-        host: storePage.host,
-        path: storePage.path,
-        variantId,
+        host: rowUrlInfo.host,
+        path: rowUrlInfo.path,
+        variantId: agreed.id,
         itemRef,
       });
     }

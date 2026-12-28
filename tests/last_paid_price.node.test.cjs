@@ -272,3 +272,49 @@ test('boundary invariant: only src/services/lastPaidPrice.js names agenpaz_order
   assert.deepEqual(tableMentions, ['src/services/lastPaidPrice.js']);
   assert.deepEqual(purchaseImports, []);
 });
+
+test('withholds historical price on conflicting URL selector, merchant origin/port, ID fields, or truncated multi-option lists', async () => {
+  const base = {
+    product_id: 'item',
+    title: 'Bottle',
+    destination_url: 'https://shop.example/products/bottle',
+    variant_id: '7111',
+  };
+  const paid = {
+    outcome: 'completed',
+    skip_reason: null,
+    purchase_id: 'p1',
+    ended_at: new Date(NOW_MS - 86_400_000),
+    store_host: 'shop.example',
+    product_path: 'bottle',
+    variant_id: '7111',
+    market_country: 'US',
+    currency: 'USD',
+    unit_minor: 550,
+    item_ref: lastPaidPrice.computeItemRef('shop.example', 'bottle', '7111'),
+  };
+  const get = async (row) => {
+    const res = await lastPaidPrice.attachLastPaidPricesToSearchBody(
+      { market: 'US', products: [row] },
+      {
+        env: ENV_ON,
+        now: () => NOW_MS,
+        queryFn: async (_sql, params) => ({ rows: params[3].includes(paid.item_ref) ? [paid] : [] }),
+      },
+    );
+    return res.products[0];
+  };
+
+  assert.equal((await get(base)).last_known_price.amount, 5.5);
+  for (const patch of [
+    { destination_url: `${base.destination_url}?variant=7222` },
+    { merchant_canonical_url: base.destination_url, destination_url: 'https://another.example/products/wipes' },
+    { shopify_variant_id: '7111', variant_id: '7222' },
+    { variants_count: 3, variants: [{ variant_id: '7111' }] },
+    { more_options: true, variants: [{ variant_id: '7111' }, { variant_id: '7222' }] },
+    { destination_url: 'https://shop.example:8443/products/bottle' },
+  ]) {
+    const row = await get({ ...base, ...patch });
+    assert.equal(row.last_known_price, undefined);
+  }
+});

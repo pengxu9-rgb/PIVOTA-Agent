@@ -344,4 +344,51 @@ suite('URL pilot reservation recovery (migration 068) on PostgreSQL', () => {
     const invalidCall = isolateRec("CALL public.gateway_url_pilot_reserve_v2('reserve',$1,$2,5,1,'read_only',599,NULL,NULL,NULL)");
     await expect(admin.query(invalidCall, [staleWrite.reservationId, Buffer.from(writeRow.agent_key_hex, 'hex')])).rejects.toThrow();
   });
+
+  test('mixed v1/v2 fleet preserves v2-recovered and TTL-expired audit rows for 24h during v1 admissions', async () => {
+    const v1Client = createUrlPilotReservations({ db, log: null, env: {} });
+    const v2Client = createUrlPilotReservations({ db, log: null, env: { MCP_URL_PILOT_READ_LEASE_TTL_SECONDS: '600' } });
+    const otherCfg = { agent: 'agent_url_d_0123456789abcdef', rpm: 5, concurrency: 1 };
+
+    const readSlot = await v2Client.reserve({ ...cfg, operationKind: 'read_only' });
+    const writeSlot = await v2Client.reserve({ ...otherCfg, operationKind: 'write' });
+    expect(readSlot.allowed && writeSlot.allowed).toBe(true);
+
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '700 seconds'");
+    const stale = await v2Client.inspectStale({ staleAfterSeconds: 600, limit: 10 });
+    const readMeta = stale.rows.find(r => r.reservation_id === readSlot.reservationId);
+    const writeMeta = stale.rows.find(r => r.reservation_id === writeSlot.reservationId);
+
+    // Recover via v2 (sweep_read_expired + operator_release).
+    expect((await v2Client.sweepReadExpired({ agentKey: readMeta.agent_key_hex, staleAfterSeconds: 600 })).decision).toBe('swept');
+    expect((await v2Client.operatorRelease({
+      reservationId: writeSlot.reservationId, agentKey: writeMeta.agent_key_hex, rpm: 5, concurrency: 1, evidenceConfirmed: true,
+    })).decision).toBe('released');
+
+    // Subsequent v1 admissions (both at <2h and <23h) must NOT delete either audit row.
+    await admin.query('UPDATE ' + recoveryLedger + " SET released_at=clock_timestamp()-interval '23 hours'");
+    const v1ReadNext = await v1Client.reserve({ ...cfg, operationKind: 'read_only' });
+    const v1WriteNext = await v1Client.reserve({ ...otherCfg, operationKind: 'write' });
+    expect(v1ReadNext.allowed && v1WriteNext.allowed).toBe(true);
+    expect(await v1ReadNext.release()).toBe(true);
+    expect(await v1WriteNext.release()).toBe(true);
+
+    const retained = await admin.query(
+      'SELECT reservation_id, released_reason FROM ' + recoveryLedger + ' WHERE reservation_id = ANY($1::uuid[])',
+      [[readSlot.reservationId, writeSlot.reservationId]],
+    );
+    expect(retained.rows).toHaveLength(2);
+
+    // Once past 24 hours, a v1 admission cleans up the expired audit rows.
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '26 hours', released_at=clock_timestamp()-interval '25 hours' WHERE reservation_id = ANY($1::uuid[])",
+      [[readSlot.reservationId, writeSlot.reservationId]]);
+    const v1Cleanup = await v1Client.reserve(cfg);
+    expect(v1Cleanup.allowed).toBe(true);
+    expect(await v1Cleanup.release()).toBe(true);
+    const after25h = await admin.query(
+      'SELECT count(*)::int AS n FROM ' + recoveryLedger + ' WHERE reservation_id = ANY($1::uuid[])',
+      [[readSlot.reservationId, writeSlot.reservationId]],
+    );
+    expect(after25h.rows[0].n).toBe(0);
+  });
 });

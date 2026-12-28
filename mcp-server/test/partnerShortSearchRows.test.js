@@ -87,3 +87,33 @@ test("20-product captured search shrinks from >140 KB to <50 KB for enrolled age
   assert.deepEqual(parsedShort.products[0].option_names, ["30 ml", "60 ml"]);
   assert.equal(parsedShort.products[0].seed_data, undefined);
 });
+
+test("compact response strictly respects 50,000-char ceiling on long tracking/image URLs and truncates overflow rows explicitly", async () => {
+  const { partnerSearchAnswer } = await import("../src/partnerSearchAnswer.js");
+
+  // 20 rows with ~1 KB image_url + ~1 KB url + ~1 KB destination_url (previously 65,592 chars)
+  const twentyLongUrls = Array.from({ length: 20 }, (_, i) => ({
+    product_id: `item${i}`,
+    title: `Bottle ${i}`,
+    image_url: `https://images.example/photo?sig=${"x".repeat(1000)}`,
+    url: `https://shop.example/products/bottle-${i}?utm_source=${"a".repeat(950)}`,
+    destination_url: `https://shop.example/products/bottle-${i}?utm_campaign=${"b".repeat(950)}`,
+  }));
+  const compact20 = partnerSearchAnswer({ products: twentyLongUrls }, { shortRows: true });
+  const size20 = JSON.stringify(compact20, null, 2).length;
+  assert.ok(size20 <= ANSWER_MAX_CHARS, `expected <= ${ANSWER_MAX_CHARS}, got ${size20}`);
+  assert.equal(compact20.products.length, 20);
+
+  // Extreme 80-row case where even after stripping optional fields, trailing rows must be omitted explicitly
+  const eightyHuge = Array.from({ length: 80 }, (_, i) => ({
+    product_id: `item_${i}`,
+    title: `Bottle ${i}`,
+    destination_url: `https://shop.example/products/bottle-${i}?utm_campaign=${"c".repeat(1100)}`,
+  }));
+  const compact80 = partnerSearchAnswer({ products: eightyHuge }, { shortRows: true });
+  const size80 = JSON.stringify(compact80, null, 2).length;
+  assert.ok(size80 <= ANSWER_MAX_CHARS, `expected <= ${ANSWER_MAX_CHARS}, got ${size80}`);
+  assert.equal(compact80.products_truncated, true);
+  assert.equal(compact80.has_more, true);
+  assert.equal(compact80.products.length + compact80.products_omitted_count, 80);
+});

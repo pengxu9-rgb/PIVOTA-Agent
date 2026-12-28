@@ -132,6 +132,59 @@ function partnerMetadata(metadata, unpricedMarket) {
 
 const fitsCharBudget = (answer) => JSON.stringify(answer, null, 2).length <= ANSWER_MAX_CHARS;
 
+function stripOptionalProductFields(row, { dropImage = false } = {}) {
+  if (!isObj(row)) return row;
+  const {
+    description,
+    recommendation_reason,
+    active_ingredients,
+    fit_attributes,
+    category_path,
+    other_seller_listings,
+    option_names,
+    ...rest
+  } = row;
+  // Keep a single primary link when both `destination_url` and `url` are present under tight budget.
+  if (typeof rest.destination_url === "string" && rest.destination_url && typeof rest.url === "string" && rest.url) {
+    delete rest.url;
+  }
+  if (dropImage) {
+    delete rest.image_url;
+  }
+  return rest;
+}
+
+function truncateListToBudget(current, listKey, flagKey, countKey, extraPatch = {}) {
+  const list = current[listKey];
+  if (!Array.isArray(list) || list.length === 0) return current;
+  let low = 0;
+  let high = list.length - 1;
+  let best = {
+    ...current,
+    [listKey]: [],
+    [flagKey]: true,
+    [countKey]: list.length,
+    ...extraPatch,
+  };
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = {
+      ...current,
+      [listKey]: list.slice(0, mid),
+      [flagKey]: true,
+      [countKey]: list.length - mid,
+      ...extraPatch,
+    };
+    if (fitsCharBudget(candidate)) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
 function withinCharBudget(answer) {
   let current = answer;
   if (Array.isArray(current.shopify_catalog_results) && current.shopify_catalog_results.length) {
@@ -167,7 +220,75 @@ function withinCharBudget(answer) {
       ...current,
       products: current.products.map((row) => (isObj(row) && Array.isArray(row.variants) ? withOptionNames(row) : row)),
     };
+    if (fitsCharBudget(current)) return current;
   }
+
+  // Trim optional repeated metadata and duplicate URL fields before omitting any rows.
+  if (Array.isArray(current.products) && current.products.length) {
+    current = {
+      ...current,
+      products: current.products.map((row) => stripOptionalProductFields(row, { dropImage: false })),
+    };
+    if (fitsCharBudget(current)) return current;
+
+    current = {
+      ...current,
+      products: current.products.map((row) => stripOptionalProductFields(row, { dropImage: true })),
+    };
+    if (fitsCharBudget(current)) return current;
+  }
+
+  if (Array.isArray(current.affiliate_catalog_results) && current.affiliate_catalog_results.length) {
+    current = {
+      ...current,
+      affiliate_catalog_results: current.affiliate_catalog_results.map((item) =>
+        isObj(item) ? (({ image_url, description, ...rest }) => rest)(item) : item,
+      ),
+    };
+    if (fitsCharBudget(current)) return current;
+  }
+
+  // Trim bulky optional prose fields before omitting product/catalog rows.
+  for (const proseField of ["assistant_text", "assistant_message", "reply", "messages", "follow_up_questions"]) {
+    if (current[proseField] !== undefined) {
+      const next = { ...current };
+      delete next[proseField];
+      current = next;
+      if (fitsCharBudget(current)) return current;
+    }
+  }
+
+  // Final hard bound: omit trailing rows explicitly so the serialized envelope never exceeds ANSWER_MAX_CHARS.
+  if (!fitsCharBudget(current) && Array.isArray(current.affiliate_catalog_results) && current.affiliate_catalog_results.length) {
+    current = truncateListToBudget(
+      current,
+      "affiliate_catalog_results",
+      "affiliate_catalog_results_truncated",
+      "affiliate_catalog_results_omitted_count",
+    );
+    if (fitsCharBudget(current)) return current;
+  }
+
+  if (!fitsCharBudget(current) && Array.isArray(current.shopify_catalog_results) && current.shopify_catalog_results.length) {
+    current = truncateListToBudget(
+      current,
+      "shopify_catalog_results",
+      "shopify_catalog_results_truncated",
+      "shopify_catalog_results_omitted_count",
+    );
+    if (fitsCharBudget(current)) return current;
+  }
+
+  if (!fitsCharBudget(current) && Array.isArray(current.products) && current.products.length) {
+    current = truncateListToBudget(
+      current,
+      "products",
+      "products_truncated",
+      "products_omitted_count",
+      { has_more: true },
+    );
+  }
+
   return current;
 }
 
