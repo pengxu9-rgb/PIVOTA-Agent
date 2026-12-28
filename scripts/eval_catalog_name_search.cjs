@@ -85,7 +85,9 @@ function formatTextReport(report) {
   ];
 
   for (const [suiteName, s] of Object.entries(report.suites)) {
-    lines.push(`[${suiteName}] total=${s.searches_total} 3+_right=${s.searches_with_3plus_right} 1+_right=${s.searches_with_1plus_right} empty=${s.empty_pages} right=${s.right_products}/${s.shown_products} wrong_share=${formatPercent(s.wrong_share)}`);
+    const isExactSuite = s.exact_queries_total === s.searches_total && s.exact_queries_total > 0;
+    const shareLabel = isExactSuite ? 'non_exact_tail_share' : 'wrong_share';
+    lines.push(`[${suiteName}] total=${s.searches_total} 3+_right=${s.searches_with_3plus_right} 1+_right=${s.searches_with_1plus_right} empty=${s.empty_pages} right=${s.right_products}/${s.shown_products} ${shareLabel}=${formatPercent(s.wrong_share)}`);
     if (s.exact_queries_total > 0) {
       lines.push(`  exact: top1=${s.exact_top1_hits}/${s.exact_queries_total} (${formatPercent(s.exact_top1_rate)}) top3=${s.exact_top3_hits}/${s.exact_queries_total} (${formatPercent(s.exact_top3_rate)}) seed_only_top3=${s.seed_only_exact_top3_hits}/${s.seed_only_exact_total}`);
     }
@@ -94,7 +96,7 @@ function formatTextReport(report) {
       lines.push(`  latency: p50=${s.latency.p50_ms}ms p95=${s.latency.p95_ms}ms max=${s.latency.max_ms}ms`);
     }
     for (const [vertical, v] of Object.entries(s.by_vertical)) {
-      lines.push(`  vertical:${vertical} total=${v.searches_total} 3+_right=${v.searches_with_3plus_right} empty=${v.empty_pages} wrong_share=${formatPercent(v.wrong_share)} traps=${v.trap_leak_count}`);
+      lines.push(`  vertical:${vertical} total=${v.searches_total} 3+_right=${v.searches_with_3plus_right} empty=${v.empty_pages} ${shareLabel}=${formatPercent(v.wrong_share)} traps=${v.trap_leak_count}`);
     }
     const check = report.thresholds?.suites?.[suiteName];
     if (check) {

@@ -117,6 +117,9 @@ test('in-memory SQL simulator genuinely exercises traps, dedup, SG partition iso
   const shampoo = await searchCatalogByName({ query: 'repair shampoo', market: 'US' }, { queryWithBudget: qfn });
   assert.equal(shampoo.products.some((p) => p.product_id === 'pk_ctrl_demo_rig'), false);
 
+  const ceramide = await searchCatalogByName({ query: 'ceramide moisturizer', market: 'US' }, { queryWithBudget: qfn });
+  assert.equal(ceramide.products.some((p) => p.title.includes('Suppressed')), false);
+
   const sgSun = await searchCatalogByName({ query: 'hydrating sunscreen', market: 'SG' }, { queryWithBudget: qfn });
   assert.ok(sgSun.products.length >= 3);
   assert.ok(sgSun.products.every((p) => p.currency === 'SGD'));

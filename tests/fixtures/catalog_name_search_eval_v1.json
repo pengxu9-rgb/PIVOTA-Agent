@@ -18712,7 +18712,7 @@
         "id": "attached_seed_0325",
         "external_product_id": "mir_325",
         "attached_product_key": "pk_ctrl_suppressed",
-        "status": "active",
+        "status": "inactive",
         "market": "US",
         "title": "Suppressed Ceramide Moisturizer",
         "brand": "OldBrand",
@@ -18728,6 +18728,9 @@
           "brand": "OldBrand",
           "product_type": "Beauty",
           "category": "Skincare",
+          "suppression_flags": {
+            "exclude_from_recall": true
+          },
           "snapshot": {
             "price_currency": "USD",
             "price_amount": "19.00",
@@ -18837,7 +18840,12 @@
           "pk_eval_0001",
           "pk_eval_0002",
           "ep_eval_0001",
-          "pk_eval_0003"
+          "pk_eval_0003",
+          "pk_eval_0048",
+          "pk_eval_0049",
+          "ep_eval_0023",
+          "pk_eval_0236",
+          "ep_eval_0121"
         ],
         "trap_ids": [
           "pk_eval_0004",
@@ -18862,7 +18870,17 @@
           "pk_eval_0007",
           "pk_eval_0008",
           "ep_eval_0004",
-          "pk_eval_0009"
+          "pk_eval_0009",
+          "pk_eval_0004",
+          "pk_eval_0042",
+          "pk_eval_0043",
+          "ep_eval_0020",
+          "pk_eval_0069",
+          "pk_eval_0070",
+          "ep_eval_0033",
+          "pk_eval_0102",
+          "pk_eval_0103",
+          "ep_eval_0050"
         ],
         "trap_ids": [
           "pk_eval_0010",
@@ -18886,7 +18904,8 @@
         "relevant_ids": [
           "pk_eval_0013",
           "pk_eval_0014",
-          "ep_eval_0006"
+          "ep_eval_0006",
+          "ep_eval_0118"
         ],
         "trap_ids": [
           "pk_eval_0015",
@@ -18994,7 +19013,8 @@
         "relevant_ids": [
           "pk_eval_0034",
           "pk_eval_0035",
-          "ep_eval_0016"
+          "ep_eval_0016",
+          "pk_eval_0269"
         ],
         "trap_ids": [
           "ep_eval_0017",
@@ -19014,7 +19034,9 @@
         "relevant_ids": [
           "pk_eval_0037",
           "pk_eval_0038",
-          "ep_eval_0018"
+          "ep_eval_0018",
+          "pk_eval_0018",
+          "pk_eval_0021"
         ],
         "trap_ids": [
           "pk_eval_0039"
@@ -19045,7 +19067,8 @@
         "relevant_ids": [
           "pk_eval_0042",
           "pk_eval_0043",
-          "ep_eval_0020"
+          "ep_eval_0020",
+          "pk_eval_0007"
         ],
         "trap_ids": []
       },
@@ -19058,7 +19081,8 @@
         "relevant_ids": [
           "pk_eval_0044",
           "pk_eval_0045",
-          "ep_eval_0021"
+          "ep_eval_0021",
+          "ep_eval_0016"
         ],
         "trap_ids": []
       },
@@ -19110,7 +19134,8 @@
         "relevant_ids": [
           "pk_eval_0052",
           "pk_eval_0053",
-          "ep_eval_0025"
+          "ep_eval_0025",
+          "pk_eval_0238"
         ],
         "trap_ids": [
           "pk_eval_0054"
@@ -19128,7 +19153,8 @@
         "relevant_ids": [
           "pk_eval_0055",
           "pk_eval_0056",
-          "ep_eval_0026"
+          "ep_eval_0026",
+          "pk_eval_0262"
         ],
         "trap_ids": []
       },
@@ -19154,7 +19180,8 @@
         "relevant_ids": [
           "pk_eval_0059",
           "pk_eval_0060",
-          "ep_eval_0028"
+          "ep_eval_0028",
+          "pk_eval_0242"
         ],
         "trap_ids": []
       },
@@ -19167,7 +19194,8 @@
         "relevant_ids": [
           "pk_eval_0061",
           "pk_eval_0062",
-          "ep_eval_0029"
+          "ep_eval_0029",
+          "pk_eval_0271"
         ],
         "trap_ids": []
       },
@@ -19180,7 +19208,8 @@
         "relevant_ids": [
           "pk_eval_0063",
           "pk_eval_0064",
-          "ep_eval_0030"
+          "ep_eval_0030",
+          "ep_eval_0124"
         ],
         "trap_ids": []
       },
@@ -19193,7 +19222,8 @@
         "relevant_ids": [
           "pk_eval_0065",
           "pk_eval_0066",
-          "ep_eval_0031"
+          "ep_eval_0031",
+          "pk_eval_0261"
         ],
         "trap_ids": []
       },
@@ -19206,7 +19236,8 @@
         "relevant_ids": [
           "pk_eval_0067",
           "pk_eval_0068",
-          "ep_eval_0032"
+          "ep_eval_0032",
+          "pk_eval_0263"
         ],
         "trap_ids": []
       },
@@ -19219,7 +19250,9 @@
         "relevant_ids": [
           "pk_eval_0069",
           "pk_eval_0070",
-          "ep_eval_0033"
+          "ep_eval_0033",
+          "pk_eval_0007",
+          "pk_eval_0042"
         ],
         "trap_ids": []
       },
@@ -19258,7 +19291,8 @@
         "relevant_ids": [
           "pk_eval_0075",
           "pk_eval_0076",
-          "ep_eval_0036"
+          "ep_eval_0036",
+          "pk_eval_0264"
         ],
         "trap_ids": []
       },
@@ -19297,7 +19331,8 @@
         "relevant_ids": [
           "pk_eval_0081",
           "pk_eval_0082",
-          "ep_eval_0039"
+          "ep_eval_0039",
+          "ep_eval_0125"
         ],
         "trap_ids": [
           "ep_eval_0040"
@@ -19354,7 +19389,8 @@
         "relevant_ids": [
           "pk_eval_0089",
           "pk_eval_0090",
-          "ep_eval_0044"
+          "ep_eval_0044",
+          "pk_eval_0245"
         ],
         "trap_ids": [
           "pk_eval_0091"
@@ -19372,7 +19408,8 @@
         "relevant_ids": [
           "pk_eval_0092",
           "pk_eval_0093",
-          "ep_eval_0045"
+          "ep_eval_0045",
+          "pk_eval_0247"
         ],
         "trap_ids": []
       },
@@ -19424,7 +19461,8 @@
         "relevant_ids": [
           "pk_eval_0100",
           "pk_eval_0101",
-          "ep_eval_0049"
+          "ep_eval_0049",
+          "pk_eval_0274"
         ],
         "trap_ids": []
       },
@@ -19476,7 +19514,8 @@
         "relevant_ids": [
           "pk_eval_0108",
           "pk_eval_0109",
-          "ep_eval_0053"
+          "ep_eval_0053",
+          "pk_eval_0255"
         ],
         "trap_ids": []
       },
@@ -19489,7 +19528,9 @@
         "relevant_ids": [
           "pk_eval_0110",
           "pk_eval_0111",
-          "ep_eval_0054"
+          "ep_eval_0054",
+          "pk_eval_0028",
+          "pk_eval_0277"
         ],
         "trap_ids": []
       },
@@ -19541,7 +19582,8 @@
         "relevant_ids": [
           "pk_eval_0118",
           "pk_eval_0119",
-          "ep_eval_0058"
+          "ep_eval_0058",
+          "pk_eval_0256"
         ],
         "trap_ids": []
       },
@@ -19572,7 +19614,8 @@
         "relevant_ids": [
           "pk_eval_0123",
           "pk_eval_0124",
-          "ep_eval_0060"
+          "ep_eval_0060",
+          "pk_eval_0284"
         ],
         "trap_ids": []
       },
@@ -19585,7 +19628,8 @@
         "relevant_ids": [
           "pk_eval_0125",
           "pk_eval_0126",
-          "ep_eval_0061"
+          "ep_eval_0061",
+          "pk_eval_0285"
         ],
         "trap_ids": [
           "ep_eval_0063",
@@ -19605,7 +19649,8 @@
         "relevant_ids": [
           "pk_eval_0128",
           "pk_eval_0129",
-          "ep_eval_0064"
+          "ep_eval_0064",
+          "pk_eval_0286"
         ],
         "trap_ids": [
           "pk_eval_0130",
@@ -19625,7 +19670,8 @@
         "relevant_ids": [
           "pk_eval_0131",
           "pk_eval_0132",
-          "ep_eval_0066"
+          "ep_eval_0066",
+          "pk_eval_0287"
         ],
         "trap_ids": [
           "ep_eval_0068",
@@ -19645,7 +19691,8 @@
         "relevant_ids": [
           "pk_eval_0134",
           "pk_eval_0135",
-          "ep_eval_0069"
+          "ep_eval_0069",
+          "pk_eval_0288"
         ],
         "trap_ids": [
           "ep_eval_0070",
@@ -19665,7 +19712,8 @@
         "relevant_ids": [
           "pk_eval_0137",
           "pk_eval_0138",
-          "ep_eval_0071"
+          "ep_eval_0071",
+          "pk_eval_0289"
         ],
         "trap_ids": [
           "ep_eval_0072",
@@ -19685,7 +19733,8 @@
         "relevant_ids": [
           "pk_eval_0140",
           "pk_eval_0141",
-          "ep_eval_0073"
+          "ep_eval_0073",
+          "pk_eval_0290"
         ],
         "trap_ids": []
       },
@@ -19698,7 +19747,8 @@
         "relevant_ids": [
           "pk_eval_0142",
           "pk_eval_0143",
-          "ep_eval_0074"
+          "ep_eval_0074",
+          "pk_eval_0291"
         ],
         "trap_ids": []
       },
@@ -19711,7 +19761,8 @@
         "relevant_ids": [
           "pk_eval_0144",
           "pk_eval_0145",
-          "ep_eval_0075"
+          "ep_eval_0075",
+          "pk_eval_0292"
         ],
         "trap_ids": []
       },
@@ -19724,7 +19775,8 @@
         "relevant_ids": [
           "pk_eval_0146",
           "pk_eval_0147",
-          "ep_eval_0076"
+          "ep_eval_0076",
+          "pk_eval_0293"
         ],
         "trap_ids": []
       },
@@ -19737,7 +19789,8 @@
         "relevant_ids": [
           "pk_eval_0148",
           "pk_eval_0149",
-          "ep_eval_0077"
+          "ep_eval_0077",
+          "pk_eval_0294"
         ],
         "trap_ids": []
       },
@@ -19750,7 +19803,8 @@
         "relevant_ids": [
           "pk_eval_0150",
           "pk_eval_0151",
-          "ep_eval_0078"
+          "ep_eval_0078",
+          "pk_eval_0295"
         ],
         "trap_ids": []
       },
@@ -19763,7 +19817,8 @@
         "relevant_ids": [
           "pk_eval_0152",
           "pk_eval_0153",
-          "ep_eval_0079"
+          "ep_eval_0079",
+          "pk_eval_0296"
         ],
         "trap_ids": []
       },
@@ -19776,7 +19831,8 @@
         "relevant_ids": [
           "pk_eval_0154",
           "pk_eval_0155",
-          "ep_eval_0080"
+          "ep_eval_0080",
+          "pk_eval_0297"
         ],
         "trap_ids": []
       },
@@ -19789,7 +19845,8 @@
         "relevant_ids": [
           "pk_eval_0156",
           "pk_eval_0157",
-          "ep_eval_0081"
+          "ep_eval_0081",
+          "pk_eval_0298"
         ],
         "trap_ids": []
       },
@@ -19802,7 +19859,8 @@
         "relevant_ids": [
           "pk_eval_0158",
           "pk_eval_0159",
-          "ep_eval_0082"
+          "ep_eval_0082",
+          "pk_eval_0299"
         ],
         "trap_ids": []
       },
@@ -19815,7 +19873,8 @@
         "relevant_ids": [
           "pk_eval_0160",
           "pk_eval_0161",
-          "ep_eval_0083"
+          "ep_eval_0083",
+          "pk_eval_0300"
         ],
         "trap_ids": []
       },
@@ -19828,7 +19887,8 @@
         "relevant_ids": [
           "pk_eval_0162",
           "pk_eval_0163",
-          "ep_eval_0084"
+          "ep_eval_0084",
+          "pk_eval_0301"
         ],
         "trap_ids": [
           "pk_eval_0164"
@@ -19846,7 +19906,8 @@
         "relevant_ids": [
           "pk_eval_0165",
           "pk_eval_0166",
-          "ep_eval_0085"
+          "ep_eval_0085",
+          "pk_eval_0302"
         ],
         "trap_ids": []
       },
@@ -19859,7 +19920,8 @@
         "relevant_ids": [
           "pk_eval_0167",
           "pk_eval_0168",
-          "ep_eval_0086"
+          "ep_eval_0086",
+          "pk_eval_0303"
         ],
         "trap_ids": []
       },
@@ -19872,7 +19934,8 @@
         "relevant_ids": [
           "pk_eval_0169",
           "pk_eval_0170",
-          "ep_eval_0087"
+          "ep_eval_0087",
+          "pk_eval_0304"
         ],
         "trap_ids": []
       },
@@ -19885,7 +19948,8 @@
         "relevant_ids": [
           "pk_eval_0171",
           "pk_eval_0172",
-          "ep_eval_0088"
+          "ep_eval_0088",
+          "pk_eval_0305"
         ],
         "trap_ids": []
       },
@@ -19898,7 +19962,8 @@
         "relevant_ids": [
           "pk_eval_0173",
           "pk_eval_0174",
-          "ep_eval_0089"
+          "ep_eval_0089",
+          "pk_eval_0306"
         ],
         "trap_ids": []
       },
@@ -19911,7 +19976,8 @@
         "relevant_ids": [
           "pk_eval_0175",
           "pk_eval_0176",
-          "ep_eval_0090"
+          "ep_eval_0090",
+          "pk_eval_0307"
         ],
         "trap_ids": []
       },
@@ -19924,7 +19990,8 @@
         "relevant_ids": [
           "pk_eval_0177",
           "pk_eval_0178",
-          "ep_eval_0091"
+          "ep_eval_0091",
+          "pk_eval_0308"
         ],
         "trap_ids": []
       },
@@ -19937,7 +20004,8 @@
         "relevant_ids": [
           "pk_eval_0179",
           "pk_eval_0180",
-          "ep_eval_0092"
+          "ep_eval_0092",
+          "pk_eval_0309"
         ],
         "trap_ids": []
       },
@@ -19950,7 +20018,8 @@
         "relevant_ids": [
           "pk_eval_0181",
           "pk_eval_0182",
-          "ep_eval_0093"
+          "ep_eval_0093",
+          "pk_eval_0310"
         ],
         "trap_ids": []
       },
@@ -19963,7 +20032,8 @@
         "relevant_ids": [
           "pk_eval_0183",
           "pk_eval_0184",
-          "ep_eval_0094"
+          "ep_eval_0094",
+          "pk_eval_0311"
         ],
         "trap_ids": []
       },
@@ -19976,7 +20046,8 @@
         "relevant_ids": [
           "pk_eval_0185",
           "pk_eval_0186",
-          "ep_eval_0095"
+          "ep_eval_0095",
+          "pk_eval_0312"
         ],
         "trap_ids": []
       },
@@ -19989,7 +20060,8 @@
         "relevant_ids": [
           "pk_eval_0187",
           "pk_eval_0188",
-          "ep_eval_0096"
+          "ep_eval_0096",
+          "pk_eval_0313"
         ],
         "trap_ids": []
       },
@@ -20002,7 +20074,8 @@
         "relevant_ids": [
           "pk_eval_0189",
           "pk_eval_0190",
-          "ep_eval_0097"
+          "ep_eval_0097",
+          "pk_eval_0314"
         ],
         "trap_ids": []
       },
@@ -20015,7 +20088,8 @@
         "relevant_ids": [
           "pk_eval_0191",
           "pk_eval_0192",
-          "ep_eval_0098"
+          "ep_eval_0098",
+          "pk_eval_0315"
         ],
         "trap_ids": []
       },
@@ -20028,7 +20102,8 @@
         "relevant_ids": [
           "pk_eval_0193",
           "pk_eval_0194",
-          "ep_eval_0099"
+          "ep_eval_0099",
+          "pk_eval_0316"
         ],
         "trap_ids": []
       },
@@ -20041,7 +20116,8 @@
         "relevant_ids": [
           "pk_eval_0195",
           "pk_eval_0196",
-          "ep_eval_0100"
+          "ep_eval_0100",
+          "pk_eval_0317"
         ],
         "trap_ids": []
       },
@@ -20054,7 +20130,8 @@
         "relevant_ids": [
           "pk_eval_0197",
           "pk_eval_0198",
-          "ep_eval_0101"
+          "ep_eval_0101",
+          "pk_eval_0318"
         ],
         "trap_ids": []
       },
@@ -20067,7 +20144,8 @@
         "relevant_ids": [
           "pk_eval_0199",
           "pk_eval_0200",
-          "ep_eval_0102"
+          "ep_eval_0102",
+          "pk_eval_0319"
         ],
         "trap_ids": []
       },
@@ -20093,7 +20171,8 @@
         "relevant_ids": [
           "pk_eval_0203",
           "pk_eval_0204",
-          "ep_eval_0104"
+          "ep_eval_0104",
+          "pk_eval_0320"
         ],
         "trap_ids": []
       },
@@ -20119,7 +20198,8 @@
         "relevant_ids": [
           "pk_eval_0207",
           "pk_eval_0208",
-          "ep_eval_0106"
+          "ep_eval_0106",
+          "ep_eval_0129"
         ],
         "trap_ids": []
       },
@@ -20132,7 +20212,8 @@
         "relevant_ids": [
           "pk_eval_0209",
           "pk_eval_0210",
-          "ep_eval_0107"
+          "ep_eval_0107",
+          "pk_eval_0321"
         ],
         "trap_ids": []
       },
@@ -20158,7 +20239,8 @@
         "relevant_ids": [
           "pk_eval_0213",
           "pk_eval_0214",
-          "ep_eval_0109"
+          "ep_eval_0109",
+          "ep_eval_0128"
         ],
         "trap_ids": []
       },
@@ -20171,7 +20253,8 @@
         "relevant_ids": [
           "pk_eval_0215",
           "pk_eval_0216",
-          "ep_eval_0110"
+          "ep_eval_0110",
+          "ep_eval_0130"
         ],
         "trap_ids": []
       },
@@ -20184,7 +20267,8 @@
         "relevant_ids": [
           "pk_eval_0217",
           "pk_eval_0218",
-          "ep_eval_0111"
+          "ep_eval_0111",
+          "ep_eval_0131"
         ],
         "trap_ids": []
       },
@@ -20197,7 +20281,8 @@
         "relevant_ids": [
           "pk_eval_0219",
           "pk_eval_0220",
-          "ep_eval_0112"
+          "ep_eval_0112",
+          "ep_eval_0132"
         ],
         "trap_ids": []
       },
@@ -20249,7 +20334,8 @@
         "relevant_ids": [
           "pk_eval_0227",
           "pk_eval_0228",
-          "ep_eval_0116"
+          "ep_eval_0116",
+          "pk_eval_0322"
         ],
         "trap_ids": []
       },
@@ -20262,7 +20348,8 @@
         "relevant_ids": [
           "pk_eval_0229",
           "pk_eval_0230",
-          "ep_eval_0117"
+          "ep_eval_0117",
+          "ep_eval_0134"
         ],
         "trap_ids": []
       }
