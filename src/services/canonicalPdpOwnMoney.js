@@ -447,7 +447,7 @@ function projectSellerOffersMoney(data, ref, verifiedByListing) {
       const served = servedCounts.get(key) || 0;
       const kept = enforcedCounts.get(key) || 0;
       if (served > kept) {
-        const [merchantId, productId] = key.split(' ');
+        const [merchantId, productId] = key.split('\u0000');
         logFreshnessShadow({ scope: 'seller_listing', would: kept ? 'variants_unpriced' : 'unavailable',
           product_key: money[FRESHNESS_SHADOW].productKey || null, merchant_id: merchantId, listing_product_id: productId,
           unpriced_variants: served - kept }, money[FRESHNESS_SHADOW]);
