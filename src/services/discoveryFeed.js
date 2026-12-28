@@ -96,6 +96,12 @@ const {
 const { transactionCapableMerchantWhere } = require('./merchantTransactionCapabilitySql');
 const { canonicalBrandMatchSql } = require('./canonicalBrandMatchSql');
 const {
+  isDiscoveryFeedDirectReadEnabled,
+  isDiscoveryFeedSkipServingIndexEnabled,
+  shouldSkipDiscoveryServingIndex,
+  readDiscoveryFeedDirectCandidates,
+} = require('./discoveryFeedDirectRead');
+const {
   fetchRelationshipGraphRecallForAnchors,
   isRelationshipGraphSurfaceEnabled,
   mapRelationshipGraphItemToDiscoveryProduct,
@@ -2934,6 +2940,7 @@ function getDiscoveryServingShadowTimeoutMs() {
 }
 
 function canRunCatalogServingShadowRead(request) {
+  if (shouldSkipDiscoveryServingIndex()) return false;
   const config = getCatalogServingIndexConfig();
   return Boolean(
       request?.surface === 'browse_products' &&
@@ -4571,7 +4578,12 @@ function maybeStartProductsSearchProbe({ baseUrl, request, step, requestHeaders,
   breaker.probe = probe;
 }
 
-async function loadProductsSearchCandidates({ request, profile, limit = MAX_CANDIDATE_FETCH } = {}) {
+async function loadProductsSearchCandidates({
+  request,
+  profile,
+  limit = MAX_CANDIDATE_FETCH,
+  directReadFn = readDiscoveryFeedDirectCandidates,
+} = {}) {
   const safeLimit = clampInt(
     limit,
     resolveDiscoveryCandidateLimit(request),
@@ -4609,6 +4621,41 @@ async function loadProductsSearchCandidates({ request, profile, limit = MAX_CAND
         ],
       };
     }
+  }
+
+  if (isDiscoveryFeedDirectReadEnabled()) {
+    const recallPlan = buildDiscoveryRecallPlan(request, profile, safeLimit);
+    const market =
+      resolveDiscoveryBuyerMarket(request) || resolveDiscoveryExternalSeedMarketConfig().market;
+    const servingCurrency = resolveServingCurrency(market);
+    const queries = recallPlan.map((step) => step?.query).filter(Boolean);
+    const directResult = await directReadFn({
+      request,
+      queries,
+      market,
+      servingCurrency,
+      limit: safeLimit,
+    });
+    const mergedProducts = [];
+    const seenKeys = new Set();
+    const brandScoped = Array.isArray(request?.scope?.brand_names) && request.scope.brand_names.length > 0;
+    for (const product of Array.isArray(directResult?.products) ? directResult.products : []) {
+      const key = buildDiscoveryDedupKey(product, { brandScoped });
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      mergedProducts.push(product);
+      if (mergedProducts.length >= safeLimit) break;
+    }
+    const recallSummary = Array.isArray(directResult?.recallSummary)
+      ? directResult.recallSummary.map((step) => ({ provider, ...step }))
+      : [];
+    if (request?.surface === 'browse_products' && mergedProducts.length > 0 && directResult?.complete !== false) {
+      setBrowsePoolCache(request, mergedProducts, recallSummary);
+    }
+    return {
+      products: mergedProducts,
+      recallSummary,
+    };
   }
 
   const baseUrlConfig = resolveDiscoveryProductsSearchBaseUrlConfig();
@@ -13365,7 +13412,7 @@ async function buildDiscoveryFeedOnce(payload = {}, options = {}) {
       anchor_count: profile.anchors.length,
       scoring_version: SCORING_VERSION,
       serving_contract_version: DISCOVERY_SERVING_CONTRACT_VERSION,
-      serving_engine: isCatalogServingIndexEnabled()
+      serving_engine: !shouldSkipDiscoveryServingIndex() && isCatalogServingIndexEnabled()
         ? 'opensearch_compatible_shadow'
         : 'runtime_discovery',
       surface: request.surface,
@@ -13890,7 +13937,15 @@ function hasRowsInServingCurrency(products, servingCurrency) {
  * That market's own rows: one products_search hop per cold-start query (or the page's own query
  * text), keyed on the market, merged, and KEPT ONLY WHEN PRICED IN THE MARKET'S CURRENCY.
  */
-async function fetchBuyerMarketSearchRows({ request, market, servingCurrency, fetchStepFn = fetchDiscoveryRecallStep, now = Date.now, refresh = false } = {}) {
+async function fetchBuyerMarketSearchRows({
+  request,
+  market,
+  servingCurrency,
+  fetchStepFn = fetchDiscoveryRecallStep,
+  directReadFn = readDiscoveryFeedDirectCandidates,
+  now = Date.now,
+  refresh = false,
+} = {}) {
   const queryText = String(request?.query?.text || '').trim();
   const safeLimit = BUYER_MARKET_HOP_LIMIT;
   const cacheKey = buyerMarketPoolCacheKey({ market, queryText });
@@ -13920,6 +13975,57 @@ async function fetchBuyerMarketSearchRows({ request, market, servingCurrency, fe
     };
   };
   if (cached && !cached.stale && !refresh) return cacheAnswer(cached);
+  if (isDiscoveryFeedDirectReadEnabled()) {
+    const queries = (queryText ? [queryText] : getDiscoveryColdStartQueries()).slice(0, BUYER_MARKET_FALLBACK_MAX_QUERIES);
+    const directResult = await directReadFn({
+      request,
+      queries,
+      market,
+      servingCurrency,
+      limit: safeLimit,
+    });
+    const rawProducts = Array.isArray(directResult?.products) ? directResult.products : [];
+    const directSummaries = Array.isArray(directResult?.recallSummary) ? directResult.recallSummary : [];
+    const poolRows = filterBuyerMarketPoolRows(rawProducts, servingCurrency, {
+      oldPriceMode: getDiscoveryOldPriceWithholdMode(),
+      nowMs: now(),
+      market,
+      log: logger,
+    });
+    const merged = new Map();
+    for (const product of poolRows) {
+      const key = buildDiscoveryProviderMergeKey(product) || `${merged.size}:${Math.random()}`;
+      if (!merged.has(key)) merged.set(key, product);
+    }
+    const products = [...merged.values()];
+    const recallSummary = directSummaries.map((summary) => ({ provider: 'products_search', ...summary, market }));
+    const complete = directResult?.complete === true;
+    const degraded = directResult?.degraded === true;
+    if (complete) {
+      writeBuyerMarketPoolCache(
+        cacheKey,
+        {
+          products,
+          recallSummary,
+          complete: true,
+          ttlMs: products.length > 0 ? getBuyerMarketPoolCacheTtlMs() : getBuyerMarketPoolNegativeCacheTtlMs(),
+        },
+        now(),
+      );
+    } else if (!degraded && products.length > 0) {
+      writeBuyerMarketPoolCache(
+        cacheKey,
+        {
+          products,
+          recallSummary,
+          complete: false,
+          ttlMs: getBuyerMarketPoolPartialCacheTtlMs(),
+        },
+        now(),
+      );
+    }
+    return { products, recallSummary, complete, skipped: null, cached: false };
+  }
   const baseUrlConfig = resolveDiscoveryProductsSearchBaseUrlConfig();
   const apiKeyConfig = resolveDiscoveryProductsSearchApiKeyConfig();
   const baseUrl = baseUrlConfig.value;
@@ -14456,6 +14562,10 @@ module.exports = {
     // The buyer-market fallback, with its collaborators injectable (no database, no transport).
     applyBuyerMarketFallback,
     fetchBuyerMarketSearchRows,
+    canRunCatalogServingShadowRead,
+    isDiscoveryFeedDirectReadEnabled,
+    isDiscoveryFeedSkipServingIndexEnabled,
+    shouldSkipDiscoveryServingIndex,
     resolveDiscoveryBuyerMarket,
     resolveDiscoveryCardCurrency,
     buildDiscoveryFeedOnce,
