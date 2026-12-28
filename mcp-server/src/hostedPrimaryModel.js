@@ -73,7 +73,23 @@ function modelEvidence(query) {
     family.map(part => /^\d/.test(part) ? "\\d{1,6}" : part).join("[ ._-]*") + "(?![a-z0-9])");
   const named = hasLead && new RegExp("(?:^|[^a-z0-9])" +
     [...identity.split(" "), ...parts].join("[ ._-]*") + "(?![a-z0-9])");
-  return { series, hasReference(row) {
+  // Retaining a possible match and keeping the page's positive claim need
+  // different evidence. Require a whole identifier at the start of a
+  // product name or alone in a model field. A mention in prose, a link or
+  // shorthand for a sibling can keep a row, never the confidence claim.
+  const label = new RegExp("^(?:" + identity.split(" ").join("[ ._-]*") + "[ ._-]*)?" +
+    parts.join("[ ._-]*") + "(?=$| )");
+  return { series, model, confirms(text, title = false) {
+    const normal = fold(text).trim();
+    if (title && normal === q) return true;
+    const match = label.exec(normal);
+    if (!match) return false;
+    const rest = normal.slice(match[0].length).trim();
+    if (!rest) return true;
+    // A separate single letter or number may extend the printed model.
+    return title && /^[a-z]{2,}(?: +[a-z]{2,})*$/.test(rest) &&
+      !ambiguousContext(rest) && discovery.productSearchText(normal);
+  }, hasReference(row) {
     return named && row != null && [row.title, row.name, row.canonical_title].some(text =>
       typeof text === "string" && (text.length > 512 || named.test(fold(text))));
   }, supports(text, allowName) {
@@ -102,8 +118,12 @@ const commercial = new Set(["payment_offer_summary", "payment_offer_evidence", "
 function unsupportedSeed(row, evidence, acceptName = true) {
   const seed = (row?.source === "external_seed" && row.platform === "external") ||
     (row?.source === "canonical_chain" && row.platform === "external_seed");
-  if (!seed || typeof row.title !== "string" || row.title.length > 512 ||
-      !/[a-z]{3}/i.test(row.title) || /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title)) return false;
+  if (!seed || typeof row.title !== "string" || row.title.length > 512) return false;
+  // A short or mixed-script title can explicitly mention a model too.
+  // Keep the listing, but never let another field turn a denied or
+  // extended identifier in the title into evidence of a good match.
+  if (!acceptName && evidence.model.test(fold(row.title))) return !evidence.confirms(row.title, true);
+  if (!/[a-z]{3}/i.test(row.title) || /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title)) return false;
   // A truncated option list cannot exclude a model. Withhold only when
   // the parent names a different brand and all visible evidence is unrelated.
   const incomplete = row.variants_incomplete || row.offers_incomplete ||
@@ -112,19 +132,21 @@ function unsupportedSeed(row, evidence, acceptName = true) {
   if (incomplete && (!acceptName || typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
   const allowName = acceptName && (incomplete || !evidence.series?.test(fold(row.title)));
   let visits = 512, chars = 32768;
-  function possible(value, depth, offer = false) {
+  function possible(value, depth, offer = false, keyName = "") {
     if (--visits < 0 || depth > 6) return true;
-    if (typeof value === "string") return (chars -= value.length) < 0 || evidence.supports(value, allowName);
+    if (typeof value === "string") return (chars -= value.length) < 0 ||
+      (acceptName ? evidence.supports(value, allowName) :
+        (keyName === "model" || keyName === "model_number") && evidence.confirms(value));
     if (!value || typeof value !== "object") return false;
     for (const key in value) {
       if (!Object.hasOwn(value, key) || key === "pivota" || (offer && depth === 1 && commercial.has(key))) continue;
-      if (possible(value[key], depth + 1, offer)) return true;
+      if (possible(value[key], depth + 1, offer, key)) return true;
     }
     return false;
   }
   const details = row.attributes?.pivota;
   return !possible(details?.compat, 0) && !possible(details?.visible_option_labels, 0) &&
-    !fields.some(field => possible(row[field], 0, field === "offers"));
+    !fields.some(field => possible(row[field], 0, field === "offers", field));
 }
 
 // Applied to the hosted response only, after the original primary has
@@ -137,8 +159,9 @@ export function guardHostedModels(value, query, duplicate) {
       value.affiliate_catalog_results?.length || decision?.catalog_match || value.metadata?.discovery ||
       (value.intent?.primary_domain && value.intent.primary_domain !== "other")) return value;
   const evidence = modelEvidence(query);
-  if (!evidence || value.products.some(evidence.hasReference)) return value;
-  const products = value.products.filter(row => !unsupportedSeed(row, evidence) || duplicate(row));
+  if (!evidence) return value;
+  const products = value.products.some(evidence.hasReference) ? value.products :
+    value.products.filter(row => !unsupportedSeed(row, evidence) || duplicate(row));
   if (products.length === value.products.length) {
     // A name or a deduplication win can justify keeping a listing without
     // supporting the primary page's positive model claim. Abstain if any

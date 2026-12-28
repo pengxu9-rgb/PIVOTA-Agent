@@ -364,6 +364,46 @@ test('brand overlap and a sole deduplication winner preserve rows without endors
   }
 });
 
+test('a model mentioned in a denial or as a prefix preserves listings without a confidence claim', async () => {
+  for (const query of [canon, 'Canon EOS R50 camera body', 'Canon EOS R50 ミラーレスカメラ ボディのみ',
+    'Canon EOS R50 미러리스 카메라 바디 단품', 'Camera body Canon EOS R50']) {
+    const exact = seed('Canon EOS R50 Mirrorless Camera Body Only');
+    const denial = seed('Not compatible with Canon EOS R50', { model: 'R50', canonical_title: 'Canon EOS R50' });
+    const sibling = seed('Canon EOS R50V', { description: 'Compare with Canon EOS R50' });
+    for (const rows of [[denial], [sibling], [denial, sibling], [seed('Canon EOS R50 V')],
+      [seed('R50V')], [seed('Canon EOS R50 不兼容')], [seed('Canon EOS R50 非対応')],
+      [seed('Canon EOS R50 호환 불가')], [seed('Canon EOS R50 not supported')],
+      [seed('Canon EOS R50-V')], [seed('Camera', { brand: 'Canon', variants: [{ model: 'R50V' }] })],
+      [seed('Camera bag', { brand: 'Canon', description: 'Not compatible with Canon EOS R50' })]]) {
+      const primary = page(rows);
+      const cached = structuredClone(primary);
+      const { raw, out, log, calls } = await run({ query, primary });
+      assert.equal(raw.products, rows);
+      assert.equal(raw.results, rows);
+      assert.equal(raw.pagination, primary.pagination);
+      assert.equal(raw.metadata, primary.metadata);
+      assert.equal(out.has_good_match, undefined, rows[0].title);
+      assert.equal(out.match_tier, undefined);
+      assert.equal(out.match_confidence, undefined);
+      assert.equal(out.reply, undefined);
+      assert.match(out.note, /model.*unconfirmed/i);
+      assert.equal(out.shopify_catalog_results?.length, 1);
+      assert.equal(calls.length, 1);
+      assert.doesNotMatch(JSON.stringify([out.note, log]), /Canon|R50|compatible|fixture/);
+      assert.deepEqual(primary, cached);
+    }
+    for (const rows of [[exact], [sibling, exact], [seed('Canon EOS R-50')], [seed('Body', { model: 'R50' })],
+      [seed(query)]]) {
+      const { raw } = await run({ query, primary: page(rows) });
+      assert.equal(raw.products, rows);
+      assert.equal(raw.has_good_match, true);
+      assert.equal(raw.match_confidence, 1);
+      assert.equal(raw.reply, 'Old lead');
+      assert.equal(raw.note, undefined);
+    }
+  }
+});
+
 test('retain model evidence, uncertain reads, and all existing hosted scope controls', async () => {
   const brand = seed('Camera body', { brand: 'Canon' });
   const primary = page([brand]);
