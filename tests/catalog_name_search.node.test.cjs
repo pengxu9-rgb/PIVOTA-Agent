@@ -475,12 +475,13 @@ test('partnerNameSearchSurface empty_fallback fills empty pages and clears clari
   resetNameSearchAllowlistsForTest();
 
   const emptyInner = {
-    status: 'failed',
+    status: 'success',
+    success: true,
     products: [],
     clarification: { question: 'What kind?' },
     reply: 'Could you tell me more?',
     reason_codes: ['clarify_needed'],
-    metadata: { failure_class: 'beauty_mainline_empty', search_decision: { clarify_triggered: true } },
+    metadata: { search_decision: { clarify_triggered: true } },
   };
   const nonEmptyInner = { status: 'success', products: [{ product_id: 'inner_1' }] };
   let searchCalls = 0;
@@ -638,4 +639,94 @@ test('pageKeyOf distinguishes nonstandard ports while normalizing default ports 
     pageKeyOf('https://shop.example/products/niacinamide-serum'),
     pageKeyOf('https://shop.example:8443/products/niacinamide-serum'),
   );
+});
+
+test('partnerNameSearchSurface leaves scoped searches on current surface in both primary and empty_fallback modes', async () => {
+  const { partnerNameSearchSurface, resetNameSearchAllowlistsForTest } = await loadSurfaceModule();
+  resetNameSearchAllowlistsForTest();
+
+  const scopedCases = [
+    ['store_domain', { query: 'camera', store_domain: 'one.example' }],
+    ['blank store_domain own prop', { query: 'camera', store_domain: '' }],
+    ['brand filter', { query: 'camera', brand: 'Sony' }],
+    ['merchant_id filter', { query: 'camera', merchant_id: 'merch_123' }],
+    ['category filter', { query: 'camera', category: 'electronics' }],
+    ['UCP shops filter', { meta: {}, catalog: { query: 'camera', filters: { shops: ['one.example'] } } }],
+    ['mismatched currency', { query: 'camera', market: 'US', currency: 'EUR' }],
+    ['site operator in query', { query: 'camera site:one.example' }],
+  ];
+
+  for (const mode of ['EMPTY_FALLBACK', 'PRIMARY']) {
+    for (const [label, args] of scopedCases) {
+      let reads = 0;
+      let innerCalls = 0;
+      const base = { status: 'success', products: [] };
+      const wrapped = partnerNameSearchSurface(
+        {
+          tools: [],
+          async callTool(_name, receivedArgs) {
+            innerCalls += 1;
+            assert.equal(receivedArgs, args);
+            return base;
+          },
+        },
+        {
+          env: { [`NAME_SEARCH_${mode}_AGENT_IDS`]: AGENT_A },
+          invokeContext: () => ({ auth_mode: 'api_key', agent_id: AGENT_A }),
+          searchByName: async () => {
+            reads += 1;
+            return { status: 'success', products: [{ product_id: 'other', product_url: 'https://two.example/item' }] };
+          },
+        },
+      );
+      const out = await wrapped.callTool('search_catalog', args);
+      assert.equal(reads, 0, `${mode} should not call searchByName for ${label}`);
+      assert.equal(innerCalls, 1, `${mode} should delegate to inner surface for ${label}`);
+      assert.equal(out, base, `${mode} should preserve exact inner response for ${label}`);
+    }
+  }
+});
+
+test('partnerNameSearchSurface empty_fallback preserves locked decisions, strict-empty results, withheld rows, and incomplete or failed recall', async () => {
+  const { partnerNameSearchSurface, resetNameSearchAllowlistsForTest } = await loadSurfaceModule();
+  resetNameSearchAllowlistsForTest();
+
+  const preservedEnvelopes = [
+    ['primary decision locked', { metadata: { search_decision: { decision_locked: true } } }, false],
+    ['decision_lock_reason set', { metadata: { search_decision: { decision_lock_reason: 'buyer_market_has_no_pricing_currency' } } }, false],
+    ['strict empty triggered', { metadata: { search_decision: { strict_empty_triggered: true } } }, false],
+    ['strict empty flag', { metadata: { strict_empty: true } }, false],
+    ['incomplete recall error', { status: 'error', success: false, error_code: 'CATALOG_INCOMPLETE' }, false],
+    ['access denial control', { status: 'error', success: false, error_code: 'CATALOG_ACCESS_DENIED' }, false],
+    ['failed contract status', { status: 'failed', success: false, metadata: { failure_class: 'beauty_mainline_empty' } }, false],
+    ['partial metadata', { metadata: { partial: true } }, false],
+    ['external seed incomplete', { metadata: { external_seed_incomplete: true } }, false],
+    ['route_health seed timeout', { metadata: { route_health: { external_seed_query_timeout: true } } }, false],
+    ['rows withheld', { empty_reason: 'filtered_out', metadata: { rows_withheld: true } }, false],
+    ['ordinary empty control', {}, true],
+    ['ordinary empty with matched USD currency', {}, true, { market: 'US', currency: 'USD' }],
+  ];
+
+  for (const [label, patch, expectLookup, extraArgs = {}] of preservedEnvelopes) {
+    let reads = 0;
+    const base = { status: 'success', products: [], ...patch };
+    const wrapped = partnerNameSearchSurface(
+      { tools: [], async callTool() { return base; } },
+      {
+        env: { NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS: AGENT_A },
+        invokeContext: () => ({ auth_mode: 'api_key', agent_id: AGENT_A }),
+        searchByName: async () => {
+          reads += 1;
+          return { status: 'success', products: [{ product_id: 'other', product_url: 'https://two.example/item' }] };
+        },
+      },
+    );
+    const out = await wrapped.callTool('search_catalog', { query: 'camera', ...extraArgs });
+    assert.equal(reads, expectLookup ? 1 : 0, `unexpected lookup count for ${label}`);
+    if (!expectLookup) {
+      assert.equal(out, base, `expected inner response preserved untouched for ${label}`);
+    } else {
+      assert.equal(out.products.length, 1, `expected fallback product for ${label}`);
+    }
+  }
 });

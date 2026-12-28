@@ -2,21 +2,36 @@
 // (merchpaz_architecture_review_2026_12_25.md §Step 4a & §Step 4b).
 //
 // Two default-empty allowlists, read per call from `env` (entries must match `agent_[0-9a-f]{8,64}`):
-//   - `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` (Step 4a): calls the inner `search_catalog` first;
-//     ONLY when it returns 0 products (and no third-party catalog rows / access error), runs
-//     `searchCatalogByName` and clears any clarifying question on the resulting answer.
-//   - `NAME_SEARCH_PRIMARY_AGENT_IDS` (Step 4b): answers `search_catalog` directly via
-//     `searchCatalogByName` without invoking the inner search. Takes precedence if listed in both.
+//   - `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` (Step 4a): for unscoped queries only, calls the inner
+//     `search_catalog` first; ONLY when it returns a successful empty response (no locked decision,
+//     strict-empty verdict, withheld rows, error, or incomplete recall, and no third-party catalog rows),
+//     runs `searchCatalogByName` and clears any unlocked clarifying question on the resulting answer.
+//   - `NAME_SEARCH_PRIMARY_AGENT_IDS` (Step 4b): for unscoped queries only, answers `search_catalog`
+//     directly via `searchCatalogByName` without invoking the inner search. Takes precedence if listed in both.
 //
+// Scoped searches (e.g. `store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`,
+// or any unrecognised scope key) always stay on the wrapped surface in both modes.
 // When both allowlists are empty (or the caller is unlisted / synthetic / calling another tool),
 // this wrapper returns the inner surface's response object untouched (100% pass-through).
+import buyerMarket from "../../src/services/buyerMarket.js";
+import discovery from "../../src/services/catalogDiscovery.js";
 import { AGENT_ID_RE, servedAgentIdOf } from "./globalCatalogServeDoor.js";
 
 export const NAME_SEARCH_EMPTY_FALLBACK_FLAG = "NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS";
 export const NAME_SEARCH_PRIMARY_FLAG = "NAME_SEARCH_PRIMARY_AGENT_IDS";
 const SEARCH_TOOL = "search_catalog";
 const WARN_EVENT = "partner_name_search_allowlist_ignored";
-const ACCESS_FAILURES = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_BUSY"]);
+const UNSCOPED_SEARCH_KEYS = new Set([
+  "query",
+  "market",
+  "currency",
+  "page",
+  "page_size",
+  "price_min",
+  "price_max",
+  "in_stock_only",
+]);
+const ALLOWED_FALLBACK_FINAL_DECISIONS = new Set(["empty", "no_candidates", "no_match", "clarify"]);
 const QUESTION_FIELDS = ["clarification", "follow_up_questions", "reply", "assistant_text", "assistant_message", "reason_codes"];
 const EMPTY = Object.freeze(new Set());
 
@@ -78,6 +93,53 @@ function defaultSearchByNameLoader() {
   };
 }
 
+/**
+ * Only unscoped, validly typed general searches may be answered or supplemented by `catalogNameSearch`.
+ * Any store, merchant, brand, category, UCP filter, URL/site restriction, or mismatched currency stays on
+ * the current surface so scope restrictions and schema validation are never dropped.
+ */
+export function isUnscopedSearchArgs(toolArgs, env = process.env) {
+  if (!isObj(toolArgs)) return false;
+  if (!Object.keys(toolArgs).every((k) => UNSCOPED_SEARCH_KEYS.has(k))) return false;
+  if (typeof toolArgs.query !== "string" || !toolArgs.query.trim()) return false;
+  if (/(?:^|\s)site:\S+|\bhttps?:\/\//i.test(toolArgs.query)) return false;
+  if (toolArgs.market !== undefined && (typeof toolArgs.market !== "string" || !toolArgs.market.trim())) return false;
+  if (toolArgs.currency !== undefined) {
+    const expectedCurrency = buyerMarket.resolveServingCurrency(toolArgs.market, env);
+    if (
+      typeof toolArgs.currency !== "string" ||
+      !expectedCurrency ||
+      toolArgs.currency.trim().toUpperCase() !== expectedCurrency
+    ) {
+      return false;
+    }
+  }
+  if (toolArgs.page !== undefined && (!Number.isInteger(toolArgs.page) || toolArgs.page < 1)) return false;
+  if (
+    toolArgs.page_size !== undefined &&
+    (!Number.isInteger(toolArgs.page_size) || toolArgs.page_size < 1 || toolArgs.page_size > 50)
+  ) {
+    return false;
+  }
+  if (
+    toolArgs.price_min !== undefined &&
+    (typeof toolArgs.price_min !== "number" || !Number.isFinite(toolArgs.price_min) || toolArgs.price_min < 0)
+  ) {
+    return false;
+  }
+  if (
+    toolArgs.price_max !== undefined &&
+    (typeof toolArgs.price_max !== "number" || !Number.isFinite(toolArgs.price_max) || toolArgs.price_max < 0)
+  ) {
+    return false;
+  }
+  if (toolArgs.price_min !== undefined && toolArgs.price_max !== undefined && toolArgs.price_max < toolArgs.price_min) {
+    return false;
+  }
+  if (toolArgs.in_stock_only !== undefined && typeof toolArgs.in_stock_only !== "boolean") return false;
+  return true;
+}
+
 function extractSearchParams(toolArgs) {
   const args = isObj(toolArgs) ? toolArgs : {};
   return {
@@ -88,13 +150,116 @@ function extractSearchParams(toolArgs) {
     price_min: args.price_min,
     price_max: args.price_max,
     in_stock_only: args.in_stock_only,
-    merchant_id: typeof args.merchant_id === "string" && args.merchant_id.trim() ? args.merchant_id.trim() : undefined,
+    merchant_id: undefined,
   };
 }
 
-function isAccessFailure(value) {
-  if (!isObj(value)) return false;
-  return ACCESS_FAILURES.has(value.error_code) || ACCESS_FAILURES.has(value.code) || ACCESS_FAILURES.has(value.error?.code);
+/**
+ * Fallback is restricted to a genuinely successful empty response. Never override locked decisions,
+ * strict-empty verdicts, withheld rows, safety blocks, errors, failed/degraded statuses, or incomplete recall.
+ */
+export function canFallbackOnEmpty(inner) {
+  if (!isObj(inner) || !Array.isArray(inner.products) || inner.products.length > 0) return false;
+  if (Array.isArray(inner.results) && inner.results.length > 0) return false;
+  if (inner.shopify_catalog_results?.length > 0 || inner.affiliate_catalog_results?.length > 0) return false;
+
+  if (
+    inner.success === false ||
+    inner.ok === false ||
+    inner.isError === true ||
+    inner.degraded === true ||
+    inner.partial === true ||
+    inner.incomplete === true
+  ) {
+    return false;
+  }
+  if (typeof inner.status === "string" && !["success", "ok"].includes(inner.status.trim().toLowerCase())) {
+    return false;
+  }
+  if (typeof inner.status === "number" && (inner.status < 200 || inner.status >= 300)) {
+    return false;
+  }
+  if (isObj(inner.ucp) && typeof inner.ucp.status === "string" && inner.ucp.status.trim().toLowerCase() !== "success") {
+    return false;
+  }
+  if (inner.empty_reason && inner.empty_reason !== "no_match") {
+    return false;
+  }
+  if (isObj(inner.safety)) {
+    if (Array.isArray(inner.safety.contraindications_blocked) && inner.safety.contraindications_blocked.length > 0) {
+      return false;
+    }
+    if (
+      typeof inner.safety.risk_level === "string" &&
+      !["info", "none", "low"].includes(inner.safety.risk_level.trim().toLowerCase())
+    ) {
+      return false;
+    }
+  }
+
+  const m = isObj(inner.metadata) ? inner.metadata : null;
+  if (m && discovery.seedStatus(m)) return false;
+
+  const containers = [inner, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision, m?.discovery];
+  for (const f of containers) {
+    if (!isObj(f)) continue;
+    if (
+      f.error ||
+      f.error_code ||
+      f.code ||
+      f.isError === true ||
+      f.success === false ||
+      f.ok === false ||
+      f.partial === true ||
+      f.incomplete === true ||
+      f.degraded === true ||
+      f.primary_recall_degraded === true ||
+      f.upstream_timeout === true ||
+      f.upstream_degraded === true ||
+      Boolean(f.upstream_error_code) ||
+      Boolean(f.degraded_reason) ||
+      Boolean(f.failure_class) ||
+      f.external_seed_incomplete === true ||
+      f.external_seed_query_timeout === true ||
+      Boolean(f.external_seed_skip_reason) ||
+      Boolean(f.external_seed_budget_reason) ||
+      f.external_seed_cache_status === "query_timeout"
+    ) {
+      return false;
+    }
+    if (
+      typeof f.status === "string" &&
+      ["error", "failed", "degraded", "partial", "incomplete"].includes(f.status.trim().toLowerCase())
+    ) {
+      return false;
+    }
+    for (const hs of [f.http_status, f.upstream_status]) {
+      if (hs !== undefined && hs !== null && hs !== "" && !(Number(hs) >= 200 && Number(hs) < 300)) {
+        return false;
+      }
+    }
+    if (
+      Boolean(f.decision_locked) ||
+      Boolean(f.decision_lock_reason) ||
+      Boolean(f.strict_empty) ||
+      Boolean(f.strict_empty_triggered) ||
+      Boolean(f.strict_empty_reason) ||
+      f.rows_withheld === true ||
+      f.serving_currency_guard?.dropped_count > 0 ||
+      f.contraindicated_product_filtered_count > 0 ||
+      f.low_quality_nonempty_detected === true
+    ) {
+      return false;
+    }
+    if (
+      typeof f.final_decision === "string" &&
+      f.final_decision.trim() &&
+      !ALLOWED_FALLBACK_FINAL_DECISIONS.has(f.final_decision.trim())
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function withoutQuestionFields(value) {
@@ -200,8 +365,10 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
       if (toolName !== SEARCH_TOOL) return surface.callTool(toolName, toolArgs, ...rest);
-      const mode = nameSearchModeFor({ env: envOf(), invokeContext, isSynthetic, warn });
+      const currentEnv = envOf();
+      const mode = nameSearchModeFor({ env: currentEnv, invokeContext, isSynthetic, warn });
       if (mode === "off") return surface.callTool(toolName, toolArgs, ...rest);
+      if (!isUnscopedSearchArgs(toolArgs, currentEnv)) return surface.callTool(toolName, toolArgs, ...rest);
 
       const params = extractSearchParams(toolArgs);
       if (mode === "primary") {
@@ -223,14 +390,18 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
         }
       }
 
-      // Step 4a: empty_fallback — only run name search when the inner search produced 0 products.
+      // Step 4a: empty_fallback — only run name search on a successful unscoped empty response.
       const inner = await surface.callTool(toolName, toolArgs, ...rest);
-      if (!isObj(inner) || !Array.isArray(inner.products) || inner.products.length > 0) return inner;
-      if (inner.shopify_catalog_results?.length > 0 || inner.affiliate_catalog_results?.length > 0) return inner;
-      if (isAccessFailure(inner)) return inner;
+      if (!canFallbackOnEmpty(inner)) return inner;
       try {
         const fallback = await runSearch(params);
         if (!isObj(fallback)) return inner;
+        if (
+          (!Array.isArray(fallback.products) || fallback.products.length === 0) &&
+          (fallback.status === "error" || fallback.success === false || fallback.metadata?.primary_recall_degraded === true)
+        ) {
+          return inner;
+        }
         return mergeFallbackAnswer(inner, fallback);
       } catch {
         return inner;
