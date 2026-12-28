@@ -670,9 +670,10 @@ test('globalCatalogServeDoor and shoppingAgentDiscovery share one KvStore budget
     assert.equal(status429Logs.at(-1).reason, 'rate_limited');
     assert.equal(capBudget.getState().openUntilMs, clock + 7000);
 
-    // 5. Missing DB (getDb returns null) skips only the supplemental call and never fails search_catalog or trips the breaker.
+    // 5. Missing DB (sharedBudget with getDb() === null, or omitted sharedBudget) skips only the supplemental call and never fails search_catalog or trips the breaker.
     const noDbLogs = [];
     let noDbSearchCalls = 0;
+    const noDbBudget = createShopifyCatalogSharedBudget({ getDb: () => null, now: () => clock });
     const noDbServe = serveMod.createGlobalCatalogServe({
       env: {
         SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED: '1',
@@ -680,7 +681,7 @@ test('globalCatalogServeDoor and shoppingAgentDiscovery share one KvStore budget
       },
       now: () => clock,
       log: { info: (fields) => noDbLogs.push(fields), warn: () => {} },
-      getDb: () => null,
+      sharedBudget: noDbBudget,
       search: async () => { noDbSearchCalls += 1; return [mcpCatalogProduct]; },
     });
     const noDbView = serveMod.globalCatalogServeSurface(
@@ -690,8 +691,9 @@ test('globalCatalogServeDoor and shoppingAgentDiscovery share one KvStore budget
     assert.equal(await noDbView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
     assert.equal(noDbSearchCalls, 0);
     assert.equal(noDbLogs.at(-1).reason, 'quota_unavailable');
+    assert.equal(noDbBudget.isOpen(), false);
 
-    // 6. globalCatalogServeSurface forwards sharedBudget/getDb options to defaultGlobalCatalogServe when serve is omitted.
+    // 6. globalCatalogServeSurface forwards sharedBudget option (including lazy getter, matching src/server.js) to defaultGlobalCatalogServe when serve is omitted.
     const prevFlag = process.env.SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED;
     const prevAgents = process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
     serveMod.resetDefaultGlobalCatalogServe();
@@ -705,7 +707,7 @@ test('globalCatalogServeDoor and shoppingAgentDiscovery share one KvStore budget
         {
           dialect: 'mcp',
           log: { info: (fields) => surfaceLogs.push(fields), warn: () => {} },
-          getDb: () => null,
+          sharedBudget: () => noDbBudget,
           search: async () => { surfaceCalls += 1; return [mcpCatalogProduct]; },
           invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }),
         },

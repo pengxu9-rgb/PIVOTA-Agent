@@ -34961,6 +34961,13 @@ function activeMalayTesterId() {
   return mcpPurchaseIdentity.activeCatalogTesterId();
 }
 let hostedCatalogReader;
+let shopifyCatalogSharedBudgetInstance;
+function getShopifyCatalogSharedBudget() {
+  return shopifyCatalogSharedBudgetInstance ||= require('./services/shopifyCatalogSharedBudget').createShopifyCatalogSharedBudget({
+    env: process.env,
+    getDb: buildCommerceKernelDb,
+  });
+}
 function getHostedReader() {
   if (!syntheticLiveReadsAllowed()) return null;
   return hostedCatalogReader ||= require('./services/hostedCatalogReader').createHostedCatalogReader({
@@ -34979,6 +34986,7 @@ function globalCatalogServeOptions(dialect) {
     queryWithheld: () => shopifyQueriesWithheld(),
     // No additional background provider read for a Singapore alternatives request.
     shadowOff: () => (process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() === 'off',
+    sharedBudget: getShopifyCatalogSharedBudget,
   };
 }
 
@@ -40149,6 +40157,7 @@ require('./services/shoppingOfferTrace').mountShoppingOfferTrace(app, {
 // before the global JSON parser. It never enters a partner MCP or purchase route.
 require('./services/shoppingAgentDiscovery').mountShoppingAgentDiscovery(app, {
   getDb: buildCommerceKernelDb,
+  sharedBudget: getShopifyCatalogSharedBudget(),
   blockedHost: (req) => isPublicReadMcpHostRequest(req) || agenpasHostGuard.onHost(req),
   queryWithheld: () => shopifyQueriesWithheld(),
 });

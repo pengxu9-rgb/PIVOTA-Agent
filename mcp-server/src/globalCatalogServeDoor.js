@@ -803,10 +803,12 @@ function malayLookup(p, args, envOf, activeCatalogTesterId) {
  */
 export function createGlobalCatalogServe({
   search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld, getHostedReader, shadowOff,
-  sharedBudget: injectedSharedBudget, getDb,
+  sharedBudget: injectedSharedBudget,
 } = {}) {
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
   const sharedBudgetOn = (currentEnv) => currentEnv?.[SHARED_BUDGET_FLAG] === "1";
+  const resolveSharedBudget = () =>
+    (typeof injectedSharedBudget === "function" ? injectedSharedBudget() : injectedSharedBudget) || null;
   const storeEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ === "1" && typeof getHostedReader === "function";
   const koreanEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN === "1";
   const languages = () => ({ korean: koreanEnabled(),
@@ -818,32 +820,6 @@ export function createGlobalCatalogServe({
   // A rejected filter must never open the standard breaker. Keep one concurrency cap and respect provider-wide 429s.
   const standard = { failures: 0, openUntilMs: 0 };
   const alternatives = { failures: 0, openUntilMs: 0 };
-  let lazySharedBudget = null;
-  let lazyDb = null;
-
-  async function resolveSharedBudget(currentEnv) {
-    if (injectedSharedBudget) return injectedSharedBudget;
-    if (lazySharedBudget) return lazySharedBudget;
-    const rawMod = await import("../../src/services/shopifyCatalogSharedBudget.js");
-    const mod = rawMod.default || rawMod;
-    let effectiveGetDb = getDb;
-    if (typeof effectiveGetDb !== "function") {
-      if (!lazyDb && currentEnv.DATABASE_URL) {
-        const rawDb = await import("../../src/db/index.js");
-        const query = rawDb.query || rawDb.default?.query;
-        lazyDb = typeof query === "function" ? { query } : null;
-      }
-      effectiveGetDb = () => (envOf().DATABASE_URL ? lazyDb : null);
-    }
-    lazySharedBudget = mod.createShopifyCatalogSharedBudget({
-      env: currentEnv,
-      getDb: effectiveGetDb,
-      now,
-      namespace: mod.SHARED_BUDGET_NAMESPACE,
-      key: mod.SHARED_RPS_KEY,
-    });
-    return lazySharedBudget;
-  }
 
   const warn = (fields, msg) => { try { if (log && typeof log.warn === "function") log.warn(fields, msg); } catch { /* nothing */ } };
   const info = (fields, msg) => { try { if (log && typeof log.info === "function") log.info(fields, msg); } catch { /* nothing */ } };
@@ -976,33 +952,25 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search using the opt-in fleet-wide shared RPS budget and soft circuit-breaker. Never rejects. */
-  function startShared(p, currentEnv, breaker) {
+  function startShared(p, _currentEnv, breaker) {
     if (p.sgAlternatives && now() < breaker.openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
-    const existingBudget = injectedSharedBudget || lazySharedBudget;
-    if (existingBudget) {
-      let open = false;
-      try { open = Boolean(existingBudget.isOpen()); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
-      if (open) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
+    let budget = null;
+    try { budget = resolveSharedBudget(); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
+    if (!budget || typeof budget.reserve !== "function") {
+      return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 });
     }
+    let open = false;
+    try { open = Boolean(budget.isOpen?.()); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
+    if (open) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
     if (p.malay && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     inFlight += 1;
     const controller = new AbortController();
     let settled = false;
-    let budget = existingBudget || null;
     let reserved = false;
     let timer;
     const run = (async () => {
-      try {
-        budget = budget || await resolveSharedBudget(currentEnv);
-      } catch {
-        return { reason: "quota_unavailable" };
-      }
-      if (settled) return { reason: "timeout" };
-      let open = false;
-      try { open = Boolean(budget.isOpen()); } catch { return { reason: "quota_unavailable" }; }
-      if (open) return { reason: "breaker_open" };
       let allowed = false;
       try {
         allowed = await budget.reserve();
@@ -1012,7 +980,7 @@ export function createGlobalCatalogServe({
       if (settled) return { reason: "timeout" };
       if (!allowed) {
         let nowOpen = false;
-        try { nowOpen = Boolean(budget.isOpen()); } catch { /* keep inner answer */ }
+        try { nowOpen = Boolean(budget.isOpen?.()); } catch { /* keep inner answer */ }
         return { reason: nowOpen ? "breaker_open" : "rate_limited" };
       }
       reserved = true;
@@ -1308,12 +1276,12 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
  *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, shadowOff?: () => boolean, activeCatalogTesterId?: () => string|null }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId, sharedBudget, getDb } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId, sharedBudget } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
   const door = dialect === "ucp" ? "ucp" : "mcp";
-  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, getHostedReader, shadowOff, sharedBudget, getDb });
+  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, getHostedReader, shadowOff, sharedBudget });
   const identity = {
     dialect: door,
     agentId: () => servedAgentIdOf(invokeContext?.()),
