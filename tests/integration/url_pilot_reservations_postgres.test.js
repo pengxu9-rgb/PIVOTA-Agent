@@ -206,3 +206,142 @@ suite('URL pilot reservations on PostgreSQL', () => {
     }
   });
 });
+
+suite('URL pilot reservation recovery (migration 068) on PostgreSQL', () => {
+  const recoverySchema = 'pilot_rec_' + randomBytes(8).toString('hex');
+  const recoveryLedger = recoverySchema + '.gateway_url_pilot_reservations';
+  const isolateRec = sql => sql.replaceAll('public.gateway_url_pilot_', recoverySchema + '.gateway_url_pilot_');
+  const cfg = { agent: 'agent_url_o_0123456789abcdef', rpm: 5, concurrency: 1 };
+  let admin;
+  let db;
+
+  beforeAll(async () => {
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)) {
+      throw new Error('URL pilot PostgreSQL tests require a local test database');
+    }
+    admin = new Pool({ connectionString: url, max: 3 });
+    await admin.query('CREATE SCHEMA ' + recoverySchema);
+    const mig067 = isolateRec(fs.readFileSync(path.join(__dirname,
+      '../../src/db/migrations/067_gateway_url_pilot_reservations.sql'), 'utf8'));
+    const mig068 = isolateRec(fs.readFileSync(path.join(__dirname,
+      '../../src/db/migrations/068_gateway_url_pilot_reservation_recovery.sql'), 'utf8'));
+    await admin.query(mig067);
+    await admin.query(mig068);
+    await admin.query(mig068);
+    db = {
+      peekPool: () => null,
+      queryWithBudget: (sql, params) => admin.query(isolateRec(sql), params),
+    };
+  });
+
+  afterAll(async () => {
+    if (admin) {
+      await admin.query('DROP SCHEMA IF EXISTS ' + recoverySchema + ' CASCADE');
+      await admin.end();
+    }
+  });
+
+  beforeEach(async () => { await admin.query('TRUNCATE ' + recoveryLedger); });
+
+  test('read_only leases expire only when opt-in TTL is enabled and past threshold; write and legacy v1 rows never auto-expire', async () => {
+    const events = [];
+    const log = { warn: e => events.push(e) };
+    const defaultClient = createUrlPilotReservations({ db, log, env: {} });
+    const ttlClient = createUrlPilotReservations({ db, log, env: { MCP_URL_PILOT_READ_LEASE_TTL_SECONDS: '600' } });
+
+    // Legacy v1 reservation defaults to unknown and survives age even when TTL client runs.
+    const legacy = await defaultClient.reserve({ ...cfg, operationKind: 'read_only' });
+    expect(legacy.allowed).toBe(true);
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '2 days'");
+    expect((await admin.query('SELECT operation_kind FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [legacy.reservationId]))
+      .rows[0].operation_kind).toBe('unknown');
+    expect(await ttlClient.reserve({ ...cfg, operationKind: 'read_only' })).toMatchObject({ allowed: false, reason: 'concurrency' });
+    expect(await legacy.release()).toBe(true);
+
+    // Write reservation never auto-expires even after 2 days.
+    await admin.query('TRUNCATE ' + recoveryLedger);
+    const writeSlot = await ttlClient.reserve({ ...cfg, operationKind: 'write' });
+    expect(writeSlot.allowed).toBe(true);
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '2 days'");
+    expect(await ttlClient.reserve({ ...cfg, operationKind: 'read_only' })).toMatchObject({ allowed: false, reason: 'concurrency' });
+    expect(await writeSlot.release()).toBe(true);
+    expect((await admin.query('SELECT released_reason FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [writeSlot.reservationId]))
+      .rows[0].released_reason).toBe('completed');
+
+    // read_only reservation below TTL holds; past TTL expires with audit row and log, and late release returns unconfirmed.
+    await admin.query('TRUNCATE ' + recoveryLedger);
+    const readSlot = await ttlClient.reserve({ ...cfg, operationKind: 'read_only' });
+    expect(readSlot.allowed).toBe(true);
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '595 seconds'");
+    expect(await ttlClient.reserve({ ...cfg, operationKind: 'write' })).toMatchObject({ allowed: false, reason: 'concurrency' });
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '605 seconds'");
+    // Default-off client still refuses to auto-expire.
+    expect(await defaultClient.reserve({ ...cfg, operationKind: 'read_only' })).toMatchObject({ allowed: false, reason: 'concurrency' });
+    // Mismatched limits fail closed before expiring the stale read_only row.
+    expect(await ttlClient.reserve({ ...cfg, concurrency: 2, operationKind: 'read_only' })).toMatchObject(unavailable);
+    expect((await admin.query('SELECT released_at FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [readSlot.reservationId]))
+      .rows[0].released_at).toBeNull();
+    // Matching TTL reserve expires the stale read_only row, preserves it for audit and logs the expiry.
+    const next = await ttlClient.reserve({ ...cfg, operationKind: 'write' });
+    expect(next.allowed).toBe(true);
+    const expiredRow = (await admin.query('SELECT released_at, released_reason FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [readSlot.reservationId])).rows[0];
+    expect(expiredRow.released_at).not.toBeNull();
+    expect(expiredRow.released_reason).toBe('read_ttl_expired');
+    expect(events.some(e => e.event === 'url_pilot_reservation_expired' && e.reservation_id === readSlot.reservationId)).toBe(true);
+    expect(await readSlot.release()).toBe(false);
+    expect((await admin.query('SELECT released_reason FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [readSlot.reservationId]))
+      .rows[0].released_reason).toBe('read_ttl_expired');
+    expect(await next.release()).toBe(true);
+  });
+
+  test('audit rows survive 60s cleanup for 24h while inspectStale, sweepReadExpired and operatorRelease enforce safety bounds', async () => {
+    const ttlClient = createUrlPilotReservations({ db, log: null, env: { MCP_URL_PILOT_READ_LEASE_TTL_SECONDS: '600' } });
+    const otherCfg = { agent: 'agent_url_d_0123456789abcdef', rpm: 5, concurrency: 1 };
+    const staleRead = await ttlClient.reserve({ ...cfg, operationKind: 'read_only' });
+    const staleWrite = await ttlClient.reserve({ ...otherCfg, operationKind: 'write' });
+    await admin.query('UPDATE ' + recoveryLedger + " SET admitted_at=clock_timestamp()-interval '700 seconds'");
+
+    const inspected = await ttlClient.inspectStale({ staleAfterSeconds: 600, limit: 10 });
+    expect(inspected.ok).toBe(true);
+    expect(inspected.rows).toHaveLength(2);
+    const readRow = inspected.rows.find(r => r.reservation_id === staleRead.reservationId);
+    const writeRow = inspected.rows.find(r => r.reservation_id === staleWrite.reservationId);
+    expect(readRow.operation_kind).toBe('read_only');
+    expect(writeRow.operation_kind).toBe('write');
+
+    // Sweep touches only stale read_only rows for the named agent key.
+    expect(await ttlClient.sweepReadExpired({ agentKey: writeRow.agent_key_hex, staleAfterSeconds: 600 }))
+      .toMatchObject({ ok: true, decision: 'none', expiredIds: [] });
+    expect(await ttlClient.sweepReadExpired({ agentKey: readRow.agent_key_hex, staleAfterSeconds: 600 }))
+      .toMatchObject({ ok: true, decision: 'swept', expiredIds: [staleRead.reservationId] });
+
+    // Audit row is retained across cleanup for 24h, then eligible for bounded cleanup.
+    await admin.query('UPDATE ' + recoveryLedger + " SET released_at=clock_timestamp()-interval '2 hours' WHERE reservation_id=$1", [staleRead.reservationId]);
+    const replacement = await ttlClient.reserve({ ...cfg, operationKind: 'read_only' });
+    expect(replacement.allowed).toBe(true);
+    expect((await admin.query('SELECT count(*)::int AS n FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [staleRead.reservationId]))
+      .rows[0].n).toBe(1);
+    expect(await replacement.release()).toBe(true);
+    await admin.query('UPDATE ' + recoveryLedger + " SET released_at=clock_timestamp()-interval '25 hours' WHERE reservation_id=$1", [staleRead.reservationId]);
+    const afterRetention = await ttlClient.reserve({ ...cfg, operationKind: 'read_only' });
+    expect(afterRetention.allowed).toBe(true);
+    expect((await admin.query('SELECT count(*)::int AS n FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [staleRead.reservationId]))
+      .rows[0].n).toBe(0);
+    expect(await afterRetention.release()).toBe(true);
+
+    // Operator recovery requires exact key, limits and confirmation.
+    expect(await ttlClient.operatorRelease({
+      reservationId: staleWrite.reservationId, agentKey: readRow.agent_key_hex, rpm: 5, concurrency: 1, evidenceConfirmed: true,
+    })).toMatchObject({ ok: false, decision: 'unconfirmed' });
+    expect(await ttlClient.operatorRelease({
+      reservationId: staleWrite.reservationId, agentKey: writeRow.agent_key_hex, rpm: 5, concurrency: 1, evidenceConfirmed: true,
+    })).toMatchObject({ ok: true, decision: 'released' });
+    expect((await admin.query('SELECT released_reason FROM ' + recoveryLedger + ' WHERE reservation_id=$1', [staleWrite.reservationId]))
+      .rows[0].released_reason).toBe('operator_recovered');
+    expect(await staleWrite.release()).toBe(false);
+
+    // Procedure rejects sub-floor TTLs and invalid arguments.
+    const invalidCall = isolateRec("CALL public.gateway_url_pilot_reserve_v2('reserve',$1,$2,5,1,'read_only',599,NULL,NULL,NULL)");
+    await expect(admin.query(invalidCall, [staleWrite.reservationId, Buffer.from(writeRow.agent_key_hex, 'hex')])).rejects.toThrow();
+  });
+});
