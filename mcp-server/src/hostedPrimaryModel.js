@@ -1,5 +1,4 @@
 import discovery from "../../src/services/catalogDiscovery.js";
-import { deniesCompatibility } from "./hostedCatalogRelevance.js";
 
 // Negative evidence for an explicit model search, never an assertion that
 // a listing is right, an option is available, or the catalog is exhausted.
@@ -116,7 +115,10 @@ const fields = ["title", "name", "canonical_title", "brand", "vendor", "merchant
 const commercial = new Set(["payment_offer_summary", "payment_offer_evidence", "payment_offer_badges",
   "incentives", "promotions", "pricing"]);
 
-function unsupportedSeed(row, evidence, acceptName = true) {
+// Only the separate confidence pass checks denials. A denial may lower
+// confidence, never remove a retained product or one of its options.
+function unsupportedSeed(row, evidence, deniesCompatibility = null) {
+  const acceptName = !deniesCompatibility;
   const seed = (row?.source === "external_seed" && row.platform === "external") ||
     (row?.source === "canonical_chain" && row.platform === "external_seed");
   if (!seed || typeof row.title !== "string" || row.title.length > 512) return false;
@@ -133,7 +135,7 @@ function unsupportedSeed(row, evidence, acceptName = true) {
   const incomplete = row.variants_incomplete || row.offers_incomplete ||
     [row.variant_count, row.variants_count].some(n => n > (row.variants?.length ?? 0)) ||
     [row.offer_count, row.offers_count].some(n => n > (row.offers?.length ?? 0));
-  if (incomplete && (!acceptName || typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
+  if (acceptName && incomplete && (typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
   const allowName = acceptName && (incomplete || !evidence.series?.test(fold(row.title)));
   let visits = 512, chars = 32768;
   // A positive model field cannot end the inspection. A later seller
@@ -145,8 +147,15 @@ function unsupportedSeed(row, evidence, acceptName = true) {
       if ((chars -= value.length) < 0) return true;
       if (acceptName) return evidence.supports(value, allowName);
       const text = fold(value);
-      if (deniesCompatibility(text) && (compatibility || keyName === "title" || evidence.model.test(text))) denied = true;
-      if ((keyName === "model" || keyName === "model_number") && evidence.confirms(value)) confirmed = true;
+      if (keyName === "model" || keyName === "model_number") {
+        if (evidence.confirms(value)) confirmed = true;
+        else if (text.trim()) denied = true;
+      } else if (keyName === "title" || keyName === "name" || keyName === "canonical_title" ||
+          keyName === "description" || keyName === "snippet" || keyName === "summary" || compatibility) {
+        // A seller can mention the code in prose in any language. A plain
+        // identifier or affirmative label is the only unambiguous form.
+        if (deniesCompatibility(text) || (evidence.model.test(text) && !evidence.confirms(value, true))) denied = true;
+      }
       return false;
     }
     if (compatibility && value === false) denied = true;
@@ -160,13 +169,15 @@ function unsupportedSeed(row, evidence, acceptName = true) {
   const details = row.attributes?.pivota;
   const kept = possible(details?.compat, 0, false, "", true) || possible(details?.visible_option_labels, 0) ||
     fields.some(field => possible(row[field], 0, field === "offers", field, field === "compatibility"));
-  return acceptName ? !kept : denied || (!kept && !confirmed);
+  // Missing options prevent deciding by absence, but cannot erase
+  // a conflict in the visible evidence.
+  return acceptName ? !kept : denied || (!incomplete && !kept && !confirmed);
 }
 
 // Applied to the hosted response only, after the original primary has
 // determined the wait budget, scope, safety, deduplication and page. Never
 // mutate a cached page or a provider row. Keep every real continuation.
-export function guardHostedModels(value, query, duplicate) {
+export function guardHostedModels(value, query, duplicate, deniesCompatibility) {
   const decision = value.metadata?.search_decision;
   if (!value.products?.length || value.products.length > 50 || value.status !== "success" || value.success !== true ||
       value.data || value.counts || value.note || value.message || value.messages?.length || value.follow_up_questions?.length ||
@@ -180,7 +191,8 @@ export function guardHostedModels(value, query, duplicate) {
     // A name or a deduplication win can justify keeping a listing without
     // supporting the primary page's positive model claim. Abstain if any
     // row carries model evidence or could not be fully inspected.
-    if (value.has_good_match !== true || !products.every(row => unsupportedSeed(row, evidence, false))) return value;
+    if (value.has_good_match !== true || typeof deniesCompatibility !== "function" ||
+        !products.every(row => unsupportedSeed(row, evidence, deniesCompatibility))) return value;
     const out = { ...value, note: "The requested model is unconfirmed in the primary listings. Check compatibility before recommending." };
     for (const key of ["has_good_match", "match_confidence", "match_tier", "reply", "assistant_text", "assistant_message"]) delete out[key];
     return out;

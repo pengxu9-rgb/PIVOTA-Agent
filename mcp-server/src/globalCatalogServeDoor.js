@@ -96,7 +96,7 @@ import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { primaryAllowsSupplement, ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { ToolValidationError } from "./toolValidationError.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
-import { relevanceShadow } from "./hostedCatalogRelevance.js";
+import { deniesCompatibility, relevanceShadow } from "./hostedCatalogRelevance.js";
 
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
 
@@ -1129,7 +1129,7 @@ export function createGlobalCatalogServe({
         // A local row which won deduplication is the buyer's only copy.
         const pages = merged.duplicates ? ownPageKeys(items) : null;
         merged.value = guardHostedModels(merged.value, p.query,
-          row => pages && [...ownPageKeys([row])].some(key => pages.has(key)));
+          row => pages && [...ownPageKeys([row])].some(key => pages.has(key)), deniesCompatibility);
       }
       const ownLeftOut = merged.listed ? value.products.length - merged.value.products.length : 0;
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";

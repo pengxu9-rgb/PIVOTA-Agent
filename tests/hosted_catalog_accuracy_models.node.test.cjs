@@ -415,6 +415,14 @@ test('contradictory seller evidence overrides exact title, model, or offer evide
     seed(title, { compatibility: { supported: false } }),
     seed(title, { variants: [{ model: 'R50', description }] }),
     seed(title, { summary: 'Not for the R50' }),
+    seed(title, { description: '不兼容 Canon EOS R50' }),
+    seed(title, { description: 'Canon EOS R50 非対応' }),
+    seed(title, { description: 'Canon EOS R50 호환 불가' }),
+    seed(title, { compatibility: { supported: false }, variants_count: 2, variants: [] }),
+    seed(title, { model: 'R50V' }),
+    seed(title, { description, offers_incomplete: true }),
+    seed(title, { model_number: 'R51' }),
+    seed(title, { variants_incomplete: true, variants: [{ model: 'R50V' }] }),
   ];
   for (const query of [canon, title, 'Canon EOS R50 ミラーレスカメラ ボディのみ',
     'Canon EOS R50 미러리스 카메라 바디 단품']) {
