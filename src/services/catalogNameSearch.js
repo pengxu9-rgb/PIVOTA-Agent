@@ -348,9 +348,10 @@ function hasConflictingHeadNoun(normTitle, parsed) {
 
 function isConnectedStoreRow(row) {
   if (!row || row.source_table === 'external_product_seeds') return false;
-  if (String(row.catalog_track || '').trim().toLowerCase() === 'internal_merchant') return true;
+  const track = String(row.catalog_track || '').trim().toLowerCase();
+  if (track === 'internal_merchant') return true;
+  if (track) return false;
   if (String(row.platform || '').trim().toLowerCase() === 'external_seed') return false;
-  if (String(row.merchant_id || '').trim().toLowerCase() === 'external_seed') return false;
   if (String(row.source_system || '').trim().toLowerCase() === 'external_product_seeds_mirror_v1') return false;
   return Boolean(row.merchant_id);
 }
@@ -579,12 +580,15 @@ function normalizeCandidateRow(row, sourceTable) {
     const url = row.canonical_url || row.destination_url || null;
     const rawPrice = row.price != null ? row.price : row.price_amount;
     const numPrice = rawPrice != null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) > 0 ? Number(rawPrice) : null;
+    // ADR-009: unlinked external_product_seeds rows have no mirrored catalog seller of record;
+    // carry an explicit row seller when present and never mint the sentinel merchant bucket.
+    const seedSellerId = typeof row.merchant_id === 'string' && row.merchant_id.trim() ? row.merchant_id.trim() : null;
     return {
       source_table: 'external_product_seeds',
       product_id: row.external_product_id || row.id || null,
       product_key: null,
       source_product_id: row.external_product_id || null,
-      merchant_id: 'external_seed',
+      merchant_id: seedSellerId,
       merchant_name: row.domain || seedData.merchant_display_name || snapshot.merchant_display_name || null,
       platform: 'external_seed',
       title: row.title || null,
@@ -594,6 +598,7 @@ function normalizeCandidateRow(row, sourceTable) {
       category_path: null,
       product_url: url,
       canonical_url: row.canonical_url || null,
+      destination_url: row.destination_url || null,
       image_url: row.image_url || null,
       catalog_track: 'external_referral',
       source_system: 'external_product_seeds',
@@ -658,7 +663,7 @@ function toServedCard(entry) {
     ...(row.source_product_id ? { source_product_id: row.source_product_id } : {}),
     source,
     source_table: row.source_table,
-    merchant_id: row.merchant_id,
+    ...(row.merchant_id ? { merchant_id: row.merchant_id } : {}),
     ...(row.merchant_name ? { merchant_name: row.merchant_name } : {}),
     title: row.title,
     ...(row.brand ? { brand: row.brand } : {}),
@@ -667,6 +672,7 @@ function toServedCard(entry) {
     ...(row.category_path ? { category_path: row.category_path } : {}),
     ...(row.product_url ? { product_url: row.product_url } : {}),
     ...(row.canonical_url ? { canonical_url: row.canonical_url } : {}),
+    ...(row.destination_url ? { destination_url: row.destination_url } : {}),
     ...(row.pivota_canonical_url ? { pivota_canonical_url: row.pivota_canonical_url } : {}),
     ...(row.pivota_signature_id ? { pivota_signature_id: row.pivota_signature_id } : {}),
     ...(row.image_url ? { image_url: row.image_url } : {}),

@@ -187,9 +187,12 @@ test('sunscreen without white cast rejects description-trap moisturizer and prim
   assert.equal(calls.length, 2);
   assert.match(calls[0].sql, /p\.name_norm LIKE/);
   assert.match(calls[1].sql, /eps\.search_text LIKE/);
-  // Descriptions and raw payloads never leak onto served product cards.
+  // Descriptions and raw payloads never leak onto served product cards, and unlinked seeds never mint sentinel merchant_id.
   assert.equal(res.products[0].product_payload, undefined);
   assert.equal(res.products[0].seed_data, undefined);
+  const seedCard = res.products.find((p) => p.product_id === 'ep_sun_good');
+  assert.equal(seedCard.source, 'external_seed');
+  assert.equal(seedCard.merchant_id, undefined);
 });
 
 test('repair shampoo, nail polish set, and dark spot serum enforce head-noun matching', () => {
@@ -322,7 +325,8 @@ test('ordering puts full/exact name match first, modifier score next, and connec
 
   assert.equal(isConnectedStoreRow({ source_table: 'catalog_products', catalog_track: 'internal_merchant', merchant_id: 'm1' }), true);
   assert.equal(isConnectedStoreRow({ source_table: 'catalog_products', platform: 'external_seed', merchant_id: 'merch_obs_1' }), false);
-  assert.equal(isConnectedStoreRow({ source_table: 'external_product_seeds', merchant_id: 'external_seed' }), false);
+  assert.equal(isConnectedStoreRow({ source_table: 'catalog_products', catalog_track: 'external_referral', merchant_id: 'merch_obs_2' }), false);
+  assert.equal(isConnectedStoreRow({ source_table: 'external_product_seeds', merchant_id: null }), false);
 
   assert.deepEqual(
     res.products.map((p) => p.product_id),
