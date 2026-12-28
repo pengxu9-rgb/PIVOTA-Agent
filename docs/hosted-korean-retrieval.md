@@ -20,7 +20,7 @@ On a successful ordinary page with Shopify results, when no result meets the req
 
 ## Model options
 
-For a request containing digits, a typed model option must include numeric evidence and match a complete ending of the request to earn an exact ranking hint. Put the model last when searching for a compatible part. A shorter model can otherwise appear inside a longer one. This conservative test can also withhold guidance when a valid model comes before the product noun. A bare number in a generic title option gets the same check. The listing remains visible.
+For a request containing digits, a typed model option must include numeric evidence and match a complete ending of the request to earn an exact ranking hint. Put the model last when searching for a compatible part. A shorter model can otherwise appear inside a longer one. Numeric variant titles and labels get the same check even when the seller omits the option axis. Structured measurements, years and counts retain their ordinary comparison. This conservative test can withhold guidance when a valid model comes before the product noun. The listing remains visible.
 
 ## Comparing final results
 

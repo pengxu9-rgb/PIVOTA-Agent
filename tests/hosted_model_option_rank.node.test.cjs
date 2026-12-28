@@ -24,6 +24,10 @@ function observe(query, name, label, primary = []) {
     price: { amount: 1900, currency: 'USD' }, availability: { available: true }, options: [{ name, label }] };
   const product = { id: 'gid://shopify/Product/100101', title: query, variant_count: 1, variants: [variant],
     options: [{ name, values: [label] }] };
+  if (name == null) {
+    delete variant.options;
+    delete product.options;
+  }
   proof.observeProduct(product, product, { source: door.SERVE_SOURCE, market: 'US', currency: 'USD' });
   const args = { market: 'US', currency: 'USD', query, observedAt: time };
   const [row] = door.catalogItemsOf([product], { ...args, compare: true });
@@ -45,6 +49,31 @@ test('an ambiguous primary cannot leave an incompatible Shopify option as the on
   ]) {
     assert.deepEqual(observe(query, axis, label, [item(query, { model: full })]), ['', 0, ''], axis);
   }
+});
+
+test('missing or arbitrary axis names cannot turn numeric prefixes into exact matches', () => {
+  for (const [query, full, short] of [
+    ['아이폰 15 프로 케이스', '아이폰 15 프로', '아이폰 15'],
+    ['아이폰 15 프로 케이스', '아이폰 15 프로', '15'],
+    ['Phone 15 Pro case', 'Phone 15 Pro', 'Phone 15'],
+    ['렌즈 캡 X-610 플러스 케이스', 'X610 플러스', 'X610'],
+  ]) {
+    for (const axis of [null, 'Title', 'Device', '호환 기기', 'phone_model', 'Size']) {
+      assert.deepEqual(observe(query, axis, short, [item(query, { model: full })]), ['', 0, ''], String(axis));
+    }
+    for (const fields of [{ variant_title: short }, { variants: [{ title: short }] },
+      { offers: [{ name: short }] }, { visible_option_labels: [short] }]) {
+      assert.equal(rank.crossSourceNote(query, [item(query, fields)], []), '', query);
+    }
+  }
+});
+
+test('a complete ending in primary still wins over an untyped shortened variant', () => {
+  const query = '렌즈 캡 X-610 플러스';
+  const [note, priority, transaction] = observe(query, null, 'X610', [item(query, { model: 'X610 플러스' })]);
+  assert.match(note, /Inspect products row 1 first/);
+  assert.equal(priority, 0);
+  assert.equal(transaction, '');
 });
 
 test('a model prefix cannot earn an exact lead or purchase hint from the parent name', () => {
@@ -69,6 +98,8 @@ test('a model prefix cannot earn an exact lead or purchase hint from the parent 
 
 test('complete model endings and other option types retain their ordinary rank', () => {
   for (const [query, axis, label] of [
+    ['케이스 아이폰 15 프로', null, '아이폰 15 프로'],
+    ['case for Phone 15 Pro', 'Device', 'Phone 15 Pro'],
     ['렌즈 캡 X-610', '모델', 'X610'], ['cover for Vega Z28 Pro Max', 'Model', 'Z28 Pro Max'],
     ['case for Phone 15', 'Model', '15'], ['2 m HDMI cable', 'Length', '2m'],
     ['케이블 2m 세트', '길이', '2m'], ['3 pack pencils', 'Quantity', '3'], ['2024 annual planner', 'Year', '2024'],

@@ -28,10 +28,17 @@ function agrees(query, label, model = false) {
   const start = (" " + query + " ").indexOf(" " + text + " ");
   // A model inside a longer phrase may omit a suffix. Require a complete
   // ending (as in "part for model") before recommending a numeric model.
-  // Typed years, sizes and counts still use the ordinary comparison.
+  // Explicit measurements and counts still use the ordinary comparison.
   if (start < 0) return false;
   if (!model || !/\p{N}/u.test(query)) return true;
   return /\p{N}/u.test(text) && start + text.length === query.length;
+}
+
+// Sellers can omit the option axis or use arbitrary names. An untyped
+// numeric label could be a shortened model even on an exact parent title.
+function optionAgrees(query, value, measurements) {
+  const label = name(value);
+  return agrees(query, value, /\p{N}/u.test(label) && !measurements?.has(label));
 }
 
 // The public label may hide conflicting structured values. Record one
@@ -52,16 +59,22 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   if (!raw || !shown || !rankEvidenceIntact(product, raw) ||
       (raw.source_id ?? raw.id) !== shown.shopify_variant_id || raw.url !== shown.product_url ||
       held(raw)) return row;
+  const measurements = new Set();
   for (const fields of [raw.options, raw.selected_options, raw.variant_attributes?.selected_options]) {
     if (fields == null) continue;
     if (!Array.isArray(fields) || fields.length > 8 || fields.some(o => {
       const axis = typeof o?.name === "string" ? o.name.normalize("NFKC").trim() : "";
-      const model = /\bmodel\b|모델|기종/iu.test(axis) ||
-        ((!axis || /^title$/i.test(axis)) && /^\d+$/.test(name(o?.label ?? o?.value)));
-      return !name(o?.label ?? o?.value) || !agrees(text, o.label, model) || !agrees(text, o.value, model);
+      const label = name(o?.label ?? o?.value);
+      if (!label) return true;
+      const model = /\bmodel\b|모델|기종/iu.test(axis);
+      const measure = !model && axis && (/^\d+(?:\.\d+)?(?:mm|cm|m|ml|l|g|kg|oz)$/.test(label) ||
+        (/^(?:year|quantity)$/i.test(axis) && /^\d+$/.test(label)));
+      if (measure) measurements.add(label);
+      return [o.label, o.value].some(value => !agrees(text, value,
+        model || (/\p{N}/u.test(name(value)) && !(measure && name(value) === label))));
     })) return row;
   }
-  const labelMatches = agrees(text, raw.title);
+  const labelMatches = optionAgrees(text, raw.title, measurements);
 
   // One surviving variant in a seller group need not be the whole product.
   // Only carry evidence for an identified option or one intact, explicitly
@@ -69,7 +82,7 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   if (!complete || (!matched && product.variants?.length !== 1) ||
       (!labelMatches && raw.title !== product.title) || held(product) ||
       !agrees(text, product.model, true) || !agrees(text, raw.model, true) ||
-      !agrees(text, raw.variant_attributes?.title) || !agrees(text, raw.variant_attributes?.model, true) ||
+      !optionAgrees(text, raw.variant_attributes?.title, measurements) || !agrees(text, raw.variant_attributes?.model, true) ||
       !compatible(text, { attributes: raw.attributes, visible_option_labels: raw.visible_option_labels }) ||
       !compatible(text, { attributes: product.attributes, visible_option_labels: product.visible_option_labels })) return row;
   // Both comparison modes must pass the same coverage and option checks.
@@ -246,10 +259,10 @@ export function transactionNote(query, products, shopify, verified) {
 
 function compatible(query, row) {
   if (![row.color, row.colour, row.size, row.material, row.shade].every(value => agrees(query, value))) return false;
-  if (row.variant_attributes || row.listed_options || !agrees(query, row.variant_title) || !agrees(query, row.model, true)) return false;
+  if (row.variant_attributes || row.listed_options || !optionAgrees(query, row.variant_title) || !agrees(query, row.model, true)) return false;
   if ([row.options, row.selected_options].some(fields => fields != null && (!Array.isArray(fields) || fields.length))) return false;
   return [row.visible_option_labels, row.attributes?.pivota?.visible_option_labels].every(labels =>
-    labels == null || (Array.isArray(labels) && labels.length <= 8 && labels.every(label => agrees(query, label))));
+    labels == null || (Array.isArray(labels) && labels.length <= 8 && labels.every(label => optionAgrees(query, label))));
 }
 
 function primaryScore(query, row) {
@@ -260,7 +273,7 @@ function primaryScore(query, row) {
       [row.variant_count, row.variants_count].some(n => n != null && n !== variants.length) ||
       (row.offers_count != null && row.offers_count !== offers.length)) return 0;
   for (const child of [...variants, ...offers]) {
-    if (held(child) || !compatible(query, child) || !agrees(query, child.title) || !agrees(query, child.name)) return 0;
+    if (held(child) || !compatible(query, child) || !optionAgrees(query, child.title) || !optionAgrees(query, child.name)) return 0;
   }
   // No joins to offers or variants for price and inventory.
   return row.in_stock === true && row.currency === "USD" &&
