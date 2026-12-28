@@ -90,6 +90,9 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
     assert.equal(requests.length, before);
     const tool = response.body.result.tools.find(item => item.name === 'search_catalog');
     assert.ok(tool.description.length <= 1024);
+    const guidance = /Korean with known US delivery, set market=US.*full model last for parts/;
+    if (tool.inputSchema.properties.query.description?.includes('Korean')) assert.match(tool.description, guidance);
+    else assert.doesNotMatch(tool.description, guidance);
     assert.doesNotMatch(JSON.stringify(tool), privateData);
     return tool.inputSchema;
   }
@@ -131,7 +134,7 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
   const query = guided.properties.query;
   assert.match(query.description, /Korean/i);
   assert.doesNotMatch(query.description, /Chinese|Japanese/i);
-  assert.match(query.description, /English/i);
+  assert.match(query.description, /known US delivery.*market=US.*one concise English noun phrase.*first call/i);
   assert.ok(query.description.length <= 1024);
   assert.deepEqual(guided, { ...baseline, properties: { ...baseline.properties,
     query: { ...baseline.properties.query, description: query.description } } });
@@ -163,6 +166,7 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
   assert.doesNotMatch(note, /Chinese|Japanese/i);
   assert.match(note, /English/i);
   assert.match(note, /ask|permission|approv|consent/i);
+  assert.match(note, /Show the proposed English phrase for approval/);
   assert.match(note, /incomplete/i);
   assert.match(note, /prepare_purchase/);
   assert.doesNotMatch(note, /접이식|order now|store\.example/);

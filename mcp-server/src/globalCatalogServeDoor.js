@@ -1219,8 +1219,13 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           if (t.name !== SERVED_TOOL) return t;
           const description = (t.description || "") + ACCURACY_GUIDANCE;
           if (description.length + SEARCH_GUIDANCE.length > 1024) return t;
-          const guided = { ...t, description };
-          return describeHostedQuery(guided, serveOf().languages?.() || {});
+          const selected = serveOf().languages?.() || {};
+          // Some clients keep the tool description but drop field-level
+          // instructions. Repeat the first-call guidance only if it fits.
+          const korean = " For Korean with known US delivery, set market=US. Search once in English. Put the full model last for parts.";
+          const include = selected.korean && description.length + korean.length + SEARCH_GUIDANCE.length <= 1024;
+          const guided = { ...t, description: include ? description + korean : description };
+          return describeHostedQuery(guided, selected);
         });
       }
       if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;

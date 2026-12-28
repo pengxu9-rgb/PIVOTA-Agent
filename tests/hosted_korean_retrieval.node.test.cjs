@@ -52,6 +52,7 @@ test('Korean first-call guidance keeps compounds, model suffixes and separate co
   assert.match(description, /Korean.*US.*one concise English.*first call.*compounds.*part.*model.*suffix.*pack count.*unit.*dimension.*capacities/i);
   const ko = guidance.describeHostedQuery(input, { korean: true }).inputSchema.properties.query.description;
   assert.ok(description.startsWith(ko));
+  assert.match(ko, /known US delivery.*market=US.*concise English noun phrase.*first call/);
   assert.match(ko, /'part for model'.*accessories.*brand, model and suffix exactly/i);
   assert.match(ko, /quantity.*pack count vs units per pack.*dimension roles.*units.*full capacities/i);
   assert.match(ko, /'with'.*'without'.*'only'.*exclusions.*filters separate/i);
@@ -231,4 +232,43 @@ test('the language check abstains on unbounded titles and never joins near model
   assert.match(offer('AX-310C 케이스', ['AX-310CN case', 'AX-310 case']), gap);
   assert.doesNotMatch(offer('AX-310C 케이스', ['Ax–310C case']), gap);
   for (const input of [null, undefined, {}, []]) assert.equal(guidance.koreanPrivateFields(input), true);
+});
+
+test('a requested number among several labelled alternatives cannot confirm the exact model', async () => {
+  const query = '아이폰 15 프로용 핑크색 실리콘 케이스';
+  const title = '가상 아이폰 실리콘 케이스 핑크 (15/15PLUS/15PRO/15PRO MAX)';
+  const f = fixture(['Case 15 Pro', title, 'Case (15 Pro / 15 Pro Max)', 'Case (14 / 14 Pro)']);
+  const result = await f.ask(query);
+  const note = result.shopify_catalog_note;
+  assert.match(note, /Multiple labels for a requested number in Shopify rows 2, 3 \(counting from 1\)/);
+  assert.match(note, /A repeated title cannot confirm the selected model/);
+  assert.ok(note.indexOf('A repeated title') < note.indexOf('Show the proposed English phrase for approval'));
+  assert.match(note, /Numeric wording differs in Shopify titles at row 4 /);
+  assert.doesNotMatch(note, /아이폰|가상|15PLUS|핑크|15 Pro/);
+  assert.deepEqual(f.calls, [query]);
+  assert.equal(result.shopify_catalog_results[1].title, title);
+  assert.equal(f.primary.shopify_catalog_note, undefined);
+});
+
+test('the multiple-label check ignores one model, repeated labels, fractions and thousands separators', () => {
+  const flags = { korean: true };
+  const offer = (query, title) => guidance.languageOffer(query, flags, flags, [{ title }]);
+  for (const title of ['Case 15 Pro', '15 PRO / 15 Pro', 'Kit 15 x 15 / 15 x 15', '15,000 pieces', '1/15 model', '15/16 size', 'Case (14 / 14 Pro)']) {
+    assert.doesNotMatch(offer('15 프로용 케이스', title), /Multiple labels/, title);
+  }
+  for (const title of ['15 | 15 Pro','１５／１５ＰＲＯ','15 Pro, 15 Pro Max','15 / 15 Plus / 15 Pro']) {
+    assert.match(offer('15 프로용 케이스', title), /Multiple labels.*row 1 /, title);
+  }
+  assert.doesNotMatch(offer('15 프로용 케이스', '15 Pro / 15 Max' + 'a'.repeat(501)), /Multiple labels/);
+  for (const t of ['15 프로 / 15 프로맥스', '15 프로 / 15 플러스', '15프로 / 15Pro Max']) {
+    assert.match(offer('15 프로용 케이스', t), /Multiple labels/, t);
+  }
+  for (const t of ['2m / 2.5m', '2m / 2,5m', '2m / 2-3m', '2m / 2/3m', '1/2m / 2mm']) {
+    assert.doesNotMatch(offer('길이 2m 케이블', t), /Multiple labels/, t);
+  }
+  for (const t of ['1.15 / 15 Plus', '15 Pro / 15.5 cm', '15 Pro / 15,5 cm', '15 Pro / 15-16']) {
+    assert.doesNotMatch(offer('15 프로용 케이스', t), /Multiple labels/, t);
+  }
+  assert.equal(offer('15 Pro', '15 / 15 Pro'), '');
+  assert.equal(guidance.languageOffer('15 프로용 케이스', flags, {}, [{ title: '15 / 15 Pro' }]), '');
 });

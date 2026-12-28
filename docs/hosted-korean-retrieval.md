@@ -4,7 +4,7 @@ This extension of [the hosted accuracy trial](hosted-search-accuracy.md) uses th
 
 ## One search for a Korean shopper in the US
 
-With `SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN=1`, a fresh tools/list adds guidance directly to the existing query property. For a known US destination the host should render a clear Korean product description as one English search phrase. Keep the model and the requested item type, such as the distinction between a product and its replacement part. Preserve the material, color, quantity, units, dimension roles and exclusions. Keep buyer filters in their fields and respond in Korean. Ask the buyer about ambiguity before searching.
+With `SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN=1`, a fresh tools/list gives the host guidance on the existing query field. If the description budget permits, the tool itself repeats the first-call instruction for clients that omit field descriptions. For a known US destination the host should set the market field to US explicitly and render a clear Korean product description as one concise English noun phrase on the first call. An omitted market defaults to US but does not qualify for response guidance. Keep the model and the requested item type, such as the distinction between a product and its replacement part. Preserve the material, color, quantity, units, dimension roles and exclusions. Keep buyer filters in their fields and respond in Korean. Ask the buyer about ambiguity before searching.
 
 The host should translate compounds by meaning. For an accessory, name the part followed by the compatible model with its exact suffix. Distinguish the number of packs from the units in each pack. Preserve full capacities and measurement roles, such as width in millimetres. Keep inclusions and exclusions attached to the features they modify. A listing that says nothing about a feature leaves its presence or absence unknown. The gateway has no product dictionary and passes the submitted query to the existing sources.
 
@@ -12,9 +12,15 @@ A client with a cached schema can still submit Hangul. The existing search runs 
 
 The spelling check tolerates spacing, model dashes and comma thousands separators. It keeps fractions, decimals and numeric ranges together in both the request and title. For example, neither `1/2m` nor `.2m` repeats `2m`. The forms `1~2m` and `1m to 2m` describe the same range. A pack count of one and a length of two metres cannot supply that range.
 
+A title can list several models under one family number. When adjacent alternatives separate the same printed number with different labels, the host is asked to check the selected model or size independently. A variant that just repeats the family title cannot disambiguate it. The check covers simple slash, comma and vertical bar lists. It can miss other word orders, scripts or separators.
+
 A differently written equivalent can still trigger a warning. A title can repeat every number for the wrong reasons. The check cannot establish model compatibility, quantities or exclusions. It never classifies a product as a match, suppresses rows, changes seller checks or adds the request or title to the note.
 
-On a successful ordinary page with Shopify results, the host can ask the buyer before trying an English search if no suitable result exists. A partial Shopify page keeps its warning. An incomplete primary, a withheld query, a blocked search or a failed provider does not qualify. There is no automatic retry. The host knows whether a translation has already been tried. The gateway keeps no cross-call state. A host that ignores field descriptions can miss the first-call benefit.
+On a successful ordinary page with Shopify results, when no result meets the request the host should show its proposed English phrase to the buyer and ask in Korean before trying it. A suitable match requires no retry. A partial Shopify page keeps its warning. An incomplete primary, a withheld query, a blocked search or a failed provider does not qualify. There is no automatic retry. The host knows whether a translation has already been tried. The gateway keeps no cross-call state. A client using old instructions or ignoring both descriptions can still send the original Korean text.
+
+## Model options
+
+For a request containing digits, a typed model option must include numeric evidence and match a complete ending of the request to earn an exact ranking hint. Put the model last when searching for a compatible part. A shorter model can otherwise appear inside a longer one. This conservative test can also withhold guidance when a valid model comes before the product noun. A bare number in a generic title option gets the same check. The listing remains visible.
 
 ## Comparing final results
 

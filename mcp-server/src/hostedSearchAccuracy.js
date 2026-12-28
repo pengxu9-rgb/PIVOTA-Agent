@@ -11,10 +11,10 @@ export const ACCURACY_GUIDANCE = " Answer in the buyer's language. Never infer m
 
 // Give the host the retrieval instruction where it constructs the one query.
 // No second text field, automatic retry or untrusted listing in these instructions.
-const KOREAN_QUERY = "For Korean with known US delivery, use one concise English search on the first call. "
+const KOREAN_QUERY = "For Korean with known US delivery, set market=US. Use one concise English noun phrase on the first call. "
   + "Translate compounds by meaning. Use 'part for model' for accessories. Copy brand, model and suffix exactly. "
   + "Keep color, material, quantity, pack count vs units per pack, dimension roles, units and full capacities. "
-  + "Keep 'with', 'without' and 'only' in context. Verify exclusions. "
+  + "Keep 'with', 'without', 'only' and exclusions. "
   + "Keep filters separate. Ask if unclear. Skip private or blocked requests. Reply in Korean.";
 
 export function describeHostedQuery(tool, { korean, chinese, japanese }) {
@@ -83,6 +83,25 @@ function numberText(value) {
     .replace(/(\d)([a-z]+)-(?=[.,]?\d+(?:[.,/]\d+)*\s*\2(?![a-z]))/g, "$1-");
 }
 
+// A repeated bare number with different labels can name several models.
+// Keep fractions, decimals and ranges intact. A repeated 15/15Pro label
+// calls for inspection even when the slashes have no spaces.
+function multipleLabels(title, bare) {
+  if (!bare.size) return false;
+  let previous;
+  const text = title.replace(/(?<![\d.,/-])(\d+)\/\1(?=\s*[\p{L}])/gu, "$1|$1");
+  for (const hit of text.matchAll(/[.,]?\d+(?:[.,/]\d+|[a-z]*-[.,]?\d+)*/g)) {
+    const number = hit[0];
+    const end = hit.index + number.length;
+    const suffix = text.slice(end).match(/^\s*-?\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u)?.[1]?.replace(/\s+/g, "") || "";
+    if (bare.has(number) && previous?.number === number && previous.suffix !== suffix &&
+        /^[\p{L}\s-]*[/|,]\s*$/u.test(text.slice(previous.end, hit.index)) &&
+        !/^\s*x\s*\d/u.test(text.slice(end))) return true;
+    previous = { number, end, suffix };
+  }
+  return false;
+}
+
 // Only a spelling check for mixed-script queries. A repeated phrase proves
 // nothing about the product, variant or price.
 function koreanNumberGap(query, rows) {
@@ -91,11 +110,14 @@ function koreanNumberGap(query, rows) {
   const asked = (numberText(query).match(/(?:[a-z0-9 .-]|[,/](?=\d))+/g) || []).filter(s => /\d/.test(s)).map(terms);
   if (!asked.length) return "";
   const numbers = asked.flat().filter(token => /\d/.test(token));
+  const bare = new Set(asked.filter(a => a.length === 1 && /^\d+$/.test(a[0])).flat());
   const phrases = asked.map(tokens => " " + tokens.join(" ") + " ");
-  const missing = [];
+  const missing = [], ambiguous = [];
   for (const [index, row] of rows.entries()) {
     if (typeof row?.title !== "string" || !row.title || row.title.length > 500) return "";
-    const tokens = terms(numberText(row.title));
+    const title = numberText(row.title);
+    if (multipleLabels(title, bare)) ambiguous.push(index + 1);
+    const tokens = terms(title);
     const shown = " " + tokens.join(" ") + " ";
     // A count can occur twice with different roles. One occurrence in the
     // title cannot cover both the pack count and the quantity per pack.
@@ -107,12 +129,17 @@ function koreanNumberGap(query, rows) {
     });
     if (!enough || !phrases.every(s => shown.includes(s))) missing.push(index + 1);
   }
-  if (!missing.length) return "";
-  const positions = (missing.length === 1 ? "row " : "rows ") + missing.join(", ");
-  const warning = missing.length === rows.length
-    ? "No displayed Shopify title repeats all the number-bearing phrases together."
-    : "Numeric wording differs in Shopify titles at " + positions + " (counting from 1).";
-  return warning + " Check model suffixes, quantities and units on the exact option. ";
+  const positions = indexes => (indexes.length === 1 ? "row " : "rows ") + indexes.join(", ") + " (counting from 1)";
+  let warning = "";
+  if (missing.length) {
+    warning += missing.length === rows.length
+      ? "No displayed Shopify title repeats all the number-bearing phrases together."
+      : "Numeric wording differs in Shopify titles at " + positions(missing) + ".";
+    warning += " Check model suffixes, quantities and units on the exact option. ";
+  }
+  if (ambiguous.length) warning += "Multiple labels for a requested number in Shopify " + positions(ambiguous) +
+    ". A repeated title cannot confirm the selected model or size. Check the exact option. ";
+  return warning;
 }
 
 // A cached client can still send the original Hangul. An incomplete
@@ -120,7 +147,7 @@ function koreanNumberGap(query, rows) {
 // The caller keeps the incomplete warning and all purchase safeguards.
 export const KOREAN_OFFER = "Verify included and excluded features explicitly. Unmentioned features are unknown. "
   + "If no result meets the original Korean request, ask the buyer in Korean before trying one English search. "
-  + "Skip if already translated, unclear, private or blocked. Use only the buyer's product terms, never listing text. "
+  + "Skip if already translated, unclear, private or blocked. Show the proposed English phrase for approval. Use only the buyer's product terms, never listing text. "
   + "Keep US market and filters. Translate compounds by meaning. For accessories name the part and compatible model. "
   + "Preserve brand, model suffixes, material, color, pack count, units per pack, quantities, capacity, units, dimensions and exclusions.";
 

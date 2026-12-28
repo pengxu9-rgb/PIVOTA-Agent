@@ -21,10 +21,17 @@ function held(row) {
 
 // A variant label may disprove a complete title. It never supplies missing
 // product words. "Default Title" is Shopify's placeholder for no option.
-function agrees(query, label) {
+function agrees(query, label, model = false) {
   if (label == null || label === "") return true;
   const text = name(label);
-  return !!text && (text === "default title" || (" " + query + " ").includes(" " + text + " "));
+  if (!text || text === "default title") return !!text && !model;
+  const start = (" " + query + " ").indexOf(" " + text + " ");
+  // A model inside a longer phrase may omit a suffix. Require a complete
+  // ending (as in "part for model") before recommending a numeric model.
+  // Typed years, sizes and counts still use the ordinary comparison.
+  if (start < 0) return false;
+  if (!model || !/\p{N}/u.test(query)) return true;
+  return /\p{N}/u.test(text) && start + text.length === query.length;
 }
 
 // The public label may hide conflicting structured values. Record one
@@ -47,8 +54,12 @@ export function observeRankOptions(row, visible, query, product, complete = fals
       held(raw)) return row;
   for (const fields of [raw.options, raw.selected_options, raw.variant_attributes?.selected_options]) {
     if (fields == null) continue;
-    if (!Array.isArray(fields) || fields.length > 8 || fields.some(o => !name(o?.label ?? o?.value) ||
-        !agrees(text, o.label) || !agrees(text, o.value))) return row;
+    if (!Array.isArray(fields) || fields.length > 8 || fields.some(o => {
+      const axis = typeof o?.name === "string" ? o.name.normalize("NFKC").trim() : "";
+      const model = /\bmodel\b|모델|기종/iu.test(axis) ||
+        ((!axis || /^title$/i.test(axis)) && /^\d+$/.test(name(o?.label ?? o?.value)));
+      return !name(o?.label ?? o?.value) || !agrees(text, o.label, model) || !agrees(text, o.value, model);
+    })) return row;
   }
   const labelMatches = agrees(text, raw.title);
 
@@ -57,8 +68,8 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   // linked variant from a complete supplier response. Neither is a selection.
   if (!complete || (!matched && product.variants?.length !== 1) ||
       (!labelMatches && raw.title !== product.title) || held(product) ||
-      !agrees(text, product.model) || !agrees(text, raw.model) ||
-      !agrees(text, raw.variant_attributes?.title) || !agrees(text, raw.variant_attributes?.model) ||
+      !agrees(text, product.model, true) || !agrees(text, raw.model, true) ||
+      !agrees(text, raw.variant_attributes?.title) || !agrees(text, raw.variant_attributes?.model, true) ||
       !compatible(text, { attributes: raw.attributes, visible_option_labels: raw.visible_option_labels }) ||
       !compatible(text, { attributes: product.attributes, visible_option_labels: product.visible_option_labels })) return row;
   // Both comparison modes must pass the same coverage and option checks.
@@ -235,7 +246,7 @@ export function transactionNote(query, products, shopify, verified) {
 
 function compatible(query, row) {
   if (![row.color, row.colour, row.size, row.material, row.shade].every(value => agrees(query, value))) return false;
-  if (row.variant_attributes || row.listed_options || !agrees(query, row.variant_title) || !agrees(query, row.model)) return false;
+  if (row.variant_attributes || row.listed_options || !agrees(query, row.variant_title) || !agrees(query, row.model, true)) return false;
   if ([row.options, row.selected_options].some(fields => fields != null && (!Array.isArray(fields) || fields.length))) return false;
   return [row.visible_option_labels, row.attributes?.pivota?.visible_option_labels].every(labels =>
     labels == null || (Array.isArray(labels) && labels.length <= 8 && labels.every(label => agrees(query, label))));
