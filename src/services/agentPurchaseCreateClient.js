@@ -305,7 +305,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
     // Negotiate optional evidence only on the signed guest preview. Older
     // backends ignore the header. Never forward caller-supplied diagnostics.
     const requestCompatibility = exactPreview && body.quantity === 1 && !!headers[AGENPAZ_POLICY_HEADER] && !isSandbox(env);
-    if (requestCompatibility) headers[compatibility.HEADER] = 'v1';
+    if (requestCompatibility) headers[compatibility.HEADER] = 'v2';
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });

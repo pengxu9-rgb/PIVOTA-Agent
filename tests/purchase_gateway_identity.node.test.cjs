@@ -255,7 +255,7 @@ test('AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED off (unset, 0, false, empty, any oth
   };
   const on = await sent(GUEST_ON);
   assert.deepEqual(on.headers.map(h => h[header]), ['guest-browser-v5', 'guest-browser-v5']);
-  assert.deepEqual(on.headers.map(h => h[compatibility]), ['v1', undefined]);
+  assert.deepEqual(on.headers.map(h => h[compatibility]), ['v2', undefined]);
   assert.deepEqual(on.budgets, [8500, 8500]);
   for (const env of [{}, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '0' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'false' },
     { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'enabled' }]) {

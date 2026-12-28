@@ -3,10 +3,10 @@
 // Optional evidence on a signed, one-unit guest preview. Nothing here
 // selects an executor, changes a price or authorizes a purchase.
 const HEADER = 'X-Pivota-Checkout-Compatibility';
-const GUIDANCE = ' checkout_compatibility is advisory. UCP evidence never confirms payment or authorizes checkout.';
+const GUIDANCE = ' checkout_compatibility is advisory. profile_only means no negotiated UCP route. UCP evidence never confirms payment or authorizes checkout.';
 const KEYS = ['native_evidence', 'ucp_catalog', 'ucp_checkout', 'guest_checkout', 'payment'];
 const STOREFRONT = new Map([
-  ['woocommerce', 'woocommerce'], ['bigcommerce', 'bigcommerce'], ['structured', 'structured'],
+  ['shopline', 'shopline'], ['woocommerce', 'woocommerce'], ['bigcommerce', 'bigcommerce'], ['structured', 'structured'],
   ['formget', 'form'], ['formpost', 'form'], ['browserlink', 'browser'], ['browsersession', 'browser'],
 ]);
 
@@ -30,7 +30,10 @@ function compatibilityFields(answer) {
     || Object.keys(value).length !== KEYS.length || !KEYS.every(k => Object.hasOwn(value, k))
     || typeof value.native_evidence !== 'string' || value.native_evidence !== evidenceFor(selection)
     || !['match', 'conflict', 'unverified', 'not_checked'].includes(value.ucp_catalog)
-    || !['advertised', 'unverified', 'not_checked'].includes(value.ucp_checkout)
+    || !['advertised', 'profile_only', 'unverified', 'not_checked'].includes(value.ucp_checkout)
+    || (value.ucp_checkout === 'profile_only' && value.ucp_catalog !== 'unverified')
+    || (value.native_evidence === 'shopline' && (!/^[1-9][0-9]{20,31}$/.test(selection.variant_id)
+      || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopline\.com$/.test(selection.merchant_domain)))
     || (value.ucp_catalog === 'not_checked') !== (value.ucp_checkout === 'not_checked')
     || value.guest_checkout !== 'unverified' || value.payment !== 'unverified') return {};
   return { checkout_compatibility: Object.fromEntries(KEYS.map(k => [k, value[k]])) };

@@ -989,7 +989,7 @@ test('signed exact partner and hosted previews negotiate bounded evidence withou
       const before = state.calls.length;
       const answer = await rpc('prepare_purchase', prepare, context);
       assert.equal(state.calls.length, before + 1);
-      assert.equal(state.calls.at(-1).headers[compatibilityHeader], 'v1');
+      assert.equal(state.calls.at(-1).headers[compatibilityHeader], 'v2');
       assert.equal(state.calls.at(-1).headers[policyHeader], 'guest-browser-v5');
       return answer;
     };
@@ -998,11 +998,13 @@ test('signed exact partner and hosted previews negotiate bounded evidence withou
     assert.equal(original.consent_version, terms.consent_version);
     assert.equal(original.checkout_compatibility, undefined);
     for (const checkout_compatibility of [compatibility, { ...compatibility, ucp_catalog: 'conflict' },
+      { ...compatibility, ucp_catalog: 'unverified', ucp_checkout: 'profile_only' },
       { ...compatibility, ucp_catalog: 'unverified', ucp_checkout: 'unverified' },
       { ...compatibility, ucp_catalog: 'not_checked', ucp_checkout: 'not_checked' }]) {
       assert.deepEqual(await ask({ ...fields, checkout_compatibility }), { ...original, checkout_compatibility });
     }
     for (const invalid of [null, [], 'PRIVATE', {}, { ...compatibility, ucp_catalog: 'not_checked' },
+      { ...compatibility, ucp_checkout: 'profile_only' },
       { ...compatibility, ucp_checkout: 'not_checked' }, { ...compatibility, guest_checkout: 'verified' },
       { ...compatibility, payment: true }, { ...compatibility, ucp_catalog: 'approved' },
       { ...compatibility, ucp_checkout: 'https://PRIVATE.example/' }, { ...compatibility, extra: 'PRIVATE' },
@@ -1053,7 +1055,7 @@ test('compatibility is requested only on signed, exact, one-unit guest previews 
   const calls = [];
   const { variant_id, ...base } = { ...prepare, item_source: 'cart_link', product_url: pdp };
   const exact = { ...base, variant_id };
-  for (const [env, gatewayIdentity, expected] of [[GUEST_ON, policyIdentity, 'v1'], [GUEST_ON, undefined],
+  for (const [env, gatewayIdentity, expected] of [[GUEST_ON, policyIdentity, 'v2'], [GUEST_ON, undefined],
     [{}, policyIdentity], [{ ...GUEST_ON, PIVOTA_ENV: 'sandbox' }, policyIdentity]]) {
     const client = createAgentPurchaseCreateClient({ baseUrl, env, gatewayIdentity,
       authHeaders: () => ({ ...auth, [compatibilityHeader]: 'untrusted' }),
@@ -1080,7 +1082,7 @@ test('partner JWT link preview and start negotiate the same policy without a cat
   await call('start_purchase', start);
   assert.equal(state.reads, 0);
   assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
-  assert.deepEqual(state.calls.map(c => c.headers[compatibilityHeader]), ['v1', undefined, undefined]);
+  assert.deepEqual(state.calls.map(c => c.headers[compatibilityHeader]), ['v2', undefined, undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
     assert.equal(headers['X-Pivota-Purchase-OAuth'], undefined);
@@ -2024,4 +2026,26 @@ test('a log that fails never costs the buyer the purchase', async t => {
   state.logs.push = (entry) => { if (entry.event === 'start_purchase_arguments') throw new Error('log is down'); };
   await call('start_purchase', start);
   assert.ok(state.calls.some(c => c.route === 'create'));
+});
+
+test('SHOPLINE evidence stays on the exact long ID and merchant without exposing a cart URL', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'demo.myshopline.com';
+  const variant_id = '18074622181712579854172275';
+  const args = { ...prepare, merchant_domain, variant_id, product_url: 'https://' + merchant_domain + '/products/item' };
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + variant_id;
+  const checkout_compatibility = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified',
+    ucp_checkout: 'unverified' };
+  const selected = { ...selection, merchant_domain, variant_id, product_key };
+  state.prepare = [200, { selection: selected, execution_rail: 'a2a', checkout_compatibility }];
+  const result = await call('prepare_purchase', args);
+  assert.deepEqual(result.checkout_compatibility, checkout_compatibility);
+  assert.equal(result.selection.variant_id, variant_id);
+  assert.doesNotMatch(JSON.stringify(result), /storefront_live|\/cart\//);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  for (const bad of [{ merchant_domain: merchant_domain + '.example' }, { merchant_domain: 'other.example' },
+    { variant_id: '111', product_key: product_key.replace(variant_id, '111') }, { quantity: 2 },
+    { product_key: product_key.replace('shopline', 'structured') }]) {
+    assert.deepEqual(compatibilityFields({ ...state.prepare[1], selection: { ...selected, ...bad } }), {});
+  }
 });
