@@ -63,12 +63,36 @@ function hasCode(text, code) {
   });
 }
 
+export function deniesCompatibility(name, query, field, exactTitle = false) {
+  if (/\b(?:not|no|non|without|except|excluding|incompatible)\b/u.test(name)) return true;
+  // A seller can print the device's model on a part, or offer the device
+  // when the buyer wants the part. Only a product name can establish both
+  // directions. A seller's broad taxonomy need not repeat a requested part.
+  // The shared subject checks are English only. An English word absent
+  // from a translated label cannot contradict the requested item.
+  if (!query || name.length > 512 || query.length > 512 ||
+      /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(query + name)) return false;
+  // The entire requested item must precede a bundle. A case with a
+  // strap is still a case, even though the model number is the same.
+  if (field === "title" && name.startsWith(query + " with ")) return false;
+  const requested = terms(query);
+  // A broad category alone cannot contradict an exact product title.
+  // Specific parts in that same category are still inspected.
+  const printed = field === "product_type" && exactTitle
+    ? terms(name).filter(w => !subject.same(w, "accessory")) : terms(name);
+  return otherAccessory(requested, printed) ||
+    (field === "title" && subject.accessoryOnly(printed, requested));
+}
+
+function otherAccessory(words, title) {
+  return subject.accessoryOnly(words, title) || title.some((w, i) => subject.accessory.test(w) &&
+    title[i-1] !== "with" && !words.some(q => subject.same(w, q)));
+}
+
 function conflict(words, name) {
   const title = terms(name);
-  if (subject.accessoryOnly(words, title)) return true;
-  if (title.some((w, i) => subject.accessory.test(w) && title[i-1] !== "with" &&
-    !words.some(q => subject.same(w, q)))) return true;
-  if (/\b(?:not|no|non|without|except|excluding|incompatible)\b/u.test(name)) return true;
+  if (otherAccessory(words, title)) return true;
+  if (deniesCompatibility(name)) return true;
   if (title.some((w, i) => w === "free" && title[i+1] !== "shipping") && !words.includes("free")) return true;
   // The query may describe the target of an accessory rather than the item.
   const split = title.indexOf("for");

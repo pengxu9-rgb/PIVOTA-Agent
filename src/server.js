@@ -4,6 +4,7 @@ if (process.env.GATEWAY_STORED_CATALOG_REHEARSAL != null) {
   require('dotenv').config();
   require('./config/storedCatalogRehearsal').assertStoredCatalogRehearsal();
 }
+const { brandIdentityBindKeys, normalizedBrandIdentitySql } = require('./services/canonicalSearchQualitySql');
 const { buildSeedSearchOfferScope, seedHasPriceCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./services/seedSearchOfferScope');
 const { classifyBeautyCoarseCandidate } = require('./shared/beautyRecoCoarseClassifier');
 const vertexGemini = require('./llm/vertexGemini');
@@ -493,6 +494,7 @@ const {
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
+const { primaryTitleFirst, positiveOffer } = require('./services/hostedPrimaryEvidence');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
 const beautyFewerLimits = require('./services/beautyFewerLimits');
@@ -18527,27 +18529,47 @@ async function queryBeautyExternalSeedRowsFast({
           },
         };
       }
-      const patternClauses = safePatterns.map((_, index) => {
-        const bind = `$${index + 3}`;
+      // The text branch reads a large out-of-line JSON value for every
+      // field and pattern. Materialize that value once per candidate and
+      // compare each field to the same list of bound patterns. Keep the
+      // separate fields (search_text coalesces some of them), offer scope,
+      // eligibility checks, limit and timeout unchanged.
+      const storedFields = process.env.FPM_BEAUTY_SEED_STORED_FIELDS === '1';
+      const singleRead = !storedFields && process.env.FPM_BEAUTY_SEED_SINGLE_READ === '1';
+      const seedJson = singleRead ? 'seed_read.doc' : 'seed_data';
+      const payloadJoin = singleRead
+        ? " CROSS JOIN LATERAL (SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0) seed_read"
+        : '';
+      const patterns = safePatterns.map((_, index) => `$${index + 3}`);
+      const anyPattern = `ANY(ARRAY[${patterns.join(', ')}]::text[])`;
+      const comparisons = singleRead ? [anyPattern] : patterns;
+      // Migration 069 preserves each searchable field separately. Match a
+      // single element at a time, including the two token fields only in
+      // active-aware mode. NULL during backfill uses the same expression.
+      const patternClauses = storedFields ? [`EXISTS (
+        SELECT 1 FROM unnest((coalesce(beauty_recall_fields_v1,
+          eps_beauty_recall_fields_v1(title, domain, seed_data)))[1:${PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED ? 16 : 14}]) AS field(value)
+        WHERE field.value LIKE ${anyPattern}
+      )`] : comparisons.map((bind) => {
         return `(
           lower(coalesce(title, '')) LIKE ${bind}
           OR lower(coalesce(domain, '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'vendor', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'product_type', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'category', '')) LIKE ${bind}${
+          OR lower(coalesce(${seedJson}->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'vendor', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'product_type', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'category', '')) LIKE ${bind}${
             PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED
               ? `
-          OR lower(coalesce(seed_data#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
               : ''
           }
         )`;
@@ -18555,6 +18577,19 @@ async function queryBeautyExternalSeedRowsFast({
       const limitBind = `$${safePatterns.length + 3}`;
       const params = [mkt.value, tool, ...safePatterns, perScopeRowLimit];
       const scopedOfferWhere = buildSeedSearchOfferScope(seedScope, params);
+      const textMatch = patternClauses.join('\n          OR ');
+      // A brand lookup can read the large JSON document repeatedly even on
+      // rows that cannot match the text. CASE keeps the exact brand, stock
+      // and price checks mandatory, but only runs them for matching rows.
+      const gateOffer = storedFields && Boolean(seedScope.brand);
+      // Field 17 can only exclude candidates. A positive match still has
+      // to pass the original full maker comparison against the source.
+      // Inside EXISTS the unqualified seed_data references in the offer
+      // predicate bind to the single materialized document. Other columns
+      // (price, availability, etc.) still bind to the outer seed row.
+      const makerGate = gateOffer
+        ? `(beauty_recall_fields_v1[17] IS NULL OR ${normalizedBrandIdentitySql('beauty_recall_fields_v1[17]')} = ANY($${params.push(brandIdentityBindKeys(seedScope.brand))}::text[]))`
+        : '';
       const sql = `
         SELECT
           id,
@@ -18573,13 +18608,19 @@ async function queryBeautyExternalSeedRowsFast({
           updated_at,
           created_at,
           ${catalogMirrorProjectionSql}
-        FROM external_product_seeds
+        FROM external_product_seeds${payloadJoin}
         WHERE status = 'active'
           ${attachedServingSeedFilterSql}
-          ${scopedOfferWhere}
+          ${gateOffer ? '' : scopedOfferWhere}
           AND ${mkt.sql}
           AND tool = $2
-          AND (${patternClauses.join('\n          OR ')})
+          AND (${gateOffer
+            ? `CASE WHEN ${makerGate} AND (${textMatch}) THEN EXISTS (
+                SELECT 1 FROM (
+                  SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS seed_data OFFSET 0
+                ) AS offer_doc WHERE TRUE ${scopedOfferWhere}
+              ) ELSE FALSE END`
+            : textMatch})
 
         ORDER BY
           updated_at DESC NULLS LAST,
@@ -24726,8 +24767,18 @@ async function searchBeautyExternalSeedProductsMainline({
       ? { seed_recall_mode: effectiveSeedRecallMode, ...(seedSkipped ? { seed_skipped: seedSkipped } : {}) }
       : {}),
   };
+  // Remember raw offer evidence before the mapper drops inventory quantity.
+  // Keep this private to the search and never serialize it on a product.
+  const titleCandidates = process.env.SEARCH_PRIMARY_TITLE_EVIDENCE === '1' ? new WeakMap() : null;
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
-    .map((row) => buildCanonicalChainMainlineProduct(row))
+    .map((row) => {
+      const product = buildCanonicalChainMainlineProduct(row);
+      const ref = product?.canonical_product_ref;
+      if (titleCandidates && ref && typeof ref === 'object' && positiveOffer(row, product)) {
+        titleCandidates.set(ref, product);
+      }
+      return product;
+    })
     .filter(Boolean);
   const namedKindProducts = (Array.isArray(namedKindRows) ? namedKindRows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
@@ -24856,7 +24907,16 @@ async function searchBeautyExternalSeedProductsMainline({
   }
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
-  const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
+  const balanced = balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit);
+  // This order is shared across callers. Keep it independent of caller identity
+  // and apply it to the whole eligible window before either kind of page cut.
+  const balancedProducts = leftOut(titleCandidates && searchQualityServingGateRequired &&
+    searchQualityEnforced && !creatorScoped && !namedKind && !beautyIntent.brandBrowse &&
+    !canonicalTelemetry.primary_recall_degraded && !canonicalResult?.error && !budgetConstraint &&
+    servedOfferCurrency === 'USD' && recordedMarket === 'US' && rawQueryText === queryText &&
+    !beautyIntent.safety.length && beautyIntent.families.length <= 1
+    ? primaryTitleFirst(balanced, queryText, effectiveSearchQualityContract, titleCandidates)
+    : balanced);
   const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
