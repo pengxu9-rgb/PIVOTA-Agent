@@ -243,6 +243,7 @@ async function deadlines(run) {
 
 test('AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED off (unset, 0, false, empty, any other word): the purchase hop is the pre-lane one', async () => {
   const header = 'X-Pivota-AgenPaz-Policy';
+  const compatibility = 'X-Pivota-Checkout-Compatibility';
   const start = { ...linkCreateBody, expected_currency: 'USD' };
   const sent = async (env, extra = {}) => {
     const { client, rec } = agentClient(identity(), { env, ...extra });
@@ -254,14 +255,16 @@ test('AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED off (unset, 0, false, empty, any oth
   };
   const on = await sent(GUEST_ON);
   assert.deepEqual(on.headers.map(h => h[header]), ['guest-browser-v5', 'guest-browser-v5']);
+  assert.deepEqual(on.headers.map(h => h[compatibility]), ['v2', undefined]);
   assert.deepEqual(on.budgets, [8500, 8500]);
   for (const env of [{}, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '0' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'false' },
     { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '' }, { AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: 'enabled' }]) {
     const off = await sent(env);
-    // No policy header, and every other header and the body exactly as with the lane on.
+    // No guest policy or compatibility opt-in. All other headers and the body stay identical.
     for (const [i, h] of off.headers.entries()) {
       assert.equal(header in h, false, JSON.stringify(env));
-      const { [header]: _policy, ...rest } = on.headers[i];
+      assert.equal(compatibility in h, false, JSON.stringify(env));
+      const { [header]: _policy, [compatibility]: _compatibility, ...rest } = on.headers[i];
       assert.deepEqual(h, rest, JSON.stringify(env));
     }
     assert.deepEqual(off.bodies, on.bodies);

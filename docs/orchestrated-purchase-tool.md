@@ -585,9 +585,42 @@ a different seller, a catalog ID, a different rail, or another agent's credentia
 
 First-sight links take one unit. Preview is a price and availability check.
 Guest checkout and card acceptance remain conditional on the payment partner.
-A store need not publish UCP or ACP. Neither tool makes a protocol discovery
-call for this path. This version has no discovery endpoint, shared discovery
-secret, protocol census or merchant relay prerequisite.
+A store need not publish UCP or ACP. The gateway makes no separate discovery
+call. The backend can compare the exact item against a store's UCP catalog
+when its existing optional catalog check is enabled. The merchant keeps its
+checkout, payment provider and order handling.
+
+#### Optional compatibility evidence
+
+On a signed, one-unit guest preview with a selected variant, the gateway
+sends `X-Pivota-Checkout-Compatibility: v2` to the backend. The header
+requests evidence from the existing check. It adds no store request and
+enables no checkout or payment capability. Either service can roll back
+independently. An older backend can omit this field.
+
+`prepare_purchase` can return `checkout_compatibility` beside a verified
+live `selection`. Each value describes the selected product link only.
+
+| Field | How to read it |
+| --- | --- |
+| `native_evidence` | The store evidence used to verify the item. Values are `shopify`, `shopline`, `woocommerce`, `bigcommerce`, `structured`, `form` or `browser`. V2 also accepts `shoplazza_ajax` for a matching UUID and `multipart_form` for a numeric item on an exact form POST selection. These identify the merchant add control only. `shoplazza_store_ajax` uses the same UUID control with a pinned storefront and an unknown product brand. `shopline_domain` requires a distinct custom-domain witness and the exact long numeric variant. A tenant witness only applies to its myshopline.com host. No form content or session value is exposed. |
+| `ucp_catalog` | `match` means the exact item agreed on price, currency and availability. `conflict` means price or availability disagreed in the same currency. `unverified` means there was no conclusive comparison. |
+| `ucp_checkout` | `advertised` means the supported UCP profile declared a checkout capability. `profile_only` means a different version declared checkout without a usable catalog or negotiated route. `unverified` leaves the capability unknown. No declaration establishes order acceptance. |
+| `guest_checkout`, `payment` | Both remain `unverified` throughout preview. |
+
+Both UCP fields read `not_checked` when the comparison is off. Missing or
+inconclusive evidence leaves compatibility unknown. On conflict, explain
+the discrepancy and confirm the price from the verified selection with the
+buyer. Never substitute catalog values, change the payment route, infer
+buyer consent or send these fields to `start_purchase`. Only report a
+completed order after `get_order` confirms completion.
+
+Keep long numeric IDs and UUIDs as strings. A SHOPLINE result requires an
+exact single-tenant host and a matching variant in the backend witness.
+Shoplazza and independent merchants with supported static forms return
+`form`. A read can succeed while preparation remains unavailable. Do not
+construct a cart link or retry with a default variant. The merchant retains
+payment and fulfillment. ACP and partner execution retain their separate gates.
 
 Use a clean canonical product URL. The backend supports exact Shopify variants,
 simple WooCommerce products, single-SKU BigCommerce products and verified

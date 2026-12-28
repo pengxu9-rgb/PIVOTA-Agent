@@ -65,21 +65,39 @@ export function commonParent(urls) {
 // Ranking is advisory only. Check facts that the public catalog projection
 // omits before they disappear. Keep no raw response, buyer text or extra
 // wire fields. One sold-out sibling must not veto a different proven choice.
-export function stockConflict(row) {
+export function stockConflict(row, { liveRead = false } = {}) {
+  // Only the root status of a verified live read describes the lookup.
+  // Every nested status still describes inventory.
+  if (liveRead && (!row || typeof row !== "object" || !Object.hasOwn(row, "status") ||
+      row.status !== "verified")) return true;
   // Explicit negatives on any visible projection override a positive
   // snapshot elsewhere. Never turn an unfamiliar stock status into a lead.
-  for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
-    row.commerceFactsV1?.availability]) {
+  // Follow only this item's stock records. A fixed total bounds cycles and
+  // oversized graphs, and an unread tail cannot supply ranking evidence.
+  const records = [row];
+  for (const state of records) {
     if (state == null) continue;
-    if (Array.isArray(state) ||
+    if (Array.isArray(state) || (liveRead && state.live_read != null) ||
         [state.transaction_ready, state.in_stock, state.inStock, state.available, state.available_for_sale,
           state.catalog_available, state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
+    if ((Object.hasOwn(state, "availableForSale") && state.availableForSale !== true) ||
+        (Object.hasOwn(state, "currentlyNotInStock") && state.currentlyNotInStock !== false) ||
+        (Object.hasOwn(state, "currently_not_in_stock") && state.currently_not_in_stock !== false)) return true;
+    for (const key of ["quantityAvailable", "quantity_available", "stockQuantity"]) {
+      if (Object.hasOwn(state, key) && !(Number.isSafeInteger(state[key]) && state[key] > 0)) return true;
+    }
     if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
       state.stock_quantity, state.quantity]
       .some(n => n != null && !(Number.isFinite(n) && n > 0))) return true;
-    if ([state.stock_status, state.availability_status, state.availabilityStatus, state.status,
+    if ([state.stock_status, state.stockStatus, state.availability_status, state.availabilityStatus,
+      liveRead && state === row ? null : state.status,
       typeof state !== "object" ? state : null, state === row.inventory ? state.availability : null]
       .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
+    for (const key of ["inventory", "availability", "commerce_facts_v1", "commerceFactsV1"]) {
+      if (state[key] == null) continue;
+      if (records.length >= 32) return true;
+      records.push(state[key]);
+    }
   }
   return false;
 }
@@ -100,13 +118,15 @@ function lostEvidence(row) {
 // in the response and every returned option must belong to its axis.
 const axisKey = name => name.normalize("NFKC").trim().toLowerCase();
 
-function intactAxes(raw) {
+// Unknown sibling counts can only inform discovery. Still check every
+// advertised axis and every visible value, but allow unobserved siblings.
+function intactAxes(raw, visibleOnly = false) {
   const axes = raw.options === undefined ? [] : raw.options;
   if (!Array.isArray(axes) || axes.length > 8 || raw.variants.length > 20) return false;
   const declared = new Map();
   for (const axis of axes) {
     if (!validText(axis?.name) || declared.has(axisKey(axis.name)) || !Array.isArray(axis.values) ||
-        !axis.values.length || axis.values.length > raw.variants.length) return false;
+        !axis.values.length || axis.values.length > (visibleOnly ? 250 : raw.variants.length)) return false;
     const labels = new Set();
     for (const field of axis.values) {
       const label = typeof field === "string" ? field : field?.label;
@@ -129,7 +149,13 @@ function intactAxes(raw) {
       seen.get(key).add(o.label);
     }
   }
-  return axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
+  return visibleOnly || axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
+}
+
+// Descriptive sorting can compare a visible option when the supplier
+// omitted sibling totals. It cannot establish uniqueness or an exact match.
+export function discoveryEvidence(product, variant) {
+  return observations.get(product)?.descriptive?.includes(variant) === true;
 }
 
 export function rankEvidenceIntact(product, variant) {
@@ -147,14 +173,15 @@ export function observeProduct(product, raw, { source, market, currency, firstPa
     raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
   const state = intact ? status : "partial";
   if (state === "partial") return state;
-  const rankable = source === "shopify_global_catalog" && state === "complete" &&
-    !lostEvidence(raw) && intactAxes(raw) ? product.variants.filter((option, i) => {
+  const descriptive = source === "shopify_global_catalog" &&
+    !lostEvidence(raw) && intactAxes(raw, state === "unknown") ? product.variants.filter((option, i) => {
       const v = raw.variants[i];
       return !lostEvidence(v) && v.title === option.title &&
         (v.options?.length ?? 0) === (option.options?.length ?? 0) &&
         (v.options ?? []).every((o, j) => o.name === option.options[j]?.name && o.label === option.options[j]?.label);
     }) : null;
-  observations.set(product, { source, market, currency, state, rankable, data: JSON.stringify(product),
+  const rankable = state === "complete" ? descriptive : null;
+  observations.set(product, { source, market, currency, state, descriptive, rankable, data: JSON.stringify(product),
     siblings: product.variants.slice() });
   return state;
 }
